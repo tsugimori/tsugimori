@@ -69,6 +69,7 @@ import {
   turnAttachments,
 } from './attachments.ts';
 import { describeError } from './errors.ts';
+import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
 import { memoryAction } from './memory.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
@@ -354,6 +355,8 @@ export class Tasks {
       !input.compact &&
       !input.scheduled &&
       !input.sessionCommand &&
+      input.incognitoPrompt === undefined &&
+      input.incognitoThreadId === undefined &&
       !input.message.migratedFromChatId &&
       running?.acceptsSupplements &&
       store.messageVisible(chat, messageId, '') &&
@@ -446,7 +449,12 @@ export class Tasks {
     const incognitoId =
       this.#deps.store.getChat(destination)?.incognitoId ?? undefined;
     for (const running of [this.#running.get(oldKey), this.#running.get(key)])
-      if (running && running.incognitoId !== incognitoId) running.abort.abort();
+      if (
+        running &&
+        running.input.incognitoThreadId === undefined &&
+        running.incognitoId !== incognitoId
+      )
+        running.abort.abort();
     const previous = this.#queues.get(oldKey);
     if (!previous) return;
     const tail = Promise.all([previous, this.#queues.get(key)]).then(() => {
@@ -563,15 +571,22 @@ export class Tasks {
     const { store } = this.#deps;
     const { adapterId, chatId } = source;
     const chat = store.resolveChat({ adapterId, chatId });
+    const sourceChatId = source.sourceChatId ?? '';
+    const incognitoThreadId = messageIncognitoThreadId(
+      store.getMessage(chat, source.sourceMessageId, sourceChatId, false),
+    );
     if (
       !store.messageVisible(
         chat,
         source.sourceMessageId,
-        source.sourceChatId ?? '',
+        sourceChatId,
+        incognitoThreadId,
       )
     )
       return false;
-    const incognito = store.getChat(chat)?.incognitoId != null;
+    const incognito =
+      incognitoThreadId !== undefined ||
+      store.getChat(chat)?.incognitoId != null;
     const tool = this.#toolDefinitions(adapter, incognito).find(
       ({ name, permission }) =>
         name === call.name && permission?.action === approval.action,
@@ -599,8 +614,9 @@ export class Tasks {
   async #execute(work: Work) {
     const { store, auth, runtime, log, toolDetails, workspace } = this.#deps;
     const { adapter, input, abort, id } = work;
-    const { message } = input;
-    const ephemeral = input.sessionCommand !== undefined;
+    const { incognitoThreadId, message } = input;
+    const ephemeral =
+      input.sessionCommand !== undefined || incognitoThreadId !== undefined;
     const sameIncognitoWindow = () =>
       (store.getChat(store.resolveChat(work.chat))?.incognitoId ??
         undefined) === work.incognitoId;
@@ -623,7 +639,14 @@ export class Tasks {
       const chat = store.resolveChat(work.chat);
       const sourceChatId = store.getTask(id)?.sourceChatId ?? '';
       work.chat = chat;
-      if (!store.messageVisible(chat, message.messageId, sourceChatId)) {
+      if (
+        !store.messageVisible(
+          chat,
+          message.messageId,
+          sourceChatId,
+          incognitoThreadId,
+        )
+      ) {
         finish('cancelled');
         return;
       }
@@ -632,12 +655,14 @@ export class Tasks {
         userId: message.userId,
       });
       const current = store.getChat(chat);
-      work.incognitoId = current?.incognitoId ?? undefined;
+      work.incognitoId = incognitoThreadId ?? current?.incognitoId ?? undefined;
       const allowlisted = current?.allowlisted ?? false;
       if (
         input.compact
           ? !owner
-          : input.scheduled || input.sessionCommand
+          : input.scheduled ||
+              input.sessionCommand ||
+              input.incognitoPrompt !== undefined
             ? !owner && !allowlisted
             : !canTrigger(
                 message,
@@ -675,7 +700,11 @@ export class Tasks {
       if (!selected || model === null) {
         outcome = { kind: 'no-agent' };
         if (input.scheduled) finish('failed');
-        else if (owner || input.sessionCommand) {
+        else if (
+          owner ||
+          input.sessionCommand ||
+          input.incognitoPrompt !== undefined
+        ) {
           await this.#deliver(
             work,
             reply(
@@ -924,9 +953,11 @@ export class Tasks {
       const send = finalReply ? outbound.sendFinal : outbound.send;
       return await send.call(outbound, work.adapter, message, {
         incognitoId: work.incognitoId,
+        incognitoThreadId: work.input.incognitoThreadId,
         taskId: work.id,
         scheduled: work.input.scheduled !== undefined,
-        sideQuestion: work.input.sessionCommand !== undefined,
+        sessionCommand: work.input.sessionCommand?.mode,
+        threadReplyTo: work.input.message.messageId,
         signal: work.abort.signal,
         media: work.mediaQueued?.map(({ handle }) => handle),
         onParts: (parts, error) => this.#settleMedia(work, parts, error),
@@ -1000,7 +1031,8 @@ export class Tasks {
                   address: scheduled?.target ?? reply(message, ''),
                   source: message.messageId,
                   incognitoId: work.incognitoId,
-                  sideQuestion: work.input.sessionCommand !== undefined,
+                  incognitoThreadId: work.input.incognitoThreadId,
+                  sessionCommand: work.input.sessionCommand?.mode,
                   onDelivery: (ids, error) => {
                     work.recorder?.delivery(adapter.id, ids, error);
                     work.mediaDelivered ||= ids.length > 0;
@@ -1022,6 +1054,7 @@ export class Tasks {
               adapter,
               work?.temporaryAttachments,
               work?.quotedAttachments,
+              work?.input.incognitoThreadId,
             ),
           ]
         : []),
@@ -1029,7 +1062,7 @@ export class Tasks {
   }
 
   async #compact(
-    { abort, adapter, chat, id, incognitoId, recorder }: Work,
+    { abort, adapter, chat, id, incognitoId, input, recorder }: Work,
     agent: AgentConnector,
     settings: Pick<AgentRequest, 'model' | 'serviceTier' | 'thinking'>,
   ) {
@@ -1037,6 +1070,7 @@ export class Tasks {
     const { model } = settings;
     const m = systemMessages(runtime.config.locale);
     if (!agent.compact) return m.compactUnsupported;
+    if (input.incognitoThreadId !== undefined) return m.compactNoSession;
     const web = resolveAgentWeb(
       runtime.config,
       agent,
@@ -1139,8 +1173,10 @@ export class Tasks {
     const { store, auth, context, runtime, trace, hooks, stickers } =
       this.#deps;
     const { chat, input, id, abort, supplements, adapter, incognitoId } = work;
-    const ephemeral = input.sessionCommand !== undefined;
-    const btw = input.sessionCommand?.mode === 'btw';
+    const { incognitoPrompt, incognitoThreadId, sessionCommand } = input;
+    const ephemeral =
+      sessionCommand !== undefined || incognitoThreadId !== undefined;
+    const btw = sessionCommand?.mode === 'btw';
     const { signal } = abort;
     const approvalPending = work.endForApproval.signal;
     const { model } = settings;
@@ -1150,6 +1186,7 @@ export class Tasks {
         chat,
         message.replyTo,
         message.migratedFromChatId ?? '',
+        incognitoThreadId,
       );
     const collectStickers = (
       message: InboundMessage,
@@ -1195,10 +1232,13 @@ export class Tasks {
             input.message.threadId === input.scheduled.target.threadId),
       },
     );
-    const previousSession = store.getSession(
-      chat,
-      store.getChat(chat)?.sessionAgentId ?? agent.id,
-    );
+    const previousSession =
+      incognitoThreadId === undefined
+        ? store.getSession(
+            chat,
+            store.getChat(chat)?.sessionAgentId ?? agent.id,
+          )
+        : undefined;
     const storedSession =
       !input.scheduled &&
       previousSession?.agentId === agent.id &&
@@ -1240,8 +1280,7 @@ export class Tasks {
                     : 'no-session',
             },
       );
-    if (!session && !input.scheduled && !input.sessionCommand)
-      store.clearSession(chat);
+    if (!session && !input.scheduled && !ephemeral) store.clearSession(chat);
     work.sessionId = session?.sessionId;
     work.sessionScopeChatId = session?.scopeChatId;
     work.sessionScopeModel = session?.model;
@@ -1265,8 +1304,9 @@ export class Tasks {
           ownerId: auth.owner(chat.adapterId),
           recentMessages: runtime.config.context.recentMessages,
           throughSeq: input.seq,
-          ...(btw && { history: 'none' }),
+          ...(ephemeral && { history: 'none' }),
           incognitoId,
+          incognitoThreadId,
           afterSeq: (forkSessionId ? compatibleSession : session)?.throughSeq,
           skipSeq: session?.seenAfter,
         });
@@ -1292,7 +1332,7 @@ export class Tasks {
                 'Return the scheduled response without textual mentions. The platform adds any approved recipients separately.',
             },
           });
-        if (input.sessionCommand) {
+        if (sessionCommand) {
           // The command prompt has no mention, so say who it is for.
           const at = entries.findIndex(
             (entry) => entry.kind === 'new' && entry.seq === input.seq,
@@ -1303,7 +1343,9 @@ export class Tasks {
               scope: 'turn',
               source: 'system',
               trust: 'trusted',
-              content: `The latest message was sent to you with the /${input.sessionCommand.mode} command. Reply to it.`,
+              content: sessionCommand.prompt
+                ? `The latest message was sent to you with the /${sessionCommand.mode} command. Reply to it.`
+                : `The user sent /${sessionCommand.mode} without text, replying to a message. Respond to the replied-to message.`,
             },
           });
         }
@@ -1320,12 +1362,9 @@ export class Tasks {
           });
         for (const entry of entries) {
           const { block } = entry;
-          if (
-            entry.kind === 'new' &&
-            entry.seq === input.seq &&
-            input.sessionCommand
-          )
-            block.content = input.sessionCommand.prompt;
+          if (entry.kind === 'new' && entry.seq === input.seq)
+            block.content =
+              sessionCommand?.prompt ?? incognitoPrompt ?? block.content;
           const { message } = block;
           if (!message) continue;
           message.attachments = describe(message.attachments);
@@ -1594,6 +1633,7 @@ export class Tasks {
       afterSeq,
       includeReplies,
       quotedAttachments,
+      input.incognitoThreadId,
     );
     if (!attachments.length) return [];
     const { signal } = abort;
@@ -1856,8 +1896,10 @@ export class Tasks {
           },
           {
             incognitoId: work.incognitoId,
+            incognitoThreadId: input.incognitoThreadId,
             signal,
-            sideQuestion: input.sessionCommand !== undefined,
+            sessionCommand: input.sessionCommand?.mode,
+            threadReplyTo: input.message.messageId,
             onDelivery: (ids, error) =>
               work.recorder?.delivery(adapter.id, ids, error),
             onReceipt: ({ messageId, parts, approvalEntities }) => {

@@ -79,6 +79,9 @@ import { historyTools } from './history.ts';
 import { HookRunner, logToStderr } from './hooks.ts';
 import {
   hasPrivateArguments,
+  isIncognitoPrompt,
+  messageIncognitoThreadId,
+  redactedIncognitoPrompt,
   redactPairingCodes,
   resolveReplyTarget,
 } from './inbound-message.ts';
@@ -928,6 +931,17 @@ export class Gateway {
       )) {
         const { id, chatId, migratedPrompt, promptFormat } = approval;
         if (!migratedPrompt || this.#migratedPrompts.has(id)) continue;
+        const source = store.getTask(approval.taskId);
+        const incognitoThreadId =
+          source &&
+          messageIncognitoThreadId(
+            store.getMessage(
+              { adapterId: adapter.id, chatId },
+              source.sourceMessageId,
+              source.sourceChatId ?? '',
+              false,
+            ),
+          );
         const work = this.#outbound
           .send(
             adapter,
@@ -950,6 +964,8 @@ export class Gateway {
                 : undefined,
             },
             {
+              incognitoThreadId,
+              threadReplyTo: source?.sourceMessageId,
               onReceipt: ({ messageId }) =>
                 store.linkApproval(id, messageId, promptFormat ?? undefined),
             },
@@ -1130,21 +1146,36 @@ export class Gateway {
     }
     const privateCommand = command && hasPrivateArguments(command.name);
     const redactedText = redactPairingCodes(event.text);
-    const sideQuestion = command?.name === 'btw' || command?.name === 'ask';
-    const reset = command?.name === 'new' || command?.name === 'incognito';
+    const sideQuestion = command?.name === 'btw';
+    const incognitoPrompt = isIncognitoPrompt(command);
+    const reset =
+      command?.name === 'new' ||
+      (command?.name === 'incognito' && !incognitoPrompt);
     const incognitoSetting =
       command?.name === 'incognito' && ['on', 'off'].includes(command.args)
         ? ` ${command.args}`
         : '';
-    const privateReply = privateCommand || redactedText !== event.text;
-    const privateRaw = privateReply || reset;
+    const privateReply =
+      privateCommand || (!incognitoPrompt && redactedText !== event.text);
+    const privateRaw = privateReply || reset || incognitoPrompt;
     const replyId = event.replyTo?.id;
-    const { replyTo, sensitiveReply } = resolveReplyTarget(
+    const {
+      incognitoThreadId: replyThread,
+      replyTo: resolvedReply,
+      sensitiveReply,
+    } = resolveReplyTarget(
       { store, bot: adapter.botIdentity },
       chat,
-      event.replyTo,
+      event.replyTo ??
+        (original.type === 'message' ? original.replyTo : undefined),
       migratedFrom,
     );
+    const replyTo =
+      event.replyTo || replyThread !== undefined ? resolvedReply : undefined;
+    const replyThreadId = incognitoPrompt ? undefined : replyThread;
+    const incognitoThread =
+      replyThreadId !== undefined ||
+      (incognitoPrompt && store.getChat(chat)?.incognitoId == null);
     const stored = this.#trace.span('inbound.received', { ...chat }, () =>
       store.recordInbound(
         {
@@ -1156,10 +1187,11 @@ export class Gateway {
         {
           ...chat,
           messageId: event.messageId,
+          incognitoId: replyThreadId,
           migratedFromChatId: migratedFrom,
           direction: 'inbound',
           userId: event.userId,
-          replyTo: replyId ?? null,
+          replyTo: replyTo?.id ?? null,
           albumId: event.albumId,
           metadata: {
             at: event.at,
@@ -1170,18 +1202,25 @@ export class Gateway {
             ...(event.mentionsBot === true && { mentionsBot: true }),
             ...(event.repliesToBot === true && { repliesToBot: true }),
             ...(privateReply && { privateReply }),
+            ...(incognitoPrompt && { incognitoPrompt }),
+            ...(incognitoThread && { incognitoThread }),
             ...(sideQuestion && { sideQuestion }),
           },
           threadId: event.threadId ?? null,
-          text: reset
-            ? `/${command.name}${incognitoSetting}`
-            : privateCommand && command?.args
-              ? `/${command.name} [redacted]`
-              : redactedText ||
-                (event.attachments?.length
-                  ? `[${event.attachments[0]!.kind}]`
-                  : ''),
-          raw: privateRaw || sensitiveReply ? null : (event.raw ?? null),
+          text: incognitoPrompt
+            ? redactedIncognitoPrompt
+            : reset
+              ? `/${command.name}${incognitoSetting}`
+              : privateCommand && command?.args
+                ? `/${command.name} [redacted]`
+                : redactedText ||
+                  (event.attachments?.length
+                    ? `[${event.attachments[0]!.kind}]`
+                    : ''),
+          raw:
+            privateRaw || (replyTo && sensitiveReply)
+              ? null
+              : (event.raw ?? null),
         },
         event.edited,
       ),
@@ -1190,6 +1229,7 @@ export class Gateway {
       recordDecision('duplicate', false);
       return;
     }
+    const incognitoThreadId = messageIncognitoThreadId(stored);
     this.#stickers.observe(adapter, chat, event.attachments);
     this.#stickers.observe(adapter, chat, replyTo?.attachments);
     if (inbound.type === 'chat-migrated') {
@@ -1204,7 +1244,7 @@ export class Gateway {
     const message = {
       ...event,
       replyTo,
-      raw: privateRaw || sensitiveReply ? undefined : event.raw,
+      raw: privateRaw || (replyTo && sensitiveReply) ? undefined : event.raw,
       text: stored.text,
     };
     const received = this.#hooks.emit('inbound.received', { chat, message });
@@ -1227,7 +1267,13 @@ export class Gateway {
               await this.#outbound.send(
                 adapter,
                 reply(message, response.text),
-                response,
+                {
+                  ...response,
+                  incognitoThreadId:
+                    response.incognitoId === undefined
+                      ? incognitoThreadId
+                      : undefined,
+                },
               );
           } finally {
             recordDecision('command', true, stored.seq);
@@ -1296,6 +1342,7 @@ export class Gateway {
               command,
               {
                 finish,
+                incognitoThreadId,
                 onTask: commandDecision,
               },
             );
@@ -1315,8 +1362,12 @@ export class Gateway {
     let priorAlbumItem = false;
     if (event.albumId && event.chatKind === 'dm') {
       priorAlbumItem =
-        store.messageAlbum(chat, event.albumId, migratedFrom ?? '')[0]?.seq !==
-        stored.seq;
+        store.messageAlbum(
+          chat,
+          event.albumId,
+          migratedFrom ?? '',
+          incognitoThreadId,
+        )[0]?.seq !== stored.seq;
     }
     const { triggered, reason } = priorAlbumItem
       ? { triggered: false, reason: 'not-addressed' as const }
@@ -1342,7 +1393,7 @@ export class Gateway {
         this.#tasks.dispatch(
           adapter,
           chat,
-          { message, seq: stored.seq },
+          { message, seq: stored.seq, incognitoThreadId },
           (taskId) => recordDecision(reason, triggered, stored.seq, taskId),
         ),
       );
@@ -1755,13 +1806,12 @@ export class Gateway {
     if (!responseTo && (adapter.capabilities.outboundPush ?? 'free') !== 'free')
       return;
     const { store, log } = this.#deps;
-    const message = responseTo
-      ? undefined
-      : store.getMessage(
-          store.resolveChat(source),
-          source.sourceMessageId,
-          source.sourceChatId ?? '',
-        );
+    const message = store.getMessage(
+      store.resolveChat(source),
+      source.sourceMessageId,
+      source.sourceChatId ?? '',
+      false,
+    );
     const address = responseTo ?? store.deliveryAddress(source);
     if (!address) return;
     try {
@@ -1778,6 +1828,10 @@ export class Gateway {
                   : undefined,
               text,
             },
+        {
+          incognitoThreadId: messageIncognitoThreadId(message),
+          threadReplyTo: source.sourceMessageId,
+        },
       );
     } catch {
       log({
@@ -2173,10 +2227,12 @@ export class Gateway {
     {
       address,
       finish,
+      incognitoThreadId,
       onTask,
     }: {
       address?: ChoiceAddress;
       finish?: (text: string) => Promise<void>;
+      incognitoThreadId?: number;
       onTask?: (taskId: string) => void;
     } = {},
   ) {
@@ -2216,7 +2272,10 @@ export class Gateway {
               ].join('\n')
             : text;
           if (finish) await finish(body);
-          else await this.#outbound.send(adapter, reply(message, body));
+          else
+            await this.#outbound.send(adapter, reply(message, body), {
+              incognitoThreadId,
+            });
           return;
         }
         const replace =
@@ -2279,14 +2338,15 @@ export class Gateway {
                       userId: message.userId,
                     }),
                     { name: choiceCommand, args: choice.value },
-                    { address: event, finish: edit },
+                    { address: event, finish: edit, incognitoThreadId },
                   ),
               );
             },
             {
               canChoose,
               command: select ? undefined : choiceCommand,
-              deliver: (outbound) => this.#outbound.send(adapter, outbound),
+              deliver: (outbound) =>
+                this.#outbound.send(adapter, outbound, { incognitoThreadId }),
               expires: true,
               replace,
             },
@@ -2676,7 +2736,7 @@ export class Gateway {
           this.#tasks.dispatch(
             adapter,
             chat,
-            { message, seq, compact: true },
+            { message, seq, incognitoThreadId, compact: true },
             onTask,
           );
           if (finish) await finish(selectedCommand);
@@ -2708,6 +2768,7 @@ export class Gateway {
           );
         }
         break;
+      case 'incognito':
       case 'ask':
       case 'btw': {
         if (
@@ -2715,7 +2776,20 @@ export class Gateway {
           this.#removingAgentRoute(chat)
         )
           break;
-        if (!args) await send(name === 'ask' ? m.askUsage : m.btwUsage);
+        if (name === 'incognito')
+          this.#tasks.dispatch(
+            adapter,
+            chat,
+            {
+              message,
+              seq,
+              incognitoThreadId,
+              incognitoPrompt: redactPairingCodes(args),
+            },
+            onTask,
+          );
+        else if (!args && !message.replyTo)
+          await send(name === 'ask' ? m.askUsage : m.btwUsage);
         else
           this.#tasks.dispatch(
             adapter,
@@ -2723,6 +2797,7 @@ export class Gateway {
             {
               message,
               seq,
+              incognitoThreadId,
               sessionCommand: {
                 mode: name,
                 prompt: redactPairingCodes(args),

@@ -2,6 +2,8 @@ import type { InboundMessage, OutboundMessage } from '@tsugimori/plugin-sdk';
 
 export interface TaskInput {
   compact?: boolean;
+  incognitoPrompt?: string;
+  incognitoThreadId?: number;
   message: InboundMessage & {
     migratedFromChatId?: string;
   };

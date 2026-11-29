@@ -139,7 +139,8 @@ sticker catalog.
 | `/new`                                           | Owner or members of an allowlisted chat                   | Resets the agent session and ends incognito mode. Ignores trailing text.                                    |
 | `/incognito [on\|off]`                           | Owner or members of an allowlisted chat                   | Toggles incognito mode. Use `on` or `off` to set it explicitly.                                             |
 | `/btw <message>`                                 | Owner or members of an allowlisted chat                   | Answers on an ephemeral fork of the active Codex session, or in a fresh session when a fork is unavailable. |
-| `/ask <message>`                                 | Owner or members of an allowlisted chat                   | Answers in a fresh one-off session with the chat's usual fresh-session context.                             |
+| `/ask <message>`                                 | Owner or members of an allowlisted chat                   | Answers in a fresh one-off session with history tools available on demand.                                  |
+| `/incognito <message>`                           | Owner or members of an allowlisted chat                   | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                 |
 | `/stop`                                          | Owner                                                     | Stops the active task and its execution processes. Queued tasks continue.                                   |
 | `/allow`                                         | Owner                                                     | Lets members trigger the bot in this chat.                                                                  |
 | `/deny`                                          | Owner                                                     | Removes this chat from the allowlist and cancels active approval waits here.                                |
@@ -156,7 +157,9 @@ On Telegram, tapping through command menus such as `/model` updates the same mes
 
 Use `/model <agentId>` to list a provider's models, or `/model <agentId> <model>` to select both directly. With one argument, configured agent IDs take precedence over model names. Use `/model <model>` for other model names on the current provider. `/model <agentId> default` uses that provider's default model. `/model default` clears both chat overrides and restores the configured route. Switching providers starts a fresh session and reports any incompatible thinking or fast overrides it clears.
 
-`/btw` and `/ask` questions and answers stay out of ordinary recent history, history tools, and summaries. An explicit reply can include them in its thread.
+Use bare `/ask` or `/btw` as a reply to ask about that message. `/ask` includes the explicit reply thread and loads other history only when the agent requests it. Its questions and answers are part of ordinary history. `/btw` questions and answers stay out of ordinary recent history, history tools, and summaries. An explicit reply can include them in its thread.
+
+A private reply thread started by `/incognito <message>` continues through explicit replies and keeps the chat's current session and incognito setting. Each turn in the thread starts fresh with the explicit reply chain. The thread stays out of ordinary history.
 
 Incognito mode starts a fresh agent session. Recent history comes from the open window. With incognito on or off, an explicit reply can bring up to 20 messages and 12,000 characters from its thread into context, including messages and attachments from any incognito window. The quoted thread can also appear with the reply in later turns. Chat summaries, history tools, memory proposals, and tools that create or update schedules are unavailable while incognito is on. The mode survives restarts, model and agent changes, and compaction.
 

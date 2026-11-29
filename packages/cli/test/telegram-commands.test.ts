@@ -334,8 +334,16 @@ test(
       '壓縮目前對話的上下文',
     );
     assert.equal(
+      zh.find(({ command }) => command === 'ask')?.description,
+      '不預先載入對話紀錄，詢問單次問題（輸入訊息或回覆）',
+    );
+    assert.equal(
       zh.find(({ command }) => command === 'btw')?.description,
-      '詢問目前對話的延伸問題（<訊息>）',
+      '詢問目前對話的延伸問題（輸入訊息或回覆）',
+    );
+    assert.equal(
+      zh.find(({ command }) => command === 'incognito')?.description,
+      '切換無痕模式（on 或 off），或用 /incognito <訊息> 開始無痕串',
     );
     assert.equal(
       zh.find(({ command }) => command === 'new')?.description,

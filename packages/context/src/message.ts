@@ -116,6 +116,7 @@ export function messageContext(
 export function messageAlbumLookup(
   store: AlbumSource,
   chat: Pick<MessageRecord, 'adapterId' | 'chatId'>,
+  incognitoThreadId?: number,
 ) {
   const cache = new Map<string, ReturnType<typeof albumAttachments>>();
   return (albumId: string, migratedFromChatId: string) => {
@@ -123,7 +124,12 @@ export function messageAlbumLookup(
     let album = cache.get(key);
     if (!album) {
       album = albumAttachments(
-        store.messageAlbum?.(chat, albumId, migratedFromChatId) ?? [],
+        store.messageAlbum?.(
+          chat,
+          albumId,
+          migratedFromChatId,
+          incognitoThreadId,
+        ) ?? [],
       );
       cache.set(key, album);
     }

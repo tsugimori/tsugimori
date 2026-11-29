@@ -10,12 +10,12 @@ const descriptions = {
     'zh-TW': '允許成員在此使用機器人',
   },
   ask: {
-    en: 'Ask a one-off question in a fresh session (<message>)',
-    'zh-TW': '在新的工作階段詢問單次問題（<訊息>）',
+    en: 'Ask a one-off question without preloaded history (text or reply)',
+    'zh-TW': '不預先載入對話紀錄，詢問單次問題（輸入訊息或回覆）',
   },
   btw: {
-    en: 'Ask a side question about this conversation (<message>)',
-    'zh-TW': '詢問目前對話的延伸問題（<訊息>）',
+    en: 'Ask a side question about this conversation (text or reply)',
+    'zh-TW': '詢問目前對話的延伸問題（輸入訊息或回覆）',
   },
   cancel: { en: 'Cancel guided setup', 'zh-TW': '取消引導設定' },
   compact: {
@@ -36,8 +36,8 @@ const descriptions = {
   },
   help: { en: 'Show available commands', 'zh-TW': '查看可用指令' },
   incognito: {
-    en: 'Toggle incognito mode (on or off)',
-    'zh-TW': '切換無痕模式（on 開啟、off 關閉）',
+    en: 'Toggle incognito (on or off), or start a thread with /incognito <message>',
+    'zh-TW': '切換無痕模式（on 或 off），或用 /incognito <訊息> 開始無痕串',
   },
   login: { en: 'Sign in to an agent or platform', 'zh-TW': '登入代理或平台' },
   model: {

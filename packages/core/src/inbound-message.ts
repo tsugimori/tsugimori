@@ -5,6 +5,8 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { MessageRecord, Store } from '@tsugimori/storage';
 
+import type { Command } from './chat-commands.ts';
+
 import { parseCommand } from './chat-commands.ts';
 
 const replyMessageLimit = 20;
@@ -22,6 +24,23 @@ export function redactPairingCodes(text: string) {
   return text.replace(pairingCode, '$1[redacted]');
 }
 
+export function isIncognitoPrompt(command: Command | undefined) {
+  return (
+    command?.name === 'incognito' &&
+    command.args !== '' &&
+    command.args !== 'on' &&
+    command.args !== 'off'
+  );
+}
+
+export const redactedIncognitoPrompt = '/incognito [redacted]';
+
+export function messageIncognitoThreadId(message: MessageRecord | undefined) {
+  return message?.metadata?.incognitoThread
+    ? (message.incognitoId ?? undefined)
+    : undefined;
+}
+
 type ThreadMessage = Omit<ReplyTarget, 'replyChain'>;
 
 export function resolveReplyTarget(
@@ -29,7 +48,11 @@ export function resolveReplyTarget(
   chat: ChatRef,
   reply: ReplyTarget | undefined,
   migratedFromChatId = '',
-): { replyTo?: ReplyTarget; sensitiveReply?: boolean } {
+): {
+  incognitoThreadId?: number;
+  replyTo?: ReplyTarget;
+  sensitiveReply?: boolean;
+} {
   if (!reply) return {};
   const sensitive = (text: string | undefined, storedTarget = true) => {
     if (!text) return false;
@@ -40,16 +63,31 @@ export function resolveReplyTarget(
         command !== 'other-bot' &&
         (hasPrivateArguments(command.name) ||
           (!storedTarget &&
-            (command.name === 'btw' || command.name === 'ask'))))
+            (command.name === 'btw' ||
+              command.name === 'ask' ||
+              isIncognitoPrompt(command)))))
     );
   };
-  const load = (id: string) =>
-    store.getMessage(chat, id, migratedFromChatId, false);
+  const load = (id: string, sourceChatId = migratedFromChatId) => {
+    const row = store.getMessage(chat, id, sourceChatId || undefined, false);
+    if (
+      row?.migratedFromChatId === sourceChatId ||
+      row?.metadata?.incognitoThread
+    )
+      return row;
+  };
   const canQuote = (message: MessageRecord) =>
     !sensitive(message.text) &&
-    store.replyTargetVisible(chat, message.messageId, migratedFromChatId);
+    store.replyTargetVisible(
+      chat,
+      message.messageId,
+      message.migratedFromChatId,
+    );
   let target = load(reply.id);
-  // A side question supplied by the platform needs a stored target to establish the thread.
+  const incognitoThreadId = messageIncognitoThreadId(target);
+  const redactedTarget = target?.metadata?.incognitoPrompt;
+  if (redactedTarget) reply = { ...reply, text: undefined, quote: undefined };
+  // A side question or incognito prompt from the platform needs a stored reply target.
   if (
     sensitive(reply.text, target !== undefined) ||
     sensitive(reply.quote, target !== undefined) ||
@@ -58,7 +96,11 @@ export function resolveReplyTarget(
       : !store.messageVisible(chat, reply.id, migratedFromChatId) ||
         store.isSetupSecret(chat, reply.id, migratedFromChatId))
   )
-    return { replyTo: { id: reply.id }, sensitiveReply: true };
+    return {
+      incognitoThreadId,
+      replyTo: { id: reply.id },
+      sensitiveReply: true,
+    };
 
   let remaining = replyCharacterLimit;
   const fit = (value: string | undefined) => {
@@ -81,14 +123,15 @@ export function resolveReplyTarget(
   const immediate = toThreadMessage(target, reply);
   if (!target) return { replyTo: immediate };
   const sensitiveReply =
+    redactedTarget ||
     target.metadata?.sideQuestion === true ||
-    !store.messageVisible(chat, reply.id, migratedFromChatId);
+    !store.messageVisible(chat, reply.id, target.migratedFromChatId);
   const chain = [immediate];
   const visited = new Set([reply.id]);
   while (target.replyTo && chain.length < replyMessageLimit && remaining > 0) {
     const parentId = target.replyTo;
     if (visited.has(parentId)) break;
-    const parent = load(parentId);
+    const parent = load(parentId, target.migratedFromChatId);
     if (!parent || !canQuote(parent)) break;
     const saved = target.metadata?.replyTo;
     chain.push(
@@ -105,6 +148,7 @@ export function resolveReplyTarget(
     target = parent;
   }
   return {
+    incognitoThreadId,
     replyTo: { ...immediate, replyChain: chain.reverse() },
     sensitiveReply,
   };

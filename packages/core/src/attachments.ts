@@ -69,6 +69,7 @@ export function attachmentTool(
   adapter: PlatformAdapter,
   temporaryFiles?: Set<string>,
   quotedSources?: QuotedAttachmentSources,
+  incognitoThreadId?: number,
 ): ToolDefinition {
   return {
     name: 'attachment.get',
@@ -90,7 +91,14 @@ export function attachmentTool(
     async run(args, { chat, signal }) {
       const { messageId, index } = args as { index: number; messageId: string };
       chat = store.resolveChat(chat);
-      const items = findAttachments(store, chat, messageId, '', quotedSources);
+      const items = findAttachments(
+        store,
+        chat,
+        messageId,
+        '',
+        quotedSources,
+        incognitoThreadId,
+      );
       const attachment = items.find(
         (item) => item.attachment.index === index,
       )?.attachment;
@@ -110,6 +118,7 @@ export function attachmentTool(
       signal.throwIfAborted();
       const contentType = mime ?? attachment.mime ?? 'application/octet-stream';
       const ephemeral =
+        incognitoThreadId !== undefined ||
         store.getChat(chat)?.incognitoId != null ||
         visual({ ...attachment, mime: contentType }) ||
         contentType.startsWith('image/');
@@ -161,6 +170,7 @@ export function findAttachments(
   id: string,
   migratedFromChatId = '',
   quotedSources?: QuotedAttachmentSources,
+  incognitoThreadId?: number,
 ) {
   const row =
     store.getMessage(chat, id, migratedFromChatId, false) ??
@@ -175,6 +185,7 @@ export function findAttachments(
         id,
         sourceChatId,
         sourceSeq,
+        incognitoThreadId,
       );
       const target = quoted?.metadata?.replyTo?.replyChain?.find(
         (part) => part.id === id,
@@ -190,13 +201,18 @@ export function findAttachments(
     }));
   if (
     row?.deleted ||
-    !store.messageVisible(chat, id, sourceChatId) ||
+    !store.messageVisible(chat, id, sourceChatId, incognitoThreadId) ||
     store.isSetupSecret(chat, id, sourceChatId)
   )
     return items(threadAttachments());
   const albumId = row?.albumId;
   if (albumId) {
-    const members = store.messageAlbum(chat, albumId, row.migratedFromChatId);
+    const members = store.messageAlbum(
+      chat,
+      albumId,
+      row.migratedFromChatId,
+      incognitoThreadId,
+    );
     if (members.length)
       return albumAttachments(members).map(({ attachment }) => ({
         albumFirstSeq: members[0]?.seq,
@@ -207,8 +223,13 @@ export function findAttachments(
   const stored = row?.metadata?.attachments;
   if (stored?.length) return items(stored);
   return items(
-    store.quotedAttachmentMessage(chat, id, sourceChatId)?.metadata?.replyTo
-      ?.attachments ?? threadAttachments(),
+    store.quotedAttachmentMessage(
+      chat,
+      id,
+      sourceChatId,
+      undefined,
+      incognitoThreadId,
+    )?.metadata?.replyTo?.attachments ?? threadAttachments(),
   );
 }
 
@@ -221,6 +242,7 @@ export function turnAttachments(
   afterSeq: number | undefined,
   includeReplies: boolean,
   quotedSources: QuotedAttachmentSources,
+  incognitoThreadId?: number,
 ) {
   // Older LINE stickers have only a sticker ID. The adapter can still fetch them.
   const isVisual = (attachment: InboundAttachment) =>
@@ -234,7 +256,12 @@ export function turnAttachments(
         (part) =>
           part.attachments.length > 0 &&
           (includeReplies ||
-            !store.messageVisible(chat, part.id, migratedFromChatId)),
+            !store.messageVisible(
+              chat,
+              part.id,
+              migratedFromChatId,
+              incognitoThreadId,
+            )),
       ) ?? []),
     ]) {
       if (!part) continue;
@@ -255,6 +282,7 @@ export function turnAttachments(
       id,
       migratedFromChatId,
       quotedSources,
+      incognitoThreadId,
     );
     const album = items[0]?.albumFirstSeq;
     const images = items.filter(

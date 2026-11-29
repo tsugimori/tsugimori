@@ -57,6 +57,9 @@ export type MessageMetadata = Pick<
   | 'sender'
   | 'userDisplay'
 > & {
+  askReply?: boolean;
+  incognitoPrompt?: boolean;
+  incognitoThread?: boolean;
   privateReply?: boolean;
   sessionBoundary?: boolean;
   sideQuestion?: boolean;
@@ -628,6 +631,7 @@ export interface Store {
     ref: ChatRef,
     albumId: string,
     migratedFromChatId: string,
+    incognitoThreadId?: number,
   ): AlbumMessage[];
   messageRaw(ref: ChatRef, seq: number): unknown;
   /** Unknown targets can use platform-supplied reply data only outside incognito. */
@@ -635,6 +639,7 @@ export interface Store {
     ref: ChatRef,
     messageId: string,
     migratedFromChatId: string,
+    incognitoThreadId?: number,
   ): boolean;
   migrateChat(ref: ChatRef, newChatId: string, title?: string): boolean;
   openPreview(preview: StoredPreview): void;
@@ -648,6 +653,7 @@ export interface Store {
     messageId: string,
     migratedFromChatId: string,
     sourceSeq?: number,
+    incognitoThreadId?: number,
   ): MessageRecord | undefined;
   recentMessages(
     ref: ChatRef,
@@ -655,6 +661,7 @@ export interface Store {
       afterSeq?: number;
       afterSummarySeq?: number;
       includeRaw?: boolean;
+      incognitoThreadId?: number;
       limit?: number;
       skipSeq?: readonly number[];
       throughSeq: number;
@@ -758,6 +765,7 @@ export interface Store {
     ref: ChatRef,
     reply: ReplyTarget,
     migratedFromChatId: string,
+    incognitoThreadId?: number,
   ): ReplyTarget;
   writeTraceSpans(spans: readonly TraceSpan[]): void | Promise<void>;
 }

@@ -41,6 +41,7 @@ export interface ContextRequest extends ChatRef {
   botIdentity?: PlatformAdapter['botIdentity'];
   history?: 'none';
   incognitoId?: number;
+  incognitoThreadId?: number;
   kind: string;
   ownerId?: string;
   recentMessages: number;
@@ -239,11 +240,12 @@ export class ContextAssembler {
       afterSeq:
         request.history === 'none' ? request.throughSeq - 1 : request.afterSeq,
       afterSummarySeq,
+      incognitoThreadId: request.incognitoThreadId,
       skipSeq: request.skipSeq,
       includeRaw: false,
     });
     const album = this.#store.messageAlbum
-      ? messageAlbumLookup(this.#store, request)
+      ? messageAlbumLookup(this.#store, request, request.incognitoThreadId)
       : undefined;
     for (const message of messages) {
       entries.push({

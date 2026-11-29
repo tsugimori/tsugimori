@@ -40,16 +40,21 @@ interface OutboundDependencies {
   webImageNetwork?: WebImageNetwork;
 }
 
-interface SendOptions {
-  completeTask?: boolean;
+interface ReplyRecording {
   incognitoId?: number;
+  incognitoThreadId?: number;
+  sessionCommand?: 'ask' | 'btw';
+  threadReplyTo?: string;
+}
+
+interface SendOptions extends ReplyRecording {
+  completeTask?: boolean;
   media?: readonly QueuedMedia[];
   onDelivery?(messageIds: readonly string[], error?: unknown): void;
   onParts?(parts: readonly SendPart[], error?: unknown): void;
   onReceipt?(receipt: SendReceipt): void;
   scheduled?: boolean;
   sessionBoundary?: boolean;
-  sideQuestion?: boolean;
   signal?: AbortSignal;
   taskId?: string;
 }
@@ -160,13 +165,13 @@ export class Outbound {
     {
       completedTaskId,
       incognitoId,
+      incognitoThreadId,
       sessionBoundary,
-      sideQuestion,
-    }: {
+      sessionCommand,
+      threadReplyTo,
+    }: ReplyRecording & {
       completedTaskId?: string;
-      incognitoId?: number;
       sessionBoundary?: boolean;
-      sideQuestion?: boolean;
     } = {},
   ) {
     const { store, trace } = this.#deps;
@@ -182,12 +187,19 @@ export class Outbound {
             messageId: part.messageId,
             direction: 'outbound',
             userId: null,
-            replyTo: address.replyTo ?? null,
+            replyTo: address.replyTo ?? threadReplyTo ?? null,
             threadId: address.threadId ?? null,
             text: part.text,
             raw: part.raw ?? null,
-            ...((sessionBoundary || sideQuestion) && {
-              metadata: { sessionBoundary, sideQuestion },
+            ...((sessionBoundary ||
+              sessionCommand ||
+              incognitoThreadId !== undefined) && {
+              metadata: {
+                askReply: sessionCommand === 'ask' || undefined,
+                sessionBoundary,
+                sideQuestion: sessionCommand === 'btw' || undefined,
+                incognitoThread: incognitoThreadId !== undefined || undefined,
+              },
             }),
           },
           index === parts.length - 1 ? completedTaskId : undefined,
@@ -203,18 +215,28 @@ export class Outbound {
     taskId: string,
     run: (address: MediaDestination) => Promise<MediaReceipt>,
     onDelivery?: (ids: readonly string[], error?: unknown) => void,
-    options: {
-      incognitoId?: number;
+    options: ReplyRecording & {
       reply?: 'part' | 'last';
-      sideQuestion?: boolean;
     } = {},
   ) {
     const { hooks, store, trace } = this.#deps;
+    const threadReplyTo =
+      options.incognitoThreadId === undefined
+        ? undefined
+        : (options.threadReplyTo ?? message.replyTo);
     message = this.#address(adapter, message);
     const chat = { adapterId: adapter.id, chatId: conversationId(message) };
     const incognitoId =
-      options.incognitoId ?? store.getChat(chat)?.incognitoId ?? undefined;
-    const recording = { incognitoId, sideQuestion: options.sideQuestion };
+      options.incognitoThreadId ??
+      options.incognitoId ??
+      store.getChat(chat)?.incognitoId ??
+      undefined;
+    const recording = {
+      incognitoId,
+      incognitoThreadId: options.incognitoThreadId,
+      sessionCommand: options.sessionCommand,
+      threadReplyTo,
+    };
     const attrs = { ...chat, taskId };
     await hooks.emit('outbound.before', { chat, message });
     signal.throwIfAborted();
@@ -333,8 +355,10 @@ export class Outbound {
         onDelivery,
         {
           incognitoId: options.incognitoId,
+          incognitoThreadId: options.incognitoThreadId,
           reply,
-          sideQuestion: options.sideQuestion,
+          sessionCommand: options.sessionCommand,
+          threadReplyTo: options.threadReplyTo,
         },
       );
     const text = await replaceMarkdownImages(message.text, async (url) => {
@@ -413,17 +437,26 @@ export class Outbound {
   ) {
     const { store, trace, hooks } = this.#deps;
     const { signal, taskId } = options;
+    const threadReplyTo =
+      options.incognitoThreadId === undefined
+        ? undefined
+        : (options.threadReplyTo ?? message.replyTo);
     message = this.#address(adapter, message);
     const chat: ChatRef = {
       adapterId: adapter.id,
       chatId: conversationId(message),
     };
     const incognitoId =
-      options.incognitoId ?? store.getChat(chat)?.incognitoId ?? undefined;
+      options.incognitoThreadId ??
+      options.incognitoId ??
+      store.getChat(chat)?.incognitoId ??
+      undefined;
     const recording = {
       incognitoId,
+      incognitoThreadId: options.incognitoThreadId,
       sessionBoundary: options.sessionBoundary,
-      sideQuestion: options.sideQuestion,
+      sessionCommand: options.sessionCommand,
+      threadReplyTo,
     };
     const push = adapter.capabilities.outboundPush ?? 'free';
     const metered =

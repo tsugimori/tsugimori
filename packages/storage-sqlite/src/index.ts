@@ -193,7 +193,12 @@ function readMessage<Row extends typeof messages.$inferSelect>({
   return { ...row, raw: rawZ === null ? row.raw : decodeRecord(rawZ) };
 }
 
-function visibleToAgent(incognitoId: number | null) {
+function visibleToAgent(
+  incognitoId: number | null,
+  incognitoThreadId?: number,
+) {
+  if (incognitoThreadId !== undefined)
+    return eq(messages.incognitoId, incognitoThreadId);
   return incognitoId === null
     ? isNull(messages.incognitoId)
     : and(
@@ -204,7 +209,11 @@ function visibleToAgent(incognitoId: number | null) {
 
 type ReplyVisibility = 'background' | 'explicit';
 type MessageVisibility =
-  | { incognitoId: number | null; reply?: 'background' }
+  | {
+      incognitoId: number | null;
+      incognitoThreadId?: number;
+      reply?: 'background';
+    }
   | { incognitoId?: never; reply: 'explicit' };
 
 // Children precede their parents so platform cleanup can keep foreign keys on.
@@ -2591,11 +2600,12 @@ export class SqliteStore implements Store {
     if (chatId !== chat.chatId)
       chat = { ...chat, chatId, kind: 'supergroup', title: null };
     const recorded = this.#db.transaction((tx) => {
-      const rawZ = message.raw == null ? null : encodeRecord(message.raw, true);
       let revised = false;
+      let editedThreadId: number | undefined;
       if (edited) {
         const previous = tx
           .select({
+            incognitoId: messages.incognitoId,
             seq: messages.seq,
             revision: messages.revision,
             metadata: messages.metadata,
@@ -2611,6 +2621,26 @@ export class SqliteStore implements Store {
             ),
           )
           .get();
+        if (previous) {
+          const metadata =
+            message.metadata === undefined
+              ? previous.metadata
+              : message.metadata;
+          const incognitoPrompt =
+            previous.metadata?.incognitoPrompt ?? metadata?.incognitoPrompt;
+          const incognitoThread =
+            previous.incognitoId === null
+              ? metadata?.incognitoThread
+              : previous.metadata?.incognitoThread;
+          if (metadata || incognitoPrompt || incognitoThread)
+            message.metadata = {
+              ...metadata,
+              incognitoPrompt,
+              incognitoThread,
+            };
+          if (previous.incognitoId === null && incognitoThread)
+            editedThreadId = message.incognitoId ?? previous.seq;
+        }
         revised = Boolean(
           previous &&
           (previous.text !== message.text ||
@@ -2618,16 +2648,29 @@ export class SqliteStore implements Store {
               JSON.stringify(previous.metadata ?? null) !==
                 JSON.stringify(message.metadata))),
         );
-        if (previous && revised) tx.insert(messageEdits).values(previous).run();
+        if (previous && revised)
+          tx.insert(messageEdits)
+            .values({
+              seq: previous.seq,
+              revision: previous.revision,
+              metadata: previous.metadata,
+              text: previous.text,
+            })
+            .run();
       }
+      const rawZ =
+        message.raw == null || message.metadata?.incognitoPrompt
+          ? null
+          : encodeRecord(message.raw, true);
       const insert = tx.insert(messages).values({
         ...message,
-        incognitoId: this.getChat(chat)?.incognitoId ?? null,
+        incognitoId:
+          message.incognitoId ?? this.getChat(chat)?.incognitoId ?? null,
         raw: null,
         rawZ,
         recordedAt: Date.now(),
       });
-      const result = (
+      let result = (
         edited
           ? insert.onConflictDoUpdate({
               target: [
@@ -2638,6 +2681,7 @@ export class SqliteStore implements Store {
                 messages.migratedFromChatId,
               ],
               set: {
+                incognitoId: editedThreadId,
                 text: message.text,
                 raw: null,
                 rawZ,
@@ -2654,6 +2698,15 @@ export class SqliteStore implements Store {
         .returning()
         .get();
       if (!result) return;
+      if (result.metadata?.incognitoThread && result.incognitoId === null) {
+        // The root's sequence is assigned by the insert.
+        result = tx
+          .update(messages)
+          .set({ incognitoId: result.seq })
+          .where(eq(messages.seq, result.seq))
+          .returning()
+          .get()!;
+      }
       if (edited) repairSummary(tx, chat, result.seq);
       tx.insert(chats)
         .values(chat)
@@ -2711,7 +2764,12 @@ export class SqliteStore implements Store {
     if (task) this.#publishTask(task);
   }
 
-  messageAlbum(ref: ChatRef, albumId: string, migratedFromChatId: string) {
+  messageAlbum(
+    ref: ChatRef,
+    albumId: string,
+    migratedFromChatId: string,
+    incognitoThreadId?: number,
+  ) {
     ref = this.resolveChat(ref);
     const incognitoId = this.getChat(ref)?.incognitoId ?? null;
     let attachmentOffset = 0;
@@ -2720,7 +2778,7 @@ export class SqliteStore implements Store {
         ...getColumns(messages),
         raw: sql<null>`null`,
         rawZ: sql<null>`null`,
-        visible: visibleToAgent(incognitoId)!,
+        visible: visibleToAgent(incognitoId, incognitoThreadId)!,
       })
       .from(messages)
       .where(
@@ -2743,6 +2801,7 @@ export class SqliteStore implements Store {
                   row,
                   incognitoId,
                   'background',
+                  incognitoThreadId,
                 ),
                 attachmentOffset: offset,
               },
@@ -2756,6 +2815,7 @@ export class SqliteStore implements Store {
     messageId: string,
     migratedFromChatId: string,
     sourceSeq?: number,
+    incognitoThreadId?: number,
   ) {
     ref = this.resolveChat(ref);
     const incognitoId = this.getChat(ref)?.incognitoId ?? null;
@@ -2763,6 +2823,7 @@ export class SqliteStore implements Store {
       sourceSeq === undefined &&
       (!this.#messageVisible(ref, messageId, migratedFromChatId, {
         incognitoId,
+        incognitoThreadId,
       }) ||
         this.isSetupSecret(ref, messageId, migratedFromChatId))
     )
@@ -2777,7 +2838,7 @@ export class SqliteStore implements Store {
       .where(
         and(
           chatScope(messages, ref),
-          visibleToAgent(incognitoId),
+          visibleToAgent(incognitoId, incognitoThreadId),
           eq(messages.deleted, false),
           sourceSeq === undefined
             ? and(
@@ -2796,6 +2857,7 @@ export class SqliteStore implements Store {
       row,
       incognitoId,
       sourceSeq === undefined ? 'background' : 'explicit',
+      incognitoThreadId,
     );
     const reply = visible.metadata?.replyTo;
     const target =
@@ -2805,10 +2867,16 @@ export class SqliteStore implements Store {
     if (target?.attachments?.length) return visible;
   }
 
-  messageVisible(ref: ChatRef, messageId: string, migratedFromChatId: string) {
+  messageVisible(
+    ref: ChatRef,
+    messageId: string,
+    migratedFromChatId: string,
+    incognitoThreadId?: number,
+  ) {
     ref = this.resolveChat(ref);
     return this.#messageVisible(ref, messageId, migratedFromChatId, {
       incognitoId: this.getChat(ref)?.incognitoId ?? null,
+      incognitoThreadId,
     });
   }
 
@@ -2827,19 +2895,24 @@ export class SqliteStore implements Store {
     ref: ChatRef,
     messageId: string,
     migratedFromChatId: string,
-    { incognitoId, reply }: MessageVisibility,
-  ) {
+    visibility: MessageVisibility,
+  ): boolean {
+    const { incognitoId, reply } = visibility;
+    const incognitoThreadId =
+      reply === 'explicit' ? undefined : visibility.incognitoThreadId;
     if (reply && this.isSetupSecret(ref, messageId, migratedFromChatId))
       return false;
     const window =
       reply === 'explicit'
         ? undefined
-        : reply === 'background' && incognitoId !== null
+        : reply === 'background' &&
+            incognitoId !== null &&
+            incognitoThreadId === undefined
           ? or(
               isNull(messages.incognitoId),
               eq(messages.incognitoId, incognitoId),
             )
-          : visibleToAgent(incognitoId);
+          : visibleToAgent(incognitoId, incognitoThreadId);
     const eligible = and(
       window,
       eq(messages.deleted, false),
@@ -2864,18 +2937,35 @@ export class SqliteStore implements Store {
         ),
       )
       .all();
+    if (!rows.length && reply === 'explicit' && migratedFromChatId === '') {
+      const migrated = this.getMessage(ref, messageId, undefined, false);
+      if (migrated?.metadata?.incognitoThread && migrated.migratedFromChatId)
+        return this.#messageVisible(
+          ref,
+          messageId,
+          migrated.migratedFromChatId,
+          visibility,
+        );
+    }
     return rows.length
       ? rows.every(({ visible }) => visible)
-      : !reply && incognitoId === null;
+      : !reply && incognitoId === null && incognitoThreadId === undefined;
   }
 
-  visibleReply(ref: ChatRef, reply: ReplyTarget, migratedFromChatId: string) {
+  visibleReply(
+    ref: ChatRef,
+    reply: ReplyTarget,
+    migratedFromChatId: string,
+    incognitoThreadId?: number,
+  ) {
     ref = this.resolveChat(ref);
     return this.#visibleReply(
       ref,
       reply,
       migratedFromChatId,
       this.getChat(ref)?.incognitoId ?? null,
+      'explicit',
+      incognitoThreadId,
     );
   }
 
@@ -2885,11 +2975,13 @@ export class SqliteStore implements Store {
     migratedFromChatId: string,
     incognitoId: number | null,
     replyVisibility: ReplyVisibility = 'explicit',
+    incognitoThreadId?: number,
   ): ReplyTarget {
     const chain = reply.replyChain;
     if (!chain?.length)
       return this.#messageVisible(ref, reply.id, migratedFromChatId, {
         incognitoId,
+        incognitoThreadId,
       })
         ? reply
         : { id: reply.id };
@@ -2897,7 +2989,7 @@ export class SqliteStore implements Store {
     const visibility: MessageVisibility =
       replyVisibility === 'explicit'
         ? { reply: 'explicit' }
-        : { incognitoId, reply: 'background' };
+        : { incognitoId, incognitoThreadId, reply: 'background' };
     // Walk from the direct quote toward older ancestors, dropping any prefix beyond a hidden link.
     const hidden = chain.findLastIndex(
       ({ id }) =>
@@ -2918,6 +3010,7 @@ export class SqliteStore implements Store {
     row: Row,
     incognitoId: number | null,
     replyVisibility: ReplyVisibility,
+    incognitoThreadId?: number,
   ): Row {
     const replyId = row.metadata?.replyTo?.id ?? row.replyTo;
     if (!replyId) return row;
@@ -2928,6 +3021,7 @@ export class SqliteStore implements Store {
       row.migratedFromChatId,
       incognitoId,
       replyVisibility,
+      incognitoThreadId,
     );
     if (visible === target) return row;
     return {
@@ -3124,14 +3218,14 @@ export class SqliteStore implements Store {
   ) {
     ref = this.resolveChat(ref);
     const incognitoId = this.getChat(ref)?.incognitoId ?? null;
-    const { afterSeq } = options;
+    const { afterSeq, incognitoThreadId } = options;
     const resumed = afterSeq !== undefined;
     const filter = and(
       chatScope(messages, ref),
       eq(messages.deleted, false),
       lte(messages.seq, options.throughSeq),
-      visibleToAgent(incognitoId),
-      incognitoId === null
+      visibleToAgent(incognitoId, incognitoThreadId),
+      incognitoId === null || incognitoThreadId !== undefined
         ? undefined
         : and(
             gt(messages.seq, incognitoId),
@@ -3148,7 +3242,13 @@ export class SqliteStore implements Store {
       options.skipSeq?.length
         ? notInArray(messages.seq, [...options.skipSeq])
         : undefined,
-      resumed ? eq(messages.direction, 'inbound') : undefined,
+      resumed
+        ? or(
+            eq(messages.direction, 'inbound'),
+            // The resumed session has not seen replies from a fresh /ask session.
+            sql`json_extract(${messages.metadata}, '$.askReply') = 1`,
+          )
+        : undefined,
     );
     const fields = getColumns(messages);
     const query = this.#db
@@ -3184,6 +3284,7 @@ export class SqliteStore implements Store {
           readMessage(row),
           incognitoId,
           'explicit',
+          incognitoThreadId,
         ),
       );
   }

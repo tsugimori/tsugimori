@@ -75,9 +75,10 @@ interface Dependencies {
 interface Round {
   address: MediaDestination;
   incognitoId?: number;
+  incognitoThreadId?: number;
   onDelivery(ids: readonly string[], error?: unknown): void;
   onQueued(handle: QueuedMedia, task: ToolContext): void;
-  sideQuestion?: boolean;
+  sessionCommand?: 'ask' | 'btw';
   source: string;
 }
 
@@ -101,8 +102,15 @@ export function sendTools(
     text: string,
     run: Parameters<Outbound['sendMedia']>[4],
   ) => {
-    const { address, incognitoId, onDelivery, onQueued, sideQuestion } =
-      current();
+    const {
+      address,
+      incognitoId,
+      incognitoThreadId,
+      onDelivery,
+      onQueued,
+      sessionCommand,
+      source,
+    } = current();
     const result = await deps.outbound.sendMedia(
       adapter,
       { ...address, text },
@@ -110,7 +118,7 @@ export function sendTools(
       task.taskId,
       run,
       onDelivery,
-      { incognitoId, sideQuestion },
+      { incognitoId, incognitoThreadId, sessionCommand, threadReplyTo: source },
     );
     if ('queued' in result) {
       onQueued(result, task);
@@ -130,7 +138,7 @@ export function sendTools(
         ['emoji'],
       ),
       async run(args, task) {
-        const { address, source, onDelivery } = current();
+        const { address, source, incognitoThreadId, onDelivery } = current();
         const { emoji, messageId = source } = args as {
           emoji: string;
           messageId?: string;
@@ -139,7 +147,7 @@ export function sendTools(
         const target = deps.store.getMessage(chat, messageId, '');
         if (
           !target ||
-          !deps.store.messageVisible(chat, messageId, '') ||
+          !deps.store.messageVisible(chat, messageId, '', incognitoThreadId) ||
           target.threadId !== (address.threadId ?? null) ||
           deps.store.resolveChat({
             adapterId: adapter.id,
@@ -197,12 +205,19 @@ export function sendTools(
         completeReply,
       schema: uploadSchema(true, voice),
       async run(args, task) {
-        current();
+        const { incognitoThreadId } = current();
         const source = args as (Source | { url: string }) & { music?: boolean };
         const file =
           'url' in source
             ? await deps.outbound.fetchAudio(source.url, maxBytes, task)
-            : await loadMedia(deps, adapter, source, task, maxBytes);
+            : await loadMedia(
+                deps,
+                adapter,
+                source,
+                task,
+                maxBytes,
+                incognitoThreadId,
+              );
         const media = await deps.trace.span(
           'outbound.prepare_audio',
           { ...task.chat, taskId: task.taskId },
@@ -235,7 +250,7 @@ export function sendTools(
             completeReply,
       schema: uploadSchema(kind === 'image'),
       async run(args, task) {
-        current();
+        const { incognitoThreadId } = current();
         const source = args as Source | { url: string };
         const media =
           'url' in source
@@ -251,6 +266,7 @@ export function sendTools(
                   source,
                   task,
                   capability.maxBytes,
+                  incognitoThreadId,
                 ),
               };
         task.signal.throwIfAborted();
@@ -269,6 +285,7 @@ async function loadMedia(
   source: Source,
   { chat, signal }: ToolContext,
   limit: number,
+  incognitoThreadId?: number,
 ): Promise<MediaFile> {
   const error = () =>
     new ToolFailure(
@@ -280,6 +297,9 @@ async function loadMedia(
       deps.store,
       deps.store.resolveChat(chat),
       messageId,
+      '',
+      undefined,
+      incognitoThreadId,
     );
     const attachment = items.find(
       (item) => item.attachment.index === index,

@@ -846,14 +846,22 @@ test('/ask uses fresh-session context without forking or replacing the main sess
   assert.equal(ask.ephemeral, true);
   assert.equal(ask.forkSessionId, undefined);
   assert.equal(ask.resumeSessionId, undefined);
-  assert.ok(
-    ask.context.some(
-      ({ source, content }) =>
-        source === 'summary' && content.includes('Main summary'),
-    ),
+  assert.ok(ask.tools.some(({ name }) => name === 'history.search'));
+  assert.equal(
+    ask.context.some(({ source }) => source === 'summary'),
+    false,
   );
-  assert.ok(
-    ask.context.some(({ content }) => content === 'Recent main message'),
+  assert.deepEqual(
+    ask.context
+      .filter(({ source }) => source === 'message')
+      .map(({ content }) => content),
+    ['One-off question'],
+  );
+  assert.deepEqual(
+    ask.context
+      .at(-1)
+      ?.message?.replyTo?.replyChain?.map(({ id, text }) => [id, text]),
+    [['recent', 'Recent main message']],
   );
   assert.deepEqual(
     ask.context.slice(-2).map(({ content }) => content),
@@ -868,7 +876,16 @@ test('/ask uses fresh-session context without forking or replacing the main sess
   await platform.emit(inbound('resume', 'Back to the main conversation'));
   await gateway.idle();
   assert.equal(requests[3]?.resumeSessionId, 'main-session');
-  assert.doesNotMatch(JSON.stringify(requests[3]?.context), /One-off/);
+  assert.deepEqual(
+    requests[3]?.context
+      .filter(({ source }) => source === 'message')
+      .map(({ content }) => content),
+    [
+      '/ask One-off question',
+      'One-off answer',
+      'Back to the main conversation',
+    ],
+  );
   assert.deepEqual(
     trace.recent
       .filter(({ name }) => name === 'agent.run')
@@ -899,6 +916,264 @@ test('/ask uses fresh-session context without forking or replacing the main sess
       [answerId, 'One-off answer'],
       ['ask-bridge', 'Reply to the one-off answer'],
     ],
+  );
+});
+
+test('bare /ask and /btw answer a direct reply', async (t) => {
+  const requests: AgentRequest[] = [];
+  const { gateway, platform } = await fixture(t, async function* (request) {
+    requests.push(request);
+    yield { type: 'text.final', text: 'Answer' };
+  });
+  await platform.emit(inbound('ask-usage', '/ask'));
+  assert.equal(platform.sent.at(-1)?.text, 'Usage: /ask <message>');
+  assert.equal(requests.length, 0);
+  await platform.emit(
+    inbound('target', 'Please explain this', {
+      chatKind: 'group',
+      userId: 'member',
+    }),
+  );
+  for (const command of ['ask', 'btw']) {
+    await platform.emit(
+      inbound(command, `/${command}`, { replyTo: { id: 'target' } }),
+    );
+    await gateway.idle();
+    const request = requests.at(-1)!;
+    assert.equal(request.ephemeral, true);
+    const target = request.context.at(-1);
+    assert.equal(target?.message?.replyTo?.text, 'Please explain this');
+    assert.equal(target?.content, '');
+    assert.deepEqual(
+      request.context.find(({ content }) =>
+        content.startsWith(`The user sent /${command}`),
+      ),
+      {
+        content: `The user sent /${command} without text, replying to a message. Respond to the replied-to message.`,
+        scope: 'turn',
+        source: 'system',
+        trust: 'trusted',
+      },
+    );
+  }
+  assert.equal(requests.length, 2);
+});
+
+test('/incognito with text opens an isolated reply thread', async (t) => {
+  const requests: AgentRequest[] = [];
+  let attachmentPath: string | undefined;
+  const { gateway, platform, store } = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      const source = request.context.at(-1)?.message?.id;
+      if (source === 'private-root') {
+        const get = request.tools.find(
+          ({ name }) => name === 'attachment.get',
+        )!;
+        const result = (await get.run({ messageId: source, index: 0 })) as {
+          path: string;
+        };
+        attachmentPath = result.path;
+        await request.tools
+          .find(({ name }) => name === 'send.sticker')!
+          .run({ fileId: 'sticker' });
+      }
+      yield { type: 'sessionId', sessionId: `session-${requests.length}` };
+      yield { type: 'text.final', text: `Answer to ${source}` };
+    },
+    true,
+    {
+      context: { recentMessages: 20, summary: { enabled: false } },
+      downloadAttachment: async () => ({
+        bytes: Buffer.from('PDF'),
+        mime: 'application/pdf',
+      }),
+    },
+  );
+  platform.platform.capabilities.stickers = true;
+  platform.platform.capabilities.ownerReplyTriggers = true;
+  platform.platform.sendSticker = async () => ({
+    messageId: 'private-sticker',
+  });
+  const post = (
+    id: string,
+    text: string,
+    overrides: Partial<InboundMessage> = {},
+  ) => platform.emit(inbound(id, text, { chatKind: 'group', ...overrides }));
+  const run = async (
+    id: string,
+    text: string,
+    overrides?: Partial<InboundMessage>,
+  ) => {
+    await post(id, text, { mentionsBot: true, ...overrides });
+    await gateway.idle();
+    const request = requests.at(-1)!;
+    assert.equal(request.context.at(-1)?.message?.id, id);
+    return request;
+  };
+  await run('public-before', 'Public history');
+  const main = store.getSession(chat, 'test');
+  assert.equal(main?.sessionId, 'session-1');
+  const root = await run('private-root', '/incognito Private prompt', {
+    raw: { text: '/incognito Private prompt' },
+    attachments: [
+      { kind: 'file', index: 0, fileId: 'private-file', name: 'private.pdf' },
+    ],
+  });
+  const rootRow = store.getMessage(chat, 'private-root')!;
+  assert.equal(rootRow.incognitoId, rootRow.seq);
+  assert.equal(rootRow.text, '/incognito [redacted]');
+  assert.equal(rootRow.raw, null);
+  assert.equal(store.getChat(chat)?.incognitoId, null);
+  assert.deepEqual(store.getSession(chat, 'test'), main);
+  assert.equal(root.ephemeral, true);
+  assert.equal(root.resumeSessionId, undefined);
+  assert.equal(root.context.at(-1)?.content, 'Private prompt');
+  assert.doesNotMatch(JSON.stringify(root.context), /Public history/);
+  assert.ok(
+    !root.tools.some(
+      ({ name }) => name.startsWith('history.') || name === 'schedule.create',
+    ),
+  );
+  assert.ok(attachmentPath);
+  await assert.rejects(readFile(attachmentPath), { code: 'ENOENT' });
+  assert.equal(
+    store.getMessage(chat, 'private-sticker')?.incognitoId,
+    rootRow.seq,
+  );
+  assert.equal(platform.sent.length, 2);
+  const rootReply = platform.sent.at(-1)!;
+  assert.equal(rootReply.text, 'Answer to private-root');
+  assert.equal(
+    store.getMessage(chat, rootReply.messageId)?.incognitoId,
+    rootRow.seq,
+  );
+
+  await post('untriggered', 'Private member reply', {
+    userId: 'member',
+    replyTo: { id: rootReply.messageId },
+  });
+  await gateway.idle();
+  assert.equal(requests.length, 2);
+  assert.equal(store.getMessage(chat, 'untriggered')?.incognitoId, rootRow.seq);
+  await post('context', '/context', { replyTo: { id: rootReply.messageId } });
+  assert.match(platform.sent.at(-1)!.text, /Incognito off/);
+  await post('status', '/status');
+  assert.match(platform.sent.at(-1)!.text, /Incognito off/);
+
+  const continuation = await run('private-followup', 'Private follow-up', {
+    mentionsBot: false,
+    repliesToBot: true,
+    replyTo: { id: rootReply.messageId },
+  });
+  assert.equal(continuation.resumeSessionId, undefined);
+  assert.deepEqual(store.getSession(chat, 'test'), main);
+  assert.equal(
+    store.getMessage(chat, 'private-followup')?.incognitoId,
+    rootRow.seq,
+  );
+  assert.deepEqual(
+    continuation.context
+      .at(-1)
+      ?.message?.replyTo?.replyChain?.map(({ id, text }) => [id, text]),
+    [
+      ['private-root', '/incognito [redacted]'],
+      [rootReply.messageId, rootReply.text],
+    ],
+  );
+
+  await post('public-idle', 'Another public message', { userId: 'member' });
+  const normal = await run('public-after', 'Ordinary follow-up');
+  assert.equal(normal.resumeSessionId, main.sessionId);
+  assert.match(JSON.stringify(normal.context), /Another public message/);
+  assert.doesNotMatch(
+    JSON.stringify(normal.context),
+    /Private (?:prompt|follow-up|member reply)|private-root/,
+  );
+  assert.ok(normal.tools.some(({ name }) => name === 'history.search'));
+  const history = store.historyMessages(chat, {
+    fromSeq: 1,
+    limit: 20,
+    throughSeq: store.getMessage(chat, 'public-after')!.seq,
+  });
+  assert.ok(history.some(({ messageId }) => messageId === 'public-before'));
+  assert.doesNotMatch(
+    JSON.stringify(history),
+    /private-root|private-followup|untriggered/,
+  );
+
+  await post('wide-on', '/incognito on');
+  const wideId = store.getChat(chat)?.incognitoId;
+  assert.ok(wideId);
+  await run('wide-first', 'Chat-wide private turn');
+  const wideSession = store.getSession(chat, 'test');
+  const wide = await run('wide-command', '/incognito Chat-wide prompt');
+  assert.equal(wide.resumeSessionId, wideSession?.sessionId);
+  assert.equal(wide.context.at(-1)?.content, 'Chat-wide prompt');
+  assert.equal(store.getMessage(chat, 'wide-command')?.incognitoId, wideId);
+
+  const wideCommandSession = store.getSession(chat, 'test');
+  const oldThread = await run('private-quote', 'Continue the original thread', {
+    replyTo: {
+      id: 'private-root',
+      text: '/incognito Private prompt',
+      quote: 'Private prompt',
+    },
+    raw: { quote: 'Private prompt' },
+  });
+  assert.equal(oldThread.resumeSessionId, undefined);
+  assert.doesNotMatch(
+    JSON.stringify(oldThread.context),
+    /Private prompt|Chat-wide/,
+  );
+  assert.equal(store.getMessage(chat, 'private-quote')?.raw, null);
+  assert.equal(
+    store.getMessage(chat, 'private-quote')?.incognitoId,
+    rootRow.seq,
+  );
+  assert.deepEqual(store.getSession(chat, 'test'), wideCommandSession);
+  assert.equal(store.getChat(chat)?.incognitoId, wideId);
+  await post('wide-off', '/incognito off');
+
+  await platform.emit({
+    type: 'chat-migrated',
+    chatId: chat.chatId,
+    newChatId: 'new-room',
+  });
+  const migrated = await run('migrated-reply', 'Continue after migration', {
+    chatId: 'new-room',
+    chatKind: 'supergroup',
+    replyTo: { id: rootReply.messageId },
+  });
+  assert.deepEqual(
+    migrated.context.at(-1)?.message?.replyTo?.replyChain?.map(({ id }) => id),
+    ['private-root', rootReply.messageId],
+  );
+  const newChat = { ...chat, chatId: 'new-room' };
+  assert.equal(store.getChat(newChat)?.incognitoId, null);
+  assert.equal(
+    store.getMessage(newChat, 'migrated-reply')?.incognitoId,
+    rootRow.seq,
+  );
+  assert.equal(
+    store.getMessage(newChat, platform.sent.at(-1)!.messageId)?.incognitoId,
+    rootRow.seq,
+  );
+  await run('late-reply', 'Delayed reply from the old group', {
+    replyTo: { id: rootReply.messageId },
+  });
+  const lateAnswer = platform.sent.at(-1)!;
+  assert.equal(lateAnswer.chatId, newChat.chatId);
+  assert.equal(lateAnswer.replyTo, undefined);
+  const continued = await run('after-late', 'Reply to the delayed answer', {
+    chatId: newChat.chatId,
+    chatKind: 'supergroup',
+    replyTo: { id: lateAnswer.messageId },
+  });
+  assert.deepEqual(
+    continued.context.at(-1)?.message?.replyTo?.replyChain?.map(({ id }) => id),
+    ['private-root', rootReply.messageId, 'late-reply', lateAnswer.messageId],
   );
 });
 
@@ -1034,9 +1309,7 @@ test('/incognito limits context and tools across turns, model changes, compactio
     }),
   );
 
-  await platform.emit(
-    inbound('private-start', '/incognito Discarded argument'),
-  );
+  await platform.emit(inbound('private-start', '/incognito'));
   assert.equal(requests.length, 1);
   assert.equal(store.getSession(chat, 'test'), undefined);
   const start = store.getMessage(chat, 'private-start')!.seq;
@@ -1121,10 +1394,11 @@ test('/incognito limits context and tools across turns, model changes, compactio
   await platform.emit(inbound('private-ask', '/ask Private one-off'));
   await gateway.idle();
   assert.equal(requests[4]?.forkSessionId, undefined);
-  assert.ok(
-    requests[4]?.context.some(
-      ({ content }) => content === 'First private turn',
-    ),
+  assert.deepEqual(
+    requests[4]?.context
+      .filter(({ source }) => source === 'message')
+      .map(({ content }) => content),
+    ['Private one-off'],
   );
   for (const request of requests.slice(1)) {
     assert.equal(
