@@ -1023,7 +1023,7 @@ test('/incognito with text opens an isolated reply thread', async (t) => {
   });
   const rootRow = store.getMessage(chat, 'private-root')!;
   assert.equal(rootRow.incognitoId, rootRow.seq);
-  assert.equal(rootRow.text, '/incognito [redacted]');
+  assert.equal(rootRow.text, '/incognito Private prompt');
   assert.equal(rootRow.raw, null);
   assert.equal(store.getChat(chat)?.incognitoId, null);
   assert.deepEqual(store.getSession(chat, 'test'), main);
@@ -1078,7 +1078,7 @@ test('/incognito with text opens an isolated reply thread', async (t) => {
       .at(-1)
       ?.message?.replyTo?.replyChain?.map(({ id, text }) => [id, text]),
     [
-      ['private-root', '/incognito [redacted]'],
+      ['private-root', '/incognito Private prompt'],
       [rootReply.messageId, rootReply.text],
     ],
   );
@@ -1123,10 +1123,8 @@ test('/incognito with text opens an isolated reply thread', async (t) => {
     raw: { quote: 'Private prompt' },
   });
   assert.equal(oldThread.resumeSessionId, undefined);
-  assert.doesNotMatch(
-    JSON.stringify(oldThread.context),
-    /Private prompt|Chat-wide/,
-  );
+  assert.match(JSON.stringify(oldThread.context), /Private prompt/);
+  assert.doesNotMatch(JSON.stringify(oldThread.context), /Chat-wide/);
   assert.equal(store.getMessage(chat, 'private-quote')?.raw, null);
   assert.equal(
     store.getMessage(chat, 'private-quote')?.incognitoId,

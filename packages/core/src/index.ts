@@ -81,7 +81,6 @@ import {
   hasPrivateArguments,
   isIncognitoPrompt,
   messageIncognitoThreadId,
-  redactedIncognitoPrompt,
   redactPairingCodes,
   resolveReplyTarget,
 } from './inbound-message.ts';
@@ -1207,16 +1206,14 @@ export class Gateway {
             ...(sideQuestion && { sideQuestion }),
           },
           threadId: event.threadId ?? null,
-          text: incognitoPrompt
-            ? redactedIncognitoPrompt
-            : reset
-              ? `/${command.name}${incognitoSetting}`
-              : privateCommand && command?.args
-                ? `/${command.name} [redacted]`
-                : redactedText ||
-                  (event.attachments?.length
-                    ? `[${event.attachments[0]!.kind}]`
-                    : ''),
+          text: reset
+            ? `/${command.name}${incognitoSetting}`
+            : privateCommand && command?.args
+              ? `/${command.name} [redacted]`
+              : redactedText ||
+                (event.attachments?.length
+                  ? `[${event.attachments[0]!.kind}]`
+                  : ''),
           raw:
             privateRaw || (replyTo && sensitiveReply)
               ? null

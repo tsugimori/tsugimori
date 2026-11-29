@@ -33,8 +33,6 @@ export function isIncognitoPrompt(command: Command | undefined) {
   );
 }
 
-export const redactedIncognitoPrompt = '/incognito [redacted]';
-
 export function messageIncognitoThreadId(message: MessageRecord | undefined) {
   return message?.metadata?.incognitoThread
     ? (message.incognitoId ?? undefined)
@@ -85,8 +83,6 @@ export function resolveReplyTarget(
     );
   let target = load(reply.id);
   const incognitoThreadId = messageIncognitoThreadId(target);
-  const redactedTarget = target?.metadata?.incognitoPrompt;
-  if (redactedTarget) reply = { ...reply, text: undefined, quote: undefined };
   // A side question or incognito prompt from the platform needs a stored reply target.
   if (
     sensitive(reply.text, target !== undefined) ||
@@ -123,7 +119,6 @@ export function resolveReplyTarget(
   const immediate = toThreadMessage(target, reply);
   if (!target) return { replyTo: immediate };
   const sensitiveReply =
-    redactedTarget ||
     target.metadata?.sideQuestion === true ||
     !store.messageVisible(chat, reply.id, target.migratedFromChatId);
   const chain = [immediate];
