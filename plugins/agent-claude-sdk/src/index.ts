@@ -104,11 +104,35 @@ async function* imagePrompt(
   };
 }
 
+async function* turnPrompt(
+  context: string,
+  images: NonNullable<AgentRequest['images']>,
+  supplements: NonNullable<AgentIO['contextSupplements']>,
+  signal: AbortSignal,
+): AsyncIterable<SDKUserMessage> {
+  yield* imagePrompt(context, images);
+  if (signal.aborted) return;
+  for await (const batch of supplements(signal)) {
+    if (signal.aborted) break;
+    const content = renderTurnContext(batch.blocks, () => true);
+    batch.delivered();
+    yield {
+      type: 'user',
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+      session_id: '',
+      client_composed: true,
+      priority: 'now',
+    };
+  }
+}
+
 const implementation = 'Claude Agent SDK';
 const quotaWindows = { five_hour: 300, seven_day: 10_080 };
 type QuotaWindow = keyof typeof quotaWindows;
 
 export class ClaudeAgent implements AgentConnector {
+  readonly acceptsSupplements = true;
   readonly capabilities = { webSearch: 'native' } as const;
   readonly id: string;
   readonly imageLimits: ImageLimits;
@@ -458,15 +482,24 @@ export class ClaudeAgent implements AgentConnector {
               },
             },
       };
+      const contextInput = new AbortController();
       for await (const event of query({
         prompt:
           command ??
-          (request.images?.length
-            ? imagePrompt(context, request.images)
-            : context),
+          (io?.contextSupplements
+            ? turnPrompt(
+                context,
+                request.images ?? [],
+                io.contextSupplements,
+                AbortSignal.any([signal, contextInput.signal]),
+              )
+            : request.images?.length
+              ? imagePrompt(context, request.images)
+              : context),
         options,
       })) {
         signal.throwIfAborted();
+        if (event.type === 'result') contextInput.abort();
         if (event.type === 'rate_limit_event')
           this.#updateQuota(event.rate_limit_info);
         if (

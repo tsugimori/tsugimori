@@ -1,4 +1,9 @@
-import type { InboundMessage, OutboundMessage } from '@tsugimori/plugin-sdk';
+import type {
+  ContextBlock,
+  ContextSupplement,
+  InboundMessage,
+  OutboundMessage,
+} from '@tsugimori/plugin-sdk';
 
 export interface TaskInput {
   compact?: boolean;
@@ -7,6 +12,7 @@ export interface TaskInput {
   message: InboundMessage & {
     migratedFromChatId?: string;
   };
+  receivedAt?: number;
   scheduled?: {
     allowTextMentions: boolean;
     delayNote: string;
@@ -17,10 +23,27 @@ export interface TaskInput {
   sessionCommand?: { mode: 'ask' | 'btw'; prompt: string };
 }
 
+export interface PendingContext {
+  inputs: TaskInput[];
+  omitted: number;
+}
+
 export class Supplements {
+  readonly #context: TaskInput[] = [];
+  readonly #contextSeqs = new Set<number>();
   readonly #queue: TaskInput[] = [];
+  readonly contextDeadline?: number;
   readonly delivered = new Set<number>();
   #available = Promise.withResolvers<void>();
+  #contextAvailable = Promise.withResolvers<void>();
+  #contextClosed = false;
+  #contextCount = 0;
+  #contextLength = 0;
+  #omitted = 0;
+
+  constructor(contextDeadline?: number) {
+    this.contextDeadline = contextDeadline;
+  }
 
   get pendingCount() {
     return this.#queue.length;
@@ -31,10 +54,115 @@ export class Supplements {
     this.#wake();
   }
 
-  takePending() {
-    const batch = this.#queue.splice(0);
-    for (const input of batch) this.delivered.add(input.seq);
+  takePending(now?: number) {
+    const replies = this.#queue.splice(0);
+    for (const input of replies) this.delivered.add(input.seq);
+    let context = now === undefined ? undefined : this.takeContext(now);
+    if (!context && !replies.length && now !== undefined) {
+      // The turn is over. An omission count alone is not worth another turn.
+      this.closeContext();
+      context = this.takeContext(now);
+      if (context && !context.inputs.length) context = undefined;
+    }
+    return { replies, context };
+  }
+
+  hasContextMessage(seq: number) {
+    return this.#contextSeqs.has(seq);
+  }
+
+  pushContext(input: TaskInput, replacePending: boolean) {
+    if (this.#contextClosed) return;
+    const length = this.#contextLength + input.message.text.length;
+    if (this.#omitted || this.#contextCount >= 20 || length > 4_000) {
+      this.#omitted++;
+      if (this.#omitted === 1) this.#wakeContext();
+      return;
+    }
+    this.#contextCount++;
+    this.#contextLength = length;
+    // An edit folded into queued context still uses part of the task's budget.
+    const index = replacePending
+      ? this.#context.findIndex(({ seq }) => seq === input.seq)
+      : -1;
+    if (index >= 0) this.#context[index] = input;
+    else this.#context.push(input);
+    this.#contextSeqs.add(input.seq);
+    this.#wakeContext();
+  }
+
+  closeContext() {
+    if (this.contextDeadline === undefined || this.#contextClosed) return;
+    this.#contextClosed = true;
+    this.#wakeContext();
+  }
+
+  takeContext(now: number) {
+    if (now >= (this.contextDeadline ?? Infinity)) this.closeContext();
+    const batch = this.#pendingContext();
+    if (batch) this.#deliveredContext(batch);
     return batch;
+  }
+
+  async *contextStream(
+    signal: AbortSignal,
+    now: () => number,
+    blocks: (batch: PendingContext) => readonly ContextBlock[],
+    record: (batch: PendingContext, blocks: readonly ContextBlock[]) => void,
+  ): AsyncIterable<ContextSupplement> {
+    const wake = () => this.#wakeContext();
+    signal.addEventListener('abort', wake, { once: true });
+    try {
+      while (!signal.aborted) {
+        const remaining = (this.contextDeadline ?? Infinity) - now();
+        if (remaining <= 0) this.closeContext();
+        const batch = this.#pendingContext();
+        if (batch) {
+          const context = blocks(batch);
+          let delivered = false;
+          yield {
+            blocks: context,
+            delivered: () => {
+              if (delivered) return;
+              delivered = true;
+              this.#deliveredContext(batch);
+              record(batch, context);
+            },
+          };
+          if (!delivered) return;
+        } else if (this.#contextClosed) {
+          return;
+        } else {
+          const timer = this.#omitted
+            ? setTimeout(wake, remaining).unref()
+            : undefined;
+          try {
+            await this.#contextAvailable.promise;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', wake);
+    }
+  }
+
+  #pendingContext(): PendingContext | undefined {
+    const omitted = this.#contextClosed ? this.#omitted : 0;
+    if (this.#context.length || omitted)
+      return { inputs: this.#context.slice(), omitted };
+  }
+
+  #deliveredContext({ inputs, omitted }: PendingContext) {
+    this.#context.splice(0, inputs.length);
+    for (const { seq } of inputs) this.delivered.add(seq);
+    this.#omitted -= omitted;
+  }
+
+  #wakeContext() {
+    this.#contextAvailable.resolve();
+    this.#contextAvailable = Promise.withResolvers<void>();
   }
 
   async *stream(

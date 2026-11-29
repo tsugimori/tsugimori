@@ -114,6 +114,7 @@ export type { Logger };
 interface GatewayDependencies {
   log?: Logger;
   namedPreview?(snapshot?: WorkspaceConfig): TunnelProvider | undefined;
+  now?: () => number;
   previews?: PreviewProviders;
   registry?: PluginRegistry;
   setup?: SetupDependencies;
@@ -184,6 +185,7 @@ export class Gateway {
   readonly #hooks: HookRunner;
   readonly #auth: Auth;
   readonly #outbound: Outbound;
+  readonly #now: () => number;
   readonly #tasks: Tasks;
   readonly #stickers: StickerIndex;
   readonly #summaries: BackgroundSummaries;
@@ -223,11 +225,13 @@ export class Gateway {
     summary,
     previews,
     namedPreview,
+    now = () => Date.now(),
     webImageNetwork,
     setup = {},
     log = logToStderr,
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, namedPreview };
+    this.#now = now;
     this.#memory = new Memory(workspace);
     this.admin = adminReader({
       store,
@@ -471,6 +475,7 @@ export class Gateway {
         maxTtlMinutes: () => this.#runtime.config.preview?.maxTtlMinutes ?? 60,
       });
     this.#tasks = new Tasks({
+      now,
       workspace,
       toolDetails,
       store,
@@ -1011,7 +1016,7 @@ export class Gateway {
   }
 
   async #process(adapter: PlatformAdapter, inbound: PlatformInboundEvent) {
-    const at = Date.now();
+    const at = this.#now();
     const { store } = this.#deps;
     if (inbound.type === 'chat-migrated')
       this.#commandMenus.migrateChat(adapter, inbound);
@@ -1234,16 +1239,29 @@ export class Gateway {
       return;
     }
     this.#commandMenus.observeChat(adapter, event);
-    if (event.edited) {
-      recordDecision('duplicate', false, stored.seq);
-      return;
-    }
     const message = {
       ...event,
       replyTo,
       raw: privateRaw || (replyTo && sensitiveReply) ? undefined : event.raw,
       text: stored.text,
     };
+    if (event.edited) {
+      if (
+        !stored.deleted &&
+        !stored.metadata?.incognitoThread &&
+        !stored.metadata?.incognitoPrompt &&
+        !this.#isStopping() &&
+        !this.#removingPlatform(adapter.id) &&
+        !this.#removingAgentRoute(chat)
+      )
+        this.#tasks.collectContext(chat, {
+          message: { ...message, at: message.at ?? stored.recordedAt ?? at },
+          receivedAt: at,
+          seq: stored.seq,
+        });
+      recordDecision('duplicate', false, stored.seq);
+      return;
+    }
     const received = this.#hooks.emit('inbound.received', { chat, message });
     if (reset && !this.#isStopping()) {
       await this.#trace.span(
@@ -1356,24 +1374,46 @@ export class Gateway {
       return;
     }
 
-    let priorAlbumItem = false;
-    if (event.albumId && event.chatKind === 'dm') {
-      priorAlbumItem =
-        store.messageAlbum(
-          chat,
-          event.albumId,
-          migratedFrom ?? '',
-          incognitoThreadId,
-        )[0]?.seq !== stored.seq;
-    }
-    const { triggered, reason } = priorAlbumItem
-      ? { triggered: false, reason: 'not-addressed' as const }
-      : decideTrigger(
-          event,
-          owner,
-          this.#auth.isAllowlisted(chat),
-          adapter.capabilities.ownerReplyTriggers,
-        );
+    const isPriorAlbumItem = () =>
+      event.albumId !== undefined &&
+      store.messageAlbum(
+        chat,
+        event.albumId,
+        migratedFrom ?? '',
+        incognitoThreadId,
+      )[0]?.seq !== stored.seq;
+    const allowlisted = this.#auth.isAllowlisted(chat);
+    const { triggered, reason } =
+      event.chatKind === 'dm' && isPriorAlbumItem()
+        ? { triggered: false, reason: 'not-addressed' as const }
+        : decideTrigger(
+            event,
+            owner,
+            allowlisted,
+            adapter.capabilities.ownerReplyTriggers,
+          );
+    if (
+      !triggered &&
+      reason === 'not-addressed' &&
+      event.chatKind !== 'dm' &&
+      incognitoThreadId === undefined &&
+      (!replyId || message.replyTo) &&
+      !this.#isStopping() &&
+      !this.#removingPlatform(adapter.id) &&
+      !this.#removingAgentRoute(chat) &&
+      shouldTrigger(
+        { ...event, mentionsBot: true },
+        owner,
+        allowlisted,
+        adapter.capabilities.ownerReplyTriggers,
+      ) &&
+      !isPriorAlbumItem()
+    )
+      this.#tasks.collectContext(chat, {
+        message: { ...message, at: message.at ?? stored.recordedAt ?? at },
+        receivedAt: at,
+        seq: stored.seq,
+      });
     await this.#hooks.emit('trigger.decided', {
       chat,
       message,
@@ -1390,7 +1430,7 @@ export class Gateway {
         this.#tasks.dispatch(
           adapter,
           chat,
-          { message, seq: stored.seq, incognitoThreadId },
+          { message, seq: stored.seq, incognitoThreadId, receivedAt: at },
           (taskId) => recordDecision(reason, triggered, stored.seq, taskId),
         ),
       );

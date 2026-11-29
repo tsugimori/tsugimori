@@ -60,6 +60,75 @@ const success = frame({
   usage: { input_tokens: 9, output_tokens: 1 },
 });
 
+test(
+  'Claude streams a structured reference batch while the query is active',
+  { timeout: 5_000 },
+  async () => {
+    let delivered = false;
+    let stopped = false;
+    const agent = new ClaudeAgent(
+      {
+        async *query({ prompt }) {
+          assert.notEqual(typeof prompt, 'string');
+          if (typeof prompt === 'string') return;
+          const input = prompt[Symbol.asyncIterator]();
+          assert.match(
+            JSON.stringify((await input.next()).value),
+            /reply pong/,
+          );
+          yield frame({ type: 'system', subtype: 'init', model: 'fake-model' });
+          const next = await input.next();
+          assert.equal(next.value?.client_composed, true);
+          const content = next.value?.message.content;
+          assert.equal(typeof content, 'string');
+          assert.deepEqual(
+            String(content)
+              .split('\n')
+              .map((line) => JSON.parse(line)),
+            [
+              { source: 'system', trust: 'trusted', content: 'Reference only' },
+              { source: 'message', trust: 'member', content: 'Tokyo' },
+            ],
+          );
+          const waiting = input.next();
+          yield success;
+          assert.equal((await waiting).done, true);
+        },
+      },
+      'claude',
+      null,
+    );
+    const events = await collect(
+      agent.run(request(tmpdir()), {
+        ...io,
+        async *contextSupplements(signal) {
+          yield {
+            blocks: [
+              {
+                scope: 'inline',
+                source: 'system',
+                trust: 'trusted',
+                content: 'Reference only',
+              },
+              { source: 'message', trust: 'member', content: 'Tokyo' },
+            ],
+            delivered: () => {
+              delivered = true;
+            },
+          };
+          if (!signal.aborted)
+            await new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+          stopped = true;
+        },
+      }),
+    );
+    assert.ok(delivered && stopped);
+    assert.ok(events.some((event) => event.type === 'text.final'));
+  },
+);
+
 test('Claude caches only plan quota windows and merges sparse updates independently', async () => {
   let quota: SDKRateLimitInfo;
   const agent = new ClaudeAgent(

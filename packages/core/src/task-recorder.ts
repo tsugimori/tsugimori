@@ -326,14 +326,19 @@ export class TaskRecorder {
     }
   }
 
-  supplement(messageId: string, block: ContextBlock) {
+  supplement(messageId: string, block: ContextBlock, contextOnly?: true) {
     this.newBlock(block);
-    const event = this.event({ kind: 'supplement', data: { messageId } });
+    const marker = contextOnly ? { contextOnly } : {};
+    const event = this.event({
+      kind: 'supplement',
+      data: { messageId, ...marker },
+    });
     if (event)
       this.#supplements.push({
         messageId,
         at: event.at,
         afterEventSeq: event.seq - 1,
+        ...marker,
       });
   }
 

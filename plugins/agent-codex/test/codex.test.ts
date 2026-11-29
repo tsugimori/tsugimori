@@ -63,6 +63,7 @@ import { createInterface } from 'node:readline';
 const write = (message) => process.stdout.write(JSON.stringify(message) + '\n');
 const threads = new Map();
 const approvals = new Map();
+const steering = new Map();
 let next = 0;
 let initialized = false;
 let quotaReads = 0;
@@ -269,6 +270,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       setTimeout(() => answer({ turn: { id: turnId, status: 'inProgress' } }), 30);
       continue;
     }
+    if (input === 'steer') {
+      steering.set(threadId, { turnId, finish });
+      answer({ turn: { id: turnId, status: 'inProgress' } });
+      continue;
+    }
     if (input === 'auto compact') compact(800);
     if (input === 'async compact') compact(260000);
     if (input === 'native compact') compact(405000);
@@ -311,6 +317,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       finish();
       answer({ turn: { id: turnId, status: 'inProgress' } });
     }
+  } else if (method === 'turn/steer') {
+    const { turnId, finish } = steering.get(params.threadId);
+    assert.equal(params.expectedTurnId, turnId);
+    assert.deepEqual(params.input[0].text.split('\n').map(JSON.parse), [
+      { source: 'system', trust: 'trusted', content: 'Reference only' },
+      { source: 'message', trust: 'member', content: 'Tokyo' },
+    ]);
+    steering.delete(params.threadId);
+    answer({ turnId });
+    finish();
   } else if (method === 'turn/interrupt') {
     process.send?.('interrupted');
     answer({});
@@ -356,6 +372,54 @@ function request(
     resumeSessionId,
   };
 }
+
+test(
+  'Codex steers an active turn with a structured reference batch',
+  { timeout: 5_000 },
+  async (t) => {
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn: (_command, _args, options) =>
+          spawn(
+            process.execPath,
+            ['--input-type=module', '--eval', fakeServer],
+            options,
+          ),
+      },
+      'codex',
+    );
+    t.after(() => agent.stop());
+    let delivered = false;
+    const events = await collect(
+      agent.run(request('steer'), {
+        ...io,
+        async *contextSupplements() {
+          yield {
+            blocks: [
+              {
+                scope: 'inline',
+                source: 'system',
+                trust: 'trusted',
+                content: 'Reference only',
+              },
+              { source: 'message', trust: 'member', content: 'Tokyo' },
+            ],
+            delivered: () => {
+              delivered = true;
+            },
+          };
+        },
+      }),
+    );
+    assert.equal(delivered, true);
+    assert.ok(
+      events.some(
+        (event) => event.type === 'text.final' && event.text === 'pong',
+      ),
+    );
+  },
+);
 
 test(
   'applies model, effort and service tier to Codex threads and restores native defaults on resume',

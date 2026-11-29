@@ -20,6 +20,7 @@ import {
   defaultCompactAt,
   definePlugin,
   imageLimits,
+  renderTurnContext,
   ToolFailure,
   toolWireName,
   webFetchToolName,
@@ -106,6 +107,7 @@ const effortOrder = [
 ];
 
 export class CodexAgent implements AgentConnector {
+  readonly acceptsSupplements = true;
   readonly capabilities = { webSearch: 'native' } as const;
   readonly id: string;
   readonly imageLimits: ImageLimits;
@@ -824,6 +826,8 @@ export class CodexAgent implements AgentConnector {
     listeners.set(threadId, frames.push);
     let turnId: string | undefined;
     let complete = false;
+    const steering = new AbortController();
+    let steer: Promise<void> | undefined;
     let interruption: Promise<unknown> | undefined;
     const interrupt = () => {
       if (turnId && !complete && !server.signal.aborted) {
@@ -888,6 +892,39 @@ export class CodexAgent implements AgentConnector {
         throw new Error('Codex returned an invalid turn ID');
       turnId = id;
       signal.throwIfAborted();
+      if (io.contextSupplements) {
+        const steerSignal = AbortSignal.any([signal, steering.signal]);
+        const batches = io.contextSupplements(steerSignal);
+        steer = (async () => {
+          for await (const batch of batches) {
+            if (steerSignal.aborted) break;
+            await server.request(
+              'turn/steer',
+              {
+                threadId,
+                expectedTurnId: id,
+                input: [
+                  {
+                    type: 'text',
+                    text: renderTurnContext(batch.blocks, () => true),
+                    text_elements: [],
+                  },
+                ],
+              },
+              5_000,
+              { failOnTimeout: false },
+            );
+            batch.delivered();
+          }
+        })().catch((error: unknown) => {
+          // The turn may complete before the RPC reaches it. Core can retry the batch.
+          if (!steerSignal.aborted)
+            debug(
+              'Codex could not steer an active turn (%s)',
+              error instanceof RpcError ? error.code : 'transport',
+            );
+        });
+      }
       yield { type: 'sessionId', sessionId: stamp + threadId };
       const turn = asRecord(started.turn);
       const activeModel =
@@ -911,6 +948,8 @@ export class CodexAgent implements AgentConnector {
           const turn = asRecord(frame.params.turn);
           if (turn.id !== turnId) continue;
           complete = true;
+          steering.abort();
+          await steer;
           if (turn.status !== 'completed') {
             const {
               additionalDetails,
@@ -1009,10 +1048,12 @@ export class CodexAgent implements AgentConnector {
         }
       }
     } finally {
+      steering.abort();
       request.signal.removeEventListener('abort', interrupt);
       interrupt();
       listeners.delete(threadId);
       await interruption;
+      await steer;
       if (request.ephemeral || request.forkSessionId) {
         if (!server.signal.aborted) {
           try {

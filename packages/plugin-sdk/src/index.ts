@@ -427,8 +427,8 @@ export interface PlatformAdapter {
 export interface ContextBlock {
   content: string;
   message?: ContextMessage;
-  /** Trusted instructions without a scope are treated as stable. */
-  scope?: 'stable' | 'turn';
+  /** Trusted instructions default to stable. Inline instructions stay next to their context. */
+  scope?: 'inline' | 'stable' | 'turn';
   source: 'system' | 'rule' | 'summary' | 'message' | 'tool' | 'external';
   trust: 'trusted' | 'owner' | 'member' | 'untrusted';
 }
@@ -438,7 +438,10 @@ export function isTrustedInstruction({ source, trust }: ContextBlock) {
 }
 
 export function isStableInstruction(block: ContextBlock) {
-  return isTrustedInstruction(block) && block.scope !== 'turn';
+  return (
+    isTrustedInstruction(block) &&
+    (block.scope === undefined || block.scope === 'stable')
+  );
 }
 
 export function renderContextLine({
@@ -462,7 +465,7 @@ export function renderTurnContext(
   const instructions: string[] = [];
   for (const block of blocks) {
     const turn = block.scope === 'turn' && isTrustedInstruction(block);
-    if (!turn && !include(block)) continue;
+    if (!turn && block.scope !== 'inline' && !include(block)) continue;
     // Keep literal delimiters in context data inside their JSON strings.
     const line = renderContextLine(block).replaceAll(
       /<(?=\/?trusted_turn_instructions>)/g,
@@ -689,7 +692,14 @@ export interface AgentRequest {
   workdir: string;
 }
 
+export interface ContextSupplement {
+  blocks: readonly ContextBlock[];
+  /** Confirm that these blocks were handed to the active turn. */
+  delivered(): void;
+}
+
 export interface AgentIO {
+  contextSupplements?(signal: AbortSignal): AsyncIterable<ContextSupplement>;
   reportCompaction?(event: AgentCompactionEvent): void;
   reportToolDenial?(callId: string): void;
   requestApproval(
@@ -818,6 +828,8 @@ export interface AgentConnector {
     tools: readonly ToolDefinition[],
     web?: AgentWebPolicy,
   ): boolean;
+  /** The connector reads context batches while a turn is active. */
+  acceptsSupplements?: boolean;
   capabilities?: { webSearch?: 'native' };
   compact?(request: AgentCompactRequest): Promise<AgentCompactResult>;
   /** Describe locally known defaults for the gateway to cache on startup and reload. */

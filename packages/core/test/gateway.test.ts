@@ -7,6 +7,7 @@ import type {
   ApprovalFeedback,
   ApprovalReaction,
   ChoiceUpdate,
+  ContextBlock,
   ImageLimits,
   InboundMessage,
   OutboundMessage,
@@ -137,6 +138,7 @@ async function fixture(
   run: AgentConnector['run'],
   enableAgent = true,
   options: {
+    acceptsSupplements?: boolean;
     agentOptions?: Config['agents'][number]['options'];
     agentSettings?(id: string): AgentConnector['settings'];
     compact?: AgentConnector['compact'];
@@ -150,6 +152,7 @@ async function fixture(
     imageLimits?: ImageLimits;
     listModels?: AgentConnector['listModels'];
     locale?: 'en' | 'zh-TW';
+    now?: () => number;
     onScopedTool?: (args: unknown, userId: string) => void;
     outboundPush?: PlatformCapabilities['outboundPush'];
     platformKind?: string;
@@ -193,6 +196,7 @@ async function fixture(
       adapters: { [platformKind]: () => platform.platform },
       agents: {
         fake: ({ id }) => ({
+          acceptsSupplements: options.acceptsSupplements,
           id,
           kind: 'fake',
           loop: 'external',
@@ -248,6 +252,7 @@ async function fixture(
   ]);
   const logs: Parameters<Logger>[0][] = [];
   const gateway = new Gateway({
+    now: options.now,
     store,
     workspace,
     registry,
@@ -3296,6 +3301,635 @@ test(
     assert.deepEqual(inputs.at(-1), ['next turn']);
   },
 );
+
+test(
+  'running group task batches reference context and keeps the source principal',
+  { timeout: 5_000 },
+  async (t) => {
+    const entered = Promise.withResolvers<void>();
+    const batchReady = Promise.withResolvers<void>();
+    const nextBatchReady = Promise.withResolvers<void>();
+    const batches: (readonly ContextBlock[])[] = [];
+    const principals: string[] = [];
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        assert.ok(io.contextSupplements);
+        entered.resolve();
+        await batchReady.promise;
+        for await (const batch of io.contextSupplements(request.signal)) {
+          batches.push(batch.blocks);
+          batch.delivered();
+          if (batches.length === 2) break;
+          await nextBatchReady.promise;
+        }
+        await request.tools
+          .find(({ name }) => name === 'scoped_tool')!
+          .run({ id: 'reference' });
+        yield { type: 'text.final', text: 'Weather for Tokyo' };
+      },
+      true,
+      {
+        acceptsSupplements: true,
+        onScopedTool: (_, userId) => principals.push(userId),
+      },
+    );
+    const group = { chatKind: 'supergroup' } as const;
+    await f.platform.emit(inbound('allow', '/allow', group));
+    f.store.insertGrant({
+      ...chat,
+      id: 'group-context-grant',
+      action: 'test.use',
+      scope: { type: 'project', id: 'reference' },
+      mode: 'always',
+      grantedTo: 'asker',
+      grantedBy: 'owner',
+      createdAt: Date.now(),
+      revokedAt: null,
+      consumedAt: null,
+    });
+    await f.platform.emit(
+      inbound('source', 'Weather tomorrow?', {
+        ...group,
+        userId: 'asker',
+        mentionsBot: true,
+      }),
+    );
+    await entered.promise;
+    await f.platform.emit(
+      inbound('tokyo', 'Tokyo', { ...group, userId: 'asker', at: 123 }),
+    );
+    await f.platform.emit(
+      inbound('time', 'Afternoon', {
+        ...group,
+        userId: 'member',
+        userDisplay: 'Another member',
+      }),
+    );
+    await f.platform.emit(
+      inbound('units', 'Celsius', { ...group, replyTo: { id: 'source' } }),
+    );
+    await f.platform.emit(
+      inbound('time', 'Edited', { ...group, userId: 'member', edited: true }),
+    );
+    assert.equal(f.platform.sent.length, 1);
+    batchReady.resolve();
+    await until(t, () => batches.length === 1);
+    await f.platform.emit(
+      inbound('time', 'Edited again', {
+        ...group,
+        userId: 'member',
+        edited: true,
+      }),
+    );
+    await f.platform.emit(
+      inbound('units', '/incognito Private edit', { ...group, edited: true }),
+    );
+    await f.platform.emit(
+      inbound('later', 'Local time', { ...group, userId: 'member' }),
+    );
+    nextBatchReady.resolve();
+    await f.gateway.idle();
+
+    assert.deepEqual(
+      batches.map((blocks) =>
+        blocks.map(({ source, trust }) => [source, trust]),
+      ),
+      [
+        [
+          ['system', 'trusted'],
+          ['message', 'member'],
+          ['message', 'member'],
+          ['message', 'owner'],
+          ['message', 'member'],
+        ],
+        [
+          ['system', 'trusted'],
+          ['message', 'member'],
+          ['message', 'member'],
+        ],
+      ],
+    );
+    const [header, tokyo, time, units, edit] = batches[0]!;
+    assert.match(header!.content, /Do not reply to them separately/);
+    assert.match(header!.content, /replaces the earlier text/);
+    assert.equal(tokyo!.content, 'Tokyo');
+    assert.equal(tokyo!.message?.id, 'tokyo');
+    assert.equal(tokyo!.message?.at, 123);
+    assert.equal(time!.content, 'Afternoon');
+    assert.deepEqual(time!.message?.sender, {
+      id: 'member',
+      name: 'Another member',
+    });
+    assert.equal(units!.message?.replyTo?.id, 'source');
+    assert.equal(edit!.message?.id, 'time');
+    assert.equal(edit!.content, 'Edited');
+    const [nextHeader, nextEdit, later] = batches[1]!;
+    assert.match(nextHeader!.content, /replaces the earlier text/);
+    assert.equal(nextEdit!.message?.id, 'time');
+    assert.equal(nextEdit!.content, 'Edited again');
+    assert.equal(later!.message?.id, 'later');
+    assert.deepEqual(principals, ['asker']);
+    assert.equal(f.platform.sent.at(-1)?.text, 'Weather for Tokyo');
+    const [task] = f.store.listChatTasks(chat);
+    assert.deepEqual(
+      f.store
+        .getTaskExecution(task!.id)
+        ?.supplements.map(({ messageId, contextOnly }) => [
+          messageId,
+          contextOnly,
+        ]),
+      [
+        ['tokyo', true],
+        ['time', true],
+        ['units', true],
+        ['time', true],
+        ['time', true],
+        ['later', true],
+      ],
+    );
+  },
+);
+
+for (const chatKind of ['group', 'dm'] as const) {
+  test(
+    `a source edit reaches the active ${chatKind} task as context`,
+    { timeout: 5_000 },
+    async (t) => {
+      const entered = Promise.withResolvers<void>();
+      const batches: (readonly ContextBlock[])[] = [];
+      const f = await fixture(
+        t,
+        async function* (request, io) {
+          assert.equal(request.context.at(-1)?.content, 'Weather today?');
+          assert.ok(io.contextSupplements);
+          entered.resolve();
+          for await (const batch of io.contextSupplements(request.signal)) {
+            batches.push(batch.blocks);
+            batch.delivered();
+            break;
+          }
+          yield { type: 'text.final', text: 'Weather tomorrow' };
+        },
+        true,
+        { acceptsSupplements: true },
+      );
+      const source = { chatKind, mentionsBot: true, at: 123 };
+      await f.platform.emit(inbound('source', 'Weather today?', source));
+      await entered.promise;
+      await f.platform.emit(
+        inbound('source', 'Weather tomorrow?', { ...source, edited: true }),
+      );
+      await f.gateway.idle();
+
+      assert.equal(batches.length, 1);
+      const [header, edit] = batches[0]!;
+      assert.equal(batches[0]!.length, 2);
+      assert.equal(header?.trust, 'trusted');
+      assert.match(header!.content, /replaces the earlier text/);
+      assert.deepEqual(
+        [
+          edit?.source,
+          edit?.trust,
+          edit?.message?.id,
+          edit?.message?.at,
+          edit?.content,
+        ],
+        ['message', 'owner', 'source', 123, 'Weather tomorrow?'],
+      );
+      assert.deepEqual(
+        f.platform.sent.map(({ text, replyTo }) => [text, replyTo]),
+        [['Weather tomorrow', 'source']],
+      );
+      const tasks = f.store.listChatTasks(chat);
+      assert.equal(tasks.length, 1);
+      assert.deepEqual(
+        f.store
+          .getTaskExecution(tasks[0]!.id)
+          ?.supplements.map(({ messageId, contextOnly }) => [
+            messageId,
+            contextOnly,
+          ]),
+        [['source', true]],
+      );
+      const decision = f.trace.recent
+        .filter(({ name }) => name === 'trigger.decided')
+        .at(-1);
+      assert.equal(decision?.attrs.reason, 'duplicate');
+      assert.equal(decision?.attrs.triggered, false);
+    },
+  );
+}
+
+for (const cutoff of ['outbound', 'time'] as const) {
+  test(
+    `group context ends at the ${cutoff} cutoff and excludes unrelated messages`,
+    { timeout: 5_000 },
+    async (t) => {
+      let now = 10_000;
+      const entered = Promise.withResolvers<void>();
+      const progressed = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const batches: (readonly ContextBlock[])[] = [];
+      const f = await fixture(
+        t,
+        async function* (request, io) {
+          if (request.context.at(-1)?.content !== 'Question') return;
+          assert.ok(io.contextSupplements);
+          await request.tools
+            .find(({ name }) => name === 'send.reaction')!
+            .run({ emoji: '👍' });
+          entered.resolve();
+          for await (const batch of io.contextSupplements(request.signal)) {
+            batches.push(batch.blocks);
+            batch.delivered();
+            break;
+          }
+          if (cutoff === 'outbound')
+            await request.tools
+              .find(({ name }) => name === 'send.sticker')!
+              .run({ fileId: 'progress' });
+          progressed.resolve();
+          await finish.promise;
+          yield { type: 'text.final', text: 'Answer' };
+        },
+        true,
+        { acceptsSupplements: true, now: () => now },
+      );
+      f.platform.platform.capabilities.reactions = true;
+      f.platform.platform.sendReaction = async () => {};
+      f.platform.platform.capabilities.stickers = true;
+      f.platform.platform.sendSticker = async () => ({ messageId: 'progress' });
+
+      const group = { chatKind: 'group' } as const;
+      await f.platform.emit(inbound('private', '/incognito Private', group));
+      await f.gateway.idle();
+      await f.platform.emit(inbound('earlier', 'Unrelated history', group));
+      await f.platform.emit(
+        inbound('source', 'Question', { ...group, mentionsBot: true }),
+      );
+      await entered.promise;
+      await f.platform.emit(
+        inbound('earlier', 'Unrelated history edit', {
+          ...group,
+          edited: true,
+        }),
+      );
+      await f.platform.emit(
+        inbound('private', 'Private root edit', { ...group, edited: true }),
+      );
+      await f.platform.emit(
+        inbound('unallowed', 'From non-owner', {
+          ...group,
+          userId: 'stranger',
+        }),
+      );
+      await f.platform.emit(
+        inbound('elsewhere', 'Addressed elsewhere', {
+          ...group,
+          addressedToOther: true,
+        }),
+      );
+      await f.platform.emit(
+        inbound('unrelated', 'Replies elsewhere', {
+          ...group,
+          replyTo: { id: 'earlier' },
+        }),
+      );
+      await f.platform.emit(
+        inbound('incognito', 'Private reply', {
+          ...group,
+          replyTo: { id: 'private' },
+        }),
+      );
+      await f.platform.emit(
+        inbound('incognito', 'Private reply edit', { ...group, edited: true }),
+      );
+      await f.platform.emit(inbound('command', '/status', group));
+      await f.platform.emit(
+        inbound('album', 'First album item', { ...group, albumId: 'album' }),
+      );
+      await f.platform.emit(
+        inbound('album-part', 'Later album item', {
+          ...group,
+          albumId: 'album',
+        }),
+      );
+      await progressed.promise;
+      assert.deepEqual(
+        batches.flatMap((blocks) =>
+          blocks.flatMap(({ message }) => (message ? [message.id] : [])),
+        ),
+        ['album'],
+      );
+      assert.doesNotMatch(batches[0]![0]!.content, /replaces the earlier text/);
+      if (cutoff === 'time') now += 60_001;
+      await f.platform.emit(inbound('late', 'Too late', group));
+      await f.platform.emit(
+        inbound('source', 'Question edited too late', {
+          ...group,
+          edited: true,
+        }),
+      );
+      await f.platform.emit(
+        inbound('album', 'Context edited too late', { ...group, edited: true }),
+      );
+      finish.resolve();
+      await f.gateway.idle();
+      assert.equal(
+        f.store.getMessage(chat, 'source')?.text,
+        'Question edited too late',
+      );
+      assert.equal(
+        f.store.getMessage(chat, 'album')?.text,
+        'Context edited too late',
+      );
+      const task = f.store
+        .listChatTasks(chat)
+        .find(({ sourceMessageId }) => sourceMessageId === 'source')!;
+      assert.deepEqual(
+        f.store
+          .getTaskExecution(task.id)
+          ?.supplements.map(({ messageId }) => messageId),
+        ['album'],
+      );
+    },
+  );
+}
+
+for (const cap of ['messages', 'characters'] as const) {
+  test(
+    `group context counts follow-ups and edits toward the ${cap} cap`,
+    { timeout: 5_000 },
+    async (t) => {
+      let now = 10_000;
+      const entered = Promise.withResolvers<void>();
+      const firstBatch = Promise.withResolvers<void>();
+      const nextBatch = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<void>();
+      const batches: (readonly ContextBlock[])[] = [];
+      const f = await fixture(
+        t,
+        async function* (request, io) {
+          assert.ok(io.contextSupplements);
+          entered.resolve();
+          await read.promise;
+          for await (const batch of io.contextSupplements(request.signal)) {
+            batches.push(batch.blocks);
+            batch.delivered();
+            if (batches.length === 2) break;
+            firstBatch.resolve();
+            await nextBatch.promise;
+          }
+          yield { type: 'text.final', text: 'Answer' };
+        },
+        true,
+        { acceptsSupplements: true, now: () => now },
+      );
+      const group = { chatKind: 'group' } as const;
+      await f.platform.emit(
+        inbound('source', 'Question', { ...group, mentionsBot: true }),
+      );
+      await entered.promise;
+      const limit = cap === 'messages' ? 20 : 2;
+      const text = cap === 'messages' ? 'x' : 'x'.repeat(2_000);
+      await f.platform.emit(
+        inbound('source', text, { ...group, edited: true }),
+      );
+      for (let i = 0; i < limit; i++)
+        await f.platform.emit(inbound(`follow-${i}`, text, group));
+      read.resolve();
+      await firstBatch.promise;
+      assert.equal(batches[0]?.length, limit + 1);
+      assert.equal(batches[0]?.[1]?.message?.id, 'source');
+      await f.platform.emit(
+        inbound('follow-0', 'Small', { ...group, edited: true }),
+      );
+      now += 60_001;
+      nextBatch.resolve();
+      await f.gateway.idle();
+      assert.deepEqual(
+        batches[1]?.map(({ source, trust, content }) => [
+          source,
+          trust,
+          content,
+        ]),
+        [
+          [
+            'system',
+            'trusted',
+            '2 more messages were posted; use history.search if needed.',
+          ],
+        ],
+      );
+    },
+  );
+}
+
+test(
+  'oldest queued normal task gets its reference context once in the first request',
+  { timeout: 5_000 },
+  async (t) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const requests: AgentRequest[] = [];
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        requests.push(request);
+        if (requests.length === 1) {
+          assert.equal(io.contextSupplements, undefined);
+          entered.resolve();
+          await release.promise;
+        }
+        yield { type: 'sessionId', sessionId: 'native' };
+        yield { type: 'text.final', text: 'Answer' };
+      },
+      true,
+      { acceptsSupplements: true },
+    );
+    const group = { chatKind: 'group' } as const;
+    await f.platform.emit(inbound('ask', '/ask One-off', group));
+    await entered.promise;
+    await f.platform.emit(
+      inbound('first', 'First question', { ...group, mentionsBot: true }),
+    );
+    await f.platform.emit(
+      inbound('second', 'Second question', { ...group, mentionsBot: true }),
+    );
+    await f.platform.emit(inbound('follow-up', 'Tokyo', group));
+    await f.platform.emit(
+      inbound('first', 'Edited first question', { ...group, edited: true }),
+    );
+    await f.platform.emit(
+      inbound('follow-up', 'Osaka', { ...group, edited: true }),
+    );
+    release.resolve();
+    await f.gateway.idle();
+    assert.equal(requests.length, 3);
+    assert.deepEqual(
+      requests[1]!.context
+        .slice(-3)
+        .map(({ source, message }) => [source, message?.id]),
+      [
+        ['message', 'first'],
+        ['system', undefined],
+        ['message', 'follow-up'],
+      ],
+    );
+    assert.deepEqual(
+      requests[1]!.context
+        .filter(({ message }) =>
+          ['first', 'follow-up'].includes(message?.id ?? ''),
+        )
+        .map(({ content }) => content),
+      ['Edited first question', 'Osaka'],
+    );
+    const first = f.store
+      .listChatTasks(chat)
+      .find(({ sourceMessageId }) => sourceMessageId === 'first')!;
+    assert.deepEqual(
+      f.store
+        .getTaskExecution(first.id)
+        ?.supplements.map(({ messageId }) => messageId),
+      ['follow-up'],
+    );
+    assert.ok(
+      !requests[2]!.context.some(({ message }) => message?.id === 'follow-up'),
+    );
+  },
+);
+
+test(
+  'unacknowledged group context is retried inside the source task',
+  { timeout: 5_000 },
+  async (t) => {
+    const entered = Promise.withResolvers<void>();
+    const requests: AgentRequest[] = [];
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        requests.push(request);
+        if (requests.length === 1) {
+          entered.resolve();
+          assert.ok(io.contextSupplements);
+          for await (const batch of io.contextSupplements(request.signal)) {
+            assert.equal(batch.blocks.at(-1)?.content, 'Tokyo');
+            break;
+          }
+          yield { type: 'text.final', text: 'Outdated answer' };
+        } else {
+          yield { type: 'text.final', text: 'Answer for Tokyo' };
+        }
+        yield { type: 'sessionId', sessionId: 'native' };
+      },
+      true,
+      { acceptsSupplements: true },
+    );
+    const group = { chatKind: 'group' } as const;
+    await f.platform.emit(
+      inbound('source', 'Question', { ...group, mentionsBot: true }),
+    );
+    await entered.promise;
+    await f.platform.emit(inbound('follow-up', 'Tokyo', group));
+    await f.gateway.idle();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1]?.resumeSessionId, 'native');
+    assert.deepEqual(
+      f.platform.sent.map(({ replyTo, text }) => [replyTo, text]),
+      [['source', 'Answer for Tokyo']],
+    );
+    const [task] = f.store.listChatTasks(chat);
+    assert.deepEqual(
+      f.store
+        .getTaskExecution(task!.id)
+        ?.supplements.map(({ messageId, contextOnly }) => [
+          messageId,
+          contextOnly,
+        ]),
+      [['follow-up', true]],
+    );
+  },
+);
+
+for (const kind of [
+  'btw',
+  'scheduled',
+  'incognito-thread',
+  'unsupported',
+] as const) {
+  test(`group context skips ${kind} tasks`, { timeout: 5_000 }, async (t) => {
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let runs = 0;
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        if (request.context.at(-1)?.content === 'Seed') {
+          yield { type: 'text.final', text: 'Private answer' };
+          return;
+        }
+        runs++;
+        assert.equal(io.contextSupplements, undefined);
+        entered.resolve();
+        await finish.promise;
+        yield { type: 'text.final', text: 'Answer' };
+      },
+      true,
+      { acceptsSupplements: kind !== 'unsupported' },
+    );
+    const group = { chatKind: 'group' } as const;
+    if (kind === 'scheduled') {
+      await f.platform.emit(inbound('history', 'Earlier message', group));
+      const at = Date.now() + 10;
+      assert.ok(
+        f.store.createSchedule(
+          {
+            ...chat,
+            id: 'group-context-scheduled',
+            action: { kind: 'agent', prompt: 'Question' },
+            address: { chatId: chat.chatId },
+            target: { chatId: chat.chatId },
+            trigger: { kind: 'once', at },
+            nextDueAt: at,
+            status: 'active',
+            timezone: 'UTC',
+            missed: 'latest',
+            createdBy: 'owner',
+            deliveryApprovedBy: null,
+            mentions: [],
+          },
+          Infinity,
+        ),
+      );
+    } else if (kind === 'incognito-thread') {
+      await f.platform.emit(inbound('seed', '/incognito Seed', group));
+      await f.gateway.idle();
+      const privateReply = f.platform.sent.at(-1)!;
+      await f.platform.emit(
+        inbound('source', 'Question', {
+          ...group,
+          mentionsBot: true,
+          replyTo: { id: privateReply.messageId },
+        }),
+      );
+    } else {
+      await f.platform.emit(
+        inbound('source', kind === 'btw' ? '/btw Question' : 'Question', {
+          ...group,
+          mentionsBot: true,
+        }),
+      );
+    }
+    await entered.promise;
+    await f.platform.emit(inbound('follow-up', 'Tokyo', group));
+    finish.resolve();
+    await f.gateway.idle();
+    assert.equal(runs, 1);
+    const [task] = f.store.listChatTasks(chat);
+    assert.deepEqual(f.store.getTaskExecution(task!.id)?.supplements, []);
+  });
+}
 
 test(
   'tool execution requires a linked decision for each single request',

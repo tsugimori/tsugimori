@@ -63,6 +63,8 @@ Owners are identified by native platform user ID. Set `owner` by adapter ID or p
 
 The gateway resumes an existing agent session when possible, using new chat content since its previous turn. Chat overrides take precedence over approved chat workspace settings, then the agent entry, then provider defaults. Codex and Claude support changing model, thinking, and fast settings on the next turn of an existing session. Switching agents or changing an option that requires a fresh session rebuilds context from that chat's stored history.
 
+In groups, follow-ups from senders who could trigger the bot can reach an active or queued normal Codex or Claude task as reference context. An active task in a group or direct chat can also receive edits to its source message or collected follow-ups. A queued task starts with the edited text. The window lasts up to 60 seconds from the original question and closes when the task sends its first message. The 20-entry and 4,000-character limits for supplements include edits. The task record marks those entries as context-only supplements.
+
 Claude keeps workspace and platform guidance in the system prompt across chat turns. Both adapters put trusted instructions for a single turn after the conversation input in a delimited section. The recorded instruction hash measures the stable guidance.
 
 ### Agent web capabilities

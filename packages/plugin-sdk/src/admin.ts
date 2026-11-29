@@ -263,13 +263,14 @@ export interface TaskTiming {
 export interface TaskSupplement {
   afterEventSeq: number;
   at: number;
+  contextOnly?: true;
   messageId: string;
 }
 
 export type TaskEvent = { at: number; seq: number } & (
   | { data: { text: string }; kind: 'text' | 'reasoning' }
   | { data: { toolSeq: number }; kind: 'tool'; tool?: AdminToolCall }
-  | { data: { messageId: string }; kind: 'supplement' }
+  | { data: { contextOnly?: true; messageId: string }; kind: 'supplement' }
   | {
       data: {
         status?: string;

@@ -76,7 +76,7 @@ interface Round {
   address: MediaDestination;
   incognitoId?: number;
   incognitoThreadId?: number;
-  onDelivery(ids: readonly string[], error?: unknown): void;
+  onDelivery(ids: readonly string[], error?: unknown, reaction?: true): void;
   onQueued(handle: QueuedMedia, task: ToolContext): void;
   sessionCommand?: 'ask' | 'btw';
   source: string;
@@ -167,7 +167,7 @@ export function sendTools(
           onDelivery([], error);
           throw error;
         }
-        onDelivery([messageId]);
+        onDelivery([messageId], undefined, true);
         return { messageId };
       },
     });
