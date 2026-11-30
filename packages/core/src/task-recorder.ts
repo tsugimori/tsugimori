@@ -245,6 +245,15 @@ export class TaskRecorder {
     this.#output = this.#deps.redact(text);
   }
 
+  rerun(attempt: number) {
+    this.#input.length = 0;
+    this.#refs.order.length = 0;
+    this.#refs.history = {};
+    this.#refs.summary = undefined;
+    this.#refs.workspace = undefined;
+    this.event({ kind: 'rerun', data: { attempt, reason: 'source_edited' } });
+  }
+
   text(kind: TextKind, text: string) {
     if (!text || this.#closed) return;
     if (this.#agentStarted !== undefined)

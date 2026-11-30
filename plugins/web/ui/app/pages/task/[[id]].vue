@@ -454,6 +454,12 @@ useHead({
               <p v-else-if="event.kind === 'supplement'">
                 <strong>{{ m.supplement }}</strong> · {{ event.data.messageId }}
               </p>
+              <p v-else-if="event.kind === 'rerun'">
+                <strong
+                  >{{ t('Rerun', '重新執行') }} {{ event.data.attempt }}</strong
+                >
+                · {{ t('Source question edited', '原始問題已編輯') }}
+              </p>
               <p v-else-if="event.kind === 'error'" class="error-text">
                 <strong>{{ event.data.stage }} · {{ event.data.code }}</strong>
                 · {{ event.data.message }}

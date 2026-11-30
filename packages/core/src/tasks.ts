@@ -106,8 +106,10 @@ type Work = {
   acceptsContext?: boolean;
   acceptsSupplements: boolean;
   adapter: PlatformAdapter;
+  cancel: AbortController;
   chat: ChatRef;
   createdAt: number;
+  deliveredSourceRevision?: number;
   endForApproval: AbortController;
   execution?: Promise<void>;
   id: string;
@@ -116,16 +118,22 @@ type Work = {
   mediaDelivered?: boolean;
   mediaQueued?: { detail?: ToolDetail; handle: QueuedMedia }[];
   messageIds: Set<string>;
+  outboundCommitted?: boolean;
+  outboundInFlight: number;
   pendingApprovalFallback?: string;
   progress: { stage: TaskStage; startedAt: number };
   quotedAttachments: QuotedAttachmentSources;
   recorder?: TaskRecorder;
+  rerunRequested?: boolean;
   route?: { agentId: string; model: string };
   sessionId?: string;
   sessionScopeChatId?: string | null;
   sessionScopeModel?: string;
   sessionValid: boolean;
   sideQuestionFallback?: boolean;
+  sourceEdit?: { retryAt: number; revision: number };
+  sourceReruns: number;
+  sourceTimer?: NodeJS.Timeout;
   stickerCandidates?: InboundAttachment[];
   stopExec?: Promise<void>;
   supplements: Supplements;
@@ -154,6 +162,8 @@ type ApprovalAnswer =
   | 'timeout';
 
 const contextWindowMs = 60_000;
+const sourceEditDelayMs = 1_500;
+const sourceRerunLimit = 2;
 
 function chatKey({ adapterId, chatId }: ChatRef) {
   return JSON.stringify([adapterId, chatId]);
@@ -390,8 +400,11 @@ export class Tasks {
       createdAt,
       id: randomUUID(),
       abort: new AbortController(),
+      cancel: new AbortController(),
       endForApproval: new AbortController(),
       messageIds: new Set([messageId]),
+      outboundInFlight: 0,
+      sourceReruns: 0,
       supplements: new Supplements(
         collectsContext && receivedAt !== undefined
           ? receivedAt + contextWindowMs
@@ -459,9 +472,28 @@ export class Tasks {
               work.chat.chatId === chat.chatId &&
               work.supplements.contextDeadline !== undefined,
           );
-    if (!work || work.abort.signal.aborted) return;
+    if (!work || work.cancel.signal.aborted) return;
     const { messageIds, supplements } = work;
     const { contextDeadline } = supplements;
+    const { edited, replyTo, migratedFromChatId } = input.message;
+    const isSourceEdit = edited && input.seq === work.input.seq;
+    if (isSourceEdit) {
+      // A queued task reads the latest question from storage during assembly.
+      const revision = input.revision ?? 0;
+      if (
+        !work.execution ||
+        revision <=
+          (work.sourceEdit?.revision ?? work.deliveredSourceRevision ?? 0)
+      )
+        return;
+      work.sourceEdit = {
+        revision,
+        retryAt: performance.now() + sourceEditDelayMs,
+      };
+      this.#scheduleSourceCheck(work);
+    }
+    if (work.abort.signal.aborted && (isSourceEdit || !work.rerunRequested))
+      return;
     if (
       contextDeadline === undefined ||
       input.receivedAt < contextDeadline - contextWindowMs ||
@@ -472,12 +504,8 @@ export class Tasks {
       )
     )
       return;
-    const { edited, replyTo, migratedFromChatId } = input.message;
     if (edited) {
-      if (input.seq === work.input.seq) {
-        // A queued task reads its source text from storage when assembling context.
-        if (!work.execution) return;
-      } else if (!supplements.hasContextMessage(input.seq)) return;
+      if (!isSourceEdit && !supplements.hasContextMessage(input.seq)) return;
     } else if (
       input.seq <= work.input.seq ||
       (replyTo &&
@@ -486,6 +514,58 @@ export class Tasks {
     )
       return;
     supplements.pushContext(input, edited === true && !work.execution);
+  }
+
+  #sourceNeedsRerun(work: Work) {
+    return (
+      !work.abort.signal.aborted &&
+      !work.outboundCommitted &&
+      !work.outboundInFlight &&
+      work.sourceReruns < sourceRerunLimit &&
+      work.deliveredSourceRevision !== undefined &&
+      (work.sourceEdit?.revision ?? 0) > work.deliveredSourceRevision
+    );
+  }
+
+  #scheduleSourceCheck(work: Work) {
+    clearTimeout(work.sourceTimer);
+    if (this.#sourceNeedsRerun(work))
+      work.sourceTimer = setTimeout(
+        () => this.#restartIfEdited(work),
+        Math.max(0, work.sourceEdit!.retryAt - performance.now()),
+      );
+  }
+
+  #restartIfEdited(work: Work) {
+    if (!this.#sourceNeedsRerun(work)) return;
+    clearTimeout(work.sourceTimer);
+    work.rerunRequested = true;
+    const { store } = this.#deps;
+    if (store.getTask(work.id)?.status === 'sending')
+      store.updateTask(work.id, { status: 'running' });
+    this.#abortAttempt(work);
+  }
+
+  #abortAttempt(work: Work) {
+    const { store, log } = this.#deps;
+    for (const approval of store.listPendingApprovals(
+      store.resolveChat(work.chat),
+    ))
+      if (approval.taskId === work.id)
+        store.cancelApproval(approval.id, Date.now());
+    work.abort.abort();
+    work.stopExec = this.#deps.stopExec(work.chat, work.id).catch(() =>
+      log({
+        level: 'error',
+        event: 'task.exec_stop_failed',
+        taskId: work.id,
+      }),
+    );
+  }
+
+  #cancel(work: Work) {
+    work.cancel.abort();
+    work.abort.abort();
   }
 
   activeRecordRefs(): readonly ActiveTaskRefs[] {
@@ -512,7 +592,7 @@ export class Tasks {
         running.input.incognitoThreadId === undefined &&
         running.incognitoId !== incognitoId
       )
-        running.abort.abort();
+        this.#cancel(running);
     const previous = this.#queues.get(oldKey);
     if (!previous) return;
     const tail = Promise.all([previous, this.#queues.get(key)]).then(() => {
@@ -522,30 +602,28 @@ export class Tasks {
   }
 
   stop(chat: ChatRef, userId: string) {
-    const { log, store, trace } = this.#deps;
+    const { store, trace } = this.#deps;
     const key = chatKey(store.resolveChat(chat));
     const running =
       this.#running.get(key) ??
       [...this.#running.values()].find(
         (work) => chatKey(store.resolveChat(work.chat)) === key,
       );
-    if (!running || running.abort.signal.aborted) return;
+    if (
+      !running ||
+      running.cancel.signal.aborted ||
+      (running.abort.signal.aborted && !running.rerunRequested)
+    )
+      return;
     const status = store.getTask(running.id)?.status;
-    if (status !== 'queued' && status !== 'running') return;
-    for (const [id, approval] of this.#approvals)
-      if (approval.work === running) store.cancelApproval(id, Date.now());
-    running.abort.abort();
+    if (status !== 'queued' && status !== 'running' && !running.rerunRequested)
+      return;
+    if (!running.rerunRequested) this.#abortAttempt(running);
+    this.#cancel(running);
     store.updateTask(running.id, {
       status: 'cancelled',
       finishedAt: Date.now(),
     });
-    running.stopExec = this.#deps.stopExec(running.chat, running.id).catch(() =>
-      log({
-        level: 'error',
-        event: 'task.exec_stop_failed',
-        taskId: running.id,
-      }),
-    );
     trace.record('task.stopped', {
       taskId: running.id,
       userIdHash: createHash('sha256').update(userId).digest('hex'),
@@ -566,7 +644,7 @@ export class Tasks {
         store.getTask(work.id)?.sourceChatId === (sourceChatId ?? null) &&
         work.messageIds.has(messageId)
       ) {
-        work.abort.abort();
+        this.#cancel(work);
       }
     }
   }
@@ -600,7 +678,7 @@ export class Tasks {
           !work.route &&
           this.route(work.chat).agentId === removeAgent)
       ) {
-        work.abort.abort();
+        this.#cancel(work);
         if (work.execution) active.push(work.execution);
       }
     }
@@ -670,7 +748,70 @@ export class Tasks {
   }
 
   async #execute(work: Work) {
-    const { store, auth, runtime, log, toolDetails, workspace } = this.#deps;
+    const { store, log, runtime, toolDetails, workspace } = this.#deps;
+    const { id } = work;
+    const recorder = new TaskRecorder(
+      { store, log, redact: toolDetails.redactor(), taskId: id, workspace },
+      Math.max(0, work.progress.startedAt - work.createdAt),
+    );
+    work.recorder = recorder;
+    let outcome: TaskOutcome;
+    try {
+      for (;;) {
+        outcome = await this.#attempt(work, recorder);
+        if (!work.rerunRequested) break;
+        const { signal } = work.cancel;
+        while (!signal.aborted) {
+          const remaining = work.sourceEdit!.retryAt - performance.now();
+          if (remaining <= 0) break;
+          await delay(remaining, undefined, { signal }).catch(
+            (error: unknown) => {
+              if (!signal.aborted) throw error;
+            },
+          );
+        }
+        if (signal.aborted) {
+          store.updateTask(id, { status: 'cancelled', finishedAt: Date.now() });
+          outcome = { kind: 'cancelled' };
+          break;
+        }
+        recorder.rerun(++work.sourceReruns);
+        work.abort = new AbortController();
+        work.endForApproval = new AbortController();
+        work.pendingApprovalFallback = undefined;
+        work.rerunRequested = false;
+        work.stopExec = undefined;
+        work.quotedAttachments.clear();
+        work.temporaryAttachments.clear();
+        work.supplements.restartContext(work.input.seq);
+        work.progress.stage = 'preparing';
+      }
+      recorder.finish(outcome);
+    } finally {
+      clearTimeout(work.sourceTimer);
+      const { workdir } = work;
+      if (workdir && !runtime.disabled('workspace.record')) {
+        work.progress.stage = 'recording';
+        try {
+          await this.#deps.trace.span(
+            'workspace.record',
+            { ...work.chat, taskId: id },
+            () => recordWorkspace(workdir, work.input.message.userId),
+          );
+        } catch (error) {
+          log({
+            level: 'error',
+            event: 'workspace.record_failed',
+            taskId: id,
+            error: describeError(error),
+          });
+        }
+      }
+    }
+  }
+
+  async #attempt(work: Work, recorder: TaskRecorder): Promise<TaskOutcome> {
+    const { store, auth, runtime, log, toolDetails } = this.#deps;
     const { adapter, input, abort, id } = work;
     const { incognitoThreadId, message } = input;
     const ephemeral =
@@ -682,11 +823,6 @@ export class Tasks {
     const finish = (status: TaskRecord['status']) =>
       store.updateTask(id, { status, finishedAt: Date.now() });
     const redactor = toolDetails.redactor();
-    const recorder = new TaskRecorder(
-      { store, log, redact: redactor, taskId: id, workspace },
-      Math.max(0, work.progress.startedAt - work.createdAt),
-    );
-    work.recorder = recorder;
     let outcome: TaskOutcome = { kind: 'cancelled' };
     let ranAgent = false;
     let delivered = false;
@@ -706,7 +842,7 @@ export class Tasks {
         )
       ) {
         finish('cancelled');
-        return;
+        return outcome;
       }
       const owner = auth.isOwner({
         adapterId: chat.adapterId,
@@ -730,7 +866,7 @@ export class Tasks {
               )
       ) {
         finish('cancelled');
-        return;
+        return outcome;
       }
       const route = this.route(chat, current);
       const { selected } = route;
@@ -738,6 +874,11 @@ export class Tasks {
       const model = selected
         ? (input.scheduled?.model ?? route.model.value ?? 'default')
         : null;
+      if (
+        work.route?.agentId !== selected?.agent.id ||
+        work.route?.model !== model
+      )
+        work.sessionId = undefined;
       work.route =
         selected && model !== null
           ? { agentId: selected.agent.id, model }
@@ -746,7 +887,7 @@ export class Tasks {
         agentId: work.route?.agentId ?? null,
         model,
         status: 'running',
-        startedAt: Date.now(),
+        ...(!work.sourceReruns && { startedAt: Date.now() }),
       });
       if (adapter.typing) {
         this.#deps.trace.span('outbound.typing', { ...chat, taskId: id }, () =>
@@ -773,7 +914,7 @@ export class Tasks {
             ),
           );
         } else finish('completed');
-        return;
+        return outcome;
       }
       const levels =
         current?.thinking || route.thinking.value !== undefined
@@ -806,13 +947,12 @@ export class Tasks {
         abort.signal.throwIfAborted();
         await this.#deliver(work, reply(message, text));
         outcome = { kind: 'delivered' };
-        return;
+        return outcome;
       }
 
       ranAgent = true;
       work.progress.stage = 'context';
       const result = await this.#run(work, selected.agent, settings, recorder);
-      recorder.output(result.text);
       work.acceptsSupplements = false;
       abort.signal.throwIfAborted();
       const reason = silentReason(result.text, redactor);
@@ -866,9 +1006,12 @@ export class Tasks {
         await this.#deps.trace.flush().catch(() => {
           log({ level: 'error', event: 'trace.flush_failed', taskId: id });
         });
+        this.#restartIfEdited(work);
         abort.signal.throwIfAborted();
         finish('completed');
       }
+
+      recorder.output(result.text);
 
       if (!ephemeral && sameIncognitoWindow()) {
         if (
@@ -900,6 +1043,8 @@ export class Tasks {
           workdir: result.workdir,
         });
     } catch (error) {
+      this.#restartIfEdited(work);
+      if (work.rerunRequested) return { kind: 'cancelled' };
       const stage = work.progress.stage;
       outcome.kind =
         abort.signal.aborted && !(error instanceof DeliveryError)
@@ -942,6 +1087,7 @@ export class Tasks {
         });
       }
     } finally {
+      work.deliveredSourceRevision = undefined;
       activity.abort();
       if (work.stopExec) await work.stopExec;
       this.#settleMedia(
@@ -961,26 +1107,9 @@ export class Tasks {
           });
         }
       }
-      recorder.finish(outcome);
-      if (work.workdir && !runtime.disabled('workspace.record')) {
-        work.progress.stage = 'recording';
-        try {
-          await this.#deps.trace.span(
-            'workspace.record',
-            { ...work.chat, taskId: id },
-            () => recordWorkspace(work.workdir!, message.userId),
-          );
-        } catch (error) {
-          log({
-            level: 'error',
-            event: 'workspace.record_failed',
-            taskId: id,
-            error: describeError(error),
-          });
-        }
-      }
       work.acceptsSupplements = false;
     }
+    return outcome;
   }
 
   #settleMedia(work: Work, parts: readonly SendPart[], error?: unknown) {
@@ -1013,6 +1142,18 @@ export class Tasks {
     work.recorder?.delivery(work.adapter.id, ids, error);
   }
 
+  #beforeDelivery(work: Work, signal: AbortSignal) {
+    signal.throwIfAborted();
+    this.#restartIfEdited(work);
+    signal.throwIfAborted();
+    work.outboundInFlight++;
+    return (committed: boolean) => {
+      work.outboundInFlight--;
+      work.outboundCommitted ||= committed;
+      this.#scheduleSourceCheck(work);
+    };
+  }
+
   async #deliver(work: Work, message: OutboundMessage, finalReply = false) {
     work.progress.stage = 'delivery';
     const timed = work.recorder?.timing('deliveryMs');
@@ -1020,14 +1161,16 @@ export class Tasks {
     try {
       const { outbound } = this.#deps;
       const send = finalReply ? outbound.sendFinal : outbound.send;
+      const { signal } = work.abort;
       return await send.call(outbound, work.adapter, message, {
+        beforeDelivery: () => this.#beforeDelivery(work, signal),
         incognitoId: work.incognitoId,
         incognitoThreadId: work.input.incognitoThreadId,
         taskId: work.id,
         scheduled: work.input.scheduled !== undefined,
         sessionCommand: work.input.sessionCommand?.mode,
         threadReplyTo: work.input.message.messageId,
-        signal: work.abort.signal,
+        signal,
         media: work.mediaQueued?.map(({ handle }) => handle),
         onParts: (parts, error) => this.#settleMedia(work, parts, error),
         onDelivery: (ids, error) => {
@@ -1036,7 +1179,8 @@ export class Tasks {
         },
       });
     } catch (error) {
-      if (!recorded) work.recorder?.delivery(work.adapter.id, [], error);
+      if (!recorded && !work.rerunRequested)
+        work.recorder?.delivery(work.adapter.id, [], error);
       throw error;
     } finally {
       timed?.();
@@ -1078,6 +1222,7 @@ export class Tasks {
     const { store, context, toolDetails } = this.#deps;
     const scheduled = work?.input.scheduled;
     const message = work?.input.message;
+    const signal = work?.abort.signal;
     return [
       ...this.#deps.tools.filter(
         ({ name }) =>
@@ -1095,18 +1240,21 @@ export class Tasks {
         ? sendTools(
             { ...this.#deps, workdir: (chat) => context.workdir(chat) },
             adapter,
-            work && message
+            work && message && signal
               ? {
                   address: scheduled?.target ?? reply(message, ''),
+                  beforeDelivery: () => this.#beforeDelivery(work, signal),
                   source: message.messageId,
                   incognitoId: work.incognitoId,
                   incognitoThreadId: work.input.incognitoThreadId,
                   sessionCommand: work.input.sessionCommand?.mode,
                   onDelivery: (ids, error, reaction) => {
+                    if (signal.aborted) return;
                     this.#recordDelivery(work, ids, error, reaction);
                     work.mediaDelivered ||= ids.length > 0;
                   },
                   onQueued: (handle, task) => {
+                    if (signal.aborted) return;
                     (work.mediaQueued ??= []).push({
                       handle,
                       detail: toolDetails.invocation(task),
@@ -1308,13 +1456,24 @@ export class Tasks {
             store.getChat(chat)?.sessionAgentId ?? agent.id,
           )
         : undefined;
-    const storedSession =
+    const committedSession =
       !input.scheduled &&
       previousSession?.agentId === agent.id &&
       (agent.settings?.perTurn?.includes('model') ||
         previousSession.model === model)
         ? previousSession
         : undefined;
+    // Keep the pre-task cursor when resuming the interrupted native turn.
+    const storedSession =
+      work.sourceReruns && work.sessionValid && work.sessionId
+        ? {
+            sessionId: work.sessionId,
+            scopeChatId: work.sessionScopeChatId,
+            model: work.sessionScopeModel ?? model,
+            throughSeq: committedSession?.throughSeq ?? input.seq - 1,
+            seenAfter: committedSession?.seenAfter ?? [],
+          }
+        : committedSession;
     const compatibleSession =
       storedSession &&
       agent.acceptsSession?.(storedSession.sessionId, definitions, web) !==
@@ -1376,8 +1535,13 @@ export class Tasks {
           ...(ephemeral && { history: 'none' }),
           incognitoId,
           incognitoThreadId,
-          afterSeq: (forkSessionId ? compatibleSession : session)?.throughSeq,
-          skipSeq: session?.seenAfter,
+          afterSeq:
+            work.sourceReruns && session
+              ? Math.min(session.throughSeq, input.seq - 1)
+              : (forkSessionId ? compatibleSession : session)?.throughSeq,
+          skipSeq: work.sourceReruns
+            ? session?.seenAfter.filter((seq) => seq !== input.seq)
+            : session?.seenAfter,
         });
         if (definitions.some(({ name }) => name === 'schedule.create'))
           entries.unshift({
@@ -1429,6 +1593,20 @@ export class Tasks {
                 'Answer only this side question. Earlier conversation is reference only. Do not continue or change earlier tasks.',
             },
           });
+        const source = entries.find(
+          (entry) => entry.kind === 'new' && entry.seq === input.seq,
+        );
+        if (work.sourceReruns)
+          entries.splice(source ? entries.indexOf(source) : entries.length, 0, {
+            kind: 'new',
+            block: {
+              scope: 'inline',
+              source: 'system',
+              trust: 'trusted',
+              content:
+                'The user edited their question. Answer the version below, which replaces the earlier question. The previous turn is obsolete.',
+            },
+          });
         for (const entry of entries) {
           const { block } = entry;
           if (entry.kind === 'new' && entry.seq === input.seq)
@@ -1469,6 +1647,7 @@ export class Tasks {
                 entry.kind === 'new' || (session && entry.kind === 'history'),
             )
             .map(({ block }) => block),
+          sourceRevision: source?.kind === 'new' ? (source.revision ?? 0) : 0,
           workdir,
         };
       })
@@ -1564,6 +1743,15 @@ export class Tasks {
       if (omitted) recorder.newBlock(blocks.at(-1)!);
     };
     const now = this.#deps.now;
+    const markSourceDelivered = (batch?: PendingContext) => {
+      if (signal.aborted || supplements.contextDeadline === undefined) return;
+      let revision = work.deliveredSourceRevision ?? assembled.sourceRevision;
+      for (const supplement of batch?.inputs ?? [])
+        if (supplement.seq === input.seq)
+          revision = Math.max(revision, supplement.revision ?? 0);
+      work.deliveredSourceRevision = revision;
+      this.#scheduleSourceCheck(work);
+    };
     const appendContext = (batch: PendingContext | undefined) => {
       if (!batch) return [];
       const blocks = contextBlocks(batch);
@@ -1572,14 +1760,20 @@ export class Tasks {
     };
     const acceptsContext =
       work.acceptsContext && supplements.contextDeadline !== undefined;
-    if (acceptsContext) {
-      const initial = appendContext(supplements.takeContext(now()));
+    supplements.discardSource(input.seq, assembled.sourceRevision);
+    const initialContext =
+      acceptsContext || work.sourceReruns
+        ? supplements.takeContext(now())
+        : undefined;
+    if (initialContext) {
+      const initial = appendContext(initialContext);
       blocks = [...blocks, ...initial];
       for (const block of initial)
         if (block.source === 'message') newMessages.add(block);
     }
     let media = assembled.media;
     const seenImages = new Set<string>();
+    let firstPass = true;
     for (;;) {
       let answered = false;
       signal.throwIfAborted();
@@ -1644,6 +1838,11 @@ export class Tasks {
       const endAgent = recorder.timing('agentMs');
       try {
         work.progress.stage = 'agent';
+        if (firstPass) {
+          signal.throwIfAborted();
+          markSourceDelivered(initialContext);
+          firstPass = false;
+        }
         const result = await runAgent(
           {
             ...this.#deps,
@@ -1706,13 +1905,19 @@ export class Tasks {
               (input) => deliverSupplement(input).described,
             ),
             ...(acceptsContext && {
-              contextFinished: () => supplements.finishContext(),
+              contextFinished: () => {
+                if (!signal.aborted) supplements.finishContext();
+              },
               contextSupplements: (signal) =>
                 supplements.contextStream(
                   AbortSignal.any([passSignal, signal]),
                   now,
                   contextBlocks,
-                  recordContext,
+                  (batch, blocks) => {
+                    if (signal.aborted) return;
+                    markSourceDelivered(batch);
+                    recordContext(batch, blocks);
+                  },
                 ),
             }),
           },
@@ -1725,10 +1930,15 @@ export class Tasks {
         await Promise.allSettled(pending);
         endAgent();
       }
+      this.#restartIfEdited(work);
+      signal.throwIfAborted();
       if (approvalPending.aborted) {
         sessionId = undefined;
         break;
       }
+      // Source edits can only reach a running pass through its tool-time gate.
+      // A completed pass with a stale question is handled as a task rerun.
+      supplements.discardSource(input.seq);
       const { replies, context: pendingContext } = supplements.takePending(
         acceptsContext ? now() : undefined,
       );

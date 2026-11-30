@@ -13,6 +13,7 @@ export interface TaskInput {
     migratedFromChatId?: string;
   };
   receivedAt?: number;
+  revision?: number;
   scheduled?: {
     allowTextMentions: boolean;
     delayNote: string;
@@ -29,18 +30,21 @@ export interface PendingContext {
 }
 
 export class Supplements {
-  readonly #context: TaskInput[] = [];
   readonly #contextSeqs = new Set<number>();
+  readonly #collected: TaskInput[] = [];
   readonly #queue: TaskInput[] = [];
   readonly contextDeadline?: number;
   readonly delivered = new Set<number>();
   #available = Promise.withResolvers<void>();
+  #context: TaskInput[] = [];
   #contextAvailable = Promise.withResolvers<void>();
   #contextClosed = false;
   #contextFinished = false;
+  #contextGeneration = 0;
   #contextCount = 0;
   #contextLength = 0;
   #omitted = 0;
+  #omittedTotal = 0;
 
   constructor(contextDeadline?: number) {
     this.contextDeadline = contextDeadline;
@@ -52,6 +56,7 @@ export class Supplements {
 
   push(input: TaskInput) {
     this.#queue.push(input);
+    if (this.contextDeadline !== undefined) this.#collected.push(input);
     this.#wake();
   }
 
@@ -77,6 +82,7 @@ export class Supplements {
     const length = this.#contextLength + input.message.text.length;
     if (this.#omitted || this.#contextCount >= 20 || length > 4_000) {
       this.#omitted++;
+      this.#omittedTotal++;
       if (this.#omitted === 1) this.#wakeContext();
       return;
     }
@@ -86,8 +92,13 @@ export class Supplements {
     const index = replacePending
       ? this.#context.findIndex(({ seq }) => seq === input.seq)
       : -1;
-    if (index >= 0) this.#context[index] = input;
-    else this.#context.push(input);
+    if (index >= 0) {
+      this.#collected[this.#collected.indexOf(this.#context[index]!)] = input;
+      this.#context[index] = input;
+    } else {
+      this.#context.push(input);
+      this.#collected.push(input);
+    }
     this.#contextSeqs.add(input.seq);
     this.#wakeContext();
   }
@@ -103,6 +114,24 @@ export class Supplements {
     this.closeContext();
   }
 
+  discardSource(seq: number, throughRevision = Infinity) {
+    for (let index = this.#context.length - 1; index >= 0; index--) {
+      const input = this.#context[index]!;
+      if (input.seq === seq && (input.revision ?? 0) <= throughRevision)
+        this.#context.splice(index, 1);
+    }
+  }
+
+  restartContext(sourceSeq: number) {
+    this.#contextGeneration++;
+    this.#contextClosed = false;
+    this.#contextFinished = false;
+    this.#omitted = this.#omittedTotal;
+    this.#queue.length = 0;
+    this.delivered.clear();
+    this.#context = this.#collected.filter(({ seq }) => seq !== sourceSeq);
+  }
+
   takeContext(now: number) {
     if (now >= (this.contextDeadline ?? Infinity)) this.closeContext();
     const batch = this.#pendingContext();
@@ -116,6 +145,7 @@ export class Supplements {
     blocks: (batch: PendingContext) => readonly ContextBlock[],
     record: (batch: PendingContext, blocks: readonly ContextBlock[]) => void,
   ): AsyncIterable<ContextSupplement> {
+    const generation = this.#contextGeneration;
     const wake = () => this.#wakeContext();
     signal.addEventListener('abort', wake, { once: true });
     try {
@@ -129,7 +159,7 @@ export class Supplements {
           yield {
             blocks: context,
             delivered: () => {
-              if (delivered) return;
+              if (delivered || generation !== this.#contextGeneration) return;
               delivered = true;
               this.#deliveredContext(batch);
               record(batch, context);
@@ -162,8 +192,11 @@ export class Supplements {
   }
 
   #deliveredContext({ inputs, omitted }: PendingContext) {
-    this.#context.splice(0, inputs.length);
-    for (const { seq } of inputs) this.delivered.add(seq);
+    for (const input of inputs) {
+      const index = this.#context.indexOf(input);
+      if (index >= 0) this.#context.splice(index, 1);
+      this.delivered.add(input.seq);
+    }
     this.#omitted -= omitted;
   }
 

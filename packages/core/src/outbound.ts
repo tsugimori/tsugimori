@@ -47,7 +47,18 @@ interface ReplyRecording {
   threadReplyTo?: string;
 }
 
+export type BeforeDelivery = () => (committed: boolean) => void;
+
+export function deliveryMayHaveSucceeded(error: unknown) {
+  return (
+    !(error instanceof SendFailure) ||
+    error.deliveryUnknown ||
+    error.parts.length > 0
+  );
+}
+
 interface SendOptions extends ReplyRecording {
+  beforeDelivery?: BeforeDelivery;
   completeTask?: boolean;
   media?: readonly QueuedMedia[];
   onDelivery?(messageIds: readonly string[], error?: unknown): void;
@@ -216,6 +227,7 @@ export class Outbound {
     run: (address: MediaDestination) => Promise<MediaReceipt>,
     onDelivery?: (ids: readonly string[], error?: unknown) => void,
     options: ReplyRecording & {
+      beforeDelivery?: BeforeDelivery;
       reply?: 'part' | 'last';
     } = {},
   ) {
@@ -240,12 +252,14 @@ export class Outbound {
     const attrs = { ...chat, taskId };
     await hooks.emit('outbound.before', { chat, message });
     signal.throwIfAborted();
+    const endDelivery = options.beforeDelivery?.();
     let receipt: MediaReceipt;
     try {
       receipt = await trace.span('outbound.send_media', attrs, () =>
         run(message),
       );
     } catch (error) {
+      endDelivery?.(deliveryMayHaveSucceeded(error));
       const sent = error instanceof SendFailure ? error.parts : [];
       onDelivery?.(
         sent.map(({ messageId }) => messageId),
@@ -265,6 +279,7 @@ export class Outbound {
         );
       throw error;
     }
+    endDelivery?.(!('queued' in receipt));
     if ('queued' in receipt) return receipt;
     const parts = receipt.parts?.length
       ? receipt.parts
@@ -354,6 +369,7 @@ export class Outbound {
         (address) => upload(mediaUpload(address, image, signal), signal),
         onDelivery,
         {
+          beforeDelivery: options.beforeDelivery,
           incognitoId: options.incognitoId,
           incognitoThreadId: options.incognitoThreadId,
           reply,
@@ -469,6 +485,7 @@ export class Outbound {
     };
     await hooks.emit('outbound.before', { chat, message });
     signal?.throwIfAborted();
+    const endDelivery = options.beforeDelivery?.();
     if (taskId) store.updateTask(taskId, { status: 'sending' });
     let receipt: SendReceipt;
     try {
@@ -482,6 +499,7 @@ export class Outbound {
           ),
         );
       } catch (error) {
+        endDelivery?.(deliveryMayHaveSucceeded(error));
         const sent = error instanceof SendFailure ? error.parts : [];
         options.onDelivery?.(
           sent.map(({ messageId }) => messageId),
@@ -492,6 +510,7 @@ export class Outbound {
           this.#recordParts(adapter.id, message, sent, attrs, recording);
         throw error;
       }
+      endDelivery?.(true);
       const parts = receipt.parts?.length
         ? receipt.parts
         : [{ ...receipt, text: message.text }];

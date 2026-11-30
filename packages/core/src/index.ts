@@ -1257,6 +1257,7 @@ export class Gateway {
         this.#tasks.collectContext(chat, {
           message: { ...message, at: message.at ?? stored.recordedAt ?? at },
           receivedAt: at,
+          revision: stored.revision ?? 0,
           seq: stored.seq,
         });
       recordDecision('duplicate', false, stored.seq);

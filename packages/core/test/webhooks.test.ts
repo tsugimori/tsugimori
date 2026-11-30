@@ -585,6 +585,7 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   await until(
     () =>
       gateway.webhookInfo('other').attached &&
+      gateway.webhookInfo('line:main').attached &&
       gateway.webhookInfo().status.state === 'ok',
   );
   assert.equal(

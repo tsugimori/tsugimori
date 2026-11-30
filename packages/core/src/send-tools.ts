@@ -26,10 +26,11 @@ import {
   sep,
 } from 'node:path';
 
-import type { Outbound } from './outbound.ts';
+import type { BeforeDelivery, Outbound } from './outbound.ts';
 
 import { findAttachments } from './attachments.ts';
 import { mediaUpload, prepareAudio } from './media.ts';
+import { deliveryMayHaveSucceeded } from './outbound.ts';
 
 const string = { type: 'string', minLength: 1, maxLength: 1024 };
 const id = { type: 'string', minLength: 1, maxLength: 512 };
@@ -74,6 +75,7 @@ interface Dependencies {
 
 interface Round {
   address: MediaDestination;
+  beforeDelivery: BeforeDelivery;
   incognitoId?: number;
   incognitoThreadId?: number;
   onDelivery(ids: readonly string[], error?: unknown, reaction?: true): void;
@@ -104,6 +106,7 @@ export function sendTools(
   ) => {
     const {
       address,
+      beforeDelivery,
       incognitoId,
       incognitoThreadId,
       onDelivery,
@@ -118,7 +121,13 @@ export function sendTools(
       task.taskId,
       run,
       onDelivery,
-      { incognitoId, incognitoThreadId, sessionCommand, threadReplyTo: source },
+      {
+        beforeDelivery,
+        incognitoId,
+        incognitoThreadId,
+        sessionCommand,
+        threadReplyTo: source,
+      },
     );
     if ('queued' in result) {
       onQueued(result, task);
@@ -138,7 +147,13 @@ export function sendTools(
         ['emoji'],
       ),
       async run(args, task) {
-        const { address, source, incognitoThreadId, onDelivery } = current();
+        const {
+          address,
+          beforeDelivery,
+          source,
+          incognitoThreadId,
+          onDelivery,
+        } = current();
         const { emoji, messageId = source } = args as {
           emoji: string;
           messageId?: string;
@@ -157,6 +172,8 @@ export function sendTools(
           throw new ToolFailure(
             'Reaction target is unavailable in this conversation',
           );
+        task.signal.throwIfAborted();
+        const endDelivery = beforeDelivery();
         try {
           await deps.trace.span(
             'outbound.agent_reaction',
@@ -164,9 +181,11 @@ export function sendTools(
             () => react({ ...address, emoji, messageId }, task.signal),
           );
         } catch (error) {
+          endDelivery(deliveryMayHaveSucceeded(error));
           onDelivery([], error);
           throw error;
         }
+        endDelivery(true);
         onDelivery([messageId], undefined, true);
         return { messageId };
       },

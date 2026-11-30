@@ -139,6 +139,7 @@ async function fixture(
   enableAgent = true,
   options: {
     acceptsSupplements?: boolean;
+    agentKind?: string;
     agentOptions?: Config['agents'][number]['options'];
     agentSettings?(id: string): AgentConnector['settings'];
     compact?: AgentConnector['compact'];
@@ -186,6 +187,7 @@ async function fixture(
     platform.platform.setPresence = options.presence.set;
   }
   const platformKind = options.platformKind ?? 'fake';
+  const agentKind = options.agentKind ?? 'fake';
   platform.platform.kind = platformKind;
   let agentStarts = 0;
   let agentStops = 0;
@@ -195,10 +197,10 @@ async function fixture(
       name: 'test',
       adapters: { [platformKind]: () => platform.platform },
       agents: {
-        fake: ({ id }) => ({
+        [agentKind]: ({ id }) => ({
           acceptsSupplements: options.acceptsSupplements,
           id,
-          kind: 'fake',
+          kind: agentKind,
           loop: 'external',
           imageLimits: options.imageLimits,
           compact: options.compact,
@@ -302,7 +304,7 @@ async function fixture(
           ? (options.agents ?? [
               {
                 id: 'test',
-                kind: 'fake',
+                kind: agentKind,
                 model: options.model ?? 'first',
                 compactAt: options.compactAt,
                 options: agentOptions,
@@ -3463,12 +3465,19 @@ for (const chatKind of ['group', 'dm'] as const) {
         async function* (request, io) {
           assert.equal(request.context.at(-1)?.content, 'Weather today?');
           assert.ok(io.contextSupplements);
+          yield { type: 'tool.started', callId: 'weather', name: 'weather' };
           entered.resolve();
           for await (const batch of io.contextSupplements(request.signal)) {
             batches.push(batch.blocks);
             batch.delivered();
             break;
           }
+          yield {
+            type: 'tool.finished',
+            callId: 'weather',
+            name: 'weather',
+            status: 'ok',
+          };
           yield { type: 'text.final', text: 'Weather tomorrow' };
         },
         true,
@@ -3521,20 +3530,311 @@ for (const chatKind of ['group', 'dm'] as const) {
   );
 }
 
+for (const agentKind of ['claude-sdk', 'codex'] as const) {
+  test(
+    `a plain-text source edit aborts and resumes a ${agentKind}-like turn`,
+    { timeout: 8_000 },
+    async (t) => {
+      const started = Promise.withResolvers<void>();
+      const requests: AgentRequest[] = [];
+      const cleanup: string[] = [];
+      const f = await fixture(
+        t,
+        async function* (request, io) {
+          requests.push(request);
+          if (requests.length === 1) {
+            yield { type: 'sessionId', sessionId: 'native' };
+            yield { type: 'text.delta', text: 'Stale partial answer' };
+            if (agentKind === 'codex') io.contextFinished?.();
+            const interrupted = Promise.withResolvers<void>();
+            request.signal.addEventListener(
+              'abort',
+              () => interrupted.resolve(),
+              {
+                once: true,
+              },
+            );
+            started.resolve();
+            try {
+              await interrupted.promise;
+            } finally {
+              if (agentKind === 'codex') await setImmediate();
+              cleanup.push(agentKind);
+            }
+            yield { type: 'text.final', text: 'Stale final answer' };
+            return;
+          }
+          assert.deepEqual(cleanup, [agentKind]);
+          assert.equal(request.resumeSessionId, 'native');
+          assert.match(
+            request.context.at(-2)!.content,
+            /user edited their question/,
+          );
+          assert.equal(
+            request.context.at(-1)?.content,
+            'What time is it in New York?',
+          );
+          yield { type: 'text.final', text: 'Time in New York' };
+        },
+        true,
+        { acceptsSupplements: true, agentKind },
+      );
+      const group = { chatKind: 'group', mentionsBot: true } as const;
+      await f.platform.emit(
+        inbound('source', 'What time is it in Osaka?', group),
+      );
+      await started.promise;
+      await f.platform.emit(
+        inbound('source', 'What time is it in New York?', {
+          ...group,
+          edited: true,
+        }),
+      );
+      await f.gateway.idle();
+
+      assert.equal(requests.length, 2);
+      assert.deepEqual(
+        f.platform.sent.map(({ text }) => text),
+        ['Time in New York'],
+      );
+      const tasks = f.store.listChatTasks(chat);
+      assert.equal(tasks.length, 1);
+      assert.equal(tasks[0]?.status, 'sent');
+      assert.equal(
+        f.store.getTaskExecution(tasks[0]!.id)?.output,
+        'Time in New York',
+      );
+      assert.deepEqual(
+        f.store
+          .getTaskEvents(tasks[0]!.id)
+          .filter(({ kind }) => kind === 'rerun')
+          .map(({ data }) => data),
+        [{ attempt: 1, reason: 'source_edited' }],
+      );
+    },
+  );
+}
+
+for (const boundary of ['outbound.before', 'outbound.sent'] as const) {
+  test(
+    `a source edit at ${boundary} respects the first delivery`,
+    { timeout: 8_000 },
+    async (t) => {
+      const atBoundary = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const questions: string[] = [];
+      const f = await fixture(
+        t,
+        async function* (request) {
+          const question = request.context.find(
+            ({ message }) => message?.id === 'source',
+          )!.content;
+          questions.push(question);
+          yield { type: 'text.final', text: `Answer to ${question}` };
+        },
+        true,
+        {
+          plugins: [
+            {
+              name: 'hold-outbound',
+              hooks: {
+                [boundary]: {
+                  mode: 'sync',
+                  timeoutMs: 4_000,
+                  async run({ message }: { message: OutboundMessage }) {
+                    if (message.text !== 'Answer to Osaka') return;
+                    atBoundary.resolve();
+                    await resume.promise;
+                  },
+                },
+              },
+            },
+          ],
+        },
+      );
+      const group = { chatKind: 'group', mentionsBot: true } as const;
+      await f.platform.emit(inbound('source', 'Osaka', group));
+      await atBoundary.promise;
+      const before = boundary === 'outbound.before';
+      assert.equal(f.platform.sent.length, before ? 0 : 1);
+      await f.platform.emit(
+        inbound('source', 'New York', { ...group, edited: true }),
+      );
+      resume.resolve();
+      await f.gateway.idle();
+
+      assert.deepEqual(questions, before ? ['Osaka', 'New York'] : ['Osaka']);
+      assert.deepEqual(
+        f.platform.sent.map(({ text }) => text),
+        [before ? 'Answer to New York' : 'Answer to Osaka'],
+      );
+    },
+  );
+}
+
 test(
-  'a final answer closes group context before delivery and drops pending additions',
+  'source edits debounce across aborts and stop after two reruns',
+  { timeout: 10_000 },
+  async (t) => {
+    const starts = Array.from({ length: 3 }, () =>
+      Promise.withResolvers<void>(),
+    );
+    const ends = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    const questions: string[] = [];
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        const index = questions.length;
+        questions.push(request.context.at(-1)!.content);
+        io.contextFinished?.();
+        request.signal.addEventListener('abort', () => ends[index]!.resolve(), {
+          once: true,
+        });
+        starts[index]!.resolve();
+        await ends[index]!.promise;
+        yield { type: 'text.final', text: `Answer to ${questions[index]}` };
+      },
+      true,
+      { acceptsSupplements: true },
+    );
+    const group = { chatKind: 'group', mentionsBot: true } as const;
+    const edit = (text: string) =>
+      f.platform.emit(inbound('source', text, { ...group, edited: true }));
+    await f.platform.emit(inbound('source', 'Original', group));
+    await starts[0]!.promise;
+    await edit('First edit');
+    ends[0]!.resolve();
+    await setImmediate();
+    await edit('Second edit');
+    await starts[1]!.promise;
+    await edit('Third edit');
+    await starts[2]!.promise;
+    await edit('Fourth edit');
+    ends[2]!.resolve();
+    await f.gateway.idle();
+
+    assert.deepEqual(questions, ['Original', 'Second edit', 'Third edit']);
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      ['Answer to Third edit'],
+    );
+    const [task] = f.store.listChatTasks(chat);
+    assert.deepEqual(
+      f.store
+        .getTaskEvents(task!.id)
+        .filter(({ kind }) => kind === 'rerun')
+        .map(({ data }) => data),
+      [
+        { attempt: 1, reason: 'source_edited' },
+        { attempt: 2, reason: 'source_edited' },
+      ],
+    );
+  },
+);
+
+test(
+  'rerunning an edited source cancels its pending approval',
+  { timeout: 8_000 },
+  async (t) => {
+    const f = await fixture(
+      t,
+      async function* (request) {
+        if (request.context.at(-1)?.content === 'Use the tool') {
+          await request.tools
+            .find(({ name }) => name === 'scoped_tool')!
+            .run({ id: 'obsolete' });
+          return;
+        }
+        yield { type: 'text.final', text: 'Edited answer' };
+      },
+      true,
+      { acceptsSupplements: true },
+    );
+    const group = { chatKind: 'group', mentionsBot: true } as const;
+    await f.platform.emit(inbound('source', 'Use the tool', group));
+    await until(t, () => f.platform.sent.some(({ approval }) => approval));
+    const [approval] = f.store.listPendingApprovals(chat);
+    assert.ok(approval);
+    await f.platform.emit(
+      inbound('source', 'Answer without tools', { ...group, edited: true }),
+    );
+    await f.gateway.idle();
+
+    assert.equal(f.store.getApproval(approval.id)?.status, 'cancelled');
+    assert.deepEqual(
+      f.platform.sent
+        .filter(({ approval }) => !approval)
+        .map(({ text }) => text),
+      ['Edited answer'],
+    );
+  },
+);
+
+test(
+  'a source edit after final reruns with the delivered and pending follow-ups in order',
   { timeout: 5_000 },
   async (t) => {
+    let now = 10_000;
     const working = Promise.withResolvers<void>();
     const read = Promise.withResolvers<void>();
     const delivered = Promise.withResolvers<void>();
     const final = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
+    const rerunStarted = Promise.withResolvers<void>();
+    const readRerunContext = Promise.withResolvers<void>();
     let runs = 0;
     const f = await fixture(
       t,
       async function* (request, io) {
         runs++;
+        if (runs === 2) {
+          assert.match(
+            request.context.at(-6)!.content,
+            /previous turn is obsolete/,
+          );
+          assert.equal(
+            request.context.at(-5)?.content,
+            'Edited question after final',
+          );
+          assert.match(
+            request.context.at(-4)!.content,
+            /Do not reply to them separately/,
+          );
+          assert.deepEqual(
+            request.context.slice(-3).map(({ content }) => content),
+            [
+              'Bot context during tools',
+              'Addressed follow-up',
+              'Pending at final',
+            ],
+          );
+          assert.equal(request.resumeSessionId, 'native');
+          assert.ok(io.contextSupplements);
+          yield {
+            type: 'tool.started',
+            callId: 'rerun-lookup',
+            name: 'lookup',
+          };
+          rerunStarted.resolve();
+          await readRerunContext.promise;
+          for await (const batch of io.contextSupplements(request.signal)) {
+            assert.deepEqual(
+              batch.blocks.slice(1).map(({ content }) => content),
+              ['Before original deadline'],
+            );
+            batch.delivered();
+            break;
+          }
+          yield {
+            type: 'tool.finished',
+            callId: 'rerun-lookup',
+            name: 'lookup',
+            status: 'ok',
+          };
+          yield { type: 'text.final', text: 'Edited answer' };
+          return;
+        }
+        yield { type: 'sessionId', sessionId: 'native' };
         assert.ok(io.contextSupplements && io.contextFinished);
         const stream = io
           .contextSupplements(request.signal)
@@ -3566,7 +3866,7 @@ test(
         yield { type: 'text.final', text: 'Answer' };
       },
       true,
-      { acceptsSupplements: true },
+      { acceptsSupplements: true, now: () => now },
     );
     const group = { chatKind: 'group' } as const;
     const source = { ...group, mentionsBot: true };
@@ -3586,6 +3886,12 @@ test(
     );
     read.resolve();
     await delivered.promise;
+    await f.platform.emit(
+      inbound('addressed', 'Addressed follow-up', {
+        ...source,
+        replyTo: { id: 'source' },
+      }),
+    );
     await f.platform.emit(inbound('pending', 'Pending at final', group));
     await final.promise;
     assert.deepEqual(f.platform.sent, []);
@@ -3605,12 +3911,22 @@ test(
       }),
     );
     finish.resolve();
+    await rerunStarted.promise;
+    now += 59_999;
+    await f.platform.emit(
+      inbound('before-deadline', 'Before original deadline', group),
+    );
+    now++;
+    await f.platform.emit(
+      inbound('at-deadline', 'At original deadline', group),
+    );
+    readRerunContext.resolve();
     await f.gateway.idle();
 
-    assert.equal(runs, 1);
+    assert.equal(runs, 2);
     assert.deepEqual(
       f.platform.sent.map(({ text }) => text),
-      ['Answer'],
+      ['Edited answer'],
     );
     const tasks = f.store.listChatTasks(chat);
     assert.equal(tasks.length, 1);
@@ -3624,6 +3940,10 @@ test(
       [
         ['bot-work', true],
         ['source', true],
+        ['bot-work', true],
+        ['addressed', true],
+        ['pending', true],
+        ['before-deadline', true],
       ],
     );
     assert.equal(
