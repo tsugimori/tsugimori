@@ -120,6 +120,8 @@ test(
           yield assistant('Nested answer', 'read');
           const next = await waitingForTool;
           assert.equal(next.value?.client_composed, true);
+          // 'now' interrupts the SDK and cancels the pending tool call.
+          assert.equal(next.value?.priority, 'next');
           const content = next.value?.message.content;
           assert.equal(typeof content, 'string');
           assert.deepEqual(

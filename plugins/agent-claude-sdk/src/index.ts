@@ -126,7 +126,8 @@ async function* turnPrompt(
       parent_tool_use_id: null,
       session_id: '',
       client_composed: true,
-      priority: 'now',
+      // 'now' acts as an interrupt and cancels the pending tool call.
+      priority: 'next',
     };
   }
 }
