@@ -286,7 +286,19 @@ function checkCapabilities(adapter: PlatformAdapter) {
   }
   if (capabilities.outboundPush !== undefined)
     assert.ok(['free', 'metered', 'none'].includes(capabilities.outboundPush));
-  for (const method of ['typing', 'deleteMessage', 'updateChoices'] as const) {
+  if (capabilities.maxReplyParts !== undefined)
+    assert.ok(
+      Number.isSafeInteger(capabilities.maxReplyParts) &&
+        capabilities.maxReplyParts > 0,
+    );
+  for (const interval of Object.values(capabilities.outboundRate ?? {}))
+    assert.ok(Number.isFinite(interval) && interval >= 0);
+  for (const method of [
+    'typing',
+    'deleteMessage',
+    'editMessage',
+    'updateChoices',
+  ] as const) {
     if (adapter[method] !== undefined)
       assert.equal(typeof adapter[method], 'function', method);
   }

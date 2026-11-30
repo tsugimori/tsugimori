@@ -80,6 +80,7 @@ test(
   async () => {
     let delivered = false;
     let stopped = false;
+    const offered = Promise.withResolvers<void>();
     const agent = new ClaudeAgent(
       {
         async *query({ prompt }) {
@@ -92,6 +93,7 @@ test(
           );
           yield frame({ type: 'system', subtype: 'init', model: 'fake-model' });
           const waitingForTool = input.next();
+          await offered.promise;
           yield frame({
             type: 'stream_event',
             parent_tool_use_id: null,
@@ -147,19 +149,24 @@ test(
       agent.run(request(tmpdir()), {
         ...io,
         async *contextSupplements(signal) {
+          offered.resolve();
           yield {
-            blocks: [
-              {
-                scope: 'inline',
-                source: 'system',
-                trust: 'trusted',
-                content: 'Reference only',
+            blocks: [{ source: 'message', trust: 'member', content: 'Stale' }],
+            delivered: () => assert.fail('stale batch was acknowledged'),
+            refresh: () => ({
+              blocks: [
+                {
+                  scope: 'inline',
+                  source: 'system',
+                  trust: 'trusted',
+                  content: 'Reference only',
+                },
+                { source: 'message', trust: 'member', content: 'Tokyo' },
+              ],
+              delivered: () => {
+                delivered = true;
               },
-              { source: 'message', trust: 'member', content: 'Tokyo' },
-            ],
-            delivered: () => {
-              delivered = true;
-            },
+            }),
           };
           if (!signal.aborted)
             await new Promise<void>((resolve) =>

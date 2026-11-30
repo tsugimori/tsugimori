@@ -38,9 +38,21 @@ media. Use `sendImage`, `sendFile`, `sendAudio`, `sendReaction`, and
 `sendSticker` for their corresponding capabilities. Stickers can be searched
 natively or indexed from `getStickerSet`. Declare `deleteEvents` when the
 adapter emits native inbound deletions. The gateway discovers outbound
-`deleteMessage`, `updateChoices`, and `typing` through their methods. Stop
-typing when its task signal aborts. For presence, advertise the supported
-states and see [Platform presence](#platform-presence).
+`deleteMessage`, `editMessage`, `updateChoices`, and `typing` through their
+methods. Stop typing when its task signal aborts. For presence, advertise the
+supported states and see [Platform presence](#platform-presence).
+
+Free-push adapters with both `editMessage` and `deleteMessage` support
+temporary task progress. Send short plain text as a single native message
+and return its ID so the gateway can update and delete it. `outboundRate`
+can set task call and progress edit intervals, which default to 1 s and 3 s.
+A rate-limit error can expose `retryAfterMs`. Wrap the error in `SendFailure`
+if a send may have committed or returned partial receipts.
+
+LINE packs merged task text into the fewest parts needed to fit the reply
+when possible, then adds queued media. It uses the source message's reply
+token for the first batch of up to five parts. Further batches use metered
+push and each pushed part is marked `metered` in the task delivery record.
 
 Set `factory.requires = ['webhook']` for inbound HTTPS routes, or
 `['media-host']` if the platform fetches outbound media by URL. The latter

@@ -10,6 +10,7 @@ import {
   definePlugin,
   platformHome,
   PlatformStartError,
+  retryableSend,
   ToolFailure,
 } from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
@@ -228,34 +229,40 @@ export function createTeamsPersonalAdapter(
         return { ...item, handle };
       });
       for (const { handle } of queued) images.delete(handle);
-      const receipt = await api.send(
-        message,
-        signal,
-        getUser,
-        queued.length
-          ? {
-              kind: 'image',
-              async upload() {
-                const uploaded = [];
-                for (const {
-                  message: { file },
-                  size,
-                } of queued)
-                  uploaded.push(
-                    await uploadMedia(
-                      fetch,
-                      auth,
-                      message.chatId,
-                      file,
-                      signal,
-                      size,
-                    ),
-                  );
-                return uploaded;
-              },
-            }
-          : undefined,
-      );
+      const receipt = await api
+        .send(
+          message,
+          signal,
+          getUser,
+          queued.length
+            ? {
+                kind: 'image',
+                async upload() {
+                  const uploaded = [];
+                  for (const {
+                    message: { file },
+                    size,
+                  } of queued)
+                    uploaded.push(
+                      await uploadMedia(
+                        fetch,
+                        auth,
+                        message.chatId,
+                        file,
+                        signal,
+                        size,
+                      ),
+                    );
+                  return uploaded;
+                },
+              }
+            : undefined,
+        )
+        .catch((error: unknown) => {
+          if (retryableSend(error))
+            for (const { handle, ...item } of queued) images.set(handle, item);
+          throw error;
+        });
       inbound.observe(message.chatId);
       if (queued.length)
         return {
@@ -335,9 +342,18 @@ export function createTeamsPersonalAdapter(
         throw new ToolFailure('Unsupported Teams Personal presence state');
       }
     },
-    async deleteMessage(message) {
-      const { session, signal } = operation();
+    async deleteMessage(message, caller) {
+      const { session, signal } = operation(caller);
       await session.api.deleteOwn(message.chatId, message.messageId, signal);
+    },
+    async editMessage(target, text, caller) {
+      const { session, signal } = operation(caller);
+      await session.api.editOwn(
+        target.messageId,
+        { ...target, text, parseTextMentions: false },
+        signal,
+        session.getUser,
+      );
     },
     async updateChoices(update, caller) {
       const { session, signal } = operation(caller);

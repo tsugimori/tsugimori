@@ -134,8 +134,12 @@ export interface PlatformCapabilities {
   inlineButtons?: boolean;
   /** Maximum number of buttons in a single outbound prompt. */
   maxInlineButtons?: number;
+  /** Maximum native text and media parts that can use one inbound reply token. */
+  maxReplyParts?: number;
   /** Defaults to `free`. `metered` uses quota for sends outside a current inbound reply. `none` supports only replies to a current inbound. */
   outboundPush?: 'free' | 'metered' | 'none';
+  /** Minimum time between task calls in a chat, and between edits of a progress message. Core defaults to 1 s and 3 s respectively. */
+  outboundRate?: { editIntervalMs?: number; minIntervalMs?: number };
   /** Accept owner replies to the bot even in chats outside the allowlist. */
   ownerReplyTriggers?: boolean;
   poll?: boolean;
@@ -258,10 +262,13 @@ export interface SendPart {
   /** Queued identifiers when one native message delivers multiple media items. */
   mediaIds?: readonly string[];
   messageId: string;
+  /** This part was delivered in a push that counts toward the platform quota. */
+  metered?: true;
   raw?: unknown;
   text: string;
 }
 
+/** Provider errors from task outbound calls may expose a finite, nonnegative retryAfterMs. */
 export class SendFailure extends Error {
   constructor(
     options: {
@@ -280,6 +287,32 @@ export class SendFailure extends Error {
   readonly deliveryUnknown: boolean;
   readonly parts: readonly SendPart[];
   readonly retryAfterMs?: number;
+}
+
+/** Read a provider's backoff hint, including a provider error wrapped in SendFailure. */
+export function outboundRetryAfterMs(error: unknown): number | undefined {
+  return (
+    retryAfterHint(error) ??
+    (error instanceof SendFailure ? retryAfterHint(error.cause) : undefined)
+  );
+}
+
+function retryAfterHint(error: unknown) {
+  if (error === null || typeof error !== 'object' || !('retryAfterMs' in error))
+    return;
+  const value = error.retryAfterMs;
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0)
+    return value;
+}
+
+/** Retry a throttled send when the provider confirms it delivered zero parts. */
+export function retryableSend(error: unknown) {
+  if (
+    error instanceof SendFailure &&
+    (error.deliveryUnknown || error.parts.length)
+  )
+    return false;
+  return outboundRetryAfterMs(error) !== undefined;
 }
 
 export interface AdapterCursor {
@@ -362,9 +395,8 @@ export interface PlatformAdapter {
   capabilities: PlatformCapabilities;
   /** A public link for opening a direct chat with the bot, when available. */
   contactLink?(): Promise<string | undefined>;
-  deleteMessage?(
-    message: Pick<InboundMessage, 'chatId' | 'messageId'>,
-  ): Promise<void>;
+  /** Supports deleting the adapter's own messages. Together with editMessage and free push, enables task progress. */
+  deleteMessage?(target: MessageTarget, signal?: AbortSignal): Promise<void>;
   /** Classify command registration errors for the gateway. */
   describeCommandError?(
     error: unknown,
@@ -374,6 +406,12 @@ export interface PlatformAdapter {
     signal: AbortSignal,
     maxBytes?: number,
   ): Promise<AttachmentContent>;
+  /** Replace an existing bot message with plain text. The method's presence declares support for editing own messages. */
+  editMessage?(
+    target: MessageTarget,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<void>;
   getStickerSet?(name: string, signal: AbortSignal): Promise<PlatformSticker[]>;
   id: string;
   kind: string;
@@ -382,7 +420,15 @@ export interface PlatformAdapter {
   searchStickers?(query: string, limit: number): readonly StickerChoice[];
   send(
     message: OutboundMessage,
-    options?: { media?: readonly QueuedMedia[]; signal?: AbortSignal },
+    options?: {
+      /** Native call deadline on the performance.now() clock. The signal may abort sooner. */
+      deadline?: number;
+      /** A definitively throttled send must leave these handles available for retry. */
+      media?: readonly QueuedMedia[];
+      signal?: AbortSignal;
+      /** Prefer one native reply batch for merged task text and media. Report metered overflow in the receipt. */
+      singleReply?: boolean;
+    },
   ): Promise<SendReceipt>;
   /** Send prepared AAC/M4A audio or, with the voice capability, Ogg/Opus. */
   sendAudio?(message: MediaUpload, signal: AbortSignal): Promise<MediaReceipt>;
@@ -423,6 +469,12 @@ export interface PlatformAdapter {
   /** Replace the text and buttons on an existing bot message. Throw if it cannot be edited. */
   updateChoices?(update: ChoiceUpdate, signal?: AbortSignal): Promise<void>;
 }
+
+/** Native address of an existing message. */
+export type MessageTarget = Pick<
+  InboundMessage,
+  'chatId' | 'messageId' | 'threadId'
+>;
 
 export interface ContextBlock {
   content: string;
@@ -696,6 +748,8 @@ export interface ContextSupplement {
   blocks: readonly ContextBlock[];
   /** Confirm that these blocks were handed to the active turn. */
   delivered(): void;
+  /** Take a fresh snapshot when a tool is ready. Acknowledge the returned batch after sending it. */
+  refresh?(): ContextSupplement | undefined;
 }
 
 export interface AgentIO {

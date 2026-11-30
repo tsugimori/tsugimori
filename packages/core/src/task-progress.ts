@@ -1,0 +1,191 @@
+import type {
+  MessageTarget,
+  OutboundMessage,
+  PlatformAdapter,
+} from '@tsugimori/plugin-sdk';
+
+import { outboundRetryAfterMs } from '@tsugimori/plugin-sdk';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import type { Logger } from './hooks.ts';
+import type { Outbound } from './outbound.ts';
+
+import { untilAborted } from './abort.ts';
+import { progressEditIntervalMs } from './outbound-rate.ts';
+
+const cleanupTimeoutMs = 45_000;
+
+export class TaskProgress {
+  readonly #deps: { log: Logger; outbound: Outbound };
+  readonly #adapter: PlatformAdapter;
+  readonly #address: Omit<OutboundMessage, 'text'>;
+  readonly #taskId: string;
+  readonly #record: (text: string, messageId: string) => void;
+  readonly #updates = new AbortController();
+  readonly #signal: AbortSignal;
+  readonly #session: AbortSignal;
+  #closed = false;
+  #first?: Promise<MessageTarget[]>;
+  #edit?: Promise<void>;
+  #nextEdit = 0;
+  #pending?: string;
+  #text?: string;
+
+  constructor(
+    deps: { log: Logger; outbound: Outbound },
+    adapter: PlatformAdapter,
+    address: Omit<OutboundMessage, 'text'>,
+    taskId: string,
+    signal: AbortSignal,
+    session: AbortSignal,
+    record: (text: string, messageId: string) => void,
+  ) {
+    this.#deps = deps;
+    this.#adapter = adapter;
+    this.#address = address;
+    this.#taskId = taskId;
+    this.#record = record;
+    this.#session = session;
+    this.#signal = AbortSignal.any([signal, session, this.#updates.signal]);
+  }
+
+  async update(text: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.#signal.aborted) return { skipped: true };
+    const waiting = AbortSignal.any([this.#signal, signal]);
+    if (!this.#first) {
+      const deadline = AbortSignal.any([waiting, AbortSignal.timeout(10_000)]);
+      this.#first = this.#deps.outbound
+        .sendProgress(
+          this.#adapter,
+          { ...this.#address, text, parseTextMentions: false },
+          deadline,
+          this.#taskId,
+        )
+        .then((targets) => {
+          if (!this.#closed) this.#setText(text, targets[0]!.messageId);
+          return targets;
+        });
+      void this.#first.catch(() => {});
+      const [target] = await untilAborted(deadline, () => this.#first!);
+      return { messageId: target!.messageId };
+    }
+    const [target] = await untilAborted(waiting, () => this.#first!);
+    if (this.#signal.aborted) return { skipped: true };
+    this.#pending = text;
+    this.#scheduleEdit(target!);
+    return { messageId: target!.messageId };
+  }
+
+  #scheduleEdit(target: MessageTarget) {
+    if (
+      this.#edit ||
+      this.#signal.aborted ||
+      this.#pending === undefined ||
+      this.#pending === this.#text
+    )
+      return;
+    this.#edit = this.#editLatest(target)
+      .catch(() => {
+        if (!this.#signal.aborted) this.#warn('outbound.progress_edit_failed');
+      })
+      .finally(() => {
+        this.#edit = undefined;
+        this.#scheduleEdit(target);
+      });
+  }
+
+  #markEditTime() {
+    this.#nextEdit =
+      performance.now() +
+      (this.#adapter.capabilities.outboundRate?.editIntervalMs ??
+        progressEditIntervalMs);
+  }
+
+  #setText(text: string, messageId: string) {
+    this.#text = text;
+    this.#markEditTime();
+    this.#record(text, messageId);
+  }
+
+  async #editLatest(target: MessageTarget) {
+    const signal = this.#signal;
+    while (this.#pending !== this.#text && this.#pending !== undefined) {
+      const wait = this.#nextEdit - performance.now();
+      if (wait > 0) await delay(Math.ceil(wait), undefined, { signal });
+      try {
+        await this.#deps.outbound.taskCall(
+          this.#adapter,
+          target.chatId,
+          signal,
+          async (active) => {
+            const text = this.#pending;
+            this.#pending = undefined;
+            if (text === this.#text || text === undefined) return;
+            await this.#adapter.editMessage!(target, text, active);
+            active.throwIfAborted();
+            this.#setText(text, target.messageId);
+          },
+          { timeoutMs: 5_000 },
+        );
+      } catch (error) {
+        if (signal.aborted) return;
+        this.#markEditTime();
+        if (outboundRetryAfterMs(error) === undefined)
+          this.#warn('outbound.progress_edit_failed');
+      }
+    }
+  }
+
+  stopUpdates() {
+    this.#updates.abort();
+  }
+
+  async close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.stopUpdates();
+    const first = this.#first;
+    if (!first) return;
+    const signal = AbortSignal.any([
+      this.#session,
+      AbortSignal.timeout(cleanupTimeoutMs),
+    ]);
+    let targets;
+    try {
+      targets = await untilAborted(signal, () => first.catch(() => []));
+    } catch {
+      this.#warn('outbound.progress_delete_failed');
+      return;
+    }
+    for (const target of targets) {
+      const remove = () =>
+        this.#deps.outbound.taskCall(
+          this.#adapter,
+          target.chatId,
+          signal,
+          (active) => this.#adapter.deleteMessage!(target, active),
+          { timeoutMs: 10_000 },
+        );
+      try {
+        try {
+          await remove();
+        } catch (error) {
+          if (outboundRetryAfterMs(error) === undefined) throw error;
+          await remove();
+        }
+      } catch {
+        this.#warn('outbound.progress_delete_failed');
+      }
+    }
+  }
+
+  #warn(event: string) {
+    this.#deps.log({
+      level: 'warn',
+      event,
+      taskId: this.#taskId,
+      adapterId: this.#adapter.id,
+    });
+  }
+}

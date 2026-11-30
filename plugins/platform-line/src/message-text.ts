@@ -4,7 +4,7 @@ import { renderMarkdown } from '@tsugimori/plugin-sdk';
 
 const maxText = 5000;
 
-export function messageParts(message: OutboundMessage) {
+export function messageParts(message: OutboundMessage, maxParts?: number) {
   let text = message.text;
   if (message.format === 'markdown' && !message.approval) {
     const rendered = renderMarkdown(
@@ -26,13 +26,20 @@ export function messageParts(message: OutboundMessage) {
   }
   if (!text.trim()) throw new Error('Empty LINE message');
 
+  const parts = splitText(text, true);
+  if (maxParts === undefined || parts.length <= maxParts) return parts;
+  // Pack the reply densely when paragraph boundaries would require a push.
+  return splitText(text, false);
+}
+
+function splitText(text: string, preferBoundaries: boolean) {
   const parts: string[] = [];
   for (let start = 0; start < text.length;) {
     let end = Math.min(start + maxText, text.length);
     if (end < text.length) {
       const window = text.slice(start, end);
-      const paragraph = window.lastIndexOf('\n\n');
-      const line = window.lastIndexOf('\n');
+      const paragraph = preferBoundaries ? window.lastIndexOf('\n\n') : -1;
+      const line = preferBoundaries ? window.lastIndexOf('\n') : -1;
       if (paragraph >= 0) end = start + paragraph + 2;
       else if (line >= 0) end = start + line + 1;
       else if (/[\uD800-\uDBFF]$/u.test(window)) end--;

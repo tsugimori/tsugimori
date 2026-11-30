@@ -269,6 +269,16 @@ export interface TaskSupplement {
 
 export type TaskEvent = { at: number; seq: number } & (
   | { data: { text: string }; kind: 'text' | 'reasoning' }
+  | {
+      data: {
+        intermediate?: true;
+        messageId: string;
+        metered?: true;
+        text: string;
+      };
+      kind: 'delivery';
+    }
+  | { data: { messageId: string; text: string }; kind: 'progress' }
   | { data: { toolSeq: number }; kind: 'tool'; tool?: AdminToolCall }
   | { data: { contextOnly?: true; messageId: string }; kind: 'supplement' }
   | { data: { attempt: number; reason: 'source_edited' }; kind: 'rerun' }

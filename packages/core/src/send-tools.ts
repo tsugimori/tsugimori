@@ -6,6 +6,7 @@ import type {
   MediaFile,
   PlatformAdapter,
   QueuedMedia,
+  SendPart,
   ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
@@ -78,7 +79,10 @@ interface Round {
   beforeDelivery: BeforeDelivery;
   incognitoId?: number;
   incognitoThreadId?: number;
-  onDelivery(ids: readonly string[], error?: unknown, reaction?: true): void;
+  onDelivery(ids: readonly string[], error?: unknown): void;
+  onMessage(text: string, signal: AbortSignal): Promise<unknown>;
+  onParts(parts: readonly SendPart[]): void;
+  onProgress(text: string, signal: AbortSignal): Promise<unknown>;
   onQueued(handle: QueuedMedia, task: ToolContext): void;
   sessionCommand?: 'ask' | 'btw';
   source: string;
@@ -95,8 +99,7 @@ export function sendTools(
     ? `a path relative to the chat workspace or an absolute path under ${sandboxRoot}/`
     : 'a path in the chat workspace';
   const current = () => {
-    if (!round)
-      throw new ToolFailure('Media tools require an active chat task');
+    if (!round) throw new ToolFailure('Send tools require an active chat task');
     return round;
   };
   const send = async (
@@ -110,6 +113,7 @@ export function sendTools(
       incognitoId,
       incognitoThreadId,
       onDelivery,
+      onParts,
       onQueued,
       sessionCommand,
       source,
@@ -125,6 +129,7 @@ export function sendTools(
         beforeDelivery,
         incognitoId,
         incognitoThreadId,
+        onParts,
         sessionCommand,
         threadReplyTo: source,
       },
@@ -135,6 +140,37 @@ export function sendTools(
     }
     return result;
   };
+  tools.push({
+    name: 'send.message',
+    description:
+      'Send an intermediate message to this chat. Sends now on platforms with free push and otherwise joins the final reply. The final answer is still delivered at the end. Do not repeat content already sent or queued.' +
+      completeReply,
+    schema: properties({ text: string }, ['text']),
+    run: (args, task) => {
+      const text = (args as { text: string }).text.trim();
+      if (!text) throw new ToolFailure('Message text is required');
+      return current().onMessage(text, task.signal);
+    },
+  });
+  if (
+    (adapter.capabilities.outboundPush ?? 'free') === 'free' &&
+    adapter.editMessage &&
+    adapter.deleteMessage
+  ) {
+    tools.push({
+      name: 'send.progress',
+      description:
+        'Show or update one status message for long work. It is removed automatically when the task finishes. Do not use it for the answer.',
+      schema: properties({ text: { ...string, maxLength: 160 } }, ['text']),
+      run: (args, task) => {
+        const text = (args as { text: string }).text
+          .replace(/\s+/gu, ' ')
+          .trim();
+        if (!text) throw new ToolFailure('Progress text is required');
+        return current().onProgress(text, task.signal);
+      },
+    });
+  }
   if (adapter.capabilities.reactions && adapter.sendReaction) {
     const react = adapter.sendReaction.bind(adapter);
     tools.push({
@@ -173,20 +209,30 @@ export function sendTools(
             'Reaction target is unavailable in this conversation',
           );
         task.signal.throwIfAborted();
-        const endDelivery = beforeDelivery();
+        let endDelivery: ReturnType<typeof beforeDelivery> | undefined;
         try {
-          await deps.trace.span(
-            'outbound.agent_reaction',
-            { ...chat, taskId: task.taskId },
-            () => react({ ...address, emoji, messageId }, task.signal),
+          await deps.outbound.taskCall(
+            adapter,
+            address.chatId,
+            task.signal,
+            (active) => {
+              endDelivery = beforeDelivery();
+              return deps.trace.span(
+                'outbound.agent_reaction',
+                { ...chat, taskId: task.taskId },
+                () => react({ ...address, emoji, messageId }, active),
+              );
+            },
           );
         } catch (error) {
-          endDelivery(deliveryMayHaveSucceeded(error));
-          onDelivery([], error);
+          if (endDelivery) {
+            endDelivery(deliveryMayHaveSucceeded(error));
+            onDelivery([], error);
+          }
           throw error;
         }
-        endDelivery(true);
-        onDelivery([messageId], undefined, true);
+        endDelivery?.(true);
+        onDelivery([messageId]);
         return { messageId };
       },
     });
@@ -204,8 +250,8 @@ export function sendTools(
           fileId: string;
           packageId?: string;
         };
-        return send(task, '[sticker]', (address) =>
-          sticker({ ...address, fileId, packageId }, task.signal),
+        return send(task, '[sticker]', (address, active) =>
+          sticker({ ...address, fileId, packageId }, active),
         );
       },
     });
@@ -244,8 +290,8 @@ export function sendTools(
             prepareAudio(file, voice && !source.music, maxBytes, task.signal),
         );
         task.signal.throwIfAborted();
-        return send(task, '[audio]', (address) =>
-          upload(mediaUpload(address, media, task.signal), task.signal),
+        return send(task, '[audio]', (address, active) =>
+          upload(mediaUpload(address, media, active), active),
         );
       },
     });
@@ -289,8 +335,8 @@ export function sendTools(
                 ),
               };
         task.signal.throwIfAborted();
-        return send(task, `[${kind}]`, (address) =>
-          upload(mediaUpload(address, media, task.signal), task.signal),
+        return send(task, `[${kind}]`, (address, active) =>
+          upload(mediaUpload(address, media, active), active),
         );
       },
     });

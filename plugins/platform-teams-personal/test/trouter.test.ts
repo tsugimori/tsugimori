@@ -597,6 +597,7 @@ test('Teams Personal reacts with native keys and limits edits and deletes to the
     { ...destination, buttons: [], text: 'Updated' },
     signal,
   );
+  await adapter.editMessage!(destination, 'Updated', signal);
   await adapter.deleteMessage!(destination);
   await assert.rejects(
     adapter.deleteMessage!({ ...destination, messageId: '124' }),
@@ -613,6 +614,8 @@ test('Teams Personal reacts with native keys and limits edits and deletes to the
   );
   assert.deepEqual(methods, [
     'PUT 123/properties?name=emotions',
+    'GET 123',
+    'PUT 123',
     'GET 123',
     'PUT 123',
     'GET 123',

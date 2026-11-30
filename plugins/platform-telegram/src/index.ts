@@ -6,6 +6,7 @@ import type {
   InboundMessage,
   MediaDestination,
   MediaUpload,
+  MessageTarget,
   OutboundMessage,
   PlatformAdapter,
   PlatformCapabilities,
@@ -201,9 +202,9 @@ export class TelegramAdapter implements PlatformAdapter {
           throw new PlatformStartError(error.message, {
             failure: telegramIdentityFailure,
           });
-        if (error.code === 429 && error.retryAfter !== undefined)
+        if (error.code === 429 && error.retryAfterMs !== undefined)
           throw new PlatformStartError(error.message, {
-            retryAfterMs: error.retryAfter,
+            retryAfterMs: error.retryAfterMs,
           });
       }
       throw error;
@@ -287,7 +288,7 @@ export class TelegramAdapter implements PlatformAdapter {
         ctx.logError?.('telegram.poll_retry', error);
         await delay(
           error instanceof BotApiError
-            ? (error.retryAfter ?? backoff)
+            ? (error.retryAfterMs ?? backoff)
             : backoff,
           undefined,
           { signal },
@@ -338,20 +339,48 @@ export class TelegramAdapter implements PlatformAdapter {
     };
   }
 
-  async deleteMessage(
-    message: Pick<OutboundMessage, 'chatId'> & { messageId: string },
-  ) {
+  async deleteMessage(message: MessageTarget, signal?: AbortSignal) {
     await this.#api.call(
       'deleteMessage',
       {
         chat_id: message.chatId,
         message_id: Number(message.messageId),
       },
-      AbortSignal.timeout(5_000),
+      AbortSignal.any([this.#signal(), signal ?? AbortSignal.timeout(5_000)]),
+      signal ? 0 : undefined,
     );
   }
 
-  #sender(message: MediaDestination, signal: AbortSignal) {
+  async editMessage(target: MessageTarget, text: string, signal: AbortSignal) {
+    const parts = telegramMessageParts({
+      ...target,
+      text,
+      parseTextMentions: false,
+    });
+    if (parts.length !== 1)
+      throw new ToolFailure('Telegram edit must fit in one message');
+    try {
+      await this.#api.call(
+        'editMessageText',
+        {
+          chat_id: target.chatId,
+          message_id: Number(target.messageId),
+          text: parts[0]!.text,
+        },
+        AbortSignal.any([this.#signal(), signal]),
+        0,
+      );
+    } catch (error) {
+      if (
+        !(error instanceof BotApiError) ||
+        error.code !== 400 ||
+        !/message is not modified/iu.test(error.description ?? '')
+      )
+        throw error;
+    }
+  }
+
+  #sender(message: MediaDestination, signal: AbortSignal, deadline?: number) {
     let chatId = this.#ctx?.resolveChatId?.(message.chatId) ?? message.chatId;
     let migrated = false;
     return async (
@@ -371,7 +400,7 @@ export class TelegramAdapter implements PlatformAdapter {
                 }
               : undefined,
         };
-        return this.#api.call(method, fields, signal, retries);
+        return this.#api.call(method, fields, signal, retries, deadline);
       };
       let result;
       try {
@@ -382,7 +411,7 @@ export class TelegramAdapter implements PlatformAdapter {
         if (!next) throw error;
         chatId = next;
         migrated = true;
-        result = await post(0);
+        result = await post(deadline === undefined ? 0 : retries);
       }
       const sent = record(result);
       const messageId = nativeId(sent?.message_id);
@@ -395,8 +424,17 @@ export class TelegramAdapter implements PlatformAdapter {
     };
   }
 
-  async send(message: OutboundMessage) {
-    const send = this.#sender(message, this.#signal());
+  async send(
+    message: OutboundMessage,
+    options?: Parameters<PlatformAdapter['send']>[1],
+  ) {
+    const caller = options?.signal;
+    const deadline =
+      options?.deadline ?? (caller ? performance.now() + 30_000 : undefined);
+    const signal = caller
+      ? AbortSignal.any([this.#signal(), caller])
+      : this.#signal();
+    const send = this.#sender(message, signal, deadline);
     const parts: SendPart[] = [];
     let messages: ReturnType<typeof telegramMessageParts>;
     let markdown: ReturnType<typeof parseTelegramMarkdown> | undefined;
@@ -466,7 +504,11 @@ export class TelegramAdapter implements PlatformAdapter {
             )
               throw error;
             this.#ctx?.logWarning?.('telegram.entities_rejected');
-            return send('sendMessage', body, 0);
+            return send(
+              'sendMessage',
+              body,
+              deadline === undefined ? 0 : undefined,
+            );
           },
         );
         parts.push({ ...sent, text });

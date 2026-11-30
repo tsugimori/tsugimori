@@ -55,6 +55,14 @@ export class HttpError extends Error {
   }
 }
 
+export function retryAfter(value: string | null) {
+  if (!value) return;
+  const ms = /^\d+(?:\.\d+)?$/u.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now();
+  if (Number.isFinite(ms)) return Math.min(2 ** 31 - 1, Math.max(0, ms));
+}
+
 export async function request(
   fetch: typeof globalThis.fetch,
   url: string | URL,

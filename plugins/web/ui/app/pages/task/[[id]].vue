@@ -149,6 +149,9 @@ const finalEvent = computed(() => {
     : undefined;
 });
 const raw = ref(false);
+const latestProgress = computed(
+  () => data.value?.events.findLast(({ kind }) => kind === 'progress')?.seq,
+);
 const showReasoning = ref(true);
 const rendered = computed(() => renderMarkdown(data.value?.output ?? ''));
 const tools = computed(
@@ -361,7 +364,10 @@ useHead({
           >
             <li
               v-for="event in data.events"
-              :hidden="!showReasoning && event.kind === 'reasoning'"
+              :hidden="
+                (!showReasoning && event.kind === 'reasoning') ||
+                (event.kind === 'progress' && event.seq !== latestProgress)
+              "
               :key="event.seq"
               class="execution-event"
             >
@@ -454,6 +460,26 @@ useHead({
               <p v-else-if="event.kind === 'supplement'">
                 <strong>{{ m.supplement }}</strong> · {{ event.data.messageId }}
               </p>
+              <div
+                v-else-if="
+                  event.kind === 'delivery' || event.kind === 'progress'
+                "
+              >
+                <strong>{{
+                  event.kind === 'progress'
+                    ? t('Latest progress', '最新進度')
+                    : event.data.intermediate
+                      ? t('Intermediate message', '中途訊息')
+                      : t('Delivered message', '已傳送訊息')
+                }}</strong>
+                · <code>{{ event.data.messageId }}</code>
+                <template
+                  v-if="event.kind === 'delivery' && event.data.metered"
+                >
+                  · {{ t('Metered push', '計量推送') }}
+                </template>
+                <pre class="prose-block">{{ event.data.text }}</pre>
+              </div>
               <p v-else-if="event.kind === 'rerun'">
                 <strong
                   >{{ t('Rerun', '重新執行') }} {{ event.data.attempt }}</strong

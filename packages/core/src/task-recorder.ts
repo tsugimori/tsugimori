@@ -1,6 +1,7 @@
 import type { AssembledEntry } from '@tsugimori/context';
 import type {
   ContextBlock,
+  SendPart,
   TaskAgent,
   TaskEvent,
   TaskExecution,
@@ -305,8 +306,8 @@ export class TaskRecorder {
 
   event(entry: EventEntry) {
     if (this.#closed) {
-      // Some connectors report background compaction after the reply is complete.
-      if (entry.kind === 'compaction') {
+      // Compaction and native send receipts can arrive after task completion.
+      if (entry.kind === 'compaction' || entry.kind === 'delivery') {
         const { store, taskId } = this.#deps;
         this.#save(() =>
           store.appendTaskEvents(taskId, [
@@ -405,6 +406,26 @@ export class TaskRecorder {
         ok: false,
         error: describeError(error, this.#deps.redact),
       });
+  }
+
+  deliveredParts(parts: readonly SendPart[], intermediate?: true) {
+    for (const { messageId, metered, text } of parts)
+      this.event({
+        kind: 'delivery',
+        data: {
+          intermediate,
+          messageId,
+          metered,
+          text: this.#deps.redact(text),
+        },
+      });
+  }
+
+  progress(text: string, messageId: string) {
+    this.event({
+      kind: 'progress',
+      data: { messageId, text: this.#deps.redact(text) },
+    });
   }
 
   finish(outcome: TaskOutcome) {

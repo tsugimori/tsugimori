@@ -18,7 +18,11 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { ScheduleRecord } from '@tsugimori/storage';
 
-import { isStableInstruction, renderContextLine } from '@tsugimori/plugin-sdk';
+import {
+  isStableInstruction,
+  renderContextLine,
+  SendFailure,
+} from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
@@ -53,6 +57,7 @@ import {
   PluginRegistry,
   shouldTrigger,
 } from '../src/index.ts';
+import { OutboundRate } from '../src/outbound-rate.ts';
 
 const adapterId = 'fake:main';
 const chat = { adapterId, chatId: 'room' };
@@ -90,7 +95,12 @@ function createPlatform(
   const platform: PlatformAdapter = {
     id: adapterId,
     kind: 'fake',
-    capabilities: { deleteEvents: true, inlineButtons: true, outboundPush },
+    capabilities: {
+      deleteEvents: true,
+      inlineButtons: true,
+      outboundPush,
+      outboundRate: { minIntervalMs: 0 },
+    },
     start(ctx) {
       context = ctx;
       starts++;
@@ -122,6 +132,9 @@ function createPlatform(
     reactions,
     get starts() {
       return starts;
+    },
+    get signal() {
+      return context?.signal;
     },
     async emit(event: Parameters<AdapterContext['emit']>[0]) {
       assert.ok(context, 'adapter attached');
@@ -3953,7 +3966,849 @@ test(
   },
 );
 
-for (const cutoff of ['outbound', 'time'] as const) {
+test(
+  'an intermediate message is recorded immediately and keeps the task and supplement window open',
+  { timeout: 5_000 },
+  async (t) => {
+    const sent = Promise.withResolvers<void>();
+    const snapshot = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const batches: (readonly ContextBlock[])[] = [];
+    let runs = 0;
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        runs++;
+        assert.ok(io.contextSupplements);
+        const send = request.tools.find(({ name }) => name === 'send.message')!;
+        assert.deepEqual(await send.run({ text: 'First update' }), {
+          messageId: 'bot-1',
+          messageIds: ['bot-1'],
+        });
+        sent.resolve();
+        for await (const batch of io.contextSupplements(request.signal)) {
+          assert.equal(batch.blocks.at(-1)?.content, 'Earlier edit');
+          snapshot.resolve();
+          await proceed.promise;
+          yield { type: 'tool.started', callId: 'lookup', name: 'lookup' };
+          const current = batch.refresh?.();
+          assert.ok(current);
+          batches.push(current.blocks);
+          current.delivered();
+          break;
+        }
+        yield {
+          type: 'tool.finished',
+          callId: 'lookup',
+          name: 'lookup',
+          status: 'ok',
+        };
+        io.contextFinished?.();
+        yield { type: 'text.final', text: 'Final answer' };
+      },
+      true,
+      { acceptsSupplements: true, outboundPush: 'free' },
+    );
+    const source = { chatKind: 'group', mentionsBot: true } as const;
+    await f.platform.emit(inbound('source', 'Question', source));
+    await sent.promise;
+    const task = f.store.listChatTasks(chat)[0]!;
+    assert.equal(task.status, 'running');
+    assert.equal(task.finishedAt, null);
+    assert.equal(f.store.getMessage(chat, 'bot-1')?.text, 'First update');
+    assert.equal(f.platform.sent[0]?.replyTo, 'source');
+    await f.platform.emit(
+      inbound('source', 'Earlier edit', { ...source, edited: true }),
+    );
+    await snapshot.promise;
+    await f.platform.emit(
+      inbound('detail', 'Additional detail', { chatKind: 'group' }),
+    );
+    await f.platform.emit(
+      inbound('source', 'Edited question', { ...source, edited: true }),
+    );
+    proceed.resolve();
+    await f.gateway.idle();
+    await f.platform.emit(
+      inbound('after', 'After delivery', { chatKind: 'group' }),
+    );
+    await f.gateway.idle();
+    assert.equal(runs, 1);
+    assert.match(
+      batches[0]![0]!.content,
+      /user edited the original question.*replaces it/,
+    );
+    assert.deepEqual(
+      batches[0]?.slice(1).map(({ content }) => content),
+      ['Additional detail', 'Edited question'],
+    );
+    assert.equal(f.store.getTask(task.id)?.status, 'sent');
+    const admin = await f.gateway.admin.task(task.id);
+    assert.deepEqual(
+      admin?.events.flatMap((event) =>
+        event.kind === 'delivery'
+          ? [[event.data.messageId, event.data.text, event.data.intermediate]]
+          : [],
+      ),
+      [
+        ['bot-1', 'First update', true],
+        ['bot-2', 'Final answer', undefined],
+      ],
+    );
+    assert.deepEqual(admin?.outcome?.delivery?.parts, [
+      { messageId: 'bot-1', ok: true },
+      { messageId: 'bot-2', ok: true },
+    ]);
+    assert.deepEqual(
+      admin?.supplements?.map(({ messageId }) => messageId),
+      ['detail', 'source'],
+    );
+    assert.deepEqual(
+      admin?.input
+        ?.filter(({ message }) => message?.id === 'source')
+        .map(({ content }) => content),
+      ['Question', 'Edited question'],
+    );
+  },
+);
+
+test(
+  'the latest source edit survives a full context budget while the first intermediate send is in flight',
+  { timeout: 5_000 },
+  async (t) => {
+    const admitted = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<void>();
+    const batches: (readonly ContextBlock[])[] = [];
+    let runs = 0;
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        runs++;
+        await request.tools
+          .find(({ name }) => name === 'send.message')!
+          .run({ text: 'Working' });
+        yield { type: 'tool.started', callId: 'lookup', name: 'lookup' };
+        for await (const batch of io.contextSupplements!(request.signal)) {
+          batches.push(batch.blocks);
+          batch.delivered();
+          break;
+        }
+        yield {
+          type: 'tool.finished',
+          callId: 'lookup',
+          name: 'lookup',
+          status: 'ok',
+        };
+        yield { type: 'text.final', text: 'Final answer' };
+      },
+      true,
+      { acceptsSupplements: true, outboundPush: 'free' },
+    );
+    const { platform } = f.platform;
+    const send = platform.send.bind(platform);
+    platform.send = async (message, options) => {
+      if (message.text === 'Working') {
+        admitted.resolve();
+        await respond.promise;
+      }
+      return send(message, options);
+    };
+    const group = { chatKind: 'group' } as const;
+    const source = { ...group, mentionsBot: true };
+    await f.platform.emit(inbound('source', 'Question', source));
+    await admitted.promise;
+    for (let i = 0; i < 20; i++)
+      await f.platform.emit(inbound(`context-${i}`, 'Context', group));
+    for (const text of ['Earlier edit', 'Latest edit'])
+      await f.platform.emit(
+        inbound('source', text, { ...source, edited: true }),
+      );
+    respond.resolve();
+    await f.gateway.idle();
+    assert.equal(runs, 1);
+    assert.equal(batches[0]?.length, 22);
+    assert.match(
+      batches[0]![0]!.content,
+      /user edited the original question.*replaces it/,
+    );
+    assert.deepEqual(
+      batches[0]
+        ?.filter(({ message }) => message?.id === 'source')
+        .map(({ content }) => content),
+      ['Latest edit'],
+    );
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      ['Working', 'Final answer'],
+    );
+  },
+);
+
+for (const [outboundPush, ending, sent] of [
+  ['free', 'silent', ['First', 'Second']],
+  ['metered', 'final', ['First\n\nSecond\n\nFinal']],
+  ['metered', 'silent', ['First\n\nSecond']],
+  ['none', 'final', ['First\n\nSecond\n\nFinal']],
+  ['metered', 'abort', []],
+] as const) {
+  test(
+    `${outboundPush} send.message when the result is ${ending}`,
+    { timeout: 5_000 },
+    async (t) => {
+      const queued = Promise.withResolvers<void>();
+      const proceed = Promise.withResolvers<void>();
+      const f = await fixture(
+        t,
+        async function* (request) {
+          const send = request.tools.find(
+            ({ name }) => name === 'send.message',
+          )!;
+          for (const text of ['First', 'Second']) {
+            const result = await send.run({ text });
+            if (outboundPush !== 'free')
+              assert.deepEqual(result, { queued: true });
+          }
+          queued.resolve();
+          await proceed.promise;
+          yield {
+            type: 'text.final',
+            text: ending === 'silent' ? 'NO_REPLY: already answered' : 'Final',
+          };
+        },
+        true,
+        { outboundPush },
+      );
+      if (outboundPush === 'metered' && ending === 'final') {
+        const { platform } = f.platform;
+        const send = platform.send.bind(platform);
+        platform.send = async (message, options) => {
+          const receipt = await send(message, options);
+          return {
+            ...receipt,
+            parts: [
+              {
+                messageId: receipt.messageId,
+                metered: true,
+                text: message.text,
+              },
+            ],
+          };
+        };
+      }
+      await f.platform.emit(inbound('source', 'Question'));
+      await queued.promise;
+      assert.equal(f.platform.sent.length, outboundPush === 'free' ? 2 : 0);
+      const task = f.store.listChatTasks(chat)[0]!;
+      if (ending === 'abort') await f.platform.emit(inbound('stop', '/stop'));
+      proceed.resolve();
+      await f.gateway.idle();
+      assert.deepEqual(
+        f.platform.sent
+          .filter(({ replyTo }) => replyTo === 'source')
+          .map(({ text }) => text),
+        sent,
+      );
+      const execution = await f.gateway.admin.task(task.id);
+      assert.equal(
+        execution?.task.status,
+        ending === 'abort' ? 'cancelled' : 'sent',
+      );
+      assert.equal(
+        execution?.outcome?.kind,
+        ending === 'abort' ? 'cancelled' : 'delivered',
+      );
+      if (outboundPush === 'metered' && ending === 'final') {
+        const delivery = execution?.events.find(
+          (event) => event.kind === 'delivery',
+        );
+        assert.equal(delivery?.data.metered, true);
+      }
+    },
+  );
+}
+
+test(
+  'a source edit discards buffered text before a metered reply',
+  { timeout: 5_000 },
+  async (t) => {
+    const queued = Promise.withResolvers<void>();
+    let runs = 0;
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        if (++runs === 1) {
+          await request.tools
+            .find(({ name }) => name === 'send.message')!
+            .run({ text: 'Stale buffer' });
+          io.contextFinished?.();
+          queued.resolve();
+          await new Promise<void>((resolve) =>
+            request.signal.addEventListener('abort', () => resolve(), {
+              once: true,
+            }),
+          );
+          return;
+        }
+        assert.equal(request.context.at(-1)?.content, 'Edited question');
+        yield { type: 'text.final', text: 'Fresh answer' };
+      },
+      true,
+      { acceptsSupplements: true, outboundPush: 'metered' },
+    );
+    await f.platform.emit(inbound('source', 'Question'));
+    await queued.promise;
+    await f.platform.emit(
+      inbound('source', 'Edited question', { edited: true }),
+    );
+    await f.gateway.idle();
+    assert.equal(runs, 2);
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      ['Fresh answer'],
+    );
+  },
+);
+
+test(
+  'send.progress sends once, coalesces edits and deletes after final delivery',
+  { timeout: 5_000 },
+  async (t) => {
+    const edited = Promise.withResolvers<void>();
+    const calls: { at: number; id?: string; kind: string; text?: string }[] =
+      [];
+    const f = await fixture(t, async function* (request) {
+      const progress = request.tools.find(
+        ({ name }) => name === 'send.progress',
+      )!;
+      for (const text of [
+        'Starting\nsearch',
+        'Starting search',
+        'Reading',
+        'Finishing',
+      ])
+        assert.deepEqual(await progress.run({ text }), { messageId: 'bot-1' });
+      await edited.promise;
+      await progress.run({ text: 'Finishing' });
+      yield { type: 'text.final', text: 'Answer' };
+    });
+    const { platform } = f.platform;
+    platform.capabilities.outboundRate = {
+      minIntervalMs: 25,
+      editIntervalMs: 40,
+    };
+    const send = platform.send.bind(platform);
+    platform.send = (message, options) => {
+      calls.push({ kind: 'send', text: message.text, at: performance.now() });
+      return send(message, options);
+    };
+    platform.editMessage = async (target, text) => {
+      assert.deepEqual(target, {
+        chatId: 'room',
+        messageId: 'bot-1',
+        threadId: '17',
+      });
+      calls.push({ kind: 'edit', text, at: performance.now() });
+      edited.resolve();
+    };
+    platform.deleteMessage = async ({ messageId }) => {
+      calls.push({ kind: 'delete', id: messageId, at: performance.now() });
+    };
+    await f.platform.emit(inbound('source', 'Question', { threadId: '17' }));
+    await f.gateway.idle();
+    assert.deepEqual(
+      calls.map(({ kind, text, id }) => [kind, text, id]),
+      [
+        ['send', 'Starting search', undefined],
+        ['edit', 'Finishing', undefined],
+        ['send', 'Answer', undefined],
+        ['delete', undefined, 'bot-1'],
+      ],
+    );
+    assert.ok(calls[1]!.at - calls[0]!.at >= 39);
+    for (let i = 2; i < calls.length; i++)
+      assert.ok(calls[i]!.at - calls[i - 1]!.at >= 24);
+    const topic = { ...chat, chatId: 'room_17' };
+    assert.equal(f.platform.sent[0]?.replyTo, 'source');
+    assert.equal(f.store.getMessage(topic, 'bot-1'), undefined);
+    const task = f.store.listChatTasks(topic)[0]!;
+    const record = await f.gateway.admin.task(task.id);
+    assert.deepEqual(
+      record?.events
+        .filter(({ kind }) => kind === 'progress')
+        .map(({ data }) => data),
+      [
+        { messageId: 'bot-1', text: 'Starting search' },
+        { messageId: 'bot-1', text: 'Finishing' },
+      ],
+    );
+  },
+);
+
+for (const ending of ['silent', 'error', 'abort', 'rerun'] as const) {
+  test(
+    `send.progress cleans up on ${ending}`,
+    { timeout: 5_000 },
+    async (t) => {
+      const started = Promise.withResolvers<void>();
+      const deleted: string[] = [];
+      let runs = 0;
+      const f = await fixture(
+        t,
+        async function* (request) {
+          const progress = request.tools.find(
+            ({ name }) => name === 'send.progress',
+          )!;
+          if (++runs === 2) {
+            assert.deepEqual(await progress.run({ text: 'Another status' }), {
+              skipped: true,
+            });
+            yield { type: 'text.final', text: 'Edited answer' };
+            return;
+          }
+          await progress.run({ text: 'Working' });
+          started.resolve();
+          if (ending === 'error') throw new Error('Agent failed');
+          if (ending === 'abort' || ending === 'rerun')
+            await new Promise<void>((resolve) =>
+              request.signal.addEventListener('abort', () => resolve(), {
+                once: true,
+              }),
+            );
+          yield { type: 'text.final', text: 'NO_REPLY: no answer' };
+        },
+        true,
+        { acceptsSupplements: true },
+      );
+      f.platform.platform.editMessage = async () =>
+        assert.fail('unexpected edit');
+      f.platform.platform.deleteMessage = async ({ messageId }) => {
+        deleted.push(messageId);
+      };
+      await f.platform.emit(inbound('source', 'Question'));
+      await started.promise;
+      if (ending === 'abort') await f.platform.emit(inbound('stop', '/stop'));
+      if (ending === 'rerun')
+        await f.platform.emit(
+          inbound('source', 'Edited question', { edited: true }),
+        );
+      await f.gateway.idle();
+      assert.deepEqual(deleted, ['bot-1']);
+      const task = f.store.listChatTasks(chat)[0]!;
+      assert.equal(
+        task.status,
+        {
+          silent: 'completed',
+          error: 'failed',
+          abort: 'cancelled',
+          rerun: 'sent',
+        }[ending],
+      );
+      assert.equal(f.store.getMessage(chat, 'bot-1'), undefined);
+    },
+  );
+}
+
+for (const ending of ['shutdown', 'reload'] as const) {
+  test(
+    `adapter session aborts before detach on ${ending} during a progress cooldown`,
+    { timeout: 5_000 },
+    async (t) => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+        timeout(ms === 15_000 ? 2_000 : ms),
+      );
+      const throttled = Promise.withResolvers<void>();
+      const stopping = Promise.withResolvers<void>();
+      const finishStop = Promise.withResolvers<void>();
+      const deleted: string[] = [];
+      const f = await fixture(t, async function* (request) {
+        const progress = request.tools.find(
+          ({ name }) => name === 'send.progress',
+        )!;
+        await progress.run({ text: 'Working' });
+        await progress.run({ text: 'Waiting' });
+        await new Promise<void>((resolve) =>
+          request.signal.addEventListener('abort', () => resolve(), {
+            once: true,
+          }),
+        );
+      });
+      const { platform, signal: session } = f.platform;
+      platform.capabilities.outboundRate = {
+        minIntervalMs: 0,
+        editIntervalMs: 0,
+      };
+      platform.editMessage = async () => {
+        throttled.resolve();
+        throw Object.assign(new Error('Rate limited'), {
+          retryAfterMs: 30_000,
+        });
+      };
+      platform.deleteMessage = async ({ messageId }) => {
+        deleted.push(messageId);
+      };
+      const stop = platform.stop.bind(platform);
+      platform.stop = async () => {
+        stopping.resolve();
+        await finishStop.promise;
+        await stop();
+      };
+      await f.platform.emit(inbound('source', 'Question'));
+      await throttled.promise;
+      const end =
+        ending === 'shutdown'
+          ? f.gateway.stop()
+          : f
+              .configure(true, { platform: false })
+              .then(() => f.gateway.waitForPlatformDetach(platform.id));
+      void end.catch(() => {});
+      try {
+        await stopping.promise;
+        assert.equal(session?.aborted, true);
+        await assert.rejects(
+          f.platform.emit(inbound('quiesced', 'Old receiver')),
+          { name: 'AbortError' },
+        );
+      } finally {
+        finishStop.resolve();
+      }
+      await end;
+      assert.deepEqual(deleted, []);
+      assert.ok(
+        f.logs.some(({ event }) => event === 'outbound.progress_delete_failed'),
+      );
+      assert.equal(f.store.getMessage(chat, 'quiesced'), undefined);
+    },
+  );
+}
+
+test(
+  'progress deletion waits for cooldown off the task queue and gets a fresh request timeout',
+  { timeout: 5_000 },
+  async (t) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+      timeout(ms === 10_000 ? 40 : ms),
+    );
+    const throttled = Promise.withResolvers<void>();
+    const nextTask = Promise.withResolvers<void>();
+    let calls = 0;
+    let editAt = 0;
+    let deleteAt = 0;
+    const f = await fixture(t, async function* (request) {
+      if (++calls === 1) {
+        const progress = request.tools.find(
+          ({ name }) => name === 'send.progress',
+        )!;
+        await progress.run({ text: 'Working' });
+        await progress.run({ text: 'Waiting' });
+        await throttled.promise;
+      } else nextTask.resolve();
+      yield { type: 'text.final', text: 'NO_REPLY: Finished' };
+    });
+    const { platform } = f.platform;
+    platform.capabilities.outboundRate = {
+      minIntervalMs: 0,
+      editIntervalMs: 0,
+    };
+    platform.editMessage = async () => {
+      editAt = performance.now();
+      throttled.resolve();
+      throw Object.assign(new Error('Rate limited'), { retryAfterMs: 150 });
+    };
+    platform.deleteMessage = async ({ messageId }, signal) => {
+      assert.equal(messageId, 'bot-1');
+      signal?.throwIfAborted();
+      deleteAt = performance.now();
+    };
+    await f.platform.emit(inbound('source', 'Question'));
+    await until(
+      t,
+      () => f.store.listChatTasks(chat)[0]?.status === 'completed',
+    );
+    await f.platform.emit(inbound('next', 'Next question'));
+    await nextTask.promise;
+    assert.equal(deleteAt, 0);
+    await f.gateway.idle();
+    assert.ok(deleteAt - editAt >= 149);
+  },
+);
+
+test(
+  'stopping a task retains the late receipt of its admitted progress send for deletion',
+  { timeout: 5_000 },
+  async (t) => {
+    const admitted = Promise.withResolvers<AbortSignal>();
+    const respond = Promise.withResolvers<void>();
+    const deleted: string[] = [];
+    const f = await fixture(t, async function* (request) {
+      await request.tools
+        .find(({ name }) => name === 'send.progress')!
+        .run({ text: 'Working' });
+      assert.fail('the stopped tool should not receive the late receipt');
+    });
+    const { platform } = f.platform;
+    const send = platform.send.bind(platform);
+    platform.send = async (message, options) => {
+      if (message.text === 'Working') {
+        admitted.resolve(options!.signal!);
+        await respond.promise;
+        options?.signal?.throwIfAborted();
+      }
+      return send(message, options);
+    };
+    platform.editMessage = async () => {};
+    platform.deleteMessage = async ({ messageId }) => {
+      deleted.push(messageId);
+    };
+    await f.platform.emit(inbound('source', 'Question'));
+    const active = await admitted.promise;
+    await f.platform.emit(inbound('stop', '/stop'));
+    assert.equal(f.store.listChatTasks(chat)[0]?.status, 'cancelled');
+    assert.equal(active.aborted, false);
+    respond.resolve();
+    await f.gateway.idle();
+    assert.deepEqual(deleted, [
+      f.platform.sent.find(({ text }) => text === 'Working')?.messageId,
+    ]);
+  },
+);
+
+test(
+  'the outbound limiter releases a stalled adapter call at the hard cap',
+  { timeout: 5_000 },
+  async (t) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const hardLimit = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+      ms === 60_000 ? hardLimit.signal : timeout(ms),
+    );
+    const rate = new OutboundRate();
+    const { platform } = createPlatform();
+    const admitted = Promise.withResolvers<AbortSignal>();
+    const native = Promise.withResolvers<string>();
+    const late = Promise.withResolvers<PromiseSettledResult<string>>();
+    const stalled = rate.run(
+      platform,
+      'room',
+      new AbortController().signal,
+      (signal) => {
+        admitted.resolve(signal);
+        return native.promise;
+      },
+      { timeoutMs: 20, onLateResult: late.resolve },
+    );
+    const active = await admitted.promise;
+    const next = rate.run(
+      platform,
+      'room',
+      new AbortController().signal,
+      async () => 'sent',
+    );
+    await Promise.all([
+      assert.rejects(stalled, { name: 'TimeoutError' }),
+      delay(30),
+    ]);
+    assert.equal(active.aborted, true);
+    assert.equal(await Promise.race([next, delay(20, 'waiting')]), 'waiting');
+    hardLimit.abort();
+    assert.equal(await next, 'sent');
+    native.resolve('late receipt');
+    assert.deepEqual(await late.promise, {
+      status: 'fulfilled',
+      value: 'late receipt',
+    });
+  },
+);
+
+test(
+  'a timed-out intermediate send keeps its place until its late receipt is recorded',
+  { timeout: 5_000 },
+  async (t) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+      timeout(ms === 10_000 ? 80 : ms),
+    );
+    const admitted = Promise.withResolvers<void>();
+    const callerReturned = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<void>();
+    const f = await fixture(
+      t,
+      async function* (request) {
+        const send = request.tools.find(({ name }) => name === 'send.message')!;
+        await assert.rejects(send.run({ text: 'Slow update' }));
+        callerReturned.resolve();
+        yield { type: 'text.final', text: 'Final' };
+      },
+      true,
+      { outboundPush: 'free' },
+    );
+    const { platform } = f.platform;
+    const send = platform.send.bind(platform);
+    platform.send = async (message, options) => {
+      if (message.text === 'Slow update') {
+        admitted.resolve();
+        await respond.promise;
+        assert.equal(options?.signal?.aborted, true);
+      } else if (message.text === 'Final') {
+        assert.equal(f.store.getMessage(chat, 'bot-1')?.text, 'Slow update');
+      }
+      return send(message, options);
+    };
+    await f.platform.emit(inbound('source', 'Question'));
+    await admitted.promise;
+    await callerReturned.promise;
+    await delay(20);
+    assert.deepEqual(f.platform.sent, []);
+    respond.resolve();
+    await f.gateway.idle();
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      ['Slow update', 'Final'],
+    );
+    const task = f.store.listChatTasks(chat)[0]!;
+    assert.equal(task.status, 'sent');
+    const record = await f.gateway.admin.task(task.id);
+    assert.deepEqual(
+      record?.events.flatMap((event) =>
+        event.kind === 'delivery' ? [event.data.messageId] : [],
+      ),
+      ['bot-1', 'bot-2'],
+    );
+  },
+);
+
+test(
+  'a partial receipt after the final send deadline is added to history and the finished task',
+  { timeout: 5_000 },
+  async (t) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+      timeout(ms === 30_000 ? 50 : ms),
+    );
+    const respond = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    const f = await fixture(t, async function* () {
+      yield { type: 'text.final', text: 'First and second chunks' };
+    });
+    const { platform } = f.platform;
+    platform.send = async (_message, options) => {
+      const signal = options!.signal!;
+      await new Promise<void>((resolve) =>
+        signal.addEventListener(
+          'abort',
+          () => {
+            aborted.resolve();
+            resolve();
+          },
+          { once: true },
+        ),
+      );
+      await respond.promise;
+      throw new SendFailure(
+        {
+          deliveryUnknown: true,
+          parts: [{ messageId: 'first', text: 'First chunk' }],
+        },
+        signal.reason,
+      );
+    };
+    await f.platform.emit(inbound('source', 'Question'));
+    await aborted.promise;
+    await f.gateway.idle();
+    const task = f.store.listChatTasks(chat)[0]!;
+    assert.equal(task.status, 'delivery-unknown');
+    assert.ok(f.store.getTaskExecution(task.id));
+    respond.resolve();
+    await until(t, () => f.store.getMessage(chat, 'first') !== undefined);
+    assert.equal(f.store.getMessage(chat, 'first')?.text, 'First chunk');
+    assert.equal(f.store.getTask(task.id)?.status, 'delivery-unknown');
+    const record = await f.gateway.admin.task(task.id);
+    assert.deepEqual(
+      record?.events.flatMap((event) =>
+        event.kind === 'delivery' ? [event.data.messageId] : [],
+      ),
+      ['first'],
+    );
+  },
+);
+
+for (const unavailable of ['edit', 'delete', 'metered'] as const) {
+  test(`send.progress is omitted with ${unavailable} unavailable`, async (t) => {
+    const seen: string[] = [];
+    const f = await fixture(
+      t,
+      async function* (request) {
+        seen.push(...request.tools.map(({ name }) => name));
+        yield { type: 'text.final', text: 'Answer' };
+      },
+      true,
+      { outboundPush: unavailable === 'metered' ? 'metered' : 'free' },
+    );
+    if (unavailable !== 'edit')
+      f.platform.platform.editMessage = async () => {};
+    if (unavailable !== 'delete')
+      f.platform.platform.deleteMessage = async () => {};
+    await f.platform.emit(inbound('source', 'Question'));
+    await f.gateway.idle();
+    assert.ok(seen.includes('send.message'));
+    assert.ok(!seen.includes('send.progress'));
+  });
+}
+
+test(
+  'task sends honor progress backoff and retry a definitively rejected final reply',
+  { timeout: 5_000 },
+  async (t) => {
+    const throttled = Promise.withResolvers<void>();
+    const timestamps = new Map<string, number>();
+    const f = await fixture(t, async function* (request) {
+      const progress = request.tools.find(
+        ({ name }) => name === 'send.progress',
+      )!;
+      const send = request.tools.find(({ name }) => name === 'send.message')!;
+      await progress.run({ text: 'Working' });
+      await progress.run({ text: 'Waiting' });
+      await throttled.promise;
+      await send.run({ text: 'Intermediate' });
+      yield { type: 'text.final', text: 'Final' };
+    });
+    const { platform } = f.platform;
+    platform.capabilities.outboundRate = {
+      minIntervalMs: 0,
+      editIntervalMs: 0,
+    };
+    platform.editMessage = async () => {
+      timestamps.set('edit', performance.now());
+      throttled.resolve();
+      throw Object.assign(new Error('Rate limited'), { retryAfterMs: 45 });
+    };
+    platform.deleteMessage = async () => {};
+    const send = platform.send.bind(platform);
+    platform.send = async (message, options) => {
+      if (message.text === 'Final' && !timestamps.has('first final')) {
+        timestamps.set('first final', performance.now());
+        throw new SendFailure(
+          { parts: [], deliveryUnknown: false, retryAfterMs: 45 },
+          new Error('Rate limited'),
+        );
+      }
+      timestamps.set(message.text, performance.now());
+      return send(message, options);
+    };
+    await f.platform.emit(inbound('source', 'Question'));
+    await f.gateway.idle();
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      ['Working', 'Intermediate', 'Final'],
+    );
+    assert.ok(timestamps.get('Intermediate')! - timestamps.get('edit')! >= 44);
+    assert.ok(timestamps.get('Final')! - timestamps.get('first final')! >= 44);
+    assert.equal(f.store.listChatTasks(chat)[0]?.status, 'sent');
+  },
+);
+
+for (const cutoff of ['final', 'time'] as const) {
   test(
     `group context ends at the ${cutoff} cutoff and excludes unrelated messages`,
     { timeout: 5_000 },
@@ -3977,10 +4832,12 @@ for (const cutoff of ['outbound', 'time'] as const) {
             batch.delivered();
             break;
           }
-          if (cutoff === 'outbound')
+          if (cutoff === 'final') {
             await request.tools
               .find(({ name }) => name === 'send.sticker')!
               .run({ fileId: 'progress' });
+            io.contextFinished?.();
+          }
           progressed.resolve();
           await finish.promise;
           yield { type: 'text.final', text: 'Answer' };
@@ -4132,7 +4989,7 @@ for (const cap of ['messages', 'characters'] as const) {
         await f.platform.emit(inbound(`follow-${i}`, text, group));
       read.resolve();
       await firstBatch.promise;
-      assert.equal(batches[0]?.length, limit + 1);
+      assert.equal(batches[0]?.length, limit + 2);
       assert.equal(batches[0]?.[1]?.message?.id, 'source');
       await f.platform.emit(
         inbound('follow-0', 'Small', { ...group, edited: true }),
@@ -4150,7 +5007,7 @@ for (const cap of ['messages', 'characters'] as const) {
           [
             'system',
             'trusted',
-            '2 more messages were posted; use history.search if needed.',
+            '1 more message was posted; use history.search if needed.',
           ],
         ],
       );
@@ -7520,7 +8377,7 @@ test(
     assert.equal(execution.trigger?.reason, 'mention');
     assert.deepEqual(
       execution.events.map(({ kind }) => kind),
-      ['reasoning', 'text', 'tool', 'supplement', 'text'],
+      ['reasoning', 'text', 'tool', 'supplement', 'text', 'delivery'],
     );
     assert.deepEqual(execution.events[0]?.data, {
       text: 'Consider [redacted]',
@@ -8678,7 +9535,7 @@ test('send tools require advertised capabilities and keep files and reactions in
   };
   await f.platform.emit(inbound('capabilities', 'Which tools are offered?'));
   await f.gateway.idle();
-  assert.deepEqual(offered, [[]]);
+  assert.deepEqual(offered, [['send.message']]);
   platform.capabilities.files = { maxBytes: 16 };
   platform.capabilities.reactions = true;
   const attachment = {
@@ -8701,7 +9558,7 @@ test('send tools require advertised capabilities and keep files and reactions in
     }),
   );
   await f.gateway.idle();
-  assert.deepEqual(offered[1], ['send.reaction', 'send.file']);
+  assert.deepEqual(offered[1], ['send.message', 'send.reaction', 'send.file']);
   const thread = { ...chat, chatId: chat.chatId + '_17' };
   const task = f.store.listChatTasks(thread)[0]!;
   assert.equal(task.status, 'sent');
@@ -9102,6 +9959,63 @@ test('final replies send text before web images, retain failed URLs, and preserv
     /private-value/,
   );
 });
+
+test(
+  'stop cancels an image-only final reply while it waits for the outbound limiter',
+  { timeout: 5_000 },
+  async (t) => {
+    const readyToSend = Promise.withResolvers<void>();
+    let uploads = 0;
+    const deleted: string[] = [];
+    const f = await fixture(
+      t,
+      async function* (request) {
+        await request.tools
+          .find(({ name }) => name === 'send.progress')!
+          .run({ text: 'Working' });
+        yield { type: 'text.final', text: `![](${webImageUrl})` };
+      },
+      true,
+      {
+        webImageNetwork: webImages([]),
+        plugins: [
+          {
+            name: 'observe-final-image',
+            hooks: {
+              'outbound.before': {
+                mode: 'sync',
+                timeoutMs: 1000,
+                run({ message }) {
+                  if (message.text === '[image]') readyToSend.resolve();
+                },
+              },
+            },
+          },
+        ],
+      },
+    );
+    const { platform } = f.platform;
+    platform.capabilities.outboundRate = { minIntervalMs: 500 };
+    platform.capabilities.images = { maxBytes: webPng.length };
+    platform.editMessage = async () => {};
+    platform.deleteMessage = async ({ messageId }) => {
+      deleted.push(messageId);
+    };
+    platform.sendImage = async () => {
+      uploads++;
+      return { messageId: 'image' };
+    };
+    await f.platform.emit(inbound('source', 'Share a picture'));
+    await readyToSend.promise;
+    await setImmediate();
+    assert.equal(f.store.listChatTasks(chat)[0]?.status, 'running');
+    await f.platform.emit(inbound('stop', '/stop'));
+    await f.gateway.idle();
+    assert.equal(f.store.listChatTasks(chat)[0]?.status, 'cancelled');
+    assert.equal(uploads, 0);
+    assert.deepEqual(deleted, ['bot-1']);
+  },
+);
 
 test('final web images use the same outbound batch as text on queued platforms', async (t) => {
   const requests: string[] = [];

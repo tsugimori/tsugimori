@@ -909,6 +909,8 @@ export class CodexAgent implements AgentConnector {
           for await (const batch of batches) {
             while (!gate.open && !steerSignal.aborted) await gate.toolStarted;
             if (steerSignal.aborted) break;
+            const current = batch.refresh ? batch.refresh() : batch;
+            if (!current) break;
             await server.request(
               'turn/steer',
               {
@@ -917,7 +919,7 @@ export class CodexAgent implements AgentConnector {
                 input: [
                   {
                     type: 'text',
-                    text: renderTurnContext(batch.blocks, () => true),
+                    text: renderTurnContext(current.blocks, () => true),
                     text_elements: [],
                   },
                 ],
@@ -925,7 +927,7 @@ export class CodexAgent implements AgentConnector {
               5_000,
               { failOnTimeout: false },
             );
-            batch.delivered();
+            current.delivered();
           }
         })().catch((error: unknown) => {
           // The app server may finish before the RPC reaches the turn.

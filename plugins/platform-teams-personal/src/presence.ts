@@ -4,15 +4,7 @@ import type { teamsPersonalSession } from './auth.ts';
 import type { Wait } from './wire.ts';
 
 import { LoginRequired } from './auth.ts';
-import { HttpError, request, waitFor } from './wire.ts';
-
-function retryAfter(value: string | null) {
-  if (!value) return 0;
-  const ms = /^\d+(?:\.\d+)?$/u.test(value)
-    ? Number(value) * 1000
-    : Date.parse(value) - Date.now();
-  return Number.isFinite(ms) ? Math.min(2 ** 31 - 1, Math.max(0, ms)) : 0;
-}
+import { HttpError, request, retryAfter, waitFor } from './wire.ts';
 
 export function teamsPersonalPresence(
   fetch: typeof globalThis.fetch,

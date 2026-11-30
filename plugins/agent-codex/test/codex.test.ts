@@ -427,18 +427,22 @@ test(
         ...io,
         async *contextSupplements() {
           yield {
-            blocks: [
-              {
-                scope: 'inline',
-                source: 'system',
-                trust: 'trusted',
-                content: 'Reference only',
+            blocks: [{ source: 'message', trust: 'member', content: 'Stale' }],
+            delivered: () => assert.fail('stale batch was acknowledged'),
+            refresh: () => ({
+              blocks: [
+                {
+                  scope: 'inline',
+                  source: 'system',
+                  trust: 'trusted',
+                  content: 'Reference only',
+                },
+                { source: 'message', trust: 'member', content: 'Tokyo' },
+              ],
+              delivered: () => {
+                delivered = true;
               },
-              { source: 'message', trust: 'member', content: 'Tokyo' },
-            ],
-            delivered: () => {
-              delivered = true;
-            },
+            }),
           };
         },
       }),

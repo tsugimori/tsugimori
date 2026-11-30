@@ -3511,6 +3511,10 @@ export class SqliteStore implements Store {
     };
     if (replaceAfterSeq === undefined && events.length <= 100) write(this.#db);
     else this.#db.transaction(write);
+    if (events.some(({ kind }) => kind === 'delivery' || kind === 'progress')) {
+      const task = this.getTask(taskId);
+      if (task) this.#publishTask(task);
+    }
   }
 
   getTaskEvents(taskId: string) {
@@ -3551,6 +3555,7 @@ export class SqliteStore implements Store {
       .insert(taskRecords)
       .values({ taskId, ...data, bytes, createdAt: task.createdAt })
       .run();
+    this.#publishTask(task);
   }
 
   getTaskExecution(taskId: string): TaskExecution | undefined {

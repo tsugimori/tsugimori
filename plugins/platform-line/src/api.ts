@@ -199,31 +199,52 @@ export class LineApi {
     return sentIds(body, messages.length);
   }
 
-  async push(to: string, messages: LineMessage[], signal: AbortSignal) {
+  async push(
+    to: string,
+    messages: LineMessage[],
+    signal: AbortSignal,
+    retryUntil?: number,
+  ) {
     const retryKey = randomUUID();
     const send = () =>
       this.#request('/v2/bot/message/push', signal, { messages, to }, retryKey);
     let body: unknown;
-    try {
-      body = await send();
-    } catch (error) {
-      if (!(error instanceof LineApiError) || (error.status ?? 0) < 500)
-        throw error;
-      // A server error can follow acceptance. Reuse the key for this batch.
+    for (let attempt = 0; ; attempt++) {
       try {
-        await delay(250, undefined, { signal });
         body = await send();
-      } catch (retryError) {
-        if (retryError instanceof LineApiError && retryError.deliveryUnknown)
-          throw retryError;
-        throw new LineApiError(
-          true,
-          retryError instanceof LineApiError ? retryError.status : error.status,
-          retryError instanceof LineApiError
-            ? retryError.retryAfterMs
-            : undefined,
-        );
+      } catch (error) {
+        if (!(error instanceof LineApiError)) throw error;
+        if (error.status === 429 && retryUntil !== undefined && attempt < 2) {
+          const wait = error.retryAfterMs ?? 250;
+          if (wait >= retryUntil - performance.now()) throw error;
+          try {
+            await delay(wait, undefined, { signal });
+          } catch {
+            throw error;
+          }
+          if (performance.now() >= retryUntil || signal.aborted) throw error;
+          continue;
+        }
+        if (attempt > 0 || (error.status ?? 0) < 500) throw error;
+        // A server error can follow acceptance. Reuse the key for this batch.
+        try {
+          await delay(250, undefined, { signal });
+          body = await send();
+        } catch (retryError) {
+          if (retryError instanceof LineApiError && retryError.deliveryUnknown)
+            throw retryError;
+          throw new LineApiError(
+            true,
+            retryError instanceof LineApiError
+              ? retryError.status
+              : error.status,
+            retryError instanceof LineApiError
+              ? retryError.retryAfterMs
+              : undefined,
+          );
+        }
       }
+      break;
     }
     return sentIds(body, messages.length);
   }

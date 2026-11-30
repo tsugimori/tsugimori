@@ -45,6 +45,7 @@ export class Supplements {
   #contextLength = 0;
   #omitted = 0;
   #omittedTotal = 0;
+  #sourceEdit?: { index: number; input: TaskInput };
 
   constructor(contextDeadline?: number) {
     this.contextDeadline = contextDeadline;
@@ -63,13 +64,8 @@ export class Supplements {
   takePending(now?: number) {
     const replies = this.#queue.splice(0);
     for (const input of replies) this.delivered.add(input.seq);
-    let context = now === undefined ? undefined : this.takeContext(now);
-    if (!context && !replies.length && now !== undefined) {
-      // The turn is over. An omission count alone is not worth another turn.
-      this.closeContext();
-      context = this.takeContext(now);
-      if (context && !context.inputs.length) context = undefined;
-    }
+    const context =
+      now === undefined ? undefined : this.takeContext(now, false);
     return { replies, context };
   }
 
@@ -103,6 +99,12 @@ export class Supplements {
     this.#wakeContext();
   }
 
+  pushSourceEdit(input: TaskInput) {
+    if (this.#contextClosed) return;
+    this.#sourceEdit = { index: this.#context.length, input };
+    this.#wakeContext();
+  }
+
   closeContext() {
     if (this.contextDeadline === undefined || this.#contextClosed) return;
     this.#contextClosed = true;
@@ -114,27 +116,28 @@ export class Supplements {
     this.closeContext();
   }
 
-  discardSource(seq: number, throughRevision = Infinity) {
-    for (let index = this.#context.length - 1; index >= 0; index--) {
-      const input = this.#context[index]!;
-      if (input.seq === seq && (input.revision ?? 0) <= throughRevision)
-        this.#context.splice(index, 1);
-    }
+  discardSource(throughRevision = Infinity) {
+    if (
+      this.#sourceEdit &&
+      (this.#sourceEdit.input.revision ?? 0) <= throughRevision
+    )
+      this.#sourceEdit = undefined;
   }
 
-  restartContext(sourceSeq: number) {
+  restartContext() {
     this.#contextGeneration++;
     this.#contextClosed = false;
     this.#contextFinished = false;
     this.#omitted = this.#omittedTotal;
     this.#queue.length = 0;
     this.delivered.clear();
-    this.#context = this.#collected.filter(({ seq }) => seq !== sourceSeq);
+    this.#context = this.#collected.slice();
+    this.#sourceEdit = undefined;
   }
 
-  takeContext(now: number) {
+  takeContext(now: number, includeSource = true) {
     if (now >= (this.contextDeadline ?? Infinity)) this.closeContext();
-    const batch = this.#pendingContext();
+    const batch = this.#pendingContext(includeSource);
     if (batch) this.#deliveredContext(batch);
     return batch;
   }
@@ -154,15 +157,28 @@ export class Supplements {
         if (remaining <= 0) this.closeContext();
         const batch = this.#pendingContext();
         if (batch) {
-          const context = blocks(batch);
           let delivered = false;
+          const snapshot = (pending: PendingContext): ContextSupplement => {
+            const context = blocks(pending);
+            return {
+              blocks: context,
+              delivered: () => {
+                if (delivered || generation !== this.#contextGeneration) return;
+                delivered = true;
+                this.#deliveredContext(pending);
+                record(pending, context);
+              },
+            };
+          };
           yield {
-            blocks: context,
-            delivered: () => {
-              if (delivered || generation !== this.#contextGeneration) return;
-              delivered = true;
-              this.#deliveredContext(batch);
-              record(batch, context);
+            ...snapshot(batch),
+            refresh: () => {
+              if (signal.aborted || generation !== this.#contextGeneration)
+                return;
+              if (now() >= (this.contextDeadline ?? Infinity))
+                this.closeContext();
+              const pending = this.#pendingContext();
+              if (pending) return snapshot(pending);
             },
           };
           if (!delivered) return;
@@ -184,17 +200,28 @@ export class Supplements {
     }
   }
 
-  #pendingContext(): PendingContext | undefined {
+  #pendingContext(includeSource = true): PendingContext | undefined {
     if (this.#contextFinished) return;
     const omitted = this.#contextClosed ? this.#omitted : 0;
-    if (this.#context.length || omitted)
-      return { inputs: this.#context.slice(), omitted };
+    const source = includeSource ? this.#sourceEdit : undefined;
+    if (this.#context.length || source || omitted)
+      return {
+        inputs: source
+          ? this.#context.toSpliced(source.index, 0, source.input)
+          : this.#context.slice(),
+        omitted,
+      };
   }
 
   #deliveredContext({ inputs, omitted }: PendingContext) {
     for (const input of inputs) {
       const index = this.#context.indexOf(input);
-      if (index >= 0) this.#context.splice(index, 1);
+      if (index >= 0) {
+        this.#context.splice(index, 1);
+        if (this.#sourceEdit && index < this.#sourceEdit.index)
+          this.#sourceEdit.index--;
+      }
+      if (input === this.#sourceEdit?.input) this.#sourceEdit = undefined;
       this.delivered.add(input.seq);
     }
     this.#omitted -= omitted;

@@ -118,8 +118,10 @@ async function* turnPrompt(
   for await (const batch of supplements(signal)) {
     while (!gate.open && !signal.aborted) await gate.toolStarted;
     if (signal.aborted) break;
-    const content = renderTurnContext(batch.blocks, () => true);
-    batch.delivered();
+    const current = batch.refresh ? batch.refresh() : batch;
+    if (!current) break;
+    const content = renderTurnContext(current.blocks, () => true);
+    current.delivered();
     yield {
       type: 'user',
       message: { role: 'user', content },

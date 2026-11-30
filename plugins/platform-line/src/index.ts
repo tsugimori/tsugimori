@@ -70,6 +70,7 @@ type PendingMedia =
       preview: HostedAttachment | string;
       type: 'image' | 'video';
     };
+type QueuedLineMedia = PendingMedia & { destination: MediaDestination };
 
 const messagesPerRequest = 5;
 const profileTtlMs = 5 * 60_000;
@@ -145,16 +146,14 @@ export class LineAdapter implements PlatformAdapter {
     inlineButtons: true,
     maxInlineButtons: maxQuickReplies,
     outboundPush: 'metered' as const,
+    maxReplyParts: messagesPerRequest,
     poll: false,
     richText: false,
   };
   readonly #api: LineApi;
   readonly #options: LineOptions;
   readonly #now: () => number;
-  readonly #queued = new WeakMap<
-    QueuedMedia,
-    PendingMedia & { destination: MediaDestination }
-  >();
+  readonly #queued = new WeakMap<QueuedMedia, QueuedLineMedia>();
   readonly #seen = new Lru<true>(4096);
   readonly #sent = new Lru<true>(4096);
   readonly #quotes = new Lru<string>(4096);
@@ -351,8 +350,11 @@ export class LineAdapter implements PlatformAdapter {
       if (inbound.userId === this.#botIdentity?.id) inbound.botMessage = true;
       const replyTo = inbound.replyTo?.id;
       if (replyToken)
-        this.#replies.set(chatId, { messageId, receivedAt, token: replyToken });
-      else this.#replies.delete(chatId);
+        this.#replies.set(messageKey(chatId, messageId), {
+          messageId,
+          receivedAt,
+          token: replyToken,
+        });
       if (quoteToken)
         this.#quotes.set(messageKey(chatId, messageId), quoteToken);
       inbound.repliesToBot =
@@ -593,6 +595,7 @@ export class LineAdapter implements PlatformAdapter {
     options?: Parameters<PlatformAdapter['send']>[1],
   ) {
     const parts: SendPart[] = [];
+    const claimed = new Map<QueuedMedia, QueuedLineMedia>();
     let finishPrompt: (() => void) | undefined;
     try {
       const listener = this.#listener;
@@ -602,14 +605,21 @@ export class LineAdapter implements PlatformAdapter {
         ? AbortSignal.any([options.signal, listener.signal])
         : listener.signal;
       const { chatId, replyTo, threadId } = message;
+      const singleReply = options?.singleReply;
+      const hasText = Boolean(message.text.trim());
       const media = options?.media ?? [];
       const prompt = message.buttons?.length
         ? quickReplies(message.buttons)
         : undefined;
       const chunks =
-        !prompt && media.length && !message.text.trim()
+        !prompt && media.length && !hasText
           ? []
-          : messageParts(message);
+          : messageParts(
+              message,
+              singleReply
+                ? Math.max(1, messagesPerRequest - media.length)
+                : undefined,
+            );
       const quoteToken =
         replyTo === undefined
           ? undefined
@@ -643,6 +653,7 @@ export class LineAdapter implements PlatformAdapter {
             'LINE queued media belongs to a different reply',
           );
         this.#queued.delete(handle);
+        claimed.set(handle, queued);
         const { type } = queued;
         items.push({
           mediaId: handle.id,
@@ -712,7 +723,7 @@ export class LineAdapter implements PlatformAdapter {
             });
           }
           signal.throwIfAborted();
-          const token =
+          const reply =
             i === 0 ? this.#takeReplyToken(chatId, replyTo) : undefined;
           if (prompt && batch.at(-1) === promptItem) {
             const sending = Promise.withResolvers<void>();
@@ -722,18 +733,28 @@ export class LineAdapter implements PlatformAdapter {
               sending.resolve();
             };
           }
-          const ids = await this.#sendBatch(
+          const deadline = parts.length ? options?.deadline : undefined;
+          const { ids, metered } = await this.#sendBatch(
             messages,
             chatId,
-            token,
-            AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+            reply?.token,
+            deadline === undefined
+              ? AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+              : signal,
+            reply?.restore,
+            parts.length ? (deadline ?? performance.now() + 8_000) : undefined,
           );
           for (const [index, messageId] of ids.entries()) {
             if (!signal.aborted)
               this.#sent.set(messageKey(chatId, messageId), true);
             const item = batch[index]!;
             const { mediaId, text } = item;
-            parts.push({ messageId, text, ...(mediaId && { mediaId }) });
+            parts.push({
+              messageId,
+              text,
+              ...(metered && { metered }),
+              ...(mediaId && { mediaId }),
+            });
             if (prompt && item === promptItem) {
               promptMessageId = messageId;
               if (!signal.aborted)
@@ -762,6 +783,12 @@ export class LineAdapter implements PlatformAdapter {
         parts,
       };
     } catch (error) {
+      if (
+        error instanceof LineApiError &&
+        error.status === 429 &&
+        !parts.length
+      )
+        for (const [handle, media] of claimed) this.#queued.set(handle, media);
       throw new SendFailure(
         {
           deliveryUnknown:
@@ -778,15 +805,31 @@ export class LineAdapter implements PlatformAdapter {
   }
 
   #takeReplyToken(chatId: string, replyTo?: string) {
-    const reply = this.#replies.get(chatId);
-    if (reply && replyTo === reply.messageId) {
-      this.#replies.delete(chatId);
-      return this.#usableToken(reply);
-    }
-    if (replyTo !== undefined)
-      return this.#usableToken(
-        this.#takeChoiceReply(messageKey(chatId, replyTo)),
-      );
+    if (replyTo === undefined) return;
+    const listener = this.#listener;
+    const key = messageKey(chatId, replyTo);
+    const inbound = this.#replies.get(key);
+    const choices = this.#choiceReplies.get(key);
+    const replies = this.#usableToken(inbound)
+      ? this.#replies
+      : this.#choiceReplies;
+    const reply = replies === this.#replies ? inbound : choices;
+    this.#replies.delete(key);
+    if (replies === this.#choiceReplies) this.#choiceReplies.delete(key);
+    const token = this.#usableToken(reply);
+    if (token && reply)
+      return {
+        token,
+        restore: () => {
+          if (
+            this.#listener === listener &&
+            !listener?.signal.aborted &&
+            !replies.get(key) &&
+            this.#usableToken(reply)
+          )
+            replies.set(key, reply);
+        },
+      };
   }
 
   #takeChoiceReply(key: string) {
@@ -852,16 +895,26 @@ export class LineAdapter implements PlatformAdapter {
     chatId: string,
     token: string | undefined,
     signal: AbortSignal,
+    restoreReply?: () => void,
+    retryPushUntil?: number,
   ) {
     if (token) {
       try {
-        return await this.#api.reply(token, batch, signal);
+        return {
+          ids: await this.#api.reply(token, batch, signal),
+          metered: undefined,
+        };
       } catch (error) {
+        if (error instanceof LineApiError && error.status === 429)
+          restoreReply?.();
         if (!(error instanceof LineApiError) || !error.invalidReplyToken)
           throw error;
       }
     }
-    return this.#api.push(chatId, batch, signal);
+    return {
+      ids: await this.#api.push(chatId, batch, signal, retryPushUntil),
+      metered: true as const,
+    };
   }
 
   downloadAttachment(

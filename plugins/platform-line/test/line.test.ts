@@ -657,9 +657,10 @@ test('one concurrent send can use the latest reply token and quoted bot messages
   );
 });
 
-test('uses push for older and expired tokens and falls back for an invalid token only', async (t) => {
+test('expires reply tokens by source and falls back for an invalid token only', async (t) => {
   const api = fakeApi(({ body, path }) => {
     if (!path.endsWith('/reply')) return;
+    if (body?.replyToken === 'token-old') return;
     return Response.json(
       {
         message:
@@ -699,7 +700,7 @@ test('uses push for older and expired tokens and falls back for an invalid token
         ];
       }),
     [
-      ['push', undefined, 'quote-old'],
+      ['reply', 'token-old', 'quote-old'],
       ['push', undefined, 'quote-new'],
       ['reply', 'token-invalid', 'quote-invalid'],
       ['push', undefined, 'quote-invalid'],
@@ -707,6 +708,215 @@ test('uses push for older and expired tokens and falls back for an invalid token
     ],
   );
 });
+
+test('keeps a merged task reply within one five-message reply-token request', async (t) => {
+  const f = await fixture(t);
+  await f.post([message('source')]);
+  await f.waitFor(1);
+  const text = Array.from({ length: 6 }, () => 'x'.repeat(3900)).join('\n\n');
+  const receipt = await f.adapter.send(
+    { chatId: userId, replyTo: 'source', text },
+    { singleReply: true },
+  );
+  const deliveries = f.api.calls.filter(({ path }) =>
+    path.includes('/message/'),
+  );
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0]?.path, '/v2/bot/message/reply');
+  assert.equal(deliveries[0]?.body?.messages?.length, 5);
+  assert.equal(receipt.parts?.map(({ text }) => text).join(''), text);
+});
+
+test('LINE sends all merged text before media and records metered overflow', async (t) => {
+  const f = await fixture(t);
+  const target = { chatId: userId, replyTo: 'source' };
+  await f.post([message('source')]);
+  await f.waitFor(1);
+  const signal = AbortSignal.timeout(3000);
+  const sticker = f.adapter.searchStickers('apology bow', 1)[0]!;
+  const media = await Promise.all(
+    Array.from({ length: 4 }, () =>
+      f.adapter.sendSticker({ ...target, ...sticker }, signal),
+    ),
+  );
+  const text = 'a'.repeat(4_000) + '\n\n' + 'b'.repeat(1_100) + ' END';
+  const receipt = await f.adapter.send(
+    { ...target, text },
+    { media, singleReply: true, signal },
+  );
+  const deliveries = f.api.calls.filter(({ path }) =>
+    path.includes('/message/'),
+  );
+  assert.deepEqual(
+    deliveries.map(({ path, body }) => [
+      path,
+      body?.messages?.map(({ type }) => type),
+    ]),
+    [
+      [
+        '/v2/bot/message/reply',
+        ['text', 'text', 'sticker', 'sticker', 'sticker'],
+      ],
+      ['/v2/bot/message/push', ['sticker']],
+    ],
+  );
+  assert.equal(
+    receipt.parts
+      ?.slice(0, 2)
+      .map((part) => part.text)
+      .join(''),
+    text,
+  );
+  assert.deepEqual(
+    receipt.parts?.flatMap(({ mediaId }) => (mediaId ? [mediaId] : [])),
+    media.map(({ id }) => id),
+  );
+  assert.deepEqual(
+    receipt.parts
+      ?.filter(({ metered }) => metered)
+      .map(({ mediaId }) => mediaId),
+    [media[3]!.id],
+  );
+
+  await f.post([message('long')]);
+  await f.waitFor(2);
+  const long = 'x'.repeat(24_999) + '😀THE END';
+  const longReceipt = await f.adapter.send(
+    { ...target, replyTo: 'long', text: long },
+    { singleReply: true, signal },
+  );
+  assert.equal(longReceipt.parts?.map((part) => part.text).join(''), long);
+  assert.equal(longReceipt.parts?.length, 6);
+  assert.equal(longReceipt.parts?.at(-1)?.text, '😀THE END');
+  assert.equal(longReceipt.parts?.at(-1)?.metered, true);
+});
+
+for (const fits of [true, false]) {
+  test(`LINE retries only the rejected overflow push if its cooldown fits (${fits})`, async (t) => {
+    let pushed = 0;
+    const api = fakeApi(({ path }) => {
+      if (path.endsWith('/push') && ++pushed >= 2 && pushed <= 3)
+        return Response.json(
+          {},
+          { status: 429, headers: { 'Retry-After': '1' } },
+        );
+    });
+    const f = await fixture(t, api);
+    await f.post([message('source')]);
+    await f.waitFor(1);
+    const prefix = 'x'.repeat(50_000);
+    const tail = 'Conclusion';
+    const budget = fits ? 3_000 : 500;
+    const start = performance.now();
+    const sending = f.adapter.send(
+      { chatId: userId, replyTo: 'source', text: prefix + tail },
+      {
+        deadline: start + budget,
+        singleReply: true,
+        signal: AbortSignal.timeout(budget),
+      },
+    );
+    const received = [];
+    if (fits) {
+      received.push(...(await sending).parts!);
+      assert.ok(performance.now() - start >= 1_998);
+    } else {
+      await assert.rejects(sending, (error) => {
+        assert.ok(error instanceof SendFailure);
+        assert.equal(error.retryAfterMs, 1_000);
+        received.push(...error.parts);
+        return true;
+      });
+    }
+    const [reply, accepted, rejected, ...retries] = api.calls.filter(
+      ({ path }) => path.includes('/message/'),
+    );
+    assert.equal(reply?.path, '/v2/bot/message/reply');
+    assert.equal(reply?.body?.replyToken, 'token-source');
+    assert.equal(accepted?.body?.messages?.length, 5);
+    assert.deepEqual(rejected?.body?.messages, [{ type: 'text', text: tail }]);
+    const key = rejected?.headers.get('X-Line-Retry-Key');
+    assert.ok(key);
+    assert.notEqual(accepted?.headers.get('X-Line-Retry-Key'), key);
+    assert.equal(retries.length, fits ? 2 : 0);
+    for (const retry of retries) {
+      assert.equal(retry.path, '/v2/bot/message/push');
+      assert.equal(retry.headers.get('X-Line-Retry-Key'), key);
+      assert.deepEqual(retry.body, rejected?.body);
+    }
+    assert.deepEqual(
+      received.map(({ messageId }) => messageId),
+      Array.from({ length: fits ? 11 : 10 }, (_, i) => String(i + 1)),
+    );
+    assert.equal(
+      received.map(({ text }) => text).join(''),
+      fits ? prefix + tail : prefix,
+    );
+    assert.ok(received.slice(5).every(({ metered }) => metered));
+  });
+}
+
+for (const expires of [false, true]) {
+  test(`a throttled LINE task reply keeps its exact token and expiry with a newer message (expires: ${expires})`, async (t) => {
+    let attempts = 0;
+    const api = fakeApi(({ path }) => {
+      if (path.endsWith('/reply') && ++attempts === 1)
+        return Response.json(
+          {},
+          { status: 429, headers: { 'Retry-After': '1' } },
+        );
+    });
+    const f = await fixture(t, api, { replyTokenTtlMs: 10 });
+    const target = { chatId: userId, replyTo: 'source' };
+    await f.post([message('source')]);
+    await f.waitFor(1);
+    const signal = AbortSignal.timeout(3000);
+    const sticker = f.adapter.searchStickers('apology bow', 1)[0]!;
+    const media = await f.adapter.sendSticker(
+      { ...target, ...sticker },
+      signal,
+    );
+    assert.ok('queued' in media);
+    const send = () =>
+      f.adapter.send(
+        { ...target, text: 'Merged reply' },
+        { media: [media], singleReply: true, signal },
+      );
+    f.advance(5);
+    await assert.rejects(
+      send,
+      (error) =>
+        error instanceof SendFailure &&
+        !error.deliveryUnknown &&
+        error.retryAfterMs === 1_000,
+    );
+    await f.post([message('follow-up')]);
+    await f.waitFor(2);
+    if (expires) f.advance(5);
+    const receipt = await send();
+    assert.deepEqual(
+      receipt.parts?.map(({ text }) => text),
+      ['Merged reply', '[sticker]'],
+    );
+    await f.adapter.send({
+      ...target,
+      replyTo: 'follow-up',
+      text: 'Follow-up',
+    });
+    assert.deepEqual(
+      api.calls
+        .filter(({ path }) => path.includes('/message/'))
+        .map(({ path, body }) => [path, body?.replyToken]),
+      [
+        ['/v2/bot/message/reply', 'token-source'],
+        expires
+          ? ['/v2/bot/message/push', undefined]
+          : ['/v2/bot/message/reply', 'token-source'],
+        ['/v2/bot/message/reply', 'token-follow-up'],
+      ],
+    );
+  });
+}
 
 test('splits into UTF-16-safe batches, returns every part, and uses plain text for Markdown', async (t) => {
   const f = await fixture(t);

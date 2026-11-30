@@ -46,7 +46,7 @@ export class BotApiError extends Error {
     );
   }
 
-  get retryAfter() {
+  get retryAfterMs() {
     return this.parameters.retryAfterMs;
   }
 
@@ -216,6 +216,7 @@ export class BotApi {
     body: Record<string, unknown>,
     signal: AbortSignal,
     retries = 2,
+    deadline?: number,
   ): Promise<unknown> {
     const sendsMessage = method.startsWith('send');
     for (let attempt = 0; ; attempt++) {
@@ -228,9 +229,20 @@ export class BotApi {
           (error.code !== 429 && (sendsMessage || !error.unknownDelivery))
         )
           throw error;
-        await delay(error.retryAfter ?? 250 * 2 ** attempt, undefined, {
-          signal,
-        });
+        const wait = error.retryAfterMs ?? 250 * 2 ** attempt;
+        if (deadline !== undefined && wait >= deadline - performance.now())
+          throw error;
+        try {
+          await delay(wait, undefined, { signal });
+        } catch (abort) {
+          // Preserve the provider rejection if the retry never starts.
+          throw deadline === undefined ? abort : error;
+        }
+        if (
+          deadline !== undefined &&
+          (signal.aborted || performance.now() >= deadline)
+        )
+          throw error;
       }
     }
   }

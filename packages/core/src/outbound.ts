@@ -3,6 +3,7 @@ import type {
   ChatRef,
   MediaDestination,
   MediaReceipt,
+  MessageTarget,
   OutboundMessage,
   PlatformAdapter,
   QueuedMedia,
@@ -12,7 +13,7 @@ import type {
 import type { Store, TaskRecord } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { SendFailure, ToolFailure } from '@tsugimori/plugin-sdk';
+import { retryableSend, SendFailure, ToolFailure } from '@tsugimori/plugin-sdk';
 
 import type { HookRunner, Logger } from './hooks.ts';
 import type { WebImage, WebImageNetwork } from './web-image.ts';
@@ -20,6 +21,7 @@ import type { WebImage, WebImageNetwork } from './web-image.ts';
 import { untilAborted } from './abort.ts';
 import { replaceMarkdownImages } from './markdown-images.ts';
 import { mediaUpload } from './media.ts';
+import { OutboundRate, type RateOptions } from './outbound-rate.ts';
 import { fetchWebAudio, fetchWebImage } from './web-image.ts';
 
 export function conversationId({
@@ -50,16 +52,15 @@ interface ReplyRecording {
 export type BeforeDelivery = () => (committed: boolean) => void;
 
 export function deliveryMayHaveSucceeded(error: unknown) {
-  return (
-    !(error instanceof SendFailure) ||
-    error.deliveryUnknown ||
-    error.parts.length > 0
-  );
+  return error instanceof SendFailure
+    ? error.deliveryUnknown || error.parts.length > 0
+    : !retryableSend(error);
 }
 
 interface SendOptions extends ReplyRecording {
   beforeDelivery?: BeforeDelivery;
   completeTask?: boolean;
+  intermediate?: boolean;
   media?: readonly QueuedMedia[];
   onDelivery?(messageIds: readonly string[], error?: unknown): void;
   onParts?(parts: readonly SendPart[], error?: unknown): void;
@@ -67,15 +68,73 @@ interface SendOptions extends ReplyRecording {
   scheduled?: boolean;
   sessionBoundary?: boolean;
   signal?: AbortSignal;
+  singleReply?: boolean;
   taskId?: string;
 }
 
 export class Outbound {
   readonly #deps: OutboundDependencies;
   readonly #approvalReactions = new Map<string, Promise<boolean>>();
+  readonly #rate = new OutboundRate();
 
   constructor(deps: OutboundDependencies) {
     this.#deps = deps;
+  }
+
+  taskCall<T>(
+    adapter: PlatformAdapter,
+    chatId: string,
+    signal: AbortSignal,
+    run: (signal: AbortSignal, deadline: number) => Promise<T>,
+    options?: RateOptions<T>,
+  ) {
+    return this.#rate.run(adapter, chatId, signal, run, options);
+  }
+
+  async sendProgress(
+    adapter: PlatformAdapter,
+    message: OutboundMessage,
+    signal: AbortSignal,
+    taskId: string,
+  ): Promise<MessageTarget[]> {
+    const address = this.#address(adapter, message);
+    const { chatId, threadId } = address;
+    const attrs = { adapterId: adapter.id, chatId, taskId };
+    let parts: readonly Pick<SendPart, 'chatId' | 'messageId'>[];
+    let attempted = false;
+    try {
+      const receipt = await this.taskCall(
+        adapter,
+        chatId,
+        signal,
+        (active, deadline) => {
+          attempted = true;
+          return this.#deps.trace.span('outbound.progress_send', attrs, () =>
+            adapter.send(address, { deadline, signal: active }),
+          );
+        },
+        { keepReceipt: true, timeoutMs: 10_000 },
+      );
+      parts = receipt.parts?.length ? receipt.parts : [receipt];
+    } catch (error) {
+      if (
+        attempted &&
+        deliveryMayHaveSucceeded(error) &&
+        (!(error instanceof SendFailure) || error.deliveryUnknown)
+      )
+        this.#deps.log({
+          level: 'warn',
+          event: 'outbound.progress_send_unknown',
+          ...attrs,
+        });
+      if (!(error instanceof SendFailure) || !error.parts.length) throw error;
+      parts = error.parts;
+    }
+    return parts.map((part) =>
+      part.chatId === undefined
+        ? { chatId, messageId: part.messageId, threadId }
+        : { chatId: part.chatId, messageId: part.messageId },
+    );
   }
 
   reactToApproval(
@@ -219,15 +278,53 @@ export class Outbound {
     });
   }
 
+  #lateDelivery(
+    adapterId: string,
+    message: OutboundMessage,
+    attrs: Parameters<Tracer['span']>[1],
+    options: ReplyRecording &
+      Pick<SendOptions, 'onDelivery' | 'onParts' | 'sessionBoundary'>,
+  ) {
+    return (result: PromiseSettledResult<MediaReceipt>) => {
+      let parts: readonly SendPart[];
+      if (result.status === 'rejected') {
+        if (!(result.reason instanceof SendFailure)) return;
+        parts = result.reason.parts;
+      } else {
+        const receipt = result.value;
+        if ('queued' in receipt) return;
+        parts = receipt.parts?.length
+          ? receipt.parts
+          : [{ ...receipt, text: message.text }];
+      }
+      if (!parts.length) return;
+      try {
+        this.#recordParts(adapterId, message, parts, attrs, options);
+        options.onDelivery?.(parts.map(({ messageId }) => messageId));
+        options.onParts?.(parts);
+      } catch {
+        this.#deps.log({
+          level: 'warn',
+          event: 'outbound.late_receipt_record_failed',
+          ...attrs,
+        });
+      }
+    };
+  }
+
   async sendMedia(
     adapter: PlatformAdapter,
     message: OutboundMessage,
     signal: AbortSignal,
     taskId: string,
-    run: (address: MediaDestination) => Promise<MediaReceipt>,
+    run: (
+      address: MediaDestination,
+      signal: AbortSignal,
+    ) => Promise<MediaReceipt>,
     onDelivery?: (ids: readonly string[], error?: unknown) => void,
     options: ReplyRecording & {
       beforeDelivery?: BeforeDelivery;
+      onParts?: SendOptions['onParts'];
       reply?: 'part' | 'last';
     } = {},
   ) {
@@ -252,12 +349,31 @@ export class Outbound {
     const attrs = { ...chat, taskId };
     await hooks.emit('outbound.before', { chat, message });
     signal.throwIfAborted();
-    const endDelivery = options.beforeDelivery?.();
     let receipt: MediaReceipt;
+    let endDelivery: ReturnType<BeforeDelivery> | undefined;
+    let attempted = false;
     try {
-      receipt = await trace.span('outbound.send_media', attrs, () =>
-        run(message),
+      receipt = await this.taskCall(
+        adapter,
+        message.chatId,
+        signal,
+        (active) => {
+          endDelivery = options.beforeDelivery?.();
+          if (options.reply) store.updateTask(taskId, { status: 'sending' });
+          attempted = true;
+          return trace.span('outbound.send_media', attrs, () =>
+            run(message, active),
+          );
+        },
+        {
+          onLateResult: this.#lateDelivery(adapter.id, message, attrs, {
+            ...recording,
+            onDelivery,
+            onParts: options.onParts,
+          }),
+        },
       );
+      endDelivery?.(!('queued' in receipt));
     } catch (error) {
       endDelivery?.(deliveryMayHaveSucceeded(error));
       const sent = error instanceof SendFailure ? error.parts : [];
@@ -265,8 +381,11 @@ export class Outbound {
         sent.map(({ messageId }) => messageId),
         error,
       );
+      options.onParts?.(sent, error);
       if (sent.length)
         this.#recordParts(adapter.id, message, sent, attrs, recording);
+      if (options.reply && attempted && !(error instanceof ToolFailure))
+        this.#failDelivery(taskId, error);
       if (
         !options.reply &&
         error instanceof SendFailure &&
@@ -279,12 +398,12 @@ export class Outbound {
         );
       throw error;
     }
-    endDelivery?.(!('queued' in receipt));
     if ('queued' in receipt) return receipt;
     const parts = receipt.parts?.length
       ? receipt.parts
       : [{ ...receipt, text: message.text }];
     onDelivery?.(parts.map(({ messageId }) => messageId));
+    options.onParts?.(parts);
     this.#recordParts(adapter.id, message, parts, attrs, {
       ...recording,
       completedTaskId: options.reply === 'last' ? taskId : undefined,
@@ -346,7 +465,6 @@ export class Outbound {
     if (!message.text.includes('!['))
       return this.send(adapter, message, options);
     const { signal, taskId, onDelivery } = options;
-    const { store } = this.#deps;
     const chat = { adapterId: adapter.id, chatId: conversationId(message) };
     const images = adapter.capabilities.images;
     const upload = adapter.sendImage?.bind(adapter);
@@ -366,12 +484,14 @@ export class Outbound {
         { chatId, replyTo, threadId, text: '[image]' },
         signal,
         taskId,
-        (address) => upload(mediaUpload(address, image, signal), signal),
+        (address, active) =>
+          upload(mediaUpload(address, image, active), active),
         onDelivery,
         {
           beforeDelivery: options.beforeDelivery,
           incognitoId: options.incognitoId,
           incognitoThreadId: options.incognitoThreadId,
+          onParts: options.onParts,
           reply,
           sessionCommand: options.sessionCommand,
           threadReplyTo: options.threadReplyTo,
@@ -409,24 +529,10 @@ export class Outbound {
         { ...message, text },
         { ...options, media: queued, completeTask: false },
       );
-    else {
-      signal.throwIfAborted();
-      store.updateTask(taskId, { status: 'sending' });
-    }
     for (const [index, image] of downloads.entries()) {
       const last = index === downloads.length - 1;
-      let receipt: Awaited<ReturnType<typeof sendImage>>;
       signal.throwIfAborted();
-      try {
-        receipt = await sendImage(image, last ? 'last' : 'part');
-      } catch (error) {
-        if (
-          (signal.aborted && !(error instanceof SendFailure)) ||
-          error instanceof ToolFailure
-        )
-          throw error;
-        this.#failDelivery(taskId, error);
-      }
+      const receipt = await sendImage(image, last ? 'last' : 'part');
       if ('queued' in receipt)
         await this.send(
           adapter,
@@ -437,7 +543,11 @@ export class Outbound {
   }
 
   #failDelivery(taskId: string | undefined, error: unknown): never {
-    if (!taskId || (error instanceof SendFailure && !error.deliveryUnknown))
+    if (
+      !taskId ||
+      retryableSend(error) ||
+      (error instanceof SendFailure && !error.deliveryUnknown)
+    )
       throw error;
     this.#deps.store.updateTask(taskId, {
       status: 'delivery-unknown',
@@ -485,21 +595,63 @@ export class Outbound {
     };
     await hooks.emit('outbound.before', { chat, message });
     signal?.throwIfAborted();
-    const endDelivery = options.beforeDelivery?.();
-    if (taskId) store.updateTask(taskId, { status: 'sending' });
-    let receipt: SendReceipt;
-    try {
-      try {
-        receipt = await trace.span('outbound.send', attrs, () =>
+    let attempted = false;
+    const attempt = async () => {
+      let endDelivery: ReturnType<BeforeDelivery> | undefined;
+      const send = (active?: AbortSignal, deadline?: number) => {
+        endDelivery = options.beforeDelivery?.();
+        if (taskId && !options.intermediate)
+          store.updateTask(taskId, { status: 'sending' });
+        attempted = true;
+        return trace.span('outbound.send', attrs, () =>
           adapter.send(
             message,
-            options.media?.length
-              ? { media: options.media, signal }
+            taskId || options.media?.length
+              ? {
+                  deadline,
+                  media: options.media,
+                  signal: active,
+                  singleReply: options.singleReply,
+                }
               : undefined,
           ),
         );
+      };
+      try {
+        const result =
+          taskId && signal
+            ? await this.taskCall<SendReceipt>(
+                adapter,
+                message.chatId,
+                signal,
+                send,
+                {
+                  onLateResult: this.#lateDelivery(adapter.id, message, attrs, {
+                    ...recording,
+                    onDelivery: options.onDelivery,
+                    onParts: options.onParts,
+                  }),
+                },
+              )
+            : await send(signal);
+        endDelivery?.(true);
+        return result;
       } catch (error) {
         endDelivery?.(deliveryMayHaveSucceeded(error));
+        throw error;
+      }
+    };
+    let receipt: SendReceipt;
+    try {
+      try {
+        receipt = await attempt().catch((error: unknown) => {
+          if (!taskId || !signal || !retryableSend(error)) throw error;
+          attempted = false;
+          if (!options.intermediate)
+            store.updateTask(taskId, { status: 'running' });
+          return attempt();
+        });
+      } catch (error) {
         const sent = error instanceof SendFailure ? error.parts : [];
         options.onDelivery?.(
           sent.map(({ messageId }) => messageId),
@@ -510,18 +662,21 @@ export class Outbound {
           this.#recordParts(adapter.id, message, sent, attrs, recording);
         throw error;
       }
-      endDelivery?.(true);
       const parts = receipt.parts?.length
         ? receipt.parts
         : [{ ...receipt, text: message.text }];
       options.onDelivery?.(parts.map(({ messageId }) => messageId));
       options.onParts?.(parts);
       this.#recordParts(adapter.id, message, parts, attrs, {
-        completedTaskId: options.completeTask === false ? undefined : taskId,
+        completedTaskId:
+          options.intermediate || options.completeTask === false
+            ? undefined
+            : taskId,
         ...recording,
       });
       options.onReceipt?.(receipt);
     } catch (error) {
+      if (!attempted || options.intermediate) throw error;
       this.#failDelivery(taskId, error);
     }
     const delivered = message.approval

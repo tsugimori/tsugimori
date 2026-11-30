@@ -203,6 +203,11 @@ export class Runtime {
       return entry.adapter;
   }
 
+  adapterSignal(adapter: PlatformAdapter) {
+    const entry = this.#adapters.get(adapter.id);
+    if (entry?.adapter === adapter) return entry.controller?.signal;
+  }
+
   async waitForPlatformDetach(id: string, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(15_000);
     const wait = signal ? AbortSignal.any([signal, timeout]) : timeout;

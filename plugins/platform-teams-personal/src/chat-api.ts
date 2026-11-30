@@ -16,6 +16,7 @@ import {
   object,
   readJson,
   request,
+  retryAfter,
   string,
 } from './wire.ts';
 
@@ -109,7 +110,10 @@ export function chatApi(
       if (response.ok) return response;
       await response.body?.cancel();
       if (response.status !== 401 || attempt > 0)
-        throw new HttpError(response.status);
+        throw new HttpError(
+          response.status,
+          retryAfter(response.headers.get('Retry-After')),
+        );
       // The server rejected authorization before executing this request.
       auth.invalidate(token);
     }
@@ -223,7 +227,7 @@ export function chatApi(
           error instanceof HttpError &&
           error.status >= 400 &&
           error.status < 500 &&
-          ![408, 409, 425, 429].includes(error.status)
+          ![408, 409, 425].includes(error.status)
         )
           throw new SendFailure({ deliveryUnknown: false, parts: [] }, error);
         // A timeout, response error or missing receipt can follow a committed write.
@@ -262,7 +266,8 @@ export function chatApi(
         );
         await response.body?.cancel();
         return;
-      } catch {
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 429) throw error;
         // Reconcile an uncertain deletion by reading the target again.
       }
       try {
@@ -313,7 +318,8 @@ export function chatApi(
         });
         await response.body?.cancel();
         return;
-      } catch {
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 429) throw error;
         signal.throwIfAborted();
         // Reconcile an uncertain edit by reading the target again.
       }

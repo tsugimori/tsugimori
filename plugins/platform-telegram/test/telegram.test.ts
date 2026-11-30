@@ -642,6 +642,185 @@ test(
   },
 );
 
+for (const multipart of [false, true]) {
+  test(
+    multipart
+      ? 'delivers the Telegram task tail after two short 429s'
+      : 'retries a single-chunk Telegram task reply when retry_after is missing',
+    async (t) => {
+      const first = 'a'.repeat(4096);
+      const tail = 'Conclusion';
+      const calls: { at: number; text: string }[] = [];
+      let tailAttempts = 0;
+      const adapter = new TelegramAdapter(
+        {
+          fetch: async (input, init) => {
+            const method = String(input).split('/').at(-1);
+            if (method === 'getMe') return ok(me);
+            if (method === 'getUpdates') return longPoll(init);
+            assert.equal(method, 'sendMessage');
+            const { text } = JSON.parse(String(init?.body));
+            calls.push({ at: performance.now(), text });
+            if (text === tail && ++tailAttempts <= (multipart ? 2 : 1)) {
+              return Response.json(
+                {
+                  ok: false,
+                  error_code: 429,
+                  ...(multipart && { parameters: { retry_after: 0 } }),
+                },
+                { status: 429 },
+              );
+            }
+            return ok({ message_id: calls.length });
+          },
+        },
+        'tg',
+        '1:fake',
+      );
+      t.after(() => adapter.stop());
+      await adapter.start({ emit: () => Promise.resolve() });
+      const receipt = await adapter.send(
+        { chatId: '-1001', text: multipart ? first + tail : tail },
+        {
+          deadline: performance.now() + 3_000,
+          signal: AbortSignal.timeout(3_000),
+        },
+      );
+      assert.deepEqual(
+        calls.map(({ text }) => text),
+        multipart ? [first, tail, tail, tail] : [tail, tail],
+      );
+      assert.deepEqual(
+        receipt.parts?.map(({ messageId, text }) => [messageId, text]),
+        multipart
+          ? [
+              ['1', first],
+              ['4', tail],
+            ]
+          : [['2', tail]],
+      );
+      if (!multipart) assert.ok(calls[1]!.at - calls[0]!.at >= 249);
+    },
+  );
+}
+
+for (const outcome of ['retry', 'abort', 'deadline'] as const) {
+  test(
+    `a throttled Telegram tail handles ${outcome} without replaying the first chunk`,
+    { timeout: 15_000 },
+    async (t) => {
+      const calls: { at: number; text: string }[] = [];
+      const rejected = Promise.withResolvers<void>();
+      const adapter = new TelegramAdapter(
+        {
+          fetch: async (input, init) => {
+            const method = String(input).split('/').at(-1);
+            if (method === 'getMe') return ok(me);
+            if (method === 'getUpdates') return longPoll(init);
+            assert.equal(method, 'sendMessage');
+            calls.push({
+              at: performance.now(),
+              text: JSON.parse(String(init?.body)).text,
+            });
+            if (calls.length === 2) {
+              rejected.resolve();
+              return Response.json(
+                {
+                  ok: false,
+                  error_code: 429,
+                  parameters: { retry_after: 11 },
+                },
+                { status: 429 },
+              );
+            }
+            return ok({ message_id: calls.length });
+          },
+        },
+        'tg',
+        '1:fake',
+      );
+      t.after(() => adapter.stop());
+      await adapter.start({ emit: () => Promise.resolve() });
+      const caller = new AbortController();
+      const first = 'a'.repeat(4096);
+      const tail = 'b'.repeat(904);
+      const sending = adapter.send(
+        { chatId: '-1001', text: first + tail },
+        {
+          deadline:
+            performance.now() + (outcome === 'deadline' ? 10_000 : 14_000),
+          signal: caller.signal,
+        },
+      );
+      if (outcome === 'abort') {
+        await rejected.promise;
+        caller.abort();
+      }
+      if (outcome !== 'retry') {
+        await assert.rejects(sending, (error) => {
+          assert.ok(error instanceof SendFailure);
+          assert.equal(error.deliveryUnknown, false);
+          assert.deepEqual(
+            error.parts.map(({ text }) => text),
+            [first],
+          );
+          return true;
+        });
+        assert.deepEqual(
+          calls.map(({ text }) => text),
+          [first, tail],
+        );
+      } else {
+        const receipt = await sending;
+        assert.deepEqual(
+          receipt.parts?.map(({ text }) => text),
+          [first, tail],
+        );
+        assert.deepEqual(
+          calls.map(({ text }) => text),
+          [first, tail, tail],
+        );
+        assert.ok(calls[2]!.at - calls[1]!.at >= 10_999);
+      }
+    },
+  );
+}
+
+test('edits and deletes a bot progress message using its native chat and message ID', async (t) => {
+  const calls: [string, unknown][] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const method = String(input).split('/').at(-1)!;
+    if (method === 'getMe') return ok(me);
+    if (method === 'getUpdates') return longPoll(init);
+    calls.push([method, JSON.parse(String(init?.body))]);
+    if (method === 'editMessageText')
+      return Response.json(
+        {
+          ok: false,
+          error_code: 400,
+          description: 'Bad Request: message is not modified',
+        },
+        { status: 400 },
+      );
+    assert.equal(method, 'deleteMessage');
+    return ok(true);
+  };
+  const adapter = new TelegramAdapter({ fetch: fakeFetch }, 'tg', '1:fake');
+  t.after(() => adapter.stop());
+  await adapter.start({ emit: () => Promise.resolve() });
+  const target = { chatId: '-1001', threadId: '17', messageId: '50' };
+  const signal = AbortSignal.timeout(1_000);
+  await adapter.editMessage(target, '**Working**', signal);
+  await adapter.deleteMessage(target, signal);
+  assert.deepEqual(calls, [
+    [
+      'editMessageText',
+      { chat_id: '-1001', message_id: 50, text: '**Working**' },
+    ],
+    ['deleteMessage', { chat_id: '-1001', message_id: 50 }],
+  ]);
+});
+
 test('edits a choice message with formatted text and a replacement keyboard', async (t) => {
   const edits: Record<string, unknown>[] = [];
   const fakeFetch: typeof fetch = async (input, init) => {
