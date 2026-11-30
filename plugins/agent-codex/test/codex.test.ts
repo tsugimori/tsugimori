@@ -271,8 +271,39 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (input === 'steer') {
-      steering.set(threadId, { turnId, finish });
+      const tool = { id: 'pending-' + turnId, type: 'commandExecution' };
+      notify('item/started', { item: tool });
+      notify('item/started', { item: { ...item, id: 'comment-' + turnId, phase: 'commentary', text: '' } });
+      steering.set(threadId, { turnId, finish: () => {
+        notify('item/completed', { item: tool });
+        finish();
+      } });
       answer({ turn: { id: turnId, status: 'inProgress' } });
+      continue;
+    }
+    if (input === 'late steer') {
+      const tool = { id: 'pending-' + turnId, type: 'commandExecution' };
+      notify('item/started', { item: tool });
+      answer({ turn: { id: turnId, status: 'inProgress' } });
+      process.once('message', (message) => {
+        assert.equal(message, 'start final');
+        notify('item/started', { item: { ...item, text: '' } });
+        process.once('message', (message) => {
+          assert.equal(message, 'finish');
+          finish();
+        });
+      });
+      continue;
+    }
+    if (input.startsWith('silent ')) {
+      answer({ turn: { id: turnId, status: 'inProgress' } });
+      notify('item/completed', { item });
+      if (input.endsWith(' after tool')) {
+        notify('item/completed', { item: { type: 'commandExecution', id: 'tool-' + turnId } });
+      }
+      const last = { ...item, id: 'second-' + turnId, text: input.includes('empty') ? '' : 'NO_REPLY: already answered' };
+      notify('item/completed', { item: last });
+      notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [item, last] } });
       continue;
     }
     if (input === 'auto compact') compact(800);
@@ -420,6 +451,88 @@ test(
     );
   },
 );
+
+test(
+  'Codex stops steering at final message start before the turn completes',
+  { timeout: 5_000 },
+  async (t) => {
+    let send: (message: string) => void;
+    const finalStarted = Promise.withResolvers<void>();
+    let delivered = false;
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn(_command, _args, options) {
+          const child = spawn(
+            process.execPath,
+            ['--input-type=module', '--eval', fakeServer],
+            { ...options, stdio: ['pipe', 'pipe', 'ignore', 'ipc'] },
+          );
+          send = (message) => child.send(message);
+          return child;
+        },
+      },
+      'codex',
+    );
+    t.after(() => agent.stop());
+    const events = await collect(
+      agent.run(request('late steer'), {
+        ...io,
+        contextFinished: finalStarted.resolve,
+        async *contextSupplements(signal) {
+          send('start final');
+          await finalStarted.promise;
+          assert.equal(signal.aborted, true);
+          try {
+            yield {
+              blocks: [{ source: 'message', trust: 'member', content: 'Late' }],
+              delivered: () => {
+                delivered = true;
+              },
+            };
+          } finally {
+            send('finish');
+          }
+        },
+      }),
+    );
+    assert.equal(delivered, false);
+    assert.deepEqual(events.at(-1), { type: 'text.final', text: 'pong' });
+  },
+);
+
+test('Codex recovers an answer after a silent response within the same tool round', async (t) => {
+  const agent = new CodexAgent(
+    {
+      inspect: noInspection,
+      spawn: (_command, _args, options) =>
+        spawn(
+          process.execPath,
+          ['--input-type=module', '--eval', fakeServer],
+          options,
+        ),
+    },
+    'codex',
+  );
+  t.after(() => agent.stop());
+  for (const last of ['no reply', 'empty']) {
+    for (const interveningTool of [false, true]) {
+      const suffix = interveningTool ? ' after tool' : '';
+      const events = await collect(
+        agent.run(request(`silent ${last}${suffix}`), io),
+      );
+      const text = interveningTool
+        ? last === 'empty'
+          ? ''
+          : 'NO_REPLY: already answered'
+        : 'pong';
+      assert.deepEqual(
+        events.filter(({ type }) => type === 'text.final'),
+        text ? [{ type: 'text.final', text }] : [],
+      );
+    }
+  }
+});
 
 test(
   'applies model, effort and service tier to Codex threads and restores native defaults on resume',

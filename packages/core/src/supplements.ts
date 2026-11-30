@@ -37,6 +37,7 @@ export class Supplements {
   #available = Promise.withResolvers<void>();
   #contextAvailable = Promise.withResolvers<void>();
   #contextClosed = false;
+  #contextFinished = false;
   #contextCount = 0;
   #contextLength = 0;
   #omitted = 0;
@@ -97,6 +98,11 @@ export class Supplements {
     this.#wakeContext();
   }
 
+  finishContext() {
+    this.#contextFinished = true;
+    this.closeContext();
+  }
+
   takeContext(now: number) {
     if (now >= (this.contextDeadline ?? Infinity)) this.closeContext();
     const batch = this.#pendingContext();
@@ -149,6 +155,7 @@ export class Supplements {
   }
 
   #pendingContext(): PendingContext | undefined {
+    if (this.#contextFinished) return;
     const omitted = this.#contextClosed ? this.#omitted : 0;
     if (this.#context.length || omitted)
       return { inputs: this.#context.slice(), omitted };

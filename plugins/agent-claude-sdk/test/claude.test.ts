@@ -60,8 +60,22 @@ const success = frame({
   usage: { input_tokens: 9, output_tokens: 1 },
 });
 
+function assistant(text: string, parent_tool_use_id: string | null = null) {
+  return frame({
+    type: 'assistant',
+    parent_tool_use_id,
+    message: { content: [{ type: 'text', text }], stop_reason: 'end_turn' },
+  });
+}
+
+const toolResult = frame({
+  type: 'user',
+  parent_tool_use_id: null,
+  message: { content: [{ type: 'tool_result', tool_use_id: 'read' }] },
+});
+
 test(
-  'Claude streams a structured reference batch while the query is active',
+  'Claude streams a structured reference batch while a tool is pending',
   { timeout: 5_000 },
   async () => {
     let delivered = false;
@@ -77,7 +91,34 @@ test(
             /reply pong/,
           );
           yield frame({ type: 'system', subtype: 'init', model: 'fake-model' });
-          const next = await input.next();
+          const waitingForTool = input.next();
+          yield frame({
+            type: 'stream_event',
+            parent_tool_use_id: null,
+            event: {
+              type: 'message_start',
+              message: { model: 'fake-model', usage: {} },
+            },
+          });
+          yield frame({
+            type: 'assistant',
+            parent_tool_use_id: null,
+            message: {
+              content: [{ type: 'text', text: 'Looking it up.' }],
+              stop_reason: null,
+            },
+          });
+          assert.equal(delivered, false);
+          yield frame({
+            type: 'assistant',
+            parent_tool_use_id: null,
+            message: {
+              content: [{ type: 'tool_use', id: 'read', name: 'Read' }],
+              stop_reason: null,
+            },
+          });
+          yield assistant('Nested answer', 'read');
+          const next = await waitingForTool;
           assert.equal(next.value?.client_composed, true);
           const content = next.value?.message.content;
           assert.equal(typeof content, 'string');
@@ -91,8 +132,10 @@ test(
             ],
           );
           const waiting = input.next();
-          yield success;
+          yield toolResult;
+          yield assistant('pong');
           assert.equal((await waiting).done, true);
+          yield success;
         },
       },
       'claude',
@@ -128,6 +171,112 @@ test(
     assert.ok(events.some((event) => event.type === 'text.final'));
   },
 );
+
+for (const streamed of [false, true]) {
+  test(
+    `Claude closes supplement input at a ${streamed ? 'streamed' : 'complete'} final response`,
+    { timeout: 5_000 },
+    async () => {
+      const reading = Promise.withResolvers<void>();
+      const offer = Promise.withResolvers<void>();
+      let closed = false;
+      let delivered = false;
+      const agent = new ClaudeAgent(
+        {
+          async *query({ prompt }) {
+            assert.notEqual(typeof prompt, 'string');
+            if (typeof prompt === 'string') return;
+            const input = prompt[Symbol.asyncIterator]();
+            await input.next();
+            const next = input.next();
+            await reading.promise;
+            if (streamed) {
+              yield frame({
+                type: 'stream_event',
+                parent_tool_use_id: null,
+                event: {
+                  type: 'message_start',
+                  message: { model: 'fake-model', usage: {} },
+                },
+              });
+              yield frame({
+                type: 'assistant',
+                parent_tool_use_id: null,
+                message: {
+                  content: [{ type: 'text', text: 'pong' }],
+                  stop_reason: null,
+                },
+              });
+              assert.equal(closed, false);
+              yield frame({
+                type: 'stream_event',
+                parent_tool_use_id: null,
+                event: {
+                  type: 'message_delta',
+                  delta: { stop_reason: 'end_turn' },
+                  usage: { output_tokens: 1 },
+                },
+              });
+            } else yield assistant('pong');
+            assert.equal(closed, true);
+            offer.resolve();
+            assert.equal((await next).done, true);
+            yield { ...success, result: '' } as SDKMessage;
+          },
+        },
+        'claude',
+        null,
+      );
+      const events = await collect(
+        agent.run(request(tmpdir()), {
+          ...io,
+          contextFinished: () => {
+            closed = true;
+          },
+          async *contextSupplements(signal) {
+            reading.resolve();
+            await offer.promise;
+            assert.equal(signal.aborted, true);
+            yield {
+              blocks: [{ source: 'message', trust: 'member', content: 'Late' }],
+              delivered: () => {
+                delivered = true;
+              },
+            };
+          },
+        }),
+      );
+      assert.equal(delivered, false);
+      assert.deepEqual(events.at(-1), { type: 'text.final', text: 'pong' });
+    },
+  );
+}
+
+test('Claude recovers an answer after a silent response within the same tool round', async () => {
+  for (const last of ['NO_REPLY: already answered', '']) {
+    for (const interveningTool of [false, true]) {
+      const agent = new ClaudeAgent(
+        {
+          async *query() {
+            yield assistant('pong');
+            if (interveningTool) yield toolResult;
+            yield assistant('Nested output', 'read');
+            yield assistant(last);
+            yield { ...success, result: last } as SDKMessage;
+          },
+        },
+        'claude',
+        null,
+      );
+      const events = await collect(agent.run(request(tmpdir()), io));
+      const text = interveningTool ? last : 'pong';
+      assert.deepEqual(
+        events.filter(({ type }) => type === 'text.final'),
+        text ? [{ type: 'text.final', text }] : [],
+      );
+    }
+  }
+});
 
 test('Claude caches only plan quota windows and merges sparse updates independently', async () => {
   let quota: SDKRateLimitInfo;
@@ -657,6 +806,7 @@ test(
               parent_tool_use_id: null,
               event: {
                 type: 'message_delta',
+                delta: { stop_reason: 'end_turn' },
                 usage: { output_tokens: 2 },
               },
             });

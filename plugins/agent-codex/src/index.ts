@@ -21,6 +21,7 @@ import {
   definePlugin,
   imageLimits,
   renderTurnContext,
+  SupplementGate,
   ToolFailure,
   toolWireName,
   webFetchToolName,
@@ -58,6 +59,7 @@ import {
   approvalsReviewer,
   approve,
   lastUsage,
+  observeSupplementFrame,
   renderContext,
   replyToApproval,
   TurnCompactions,
@@ -823,10 +825,16 @@ export class CodexAgent implements AgentConnector {
     const compactions = new TurnCompactions(
       this.#threadContexts.get(server)?.get(threadId)?.tokens,
     );
-    listeners.set(threadId, frames.push);
     let turnId: string | undefined;
     let complete = false;
-    const steering = new AbortController();
+    const gate = new SupplementGate(signal, io.contextFinished);
+    const earlyFrames: ServerFrame[] = [];
+    listeners.set(threadId, (frame) => {
+      // Observe frames at receipt, even while the event iterator is paused.
+      if (turnId) observeSupplementFrame(gate, turnId, frame);
+      else earlyFrames.push(frame);
+      frames.push(frame);
+    });
     let steer: Promise<void> | undefined;
     let interruption: Promise<unknown> | undefined;
     const interrupt = () => {
@@ -892,11 +900,14 @@ export class CodexAgent implements AgentConnector {
         throw new Error('Codex returned an invalid turn ID');
       turnId = id;
       signal.throwIfAborted();
-      if (io.contextSupplements) {
-        const steerSignal = AbortSignal.any([signal, steering.signal]);
+      for (const frame of earlyFrames) observeSupplementFrame(gate, id, frame);
+      earlyFrames.length = 0;
+      if (io.contextSupplements && !gate.signal.aborted) {
+        const steerSignal = gate.signal;
         const batches = io.contextSupplements(steerSignal);
         steer = (async () => {
           for await (const batch of batches) {
+            while (!gate.open && !steerSignal.aborted) await gate.toolStarted;
             if (steerSignal.aborted) break;
             await server.request(
               'turn/steer',
@@ -917,7 +928,7 @@ export class CodexAgent implements AgentConnector {
             batch.delivered();
           }
         })().catch((error: unknown) => {
-          // The turn may complete before the RPC reaches it. Core can retry the batch.
+          // The app server may finish before the RPC reaches the turn.
           if (!steerSignal.aborted)
             debug(
               'Codex could not steer an active turn (%s)',
@@ -948,7 +959,7 @@ export class CodexAgent implements AgentConnector {
           const turn = asRecord(frame.params.turn);
           if (turn.id !== turnId) continue;
           complete = true;
-          steering.abort();
+          gate.stop();
           await steer;
           if (turn.status !== 'completed') {
             const {
@@ -965,7 +976,7 @@ export class CodexAgent implements AgentConnector {
             );
           }
           const final = output.final(turn);
-          if (final !== undefined) yield { type: 'text.final', text: final };
+          if (final) yield { type: 'text.final', text: final };
           return;
         }
         if (frame.id !== undefined) {
@@ -996,6 +1007,10 @@ export class CodexAgent implements AgentConnector {
                   ? error.message
                   : 'The framework rejected or could not complete this tool call.';
             }
+            gate.finishTool(`rpc:${frame.id}`);
+            if (typeof frame.params.callId === 'string')
+              gate.finishTool(`item:${frame.params.callId}`);
+            output.toolResult();
             await server.answer(frame.id, {
               success,
               contentItems: [{ type: 'inputText', text: result }],
@@ -1048,7 +1063,7 @@ export class CodexAgent implements AgentConnector {
         }
       }
     } finally {
-      steering.abort();
+      gate.stop();
       request.signal.removeEventListener('abort', interrupt);
       interrupt();
       listeners.delete(threadId);

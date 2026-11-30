@@ -3521,6 +3521,118 @@ for (const chatKind of ['group', 'dm'] as const) {
   );
 }
 
+test(
+  'a final answer closes group context before delivery and drops pending additions',
+  { timeout: 5_000 },
+  async (t) => {
+    const working = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
+    const final = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let runs = 0;
+    const f = await fixture(
+      t,
+      async function* (request, io) {
+        runs++;
+        assert.ok(io.contextSupplements && io.contextFinished);
+        const stream = io
+          .contextSupplements(request.signal)
+          [Symbol.asyncIterator]();
+        yield { type: 'tool.started', callId: 'look-up', name: 'lookup' };
+        working.resolve();
+        await read.promise;
+        const { done, value: first } = await stream.next();
+        assert.ok(!done);
+        assert.deepEqual(
+          first.blocks.slice(1).map((block) => block.content),
+          ['Bot context during tools', 'Edited question during tools'],
+        );
+        first.delivered();
+        delivered.resolve();
+        const pending = await stream.next();
+        assert.ok(!pending.done);
+        assert.equal(pending.value.blocks.at(-1)?.content, 'Pending at final');
+        yield {
+          type: 'tool.finished',
+          callId: 'look-up',
+          name: 'lookup',
+          status: 'ok',
+        };
+        io.contextFinished();
+        await stream.return?.();
+        final.resolve();
+        await finish.promise;
+        yield { type: 'text.final', text: 'Answer' };
+      },
+      true,
+      { acceptsSupplements: true },
+    );
+    const group = { chatKind: 'group' } as const;
+    const source = { ...group, mentionsBot: true };
+    await f.platform.emit(inbound('source', 'Question', source));
+    await working.promise;
+    await f.platform.emit(
+      inbound('bot-work', 'Bot context during tools', {
+        ...group,
+        botMessage: true,
+      }),
+    );
+    await f.platform.emit(
+      inbound('source', 'Edited question during tools', {
+        ...source,
+        edited: true,
+      }),
+    );
+    read.resolve();
+    await delivered.promise;
+    await f.platform.emit(inbound('pending', 'Pending at final', group));
+    await final.promise;
+    assert.deepEqual(f.platform.sent, []);
+    await f.platform.emit(
+      inbound('late-human', 'Human note after final', group),
+    );
+    await f.platform.emit(
+      inbound('late-bot', 'Bot note after final', {
+        ...group,
+        botMessage: true,
+      }),
+    );
+    await f.platform.emit(
+      inbound('source', 'Edited question after final', {
+        ...source,
+        edited: true,
+      }),
+    );
+    finish.resolve();
+    await f.gateway.idle();
+
+    assert.equal(runs, 1);
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      ['Answer'],
+    );
+    const tasks = f.store.listChatTasks(chat);
+    assert.equal(tasks.length, 1);
+    assert.deepEqual(
+      f.store
+        .getTaskExecution(tasks[0]!.id)
+        ?.supplements.map(({ messageId, contextOnly }) => [
+          messageId,
+          contextOnly,
+        ]),
+      [
+        ['bot-work', true],
+        ['source', true],
+      ],
+    );
+    assert.equal(
+      f.store.getMessage(chat, 'source')?.text,
+      'Edited question after final',
+    );
+  },
+);
+
 for (const cutoff of ['outbound', 'time'] as const) {
   test(
     `group context ends at the ${cutoff} cutoff and excludes unrelated messages`,

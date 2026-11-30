@@ -699,6 +699,8 @@ export interface ContextSupplement {
 }
 
 export interface AgentIO {
+  /** Close the context-only collection window when the model finishes its answer. */
+  contextFinished?(): void;
   contextSupplements?(signal: AbortSignal): AsyncIterable<ContextSupplement>;
   reportCompaction?(event: AgentCompactionEvent): void;
   reportToolDenial?(callId: string): void;
@@ -708,6 +710,15 @@ export interface AgentIO {
     onPending?: (approvalId: string) => void,
   ): Promise<boolean>;
   supplements: AsyncIterable<InboundMessage>;
+}
+
+export { SupplementGate } from './supplements.ts';
+
+export function noReplyReason(output: string) {
+  const text = output.trim();
+  if (/[\r\n\u2028\u2029]/u.test(text)) return;
+  const match = /^NO_REPLY(?::\s*(.*))?$/su.exec(text);
+  if (match) return match[1]?.trim() ?? '';
 }
 
 export interface AgentCompactRequest {

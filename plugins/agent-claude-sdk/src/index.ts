@@ -28,8 +28,10 @@ import {
   imageLimits,
   isStableInstruction,
   nativeCompactionLimit,
+  noReplyReason,
   renderStableInstructions,
   renderTurnContext,
+  SupplementGate,
   toolWireName,
   webFetchToolName,
   webSearchTraceName,
@@ -108,11 +110,13 @@ async function* turnPrompt(
   context: string,
   images: NonNullable<AgentRequest['images']>,
   supplements: NonNullable<AgentIO['contextSupplements']>,
-  signal: AbortSignal,
+  gate: SupplementGate,
 ): AsyncIterable<SDKUserMessage> {
   yield* imagePrompt(context, images);
+  const { signal } = gate;
   if (signal.aborted) return;
   for await (const batch of supplements(signal)) {
+    while (!gate.open && !signal.aborted) await gate.toolStarted;
     if (signal.aborted) break;
     const content = renderTurnContext(batch.blocks, () => true);
     batch.delivered();
@@ -124,6 +128,86 @@ async function* turnPrompt(
       client_composed: true,
       priority: 'now',
     };
+  }
+}
+
+class ClaudeTurn {
+  readonly gate: SupplementGate;
+  #streaming = false;
+  #streamText = '';
+  #text = '';
+  #reply = '';
+  #answer?: string;
+
+  constructor(gate: SupplementGate) {
+    this.gate = gate;
+  }
+
+  observe(event: SDKMessage) {
+    if (event.type === 'result') {
+      if (event.subtype === 'success') this.gate.finish();
+      else this.gate.stop();
+      return;
+    }
+    if (event.type === 'assistant' && event.error) this.gate.stop();
+    if (!('parent_tool_use_id' in event) || event.parent_tool_use_id !== null)
+      return;
+
+    if (event.type === 'stream_event') {
+      const part = event.event;
+      if (part.type === 'message_start') {
+        this.gate.pause();
+        this.#streaming = true;
+        this.#text = '';
+        this.#streamText = '';
+      } else if (
+        part.type === 'content_block_delta' &&
+        part.delta.type === 'text_delta'
+      ) {
+        this.#streamText += part.delta.text;
+      } else if (part.type === 'message_delta') {
+        const reason = part.delta.stop_reason;
+        if (reason && reason !== 'tool_use' && reason !== 'pause_turn')
+          this.#finishResponse(this.#text || this.#streamText);
+      } else if (part.type === 'message_stop') {
+        this.#streaming = false;
+      }
+    } else if (event.type === 'assistant' && !event.error && !event.aborted) {
+      const { content, stop_reason: reason } = event.message;
+      const text = content
+        .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+        .join('');
+      const calls = content.filter((block) => block.type === 'tool_use');
+      for (const { id } of calls) this.gate.startTool(id);
+      // The SDK emits one assistant frame per block during streaming.
+      if (reason === null && this.#streaming) this.#text += text;
+      else if (
+        !calls.length &&
+        reason !== 'tool_use' &&
+        reason !== 'pause_turn'
+      )
+        this.#finishResponse(text);
+    } else if (event.type === 'user' && Array.isArray(event.message.content)) {
+      for (const block of event.message.content) {
+        if (block.type !== 'tool_result') continue;
+        this.gate.finishTool(block.tool_use_id);
+        this.#reply = '';
+        this.#answer = undefined;
+      }
+    }
+  }
+
+  #finishResponse(text: string) {
+    this.gate.finish();
+    this.#reply = text;
+    if (text.trim() && noReplyReason(text) === undefined) this.#answer = text;
+  }
+
+  final(result: string) {
+    const text = result || this.#reply;
+    return !text.trim() || noReplyReason(text) !== undefined
+      ? (this.#answer ?? text)
+      : text;
   }
 }
 
@@ -334,7 +418,12 @@ export class ClaudeAgent implements AgentConnector {
     return compacted;
   }
 
-  async *#session(request: AgentRequest, io?: AgentIO, command?: '/compact') {
+  async *#session(
+    request: AgentRequest,
+    io?: AgentIO,
+    command?: '/compact',
+    turn?: ClaudeTurn,
+  ) {
     const requestSignal = AbortSignal.any([
       request.signal,
       this.#lifecycle.signal,
@@ -345,6 +434,8 @@ export class ClaudeAgent implements AgentConnector {
     requestSignal.addEventListener('abort', abort, { once: true });
     this.#active.add(abortController);
     const signal = abortController.signal;
+    if (turn)
+      signal.addEventListener('abort', () => turn.gate.stop(), { once: true });
     try {
       const workdir = await realpath(request.workdir);
       if (this.#home) await mkdir(this.#home, { recursive: true, mode: 0o700 });
@@ -482,16 +573,15 @@ export class ClaudeAgent implements AgentConnector {
               },
             },
       };
-      const contextInput = new AbortController();
       for await (const event of query({
         prompt:
           command ??
-          (io?.contextSupplements
+          (io?.contextSupplements && turn
             ? turnPrompt(
                 context,
                 request.images ?? [],
                 io.contextSupplements,
-                AbortSignal.any([signal, contextInput.signal]),
+                turn.gate,
               )
             : request.images?.length
               ? imagePrompt(context, request.images)
@@ -499,7 +589,7 @@ export class ClaudeAgent implements AgentConnector {
         options,
       })) {
         signal.throwIfAborted();
-        if (event.type === 'result') contextInput.abort();
+        turn?.observe(event);
         if (event.type === 'rate_limit_event')
           this.#updateQuota(event.rate_limit_info);
         if (
@@ -584,8 +674,13 @@ export class ClaudeAgent implements AgentConnector {
     io: AgentIO,
     session: (sessionId: string, tokensBefore?: number) => void,
   ): AsyncIterable<AgentEvent> {
+    const turn = new ClaudeTurn(
+      new SupplementGate(
+        AbortSignal.any([request.signal, this.#lifecycle.signal]),
+        io.contextFinished,
+      ),
+    );
     let sessionId: string | undefined;
-    let lastText = '';
     let reportedModel = false;
     let streamedText = false;
     const thinkingBlocks = new Set<number>();
@@ -599,7 +694,7 @@ export class ClaudeAgent implements AgentConnector {
     const frameworkTools = new Set(
       request.tools.map(({ name }) => `mcp__tsugimori__${toolWireName(name)}`),
     );
-    for await (const event of this.#session(request, io)) {
+    for await (const event of this.#session(request, io, undefined, turn)) {
       if (event.session_id && sessionId !== event.session_id) {
         sessionId = event.session_id;
         session(sessionId);
@@ -670,13 +765,13 @@ export class ClaudeAgent implements AgentConnector {
           model = event.message.model ?? model;
           lastContext = contextTokens(event.message.usage) ?? lastContext;
         }
-        const text: string[] = [];
         for (const [index, block] of event.message.content.entries()) {
-          if (block.type === 'text') {
-            text.push(block.text);
-            if (event.parent_tool_use_id === null && !streamedText)
-              yield { type: 'text.delta', text: block.text };
-          }
+          if (
+            block.type === 'text' &&
+            event.parent_tool_use_id === null &&
+            !streamedText
+          )
+            yield { type: 'text.delta', text: block.text };
           if (
             block.type === 'thinking' &&
             event.parent_tool_use_id === null &&
@@ -704,7 +799,6 @@ export class ClaudeAgent implements AgentConnector {
           }
         }
         if (event.parent_tool_use_id === null) {
-          if (text.length) lastText = text.join('');
           streamedText = false;
           thinkingBlocks.clear();
         }
@@ -807,7 +901,7 @@ export class ClaudeAgent implements AgentConnector {
       inputTokens: contextTokens(result.usage, false),
       outputTokens: result.usage.output_tokens ?? undefined,
     };
-    const text = result.result || lastText;
+    const text = turn.final(result.result);
     if (text) yield { type: 'text.final', text };
   }
 }

@@ -4,9 +4,14 @@ import type {
   AgentIO,
   ApprovalRequest,
   ContextBlock,
+  SupplementGate,
 } from '@tsugimori/plugin-sdk';
 
-import { renderTurnContext, webSearchTraceName } from '@tsugimori/plugin-sdk';
+import {
+  noReplyReason,
+  renderTurnContext,
+  webSearchTraceName,
+} from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 
 import type { AppServer, ServerFrame } from './app-server.ts';
@@ -35,6 +40,50 @@ const toolNames: Record<string, string> = {
   imageView: 'image_view',
   imageGeneration: 'image_generation',
 };
+
+const toolItems = new Set([
+  'commandExecution',
+  'collabAgentToolCall',
+  'collabToolCall',
+  'dynamicToolCall',
+  'fileChange',
+  'imageView',
+  'mcpToolCall',
+  'sleep',
+]);
+
+export function observeSupplementFrame(
+  gate: SupplementGate,
+  turnId: string,
+  frame: ServerFrame,
+) {
+  const { method, params } = frame;
+  if (method === 'turn/completed') {
+    const turn = asRecord(params.turn);
+    if (turn.id === turnId && turn.status === 'completed') gate.finish();
+    return;
+  }
+  if (params.turnId !== turnId) return;
+  if (method === 'item/tool/call' && frame.id !== undefined) {
+    gate.startTool(`rpc:${frame.id}`);
+    return;
+  }
+  if (method !== 'item/started' && method !== 'item/completed') return;
+  const { type, id, phase, delivery, action } = asRecord(params.item);
+  if (type === 'agentMessage' && delivery !== 'async') {
+    if (phase === 'final_answer') gate.finish();
+    else if (phase == null) gate.pause();
+  } else if (
+    typeof type === 'string' &&
+    typeof id === 'string' &&
+    (toolItems.has(type) || type === 'webSearch')
+  ) {
+    if (method === 'item/completed') gate.finishTool(`item:${id}`);
+    // Standalone search starts without an action. Hosted search runs within the request.
+    else if (type !== 'webSearch' || action === null)
+      gate.startTool(`item:${id}`);
+  }
+}
 
 export function renderContext(blocks: ContextBlock[], resumed: boolean) {
   return renderTurnContext(
@@ -152,8 +201,9 @@ export class TurnOutput {
   readonly #items = new Map<string, Record<string, unknown>>();
   readonly #summaries = new Map<string, Set<number>>();
   readonly #streamedText = new Set<string>();
+  readonly #completed = new Set<string>();
   #final: string | undefined;
-  #fallback: string | undefined;
+  #answer: string | undefined;
 
   readonly #frameworkTools: ReadonlySet<string>;
 
@@ -162,7 +212,7 @@ export class TurnOutput {
   }
 
   get hasFinalMessage() {
-    return this.#final !== undefined || this.#fallback !== undefined;
+    return this.#final !== undefined;
   }
 
   events({ method, params }: ServerFrame, knownWindow?: number): AgentEvent[] {
@@ -251,7 +301,7 @@ export class TurnOutput {
         : [];
     }
     this.#items.delete(callId);
-    this.#message(item);
+    this.#complete(item);
     if (item.type === 'reasoning') {
       const streamed = this.#summaries.get(callId);
       this.#summaries.delete(callId);
@@ -307,14 +357,38 @@ export class TurnOutput {
 
   final(turn: Record<string, unknown>) {
     if (Array.isArray(turn.items))
-      for (const item of turn.items) this.#message(asRecord(item));
-    return this.#final ?? this.#fallback;
+      for (const item of turn.items) this.#complete(asRecord(item));
+    return this.#answer ?? this.#final ?? '';
   }
 
-  #message(item: Record<string, unknown>) {
-    if (item.type !== 'agentMessage' || typeof item.text !== 'string') return;
-    if (item.phase === 'final_answer') this.#final = item.text;
-    else if (item.phase !== 'commentary') this.#fallback = item.text;
+  toolResult() {
+    this.#final = undefined;
+    this.#answer = undefined;
+  }
+
+  #complete({ type, id, phase, text, delivery }: Record<string, unknown>) {
+    if (
+      typeof type !== 'string' ||
+      typeof id !== 'string' ||
+      this.#completed.has(id)
+    )
+      return;
+    this.#completed.add(id);
+    if (
+      toolItems.has(type) ||
+      Object.hasOwn(toolNames, type) ||
+      type === 'functionCallOutput'
+    )
+      this.toolResult();
+    else if (
+      type === 'agentMessage' &&
+      delivery !== 'async' &&
+      (phase === 'final_answer' || phase == null) &&
+      typeof text === 'string'
+    ) {
+      this.#final = text;
+      if (text.trim() && noReplyReason(text) === undefined) this.#answer = text;
+    }
   }
 
   approval(

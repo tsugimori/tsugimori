@@ -11,6 +11,8 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
 
+import { noReplyReason } from '@tsugimori/plugin-sdk';
+
 import type { Logger } from './hooks.ts';
 
 import { describeError, describeTaskError } from './errors.ts';
@@ -52,13 +54,9 @@ export function silentReason(
   output: string,
   redact = (text: string) => text,
 ): string | undefined {
-  const text = output.trim();
-  if (/[\r\n\u2028\u2029]/u.test(text)) return;
-  const match = /^NO_REPLY(?::\s*(.*))?$/su.exec(text);
-  if (match)
-    return Array.from(redact(match[1]?.trim() ?? ''))
-      .slice(0, 500)
-      .join('');
+  const reason = noReplyReason(output);
+  if (reason !== undefined)
+    return Array.from(redact(reason)).slice(0, 500).join('');
 }
 
 export class TaskRecorder {

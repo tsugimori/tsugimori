@@ -1706,6 +1706,7 @@ export class Tasks {
               (input) => deliverSupplement(input).described,
             ),
             ...(acceptsContext && {
+              contextFinished: () => supplements.finishContext(),
               contextSupplements: (signal) =>
                 supplements.contextStream(
                   AbortSignal.any([passSignal, signal]),
