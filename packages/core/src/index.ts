@@ -2416,7 +2416,7 @@ export class Gateway {
         await send(m.pairing.useNew);
         return;
       }
-      if (message.chatKind !== 'dm' || this.#auth.owner(adapter.id)) {
+      if (this.#auth.owner(adapter.id)) {
         if (finish) await finish(m.choices.unavailable);
         return;
       }

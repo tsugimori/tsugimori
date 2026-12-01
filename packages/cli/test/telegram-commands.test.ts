@@ -196,8 +196,11 @@ test(
     assert.doesNotMatch(failure?.error ?? '', /1:fake|https?:\/\//);
 
     const code = new Auth({ store }).createPairingCode(adapterId);
-    await deliver(knownGroup, owner, [`/pair ${code}`], 17);
-    assert.equal(replies.length, 0);
+    // Groups accept pairing codes too; a wrong code leaves the real one valid.
+    await deliver(knownGroup, owner, ['/pair 0000000000000000'], 17);
+    assert.deepEqual(replies.splice(0), [
+      'Pairing code is invalid or expired.',
+    ]);
     assert.equal(requests.length, 0);
     await deliver(privateChat, owner, [`/pair@SuntAI2ndBot ${code}`]);
     assert.deepEqual(replies.splice(0), ['Owner paired.']);

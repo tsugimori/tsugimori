@@ -387,7 +387,7 @@ for (const disabled of [false, true]) {
   });
 }
 
-test('/pair new is an owner DM command and replaces the previous code', async (t) => {
+test('/pair new is an owner DM command and its code works in any chat', async (t) => {
   const origin = fixturePlatform();
   const target = fixturePlatform({ kind: 'trial' });
   const owned = fixturePlatform({ kind: 'owned-kind' });
@@ -449,8 +449,10 @@ test('/pair new is an owner DM command and replaces the previous code', async (t
   );
   await target.receive('old', `/pair ${first}`);
   assert.equal(target.sent.at(-1)?.text, 'Pairing code is invalid or expired.');
-  await target.receive('new', `/pair ${second}`);
+  // A pairing code can be claimed from a group chat too.
+  await target.receive('new', `/pair ${second}`, group);
   assert.equal(target.sent.at(-1)?.text, 'Owner paired.');
+  assert.equal(target.sent.at(-1)?.chatId, group.chatId);
   const db = new DatabaseSync(join(workspace, 'state.db'), { readOnly: true });
   t.after(() => db.close());
   assert.deepEqual(
