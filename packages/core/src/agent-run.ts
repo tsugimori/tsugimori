@@ -34,6 +34,8 @@ interface AgentRunDependencies {
   incognito?: boolean;
   log: Logger;
   newMessages?: ReadonlySet<ContextBlock>;
+  /** Text the model wrote right before it started a tool call. */
+  onCommentary?(text: string): void;
   onSession?(sessionId: string): void;
   recorder?: TaskRecorder;
   scopeChatId?: string | null;
@@ -119,6 +121,7 @@ export async function runAgent(
     trace,
     log,
     newMessages,
+    onCommentary,
     onSession,
     recorder,
     task,
@@ -245,6 +248,13 @@ export async function runAgent(
     let complete = false;
     let failure: unknown;
     let deltas = '';
+    // Text since the last tool call; it is commentary once a tool starts.
+    let commentary = '';
+    const flushCommentary = () => {
+      const text = commentary.trim();
+      commentary = '';
+      if (text) onCommentary?.(text);
+    };
     let final: string | undefined;
     let sessionId: string | undefined;
     let iterator: AsyncIterator<AgentEvent> | undefined;
@@ -297,6 +307,10 @@ export async function runAgent(
             ...tool,
             async run(...args) {
               toolCalls++;
+              // Framework tools emit no tool.started event. The model's own
+              // status replaces the text it wrote before send.progress.
+              if (tool.name === progressToolName) commentary = '';
+              else flushCommentary();
               try {
                 const result = await tool.run(...args);
                 if (isPendingApproval(result)) toolErrors++;
@@ -362,6 +376,7 @@ export async function runAgent(
             recorder?.text('text', event.text);
             recordFirstText(event.text);
             deltas += event.text;
+            commentary += event.text;
             break;
           case 'text.final':
             if (!deltas.endsWith(event.text))
@@ -383,6 +398,7 @@ export async function runAgent(
             break;
           }
           case 'tool.started':
+            flushCommentary();
             if (tools.has(event.callId)) finishTool(event.callId, 'error');
             startTool(event.callId, event.name, event.args);
             break;
@@ -391,8 +407,10 @@ export async function runAgent(
             break;
           case 'tool.finished': {
             const existing = tools.get(event.callId);
-            if (!existing) startTool(event.callId, event.name, event.args);
-            else if (event.args !== undefined)
+            if (!existing) {
+              flushCommentary();
+              startTool(event.callId, event.name, event.args);
+            } else if (event.args !== undefined)
               existing.detail?.input(event.args);
             finishTool(
               event.callId,
@@ -629,3 +647,5 @@ export function protectTools(
     };
   });
 }
+
+const progressToolName = 'send.progress';

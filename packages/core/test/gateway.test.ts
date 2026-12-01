@@ -4344,6 +4344,115 @@ test(
   },
 );
 
+test(
+  'text written before tool calls becomes the progress message',
+  { timeout: 5_000 },
+  async (t) => {
+    const calls: [string, string | undefined][] = [];
+    const edited = Promise.withResolvers<void>();
+    const f = await fixture(t, async function* () {
+      yield { type: 'text.delta', text: 'Checking\nthe docs.' };
+      yield { type: 'tool.started', callId: 'a', name: 'lookup' };
+      yield {
+        type: 'tool.finished',
+        callId: 'a',
+        name: 'lookup',
+        status: 'ok',
+      };
+      yield { type: 'text.delta', text: 'x'.repeat(200) };
+      yield {
+        type: 'tool.finished',
+        callId: 'b',
+        name: 'lookup',
+        status: 'ok',
+      };
+      await edited.promise;
+      yield { type: 'text.final', text: 'Answer' };
+    });
+    const { platform } = f.platform;
+    platform.capabilities.outboundRate = {
+      minIntervalMs: 0,
+      editIntervalMs: 0,
+    };
+    const send = platform.send.bind(platform);
+    platform.send = (message, options) => {
+      calls.push(['send', message.text]);
+      return send(message, options);
+    };
+    platform.editMessage = async (_target, text) => {
+      calls.push(['edit', text]);
+      edited.resolve();
+    };
+    platform.deleteMessage = async ({ messageId }) => {
+      calls.push(['delete', messageId]);
+    };
+    await f.platform.emit(inbound('source', 'Question'));
+    await f.gateway.idle();
+    assert.deepEqual(calls, [
+      ['send', 'Checking the docs.'],
+      ['edit', 'x'.repeat(159) + '…'],
+      ['send', 'Answer'],
+      ['delete', 'bot-1'],
+    ]);
+  },
+);
+
+test(
+  'send.progress replaces commentary for the rest of the task',
+  { timeout: 5_000 },
+  async (t) => {
+    const calls: [string, string | undefined][] = [];
+    const f = await fixture(t, async function* (request) {
+      const progress = request.tools.find(
+        ({ name }) => name === 'send.progress',
+      )!;
+      yield { type: 'text.delta', text: 'Looking it up.' };
+      yield { type: 'tool.started', callId: 'x', name: 'lookup' };
+      yield {
+        type: 'tool.finished',
+        callId: 'x',
+        name: 'lookup',
+        status: 'ok',
+      };
+      yield { type: 'text.delta', text: 'Dropped for own status.' };
+      await progress.run({ text: 'Own status' });
+      yield { type: 'text.delta', text: 'More commentary.' };
+      yield { type: 'tool.started', callId: 'b', name: 'lookup' };
+      yield {
+        type: 'tool.finished',
+        callId: 'b',
+        name: 'lookup',
+        status: 'ok',
+      };
+      yield { type: 'text.final', text: 'Answer' };
+    });
+    const { platform } = f.platform;
+    platform.capabilities.outboundRate = {
+      minIntervalMs: 0,
+      editIntervalMs: 0,
+    };
+    const send = platform.send.bind(platform);
+    platform.send = (message, options) => {
+      calls.push(['send', message.text]);
+      return send(message, options);
+    };
+    platform.editMessage = async (_target, text) => {
+      calls.push(['edit', text]);
+    };
+    platform.deleteMessage = async ({ messageId }) => {
+      calls.push(['delete', messageId]);
+    };
+    await f.platform.emit(inbound('source', 'Question'));
+    await f.gateway.idle();
+    assert.deepEqual(calls, [
+      ['send', 'Looking it up.'],
+      ['edit', 'Own status'],
+      ['send', 'Answer'],
+      ['delete', 'bot-1'],
+    ]);
+  },
+);
+
 for (const ending of ['silent', 'error', 'abort', 'rerun'] as const) {
   test(
     `send.progress cleans up on ${ending}`,

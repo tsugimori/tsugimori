@@ -74,7 +74,7 @@ import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
 import { memoryAction } from './memory.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
-import { sendTools } from './send-tools.ts';
+import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
 import { Supplements } from './supplements.ts';
 import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
@@ -114,6 +114,8 @@ type Work = {
   deliveredSourceRevision?: number;
   endForApproval: AbortController;
   execution?: Promise<void>;
+  // The model called send.progress, so commentary stops replacing it.
+  explicitProgress?: boolean;
   id: string;
   incognitoId?: number;
   input: TaskInput;
@@ -1286,6 +1288,48 @@ export class Tasks {
     }));
   }
 
+  #showProgress(
+    work: Work,
+    adapter: PlatformAdapter,
+    text: string,
+    signal: AbortSignal,
+  ) {
+    const { scheduled, message } = work.input;
+    if (!message) throw new ToolFailure('Progress needs a source message');
+    if (scheduled && !scheduled.allowTextMentions && containsMention(text))
+      throw new ToolFailure(
+        'Scheduled response contains an unapproved mention',
+      );
+    // Keep the closed progress slot on a source-edit rerun.
+    work.progressMessage ??= new TaskProgress(
+      this.#deps,
+      adapter,
+      scheduled?.target ?? reply(message, ''),
+      work.id,
+      work.abort.signal,
+      this.#deps.runtime.adapterSignal(adapter) ?? AbortSignal.abort(),
+      (text, messageId) => work.recorder?.progress(text, messageId),
+    );
+    return work.progressMessage.update(text, signal);
+  }
+
+  /** Shows text written before tool calls until the model sends its own. */
+  #commentaryProgress(work: Work, adapter: PlatformAdapter) {
+    return (text: string) => {
+      const signal = work.abort.signal;
+      if (work.explicitProgress || signal.aborted) return;
+      const line = progressLine(text);
+      if (!line) return;
+      try {
+        void Promise.resolve(
+          this.#showProgress(work, adapter, line, signal),
+        ).catch(() => {});
+      } catch {
+        // Commentary that cannot be shown stays in the task record only.
+      }
+    };
+  }
+
   #toolDefinitions(
     adapter: PlatformAdapter,
     incognito: boolean,
@@ -1338,27 +1382,8 @@ export class Tasks {
                   onMessage: (text, caller) =>
                     this.#sendMessage(work, text, caller),
                   onProgress: (text, caller) => {
-                    if (
-                      scheduled &&
-                      !scheduled.allowTextMentions &&
-                      containsMention(text)
-                    )
-                      throw new ToolFailure(
-                        'Scheduled response contains an unapproved mention',
-                      );
-                    // Keep the closed progress slot on a source-edit rerun.
-                    work.progressMessage ??= new TaskProgress(
-                      this.#deps,
-                      adapter,
-                      scheduled?.target ?? reply(message, ''),
-                      work.id,
-                      signal,
-                      this.#deps.runtime.adapterSignal(adapter) ??
-                        AbortSignal.abort(),
-                      (text, messageId) =>
-                        work.recorder?.progress(text, messageId),
-                    );
-                    return work.progressMessage.update(text, caller);
+                    work.explicitProgress = true;
+                    return this.#showProgress(work, adapter, text, caller);
                   },
                   onQueued: (handle, task) => {
                     if (signal.aborted) return;
@@ -1544,16 +1569,17 @@ export class Tasks {
       agent,
       incognitoId !== undefined || toolsDisabled,
     );
+    const sendAllowed =
+      !input.scheduled ||
+      (input.message.chatId === input.scheduled.target.chatId &&
+        input.message.threadId === input.scheduled.target.threadId);
     const definitions = this.#toolDefinitions(
       adapter,
       incognitoId !== undefined,
       {
         work,
         webFetch: web.fetch,
-        sendAllowed:
-          !input.scheduled ||
-          (input.message.chatId === input.scheduled.target.chatId &&
-            input.message.threadId === input.scheduled.target.threadId),
+        sendAllowed,
       },
     );
     const previousSession =
@@ -1962,6 +1988,10 @@ export class Tasks {
             newMessages,
             incognito: incognitoId !== undefined,
             waitForClose: () => work.stopExec !== undefined,
+            onCommentary:
+              sendAllowed && canShowProgress(adapter)
+                ? this.#commentaryProgress(work, adapter)
+                : undefined,
             scopeChatId:
               sessionId === session?.sessionId
                 ? session?.scopeChatId

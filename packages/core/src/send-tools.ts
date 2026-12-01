@@ -152,11 +152,7 @@ export function sendTools(
       return current().onMessage(text, task.signal);
     },
   });
-  if (
-    (adapter.capabilities.outboundPush ?? 'free') === 'free' &&
-    adapter.editMessage &&
-    adapter.deleteMessage
-  ) {
+  if (canShowProgress(adapter)) {
     tools.push({
       name: 'send.progress',
       description:
@@ -169,7 +165,9 @@ export function sendTools(
         '"The announcement has no time, checking the official X account…". ' +
         "Write it in the user's language. Do not update on every tool call, and never send empty statuses " +
         'such as "working" or "preparing". It returns at once, so call it alongside other tools. ' +
-        'It is removed automatically when the task finishes. Do not use it for the answer.',
+        'It is removed automatically when the task finishes. Do not use it for the answer. ' +
+        'Text you write right before tool calls is shown as the status automatically; ' +
+        'once you call this tool, only your own updates are shown.',
       schema: properties({ text: { ...string, maxLength: 160 } }, ['text']),
       run: (args, task) => {
         const text = (args as { text: string }).text
@@ -518,3 +516,22 @@ async function readWorkspaceMedia(
     await file?.close();
   }
 }
+
+/** Whether one status message can be sent, edited and removed. */
+export function canShowProgress(adapter: PlatformAdapter) {
+  return Boolean(
+    (adapter.capabilities.outboundPush ?? 'free') === 'free' &&
+    adapter.editMessage &&
+    adapter.deleteMessage,
+  );
+}
+
+/** Fits model text into one status line. */
+export function progressLine(text: string) {
+  const line = text.replace(/\s+/gu, ' ').trim();
+  return line.length > progressMaxLength
+    ? line.slice(0, progressMaxLength - 1).trimEnd() + '…'
+    : line;
+}
+
+const progressMaxLength = 160;
