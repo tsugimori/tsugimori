@@ -44,6 +44,7 @@ test('setup shows only the verification URL and user code and saves a confirmed 
   const { workspace, home, credentials } = await fixture(t);
   const shown: string[] = [];
   const prompted: string[] = [];
+  const identities: Parameters<SetupContext['reportAccount']>[0][] = [];
   let staged: StagedLogin | undefined;
   let polls = 0;
   let answer = 'no';
@@ -130,7 +131,7 @@ test('setup shows only the verification URL and user code and saves a confirmed 
     runCommand: async () => assert.fail('unexpected command'),
     runCheck: async () => assert.fail('unexpected check'),
     testTurn: async () => assert.fail('unexpected test turn'),
-    writeEnv: async () => assert.fail('unexpected environment write'),
+    writeCredential: () => assert.fail('unexpected environment write'),
     signal: AbortSignal.timeout(2000),
     show: async (text: string, options?: { code?: string }) => {
       shown.push(`${text} [${options?.code}]`);
@@ -147,6 +148,7 @@ test('setup shows only the verification URL and user code and saves a confirmed 
       config = { ...config, ...entry } as typeof config;
     },
     recordCredential: () => assert.fail('unexpected credential write'),
+    reportAccount: (identity) => identities.push(identity),
     stageLogin: (login) => {
       assert.equal(staged, undefined);
       staged = login;
@@ -203,34 +205,29 @@ test('setup shows only the verification URL and user code and saves a confirmed 
   const delegated = {
     ...context,
     entry: config,
-    delegatedLogin: {
-      authorizeSave: async () => {},
-      requireOwner: (): never => {
-        throw new SetupError('Ask the owner to sign in');
-      },
-    },
-    writeConfig: () =>
-      assert.fail('Delegated login must leave configuration intact'),
+    delegated: true,
+    prompt: async () => assert.fail('the gateway asks the owner to approve'),
   };
   signedIn = '8:live:.cid.other';
   refreshToken = 'different-account';
-  await assert.rejects(step.run(delegated), /Ask the owner to sign in/);
+  await step.run(delegated);
   assert.equal(prompted.length, 2);
+  assert.deepEqual(identities.at(-1), {
+    current: account,
+    signedIn: 'Teams Fixture (8:live:.cid.other)',
+  });
   assert.equal((await credentials.read())?.refreshToken, 'rotated-refresh');
-  signedIn = account;
-  refreshToken = 'same-account';
-  await step.run(delegated);
-  await finish(delegated.delegatedLogin.authorizeSave);
-  assert.equal(prompted.length, 3);
-  assert.equal((await credentials.read())?.refreshToken, 'same-account');
-  await step.run(delegated);
   await assert.rejects(
     finish(async () => {
       throw new SetupError('Grant was revoked');
     }),
     /Grant was revoked/,
   );
-  assert.equal((await credentials.read())?.refreshToken, 'same-account');
+  assert.equal((await credentials.read())?.refreshToken, 'rotated-refresh');
+  await step.run(delegated);
+  await finish();
+  assert.equal(config.options.accountMri, signedIn);
+  assert.equal((await credentials.read())?.refreshToken, 'different-account');
 });
 
 test('login rollback restores the previous Teams credentials after receiver startup rejects the replacement', async (t) => {

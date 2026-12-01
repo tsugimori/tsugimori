@@ -10,6 +10,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import { webhookListen } from '@tsugimori/config';
+import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import { constants } from 'node:fs';
 import { access, lstat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -54,6 +55,28 @@ export class EnvironmentChecks {
       runCommand: this.#deps.runCommand ?? runCommand,
       webhookIngress: this.#webhooks,
       webhooks: config?.webhooks,
+    };
+  }
+
+  async instance(
+    entry: PluginInstanceConfig,
+    env: WorkspaceConfig['env'],
+    category: 'agent' | 'platform' | 'webhook' | 'preview',
+    config?: Config,
+    id = entry.id,
+  ): Promise<CheckContext> {
+    const ctx = this.context(entry, env, config);
+    const saved = await namedCredentialStore(
+      this.#workspace,
+      category,
+      id,
+    ).read();
+    return {
+      ...ctx,
+      credential: (name) =>
+        saved && Object.hasOwn(saved, name)
+          ? saved[name]
+          : ctx.credential(name),
     };
   }
 
@@ -121,12 +144,13 @@ export class EnvironmentChecks {
 
   async plugin(
     plugin: PluginDefinition | undefined,
-    ctx: CheckContext,
+    ctx: CheckContext | Promise<CheckContext>,
     target: string,
     capability: string,
   ): Promise<CheckReport[]> {
     try {
-      return ((await plugin?.checks?.(ctx)) ?? []).map((item) => ({
+      const context = await ctx;
+      return ((await plugin?.checks?.(context)) ?? []).map((item) => ({
         ...item,
         target,
       }));
@@ -167,13 +191,14 @@ export class EnvironmentChecks {
       checks.push(
         this.plugin(
           preview,
-          this.context(
+          this.instance(
             {
               id: 'cloudflare',
               kind: 'cloudflare',
               options: { named: config.preview.named, web: config.web },
             },
             env,
+            'preview',
           ),
           'preview/cloudflare',
           'preview.quick',
@@ -230,14 +255,19 @@ export class EnvironmentChecks {
           items.push(
             ...(await this.plugin(
               registry.forInstance(category, entry.kind),
-              {
-                ...this.context(entry, snapshot.env, snapshot.config),
+              this.instance(
+                entry,
+                snapshot.env,
+                category,
+                snapshot.config,
+              ).then((context) => ({
+                ...context,
                 webhookIngress: {
                   status: () => status,
                   register: ingress.register.bind(ingress),
                   url: ingress.url.bind(ingress),
                 },
-              },
+              })),
               `${category}/${entry.id}`,
               category,
             )),

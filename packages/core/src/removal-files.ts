@@ -143,6 +143,7 @@ export async function agentDirectories(
       const executable = Array.isArray(command) ? command[0] : command;
       return [
         home(agent),
+        agentHome(workspace, agent.id),
         ...runtimePaths(agent),
         ...(typeof executable === 'string' && executable.includes('/')
           ? [resolve(workspace, executable)]
@@ -153,6 +154,8 @@ export async function agentDirectories(
     }),
   );
   const directories = [home(entry), ...runtimePaths(entry)];
+  const defaultHome = agentHome(workspace, entry.id);
+  if (await statIfPresent(defaultHome)) directories.push(defaultHome);
   const protectedPaths = [
     join(workspace, permissionsFilename),
     resolve(workspace, config.storage.path),

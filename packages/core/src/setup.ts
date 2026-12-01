@@ -6,6 +6,7 @@ import type {
   SetupDependencies,
   SetupPrompt,
   SetupStep,
+  StagedInstall,
   StagedLogin,
   WebhookConfig,
   WebhookIngress,
@@ -19,9 +20,14 @@ import {
   loadSettings,
   updateSettings,
   webhookListen,
-  writeCredential,
 } from '@tsugimori/config';
-import { platformHomes, setupCode, SetupError } from '@tsugimori/plugin-sdk';
+import {
+  namedCredentialStore,
+  platformHomes,
+  previewHomes,
+  SetupError,
+  webhookHomes,
+} from '@tsugimori/plugin-sdk';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -42,6 +48,7 @@ export interface SetupIO {
     signal?: AbortSignal,
   ): Promise<boolean | void>;
   actor?: NonNullable<SetupRun['draft']['startedBy']>;
+  approveSave?(approval: SetupSaveApproval, signal: AbortSignal): Promise<void>;
   authorize?(): void;
   cancelSignal?: AbortSignal;
   delegated?: boolean;
@@ -63,13 +70,11 @@ export interface SetupIO {
 
 export class SetupCancelled extends SetupError {}
 
-export class SetupOwnerConfirmation extends SetupError {
-  readonly request: SetupRequest;
-
-  constructor(message: string, request: SetupRequest) {
-    super(message);
-    this.request = request;
-  }
+export interface SetupSaveApproval {
+  account?: Parameters<SetupContext['reportAccount']>[0];
+  id: string;
+  ownerId?: string;
+  steps: string[];
 }
 
 export type SetupRequest =
@@ -129,6 +134,7 @@ function planText(
   start: number,
   locale: Config['locale'],
   secretInput?: SetupIO['secretInput'],
+  delegated?: boolean,
 ) {
   const m = systemMessages(locale).setup;
   const lines = [m.plan];
@@ -158,9 +164,12 @@ function planText(
         ),
       );
   }
-  return [...lines, m.saving([...saves, m.savesConfig]), m.canCancel].join(
-    '\n',
-  );
+  return [
+    ...lines,
+    m.saving([...saves, m.savesConfig]),
+    ...(delegated ? [m.stagingPlan] : []),
+    m.canCancel,
+  ].join('\n');
 }
 
 export class GuidedSetup {
@@ -179,26 +188,14 @@ export class GuidedSetup {
   async run(request: SetupRequest, io: SetupIO) {
     const { store, registry, workspace, webhooks } = this.#deps;
     const { mode } = request;
-    const delegatedLogin = mode === 'login' && io.delegated;
     let config = await loadSettings(workspace, registry);
     const locale = io.locale ?? config.locale;
     const m = systemMessages(locale).setup;
-    let handOffAdd: (() => never) | undefined;
-    const requireOwner = () => {
-      if (!io.delegated) return;
-      handOffAdd?.();
-      throw new SetupError(m.ownerStep);
-    };
     const authorize = (signal: AbortSignal) => {
       signal.throwIfAborted();
       io.authorize?.();
     };
-    const prompt = (
-      options: SetupPrompt,
-      progress: string,
-      loginCode?: true,
-    ) => {
-      if (options.secret && !(delegatedLogin && loginCode)) requireOwner();
+    const prompt = (options: SetupPrompt, progress: string) => {
       const { choices, secret, text } = options;
       const values = systemMessages(locale).choices.values;
       return io.prompt(
@@ -218,7 +215,7 @@ export class GuidedSetup {
       mode === 'login' ? loginTarget(config, request.id, locale) : request;
     const webhook = category === 'webhook';
     if (webhook) {
-      requireOwner();
+      if (io.delegated) throw new SetupError(m.ownerStep);
       id = 'webhooks';
     }
     const provider = webhook ? webhooks?.provider(kind) : undefined;
@@ -234,12 +231,18 @@ export class GuidedSetup {
       id === io.originAdapterId
     )
       throw new SetupError(m.loginFromAnotherPlatform);
-    const ownerLogin = (): never => {
-      const command = setupCode(`/login ${id}`);
-      throw new SetupError(m.ownerLogin(command));
-    };
-    if (delegatedLogin && steps.some((step) => !step.supportsDelegatedLogin))
-      ownerLogin();
+    if (
+      io.delegated &&
+      steps.some(
+        (step) =>
+          (mode === 'login' ||
+            step.id === 'login' ||
+            step.runOnLogin ||
+            step.asks?.some(({ secret }) => secret)) &&
+          !step.supportsDelegatedLogin,
+      )
+    )
+      throw new SetupError(m.setupCannotStage);
     const requiresWebhook =
       category === 'platform' && registry.requiresWebhook(kind);
     const webhookMessage = systemMessages(locale).webhook;
@@ -287,7 +290,10 @@ export class GuidedSetup {
       io.status ? io.status(text, kind) : io.show(text);
     const showPlan = (signal: AbortSignal, start: number) =>
       untilAborted(signal, () =>
-        showStatus(planText(plan, start, locale, io.secretInput), 'plan'),
+        showStatus(
+          planText(plan, start, locale, io.secretInput, io.delegated),
+          'plan',
+        ),
       );
     if (id === undefined) {
       try {
@@ -335,15 +341,6 @@ export class GuidedSetup {
         throw error;
       }
     }
-    if (io.delegated && mode === 'add')
-      handOffAdd = () => {
-        throw new SetupOwnerConfirmation(m.ownerStep, {
-          mode,
-          category,
-          kind,
-          id,
-        });
-      };
     const existing = entries(config, category).find((item) => item.id === id);
     const key = JSON.stringify([mode, category, id]);
     const previous = store.getSetupRun(key);
@@ -414,14 +411,21 @@ export class GuidedSetup {
     ]);
     const credentials = new Set<string>();
     let staged: StagedLogin | undefined;
-    const pendingEnv = new Map<string, string>();
+    let installation: StagedInstall | undefined;
+    let approvalRequested = false;
+    let account: SetupSaveApproval['account'];
+    const changedSteps = new Set<string>();
+    const testTurns: (() => Promise<void>)[] = [];
+    const pendingCredentials = new Map<string, string>();
+    let namedStage:
+      ReturnType<ReturnType<typeof namedCredentialStore>['stage']> | undefined;
     const rollback: (() => Promise<void>)[] = [];
     const activation =
       mode === 'login' && category !== 'webhook' ? { category, id } : undefined;
     let activating = false;
     let saved = false;
     // Staged logins are process-local. Each new attempt starts with the live entry.
-    if (mode === 'login') {
+    if (mode === 'login' || io.delegated) {
       run.step = 0;
       run.draft = structuredClone(draft);
     }
@@ -441,12 +445,12 @@ export class GuidedSetup {
     heartbeat.unref();
     const authorizeSave = async () => {
       authorize(signal);
-      if (mode !== 'login') return;
+      if (mode !== 'login' && !io.delegated) return;
       const config = await loadSettings(workspace, registry);
       authorize(signal);
-      const target = loginTarget(config, id, locale);
       if (
-        target.category !== category ||
+        (mode === 'login' &&
+          loginTarget(config, id, locale).category !== category) ||
         !isDeepStrictEqual(
           entries(config, category).find((entry) => entry.id === id),
           existing,
@@ -458,15 +462,27 @@ export class GuidedSetup {
       authorize(signal);
       const { config, env } = await loadConfig(workspace, registry);
       authorize(signal);
-      const entry = candidate
+      let entry = candidate
         ? { ...run.draft.entry, ...staged?.entry }
         : run.draft.entry;
-      const ctx = this.#checks.context(entry, env, config);
+      if (installation)
+        entry = {
+          ...entry,
+          ...installation.entry,
+          options: { ...entry.options, ...installation.entry.options },
+        };
+      const ctx = await this.#checks.instance(
+        entry,
+        env,
+        category,
+        config,
+        webhook ? kind : id,
+      );
       if (webhook) ctx.webhooks = run.draft.webhooks;
       return {
         ...ctx,
         credential: (name) =>
-          (candidate ? pendingEnv.get(name) : undefined) ??
+          (candidate ? pendingCredentials.get(name) : undefined) ??
           ctx.credential(name),
         fetch: (input, init) => {
           const caller =
@@ -508,44 +524,23 @@ export class GuidedSetup {
           throw new SetupError(m.configuredId);
       }
       for (const step of steps.slice(run.step)) {
-        if (
-          step.id === 'login' ||
-          step.runOnLogin ||
-          step.asks?.some(({ secret }) => secret)
-        )
-          handOffAdd?.();
-        const current = await snapshot();
+        const current = await snapshot(true);
+        const title =
+          (locale === 'zh-TW' && step.localized?.[locale]) || step.title;
         const progress = m.progress(nameOffset + run.step + 1, plan.length);
         const show = (text: string, options?: { code?: string }) =>
           untilAborted(signal, () =>
             io.show(m.stepMessage(progress, text), options),
           );
         await untilAborted(signal, () =>
-          showStatus(
-            m.stepMessage(
-              progress,
-              (locale === 'zh-TW' && step.localized?.[locale]) || step.title,
-            ),
-            'step',
-          ),
+          showStatus(m.stepMessage(progress, title), 'step'),
         );
         let questionNumber = 0;
         const ctx: SetupContext = {
           ...current,
-          ...(delegatedLogin && {
-            delegatedLogin: {
-              requireOwner: () => {
-                const command = setupCode(`/login ${id}`);
-                throw new SetupOwnerConfirmation(m.ownerLogin(command), {
-                  mode: 'login',
-                  id,
-                });
-              },
-              authorizeSave,
-            },
-          }),
+          delegated: io.delegated,
           get entry() {
-            return delegatedLogin ? entry : run.draft.entry;
+            return installation ? current.entry : run.draft.entry;
           },
           get webhooks() {
             return webhook ? run.draft.webhooks : current.webhooks;
@@ -553,7 +548,7 @@ export class GuidedSetup {
           signal,
           locale,
           show,
-          prompt: ({ choices, loginCode, questions, secret, text }) => {
+          prompt: ({ choices, questions, secret, text }) => {
             questionNumber++;
             const total = questions?.total ?? step.asks?.length ?? 0;
             const message =
@@ -574,7 +569,6 @@ export class GuidedSetup {
                   text: message,
                 },
                 progress,
-                loginCode,
               ),
             );
           },
@@ -582,58 +576,77 @@ export class GuidedSetup {
             if (staged)
               throw new SetupError('This setup already has a staged login');
             staged = login;
+            changedSteps.add(title);
           },
           recordCredential(name) {
             credentials.add(name);
           },
+          reportAccount(identity) {
+            account = identity;
+            changedSteps.add(title);
+          },
           writeConfig(patch) {
-            if (delegatedLogin) ownerLogin();
             authorize(signal);
+            changedSteps.add(title);
             run.draft.entry = { ...run.draft.entry, ...patch.entry, id, kind };
             if (webhook && run.draft.webhooks && patch.webhooks)
               run.draft.webhooks = { ...run.draft.webhooks, ...patch.webhooks };
-            if (patch.ownerId !== undefined) {
-              requireOwner();
-              run.draft.ownerId = patch.ownerId;
-            }
+            if (patch.ownerId !== undefined) run.draft.ownerId = patch.ownerId;
           },
-          writeEnv: async (key, value) => {
-            requireOwner();
+          writeCredential(key, value) {
             authorize(signal);
-            if (mode === 'login' || staged) pendingEnv.set(key, value);
-            else {
-              await writeCredential(workspace, key, value);
-              credentials.add(key);
-            }
+            changedSteps.add(title);
+            pendingCredentials.set(key, value);
           },
           runCheck: async (id) => {
-            const item = (await check()).find((result) => result.id === id);
+            const item = (await check(true)).find((result) => result.id === id);
             if (!item) throw new SetupError(m.missingCheck(id));
             return item;
           },
           install: async () => {
-            if (delegatedLogin) ownerLogin();
+            if (
+              io.delegated &&
+              plugin?.install &&
+              !plugin.supportsStagedInstall
+            )
+              throw new SetupError(m.setupCannotStage);
             const version = await plugin?.install?.(await snapshot(), {
+              stage: io.delegated
+                ? (candidate) => {
+                    installation = candidate;
+                    changedSteps.add(title);
+                  }
+                : undefined,
               upgrade: false,
               signal,
             });
             if (version) ctx.writeConfig({ entry: { version } });
           },
           testTurn: async () => {
-            const candidate = await snapshot(true);
-            await this.#testTurn(
-              candidate.entry,
-              candidate,
-              signal,
-              m.testFailed,
-            );
+            const test = async () => {
+              const candidate = await snapshot(true);
+              await this.#testTurn(
+                candidate.entry,
+                candidate,
+                signal,
+                m.testFailed,
+              );
+            };
+            if (io.delegated || staged?.activate || pendingCredentials.size)
+              testTurns.push(async () => {
+                await untilAborted(signal, () =>
+                  showStatus(m.stepMessage(progress, title), 'step'),
+                );
+                await (io.measure ? io.measure(step.id, test) : test());
+              });
+            else await test();
           },
         };
         try {
           if (io.measure) await io.measure(step.id, async () => step.run(ctx));
           else await step.run(ctx);
         } catch (error) {
-          if (step.retryFrom && !signal.aborted) {
+          if (!io.delegated && step.retryFrom && !signal.aborted) {
             const retry = steps.findIndex(({ id }) => id === step.retryFrom);
             if (retry >= 0 && retry < run.step) {
               checkpoint.step = retry;
@@ -645,11 +658,33 @@ export class GuidedSetup {
         authorize(signal);
         run.step++;
         // A later process must redo the login if its staged candidate is gone.
-        if (!staged && !pendingEnv.size) {
+        if (!io.delegated && !staged && !pendingCredentials.size) {
           checkpoint = structuredClone(run);
           save();
         }
       }
+      const activateNamed = async () => {
+        if (!pendingCredentials.size) return;
+        const credentialStore = namedCredentialStore(
+          workspace,
+          category,
+          webhook ? kind : id,
+        );
+        const previous = (await credentialStore.read()) ?? {};
+        const names =
+          webhook && run.draft.webhooks
+            ? provider?.credentialNames?.(run.draft.webhooks)
+            : plugin?.credentialNames?.(run.draft.entry);
+        namedStage = credentialStore.stage({
+          ...Object.fromEntries(
+            Object.entries(previous).filter(
+              ([key]) => !names || names.includes(key),
+            ),
+          ),
+          ...Object.fromEntries(pendingCredentials),
+        });
+        rollback.push(await namedStage.activate(authorizeSave));
+      };
       if (webhook && webhooks && run.draft.webhooks) {
         const initial = await loadConfig(workspace, registry);
         const candidate = {
@@ -661,6 +696,7 @@ export class GuidedSetup {
           if (conflicts) throw new SetupError(conflicts);
         };
         checkAddress({ ...initial.config, webhooks: candidate });
+        await activateNamed();
         const verify = () =>
           webhooks.verifySetup(candidate, initial, signal, (verified) =>
             updateSettings(workspace, registry, (current) => {
@@ -695,13 +731,29 @@ export class GuidedSetup {
         run.status = 'complete';
         checkpoint = structuredClone(run);
         save();
+        saved = true;
         return { category, id, enabled: true, summary: webhookMessage.saved };
+      }
+      if (io.delegated) {
+        if (!io.approveSave) throw new SetupError(m.ownerStep);
+        if (!changedSteps.size) changedSteps.add(m.savesConfig);
+        if (completion)
+          changedSteps.add(
+            (locale === 'zh-TW' && completion.localized?.[locale]) ||
+              completion.title,
+          );
+        approvalRequested = true;
+        await io.approveSave(
+          { id, account, ownerId: run.draft.ownerId, steps: [...changedSteps] },
+          signal,
+        );
+        await authorizeSave();
       }
       const verify = async (candidate: boolean) => {
         const failures = failureText(await check(candidate), locale);
         authorize(signal);
         if (failures) {
-          if (!staged && !pendingEnv.size) {
+          if (!io.delegated && !staged && !pendingCredentials.size) {
             run.step = 0;
             checkpoint = structuredClone(run);
             save();
@@ -709,23 +761,28 @@ export class GuidedSetup {
           throw new SetupError(failures);
         }
       };
-      const checkBeforeActivation = !staged?.activate || Boolean(staged.entry);
-      if (checkBeforeActivation) await verify(true);
       await requireWebhook();
       await authorizeSave();
+      // A plugin with candidate-only settings can test in isolation.
+      const testCandidate = async () => {
+        for (const testTurn of testTurns) await testTurn();
+        await verify(true);
+      };
+      if (staged?.entry) await testCandidate();
       if (staged?.activate) rollback.push(await staged.activate(authorizeSave));
-      if (!checkBeforeActivation) await verify(true);
-      for (const [key, value] of pendingEnv) {
-        authorize(signal);
-        if (process.env[key] !== undefined && process.env[key] !== value)
-          throw new SetupError(m.loginCredentialOverride);
-        rollback.push(await writeCredential(workspace, key, value));
+      await activateNamed();
+      if (!staged?.entry) await testCandidate();
+      if (installation) {
+        await installation.publish(authorizeSave);
+        installation = undefined;
       }
       let ownedPlatform = false;
       if (
-        !delegatedLogin &&
-        (mode === 'add' || !isDeepStrictEqual(existing, run.draft.entry))
+        mode === 'add' ||
+        !isDeepStrictEqual(existing, run.draft.entry) ||
+        run.draft.ownerId !== undefined
       ) {
+        let previousOwner: string | undefined;
         await updateSettings(workspace, registry, (config) => {
           authorize(signal);
           const list = entries(config, category);
@@ -747,7 +804,7 @@ export class GuidedSetup {
             list[index] = run.draft.entry;
           else throw new SetupError(m.changedConfig);
           if (run.draft.ownerId !== undefined) {
-            requireOwner();
+            previousOwner = config.owner[id];
             Object.defineProperty(config.owner, id, {
               value: run.draft.ownerId,
               enumerable: true,
@@ -759,13 +816,21 @@ export class GuidedSetup {
             category === 'platform' &&
             configuredOwner(config, id, kind) !== undefined;
         });
-        if (existing && mode === 'login') {
+        if (mode === 'login' || io.delegated || rollback.length) {
           rollback.push(() =>
             updateSettings(workspace, registry, (config) => {
               const list = entries(config, category);
               const index = list.findIndex((entry) => entry.id === id);
-              if (isDeepStrictEqual(list[index], run.draft.entry))
-                list[index] = existing;
+              if (!isDeepStrictEqual(list[index], run.draft.entry)) return;
+              if (existing) list[index] = existing;
+              else list.splice(index, 1);
+              if (
+                run.draft.ownerId !== undefined &&
+                config.owner[id] === run.draft.ownerId
+              ) {
+                if (previousOwner === undefined) delete config.owner[id];
+                else config.owner[id] = previousOwner;
+              }
             }),
           );
         }
@@ -853,7 +918,13 @@ export class GuidedSetup {
           [error, ...rollbackErrors],
           'Could not restore the previous login',
         );
-      if (mode !== 'login' && !io.cancelSignal?.aborted) throw error;
+      if (
+        mode === 'add' &&
+        !io.cancelSignal?.aborted &&
+        !approvalRequested &&
+        !(io.delegated && (staged || pendingCredentials.size || installation))
+      )
+        throw error;
       if (
         !store.saveSetupRun(
           {
@@ -874,14 +945,25 @@ export class GuidedSetup {
     } finally {
       clearInterval(heartbeat);
       try {
-        await staged?.dispose?.(
-          saved,
-          this.#checks.context(entry, new Map()).runCommand,
-        );
+        try {
+          await namedStage?.dispose(saved);
+        } finally {
+          await staged?.dispose?.(
+            saved,
+            this.#checks.context(entry, new Map()).runCommand,
+          );
+        }
       } finally {
-        const current = store.getSetupRun(run.id);
-        if (current?.lease === lease)
-          store.saveSetupRun({ ...current, lease: null, leaseUntil: 0 }, lease);
+        try {
+          await installation?.dispose();
+        } finally {
+          const current = store.getSetupRun(run.id);
+          if (current?.lease === lease)
+            store.saveSetupRun(
+              { ...current, lease: null, leaseUntil: 0 },
+              lease,
+            );
+        }
       }
     }
   }
@@ -957,6 +1039,8 @@ export class GuidedSetup {
                 join(workspace, '.env'),
                 join(workspace, 'agents'),
                 platformHomes(workspace),
+                previewHomes(workspace),
+                webhookHomes(workspace),
               ],
               network: 'none',
             },

@@ -45,6 +45,7 @@ import {
   codexCompactionSupport,
   contextWindow,
 } from './compaction.ts';
+import { codexAuthArgs } from './credentials.ts';
 import { readCodexDefaults } from './defaults.ts';
 import { installCodex, packageDirectory, pinnedVersion } from './install.ts';
 import { mergeQuota } from './quota.ts';
@@ -73,6 +74,7 @@ interface CodexOptions {
   command?: string;
   compactAt?: number;
   images?: ImageLimits;
+  workspace?: string;
 }
 
 interface CodexDependencies {
@@ -277,10 +279,12 @@ export class CodexAgent implements AgentConnector {
     const wait = this.#restartAt - Date.now();
     if (wait > 0) await delay(wait, undefined, { signal });
     signal.throwIfAborted();
-    const { command = 'codex', codexHome } = this.#options;
-    const env = codexEnvironment(codexHome);
+    const { command = 'codex', codexHome, workspace } = this.#options;
+    const auth =
+      codexHome && workspace ? await codexAuthArgs(workspace, codexHome) : [];
+    const env = codexEnvironment(codexHome, !!auth.length);
     this.#inspection ??= this.inspect(command, env, signal);
-    const server = new AppServer(this.#deps.spawn, command, env);
+    const server = new AppServer(this.#deps.spawn, command, env, auth);
     this.#server = server;
     this.#quota = undefined;
     const stop = () => server.fail('Codex agent stopped');
@@ -1134,6 +1138,7 @@ export default definePlugin({
       (config: AgentInstanceConfig, { workspace }: PluginFactoryContext) =>
         new CodexAgent({}, config.id, {
           ...codexLocation(config, workspace),
+          workspace,
           asyncCompaction: config.options?.asyncCompaction === true,
           compactAt: config.compactAt,
           images: imageLimits(defaultImageLimits, config.options),
@@ -1148,5 +1153,6 @@ export default definePlugin({
     return version ? [packageDirectory(workspace, version)] : [];
   },
   install: installCodex,
+  supportsStagedInstall: true,
   setupSteps: codexSetup,
 });

@@ -13,7 +13,10 @@ import type { RemovalTarget, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import { ConfigError, parseConfig } from '@tsugimori/config';
-import { PlatformStartError } from '@tsugimori/plugin-sdk';
+import {
+  namedCredentialStore,
+  PlatformStartError,
+} from '@tsugimori/plugin-sdk';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -98,6 +101,8 @@ export class Runtime {
   #adapters = new Map<string, AdapterEntry>();
   #agents = new Map<string, AgentEntry>();
   #snapshot?: WorkspaceConfig;
+  #namedSecrets: readonly string[] = [];
+  #previewSecrets?: Record<string, string>;
   #reports: CheckReport[] = [];
   #stopping = false;
   #transition?: Promise<void>;
@@ -109,6 +114,16 @@ export class Runtime {
   get snapshot() {
     if (!this.#snapshot) throw new Error('Gateway has not started');
     return this.#snapshot;
+  }
+
+  get credentialValues() {
+    return this.#namedSecrets;
+  }
+
+  get previewCredential() {
+    const secrets = this.#previewSecrets;
+    return (name: string) =>
+      secrets && Object.hasOwn(secrets, name) ? secrets[name] : undefined;
   }
 
   get config() {
@@ -368,6 +383,24 @@ export class Runtime {
     reports.push(
       ...(await measure('features', () => checks.features(current, registry))),
     );
+    const readSecrets = async (
+      category: 'agent' | 'platform' | 'webhook' | 'preview',
+      id: string,
+    ) => {
+      try {
+        return await namedCredentialStore(workspace, category, id).read();
+      } catch {
+        // Plugin checks report an unreadable credential store.
+      }
+    };
+    const [previewSecrets, ...instanceSecrets] = await Promise.all([
+      config.preview?.named ? readSecrets('preview', 'cloudflare') : undefined,
+      config.webhooks
+        ? readSecrets('webhook', config.webhooks.provider)
+        : undefined,
+      ...config.agents.map(({ id }) => readSecrets('agent', id)),
+      ...config.platforms.map(({ id }) => readSecrets('platform', id)),
+    ]);
     const check = async (
       category: 'agent' | 'platform',
       entry: PluginInstanceConfig,
@@ -376,7 +409,9 @@ export class Runtime {
       const items = await measure(target, () =>
         checks.plugin(
           registry.forInstance(category, entry.kind),
-          { ...checks.context(entry, env, config), startup: true },
+          checks
+            .instance(entry, env, category, config)
+            .then((context) => ({ ...context, startup: true })),
           target,
           category,
         ),
@@ -452,7 +487,7 @@ export class Runtime {
           try {
             agent = await registry.agent(entry.kind)(
               entry,
-              checks.context(entry, env),
+              await checks.instance(entry, env, 'agent'),
             );
             checkIdentity(entry, agent);
             if (startup && refreshing('agent', entry.id))
@@ -486,7 +521,7 @@ export class Runtime {
         } else {
           if (!(await check('platform', entry))) continue;
           try {
-            const context = checks.context(entry, env);
+            const context = await checks.instance(entry, env, 'platform');
             const mediaHost = registry.requiresMediaHost(entry.kind)
               ? platformMediaHost(context, entry)
               : undefined;
@@ -630,6 +665,10 @@ export class Runtime {
         await this.#stop(stop);
       }
     }
+    this.#previewSecrets = previewSecrets;
+    this.#namedSecrets = [previewSecrets, ...instanceSecrets].flatMap((entry) =>
+      Object.values(entry ?? {}),
+    );
     this.#snapshot = current;
     for (const item of reports) {
       if (

@@ -237,6 +237,7 @@ const messages = {
 export const lineSetup: SetupStep[] = [
   {
     id: 'credentials',
+    supportsDelegatedLogin: true,
     title: 'Verify LINE channel credentials',
     localized: { 'zh-TW': '驗證 LINE 頻道憑證' },
     asks: [
@@ -256,9 +257,10 @@ export const lineSetup: SetupStep[] = [
       },
     ],
     saves: {
-      text: 'writes the channel secret and access token to .env after you confirm the bot name',
+      text: 'saves the channel secret and access token in the instance’s private home after you confirm the bot name',
       localized: {
-        'zh-TW': '在你確認機器人名稱後將頻道密鑰與存取權杖寫入 .env',
+        'zh-TW':
+          '在你確認機器人名稱後將頻道密鑰與存取權杖儲存至執行個體的私有目錄',
       },
     },
     async run(ctx) {
@@ -280,16 +282,19 @@ export const lineSetup: SetupStep[] = [
         throw new SetupError(m.rejectedToken);
       }
       const name = bot.displayName.replace(/[\r\n\u2028\u2029]+/gu, ' ');
-      const answer = await ctx.prompt({
-        choices: yesNoChoices,
-        text: m.confirm(name),
-      });
-      if (answer.trim().toLowerCase() !== 'yes')
-        throw new SetupError(m.unconfirmed);
+      ctx.reportAccount({ signedIn: name });
+      if (!ctx.delegated) {
+        const answer = await ctx.prompt({
+          choices: yesNoChoices,
+          text: m.confirm(name),
+        });
+        if (answer.trim().toLowerCase() !== 'yes')
+          throw new SetupError(m.unconfirmed);
+      }
       const secretEnv = credentialKey(defaultSecretEnv, ctx.entry.id);
       const tokenEnv = credentialKey(defaultTokenEnv, ctx.entry.id);
-      await ctx.writeEnv(secretEnv, secret);
-      await ctx.writeEnv(tokenEnv, token);
+      ctx.writeCredential(secretEnv, secret);
+      ctx.writeCredential(tokenEnv, token);
       ctx.writeConfig({ entry: { secretEnv, tokenEnv } });
     },
   },

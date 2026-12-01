@@ -16,7 +16,7 @@ Add an entry under `platforms` in `tsugimori.json`.
 }
 ```
 
-`id` is unique among platform instances. `enabled` defaults to `true`. Enabled entries require `tokenEnv`, which names a credential in the process environment or workspace `.env`. `TELEGRAM_BOT_TOKEN` is a manual configuration example. The adapter defines no settings under `options`. Set the owner's numeric Telegram user ID in the top-level `owner` map or pair from a DM. [Owner configuration](../../README.md#workspace-and-conversations)
+`id` is unique among platform instances. `enabled` defaults to `true`. Enabled entries require `tokenEnv`, which names a credential in the instance’s private store, the process environment, or workspace `.env`. `TELEGRAM_BOT_TOKEN` is a manual configuration example. The adapter defines no settings under `options`. Set the owner's numeric Telegram user ID in the top-level `owner` map or pair from a DM. [Owner configuration](../../README.md#workspace-and-conversations)
 
 `richMessages` defaults to `false`, which shows agent Markdown tables as bullet groups. Set it to `true` to send native tables to clients that support Telegram rich messages. Telegram clients without rich message support may show these replies as unsupported. The gateway applies changes on configuration reload.
 
@@ -26,7 +26,7 @@ Run `corepack pnpm exec tsugimori add platform telegram --dir ./ws` for the firs
 
 Telegram shows inline buttons for guided setup and command choices, and owners can also type their answers.
 
-1. Enter the bot token in the terminal's hidden prompt or reply directly to the bot's secret prompt in DM. Setup validates the token with `getMe` and saves it in `.env` as `TELEGRAM_BOT_TOKEN_<ID_HEX>`, where `ID_HEX` is the uppercase UTF-8 hex encoding of the instance ID.
+1. Enter the bot token in the terminal's hidden prompt or reply directly to the bot's secret prompt in DM. Setup validates the token with `getMe` and saves it in `data/platforms/<id>/home/credentials.json` under `TELEGRAM_BOT_TOKEN_<ID_HEX>`, where `ID_HEX` is the uppercase UTF-8 hex encoding of the instance ID.
 2. Enter the numeric user ID of the owner. Setup checks the instance, then writes the platform entry and owner mapping to the workspace configuration. A running gateway attaches the bot on reload.
 
 ## Checks and status

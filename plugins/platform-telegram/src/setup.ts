@@ -117,14 +117,15 @@ const setupMessages = {
 export const telegramSetup: SetupStep[] = [
   {
     id: 'token',
+    supportsDelegatedLogin: true,
     title: 'Verify Telegram bot token',
     localized: { 'zh-TW': '驗證 Telegram 機器人權杖' },
     asks: [
       { text: 'Bot token', localized: { 'zh-TW': '機器人權杖' }, secret: true },
     ],
     saves: {
-      text: 'writes the bot token to .env after Telegram verifies it',
-      localized: { 'zh-TW': '在 Telegram 驗證通過後將機器人權杖寫入 .env' },
+      text: 'saves the verified bot token in the instance’s private home',
+      localized: { 'zh-TW': '將通過驗證的機器人權杖儲存至執行個體的私有目錄' },
     },
     async run(ctx) {
       const m = setupMessages[ctx.locale ?? 'en'];
@@ -136,8 +137,9 @@ export const telegramSetup: SetupStep[] = [
       ).trim();
       if (!/^\d+:[A-Za-z0-9_-]+$/.test(token))
         throw new SetupError(m.invalidToken);
+      let bot;
       try {
-        await telegramIdentity(
+        bot = await telegramIdentity(
           ctx.fetch,
           token,
           AbortSignal.any([ctx.signal, AbortSignal.timeout(8_000)]),
@@ -145,8 +147,9 @@ export const telegramSetup: SetupStep[] = [
       } catch {
         throw new SetupError(m.rejectedToken);
       }
+      ctx.reportAccount({ signedIn: `@${bot.username}` });
       const tokenEnv = credentialKey('TELEGRAM_BOT_TOKEN', ctx.entry.id);
-      await ctx.writeEnv(tokenEnv, token);
+      ctx.writeCredential(tokenEnv, token);
       ctx.writeConfig({ entry: { tokenEnv } });
     },
   },

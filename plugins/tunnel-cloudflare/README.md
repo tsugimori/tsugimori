@@ -45,7 +45,7 @@ Use `/webhook setup` in an owner chat and choose **Cloudflare Tunnel**. Enter th
 
 The tunnel must be named and remotely managed. To migrate a locally managed tunnel, open the [Cloudflare One dashboard](https://one.dash.cloudflare.com/), go to **Networks → Tunnels**, select the tunnel, and choose **Migrate**.
 
-The token needs **Account → Cloudflare Tunnel → Edit**, **Zone → DNS → Edit**, and **Zone → Zone → Read** permissions for the account and zone that host the route. Setup stores the token in the workspace `.env`, using `CLOUDFLARE_API_TOKEN` by default.
+The token needs **Account → Cloudflare Tunnel → Edit**, **Zone → DNS → Edit**, and **Zone → Zone → Read** permissions for the account and zone that host the route. Setup stores the token in `data/webhooks/cloudflare/home/credentials.json` under the configured name, which defaults to `CLOUDFLARE_API_TOKEN`. A named preview can use its own migrated credential or an environment token.
 
 Setup adds a hostname rule to the shared webhook listener and creates a proxied CNAME for the tunnel. A conflicting DNS record owned by another service stays in place and blocks setup. Leave the webhook hostname publicly reachable so LINE and the gateway's probe can reach it. The public URL is derived from the hostname and saved after the probe succeeds. `/webhook check` reconciles the route again, and `tsugimori doctor` checks the token, tunnel, rule, and DNS record.
 

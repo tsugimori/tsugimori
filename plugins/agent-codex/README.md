@@ -29,11 +29,11 @@ Add an entry under `agents` in `tsugimori.json`.
 | `id`, `kind`, `enabled`                | Choose a unique agent ID and use kind `codex`. `enabled` defaults to `true`.                                                                                                                                                                                                                                   |
 | `version`                              | Optional managed release pin. Replace the example with an installed release or omit it. The gateway uses the entrypoint recorded in `runtime/codex/<version>/codex-package.json`, falling back to `bin/codex` or `bin/codex.exe` within that release directory. A pin takes precedence over `options.command`. |
 | `options.command`                      | Unpinned executable, default `codex` on PATH. Paths containing a slash or backslash resolve from the workspace.                                                                                                                                                                                                |
-| `options.codexHome`                    | Login and configuration directory, default `agents/<id>/home`. Relative paths resolve from the workspace. The plugin uses this directory or the active login profile inside it as `CODEX_HOME`.                                                                                                                |
+| `options.codexHome`                    | Login and configuration directory, default `agents/<id>/home`. Use a path within the workspace outside `chats/`, or an absolute path to a private directory outside the workspace owned by the service user. The plugin uses this directory as `CODEX_HOME`.                                                   |
 | `model`, `thinking`, `serviceTier`     | Optional overrides of Codex defaults. Reasoning levels for `/thinking` are `minimal`, `low`, `medium`, `high`, and `xhigh`. Codex accepts provider tiers, including `fast` and `default` (standard speed).                                                                                                     |
 | `compactAt`, `options.asyncCompaction` | Target token count (default 250,000) and opt-in to CLI async compaction (default `false`). See below.                                                                                                                                                                                                          |
 
-Codex's native defaults come from the top-level `model`, `model_reasoning_effort`, and `service_tier` keys in its home directory's `config.toml`. The gateway refreshes those values on workspace reload. The child process also inherits `OPENAI_API_KEY`, `CODEX_API_KEY`, and `OPENAI_BASE_URL` when set in the process environment. Guided setup uses ChatGPT device sign-in and stores login credentials in the instance home.
+Codex's native defaults come from the top-level `model`, `model_reasoning_effort`, and `service_tier` keys in its home directory's `config.toml`. The gateway refreshes those values on workspace reload. The child process inherits `OPENAI_BASE_URL` when set. With no saved login file, Codex can use `OPENAI_API_KEY` or `CODEX_API_KEY` from the process environment. Guided setup uses ChatGPT device sign-in and stores login credentials in the instance home.
 
 ## Web capabilities
 
@@ -44,10 +44,10 @@ Set `agentWeb.search` and `agentWeb.fetch` globally or override either under thi
 Run `corepack pnpm exec tsugimori add agent codex --dir ./ws` or `/add agent codex [--id <id>]` as the owner.
 
 1. Setup installs the full managed release archive for the host and verifies the published SHA-256 digest. Managed installation supports Linux, macOS, and Windows on x64 and arm64 when a matching package exists.
-2. Setup runs `codex login --device-auth` in a private profile under the instance home. Open the displayed sign-in URL, enter the device code, then type `yes` to confirm the reported ChatGPT account.
-3. Setup runs a test turn and final checks in the private profile, then activates it and saves the agent entry with its installed version.
+2. Setup runs `codex login --device-auth` in a temporary private directory. Open the displayed sign-in URL, enter the device code, then type `yes` to confirm the reported ChatGPT account.
+3. Setup places the confirmed credential at `CODEX_HOME/auth.json`, runs a test turn and final checks, then saves the agent entry with its installed version. It restores the previous auth file if testing or activation fails.
 
-For an existing agent, use `/login <id>` or `corepack pnpm exec tsugimori setup login <id> --dir ./ws`. Re-login keeps the current profile active until account confirmation, a test turn, and final checks pass. The owner can confirm an account switch. An operator can refresh a verified same-account login. Use `corepack pnpm exec tsugimori setup ./ws --upgrade` to refresh managed release pins and their accompanying helper executables.
+For an existing agent, use `/login <id>` or `corepack pnpm exec tsugimori setup login <id> --dir ./ws`. Re-login keeps the current file active through confirmation and owner approval. An operator can complete device sign-in. The owner approves saving the candidate, including when it switches accounts. Use `corepack pnpm exec tsugimori setup ./ws --upgrade` to refresh managed release pins and their accompanying helper executables.
 
 ## Checks and status
 

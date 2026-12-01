@@ -407,7 +407,7 @@ export function statusCard(
           )
         : m.unknown,
     );
-    if (!operator && quota) {
+    if (quota) {
       const details = [
         quotaWindow(quota.primary, m, date),
         quotaWindow(quota.secondary, m, date),

@@ -27,42 +27,6 @@ export async function updateSettings(
   await replace(path, text);
 }
 
-export async function writeCredential(
-  workspace: string,
-  key: string,
-  value: string,
-) {
-  if (
-    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
-    /[\u0000-\u001f\u007f]/u.test(value)
-  )
-    throw new ConfigError('Invalid workspace credential name or value');
-  const path = join(workspace, envFilename);
-  const existed = await lstat(path).then(
-    () => true,
-    (error: unknown) => {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-        return false;
-      throw error;
-    },
-  );
-  const text = await readWorkspaceCredentials(workspace);
-  const assignment = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`);
-  const kept = text
-    .split(/\r?\n/)
-    .filter((line) => !assignment.test(line))
-    .join('\n')
-    .trimEnd();
-  const next = `${kept ? kept + '\n' : ''}${key}=${JSON.stringify(value)}\n`;
-  await replace(path, next);
-  return async () => {
-    if ((await readWorkspaceCredentials(workspace)) !== next)
-      throw new ConfigError('Workspace credentials changed during sign-in');
-    if (existed) await replace(path, text);
-    else await rm(path, { force: true });
-  };
-}
-
 export async function readWorkspaceCredentials(workspace: string) {
   const path = join(workspace, envFilename);
   try {

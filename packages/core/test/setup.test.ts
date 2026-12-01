@@ -13,6 +13,7 @@ import { Auth } from '@tsugimori/auth';
 import { loadSettings } from '@tsugimori/config';
 import {
   chatSetupText,
+  namedCredentialStore,
   plainSetupText,
   PlatformStartError,
   renderMarkdown,
@@ -116,11 +117,11 @@ function fixturePlatform({
         }),
       },
     } satisfies PluginDefinition,
-    async press(message: (typeof sent)[number], userId: string) {
+    async press(message: (typeof sent)[number], userId: string, button = 0) {
       assert.ok(callback);
       await callback.emit({
         type: 'callback',
-        callbackId: message.buttons![0]!.id,
+        callbackId: message.buttons![button]!.id,
         chatId: message.chatId,
         threadId: message.threadId,
         messageId: message.messageId,
@@ -697,7 +698,7 @@ test('guided chat setup uses the original topic for progress and consumes secret
               secret: true,
             });
             assert.equal(value, credential);
-            await ctx.writeEnv('FAKE_TOKEN', value);
+            ctx.writeCredential('FAKE_TOKEN', value);
             ctx.writeConfig({ entry: { tokenEnv: 'FAKE_TOKEN' } });
           },
         },
@@ -844,7 +845,7 @@ test('only the owner can cancel setup in the origin or pending secret DM, and th
               text: 'Enter test token.',
               secret: true,
             });
-            await ctx.writeEnv('TEST_SETUP_TOKEN', token);
+            ctx.writeCredential('TEST_SETUP_TOKEN', token);
             ctx.writeConfig({ entry: { tokenEnv: 'TEST_SETUP_TOKEN' } });
           },
         },
@@ -931,14 +932,14 @@ test('only the owner can cancel setup in the origin or pending secret DM, and th
   const confirm = await until(() =>
     platform.sent.find(({ text }) => text.startsWith('(2/2) Confirm test bot')),
   );
-  assert.equal(store.getSetupRun(key)?.step, 1);
+  assert.equal(store.getSetupRun(key)?.step, 0);
   await platform.receive('group-cancel', '/cancel', {
     ...group,
     replyTo: { id: confirm.messageId },
   });
   assert.equal(
     platform.sent.at(-1)?.text,
-    'Setup cancelled. Already saved: credentials (TEST_SETUP_TOKEN). Rerun setup to overwrite credentials.',
+    'Setup cancelled. No credentials or configuration were saved in this run.',
   );
   assert.equal(platform.sent.at(-1)?.threadId, group.threadId);
   assert.equal(store.getSetupRun(key)?.status, 'cancelled');
@@ -1277,89 +1278,6 @@ test('platform /login keeps the receiver running through confirmation and restor
   assert.equal(state(), 'running');
 });
 
-test('delegated login leaves the live instance and its configuration intact', async (t) => {
-  const origin = fixturePlatform();
-  let starts = 0;
-  let stops = 0;
-  let operatorConfigs = false;
-  let refreshes = 0;
-  const target = fixturePlatform({
-    kind: 'same-account',
-    onStart: () => {
-      starts++;
-    },
-    onStop: () => {
-      stops++;
-    },
-    setupSteps: [
-      {
-        id: 'login',
-        title: 'Sign in',
-        supportsDelegatedLogin: true,
-        async run(ctx) {
-          assert.ok(ctx.delegatedLogin);
-          await ctx.delegatedLogin.authorizeSave();
-          if (operatorConfigs) ctx.writeConfig({ entry: { enabled: false } });
-          refreshes++;
-        },
-      },
-    ],
-  });
-  const unsafe = fixturePlatform({
-    kind: 'legacy-login',
-    setupSteps: [
-      {
-        id: 'login',
-        title: 'Sign in',
-        run: () => assert.fail('An unverified external login must not run'),
-      },
-    ],
-  });
-  const registry = new PluginRegistry([
-    origin.plugin,
-    target.plugin,
-    unsafe.plugin,
-  ]);
-  const { workspace } = await fixture(t, registry, {
-    platforms: [
-      { id: adapterId, kind: 'chat' },
-      { id: 'target', kind: 'same-account' },
-      { id: 'legacy', kind: 'legacy-login' },
-    ],
-  });
-  const configFile = join(workspace, 'tsugimori.json');
-  const before = await readFile(configFile, 'utf8');
-  await writeFile(
-    join(workspace, 'permissions.json'),
-    JSON.stringify({
-      grants: [{ user: 'chat:alice', items: ['/login'] }],
-    }),
-  );
-  const operator = { chatId: 'alice', userId: 'alice' };
-  await origin.receive('refresh', '/login target', operator);
-  await until(() =>
-    origin.sent.find(({ text }) => text.includes('target is attached')),
-  );
-  assert.equal(refreshes, 1);
-  operatorConfigs = true;
-  await origin.receive('reconfigure', '/login target', operator);
-  await until(() =>
-    origin.sent.find(({ text }) =>
-      text.includes('Ask the owner to run /login target'),
-    ),
-  );
-  await origin.receive('legacy', '/login legacy', operator);
-  await until(() =>
-    origin.sent.find(({ text }) =>
-      text.includes('Ask the owner to run /login legacy'),
-    ),
-  );
-  assert.equal(refreshes, 1);
-  assert.equal(starts, 1);
-  assert.equal(stops, 0);
-  assert.equal(await readFile(configFile, 'utf8'), before);
-});
-
 test('platform and agent IDs are ambiguous for /login', async (t) => {
   const platform = fixturePlatform();
   const registry = new PluginRegistry([
@@ -1438,7 +1356,7 @@ test('chat setup edits one status message and removes it after the result', asyn
 });
 
 test(
-  'delegated setup keeps its initiating user and requires the owner for secret steps',
+  'delegated setup can only be resumed or cancelled by its initiating operator',
   { timeout: 5_000 },
   async (t) => {
     const platform = fixturePlatform();
@@ -1464,6 +1382,7 @@ test(
           {
             id: 'credential',
             title: 'Set a credential',
+            supportsDelegatedLogin: true,
             async run(ctx) {
               await ctx.prompt({ text: 'Enter the credential.', secret: true });
             },
@@ -1566,136 +1485,261 @@ test(
       ...alice,
       replyTo: { id: resumed.messageId },
     });
-    await until(() =>
-      platform.sent.find(
-        ({ text }) => text === 'This setup step requires the owner.',
-      ),
+    const secretPrompt = await until(() =>
+      platform.sent.find(({ text }) => text.includes('Enter the credential.')),
     );
-    assert.ok(
-      !platform.sent.some(({ text }) => text.includes('Enter the credential.')),
-    );
+    assert.equal(secretPrompt.chatId, 'alice');
+    assert.equal(secretPrompt.threadId, undefined);
   },
 );
 
-test('delegated add stops before an external login can save credentials', async (t) => {
-  const origin = fixturePlatform({ inlineButtons: true });
-  const target = fixturePlatform({
-    kind: 'device-login',
-    setupSteps: [
-      {
-        id: 'prepare',
-        title: 'Prepare the instance',
-        run: (ctx) => ctx.show('Prepared instance'),
-      },
-      {
-        id: 'login',
-        title: 'External device sign-in',
-        async run(ctx) {
-          await writeFile(
-            join(ctx.workspace, 'external-login-result'),
-            'credential',
-          );
-          ctx.recordCredential('external-login-result');
-        },
-      },
-    ],
-  });
-  const { workspace, store } = await fixture(
-    t,
-    new PluginRegistry([origin.plugin, target.plugin]),
-  );
-  await writeFile(
-    join(workspace, 'permissions.json'),
-    JSON.stringify({
-      grants: [{ user: 'chat:alice', items: ['/add'] }],
-    }),
-  );
-  const file = join(workspace, 'external-login-result');
-  await origin.receive('device-add', '/add platform device-login --id trial', {
-    ...group,
-    userId: 'alice',
-  });
-  const confirmation = await until(() =>
-    origin.sent.find(
-      ({ buttons, text }) =>
-        buttons?.length &&
-        text.includes('/add platform device-login --id trial'),
-    ),
-  );
-  assert.ok(origin.sent.some(({ text }) => text.includes('Prepared instance')));
-  assert.equal(store.getSetupRun('["add","platform","trial"]')?.step, 1);
-  await origin.press(confirmation, 'alice');
-  await assert.rejects(readFile(file), { code: 'ENOENT' });
-  await origin.press(confirmation, ownerId);
-  assert.equal(
-    await until(() =>
-      store.getSetupRun('["add","platform","trial"]')?.status === 'complete'
-        ? 'complete'
-        : undefined,
-    ),
-    'complete',
-  );
-  assert.equal(await readFile(file, 'utf8'), 'credential');
-});
-
-test('an account mismatch sends a login confirmation only the owner can accept', async (t) => {
-  for (const ownerHasDm of [true, false]) {
-    await t.test(ownerHasDm ? 'owner DM' : 'source fallback', async (t) => {
+test('delegated add stages the credential and ownership until the owner decides', async (t) => {
+  for (const outcome of [
+    'approve',
+    'decline',
+    'expire',
+    'cancel',
+    'revoke',
+  ] as const) {
+    await t.test(outcome, async (t) => {
       const origin = fixturePlatform({ inlineButtons: true });
-      let ownerLogins = 0;
+      const secret = 'private-fixture-password';
+      let disposed = false;
+      let activated = false;
       const target = fixturePlatform({
-        kind: 'account-login',
+        kind: 'trial',
         setupSteps: [
           {
-            id: 'login',
-            title: 'Sign in',
+            id: 'token',
+            title: 'Verify trial token',
             supportsDelegatedLogin: true,
-            run(ctx) {
-              if (ctx.delegatedLogin) ctx.delegatedLogin.requireOwner();
-              ownerLogins++;
+            asks: [{ text: 'Trial token', secret: true }],
+            async run(ctx) {
+              const token = await ctx.prompt({
+                text: 'Enter trial token.',
+                secret: true,
+              });
+              assert.equal(token, secret);
+              await ctx.show(`Verified token ${token}`);
+              ctx.reportAccount({ signedIn: `@trial ${token}` });
+              ctx.writeCredential('TRIAL_TOKEN', token);
+              ctx.writeConfig({
+                entry: { tokenEnv: 'TRIAL_TOKEN' },
+                ownerId: '99',
+              });
+              ctx.stageLogin({
+                async activate(authorize) {
+                  await authorize();
+                  activated = true;
+                  return async () => {
+                    activated = false;
+                  };
+                },
+                async dispose(saved) {
+                  assert.equal(saved, outcome === 'approve');
+                  disposed = true;
+                },
+              });
             },
           },
         ],
       });
-      const { workspace } = await fixture(
-        t,
-        new PluginRegistry([origin.plugin, target.plugin]),
-        {
-          platforms: [
-            { id: adapterId, kind: 'chat' },
-            { id: 'target', kind: 'account-login' },
-          ],
-        },
-      );
-      if (ownerHasDm)
-        await origin.receive('known-owner-dm', '/help', { chatId: 'owner-dm' });
+      const registry = new PluginRegistry([origin.plugin, target.plugin]);
+      const { store, workspace } = await fixture(t, registry);
+      const grants = join(workspace, 'permissions.json');
+      const envFile = join(workspace, '.env');
+      const credentials = namedCredentialStore(workspace, 'platform', 'trial');
+      const configFile = join(workspace, 'tsugimori.json');
+      const before = await readFile(configFile, 'utf8');
+      const key = '["add","platform","trial"]';
       await writeFile(
-        join(workspace, 'permissions.json'),
+        grants,
         JSON.stringify({
-          grants: [{ user: 'chat:alice', items: ['/login'] }],
+          grants: [{ user: 'chat:alice', items: ['/add', '/cancel'] }],
         }),
       );
-      await origin.receive('operator-login-mismatch', '/login target', {
-        ...group,
+      await origin.receive('record-owner-dm', '/help', { chatId: 'owner-dm' });
+      if (outcome === 'expire') t.mock.timers.enable({ apis: ['setTimeout'] });
+
+      const operator = { ...group, userId: 'alice' };
+      await origin.receive(
+        'add-trial',
+        '/add platform trial --id trial',
+        operator,
+      );
+      const prompt = await until(() =>
+        origin.sent.find(({ text }) => text.includes('Enter trial token.')),
+      );
+      assert.equal(prompt.chatId, 'alice');
+      await origin.receive('operator-secret', secret, {
+        chatId: 'alice',
         userId: 'alice',
+        replyTo: { id: prompt.messageId },
       });
-      const confirmation = await until(() =>
-        origin.sent.find(
-          ({ buttons, text }) =>
-            buttons?.length &&
-            text.includes('An operator requested an owner sign-in'),
+      const card = await until(() =>
+        origin.sent.find(({ text }) =>
+          text.includes('Approve saving setup for trial?'),
         ),
       );
-      assert.equal(confirmation.chatId, ownerHasDm ? 'owner-dm' : group.chatId);
+      assert.equal(card.chatId, 'owner-dm');
+      assert.match(card.text, /Verify trial token/);
+      assert.match(card.text, /Account: @trial/);
+      assert.match(card.text, /instance owner to user 99/);
+      assert.ok(origin.sent.every(({ source }) => !source.includes(secret)));
+      const dm = { adapterId, chatId: 'alice' };
+      assert.equal(store.getMessage(dm, 'operator-secret'), undefined);
+      assert.ok(origin.removed.includes('operator-secret'));
+      assert.equal(activated, false);
+      assert.equal(disposed, false);
       assert.equal(
-        confirmation.threadId,
-        ownerHasDm ? undefined : group.threadId,
+        JSON.stringify(store.getSetupRun(key)?.draft).includes(secret),
+        false,
       );
-      await origin.press(confirmation, 'alice');
-      assert.equal(ownerLogins, 0);
-      await origin.press(confirmation, ownerId);
-      await until(() => ownerLogins || undefined);
-      assert.equal(ownerLogins, 1);
+      await assert.rejects(readFile(envFile), { code: 'ENOENT' });
+      assert.equal(await credentials.read(), undefined);
+      assert.equal(await readFile(configFile, 'utf8'), before);
+      await origin.press(card, 'alice');
+      assert.equal(activated, false);
+
+      if (outcome === 'approve') await origin.press(card, ownerId);
+      if (outcome === 'decline') await origin.press(card, ownerId, 1);
+      if (outcome === 'expire') t.mock.timers.tick(10 * 60_000);
+      if (outcome === 'cancel')
+        await origin.receive('cancel-add', '/cancel', operator);
+      if (outcome === 'revoke') {
+        await writeFile(grants, '{"grants":[]}');
+        await origin.press(card, ownerId);
+      }
+      await until(() => (disposed ? true : undefined));
+      const config = await loadSettings(workspace, registry);
+      if (outcome === 'approve') {
+        assert.equal(activated, true);
+        assert.ok((await credentials.read())?.TRIAL_TOKEN === secret);
+        await assert.rejects(readFile(envFile), { code: 'ENOENT' });
+        assert.equal(config.owner.trial, '99');
+        assert.equal(
+          config.platforms.find(({ id }) => id === 'trial')?.tokenEnv,
+          'TRIAL_TOKEN',
+        );
+        assert.equal(store.getSetupRun(key)?.status, 'complete');
+      } else {
+        await origin.press(card, ownerId);
+        assert.equal(activated, false);
+        await assert.rejects(readFile(envFile), { code: 'ENOENT' });
+        assert.equal(await credentials.read(), undefined);
+        assert.equal(await readFile(configFile, 'utf8'), before);
+        assert.equal(store.getSetupRun(key)?.status, 'cancelled');
+      }
     });
+  }
+});
+
+test('delegated login needs owner approval before testing or activating an account', async (t) => {
+  for (const switched of [false, true]) {
+    await t.test(
+      switched
+        ? 'different account with typed approval'
+        : 'same account with buttons',
+      async (t) => {
+        const origin = fixturePlatform({ inlineButtons: !switched });
+        const old = 'old@example.com';
+        const candidate = switched ? 'new@example.com' : old;
+        const order: string[] = [];
+        const agent: AgentFactory = ({ id, options }) => ({
+          id,
+          implementation: 'Fixture agent',
+          kind: 'account-login',
+          loop: 'external',
+          async *run() {
+            assert.equal(options?.staged, true);
+            assert.deepEqual(order, ['sign-in']);
+            order.push('test');
+            yield { type: 'text.final', text: 'pong' };
+          },
+        });
+        const registry = new PluginRegistry([
+          origin.plugin,
+          {
+            name: 'account-login',
+            agents: { 'account-login': agent },
+            setupSteps: [
+              {
+                id: 'login',
+                title: 'Sign in',
+                supportsDelegatedLogin: true,
+                run(ctx) {
+                  order.push('sign-in');
+                  ctx.reportAccount({ current: old, signedIn: candidate });
+                  ctx.stageLogin({
+                    entry: { options: { staged: true } },
+                    async activate(authorize) {
+                      await authorize();
+                      assert.deepEqual(order, ['sign-in', 'test']);
+                      order.push('activate');
+                      return async () => {
+                        order.push('rollback');
+                      };
+                    },
+                  });
+                  ctx.writeConfig({
+                    entry: { options: { account: candidate } },
+                  });
+                },
+              },
+              {
+                id: 'test',
+                title: 'Test the candidate',
+                runOnLogin: true,
+                supportsDelegatedLogin: true,
+                run: (ctx) => ctx.testTurn(),
+              },
+            ],
+          },
+        ]);
+        const { store, workspace } = await fixture(t, registry, {
+          agents: [
+            { id: 'target', kind: 'account-login', options: { account: old } },
+          ],
+        });
+        const key = '["login","agent","target"]';
+        await writeFile(
+          join(workspace, 'permissions.json'),
+          JSON.stringify({
+            grants: [{ user: 'chat:alice', items: ['/login'] }],
+          }),
+        );
+        const operator = { ...group, userId: 'alice' };
+        await origin.receive('operator-login', '/login target', operator);
+        const card = await until(() =>
+          origin.sent.find(({ text }) =>
+            text.includes('Approve saving setup for target?'),
+          ),
+        );
+        assert.equal(card.chatId, group.chatId);
+        assert.equal(card.threadId, group.threadId);
+        assert.match(card.text, /Sign in/);
+        assert.ok(
+          card.text.includes(
+            switched ? `from ${old} to ${candidate}` : `Account: ${old}`,
+          ),
+        );
+        const reply = { ...group, replyTo: { id: card.messageId } };
+        await origin.receive('operator-approval', 'yes', {
+          ...reply,
+          userId: 'alice',
+        });
+        assert.deepEqual(order, ['sign-in']);
+        const currentAccount = async () =>
+          (await loadSettings(workspace, registry)).agents[0]?.options?.account;
+        assert.equal(await currentAccount(), old);
+        if (switched) await origin.receive('owner-approval', 'yes', reply);
+        else await origin.press(card, ownerId);
+        await until(() =>
+          store.getSetupRun(key)?.status === 'complete' ? true : undefined,
+        );
+        assert.deepEqual(order, ['sign-in', 'test', 'activate']);
+        assert.equal(await currentAccount(), candidate);
+      },
+    );
   }
 });

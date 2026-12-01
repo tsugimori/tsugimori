@@ -199,8 +199,10 @@ const setupSteps: SetupStep[] = [
       },
     ],
     saves: {
-      text: 'writes the verified API token to .env',
-      localized: { 'zh-TW': '將通過驗證的 API 權杖寫入 .env' },
+      text: 'saves the verified API token in the webhook provider’s private home',
+      localized: {
+        'zh-TW': '將通過驗證的 API 權杖儲存至 Webhook 提供者的私有目錄',
+      },
     },
     async run(ctx) {
       const locale = ctx.locale ?? 'en';
@@ -218,7 +220,7 @@ const setupSteps: SetupStep[] = [
         ctx.signal.throwIfAborted();
         throw setupError(error, locale);
       }
-      await ctx.writeEnv(tokenEnv, token);
+      ctx.writeCredential(tokenEnv, token);
       ctx.writeConfig({ webhooks: { cloudflare: { tokenEnv } } });
     },
   },
@@ -465,6 +467,12 @@ async function checked(
 export const cloudflareWebhook: WebhookProvider = {
   id: 'cloudflare',
   baseUrl: (config) => 'https://' + options(config.cloudflare).hostname,
+  credentialNames: (config) => {
+    const tokenEnv = config.cloudflare?.tokenEnv;
+    return [
+      typeof tokenEnv === 'string' ? tokenEnv : defaultCloudflareTokenEnv,
+    ];
+  },
   setupSteps,
   async ensure(ctx) {
     const { api, service, settings, signal } = context(ctx);

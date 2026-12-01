@@ -11485,7 +11485,7 @@ test('a command chooser cannot switch from its opening grant to another scope', 
   assert.equal(f.store.getChat(chat)?.model, 'new-model');
 });
 
-test('only the owner status card shows shared agent quota and rate limits', async (t) => {
+test('owner and operator status cards show agent quota and rate limits', async (t) => {
   const f = await fixture(t, async function* () {}, true, {
     describeQuota: () => ({
       primary: { usedPercent: 73, windowDurationMins: 300 },
@@ -11507,5 +11507,5 @@ test('only the owner status card shows shared agent quota and rate limits', asyn
   );
   const status = f.platform.sent.at(-1)!.text;
   assert.match(status, /Agent/);
-  assert.doesNotMatch(status, /Quota|27%|limit reached/);
+  assert.match(status, /Quota.*27%.*limit reached/);
 });

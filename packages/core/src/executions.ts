@@ -9,7 +9,13 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Store, WorkspaceSettings } from '@tsugimori/storage';
 
-import { agentHome, platformHomes, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  agentHome,
+  platformHomes,
+  previewHomes,
+  ToolFailure,
+  webhookHomes,
+} from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -47,13 +53,13 @@ export function sandboxScope(
       join(workspace, 'data', 'backups'),
       join(workspace, 'agents'),
       platformHomes(workspace),
+      previewHomes(workspace),
+      webhookHomes(workspace),
       ...agents.map(({ id }) => agentHome(workspace, id)),
       ...agents.flatMap((agent) =>
         ['codexHome', 'claudeHome'].flatMap((key) => {
           const value = agent.options?.[key];
-          return typeof value === 'string'
-            ? [agentHome(workspace, agent.id, value)]
-            : [];
+          return typeof value === 'string' ? [resolve(workspace, value)] : [];
         }),
       ),
       ...['.git', '.env', '.codex', '.claude'].map((name) =>

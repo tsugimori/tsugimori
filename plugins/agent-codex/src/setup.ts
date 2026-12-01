@@ -7,10 +7,9 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import {
-  activeAgentHome,
   agentHome,
   SetupError,
-  stageAgentHome,
+  stageNativeLogin,
   yesNoChoices,
 } from '@tsugimori/plugin-sdk';
 import { existsSync } from 'node:fs';
@@ -18,6 +17,11 @@ import { resolve } from 'node:path';
 
 import { asRecord } from './app-server.ts';
 import { codexCompactionSupport, compactionMode } from './compaction.ts';
+import {
+  codexAuthArgs,
+  codexCredentials,
+  codexFileAuth,
+} from './credentials.ts';
 import { codexBinary, hasCodexCodeModeHost, pinnedVersion } from './install.ts';
 
 const loginMessages = {
@@ -64,17 +68,15 @@ export function codexLocation(
           ? resolve(workspace, explicit)
           : explicit
         : 'codex',
-    codexHome: activeAgentHome(
-      agentHome(
-        workspace,
-        entry.id,
-        typeof home === 'string' ? home : undefined,
-      ),
+    codexHome: agentHome(
+      workspace,
+      entry.id,
+      typeof home === 'string' ? home : undefined,
     ),
   };
 }
 
-export function codexEnvironment(home?: string) {
+export function codexEnvironment(home?: string, fileAuth = false) {
   const names = [
     'HOME',
     'PATH',
@@ -99,10 +101,14 @@ export function codexEnvironment(home?: string) {
     names.map((name) => [name, process.env[name]]),
   );
   if (home) env.CODEX_HOME = home;
+  if (fileAuth) {
+    delete env.OPENAI_API_KEY;
+    delete env.CODEX_API_KEY;
+  }
   return env;
 }
 
-function authContext(ctx: CheckContext, home?: string) {
+function authContext(ctx: CheckContext, stagedHome?: string) {
   const { command, codexHome } = codexLocation(
     ctx.entry,
     ctx.workspace,
@@ -110,8 +116,14 @@ function authContext(ctx: CheckContext, home?: string) {
   );
   return {
     argv: command,
-    cwd: ctx.workspace,
-    env: { ...codexEnvironment(home ?? codexHome), NO_COLOR: '1' },
+    home: stagedHome ?? codexHome,
+    options: {
+      cwd: ctx.workspace,
+      env: {
+        ...codexEnvironment(stagedHome ?? codexHome, Boolean(stagedHome)),
+        NO_COLOR: '1',
+      },
+    },
   };
 }
 
@@ -120,11 +132,18 @@ async function loggedIn(
   signal?: AbortSignal,
   home?: string,
 ) {
-  const { argv, ...options } = authContext(ctx, home);
+  const { argv, home: directory, options } = authContext(ctx, home);
   try {
+    const auth = await codexAuthArgs(ctx.workspace, directory);
+    if (auth.length)
+      options.env = { ...codexEnvironment(directory, true), NO_COLOR: '1' };
     return (
-      (await ctx.runCommand([argv, 'login', 'status'], { ...options, signal }))
-        .exitCode === 0
+      (
+        await ctx.runCommand([argv, 'login', 'status', ...auth], {
+          ...options,
+          signal,
+        })
+      ).exitCode === 0
     );
   } catch {
     return false;
@@ -147,7 +166,7 @@ const compactionMessages = {
 };
 
 export async function codexChecks(ctx: CheckContext): Promise<CheckItem[]> {
-  const { argv, ...options } = authContext(ctx);
+  const { argv, options } = authContext(ctx);
   const pinned = pinnedVersion(ctx.entry);
   const capabilities = ['agent'];
   const cli = { id: 'codex-cli', title: 'Codex CLI' };
@@ -249,7 +268,10 @@ export async function codexChecks(ctx: CheckContext): Promise<CheckItem[]> {
 }
 
 async function codexAccount(ctx: SetupContext, home?: string) {
-  const { argv, ...options } = authContext(ctx, home);
+  const { argv, home: directory, options } = authContext(ctx, home);
+  const auth = await codexAuthArgs(ctx.workspace, directory);
+  if (auth.length)
+    options.env = { ...codexEnvironment(directory, true), NO_COLOR: '1' };
   let email: unknown;
   const init = {
     id: 1,
@@ -261,7 +283,7 @@ async function codexAccount(ctx: SetupContext, home?: string) {
     method: 'account/read',
     params: { refreshToken: false },
   };
-  await ctx.runCommand([argv, 'app-server', '--listen', 'stdio://'], {
+  await ctx.runCommand([argv, 'app-server', '--listen', 'stdio://', ...auth], {
     ...options,
     signal: ctx.signal,
     input: JSON.stringify(init) + '\n',
@@ -301,68 +323,58 @@ async function login(ctx: SetupContext) {
       (ctx.locale === 'zh-TW' && check.localized?.[ctx.locale]?.hint) ||
         check.detail,
     );
-  const override = ctx.entry.options?.codexHome;
-  const base = agentHome(
+  const { codexHome: base } = codexLocation(
+    ctx.entry,
     ctx.workspace,
-    ctx.entry.id,
-    typeof override === 'string' ? override : undefined,
+    ctx.platform,
   );
-  const current = existsSync(activeAgentHome(base))
-    ? await codexAccount(ctx).catch(() => ctx.signal.throwIfAborted())
+  const current = existsSync(base)
+    ? await codexAccount(ctx).catch(() => {
+        ctx.signal.throwIfAborted();
+        return undefined;
+      })
     : undefined;
   ctx.signal.throwIfAborted();
-  const stage = await stageAgentHome(base, {
-    credentialFiles: ['auth.json'],
-    exclude: ['secrets'],
-  });
-  const { argv, ...options } = authContext(ctx, stage.home);
-  ctx.stageLogin({
-    entry: { options: { ...ctx.entry.options, codexHome: stage.home } },
-    activate: stage.activate,
-    async dispose(saved, runCommand) {
-      if (!saved && activeAgentHome(base) !== stage.home) {
-        // Keyring-backed logins use the physical profile path as their key.
-        await runCommand([argv, 'logout'], {
-          ...options,
-          timeoutMs: 5_000,
-        }).catch(() => {});
-      }
-      await stage.dispose(saved);
-    },
-  });
+  const stage = await stageNativeLogin(ctx.workspace, base, codexCredentials, [
+    'config.toml',
+  ]);
+  ctx.stageLogin(stage);
+  const { argv, options } = authContext(ctx, stage.home);
   let sawUrl = false;
   let sawCode = false;
-  const result = await ctx.runCommand([argv, 'login', '--device-auth'], {
-    ...options,
-    signal: ctx.signal,
-    timeoutMs: 16 * 60_000,
-    async onLine(raw) {
-      const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
-      if (
-        !sawUrl &&
-        /^https:\/\/auth\.openai\.com\/codex\/device$/.test(line)
-      ) {
-        sawUrl = true;
-        await ctx.show(m.open(line));
-      } else if (
-        sawUrl &&
-        !sawCode &&
-        /^[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/.test(line)
-      ) {
-        sawCode = true;
-        await ctx.show(m.code, { code: line });
-      }
+  const result = await ctx.runCommand(
+    [argv, 'login', '--device-auth', ...codexFileAuth],
+    {
+      ...options,
+      signal: ctx.signal,
+      timeoutMs: 16 * 60_000,
+      async onLine(raw) {
+        const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
+        if (
+          !sawUrl &&
+          /^https:\/\/auth\.openai\.com\/codex\/device$/.test(line)
+        ) {
+          sawUrl = true;
+          await ctx.show(m.open(line));
+        } else if (
+          sawUrl &&
+          !sawCode &&
+          /^[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/.test(line)
+        ) {
+          sawCode = true;
+          await ctx.show(m.code, { code: line });
+        }
+      },
     },
-  });
+  );
   if (result.exitCode !== 0 || !(await loggedIn(ctx, ctx.signal, stage.home)))
     throw new SetupError(m.incomplete);
+  await stage.capture();
   const email = await codexAccount(ctx, stage.home);
-  if (!email) {
-    ctx.delegatedLogin?.requireOwner();
-    throw new SetupError(m.missingAccount);
-  }
+  ctx.reportAccount({ current, signedIn: email });
+  if (ctx.delegated) return;
+  if (!email) throw new SetupError(m.missingAccount);
   const sameAccount = current === email;
-  if (!sameAccount) ctx.delegatedLogin?.requireOwner();
   const answer = await ctx.prompt({
     choices: yesNoChoices,
     text:
@@ -407,7 +419,7 @@ export const codexSetup: SetupStep[] = [
       },
     ],
     saves: {
-      text: 'activates the confirmed device sign-in after the test turn and checks pass',
+      text: 'keeps the confirmed sign-in in the instance’s private home once the test turn and checks pass',
       localized: {
         'zh-TW': '確認帳號且測試回合與檢查通過後，啟用裝置登入憑證',
       },

@@ -81,17 +81,21 @@ function capBytes(text: string, limit: number) {
   return bytes.subarray(0, length).toString() + marker(bytes.length - length);
 }
 
-function serializer({ config, env }: WorkspaceConfig) {
+function serializer(
+  { config, env }: WorkspaceConfig,
+  secrets: readonly string[] = [],
+) {
   const names = new Set<string>();
   envReferences(config, names);
-  const values = new Set(
-    [...env]
+  const values = new Set([
+    ...secrets,
+    ...[...env]
       .filter(
         ([name]) =>
           sensitive.test(name) || secretEnv.test(name) || names.has(name),
       )
       .map(([, value]) => value),
-  );
+  ]);
   for (const name of names) {
     const value = process.env[name];
     if (value) values.add(value);
@@ -160,6 +164,7 @@ export interface ToolDetail {
 
 interface Dependencies {
   log: Logger;
+  secrets?(): readonly string[];
   snapshot(): WorkspaceConfig;
   store: Store;
 }
@@ -183,7 +188,7 @@ export class ToolDetails {
   }
 
   redactor() {
-    return serializer(this.#deps.snapshot()).redact;
+    return serializer(this.#deps.snapshot(), this.#deps.secrets?.()).redact;
   }
 
   begin(
@@ -203,7 +208,7 @@ export class ToolDetails {
         log({ level: 'error', event: 'tool.details_write_failed', taskId });
       }
     };
-    const format = save(() => serializer(current));
+    const format = save(() => serializer(current, this.#deps.secrets?.()));
     if (!format) return;
     const input = (args: unknown) =>
       format.field(

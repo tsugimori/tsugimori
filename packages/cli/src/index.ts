@@ -51,9 +51,8 @@ const usage =
 
 class UsageError extends Error {}
 
-export async function main(
-  argv: string[],
-  registry = new PluginRegistry([
+export function defaultRegistry() {
+  return new PluginRegistry([
     telegram,
     line,
     teamsPersonal,
@@ -61,7 +60,12 @@ export async function main(
     claude,
     sandbox,
     tunnel,
-  ]),
+  ]);
+}
+
+export async function main(
+  argv: string[],
+  registry = defaultRegistry(),
   deps: SetupDependencies = {},
 ) {
   const [action, ...parameters] = argv;
@@ -522,7 +526,10 @@ function namedPreviewFactory(
 ) {
   let previous: ConstructorParameters<typeof NamedTunnel>[1] | undefined;
   let provider: NamedTunnel | undefined;
-  return (snapshot?: WorkspaceConfig) => {
+  return (
+    snapshot?: WorkspaceConfig,
+    credential?: (name: string) => string | undefined,
+  ) => {
     const named = snapshot?.config.preview?.named;
     if (!named) {
       previous = undefined;
@@ -531,7 +538,10 @@ function namedPreviewFactory(
     }
     const config = snapshot?.config.web;
     const tokenName = named.tokenEnv ?? 'CLOUDFLARE_API_TOKEN';
-    const token = process.env[tokenName] ?? snapshot?.env.get(tokenName);
+    const token =
+      credential?.(tokenName) ??
+      process.env[tokenName] ??
+      snapshot?.env.get(tokenName);
     const team = named.accessTeam ?? config?.accessTeam;
     const ownerEmail = named.ownerEmail ?? config?.ownerEmail;
     const ownerSub = named.ownerSub ?? config?.ownerSub;

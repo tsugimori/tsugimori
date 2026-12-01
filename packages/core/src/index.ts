@@ -123,7 +123,10 @@ export type { Logger };
 
 interface GatewayDependencies {
   log?: Logger;
-  namedPreview?(snapshot?: WorkspaceConfig): TunnelProvider | undefined;
+  namedPreview?(
+    snapshot?: WorkspaceConfig,
+    credential?: (name: string) => string | undefined,
+  ): TunnelProvider | undefined;
   now?: () => number;
   previews?: PreviewProviders;
   registry?: PluginRegistry;
@@ -351,6 +354,7 @@ export class Gateway {
     const toolDetails = new ToolDetails({
       log,
       snapshot: () => this.#runtime.snapshot,
+      secrets: () => this.#runtime.credentialValues,
       store,
     });
     this.#chatSetup = new ChatSetup({
@@ -712,6 +716,7 @@ export class Gateway {
       if (this.#deps.namedPreview) {
         const provider = this.#deps.namedPreview(
           this.#runtime.disabled('preview.named') ? undefined : snapshot,
+          this.#runtime.previewCredential,
         );
         await this.#previews?.configureNamed(provider);
       }
@@ -2763,6 +2768,7 @@ export class Gateway {
           {
             authorized: isCurrentOwner,
             changed: () => {
+              this.#chatSetup.revokeOperators();
               this.#chatChoices.revokeOperators();
               this.#tasks.revokeAuthority();
               this.#scheduler.revokeOperatorAuthority(chat);

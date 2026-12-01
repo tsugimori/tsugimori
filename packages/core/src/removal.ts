@@ -10,7 +10,7 @@ import {
   updateSettings,
 } from '@tsugimori/config';
 import { pathId } from '@tsugimori/context';
-import { credentialKey, SetupError } from '@tsugimori/plugin-sdk';
+import { credentialKey, platformHome, SetupError } from '@tsugimori/plugin-sdk';
 import { Tracer } from '@tsugimori/trace';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
@@ -60,7 +60,7 @@ export interface RemovalPlan extends RemovalTarget {
 }
 
 const setupCredentials: Record<string, readonly string[]> = {
-  'claude-sdk': ['CLAUDE_CODE_OAUTH_TOKEN'],
+  'claude-sdk': ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'],
   line: ['LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN'],
   telegram: ['TELEGRAM_BOT_TOKEN'],
 };
@@ -156,6 +156,11 @@ export class Removal {
       ...(config.preview?.named
         ? [config.preview.named.tokenEnv ?? 'CLOUDFLARE_API_TOKEN']
         : []),
+      ...(config.webhooks
+        ? (registry
+            .webhookProvider(config.webhooks.provider)
+            ?.credentialNames?.(config.webhooks) ?? [])
+        : []),
     ]);
     const envText = await readWorkspaceCredentials(workspace);
     const currentEnv = parseEnv(envText);
@@ -177,10 +182,20 @@ export class Removal {
       target,
       defaults.map(({ chat }) => chat),
     );
+    const privateHome =
+      category === 'platform' ? platformHome(workspace, id) : undefined;
     const paths =
       'version' in entry || category === 'agent'
         ? await agentDirectories(workspace, config, entry, registry)
-        : { kept: [], removable: [join(workspace, 'chats', pathId(id))] };
+        : {
+            kept: [],
+            removable: [
+              join(workspace, 'chats', pathId(id)),
+              ...(privateHome && (await statIfPresent(privateHome))
+                ? [privateHome]
+                : []),
+            ],
+          };
     const dirs = await Promise.all(
       paths.removable.map(async (path) => ({
         path,

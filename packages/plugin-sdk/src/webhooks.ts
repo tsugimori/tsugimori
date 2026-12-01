@@ -68,6 +68,7 @@ export interface WebhookProviderContext extends PluginFactoryContext {
 export interface WebhookProvider {
   baseUrl?(config: Readonly<WebhookConfig>): string;
   checks(ctx: WebhookProviderContext): Promise<readonly CheckItem[]>;
+  credentialNames?(config: Readonly<WebhookConfig>): readonly string[];
   ensure(ctx: WebhookProviderContext): Promise<{ baseUrl: string }>;
   id: string;
   setupSteps: readonly SetupStep[];

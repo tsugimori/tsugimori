@@ -78,7 +78,7 @@ function setupCase(fetch: typeof globalThis.fetch, selected?: string) {
     writeConfig: ({ webhooks }) => {
       config = { ...config, ...webhooks };
     },
-    writeEnv: async (key, value) => {
+    writeCredential: (key, value) => {
       credentials.set(key, value);
     },
     async prompt(options) {
@@ -91,6 +91,7 @@ function setupCase(fetch: typeof globalThis.fetch, selected?: string) {
     runCommand: async () => assert.fail('Unexpected command'),
     show: async () => {},
     recordCredential: () => assert.fail('Unexpected external credential'),
+    reportAccount: () => assert.fail('Unexpected account'),
     stageLogin: () => assert.fail('Unexpected login staging'),
     testTurn: async () => assert.fail('Unexpected test turn'),
   };

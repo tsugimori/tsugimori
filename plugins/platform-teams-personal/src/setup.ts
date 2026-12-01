@@ -78,7 +78,7 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
       },
     },
     async run(ctx) {
-      const { delegatedLogin, entry, fetch, locale, signal, workspace } = ctx;
+      const { delegated, entry, fetch, locale, signal, workspace } = ctx;
       const zh = locale === 'zh-TW';
       const signedIn = await microsoftAuth(fetch, Date.now, wait).signIn(
         (url, code) =>
@@ -90,40 +90,46 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
           ),
         signal,
       );
-      const existing = entry.options?.accountMri;
-      if (delegatedLogin && existing !== signedIn.account)
-        delegatedLogin.requireOwner();
-      const switching =
-        typeof existing === 'string' && existing !== signedIn.account;
-      const identity = `${signedIn.displayName} (${setupCode(signedIn.account)})`;
-      const answer = await ctx.prompt({
-        choices: yesNoChoices,
-        text: switching
-          ? zh
-            ? `已登入 ${identity}。要將 Teams 個人版從 ${setupCode(existing)} 改為此帳號嗎？`
-            : `Signed in as ${identity}. Switch Teams Personal from ${setupCode(existing)} to this account?`
-          : zh
-            ? `已登入 ${identity}。要確認此 Teams 個人版帳號嗎？`
-            : `Signed in as ${identity}. Confirm this Teams Personal account?`,
+      const existing =
+        typeof entry.options?.accountMri === 'string'
+          ? entry.options.accountMri
+          : undefined;
+      const account = `${signedIn.displayName} (${signedIn.account})`;
+      ctx.reportAccount({
+        current: existing === signedIn.account ? account : existing,
+        signedIn: account,
       });
-      if (answer.trim().toLowerCase() !== 'yes')
-        throw new SetupError(
-          zh
-            ? '未確認 Teams 個人版帳號。請重新執行設定以登入。'
-            : 'Teams Personal account was declined. Run setup again to sign in.',
-        );
+      if (!delegated) {
+        const identity = `${signedIn.displayName} (${setupCode(signedIn.account)})`;
+        const answer = await ctx.prompt({
+          choices: yesNoChoices,
+          text:
+            existing && existing !== signedIn.account
+              ? zh
+                ? `已登入 ${identity}。要將 Teams 個人版從 ${setupCode(existing)} 改為此帳號嗎？`
+                : `Signed in as ${identity}. Switch Teams Personal from ${setupCode(existing)} to this account?`
+              : zh
+                ? `已登入 ${identity}。要確認此 Teams 個人版帳號嗎？`
+                : `Signed in as ${identity}. Confirm this Teams Personal account?`,
+        });
+        if (answer.trim().toLowerCase() !== 'yes')
+          throw new SetupError(
+            zh
+              ? '未確認 Teams 個人版帳號。請重新執行設定以登入。'
+              : 'Teams Personal account was declined. Run setup again to sign in.',
+          );
+      }
       signal.throwIfAborted();
       const store = credentialStore(
         workspace,
         platformHome(workspace, entry.id),
       );
-      ctx.stageLogin(await store.stage(signedIn));
-      if (!delegatedLogin)
-        ctx.writeConfig({
-          entry: {
-            options: { ...entry.options, accountMri: signedIn.account },
-          },
-        });
+      ctx.stageLogin(store.stage(signedIn));
+      ctx.writeConfig({
+        entry: {
+          options: { ...entry.options, accountMri: signedIn.account },
+        },
+      });
     },
   } satisfies SetupStep;
 }

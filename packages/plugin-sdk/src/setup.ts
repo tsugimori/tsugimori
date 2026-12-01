@@ -1,12 +1,15 @@
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 import type {
+  AgentInstanceConfig,
   PlatformInstanceConfig,
   PluginFactoryContext,
   PluginInstanceConfig,
   RunResult,
 } from './index.ts';
 import type { WebhookConfig } from './webhooks.ts';
+
+import { pathWithin } from './workspace.ts';
 
 interface CommandInput {
   close(): void;
@@ -97,24 +100,27 @@ export interface StagedLogin {
   entry?: Partial<PluginInstanceConfig>;
 }
 
+export interface StagedInstall {
+  dispose(): Promise<void>;
+  entry: Partial<AgentInstanceConfig>;
+  publish(authorize: () => Promise<void>): Promise<void>;
+}
+
 export interface SetupContext extends CheckContext {
-  /** Present for a same-account login that must leave configuration intact. */
-  delegatedLogin?: {
-    authorizeSave(): Promise<void>;
-    requireOwner(): never;
-  };
+  /** The gateway asks the owner to confirm the staged changes. */
+  delegated?: boolean;
   install(): Promise<void>;
   locale?: 'en' | 'zh-TW';
   prompt(
     options: SetupPrompt & {
-      /** A one-time browser sign-in code, also permitted during delegated sign-in. */
-      loginCode?: true;
       /** Override the plan's question count for a conditional path. */
       questions?: { maximum?: boolean; total: number };
     },
   ): Promise<string>;
   /** Report a credential saved by an external login command. Pass its name only. */
   recordCredential(name: string): void;
+  /** Report only public account identifiers, never credentials. */
+  reportAccount(account: { current?: string; signedIn?: string }): void;
   runCheck(id: string): Promise<CheckItem>;
   /**
    * Show a status line. Pass a value the user must copy (device codes) as `code`
@@ -125,7 +131,7 @@ export interface SetupContext extends CheckContext {
   stageLogin(login: StagedLogin): void;
   testTurn(): Promise<void>;
   writeConfig(patch: SetupPatch): void;
-  writeEnv(key: string, value: string): Promise<void>;
+  writeCredential(key: string, value: string): void;
 }
 
 interface SetupText {
@@ -142,7 +148,7 @@ export interface SetupStep {
   run(ctx: SetupContext): void | Promise<void>;
   runOnLogin?: boolean;
   saves?: SetupText;
-  /** The step verifies the configured account before saving any credentials. */
+  /** The step keeps credentials private and defers all live changes to setup. */
   supportsDelegatedLogin?: true;
   title: string;
 }
@@ -202,7 +208,12 @@ export function chatSetupText(text: string): {
 }
 
 export function agentHome(workspace: string, id: string, override?: string) {
-  return resolve(workspace, override ?? join('agents', id, 'home'));
+  const home = resolve(workspace, override ?? join('agents', id, 'home'));
+  if (!pathWithin(workspace, home) && !isAbsolute(override ?? ''))
+    throw new SetupError(
+      'A credential home outside the workspace must be absolute',
+    );
+  return home;
 }
 
 export function platformHomes(workspace: string) {

@@ -10,6 +10,7 @@ import type {
 import type { Tracer } from '@tsugimori/trace';
 
 import { webhookListen } from '@tsugimori/config';
+import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import {
   parseWebhookBaseUrl,
   SetupError,
@@ -220,7 +221,7 @@ export class Webhooks implements WebhookIngress {
     if (!provider) return [];
     try {
       return await provider.checks(
-        this.#context(config, snapshot, this.#stop.signal),
+        await this.#context(config, snapshot, this.#stop.signal),
       );
     } catch (error) {
       return [
@@ -243,17 +244,25 @@ export class Webhooks implements WebhookIngress {
     return work;
   }
 
-  #context(
+  async #context(
     config: WebhookConfig,
     snapshot: WorkspaceConfig,
     signal: AbortSignal,
   ) {
+    const saved = await namedCredentialStore(
+      this.#deps.workspace,
+      'webhook',
+      config.provider,
+    ).read();
     return {
       config,
       signal,
       listen: webhookListen({ ...snapshot.config, webhooks: config }),
       workspace: this.#deps.workspace,
-      credential: (name: string) => process.env[name] ?? snapshot.env.get(name),
+      credential: (name: string) =>
+        (saved && Object.hasOwn(saved, name) ? saved[name] : undefined) ??
+        process.env[name] ??
+        snapshot.env.get(name),
       fetch: this.#deps.fetch ?? globalThis.fetch,
     };
   }
@@ -316,7 +325,7 @@ export class Webhooks implements WebhookIngress {
         );
       } else if (ensure) {
         const route = await provider.ensure(
-          this.#context(config, snapshot, signal),
+          await this.#context(config, snapshot, signal),
         );
         baseUrl = normalizedBaseUrl(route.baseUrl);
       } else if (provider.baseUrl) {
@@ -325,7 +334,7 @@ export class Webhooks implements WebhookIngress {
       if (result) return result;
       if (!baseUrl)
         return (result = this.#failure(config, m.invalidUrl, 'invalid_url'));
-      const context = this.#context(config, snapshot, signal);
+      const context = await this.#context(config, snapshot, signal);
       const timeout = this.#deps.timeout?.() ?? AbortSignal.timeout(10_000);
       const probe = await this.#listener.probe(
         baseUrl,

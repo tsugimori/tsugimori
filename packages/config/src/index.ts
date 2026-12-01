@@ -338,5 +338,4 @@ export {
   readWorkspaceCredentials,
   replaceWorkspaceCredentials,
   updateSettings,
-  writeCredential,
 } from './workspace-write.ts';

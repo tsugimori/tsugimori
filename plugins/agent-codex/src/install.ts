@@ -1,4 +1,8 @@
-import type { CheckContext, PluginInstanceConfig } from '@tsugimori/plugin-sdk';
+import type {
+  CheckContext,
+  PluginInstanceConfig,
+  StagedInstall,
+} from '@tsugimori/plugin-sdk';
 
 import { SetupError } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
@@ -59,7 +63,15 @@ export async function hasCodexCodeModeHost(
 
 export async function installCodex(
   ctx: CheckContext,
-  { signal, upgrade }: { signal?: AbortSignal; upgrade: boolean },
+  {
+    signal,
+    stage,
+    upgrade,
+  }: {
+    signal?: AbortSignal;
+    stage?(installation: StagedInstall): void;
+    upgrade: boolean;
+  },
 ) {
   const pinned = upgrade ? undefined : pinnedVersion(ctx.entry);
   if (pinned && (await installedPackageWorks(ctx, pinned))) return pinned;
@@ -115,6 +127,8 @@ export async function installCodex(
     await mkdir(parent, { recursive: true, mode: 0o700 });
     // Publish with a single directory rename on the same filesystem.
     const staging = await mkdtemp(join(parent, `.${version}.install-`));
+    const dispose = () => rm(staging, { force: true, recursive: true });
+    let retained = false;
     try {
       const digest = await publishedDigest(
         ctx,
@@ -183,9 +197,36 @@ export async function installCodex(
         );
       await chmod(binary, 0o700);
       signal?.throwIfAborted();
-      await publishPackage(ctx, version, unpacked, directory);
+      if (stage) {
+        if (!(await hasCodexCodeModeHost(binary, ctx.platform)))
+          throw new SetupError(
+            'The managed Codex CLI is missing its codex-code-mode-host helper.',
+          );
+        const reported = await ctx.runCommand([binary, '--version'], {
+          signal,
+        });
+        if (
+          reported.exitCode !== 0 ||
+          reported.stdout.trim().split(/\s+/).at(-1) !== version
+        )
+          throw new SetupError(
+            'The staged Codex CLI did not report the expected version.',
+          );
+        stage({
+          entry: { version: undefined, options: { command: binary } },
+          async publish(authorize) {
+            await authorize();
+            await publishPackage(ctx, version, unpacked, directory);
+            await dispose();
+          },
+          dispose,
+        });
+        retained = true;
+      } else {
+        await publishPackage(ctx, version, unpacked, directory);
+      }
     } finally {
-      await rm(staging, { force: true, recursive: true });
+      if (!retained) await dispose();
     }
     return version;
   } catch (error) {

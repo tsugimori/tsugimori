@@ -32,6 +32,7 @@ import type {
   CheckItem,
   SetupCompletion,
   SetupStep,
+  StagedInstall,
 } from './setup.ts';
 
 export type {
@@ -46,13 +47,16 @@ export type {
   SetupPatch,
   SetupPrompt,
   SetupStep,
+  StagedInstall,
   StagedLogin,
 } from './setup.ts';
+export { credentialStore } from './credential-store.ts';
+export { stageNativeLogin } from './native-login.ts';
 export {
-  activeAgentHome,
-  isLoginProfile,
-  stageAgentHome,
-} from './login-home.ts';
+  namedCredentialStore,
+  previewHomes,
+  webhookHomes,
+} from './named-credentials.ts';
 export {
   agentHome,
   chatSetupText,
@@ -1041,7 +1045,11 @@ export interface PluginDefinition {
   hooks?: Hooks;
   install?(
     ctx: CheckContext,
-    options: { signal?: AbortSignal; upgrade: boolean },
+    options: {
+      signal?: AbortSignal;
+      stage?(installation: StagedInstall): void;
+      upgrade: boolean;
+    },
   ): Promise<string | undefined>;
   managedRuntimePaths?(
     workspace: string,
@@ -1050,6 +1058,7 @@ export interface PluginDefinition {
   name: string;
   setupComplete?: SetupCompletion;
   setupSteps?: readonly SetupStep[];
+  supportsStagedInstall?: true;
   tools?: readonly ToolDefinition[];
   webhookProviders?: readonly WebhookProvider[];
 }

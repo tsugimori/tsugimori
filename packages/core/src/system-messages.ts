@@ -169,6 +169,8 @@ const messages = {
       savesAfter: (step: number, text: string) => `Step ${step}: ${text}`,
       savesConfig: 'workspace configuration after all steps and checks pass',
       saving: (details: string[]) => `Saves: ${details.join(' · ')}.`,
+      stagingPlan:
+        'Sign in and answer the prompts. The owner must approve before setup saves or activates the result.',
       canCancel: 'Send /cancel at any time to cancel setup.',
       progress: (step: number, total: number) => `(${step}/${total})`,
       stepMessage: (progress: string, text: string) => `${progress} ${text}`,
@@ -198,11 +200,24 @@ const messages = {
       useDirectMessage:
         'Submit setup credentials only in the bot’s direct message.',
       ownerStep: 'This setup step requires the owner.',
-      confirmOwnerSetup: (command: string) =>
-        `An operator requested an owner sign-in. Continue with ${command} to confirm the account yourself.`,
-      confirmOwnerSetupButton: 'Continue as owner',
-      ownerLogin: (command: string) =>
-        `Ask the owner to run ${command} to complete this sign-in.`,
+      setupCannotStage:
+        'This plugin does not support staging this setup for owner approval.',
+      waitingForOwner: 'Setup is waiting for the owner to approve saving.',
+      approveSetup: (id: string, steps: string) =>
+        `Approve saving setup for ${id}?\nSteps: ${steps}`,
+      approveAccount: (account: string) => `Account: ${account}`,
+      approveOwner: (id: string) => `Set the instance owner to user ${id}.`,
+      approveSwitch: (from: string, to: string) =>
+        `Account switch from ${from} to ${to}.`,
+      accountUnavailable: 'Account identity unavailable',
+      approveReply:
+        'The owner can reply yes to approve or no to decline within 10 minutes.',
+      approveSave: 'Approve save',
+      declineSave: 'Decline',
+      setupApproved: 'Setup save approved.',
+      setupDeclined: 'The owner declined to save this setup.',
+      setupApprovalExpired:
+        'Owner approval expired. Run setup again to sign in.',
       changedOwner: 'The platform or its owner changed during setup.',
       alreadyRunning:
         'A guided setup is already running. Finish it or send /cancel in that chat.',
@@ -224,8 +239,6 @@ const messages = {
         'That ID matches an agent and a platform. Rename one instance before signing in.',
       loginActivationFailed:
         'The replacement could not start. The previous login was restored.',
-      loginCredentialOverride:
-        'The gateway process environment overrides the replacement credential.',
       loginFromAnotherPlatform:
         'Run /login from another platform or the terminal so you can receive the result.',
       noSteps: (login: boolean, category: string, kind: string) =>
@@ -396,6 +409,7 @@ const messages = {
       savesAfter: (step: number, text: string) => `第 ${step} 步${text}`,
       savesConfig: '所有步驟及檢查通過後儲存工作區設定',
       saving: (details: string[]) => `儲存時機：${details.join('；')}。`,
+      stagingPlan: '請登入並回答提示。設定結果須經主人核准後才會儲存或啟用。',
       canCancel: '隨時可以傳 /cancel 取消',
       progress: (step: number, total: number) => `（${step}/${total}）`,
       stepMessage: (progress: string, text: string) => `${progress}${text}`,
@@ -421,10 +435,21 @@ const messages = {
       replyPrivately: '請直接回覆目前的私訊設定提示以提交憑證。',
       useDirectMessage: '請在機器人的私訊中提交設定憑證。',
       ownerStep: '此設定步驟需要由主人執行。',
-      confirmOwnerSetup: (command: string) =>
-        `代理操作者請求由主人登入。請執行 ${command} 並親自確認帳號。`,
-      confirmOwnerSetupButton: '以主人身分繼續',
-      ownerLogin: (command: string) => `請主人執行 ${command} 以完成登入。`,
+      setupCannotStage: '此外掛無法暫存這項設定供主人核准。',
+      waitingForOwner: '正在等待主人核准儲存設定。',
+      approveSetup: (id: string, steps: string) =>
+        `要核准儲存 ${id} 的設定嗎？\n步驟：${steps}`,
+      approveAccount: (account: string) => `帳號：${account}`,
+      approveOwner: (id: string) => `將執行個體的主人設為使用者 ${id}。`,
+      approveSwitch: (from: string, to: string) =>
+        `帳號將從 ${from} 切換為 ${to}。`,
+      accountUnavailable: '無法取得帳號身分',
+      approveReply: '主人可在 10 分鐘內直接回覆 yes 核准或 no 拒絕。',
+      approveSave: '核准儲存',
+      declineSave: '拒絕',
+      setupApproved: '已核准儲存設定。',
+      setupDeclined: '主人拒絕儲存這項設定。',
+      setupApprovalExpired: '主人核准已過期。請重新執行設定以登入。',
       changedOwner: '設定期間，平台或主人身分已變更。',
       alreadyRunning:
         '已有設定流程進行中。請完成設定，或在原聊天室傳 /cancel。',
@@ -442,7 +467,6 @@ const messages = {
       ambiguousLogin:
         '代理程式和平台使用了相同的識別碼。請先變更其中一個識別碼再登入。',
       loginActivationFailed: '新登入無法啟動，已還原原本的登入。',
-      loginCredentialOverride: '閘道程序的環境變數會覆寫新的憑證。',
       loginFromAnotherPlatform:
         '請從另一個平台或終端機執行 /login，以便接收登入結果。',
       noSteps: (login: boolean, category: string, kind: string) =>

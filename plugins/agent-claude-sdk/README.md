@@ -23,17 +23,17 @@ Add an entry under `agents` in `tsugimori.json`.
 }
 ```
 
-| Key                     | Default and behavior                                                                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`, `kind`, `enabled` | Choose a unique agent ID and use kind `claude-sdk`. `enabled` defaults to `true`.                                                                                        |
-| `model`, `thinking`     | Optional model and effort overrides. The SDK supplies its defaults when these are omitted. Supported `/thinking` levels are `low`, `medium`, `high`, `xhigh`, and `max`. |
-| `serviceTier`           | `fast` enables SDK fast mode, and `default` selects standard speed. The gateway ignores other tier names for Claude. Availability depends on the model and account.      |
-| `compactAt`             | Target context size in tokens. It must be a positive safe integer and defaults to 250,000.                                                                               |
-| `options.claudeHome`    | Login directory. The default is `agents/<id>/home`. Relative paths resolve from the workspace.                                                                           |
-| `options.apiKeyEnv`     | Name of the API key variable. The implicit name is `ANTHROPIC_API_KEY` when neither credential option is set.                                                            |
-| `options.tokenEnv`      | Name of a Claude Code OAuth token variable. Set it explicitly for manual token authentication.                                                                           |
+| Key                     | Default and behavior                                                                                                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`, `kind`, `enabled` | Choose a unique agent ID and use kind `claude-sdk`. `enabled` defaults to `true`.                                                                                                                 |
+| `model`, `thinking`     | Optional model and effort overrides. The SDK supplies its defaults when these are omitted. Supported `/thinking` levels are `low`, `medium`, `high`, `xhigh`, and `max`.                          |
+| `serviceTier`           | `fast` enables SDK fast mode, and `default` selects standard speed. The gateway ignores other tier names for Claude. Availability depends on the model and account.                               |
+| `compactAt`             | Target context size in tokens. It must be a positive safe integer and defaults to 250,000.                                                                                                        |
+| `options.claudeHome`    | Login directory. The default is `agents/<id>/home`. Use a path within the workspace outside `chats/`, or an absolute path to a private directory outside the workspace owned by the service user. |
+| `options.apiKeyEnv`     | Name of the API key variable. The implicit name is `ANTHROPIC_API_KEY` when neither credential option is set.                                                                                     |
+| `options.tokenEnv`      | Name of a Claude Code OAuth token variable. Set it explicitly for manual token authentication.                                                                                                    |
 
-Choose the credential option for your authentication method and omit the other from the example. Credentials can come from the process environment or workspace `.env`. For browser sign-in, the wizard configures both credential options as `null`, which uses the active browser login profile under `claudeHome` and suppresses the implicit API key. The SDK supplies the CLI version, so a workspace `version` field does not pin Claude.
+Choose the credential option for your authentication method and omit the other from the example. Setup writes named credentials to `agents/<id>/home/credentials.json`. Manual credentials may come from the process environment or workspace `.env`. For browser sign-in, both credential options are set to `null` and the CLI uses `.credentials.json` in the configured home. The SDK supplies the CLI version, so a workspace `version` field does not pin Claude.
 
 ## Web capabilities
 
@@ -43,8 +43,8 @@ Set `agentWeb.search` and `agentWeb.fetch` globally or override either under thi
 
 Run `corepack pnpm exec tsugimori add agent claude-sdk --dir ./ws` or `/add agent claude-sdk [--id <id>]` as the owner. For an existing instance, use `/login <id>` or `corepack pnpm exec tsugimori setup login <id> --dir ./ws`.
 
-1. Choose `login` or `token`. For `login`, follow the supplied browser link, provide the one-time authorization code if prompted, then type `yes` to confirm the reported account. The bundled CLI signs in inside a private profile under the agent home. For `token`, generate a token with `claude setup-token`, enter it at the secret prompt, then confirm the verified token.
-2. Setup runs a test turn and final checks using the candidate login. Once they pass, it activates the browser profile or saves the setup token to `.env` under `CLAUDE_CODE_OAUTH_TOKEN_<ID_HEX>`, where `ID_HEX` is the uppercase UTF-8 hex encoding of the instance ID.
+1. Choose `login`, `token`, or `api-key`. For `login`, follow the supplied browser link, provide the one-time authorization code if prompted, then type `yes` to confirm the reported account. The bundled CLI signs in in a temporary private directory. For `token`, generate a token with `claude setup-token`, enter it at the secret prompt, then confirm the verified token. For `api-key`, enter and confirm your Anthropic API key.
+2. Setup publishes the confirmed credential for a test turn and final checks, and restores the previous file if they fail. Browser sign-in requires a CLI that writes a credential file. Use `token` or `api-key` if Claude saves the browser credential only in macOS Keychain.
 
 During re-login, the current login remains active through confirmation and validation. Operators can refresh a browser login for the verified current account. Account switches, setup tokens, and refreshes where the current identity cannot be verified go to the owner.
 

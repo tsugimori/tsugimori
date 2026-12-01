@@ -1,7 +1,12 @@
 import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 
 export const chatConfigDirectory = '.config';
+
+export function pathWithin(parent: string, path: string) {
+  const parts = relative(parent, path);
+  return parts !== '..' && !parts.startsWith('..' + sep) && !isAbsolute(parts);
+}
 
 export async function ensureChatConfigDirectory(workdir: string) {
   const directory = join(workdir, chatConfigDirectory);

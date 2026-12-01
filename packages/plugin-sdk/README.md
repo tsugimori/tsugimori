@@ -90,15 +90,21 @@ and public webhook URL, subject to the shared storage limits.
 
 ## Guided sign-in
 
-A plugin login step should keep candidate credentials isolated until the user
-confirms the account and the checks pass. Register the candidate with
-`ctx.stageLogin`. Its optional `entry` overrides apply only to final checks and
-`ctx.testTurn()`. `activate` publishes the validated credential and returns a
-rollback function. Use `dispose` to remove staging resources after success or
-rollback. `ctx.writeConfig` describes settings to save on success, and
-`ctx.writeEnv` defers credential writes during staged setup and re-login.
+Keep candidate credentials isolated through account confirmation and approval.
+Register a candidate with `ctx.stageLogin`. Its optional `entry` overrides apply
+to final checks and `ctx.testTurn()`. `activate` publishes the candidate and
+returns a rollback function. Use `dispose` to release staging resources after
+success or rollback. Use `ctx.writeConfig` for settings and `ctx.writeCredential(name, value)` for named credentials. The gateway stages these values and supplies saved credentials through `ctx.credential`. Declare the names in `credentialNames` so migration can identify the entries owned by each instance.
 
-Set `supportsDelegatedLogin` on the login step and any validation steps that
-also run on re-login. For a different or unverified account, call
-`ctx.delegatedLogin.requireOwner()` before activation. A verified same-account
-refresh may update credentials while keeping the existing instance settings.
+Use `credentialStore` to store validated JSON in an instance’s private home when a plugin needs its own payload or rotates credentials. Workspace homes must be outside `chats/` and have a symlink-free path from the workspace root. An outside home requires an absolute path. The store resolves its parent, checks that the resulting path stays outside the workspace, and requires the final directory to be owned by the service user with no group or other permissions. The final directory cannot be a symlink.
+
+Pass the filename and a validator. `stage(value)` publishes an authorized candidate and returns a rollback action. `dispose(saved)` releases staging resources. `readVersion()`, `save()`, and `clear()` support conditional updates. Use `stageNativeLogin` for a CLI that creates a credential in its own home and needs that same filename at runtime.
+
+Set `supportsDelegatedLogin` on sign-in and secret-input steps and on any
+validation steps that run on re-login. Report the public identity and, when
+available, the previous account with `ctx.reportAccount`. When `ctx.delegated`
+is set, the owner’s approval card handles account confirmation. The operator
+can answer secret prompts in a DM. The gateway keeps delegated credential
+and configuration writes staged until approval. Setup activates credentials for the test turn when the CLI needs its runtime path, then commits the validated settings. A setup installer can opt in with
+`supportsStagedInstall` and supply a private candidate using the installer’s
+`stage` callback.

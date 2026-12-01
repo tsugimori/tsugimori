@@ -41,6 +41,7 @@ import {
 import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { validateClaudeCredential } from './credentials.ts';
 import {
   askThroughHost,
   protectedDirectories,
@@ -975,8 +976,10 @@ export default definePlugin({
   setupSteps: claudeSetup,
   agents: {
     'claude-sdk': Object.assign(
-      (config: AgentInstanceConfig, ctx: PluginFactoryContext) => {
+      async (config: AgentInstanceConfig, ctx: PluginFactoryContext) => {
         const auth = claudeOptions(config, ctx);
+        if (!auth.apiKey && !auth.token)
+          await validateClaudeCredential(ctx.workspace, auth.home);
         return new ClaudeAgent({}, config.id, auth.apiKey ?? null, {
           ...auth,
           compactAt: config.compactAt,

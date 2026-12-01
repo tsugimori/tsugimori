@@ -58,12 +58,17 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
     spawnServer: SpawnServer = spawn,
     command: string,
     env: NodeJS.ProcessEnv,
+    auth: readonly string[] = [],
   ) {
     super();
-    this.#child = spawnServer(command, ['app-server', '--listen', 'stdio://'], {
-      env,
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
+    this.#child = spawnServer(
+      command,
+      ['app-server', '--listen', 'stdio://', ...auth],
+      {
+        env,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      },
+    );
     this.#child.on('error', () =>
       this.fail('Could not launch Codex app-server'),
     );
