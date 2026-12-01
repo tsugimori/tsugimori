@@ -478,7 +478,7 @@ test('/pair new is an owner DM command and its code works in any chat', async (t
   await origin.receive('paired', command);
   assert.match(origin.sent.at(-1)?.text ?? '', /target already has an owner/);
   await origin.receive('help', '/help');
-  assert.match(origin.sent.at(-1)?.text ?? '', /\/pair new <adapterId>/);
+  assert.match(origin.sent.at(-1)?.source ?? '', /`\/pair new`/);
 });
 
 test('reloading a configured platform owner removes the pending pairing code', async (t) => {
@@ -866,8 +866,8 @@ test('only the owner can cancel setup in the origin or pending secret DM, and th
   assert.equal(platform.sent.at(-1)?.text, 'No setup is in progress.');
   await platform.receive('help', '/help');
   assert.match(
-    platform.sent.at(-1)?.text ?? '',
-    /^\/cancel · Cancel guided setup$/m,
+    platform.sent.at(-1)?.source ?? '',
+    /^`\/cancel` · Cancel guided setup$/m,
   );
   await platform.receive('add1', '/add platform trial --id trial', group);
   const dmPrompt = (start: number) =>

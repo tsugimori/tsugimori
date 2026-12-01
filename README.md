@@ -154,7 +154,7 @@ sticker catalog.
 
 | Command                                               | Who                                             | What it does                                                                                                |
 | ----------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `/help`                                               | Owner or members of an allowlisted chat         | Lists the commands you can use in this chat as plain text.                                                  |
+| `/help`                                               | Owner or members of an allowlisted chat         | Lists the commands available in this chat.                                                                  |
 | `/status`                                             | Owner or granted operator                       | Shows gateway health, chat activity, incognito mode, and system state.                                      |
 | `/model [provider] [model]`                           | Owner or granted operator                       | Shows the current provider and model, then offers provider and model choices.                               |
 | `/thinking [level]`                                   | Owner or granted operator                       | Shows or sets reasoning effort for this chat. Use `default` to clear the override.                          |

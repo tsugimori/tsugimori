@@ -265,8 +265,8 @@ export class StickerIndex {
       (action !== 'block' && action !== 'unblock')
     )
       return zh
-        ? `用法：${c('/sticker block <貼圖集>')} 或 ${c('/sticker unblock <貼圖集>')}`
-        : `Use ${c('/sticker block <set>')} or ${c('/sticker unblock <set>')}.`;
+        ? `用法：${c('/sticker block')} <貼圖集> 或 ${c('/sticker unblock')} <貼圖集>`
+        : `Use ${c('/sticker block')} <set> or ${c('/sticker unblock')} <set>.`;
     const name = rawName.toLowerCase();
     const blocked = action === 'block';
     store.setStickerSetBlocked(name, blocked);

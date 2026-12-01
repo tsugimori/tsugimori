@@ -8,6 +8,7 @@ import type {
 
 import {
   agentHome,
+  setupCode,
   SetupError,
   stageNativeLogin,
   yesNoChoices,
@@ -38,8 +39,7 @@ const loginMessages = {
       'The Codex account was not confirmed. Rerun the command to sign in again.',
   },
   'zh-TW': {
-    installFailed:
-      '無法安裝 Codex CLI。請檢查網路連線，並在工作區執行 tsugimori setup 查看詳細資訊。',
+    installFailed: `無法安裝 Codex CLI。請檢查網路連線，並在工作區執行 ${setupCode('tsugimori setup')} 查看詳細資訊。`,
     open: (url: string) => `請開啟 ${url} 並登入 ChatGPT。`,
     code: '請輸入以下一次性裝置驗證碼：',
     incomplete: 'Codex 裝置登入未完成。',

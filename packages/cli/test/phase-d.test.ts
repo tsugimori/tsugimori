@@ -4,7 +4,7 @@ import claude from '@tsugimori/agent-claude-sdk';
 import codex from '@tsugimori/agent-codex';
 import { Auth } from '@tsugimori/auth';
 import { loadSettings } from '@tsugimori/config';
-import { GuidedSetup, PluginRegistry } from '@tsugimori/core';
+import { GuidedSetup, plainSetupText, PluginRegistry } from '@tsugimori/core';
 import line from '@tsugimori/platform-line';
 import telegram from '@tsugimori/platform-telegram';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
@@ -131,10 +131,10 @@ test('guided setup sends localized plans before any prompts', async (t) => {
           webhookStatus: async () => ({ state: 'ok' }),
           signal: AbortSignal.timeout(2_000),
           show: async (text) => {
-            messages.push(text);
+            messages.push(plainSetupText(text));
           },
           prompt: async ({ text }) => {
-            assert.equal(text, prompt);
+            assert.equal(plainSetupText(text), prompt);
             assert.deepEqual(messages, [plan.join('\n'), header]);
             throw new Error('Stop at the first prompt');
           },

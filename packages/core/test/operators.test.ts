@@ -27,7 +27,7 @@ import {
 } from '../src/content-write.ts';
 import { Memory } from '../src/memory.ts';
 import {
-  guardedOperatorItems,
+  operatorGrantItems,
   Operators,
   parseOperatorItems,
   parsePermissions,
@@ -39,10 +39,10 @@ const chat = { adapterId: 'telegram:main', chatId: 'room' };
 
 test('operator permissions expand wildcard exclusions within each grant and reject reserved commands', () => {
   assert.deepEqual(
-    guardedOperatorItems(
+    operatorGrantItems(
       { chat: true },
       parseOperatorItems(['*', '-/add', '-/login', '-approvals']),
-    ),
+    ).guarded,
     [
       '/cancel',
       '/preview',
@@ -54,11 +54,11 @@ test('operator permissions expand wildcard exclusions within each grant and reje
     ],
   );
   assert.deepEqual(
-    guardedOperatorItems({ user: 'telegram:123' }, [
+    operatorGrantItems({ user: 'telegram:123' }, [
       'approvals',
       'rules',
       'schedules',
-    ]),
+    ]).guarded,
     [],
   );
   for (const item of [

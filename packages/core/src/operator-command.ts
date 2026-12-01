@@ -14,16 +14,16 @@ import type { Operators, OperatorTarget } from './operators.ts';
 
 import { supportsChoices } from './chat-choices.ts';
 import {
-  guardedOperatorItems,
   isOperatorItem,
+  operatorGrantItems,
   parseOperatorItems,
 } from './operators.ts';
 import { reply } from './tasks.ts';
 
 const usage = (target: string, items: string) =>
   [
-    c(`/operator add [--global] [<${target}|all>] <${items}…>`),
-    c(`/operator remove [--global] [<${target}|all>] [${items}…]`),
+    `${c('/operator add')} [--global] [<${target}|all>] <${items}…>`,
+    `${c('/operator remove')} [--global] [<${target}|all>] [${items}…]`,
     c('/operator list'),
   ].join('\n');
 
@@ -32,16 +32,18 @@ const messages = {
     all: 'All chat members',
     unavailable:
       'This grant requires confirmation on a platform with choice buttons.',
+    cancel: 'Cancel',
+    cancelled: 'Cancelled. No grants were changed.',
     confirm: 'Confirm access',
-    guard: (items: string) => `Confirm granting access to ${items}.`,
+    grant: (target: string, scope: string, items: string, guarded: string) =>
+      `Confirm operator grant\nTarget: ${target}\nScope: ${scope}\nItems: ${items}\nRequires confirmation: ${guarded}`,
     invalidTarget: 'A valid target is required.',
     invalidUsername:
       'That username does not identify exactly one user in this chat.',
     invalidItems: 'Invalid grant items or scope options.',
     ineligible: 'The owner and Telegram service account cannot receive grants.',
     invalidGlobal: `The ${c('all')} target applies only to this chat.`,
-    list: (chat: string, global: string) =>
-      `This chat\n${chat}\n\nAll chats\n${global}`,
+    scope: { chat: 'This chat', global: 'All chats' },
     none: 'No grants.',
     missing: 'No matching grant in the selected scope.',
     saved: 'Operator grants saved.',
@@ -52,15 +54,17 @@ const messages = {
   'zh-TW': {
     all: '此聊天室的所有成員',
     unavailable: '此授權需要在支援選擇按鈕的平台上確認。',
+    cancel: '取消',
+    cancelled: '已取消，授權沒有變更。',
     confirm: '確認開放',
-    guard: (items: string) => `請確認開放以下權限：${items}。`,
+    grant: (target: string, scope: string, items: string, guarded: string) =>
+      `請確認代理操作授權\n對象：${target}\n範圍：${scope}\n項目：${items}\n需要確認：${guarded}`,
     invalidTarget: '請指定有效的授權對象。',
     invalidUsername: '這個使用者名稱在此聊天室找不到唯一對應的使用者。',
     invalidItems: '授權項目或範圍選項無效。',
     ineligible: '主人和 Telegram 服務帳號無法接受授權。',
     invalidGlobal: `${c('all')} 只能用於此聊天室的授權。`,
-    list: (chat: string, global: string) =>
-      `此聊天室\n${chat}\n\n所有聊天室\n${global}`,
+    scope: { chat: '此聊天室', global: '所有聊天室' },
     none: '沒有授權。',
     missing: '指定範圍內沒有符合的授權。',
     saved: '已儲存代理操作權限。',
@@ -94,31 +98,32 @@ export async function operatorCommand(
   const m = messages[deps.locale];
   const send = (text: string) =>
     deps.deliver({ ...reply(message, ''), ...chatSetupText(text) });
+  const targetLabel = (userId?: string) => {
+    if (userId === undefined) return m.all;
+    const name = (
+      deps.store.getUserDisplay({ adapterId: chat.adapterId, userId }) ??
+      (userId === adapter.botIdentity?.id
+        ? adapter.botIdentity.displayName
+        : undefined)
+    )
+      ?.replace(/[\s\p{Cc}]+/gu, ' ')
+      .trim();
+    return name ? `${name} (${userId})` : userId;
+  };
   const [action, ...tokens] = args.split(/\s+/u);
   if (action === 'list' && !tokens.length) {
     const { local, global } = deps.operators.forChat(chat);
     const list = (grants: typeof local) =>
       grants
-        .map(({ userId, items }) => {
-          const name =
-            userId &&
-            (
-              deps.store.getUserDisplay({
-                adapterId: chat.adapterId,
-                userId,
-              }) ??
-              (userId === adapter.botIdentity?.id
-                ? adapter.botIdentity.displayName
-                : undefined)
-            )
-              ?.replace(/[\s\p{Cc}]+/gu, ' ')
-              .trim();
-          const label = name ? `${name} (${userId})` : (userId ?? m.all);
-          return `${label} · ${items.join(' ')}`;
-        })
+        .map(
+          ({ userId, items }) => `${targetLabel(userId)} · ${items.join(' ')}`,
+        )
         .join('\n') || m.none;
     await deps.deliver({
-      ...reply(message, m.list(list(local), list(global))),
+      ...reply(
+        message,
+        `${m.scope.chat}\n${list(local)}\n\n${m.scope.global}\n${list(global)}`,
+      ),
       parseTextMentions: false,
     });
     return;
@@ -233,8 +238,10 @@ export async function operatorCommand(
     if (result === 'changed') deps.changed();
     return result;
   };
-  const guarded =
-    action === 'add' && items ? guardedOperatorItems(target, items) : [];
+  const { expanded, guarded } = operatorGrantItems(
+    target,
+    action === 'add' ? items : undefined,
+  );
   if (!guarded.length) {
     const result = await change();
     if (result) await send(result === 'changed' ? m.saved : m.missing);
@@ -242,19 +249,28 @@ export async function operatorCommand(
   }
   if (
     !supportsChoices(adapter) ||
-    adapter.capabilities.maxInlineButtons === 0
+    (adapter.capabilities.maxInlineButtons ?? Infinity) < 2
   ) {
     await send(m.unavailable);
     return;
   }
-  const text = m.guard(guarded.join(', '));
+  const text = m.grant(
+    targetLabel('chat' in target ? undefined : userId),
+    global ? m.scope.global : m.scope.chat,
+    expanded.join(', '),
+    guarded.join(', '),
+  );
   await deps.choices.send(
     adapter,
-    reply(message, text),
+    { ...reply(message, text), parseTextMentions: false },
     message.userId,
-    [{ label: m.confirm, value: 'confirm' }],
-    async (_choice, finish) => {
-      if ((await change()) === 'changed') await finish(m.saved);
+    [
+      { label: m.confirm, value: 'confirm' },
+      { label: m.cancel, value: 'cancel' },
+    ],
+    async ({ value }, finish) => {
+      if (value === 'cancel') await finish(m.cancelled);
+      else if ((await change()) === 'changed') await finish(m.saved);
     },
     { canChoose: authorized, deliver: deps.deliver, expires: true },
   );

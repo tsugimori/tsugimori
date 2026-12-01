@@ -66,7 +66,7 @@ async function workspaceFixture(
         async send(message) {
           const messageId = 'bot-' + (sent.length + 1);
           const text =
-            menu === 'line'
+            menu === 'line' || message.format === 'markdown'
               ? lineMessageParts(message).join('\n')
               : message.text;
           sent.push({

@@ -6,7 +6,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { RemovalTarget } from '@tsugimori/storage';
 
-import { SetupError } from '@tsugimori/plugin-sdk';
+import { chatSetupText, SetupError } from '@tsugimori/plugin-sdk';
 
 import type {
   ChatChoices,
@@ -73,7 +73,11 @@ export class ChatRemoval {
       if (adapter.updateChoices) await replace?.fallback();
       return outbound.send(
         adapter,
-        choiceReply(adapter, reply(message, text), replace?.address),
+        choiceReply(
+          adapter,
+          { ...reply(message, ''), ...chatSetupText(text) },
+          replace?.address,
+        ),
       );
     };
     if (this.#pending || this.#sending) {
@@ -87,13 +91,13 @@ export class ChatRemoval {
         locale,
       });
       const inline = supportsChoices(adapter);
-      const text = formatRemovalPlan(plan, true, inline);
+      const text = `${formatRemovalPlan(plan)}\n\n${inline ? m.promptButtons : m.prompt}`;
       let finish: Finish | undefined;
       let receipt;
       if (inline) {
         const buttons = await this.#deps.choices.send(
           adapter,
-          reply(message, text),
+          { ...reply(message, ''), ...chatSetupText(text) },
           message.userId,
           confirmChoices,
           (choice, done, event) => {

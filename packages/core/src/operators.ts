@@ -72,21 +72,24 @@ export function parseOperatorItems(values: readonly unknown[]): Item[] {
   ];
 }
 
-function allows(grant: Grant, item: OperatorItem) {
+function allows(values: readonly Item[], item: OperatorItem) {
   return (
-    grant.items.includes(item) ||
-    (grant.items.includes('*') && !grant.items.includes(`-${item}`))
+    values.includes(item) ||
+    (values.includes('*') && !values.includes(`-${item}`))
   );
 }
 
-export function guardedOperatorItems(target: OperatorTarget, values: Item[]) {
-  return [...items].filter(
-    (item) =>
-      allows({ ...target, items: values }, item) &&
-      (item === 'approvals' || item === 'rules' || item === 'schedules'
-        ? 'chat' in target
-        : commandScopes[item.slice(1) as Command['name']] === 'global'),
+export function operatorGrantItems(
+  target: OperatorTarget,
+  values: readonly Item[] = [],
+) {
+  const expanded = [...items].filter((item) => allows(values, item));
+  const guarded = expanded.filter((item) =>
+    item === 'approvals' || item === 'rules' || item === 'schedules'
+      ? 'chat' in target
+      : commandScopes[item.slice(1) as Command['name']] === 'global',
   );
+  return { expanded, guarded };
 }
 
 function userKey(adapterId: string, userId: string) {
@@ -296,14 +299,14 @@ export class Operators {
   effectiveItems(chat: ChatRef, userId: string) {
     const grants = [...this.#matchingGrants(chat, userId)];
     return [...items].filter((item) =>
-      grants.some(({ grant }) => allows(grant, item)),
+      grants.some(({ grant }) => allows(grant.items, item)),
     );
   }
 
   grant(chat: ChatRef, userId: string, item: string, requiredId?: string) {
     if (!isItem(item)) return;
     for (const { grant, scope } of this.#matchingGrants(chat, userId)) {
-      if (!allows(grant, item)) continue;
+      if (!allows(grant.items, item)) continue;
       const identity = createHash('sha256')
         .update(
           JSON.stringify([
@@ -415,7 +418,7 @@ export class Operators {
             values.some((value) =>
               value === '*'
                 ? grant.items.includes('*')
-                : isItem(value) && allows(grant, value),
+                : isItem(value) && allows(grant.items, value),
             ))
         );
       };

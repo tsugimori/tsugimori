@@ -1187,7 +1187,9 @@ test('bare /ask and /btw answer a direct reply', async (t) => {
     yield { type: 'text.final', text: 'Answer' };
   });
   await platform.emit(inbound('ask-usage', '/ask'));
-  assert.equal(platform.sent.at(-1)?.text, 'Usage\\: `/ask <message>`');
+  assert.deepEqual(lineMessageParts(platform.sent.at(-1)!), [
+    'Usage: /ask <message>',
+  ]);
   assert.equal(requests.length, 0);
   await platform.emit(
     inbound('target', 'Please explain this', {
@@ -2347,17 +2349,16 @@ test('/context shows usage and sizes for the current session in plain text', asy
   assert.equal(platform.sent.at(-1)?.format, undefined);
   assert.equal(requests.length, 3);
   await platform.emit(inbound('help', '/help'));
-  assert.match(platform.sent.at(-1)?.text ?? '', /^\/context · /m);
-  assert.match(platform.sent.at(-1)?.text ?? '', /^\/stop · /m);
-  assert.match(
-    platform.sent.at(-1)?.text ?? '',
-    /^\/new · Start a new conversation$/m,
-  );
-  assert.match(platform.sent.at(-1)?.text ?? '', /^\/incognito · /m);
-  assert.match(platform.sent.at(-1)?.text ?? '', /^\/ask · /m);
+  const [help] = lineMessageParts(platform.sent.at(-1)!);
+  assert.ok(help);
+  assert.match(help, /^\/context · /m);
+  assert.match(help, /^\/stop · /m);
+  assert.match(help, /^\/new · Start a new conversation$/m);
+  assert.match(help, /^\/incognito · /m);
+  assert.match(help, /^\/ask · /m);
 });
 
-test('/help is plain text with the commands available to the sender', async (t) => {
+test('/help formats the commands available to the sender without buttons', async (t) => {
   const { platform } = await fixture(t, async function* () {}, false, {
     locale: 'zh-TW',
   });
@@ -2374,9 +2375,14 @@ test('/help is plain text with the commands available to the sender', async (t) 
     assert.equal(platform.sent.length, count + 1);
     const response = platform.sent.at(-1)!;
     assert.equal(response.buttons, undefined);
-    assert.equal(response.format, undefined);
-    assert.match(response.text, /^(?:\/[a-z]+ · [^\n]+\n)*\/[a-z]+ · [^\n]+$/);
-    return response.text;
+    assert.equal(response.format, 'markdown');
+    assert.match(
+      response.text,
+      /^(?:`\/[a-z]+` · [^\n]+\n)*`\/[a-z]+` · [^\n]+$/,
+    );
+    const [text] = lineMessageParts(response);
+    assert.ok(text);
+    return text;
   };
 
   const ownerHelp = await help('owner-help', group);
@@ -2599,9 +2605,13 @@ test(
 
     await platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
     await platform.emit(inbound('ask-usage', '/ask', member));
-    assert.equal(platform.sent.at(-1)?.text, '用法：`/ask <訊息>`');
+    assert.deepEqual(lineMessageParts(platform.sent.at(-1)!), [
+      '用法：/ask <訊息>',
+    ]);
     await platform.emit(inbound('usage', '/btw', member));
-    assert.equal(platform.sent.at(-1)?.text, '用法：`/btw <訊息>`');
+    assert.deepEqual(lineMessageParts(platform.sent.at(-1)!), [
+      '用法：/btw <訊息>',
+    ]);
     await platform.emit(inbound('member-task', '/btw Question', member));
     try {
       await started.promise;
@@ -2881,10 +2891,13 @@ test(
       /^Model: configured-model · Effort: low · Fast: off$/m,
     );
     assert.equal(
-      await say('/thinking minimal'),
-      'Usage\\: `/thinking <low|high|default>`',
+      renderMarkdown((await say('/thinking minimal'))!, new Map(), false).text,
+      'Usage: /thinking <low|high|default>',
     );
-    assert.equal(await say('/fast turbo'), 'Usage\\: `/fast <on|off|default>`');
+    assert.equal(
+      renderMarkdown((await say('/fast turbo'))!, new Map(), false).text,
+      'Usage: /fast <on|off|default>',
+    );
     await say('first turn');
     assert.equal(requests[0]?.serviceTier, 'default');
 
@@ -2984,7 +2997,7 @@ test(
       (await say('/model')) ?? '',
       /^Provider: test · Model: configured-model \(agent config\)$/m,
     );
-    assert.doesNotMatch((await say('/help')) ?? '', /^\/agent\b/m);
+    assert.doesNotMatch((await say('/help')) ?? '', /^`\/agent`/m);
 
     store.setWorkspaceSettings(chat, {
       agentId: 'test',
@@ -3030,10 +3043,13 @@ test('localizes current settings and command usage in Traditional Chinese', asyn
   );
   assert.equal(await say('/thinking'), '推理：預設（預設）');
   assert.equal(
-    await say('/thinking max'),
-    '用法：`/thinking <minimal|low|default>`',
+    renderMarkdown((await say('/thinking max'))!, new Map(), false).text,
+    '用法：/thinking <minimal|low|default>',
   );
-  assert.equal(await say('/fast high'), '用法：`/fast <on|off|default>`');
+  assert.equal(
+    renderMarkdown((await say('/fast high'))!, new Map(), false).text,
+    '用法：/fast <on|off|default>',
+  );
   await say('/thinking minimal');
   await say('/fast on');
   assert.equal(await say('/thinking'), '推理：minimal（此聊天室）');
@@ -11698,12 +11714,16 @@ test('operator confirmation expires and only the owner can write a guarded grant
   });
   const permissions = join(dirname(f.path), 'permissions.json');
   const group = { chatKind: 'group' as const };
-  const press = (prompt: (typeof f.platform.sent)[number], userId: string) =>
+  const press = (
+    prompt: (typeof f.platform.sent)[number],
+    userId: string,
+    button = 0,
+  ) =>
     f.platform.emit({
       type: 'callback',
       chatId: prompt.chatId,
       messageId: prompt.messageId,
-      callbackId: prompt.buttons![0]!.id,
+      callbackId: prompt.buttons![button]!.id,
       queryId: `confirm-${userId}`,
       userId,
     });
@@ -11712,20 +11732,43 @@ test('operator confirmation expires and only the owner can write a guarded grant
       inbound(messageId, '/operator add --global alice /stop /status', group),
     );
     const prompt = f.platform.sent.at(-1)!;
-    assert.match(prompt.text, /\/status/);
-    assert.doesNotMatch(prompt.text, /\/stop/);
-    assert.equal(prompt.buttons?.[0]?.label, '確認開放');
+    assert.deepEqual(prompt.text.split('\n').slice(1), [
+      '對象：alice',
+      '範圍：所有聊天室',
+      '項目：/stop, /status',
+      '需要確認：/status',
+    ]);
+    assert.deepEqual(
+      prompt.buttons?.map(({ label }) => label),
+      ['確認開放', '取消'],
+    );
     return prompt;
   }
   const expired = await ask('first-grant');
   await assert.rejects(readFile(permissions), { code: 'ENOENT' });
   await press(expired, 'alice');
+  await press(expired, 'alice', 1);
   await assert.rejects(readFile(permissions), { code: 'ENOENT' });
   now += 10 * 60_000;
   await press(expired, 'owner');
+  await press(expired, 'owner', 1);
+  assert.equal(f.platform.feedback.at(-1)?.notice, '此選項目前無法使用。');
+  assert.ok(f.platform.feedback.every(({ decisionText }) => !decisionText));
+  await assert.rejects(readFile(permissions), { code: 'ENOENT' });
+  const cancelled = await ask('cancelled-grant');
+  await press(cancelled, 'owner', 1);
+  assert.equal(
+    f.platform.feedback.at(-1)?.decisionText,
+    '已取消，授權沒有變更。',
+  );
+  await press(cancelled, 'owner');
   await assert.rejects(readFile(permissions), { code: 'ENOENT' });
   const fresh = await ask('second-grant');
   await press(fresh, 'owner');
+  assert.equal(
+    f.platform.feedback.at(-1)?.decisionText,
+    '已儲存代理操作權限。',
+  );
   assert.deepEqual(
     JSON.parse(await readFile(permissions, 'utf8')).grants[0]?.items,
     ['/stop', '/status'],
@@ -11735,7 +11778,12 @@ test('operator confirmation expires and only the owner can write a guarded grant
     inbound('chat-grant', '/operator add all approvals rules schedules', group),
   );
   const chatPrompt = f.platform.sent.at(-1)!;
-  assert.match(chatPrompt.text, /approvals, rules, schedules/);
+  assert.deepEqual(chatPrompt.text.split('\n').slice(1), [
+    '對象：此聊天室的所有成員',
+    '範圍：此聊天室',
+    '項目：approvals, rules, schedules',
+    '需要確認：approvals, rules, schedules',
+  ]);
   const chatPermissions = join(
     dirname(f.path),
     'chats',
@@ -11752,6 +11800,48 @@ test('operator confirmation expires and only the owner can write a guarded grant
   assert.deepEqual(grants, [
     { chat: true, items: ['approvals', 'rules', 'schedules'] },
   ]);
+});
+
+test('wildcard operator confirmation lists the expanded grant and cancellation leaves it unapplied', async (t) => {
+  const { platform } = await fixture(t, async function* () {}, false);
+  const group = { chatKind: 'group' } as const;
+  await platform.emit(
+    inbound('user', 'Hello', {
+      ...group,
+      userId: 'alice',
+      userDisplay: 'Alice Example',
+    }),
+  );
+  await platform.emit(
+    inbound('grant', '/operator add alice * -/stop -/status -rules', group),
+  );
+  const prompt = platform.sent.at(-1)!;
+  assert.deepEqual(prompt.text.split('\n').slice(1), [
+    'Target: Alice Example (alice)',
+    'Scope: This chat',
+    'Items: /compact, /fast, /model, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /webhook, approvals, schedules',
+    'Requires confirmation: /add, /cancel, /login, /preview, /previews, /webhook',
+  ]);
+  assert.deepEqual(
+    prompt.buttons?.map(({ label }) => label),
+    ['Confirm access', 'Cancel'],
+  );
+  await platform.emit({
+    type: 'callback',
+    chatId: prompt.chatId,
+    messageId: prompt.messageId,
+    callbackId: prompt.buttons![1]!.id,
+    userId: 'owner',
+  });
+  assert.equal(
+    platform.feedback.at(-1)?.decisionText,
+    'Cancelled. No grants were changed.',
+  );
+  await platform.emit(inbound('list', '/operator list', group));
+  assert.equal(
+    platform.sent.at(-1)?.text,
+    'This chat\nNo grants.\n\nAll chats\nNo grants.',
+  );
 });
 
 test('Telegram operator grants keep every item after a text mention', async (t) => {
@@ -11981,53 +12071,96 @@ test('operator replies target the quoted sender unless an explicit target is sup
   assert.match(invalid.text, /`\/operator remove 9176769336`/);
 });
 
-test('subcommand usage travels through outbound Markdown while the help menu stays plain', async (t) => {
-  const { platform } = await fixture(t, async function* () {}, false);
-  const commands = [
-    ['/operator help', ['/operator add', '/operator remove', '/operator list']],
-    ['/trigger unknown', ['/trigger [always|mention|off]']],
-    ['/login', ['/login <id>']],
-    ['/preview unknown', ['/preview close <id>']],
-    ['/webhook unknown', ['/webhook setup', '/webhook check']],
-    ['/pair new', ['/pair new <adapterId>']],
-    ['/sticker unknown', ['/sticker block <set>', '/sticker unblock <set>']],
-    ['/add unknown', ['/add <agent|platform>']],
-    ['/remove unknown', ['/remove <platform|agent> <id>']],
-  ] as const;
-  for (const [index, [command, forms]] of commands.entries()) {
-    await platform.emit(
-      inbound(`usage-${index}`, command, {
-        chatKind: command.startsWith('/trigger') ? 'group' : 'dm',
-      }),
-    );
-    const response = platform.sent.at(-1)!;
-    assert.equal(response.format, 'markdown', command);
-    const [rendered] = telegramMessageParts(response);
-    assert.ok(rendered);
-    assert.deepEqual(lineMessageParts(response), [rendered.text]);
-    assert.ok(rendered.entities, command);
-    const code = rendered.entities
-      .filter(({ type }) => type === 'code')
-      .map(({ offset, length }) =>
-        rendered.text.slice(offset, offset + length),
+for (const locale of ['en', 'zh-TW'] as const) {
+  test(`command usage renders literal commands as code in ${locale}`, async (t) => {
+    const { platform } = await fixture(t, async function* () {}, true, {
+      locale,
+      agentSettings: () => ({ thinking: ['low'], serviceTiers: true }),
+    });
+    const zh = locale === 'zh-TW';
+    const target = zh ? '對象' : 'target';
+    const items = zh ? '項目' : 'items';
+    const message = zh ? '訊息' : 'message';
+    const set = zh ? '貼圖集' : 'set';
+    const commands = [
+      [
+        '/operator help',
+        [
+          '/operator add',
+          '/operator remove',
+          '/operator list',
+          'all',
+          '/operator remove 9176769336',
+          'rules',
+          'approvals',
+          'schedules',
+          '*',
+        ],
+        [
+          `/operator add [--global] [<${target}|all>] <${items}…>`,
+          `/operator remove [--global] [<${target}|all>] [${items}…]`,
+        ],
+      ],
+      ['/trigger unknown', ['/trigger'], ['/trigger [always|mention|off]']],
+      ['/thinking unknown', ['/thinking'], ['/thinking <low|default>']],
+      ['/fast unknown', ['/fast'], ['/fast <on|off|default>']],
+      ['/compact unknown', ['/compact'], []],
+      ['/context unknown', ['/context'], []],
+      ['/stop unknown', ['/stop'], []],
+      ['/btw', ['/btw'], [`/btw <${message}>`]],
+      ['/ask', ['/ask'], [`/ask <${message}>`]],
+      ['/login', ['/login'], ['/login <id>']],
+      ['/preview unknown', ['/preview close'], ['/preview close <id>']],
+      [
+        '/webhook unknown',
+        ['/webhook', '/webhook setup', '/webhook check'],
+        [],
+      ],
+      ['/pair new', ['/pair new'], ['/pair new <adapterId>']],
+      [
+        '/sticker unknown',
+        ['/sticker block', '/sticker unblock'],
+        [`/sticker block <${set}>`, `/sticker unblock <${set}>`],
+      ],
+      ['/add unknown', ['/add'], ['/add <agent|platform> <kind> [--id <id>]']],
+      ['/remove unknown', ['/remove'], ['/remove <platform|agent> <id>']],
+    ] as const;
+    const render = (command: string) => {
+      const response = platform.sent.at(-1)!;
+      assert.equal(response.format, 'markdown', command);
+      const [rendered] = telegramMessageParts(response);
+      assert.ok(rendered?.entities, command);
+      assert.deepEqual(lineMessageParts(response), [rendered.text]);
+      return {
+        text: rendered.text,
+        code: rendered.entities
+          .filter(({ type }) => type === 'code')
+          .map(({ offset, length }) =>
+            rendered.text.slice(offset, offset + length),
+          ),
+      };
+    };
+    for (const [index, [command, expectedCode, forms]] of commands.entries()) {
+      await platform.emit(
+        inbound(`usage-${index}`, command, {
+          chatKind: command.startsWith('/trigger') ? 'group' : 'dm',
+        }),
       );
-    for (const form of forms)
-      assert.ok(
-        code.some((span) => span.startsWith(form)),
-        form,
-      );
-  }
-  await platform.emit(inbound('help-menu', '/help'));
-  assert.equal(platform.sent.at(-1)?.format, undefined);
-  assert.match(
-    platform.sent.at(-1)?.text ?? '',
-    /^\/operator · Manage operator grants$/m,
-  );
-  assert.match(
-    platform.sent.at(-1)?.text ?? '',
-    /^\/trigger · .*\(always, mention, off\)$/m,
-  );
-});
+      const { text, code } = render(command);
+      assert.deepEqual(code, expectedCode, command);
+      for (const form of forms) assert.ok(text.includes(form), form);
+    }
+    await platform.emit(inbound('help-menu', '/help'));
+    const { text, code } = render('/help');
+    assert.match(text, /\/pair new <adapterId>/);
+    assert.match(text, /\/remove <platform\|agent> <id>/);
+    assert.ok(text.includes(`/incognito <${message}>`));
+    assert.ok(code.includes('/pair new'));
+    assert.equal(code.filter((span) => span === '/remove').length, 2);
+    assert.equal(code.filter((span) => span === '/incognito').length, 2);
+    assert.ok(code.every((span) => !/[<[\]]/u.test(span)));
+  });
+}
 
 test('operators can set trigger and stop in scope while their messages retain member trust', async (t) => {
   const started = Promise.withResolvers<AgentRequest>();

@@ -1,7 +1,7 @@
 import type { Config } from '@tsugimori/config';
 import type { RemovalTarget } from '@tsugimori/storage';
 
-import { setupCode as c } from '@tsugimori/plugin-sdk';
+import { setupCode as c, plainSetupText } from '@tsugimori/plugin-sdk';
 
 import type { RemovalPlan } from './removal.ts';
 
@@ -19,7 +19,7 @@ export function removalMessages(locale: Config['locale']) {
         category === 'platform' ? '已設定的平台' : '已設定的代理',
       noRemovable: '沒有可在此移除的項目。',
       removeHint: (category: RemovalTarget['category']) =>
-        `傳送 ${c(`/remove ${category} <id>`)}`,
+        `傳送 ${c(`/remove ${category}`)} <id>`,
       backupStage: '建立備份',
       busy: '已有移除作業正在進行。',
       cancelled: '已取消移除。',
@@ -56,16 +56,14 @@ export function removalMessages(locale: Config['locale']) {
       moved: (path: string, destination: string) =>
         `已移動 ${path} 至備份中的 ${destination}`,
       ownPlatform: '無法從這個平台移除它自己。請從另一個平台或 CLI 執行。',
-      prompt:
-        '請回覆這則訊息 yes 以刪除，其他回覆會取消。10 分鐘後逾時，也可傳送 /cancel。',
-      promptButtons:
-        '按「刪除」或回覆這則訊息 yes 以刪除，按「取消」或其他回覆會取消。10 分鐘後逾時，也可傳送 /cancel。',
+      prompt: `請回覆這則訊息 ${c('yes')} 以刪除，其他回覆會取消。10 分鐘後逾時，也可傳送 ${c('/cancel')}。`,
+      promptButtons: `按「刪除」或回覆這則訊息 ${c('yes')} 以刪除，按「取消」或其他回覆會取消。10 分鐘後逾時，也可傳送 ${c('/cancel')}。`,
       recheck: '重新檢查移除清單',
       saved: (file: string) => `已備份 ${file}`,
       unavailable: '無法產生或完成移除作業。請查看工作區與服務狀態。',
       unknown: (category: string, id: string, ids: string[]) =>
         `找不到${category === 'agent' ? '代理' : '平台'} ${id}。已設定（${ids.length}）：${list(ids)}。`,
-      usage: `用法：${c('/remove <platform|agent> <id>')}`,
+      usage: `用法：${c('/remove')} <platform|agent> <id>`,
     };
   }
   return {
@@ -76,7 +74,7 @@ export function removalMessages(locale: Config['locale']) {
       category === 'platform' ? 'Configured platforms' : 'Configured agents',
     noRemovable: 'There are no instances you can remove here.',
     removeHint: (category: RemovalTarget['category']) =>
-      `Send ${c(`/remove ${category} <id>`)}`,
+      `Send ${c(`/remove ${category}`)} <id>`,
     backupStage: 'Create backup',
     busy: 'A removal is already in progress.',
     cancelled: 'Removal cancelled.',
@@ -115,17 +113,15 @@ export function removalMessages(locale: Config['locale']) {
     moved: (path: string, destination: string) =>
       `Moved ${path} to ${destination} in the backup`,
     ownPlatform: 'Use another platform or the CLI to remove this platform.',
-    prompt:
-      'Reply yes to this message to delete. Any other reply cancels. This prompt expires in 10 minutes. You can also send /cancel.',
-    promptButtons:
-      'Press Delete or reply yes to this message to delete. Cancel or any other reply cancels. This prompt expires in 10 minutes. You can also send /cancel.',
+    prompt: `Reply ${c('yes')} to this message to delete. Any other reply cancels. This prompt expires in 10 minutes. You can also send ${c('/cancel')}.`,
+    promptButtons: `Press Delete or reply ${c('yes')} to this message to delete. Cancel or any other reply cancels. This prompt expires in 10 minutes. You can also send ${c('/cancel')}.`,
     recheck: 'Recheck the removal plan',
     saved: (file: string) => `Backed up ${file}`,
     unavailable:
       'Unable to plan or complete removal. Check the workspace and gateway status.',
     unknown: (category: string, id: string, ids: string[]) =>
       `Unknown ${category} ${id}. Configured IDs (${ids.length}) · ${list(ids)}.`,
-    usage: `Usage: ${c('/remove <platform|agent> <id>')}`,
+    usage: `Usage: ${c('/remove')} <platform|agent> <id>`,
   };
 }
 
@@ -214,7 +210,7 @@ export function formatRemovalPlan(
   );
   if (chat) {
     const m = removalMessages(locale);
-    lines.push('', buttons ? m.promptButtons : m.prompt);
+    lines.push('', plainSetupText(buttons ? m.promptButtons : m.prompt));
   }
   return lines.join('\n');
 }

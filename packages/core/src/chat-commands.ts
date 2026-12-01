@@ -1,5 +1,7 @@
 import type { Config } from '@tsugimori/config';
 
+import { setupCode as c, plainSetupText } from '@tsugimori/plugin-sdk';
+
 const descriptions = {
   add: {
     en: 'Add an agent or platform ([--id <id>])',
@@ -36,13 +38,13 @@ const descriptions = {
   },
   help: { en: 'Show available commands', 'zh-TW': '查看可用指令' },
   incognito: {
-    en: 'Toggle incognito (on or off), or start a thread with /incognito <message>',
-    'zh-TW': '切換無痕模式（on 或 off），或用 /incognito <訊息> 開始無痕串',
+    en: `Toggle incognito (on or off), or start a thread with ${c('/incognito')} <message>`,
+    'zh-TW': `切換無痕模式（on 或 off），或用 ${c('/incognito')} <訊息> 開始無痕串`,
   },
   login: { en: 'Sign in to an agent or platform', 'zh-TW': '登入代理或平台' },
   model: {
-    en: 'Choose a provider and model (default to reset)',
-    'zh-TW': '選擇供應商和模型（default 還原）',
+    en: `Choose a provider and model (${c('default')} to reset)`,
+    'zh-TW': `選擇供應商和模型（${c('default')} 還原）`,
   },
   new: {
     en: 'Start a new conversation',
@@ -53,14 +55,14 @@ const descriptions = {
     'zh-TW': '管理代理操作權限',
   },
   pair: {
-    en: 'Get a new pairing code in DM (/pair new <adapterId>)',
-    'zh-TW': '在私訊取得新配對碼（/pair new <adapterId>）',
+    en: `Get a new pairing code in DM (${c('/pair new')} <adapterId>)`,
+    'zh-TW': `在私訊取得新配對碼（${c('/pair new')} <adapterId>）`,
   },
   preview: { en: 'Close a preview', 'zh-TW': '關閉預覽' },
   previews: { en: 'List open previews', 'zh-TW': '列出開啟中的預覽' },
   remove: {
-    en: 'Remove an instance (/remove <platform|agent> <id>)',
-    'zh-TW': '移除實例（/remove <platform|agent> <id>）',
+    en: `Remove an instance (${c('/remove')} <platform|agent> <id>)`,
+    'zh-TW': `移除實例（${c('/remove')} <platform|agent> <id>）`,
   },
   status: { en: 'Show status', 'zh-TW': '查看狀態' },
   sticker: {
@@ -72,8 +74,8 @@ const descriptions = {
     'zh-TW': '停止此聊天室正在執行的任務',
   },
   thinking: {
-    en: 'Show or set reasoning effort (default to reset)',
-    'zh-TW': '查看或設定推理強度（default 還原）',
+    en: `Show or set reasoning effort (${c('default')} to reset)`,
+    'zh-TW': `查看或設定推理強度（${c('default')} 還原）`,
   },
   trigger: {
     en: 'Show or set group message triggers (always, mention, off)',
@@ -150,10 +152,16 @@ export function parseCommand(
     return { name: name as Command['name'], args: args?.trim() ?? '' };
 }
 
-export function chatCommands(locale: Config['locale']) {
+export function chatCommands(
+  locale: Config['locale'],
+  mode: 'help' | 'menu' = 'menu',
+) {
   const describe = (name: Command['name']) => ({
     name,
-    description: descriptions[name][locale],
+    description:
+      mode === 'help'
+        ? descriptions[name][locale]
+        : plainSetupText(descriptions[name][locale]),
   });
   const names = Object.keys(descriptions) as Command['name'][];
   return {

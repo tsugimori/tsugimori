@@ -2859,7 +2859,7 @@ export class Gateway {
         await send(this.#stickers.command(args, locale));
         break;
       case 'help': {
-        const commands = chatCommands(locale).owner.filter(
+        const commands = chatCommands(locale, 'help').owner.filter(
           ({ name }) =>
             (message.chatKind === 'dm' || name !== 'pair') &&
             (canRunCommand(name, owner, this.#auth.isAllowlisted(chat)) ||
@@ -2867,7 +2867,10 @@ export class Gateway {
         );
         await send(
           commands
-            .map(({ name, description }) => `/${name} · ${description}`)
+            .map(
+              ({ name, description }) =>
+                `${setupCode(`/${name}`)} · ${description}`,
+            )
             .join('\n'),
         );
         break;
