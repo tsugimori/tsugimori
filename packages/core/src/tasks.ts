@@ -1,5 +1,5 @@
 import type { Auth } from '@tsugimori/auth';
-import type { ContextAssembler } from '@tsugimori/context';
+import type { ContextAssembler, ContextRequest } from '@tsugimori/context';
 import type {
   AgentConnector,
   AgentImage,
@@ -58,7 +58,12 @@ import type { PendingContext, TaskInput } from './supplements.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
 
 import { untilAborted } from './abort.ts';
-import { protectTools, runAgent, sessionScope } from './agent-run.ts';
+import {
+  instructionComposition,
+  protectTools,
+  runAgent,
+  sessionScope,
+} from './agent-run.ts';
 import {
   acceptsServiceTier,
   modelThinkingLevels,
@@ -149,6 +154,7 @@ type Work = {
   rerunRequested?: boolean;
   route?: { agentId: string; model: string };
   sessionId?: string;
+  sessionInstructionsHash?: string;
   sessionScopeChatId?: string | null;
   sessionScopeModel?: string;
   sessionValid: boolean;
@@ -1059,16 +1065,12 @@ export class Tasks {
 
       recorder.output(result.text);
 
-      if (!ephemeral && sameIncognitoWindow()) {
-        if (
-          !input.scheduled &&
-          !abort.signal.aborted &&
-          work.sessionValid &&
-          result.sessionId
-        ) {
+      if (!ephemeral && !input.scheduled && sameIncognitoWindow()) {
+        if (!abort.signal.aborted && work.sessionValid && result.sessionId) {
           store.setSession({
             ...chat,
             agentId: selected.agent.id,
+            instructionsHash: result.instructionsHash,
             model: result.scopeModel ?? model,
             sessionId: result.sessionId,
             scopeChatId: result.scopeChatId,
@@ -1106,7 +1108,13 @@ export class Tasks {
               ? 'other'
               : stage,
       );
-      if (ranAgent && !ephemeral && !work.stopExec && sameIncognitoWindow())
+      if (
+        ranAgent &&
+        !ephemeral &&
+        !input.scheduled &&
+        !work.stopExec &&
+        sameIncognitoWindow()
+      )
         store.clearSession(work.chat);
       if (!delivered && !work.stopExec && !(error instanceof DeliveryError))
         finish(abort.signal.aborted ? 'cancelled' : 'failed');
@@ -1603,6 +1611,7 @@ export class Tasks {
     const { incognitoPrompt, incognitoThreadId, sessionCommand } = input;
     const ephemeral =
       sessionCommand !== undefined || incognitoThreadId !== undefined;
+    const tracksSession = !ephemeral && !input.scheduled;
     const btw = sessionCommand?.mode === 'btw';
     const { signal } = abort;
     const approvalPending = work.endForApproval.signal;
@@ -1679,50 +1688,13 @@ export class Tasks {
       work.sourceReruns && work.sessionValid && work.sessionId
         ? {
             sessionId: work.sessionId,
+            instructionsHash: work.sessionInstructionsHash,
             scopeChatId: work.sessionScopeChatId,
             model: work.sessionScopeModel ?? model,
             throughSeq: committedSession?.throughSeq ?? input.seq - 1,
             seenAfter: committedSession?.seenAfter ?? [],
           }
         : committedSession;
-    const compatibleSession =
-      storedSession &&
-      agent.acceptsSession?.(storedSession.sessionId, definitions, web) !==
-        false
-        ? storedSession
-        : undefined;
-    const forkSessionId =
-      btw && agent.supportsSessionFork
-        ? compatibleSession?.sessionId
-        : undefined;
-    const session = ephemeral ? undefined : compatibleSession;
-    if (ephemeral) {
-      recorder.session({ mode: forkSessionId ? 'fork' : 'ephemeral' });
-      work.sideQuestionFallback = btw && !forkSessionId;
-    } else
-      recorder.session(
-        session
-          ? {
-              mode: 'resumed',
-              sessionId: session.sessionId,
-              previousSessionId: session.sessionId,
-            }
-          : {
-              mode: 'new',
-              previousSessionId: previousSession?.sessionId,
-              reason: input.scheduled
-                ? 'scheduled'
-                : storedSession
-                  ? 'connector-rejected-session'
-                  : previousSession
-                    ? 'agent-or-model-changed'
-                    : 'no-session',
-            },
-      );
-    if (!session && !input.scheduled && !ephemeral) store.clearSession(chat);
-    work.sessionId = session?.sessionId;
-    work.sessionScopeChatId = session?.scopeChatId;
-    work.sessionScopeModel = session?.model;
     work.acceptsSupplements = !ephemeral;
     if (
       input.message.albumId &&
@@ -1735,7 +1707,7 @@ export class Tasks {
     const endContext = recorder.timing('contextMs');
     const assembled = await trace
       .span('context.assembled', attrs, async () => {
-        const entries = await context.assembleWithRefs({
+        const contextRequest: ContextRequest = {
           ...chat,
           botIdentity: adapter.botIdentity,
           kind: adapter.kind,
@@ -1753,16 +1725,11 @@ export class Tasks {
           ...(ephemeral && { history: 'none' }),
           incognitoId,
           incognitoThreadId,
-          afterSeq:
-            work.sourceReruns && session
-              ? Math.min(session.throughSeq, input.seq - 1)
-              : (forkSessionId ? compatibleSession : session)?.throughSeq,
-          skipSeq: work.sourceReruns
-            ? session?.seenAfter.filter((seq) => seq !== input.seq)
-            : session?.seenAfter,
-        });
-        if (definitions.some(({ name }) => name === 'schedule.create'))
-          entries.unshift({
+        };
+        const guidance = await context.assembleGuidance(contextRequest);
+        // The gateway enables schedule creation outside chat-wide incognito.
+        if (incognitoId === undefined)
+          guidance.unshift({
             kind: 'system',
             name: 'schedule-style',
             block: {
@@ -1772,6 +1739,89 @@ export class Tasks {
               content: scheduleReplyStyle,
             },
           });
+        const instructions = instructionComposition(
+          guidance.map(({ block }) => block),
+          // Chat rules are session-start context with member trust.
+          tracksSession
+            ? guidance
+                .filter(
+                  ({ kind, block }) =>
+                    kind === 'rule' && block.trust === 'member',
+                )
+                .map(({ block }) => block)
+            : [],
+        );
+        const instructionsChanged =
+          tracksSession &&
+          storedSession !== undefined &&
+          storedSession.instructionsHash !== instructions.instructionsHash;
+        if (instructionsChanged)
+          trace.record('session.reset', {
+            ...attrs,
+            reason: 'instructions_changed',
+            sessionScope: sessionScope(
+              { ...chat, chatId: storedSession.scopeChatId ?? chat.chatId },
+              agent.id,
+              storedSession.model,
+              storedSession.sessionId,
+            ),
+          });
+        const compatibleSession =
+          !instructionsChanged &&
+          storedSession &&
+          agent.acceptsSession?.(storedSession.sessionId, definitions, web) !==
+            false
+            ? storedSession
+            : undefined;
+        const forkSessionId =
+          btw && agent.supportsSessionFork
+            ? compatibleSession?.sessionId
+            : undefined;
+        const session = ephemeral ? undefined : compatibleSession;
+        if (ephemeral) {
+          recorder.session({ mode: forkSessionId ? 'fork' : 'ephemeral' });
+          work.sideQuestionFallback = btw && !forkSessionId;
+        } else
+          recorder.session(
+            session
+              ? {
+                  mode: 'resumed',
+                  sessionId: session.sessionId,
+                  previousSessionId: session.sessionId,
+                }
+              : {
+                  mode: 'new',
+                  previousSessionId:
+                    storedSession?.sessionId ?? previousSession?.sessionId,
+                  reason: input.scheduled
+                    ? 'scheduled'
+                    : instructionsChanged
+                      ? 'instructions-changed'
+                      : storedSession
+                        ? 'connector-rejected-session'
+                        : previousSession
+                          ? 'agent-or-model-changed'
+                          : 'no-session',
+                },
+          );
+        if (!session && tracksSession) store.clearSession(chat);
+        work.sessionId = session?.sessionId;
+        work.sessionInstructionsHash = instructions.instructionsHash;
+        work.sessionScopeChatId = session?.scopeChatId;
+        work.sessionScopeModel = session?.model;
+        const entries = await context.assembleWithRefs(
+          {
+            ...contextRequest,
+            afterSeq:
+              work.sourceReruns && session
+                ? Math.min(session.throughSeq, input.seq - 1)
+                : (forkSessionId ? compatibleSession : session)?.throughSeq,
+            skipSeq: work.sourceReruns
+              ? session?.seenAfter.filter((seq) => seq !== input.seq)
+              : session?.seenAfter,
+          },
+          guidance,
+        );
         if (input.scheduled && !input.scheduled.allowTextMentions)
           entries.push({
             kind: 'new',
@@ -1850,6 +1900,9 @@ export class Tasks {
         await prepareWorkspace(workdir, !runtime.disabled('workspace.record'));
         return {
           blocks: entries.map(({ block }) => block),
+          forkSessionId,
+          instructions,
+          instructionsChanged,
           newMessages: new Set(
             entries
               .filter(
@@ -1864,12 +1917,14 @@ export class Tasks {
                 entry.kind === 'new' || (session && entry.kind === 'history'),
             )
             .map(({ block }) => block),
+          session,
           sourceRevision: source?.kind === 'new' ? (source.revision ?? 0) : 0,
           workdir,
         };
       })
       .finally(endContext);
 
+    const { forkSessionId, instructions, session } = assembled;
     let blocks = assembled.blocks;
     let newMessages = assembled.newMessages;
     let sessionId = session?.sessionId;
@@ -2060,6 +2115,7 @@ export class Tasks {
       const endAgent = recorder.timing('agentMs');
       try {
         work.progress.stage = 'agent';
+        const instructionsChanged = firstPass && assembled.instructionsChanged;
         if (firstPass) {
           signal.throwIfAborted();
           markSourceDelivered(initialContext);
@@ -2073,6 +2129,8 @@ export class Tasks {
             approvalPending,
             newMessages,
             incognito: incognitoId !== undefined,
+            instructions,
+            instructionsChanged: instructionsChanged || undefined,
             waitForClose: () => work.stopExec !== undefined,
             onCommentary:
               sendAllowed && canShowProgress(adapter)
@@ -2084,18 +2142,17 @@ export class Tasks {
                 : undefined,
             scopeModel:
               sessionId === session?.sessionId ? session?.model : undefined,
-            onSession:
-              input.scheduled || ephemeral
-                ? undefined
-                : (sessionId) => {
-                    work.sessionId = sessionId;
-                    work.sessionScopeChatId =
-                      sessionId === session?.sessionId
-                        ? session?.scopeChatId
-                        : undefined;
-                    work.sessionScopeModel =
-                      sessionId === session?.sessionId ? session?.model : model;
-                  },
+            onSession: !tracksSession
+              ? undefined
+              : (sessionId) => {
+                  work.sessionId = sessionId;
+                  work.sessionScopeChatId =
+                    sessionId === session?.sessionId
+                      ? session?.scopeChatId
+                      : undefined;
+                  work.sessionScopeModel =
+                    sessionId === session?.sessionId ? session?.model : model;
+                },
           },
           agent,
           {
@@ -2192,6 +2249,7 @@ export class Tasks {
     ].filter((seq) => seq > input.seq);
     return {
       text: answers.join('\n\n'),
+      instructionsHash: instructions.instructionsHash,
       sessionId,
       scopeChatId:
         sessionId === session?.sessionId ? session?.scopeChatId : undefined,

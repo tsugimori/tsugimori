@@ -3528,8 +3528,15 @@ export class SqliteStore implements Store {
         scopeChatId: session.scopeChatId ?? session.chatId,
       };
     }
-    const { agentId, model, sessionId, throughSeq, seenAfter, scopeChatId } =
-      session;
+    const {
+      agentId,
+      instructionsHash,
+      model,
+      sessionId,
+      throughSeq,
+      seenAfter,
+      scopeChatId,
+    } = session;
     this.#db.transaction((tx) => {
       tx.insert(agentSessions)
         .values(session)
@@ -3541,6 +3548,7 @@ export class SqliteStore implements Store {
             agentSessions.model,
           ],
           set: {
+            instructionsHash,
             sessionId,
             throughSeq,
             seenAfter,

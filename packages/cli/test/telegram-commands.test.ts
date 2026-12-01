@@ -443,6 +443,7 @@ test(
     store.setSession({
       ...old,
       agentId: 'agent',
+      instructionsHash: 'fixture-hash',
       model: 'model',
       sessionId: 'session',
       seenAfter: [],

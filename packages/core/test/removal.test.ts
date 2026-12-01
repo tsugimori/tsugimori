@@ -229,6 +229,7 @@ function seedSession(store: SqliteStore, ref: ChatRef, agentId: string) {
   store.setSession({
     ...ref,
     agentId,
+    instructionsHash: 'fixture-hash',
     model: 'default',
     sessionId: agentId,
     throughSeq: 1,

@@ -160,6 +160,7 @@ export const agentSessions = sqliteTable(
     scopeChatId: text('scope_chat_id'),
     throughSeq: integer('through_seq').notNull(),
     seenAfter: text('seen_after', { mode: 'json' }).$type<number[]>().notNull(),
+    instructionsHash: text('instructions_hash'),
   },
   (table) => [
     primaryKey({

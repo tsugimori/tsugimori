@@ -152,6 +152,7 @@ export interface PromptSessionRecord extends ChatRef {
 
 export interface AgentSession extends ChatRef {
   agentId: string;
+  instructionsHash: string | null;
   /** The model at session creation, which keeps the session scope stable. */
   model: string;
   scopeChatId?: string | null;

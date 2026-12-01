@@ -61,6 +61,17 @@ interface ContextDependencies {
   workspace: string;
 }
 
+type GuidanceRequest = Pick<
+  ContextRequest,
+  | keyof ChatRef
+  | 'botIdentity'
+  | 'incognitoId'
+  | 'kind'
+  | 'locale'
+  | 'readsEveryMessage'
+  | 'richText'
+>;
+
 export function pathId(id: string) {
   if (id === '.') return '%2E';
   if (id === '..') return '%2E%2E';
@@ -252,10 +263,9 @@ export class ContextAssembler {
     return (await this.assembleWithRefs(request)).map(({ block }) => block);
   }
 
-  async assembleWithRefs(request: ContextRequest) {
+  async assembleGuidance(request: GuidanceRequest) {
     const entries: AssembledEntry[] = [];
     const { incognitoId, locale } = request;
-    let afterSummarySeq: number | undefined;
     entries.push(
       {
         kind: 'system',
@@ -286,6 +296,21 @@ export class ContextAssembler {
         block: teamsMentionBlock,
       });
     entries.push(...(await this.#loadRules(request)));
+    return entries;
+  }
+
+  async assembleWithRefs(
+    request: ContextRequest,
+    guidance?: readonly AssembledEntry[],
+  ) {
+    const entries = (guidance ?? (await this.assembleGuidance(request))).filter(
+      (entry) =>
+        request.afterSeq === undefined ||
+        entry.kind !== 'rule' ||
+        entry.block.trust !== 'member',
+    );
+    const { incognitoId } = request;
+    let afterSummarySeq: number | undefined;
     if (request.afterSeq === undefined) {
       const summary =
         request.history === 'none' || incognitoId !== undefined
@@ -358,7 +383,7 @@ export class ContextAssembler {
     return entries;
   }
 
-  async #loadRules(request: ContextRequest) {
+  async #loadRules(request: GuidanceRequest) {
     const workspace = await realpath(this.#workspace);
     const chatRules = join(
       workspace,
@@ -385,7 +410,7 @@ export class ContextAssembler {
           block: guidelineFileBlock(path, content),
         });
     }
-    if (request.afterSeq === undefined && (await existsAtPath(chatRules))) {
+    if (await existsAtPath(chatRules)) {
       const entries = await readdir(chatRules, { withFileTypes: true }).catch(
         (error: unknown) => {
           if (!isMissing(error)) throw error;

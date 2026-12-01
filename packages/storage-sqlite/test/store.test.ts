@@ -102,6 +102,7 @@ test('group migration carries over the open incognito window and clears the acti
   store.setSession({
     ...current,
     agentId: 'agent',
+    instructionsHash: 'fixture-hash',
     model: 'model',
     seenAfter: [],
     sessionId: 'unrestricted',
@@ -366,6 +367,7 @@ test('backfills state for group upgrades already recorded before chat continuity
     store.setSession({
       ...old,
       agentId: 'agent',
+      instructionsHash: 'fixture-hash',
       model: 'model',
       sessionId: 'id',
       throughSeq: 1,
@@ -426,7 +428,10 @@ test('migrates existing tasks, raw JSON and the current summary, then stores new
       migrationsFolder: legacyMigrations,
     });
     legacy.exec(`
-      INSERT INTO chats (adapter_id, chat_id, kind) VALUES ('adapter', 'chat', 'dm');
+      INSERT INTO chats (adapter_id, chat_id, kind, session_agent_id, session_model)
+        VALUES ('adapter', 'chat', 'dm', 'agent', 'model');
+      INSERT INTO agent_sessions (adapter_id, chat_id, agent_id, model, session_id, through_seq, seen_after)
+        VALUES ('adapter', 'chat', 'agent', 'model', 'old-session', 1, '[]');
       INSERT INTO messages (adapter_id, chat_id, message_id, direction, text, raw)
         VALUES ('adapter', 'chat', 'old', 'inbound', 'Legacy text', '{"legacy":true}');
       INSERT INTO chat_summaries (adapter_id, chat_id, revision, text, through_seq, updated_at)
@@ -440,6 +445,8 @@ test('migrates existing tasks, raw JSON and the current summary, then stores new
   const ref = { adapterId: 'adapter', chatId: 'chat' };
   const store = new SqliteStore(path);
   t.after(() => store.close());
+  assert.equal(store.getSession(ref, 'agent')?.sessionId, 'old-session');
+  assert.equal(store.getSession(ref, 'agent')?.instructionsHash, null);
   assert.equal(store.getTask('old-task')?.status, 'completed');
   assert.equal(store.getTaskExecution('old-task'), undefined);
   assert.deepEqual(store.messageRaw(ref, 1), { legacy: true });

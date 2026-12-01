@@ -16,6 +16,7 @@ import type { Tracer } from '@tsugimori/trace';
 
 import {
   agentWebPolicy,
+  renderContextLine,
   renderStableInstructions,
   webFetchToolName,
 } from '@tsugimori/plugin-sdk';
@@ -32,6 +33,8 @@ import { describeStickerError, describeTaskError } from './errors.ts';
 interface AgentRunDependencies {
   approvalPending?: AbortSignal;
   incognito?: boolean;
+  instructions?: ReturnType<typeof instructionComposition>;
+  instructionsChanged?: boolean;
   log: Logger;
   newMessages?: ReadonlySet<ContextBlock>;
   /** Text the model wrote right before it started a tool call. */
@@ -70,6 +73,22 @@ function promptHash(value: string) {
   return createHash('sha256').update(value).digest('hex').slice(0, 16);
 }
 
+export function instructionComposition(
+  context: readonly ContextBlock[],
+  chatRules: readonly ContextBlock[] = [],
+) {
+  const instructions = [
+    renderStableInstructions(context),
+    ...chatRules.map(renderContextLine),
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return {
+    instructionsChars: instructions.length,
+    instructionsHash: promptHash(instructions),
+  };
+}
+
 export function toolComposition(
   tools: readonly Pick<ToolDefinition, 'name' | 'description' | 'schema'>[],
 ) {
@@ -90,8 +109,8 @@ export function toolComposition(
 function promptComposition(
   request: AgentRequest,
   newMessages: AgentRunDependencies['newMessages'],
+  instructions = instructionComposition(request.context),
 ) {
-  const instructions = renderStableInstructions(request.context);
   let summaryChars = 0;
   let historyChars = 0;
   let newChars = 0;
@@ -105,8 +124,7 @@ function promptComposition(
   return {
     resumed: Boolean(request.resumeSessionId),
     ...toolComposition(request.tools),
-    instructionsChars: instructions.length,
-    instructionsHash: promptHash(instructions),
+    ...instructions,
     summaryChars,
     historyChars,
     newChars,
@@ -118,6 +136,8 @@ export async function runAgent(
   {
     approvalPending,
     incognito,
+    instructions,
+    instructionsChanged,
     trace,
     log,
     newMessages,
@@ -168,7 +188,7 @@ export async function runAgent(
     !ephemeral && request.resumeSessionId
       ? scope(request.resumeSessionId)
       : null;
-  const prompt = promptComposition(request, newMessages);
+  const prompt = promptComposition(request, newMessages, instructions);
   const previous = activeScope
     ? trace.latestSessionSpan(activeScope, 'run')?.attrs
     : undefined;
@@ -200,10 +220,12 @@ export async function runAgent(
     ...(typeof previous?.toolsHash === 'string' && {
       toolsChanged: previous.toolsHash !== prompt.toolsHash,
     }),
-    ...(typeof previous?.instructionsHash === 'string' && {
-      instructionsChanged:
-        previous.instructionsHash !== prompt.instructionsHash,
-    }),
+    ...(instructionsChanged !== undefined
+      ? { instructionsChanged }
+      : typeof previous?.instructionsHash === 'string' && {
+          instructionsChanged:
+            previous.instructionsHash !== prompt.instructionsHash,
+        }),
     sessionMode: request.forkSessionId
       ? 'fork'
       : ephemeral

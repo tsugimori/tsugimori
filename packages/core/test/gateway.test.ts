@@ -641,6 +641,198 @@ test('/new clears the active session and ignores trailing text', async (t) => {
   );
 });
 
+test('ordinary turns reuse the session as messages, summaries, and tools change', async (t) => {
+  const requests: AgentRequest[] = [];
+  const { gateway, platform, store, trace } = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      if (!request.resumeSessionId)
+        yield { type: 'sessionId', sessionId: 'native' };
+      yield { type: 'text.final', text: 'reply' };
+    },
+  );
+  await platform.emit(inbound('first', 'First prompt', { at: 1000 }));
+  await gateway.idle();
+  const original = store.getSession(chat, 'test');
+  assert.ok(original?.instructionsHash);
+  assert.ok(
+    store.saveSummary({
+      ...store.beginSummary(chat),
+      throughSeq: original.throughSeq,
+      text: 'Updated summary',
+    }),
+  );
+  platform.platform.tools = () => [
+    {
+      name: 'test.extra',
+      description: 'A tool added between turns',
+      schema: { type: 'object' },
+      run: async () => 'ok',
+    },
+  ];
+  await platform.emit(inbound('second', 'Different prompt', { at: 2000 }));
+  await gateway.idle();
+
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1]?.resumeSessionId, original.sessionId);
+  assert.ok(requests[1]?.tools.some(({ name }) => name === 'test.extra'));
+  assert.equal(
+    store.getSession(chat, 'test')?.instructionsHash,
+    original.instructionsHash,
+  );
+  assert.equal(
+    store.getSession(chat, 'test')?.throughSeq,
+    store.getMessage(chat, 'second')?.seq,
+  );
+  const runs = trace.recent.filter(({ name }) => name === 'agent.run');
+  assert.equal(runs.at(-1)?.attrs.instructionsChanged, false);
+  assert.equal(runs.at(-1)?.attrs.toolsChanged, true);
+  assert.ok(!trace.recent.some(({ name }) => name === 'session.reset'));
+});
+
+test('changes to AGENTS.md and chat rules start a fresh session with summary and history', async (t) => {
+  const requests: AgentRequest[] = [];
+  const { gateway, path, platform, store, trace } = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      yield { type: 'sessionId', sessionId: `native-${requests.length}` };
+      yield { type: 'text.final', text: 'reply' };
+    },
+    true,
+    { supportsSessionFork: true },
+  );
+  const workspace = dirname(path);
+  const agentsPath = join(workspace, 'AGENTS.md');
+  await writeFile(agentsPath, 'Original instructions');
+  await platform.emit(inbound('first', 'Summarized message'));
+  await gateway.idle();
+  assert.ok(
+    store.saveSummary({
+      ...store.beginSummary(chat),
+      throughSeq: store.getMessage(chat, 'first')!.seq,
+      text: 'Rolling summary',
+    }),
+  );
+  const parent = store.getSession(chat, 'test');
+  assert.ok(parent?.instructionsHash);
+  await writeFile(agentsPath, 'Updated instructions');
+  await platform.emit(inbound('side', '/btw Side question'));
+  await gateway.idle();
+  assert.equal(requests[1]?.forkSessionId, parent.sessionId);
+  assert.deepEqual(store.getSession(chat, 'test'), parent);
+  assert.ok(!trace.recent.some(({ name }) => name === 'session.reset'));
+
+  const sentBefore = platform.sent.length;
+  await platform.emit(inbound('after-edit', 'Next message'));
+  await gateway.idle();
+  const fresh = requests[2];
+  assert.ok(fresh);
+  assert.equal(fresh.resumeSessionId, undefined);
+  assert.ok(
+    fresh.context.some(
+      ({ content }) => content === '--- AGENTS.md ---\nUpdated instructions',
+    ),
+  );
+  assert.ok(
+    fresh.context.some(
+      ({ source, content }) =>
+        source === 'summary' && content === 'Rolling summary',
+    ),
+  );
+  assert.ok(
+    fresh.context.some(
+      ({ source, content }) => source === 'message' && content === 'reply',
+    ),
+  );
+  assert.deepEqual(
+    platform.sent.slice(sentBefore).map(({ text }) => text),
+    ['reply'],
+  );
+  const updated = store.getSession(chat, 'test');
+  assert.equal(updated?.sessionId, 'native-3');
+  assert.notEqual(updated?.instructionsHash, parent.instructionsHash);
+  assert.deepEqual(
+    trace.recent.find(({ name }) => name === 'session.reset')?.attrs,
+    {
+      ...chat,
+      taskId: store.listChatTasks(chat)[0]?.id,
+      reason: 'instructions_changed',
+      sessionScope: sessionScope(chat, 'test', parent.model, parent.sessionId),
+    },
+  );
+  assert.equal(
+    trace.recent.filter(({ name }) => name === 'agent.run').at(-1)?.attrs
+      .instructionsChanged,
+    true,
+  );
+
+  const rules = join(workspace, 'chats', adapterId, chat.chatId, 'rules');
+  await mkdir(rules, { recursive: true });
+  await writeFile(join(rules, 'style.md'), 'Chat instructions');
+  await platform.emit(inbound('after-rule', 'Another message'));
+  await gateway.idle();
+  assert.equal(requests[3]?.resumeSessionId, undefined);
+  assert.ok(
+    requests[3]?.context.some(
+      ({ source, trust, content }) =>
+        source === 'rule' &&
+        trust === 'member' &&
+        content.endsWith('Chat instructions'),
+    ),
+  );
+  assert.notEqual(
+    store.getSession(chat, 'test')?.instructionsHash,
+    updated?.instructionsHash,
+  );
+  await platform.emit(inbound('following-rule', 'Continue'));
+  await gateway.idle();
+  assert.equal(requests[4]?.resumeSessionId, 'native-4');
+  assert.equal(
+    trace.recent.filter(({ name }) => name === 'session.reset').length,
+    2,
+  );
+});
+
+test('sessions without an instruction hash start fresh once', async (t) => {
+  const requests: AgentRequest[] = [];
+  const { gateway, platform, store, trace } = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      if (!request.resumeSessionId)
+        yield { type: 'sessionId', sessionId: 'replacement' };
+      yield { type: 'text.final', text: 'reply' };
+    },
+  );
+  await platform.emit(
+    inbound('previous', 'Existing conversation', { userId: 'member' }),
+  );
+  store.setSession({
+    ...chat,
+    agentId: 'test',
+    model: 'first',
+    instructionsHash: null,
+    sessionId: 'legacy',
+    seenAfter: [],
+    throughSeq: store.getMessage(chat, 'previous')!.seq,
+  });
+  await platform.emit(inbound('first', 'First turn after upgrading'));
+  await gateway.idle();
+  assert.equal(requests[0]?.resumeSessionId, undefined);
+  assert.ok(store.getSession(chat, 'test')?.instructionsHash);
+  await platform.emit(inbound('second', 'Another turn'));
+  await gateway.idle();
+  assert.equal(requests[1]?.resumeSessionId, 'replacement');
+  assert.deepEqual(
+    trace.recent
+      .filter(({ name }) => name === 'session.reset')
+      .map(({ attrs }) => attrs.reason),
+    ['instructions_changed'],
+  );
+});
+
 test('passes the workspace reply language to the agent and records it', async (t) => {
   const requests: AgentRequest[] = [];
   const { gateway, platform, store } = await fixture(
@@ -11795,8 +11987,11 @@ test(
       if (!message) return;
       if (message.content.startsWith('[Scheduled task]')) {
         scheduled.push(request.context);
+        assert.equal(request.resumeSessionId, undefined);
+        yield { type: 'sessionId', sessionId: 'scheduled-session' };
         yield { type: 'text.final', text: 'Scheduled reply' };
       } else if (message.content.startsWith('edit ')) {
+        yield { type: 'sessionId', sessionId: 'chat-session' };
         const id = message.content.slice('edit '.length);
         await request.tools
           .find(({ name }) => name === 'schedule.update')!
@@ -11872,10 +12067,15 @@ test(
     );
     assert.equal(f.store.getSchedule(original.id)?.status, 'paused');
     assert.equal(f.store.getSchedule(second.id)?.status, 'active');
+    const session = f.store.getSession(chat, 'test');
+    assert.equal(session?.sessionId, 'chat-session');
+    await writeFile(join(dirname(f.path), 'AGENTS.md'), 'Updated instructions');
     now = at;
     t.mock.timers.tick(1_000);
     await until(t, () => scheduled.length > 0);
     await f.gateway.idle();
+    assert.deepEqual(f.store.getSession(chat, 'test'), session);
+    assert.ok(!f.trace.recent.some(({ name }) => name === 'session.reset'));
     assert.ok(
       scheduled[0]?.some(
         ({ content, scope, source, trust }) =>
