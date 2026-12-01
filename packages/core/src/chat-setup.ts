@@ -240,11 +240,15 @@ export class ChatSetup {
         throw new SetupError(m.changedOwner);
       return current;
     };
-    const show = async (text: string) => {
+    const show = async (text: string, options?: { code?: string }) => {
       const current = platform();
-      await current.send(
-        choiceReply(current, reply(message, text), replyChoice),
-      );
+      const outbound = options?.code
+        ? {
+            ...reply(message, `${text}\n\`\`\`\n${options.code}\n\`\`\``),
+            format: 'markdown' as const,
+          }
+        : reply(message, text);
+      await current.send(choiceReply(current, outbound, replyChoice));
     };
     if (this.#running) return false;
     const origin = conversationId(message);

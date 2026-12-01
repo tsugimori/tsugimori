@@ -138,8 +138,8 @@ export function terminalIO() {
     signal: abort.signal,
     cancelSignal: cancel.signal,
     secretInput: 'terminal',
-    show: async (text) => {
-      console.log(text);
+    show: async (text, options) => {
+      console.log(options?.code ? `${text}\n${options.code}` : text);
     },
     async prompt({ secret, text }) {
       if (secret && !isTerminal)

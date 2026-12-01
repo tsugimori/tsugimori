@@ -121,8 +121,8 @@ test('setup shows only the verification URL and user code and saves a confirmed 
     testTurn: async () => assert.fail('unexpected test turn'),
     writeEnv: async () => assert.fail('unexpected environment write'),
     signal: AbortSignal.timeout(2000),
-    show: async (text: string) => {
-      shown.push(text);
+    show: async (text: string, options?: { code?: string }) => {
+      shown.push(`${text} [${options?.code}]`);
     },
     prompt: async ({ text, choices }) => {
       assert.deepEqual(
@@ -155,8 +155,8 @@ test('setup shows only the verification URL and user code and saves a confirmed 
     /Teams Fixture \(8:live:\.cid\.fixture\).*from 8:old/,
   );
   assert.deepEqual(shown, [
-    'Open https://login.microsoft.com/device and enter code FIXTURE.',
-    'Open https://login.microsoft.com/device and enter code FIXTURE.',
+    'Open https://login.microsoft.com/device and enter this code: [FIXTURE]',
+    'Open https://login.microsoft.com/device and enter this code: [FIXTURE]',
   ]);
   assert.deepEqual(waits, [5000, 5000, 10000, 5000, 5000, 10000]);
   assert.deepEqual(recorded, [credentialName]);

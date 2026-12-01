@@ -75,8 +75,9 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
         (url, code) =>
           ctx.show(
             zh
-              ? `請開啟 ${url.href} 並輸入代碼 ${code}。`
-              : `Open ${url.href} and enter code ${code}.`,
+              ? `請開啟 ${url.href} 並輸入以下代碼：`
+              : `Open ${url.href} and enter this code:`,
+            { code },
           ),
         signal,
       );

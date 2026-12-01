@@ -41,7 +41,7 @@ export interface SetupIO {
   originAdapterId?: string;
   prompt(options: SetupPrompt, progress: string): Promise<string>;
   secretInput?: 'terminal';
-  show(text: string): Promise<void>;
+  show(text: string, options?: { code?: string }): Promise<void>;
   signal: AbortSignal;
   waitForAttach?(id: string): Promise<void>;
   waitForDetach?(id: string, category: 'agent' | 'platform'): Promise<void>;
@@ -450,8 +450,10 @@ export class GuidedSetup {
       for (const step of steps.slice(run.step)) {
         const current = await snapshot();
         const progress = m.progress(nameOffset + run.step + 1, plan.length);
-        const show = (text: string) =>
-          untilAborted(signal, () => io.show(m.stepMessage(progress, text)));
+        const show = (text: string, options?: { code?: string }) =>
+          untilAborted(signal, () =>
+            io.show(m.stepMessage(progress, text), options),
+          );
         await show(
           (locale === 'zh-TW' && step.localized?.[locale]) || step.title,
         );

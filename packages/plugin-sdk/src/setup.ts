@@ -100,7 +100,11 @@ export interface SetupContext extends CheckContext {
   /** Report a credential saved by an external login command. Pass its name only. */
   recordCredential(name: string): void;
   runCheck(id: string): Promise<CheckItem>;
-  show(text: string): Promise<void>;
+  /**
+   * Show a status line. Pass a value the user must copy (device codes) as `code`
+   * so chat platforms render it in a code block.
+   */
+  show(text: string, options?: { code?: string }): Promise<void>;
   signal: AbortSignal;
   testTurn(): Promise<void>;
   writeConfig(patch: SetupPatch): void;

@@ -640,8 +640,8 @@ test('Codex add confirms the device-login account and /login runs only the login
   const answers = ['no', 'yes', 'yes'];
   const io = {
     signal: AbortSignal.timeout(10_000),
-    show: async (text: string) => {
-      seen.push(text);
+    show: async (text: string, options?: { code?: string }) => {
+      seen.push(options?.code ? `${text} ${options.code}` : text);
     },
     prompt: async ({ text }: { text: string }) => {
       assert.match(text, /test@example\.test/);
