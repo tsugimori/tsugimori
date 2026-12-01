@@ -41,6 +41,8 @@ export function messageParts(
       text,
       new Map(),
       message.parseTextMentions !== false,
+      true,
+      { tables: 'bullets' },
     );
     let end = 0;
     let plain = '';

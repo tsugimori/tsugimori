@@ -1167,6 +1167,26 @@ test('splits into UTF-16-safe batches, returns every part, and uses plain text f
   );
 });
 
+test('sends Markdown tables as titles and bullets with link URLs', async (t) => {
+  const f = await fixture(t);
+  await f.adapter.send({
+    chatId: userId,
+    format: 'markdown',
+    text: [
+      '| Project | Status | Reference |',
+      '| --- | --- | --- |',
+      '| **Launch** | **Ready** | [Docs](https://example.org) |',
+    ].join('\n'),
+  });
+  const push = f.api.calls.find(({ path }) => path.endsWith('/push'));
+  assert.deepEqual(push?.body?.messages, [
+    {
+      type: 'text',
+      text: 'Launch\n• Status: Ready\n• Reference: Docs (https://example.org)',
+    },
+  ]);
+});
+
 test('exposes rate limits and records already sent parts on ambiguous network failure', async (t) => {
   let count = 0;
   const f = await fixture(
