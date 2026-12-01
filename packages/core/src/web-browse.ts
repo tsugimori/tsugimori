@@ -251,6 +251,7 @@ async function readBrowserPage(source: URL, wait: number, signal: AbortSignal) {
     signal.throwIfAborted();
     server = await chromium.launchServer({
       args: [
+        '--disable-blink-features=AutomationControlled',
         '--disable-quic',
         '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
@@ -266,7 +267,8 @@ async function readBrowserPage(source: URL, wait: number, signal: AbortSignal) {
       timeout: 5_000,
     });
     const initialTarget = browserPostTarget(source);
-    const context = await browserProfileFor(source).open(browser);
+    const session = await browserProfileFor(source).open(browser);
+    const { context } = session;
     await context.route('**/*', async (route) => {
       const request = route.request();
       try {
@@ -283,7 +285,7 @@ async function readBrowserPage(source: URL, wait: number, signal: AbortSignal) {
       await route.continue().catch(() => {});
     });
     await context.routeWebSocket('**/*', (socket) => socket.close());
-    const page = await context.newPage();
+    const page = await session.newPage();
     let status: number | null = null;
     try {
       const response = await page.goto(source.href, {
