@@ -13,6 +13,7 @@ import {
   messageAlbumLookup,
   messageContext,
   privateGuidelineBlock,
+  replyLanguageBlocks,
   teamsMentionBlock,
   telegramTableBlocks,
 } from '@tsugimori/context';
@@ -129,6 +130,14 @@ export async function reconstructContext(
           'private-guidelines': {
             title: 'System guidelines',
             text: privateGuidelineBlock.content,
+          },
+          'reply-language-en': {
+            title: 'Reply language',
+            text: replyLanguageBlocks['reply-language-en'].content,
+          },
+          'reply-language-zh-TW': {
+            title: 'Reply language',
+            text: replyLanguageBlocks['reply-language-zh-TW'].content,
           },
           'schedule-style': {
             title: 'Scheduled reply style',

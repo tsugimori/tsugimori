@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
+import { messageParts as lineMessageParts } from '../../../plugins/platform-line/src/message-text.ts';
 import { formatRemovalPlan, Gateway, PluginRegistry } from '../src/index.ts';
 
 async function workspaceFixture(
@@ -62,9 +63,18 @@ async function workspaceFixture(
           inbox.delete(id);
           stopped.push(id);
         },
-        async send({ text, buttons }) {
+        async send(message) {
           const messageId = 'bot-' + (sent.length + 1);
-          sent.push({ adapterId: id, id: messageId, text, buttons });
+          const text =
+            menu === 'line'
+              ? lineMessageParts(message).join('\n')
+              : message.text;
+          sent.push({
+            adapterId: id,
+            id: messageId,
+            text,
+            buttons: message.buttons,
+          });
           return { messageId };
         },
       }),

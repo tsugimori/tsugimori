@@ -2,15 +2,30 @@ import type { Config } from '@tsugimori/config';
 import type {
   ChatRef,
   InboundMessage,
+  OutboundMessage,
   PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
+import type { Store } from '@tsugimori/storage';
+
+import { setupCode as c, chatSetupText } from '@tsugimori/plugin-sdk';
 
 import type { ChatChoices } from './chat-choices.ts';
 import type { Operators, OperatorTarget } from './operators.ts';
 
 import { supportsChoices } from './chat-choices.ts';
-import { guardedOperatorItems, parseOperatorItems } from './operators.ts';
+import {
+  guardedOperatorItems,
+  isOperatorItem,
+  parseOperatorItems,
+} from './operators.ts';
 import { reply } from './tasks.ts';
+
+const usage = (target: string, items: string) =>
+  [
+    c(`/operator add [--global] [<${target}|all>] <${items}…>`),
+    c(`/operator remove [--global] [<${target}|all>] [${items}…]`),
+    c('/operator list'),
+  ].join('\n');
 
 const messages = {
   en: {
@@ -19,36 +34,51 @@ const messages = {
       'This grant requires confirmation on a platform with choice buttons.',
     confirm: 'Confirm access',
     guard: (items: string) => `Confirm granting access to ${items}.`,
-    invalid: 'Invalid target or grant items.',
+    invalidTarget: 'A valid target is required.',
+    invalidUsername:
+      'That username does not identify exactly one user in this chat.',
+    invalidItems: 'Invalid grant items or scope options.',
+    ineligible: 'The owner and Telegram service account cannot receive grants.',
+    invalidGlobal: `The ${c('all')} target applies only to this chat.`,
     list: (chat: string, global: string) =>
       `This chat\n${chat}\n\nAll chats\n${global}`,
     none: 'No grants.',
+    missing: 'No matching grant in the selected scope.',
     saved: 'Operator grants saved.',
-    usage:
-      '/operator add [--global] <user ID|all> <items…>\n/operator remove [--global] <user ID|all> [items…]\n/operator list',
+    targets: `Use a native user ID, @ followed by a numeric ID, a name mention, a name and ID copied from the list, @username unique in this chat, or ${c('all')} for this chat. You can also reply to a message and omit the target.\nFor example, use ${c('/operator remove 9176769336')}.`,
+    items: `Use ${c('rules')} for chat rules and skills, ${c('approvals')} for approval buttons, ${c('schedules')} for schedules, a delegable command, or ${c('*')} for all items.`,
+    usage: usage('target', 'items'),
   },
   'zh-TW': {
     all: '此聊天室的所有成員',
     unavailable: '此授權需要在支援選擇按鈕的平台上確認。',
     confirm: '確認開放',
     guard: (items: string) => `請確認開放以下權限：${items}。`,
-    invalid: '授權對象或項目無效。',
+    invalidTarget: '請指定有效的授權對象。',
+    invalidUsername: '這個使用者名稱在此聊天室找不到唯一對應的使用者。',
+    invalidItems: '授權項目或範圍選項無效。',
+    ineligible: '主人和 Telegram 服務帳號無法接受授權。',
+    invalidGlobal: `${c('all')} 只能用於此聊天室的授權。`,
     list: (chat: string, global: string) =>
       `此聊天室\n${chat}\n\n所有聊天室\n${global}`,
     none: '沒有授權。',
+    missing: '指定範圍內沒有符合的授權。',
     saved: '已儲存代理操作權限。',
-    usage:
-      '/operator add [--global] <使用者 ID|all> <項目…>\n/operator remove [--global] <使用者 ID|all> [項目…]\n/operator list',
+    targets: `可使用平台使用者 ID、@ 加數字 ID、姓名提及、從清單複製的姓名與 ID、在此聊天室有唯一對應的 @使用者名稱，或以 ${c('all')} 指定此聊天室的所有成員。也可以回覆訊息並省略對象。\n例如可使用 ${c('/operator remove 9176769336')}。`,
+    items: `${c('rules')} 可編輯聊天室規則與技能，${c('approvals')} 可使用核准按鈕，${c('schedules')} 可管理排程。也可指定可授權的指令，或用 ${c('*')} 指定所有項目。`,
+    usage: usage('對象', '項目'),
   },
 };
 
 interface Dependencies {
   authorized(): boolean;
+  beforeChange(): void;
   changed(): void;
   choices: ChatChoices;
-  deliver(message: ReturnType<typeof reply>): Promise<{ messageId: string }>;
+  deliver(message: OutboundMessage): Promise<{ messageId: string }>;
   locale: Config['locale'];
   operators: Operators;
+  store: Pick<Store, 'getChatUserIdByUsername' | 'getUserDisplay'>;
   workdir(): Promise<string>;
   workspace: string;
 }
@@ -62,22 +92,39 @@ export async function operatorCommand(
   args: string,
 ) {
   const m = messages[deps.locale];
-  const send = (text: string) => deps.deliver(reply(message, text));
+  const send = (text: string) =>
+    deps.deliver({ ...reply(message, ''), ...chatSetupText(text) });
   const [action, ...tokens] = args.split(/\s+/u);
   if (action === 'list' && !tokens.length) {
     const { local, global } = deps.operators.forChat(chat);
     const list = (grants: typeof local) =>
       grants
-        .map(
-          (grant) =>
-            `${'chat' in grant ? m.all : grant.user} · ${grant.items.join(' ')}`,
-        )
+        .map(({ userId, items }) => {
+          const name =
+            userId &&
+            (
+              deps.store.getUserDisplay({
+                adapterId: chat.adapterId,
+                userId,
+              }) ??
+              (userId === adapter.botIdentity?.id
+                ? adapter.botIdentity.displayName
+                : undefined)
+            )
+              ?.replace(/[\s\p{Cc}]+/gu, ' ')
+              .trim();
+          const label = name ? `${name} (${userId})` : (userId ?? m.all);
+          return `${label} · ${items.join(' ')}`;
+        })
         .join('\n') || m.none;
-    await send(m.list(list(local), list(global)));
+    await deps.deliver({
+      ...reply(message, m.list(list(local), list(global))),
+      parseTextMentions: false,
+    });
     return;
   }
   if (action !== 'add' && action !== 'remove') {
-    await send(m.usage);
+    await send(`${m.usage}\n\n${m.targets}\n\n${m.items}`);
     return;
   }
   // Entity offsets are UTF-16 indices into the full inbound text. Locate the
@@ -95,6 +142,10 @@ export async function operatorCommand(
         );
       })
     : undefined;
+  const argumentsText = args.slice(action.length).trim();
+  const label = mention
+    ? undefined
+    : /^(--global\s+)?.+ \(([^@\s\p{Cc}]+)\)(?=\s|$)/u.exec(argumentsText);
   const operands =
     prefix && mention
       ? [
@@ -102,57 +153,91 @@ export async function operatorCommand(
           ...(raw.text.slice(mention.offset + mention.length).match(/\S+/gu) ??
             []),
         ]
-      : tokens;
+      : label
+        ? [
+            ...(label[1] ? ['--global'] : []),
+            ...(argumentsText.slice(label[0].length).match(/\S+/gu) ?? []),
+          ]
+        : tokens;
   const global = operands.includes('--global');
   const scope = global ? undefined : chat;
   const itemsAndTarget = operands.filter((token) => token !== '--global');
-  const first = mention ? undefined : itemsAndTarget.shift();
-  const userId = mention?.userId ?? (first?.match(/^@(\d+)$/u)?.[1] || first);
+  const firstOperand = itemsAndTarget[0];
+  const repliedTo =
+    !firstOperand || isOperatorItem(firstOperand)
+      ? (message.replyTo?.sender ?? raw.replyTo?.sender)
+      : undefined;
+  const first =
+    mention || label || repliedTo ? undefined : itemsAndTarget.shift();
+  const numeric = first?.match(/^@(\d+)$/u)?.[1];
+  const username = !numeric && first?.match(/^@([a-z\d_]+)$/iu)?.[1];
+  let userId =
+    mention?.userId ?? label?.[2] ?? repliedTo?.id ?? numeric ?? first;
+  if (username) userId = deps.store.getChatUserIdByUsername(chat, username);
+  const ineligible =
+    userId !== undefined && !deps.operators.eligible(chat, userId);
   const target: OperatorTarget | undefined =
-    first === 'all' && !mention
+    first === 'all'
       ? scope
         ? { chat: true }
         : undefined
       : userId &&
-          /^[^@\s\p{Cc}]+$/u.test(userId) &&
-          deps.operators.eligible(chat, userId)
+          !userId.startsWith(deps.operators.userKey(chat.adapterId, '')) &&
+          !/^[^:]*%[\da-f]{2}[^:]*:/iu.test(userId) &&
+          (adapter.kind === 'telegram'
+            ? /^\d+$/u.test(userId)
+            : /^[^@\s\p{Cc}]+$/u.test(userId)) &&
+          !ineligible
         ? { user: deps.operators.userKey(chat.adapterId, userId) }
         : undefined;
+  if (!target) {
+    let reason = m.invalidTarget;
+    if (username && !userId) reason = m.invalidUsername;
+    else if (first === 'all') reason = m.invalidGlobal;
+    else if (ineligible) reason = m.ineligible;
+    await send(`${reason}\n${m.targets}`);
+    return;
+  }
   let items: ReturnType<typeof parseOperatorItems> | undefined;
   try {
-    if (!target || operands.filter((token) => token === '--global').length > 1)
-      throw new Error('Invalid target');
-    if (action === 'add' || itemsAndTarget.length)
+    if (operands.filter((token) => token === '--global').length > 1)
+      throw new Error('Repeated scope option');
+    // A pasted row includes the granted items and any wildcard exclusions.
+    if (action === 'remove' && itemsAndTarget[0] === '·')
+      items = parseOperatorItems(itemsAndTarget.slice(1)).filter(
+        (item) => !item.startsWith('-'),
+      );
+    else if (action === 'add' || itemsAndTarget.length)
       items = parseOperatorItems(itemsAndTarget);
     if (action === 'remove' && items?.some((item) => item.startsWith('-')))
       throw new Error('Expected permissions to remove');
   } catch {
-    await send(m.invalid);
+    await send(`${m.invalidItems}\n${m.items}`);
     return;
   }
-  if (!target) return;
   const authorized = () =>
     deps.authorized() &&
     ('chat' in target ||
       Boolean(userId && deps.operators.eligible(chat, userId)));
   const change = async () => {
     const directory = scope ? await deps.workdir() : deps.workspace;
-    const changed = await deps.operators.change(
+    const result = await deps.operators.change(
       scope,
-      chat,
       directory,
       target,
       items,
       action === 'add',
       authorized,
+      deps.beforeChange,
     );
-    if (changed) deps.changed();
-    return changed;
+    if (result === 'changed') deps.changed();
+    return result;
   };
   const guarded =
     action === 'add' && items ? guardedOperatorItems(target, items) : [];
   if (!guarded.length) {
-    if (await change()) await send(m.saved);
+    const result = await change();
+    if (result) await send(result === 'changed' ? m.saved : m.missing);
     return;
   }
   if (
@@ -169,7 +254,7 @@ export async function operatorCommand(
     message.userId,
     [{ label: m.confirm, value: 'confirm' }],
     async (_choice, finish) => {
-      if (await change()) await finish(m.saved);
+      if ((await change()) === 'changed') await finish(m.saved);
     },
     { canChoose: authorized, deliver: deps.deliver, expires: true },
   );

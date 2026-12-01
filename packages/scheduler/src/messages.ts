@@ -31,14 +31,13 @@ const messages = {
     unnamedChat: 'Unnamed chat',
     unknownUser: 'the recipient',
     hiddenMention: 'a user',
-    owner: 'the owner',
     everyone: 'everyone',
     noSchedules: 'There are no schedules to manage in this chat.',
     paused: 'Paused',
     cancelled: 'Cancelled',
     done: 'Completed',
     failed: 'Failed',
-    pending_approval: 'Awaiting approval',
+    pending_approval: 'Being arranged',
     today: 'Today',
     tomorrow: 'Tomorrow',
     once: 'once',
@@ -51,8 +50,7 @@ const messages = {
       `${time} in ${chat}, remind ${target}: ${content}`,
     task: (time: string, chat: string, content: string) =>
       `${time} in ${chat}, run: ${content}`,
-    pending: (approver: string) =>
-      `Request sent. Awaiting approval from ${approver}`,
+    pending: 'To be scheduled once confirmed',
   },
   'zh-TW': {
     privateChat: '私人對話',
@@ -60,14 +58,13 @@ const messages = {
     unnamedChat: '未命名的聊天室',
     unknownUser: '收件人',
     hiddenMention: '某位使用者',
-    owner: '主人',
     everyone: '大家',
     noSchedules: '這個聊天室目前沒有可管理的排程。',
     paused: '已暫停',
     cancelled: '已取消',
     done: '已完成',
     failed: '失敗',
-    pending_approval: '等待同意',
+    pending_approval: '安排中',
     today: '今天',
     tomorrow: '明天',
     once: '一次',
@@ -80,12 +77,12 @@ const messages = {
       `${time}在 ${chat} 提醒 ${target}：${content}`,
     task: (time: string, chat: string, content: string) =>
       `${time}在 ${chat} 執行：${content}`,
-    pending: (approver: string) => `已送出，等待${approver}同意`,
+    pending: '確認後會排入',
   },
 };
 
 export const scheduleReplyStyle =
-  'Confirm completed schedule changes in one sentence with when, where, and what. Use the human-readable summary. Omit internal IDs, field names, and JSON. Mention a short reference only when the user asks to manage a schedule.';
+  'Confirm completed schedule changes in one sentence with when, where, and what. Use the human-readable summary. The framework handles pending approval feedback. Omit internal IDs, field names, and JSON. Mention a short reference only when the user asks to manage a schedule.';
 
 export function scheduleChatName(
   store: Store,
@@ -300,12 +297,10 @@ export function scheduleResult(
   now: number,
   status: ScheduleStatus,
   {
-    approverName,
     chat: shownIn,
     hideDestination,
     ownerId,
   }: {
-    approverName?: string;
     chat: ChatRef;
     hideDestination?: boolean;
     ownerId?: string;
@@ -314,11 +309,16 @@ export function scheduleResult(
   const m = messages[locale];
   const ref = scheduleRef(schedule.id);
   const listTime = scheduleRecordTime(schedule, locale, now);
+  const separator = locale === 'zh-TW' ? '：' : ': ';
   if (hideDestination) {
     const statusText = status === 'scheduled' ? '' : ` (${m[status]})`;
-    const summary = `${listTime} · ${m.otherChat}${statusText}`;
+    const details = `${listTime} · ${m.otherChat}`;
+    const summary =
+      status === 'pending_approval'
+        ? m.pending + separator + details
+        : details + statusText;
     return {
-      line: `#${ref} ${summary}`,
+      line: `#${ref} ${details}${statusText}`,
       result: { ok: true, summary, status, ref },
     };
   }
@@ -394,15 +394,11 @@ export function scheduleResult(
       ? m.scheduled(time, where, targets, content)
       : m.task(time, where, content);
   let summary = description;
-  if (status === 'pending_approval') {
-    const approver = (approverName ?? m.owner) || m.unknownUser;
+  if (status === 'pending_approval')
     summary =
-      m.pending(compact(approver)) +
-      (locale === 'zh-TW' ? '：' : ': ') +
-      description;
-  } else if (status !== 'scheduled') {
-    summary = m[status] + (locale === 'zh-TW' ? '：' : ': ') + description;
-  }
+      m.pending + separator + description.replace(/@(?=[\p{L}\p{N}_])/gu, '＠');
+  else if (status !== 'scheduled')
+    summary = m[status] + separator + description;
   const line = [
     `#${ref}`,
     listTime,

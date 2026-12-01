@@ -145,13 +145,31 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.deepEqual(params.environments, []);
       assert.equal(params.sandbox, 'read-only');
       assert.equal(params.config.permissions, undefined);
-      assert.equal(params.approvalPolicy, 'never');
       if (!webSearch && !params.threadId)
         assert.equal(params.dynamicTools[0].name, 'schedule_list');
     } else {
-      assert.equal(params.sandbox, 'workspace-write');
-      assert.equal(params.approvalPolicy, 'on-request');
+      assert.equal(params.sandbox, undefined);
+      assert.equal(params.permissions, 'tsugimori-chat');
+      assert.equal(params.config.default_permissions, params.permissions);
+      assert.deepEqual(params.runtimeWorkspaceRoots, ['/tmp/work']);
+      assert.deepEqual(params.config['permissions.tsugimori-chat'], {
+        filesystem: {
+          ':root': 'read',
+          ':workspace_roots': {
+            '.': 'write',
+            '.agents': 'read',
+            '.aws': 'read',
+            '.codex': 'read',
+            '.config': 'read',
+            '.git': 'read',
+            rules: 'read',
+            skills: 'read',
+          },
+        },
+        network: { enabled: false },
+      });
     }
+    assert.equal(params.approvalPolicy, 'never');
     const threadId = params.threadId ?? 'thread-' + ++next;
     if (params.threadId) {
       assert.equal(params.excludeTurns, true);
@@ -164,6 +182,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     };
     threads.set(threadId, { scoped, resumed: method === 'thread/resume', ephemeral: params.ephemeral, web });
     answer({
+      activePermissionProfile: params.permissions ? { id: params.permissions } : null,
       thread: { id: threadId },
       serviceTier: method === 'thread/start' ? 'fast' : params.threadId === 'thread-null' ? null : 'default',
     });
@@ -205,10 +224,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (thread.scoped) {
       assert.deepEqual(params.environments, []);
       assert.deepEqual(params.sandboxPolicy, { type: 'readOnly', networkAccess: false });
-    } else assert.deepEqual(params.sandboxPolicy, {
-      type: 'workspaceWrite', writableRoots: ['/tmp/work'], networkAccess: false,
-      excludeTmpdirEnvVar: true, excludeSlashTmp: true,
-    });
+    } else {
+      assert.equal(params.sandboxPolicy, undefined);
+      assert.equal(params.permissions, 'tsugimori-chat');
+      assert.deepEqual(params.runtimeWorkspaceRoots, ['/tmp/work']);
+    }
+    assert.equal(params.approvalPolicy, 'never');
     if (settings) {
       const expected = settings[settingsTurn++];
       assert.equal(params.model, expected.model);
@@ -346,23 +367,27 @@ for await (const line of createInterface({ input: process.stdin })) {
       answer({ turn: { id: turnId, status: 'inProgress' } });
       const tool = { id: 'command-1', type: 'commandExecution', command: 'printf pong' };
       notify('item/started', { item: tool });
+      const file = { id: 'native-write', type: 'fileChange', changes: [
+        { path: '/tmp/work/rules/rule.md', kind: { type: 'add' }, diff: 'New rule\n' },
+        { path: '/tmp/work/skills/guide/SKILL.md', kind: { type: 'add' }, diff: 'New skill\n' },
+      ] };
+      notify('item/started', { item: file });
       const methods = ['commandExecution', 'fileChange', 'permissions'];
       let remaining = methods.length;
       for (const [index, name] of methods.entries()) {
         const approvalId = 'server-' + index;
         approvals.set(approvalId, (result) => {
-          if (name === 'commandExecution') assert.deepEqual(result, { decision: 'accept' });
-          if (name === 'fileChange') assert.deepEqual(result, { decision: 'decline' });
-          if (name === 'permissions') assert.deepEqual(result, {
-            permissions: { network: { enabled: true } }, scope: 'turn',
-          });
+          if (name === 'permissions') assert.deepEqual(result, { permissions: {}, scope: 'turn' });
+          else assert.deepEqual(result, { decision: 'decline' });
+          if (name === 'fileChange')
+            notify('item/completed', { item: { ...file, status: 'declined' } });
           if (--remaining === 0) {
             notify('item/completed', { item: { ...tool, status: 'completed', aggregatedOutput: 'pong', exitCode: 0 } });
             finish();
           }
         });
         write({ id: approvalId, method: 'item/' + name + '/requestApproval', params: {
-          threadId, turnId, itemId: tool.id, cwd: '/tmp/work',
+          threadId, turnId, itemId: name === 'fileChange' ? file.id : tool.id, cwd: '/tmp/work',
           permissions: { network: { enabled: true }, fileSystem: null },
         } });
       }
@@ -866,7 +891,7 @@ test(
 );
 
 test(
-  'streams Codex turns, resumes native threads and answers all three approval methods',
+  'streams and resumes Codex turns with read-only rules and skills and declines native permission escalations',
   { timeout: 5_000 },
   async (t) => {
     let spawns = 0;
@@ -906,19 +931,21 @@ test(
     const events = await collect(
       agent.run(request('approvals'), {
         ...io,
-        async requestApproval(approval) {
-          seen.push(approval.action);
-          assert.equal(approval.resource.type, 'project');
-          assert.ok(approval.description?.includes('/tmp/work'));
-          return approval.action !== 'codex.file_change';
+        requestApproval() {
+          throw new Error('Unexpected host approval');
+        },
+        reportToolDenial: (id) => {
+          seen.push(id);
         },
       }),
     );
-    assert.deepEqual(seen, [
-      'codex.command',
-      'codex.file_change',
-      'codex.permissions',
-    ]);
+    assert.deepEqual(seen, ['command-1', 'native-write', 'command-1']);
+    assert.deepEqual(
+      events.flatMap((event) =>
+        event.type === 'approval.requested' ? [event.request.action] : [],
+      ),
+      ['codex.command', 'codex.file_change', 'codex.permissions'],
+    );
     assert.deepEqual(
       events
         .filter((event) => event.type === 'text.delta')

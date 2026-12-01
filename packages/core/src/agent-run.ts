@@ -564,7 +564,10 @@ export function protectTools(
       tool: Extract<ApprovalContinuation, { kind: 'tool' }>,
       onPending?: (approvalId: string) => void,
     ): Promise<
-      boolean | { pending: true; summary: string } | { result: unknown }
+      | boolean
+      | { pending: true; summary: string }
+      | { result: unknown }
+      | { current: () => boolean }
     >;
     task: ToolContext;
     toolDetails?: ToolDetails;
@@ -604,6 +607,7 @@ export function protectTools(
           checkAuthority?.();
           signal.throwIfAborted();
           const permission = tool.permission;
+          let authorizedTask = task;
           if (permission) {
             const approval = await requestApproval(
               {
@@ -616,13 +620,20 @@ export function protectTools(
             );
             if (!approval) {
               status = 'denied';
-              throw new Error('Tool permission denied');
+              throw new Error('The action could not be completed');
             }
             if (typeof approval === 'object' && 'pending' in approval) {
               result = approval;
             } else {
               detail?.resume();
-              if (typeof approval === 'object') result = approval.result;
+              if (typeof approval === 'object') {
+                if ('current' in approval)
+                  authorizedTask = {
+                    ...task,
+                    approvalCurrent: approval.current,
+                  };
+                else result = approval.result;
+              }
             }
           }
           if (result === undefined) {
@@ -630,8 +641,8 @@ export function protectTools(
             signal.throwIfAborted();
             const invocation =
               detail && toolDetails
-                ? toolDetails.associate(task, detail)
-                : task;
+                ? toolDetails.associate(authorizedTask, detail)
+                : authorizedTask;
             result = await tool.run(args, invocation);
           }
           status = isPendingApproval(result) ? 'pending-approval' : 'ok';

@@ -69,6 +69,14 @@ test('sandbox binds the config directory read-only before files exist and across
           arg.endsWith('/permissions.json') || arg.endsWith('/agents.json'),
       ),
     );
+    for (const name of ['rules', 'skills']) {
+      const target = args.indexOf(`/workspace/${name}`);
+      assert.ok(target >= 2);
+      assert.deepEqual(args.slice(target - 2, target), [
+        '--ro-bind',
+        join(workdir, name),
+      ]);
+    }
   }
   for (const path of [
     '.config/permissions.json',

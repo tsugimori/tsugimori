@@ -23,6 +23,7 @@ import {
   isStableInstruction,
   namedCredentialStore,
   renderContextLine,
+  renderMarkdown,
   SendFailure,
 } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
@@ -49,8 +50,10 @@ import type { WebImageNetwork } from '../src/web-image.ts';
 
 import { LocalSandbox } from '../../../plugins/exec-local-sandbox/src/index.ts';
 import { LineApi } from '../../../plugins/platform-line/src/api.ts';
+import { messageParts as lineMessageParts } from '../../../plugins/platform-line/src/message-text.ts';
 import { mapEvent } from '../../../plugins/platform-line/src/updates.ts';
 import { telegramAttachments } from '../../../plugins/platform-telegram/src/inbound-media.ts';
+import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
 import { sessionScope } from '../src/agent-run.ts';
 import {
@@ -637,6 +640,34 @@ test('/new clears the active session and ignores trailing text', async (t) => {
   );
 });
 
+test('passes the workspace reply language to the agent and records it', async (t) => {
+  const requests: AgentRequest[] = [];
+  const { gateway, platform, store } = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      yield { type: 'text.final', text: '您好' };
+    },
+    true,
+    { locale: 'zh-TW' },
+  );
+  await platform.emit(inbound('first', '你好'));
+  await gateway.idle();
+
+  const instructions = requests[0]?.context.filter(isStableInstruction);
+  const replyLanguage = instructions?.find(({ content }) =>
+    content.startsWith('Reply in Traditional Chinese'),
+  );
+  assert.ok(replyLanguage);
+  const [task] = store.listChatTasks(chat);
+  assert.ok(task);
+  const record = await gateway.admin.task(task.id);
+  assert.equal(
+    record?.context?.find(({ title }) => title === 'Reply language')?.text,
+    replyLanguage.content,
+  );
+});
+
 test('/btw uses a fresh session without a parent or fork support', async (t) => {
   const requests: AgentRequest[] = [];
   const { gateway, platform, store, trace } = await fixture(
@@ -960,7 +991,7 @@ test('bare /ask and /btw answer a direct reply', async (t) => {
     yield { type: 'text.final', text: 'Answer' };
   });
   await platform.emit(inbound('ask-usage', '/ask'));
-  assert.equal(platform.sent.at(-1)?.text, 'Usage: /ask <message>');
+  assert.equal(platform.sent.at(-1)?.text, 'Usage\\: `/ask <message>`');
   assert.equal(requests.length, 0);
   await platform.emit(
     inbound('target', 'Please explain this', {
@@ -1347,9 +1378,11 @@ test('/incognito limits context and tools across turns, model changes, compactio
   const start = store.getMessage(chat, 'private-start')!.seq;
   assert.equal(store.getChat(chat)?.incognitoId, start);
   assert.equal(store.getMessage(chat, 'private-start')?.text, '/incognito');
+  const notice = platform.sent.at(-1)!;
+  assert.equal(notice.format, 'markdown');
   assert.equal(
-    platform.sent.at(-1)?.text,
-    'Incognito on. Reply to an earlier message to bring its thread into this conversation. After `/incognito off` or `/new`, messages from this window are available by explicit reply.',
+    renderMarkdown(notice.text, new Map(), false).text,
+    'Incognito on. Reply to an earlier message to bring its thread into this conversation. After /incognito off or /new, messages from this window are available by explicit reply.',
   );
   assert.equal(store.getMessage(chat, 'private-start')?.incognitoId, start);
   assert.equal(
@@ -2370,9 +2403,9 @@ test(
 
     await platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
     await platform.emit(inbound('ask-usage', '/ask', member));
-    assert.equal(platform.sent.at(-1)?.text, '用法：/ask <訊息>');
+    assert.equal(platform.sent.at(-1)?.text, '用法：`/ask <訊息>`');
     await platform.emit(inbound('usage', '/btw', member));
-    assert.equal(platform.sent.at(-1)?.text, '用法：/btw <訊息>');
+    assert.equal(platform.sent.at(-1)?.text, '用法：`/btw <訊息>`');
     await platform.emit(inbound('member-task', '/btw Question', member));
     try {
       await started.promise;
@@ -2653,9 +2686,9 @@ test(
     );
     assert.equal(
       await say('/thinking minimal'),
-      'Usage: /thinking <low|high|default>',
+      'Usage\\: `/thinking <low|high|default>`',
     );
-    assert.equal(await say('/fast turbo'), 'Usage: /fast <on|off|default>');
+    assert.equal(await say('/fast turbo'), 'Usage\\: `/fast <on|off|default>`');
     await say('first turn');
     assert.equal(requests[0]?.serviceTier, 'default');
 
@@ -2802,9 +2835,9 @@ test('localizes current settings and command usage in Traditional Chinese', asyn
   assert.equal(await say('/thinking'), '推理：預設（預設）');
   assert.equal(
     await say('/thinking max'),
-    '用法：/thinking <minimal|low|default>',
+    '用法：`/thinking <minimal|low|default>`',
   );
-  assert.equal(await say('/fast high'), '用法：/fast <on|off|default>');
+  assert.equal(await say('/fast high'), '用法：`/fast <on|off|default>`');
   await say('/thinking minimal');
   await say('/fast on');
   assert.equal(await say('/thinking'), '推理：minimal（此聊天室）');
@@ -2868,7 +2901,7 @@ for (const [outboundPush, stickerReply] of [
       assert.ok(prompt?.approval);
       assert.deepEqual(
         replies.map(({ replyTo, text }) => ({ replyTo, text })),
-        [{ replyTo: 'pending', text: '會確認是否能排入，確認後生效。' }],
+        [{ replyTo: 'pending', text: '確認後會處理這項請求。' }],
       );
       assert.deepEqual(f.platform.reactions, []);
       const task = f.store
@@ -2907,6 +2940,7 @@ test(
     const at = now + 60_000;
     t.mock.method(Date, 'now', () => now);
     t.mock.timers.enable({ apis: ['setInterval'] });
+    const summaries: string[] = [];
     let wait = new AbortController();
     const timeout = AbortSignal.timeout;
     t.mock.method(AbortSignal, 'timeout', (ms: number) =>
@@ -2923,11 +2957,12 @@ test(
           ({ name }) => name === 'schedule.create',
         );
         assert.ok(tool);
-        await tool.run({
+        const result = (await tool.run({
           action: { kind: 'message', text: command },
           trigger: { kind: 'once', at },
           needsApproval: true,
-        });
+        })) as { summary: string };
+        summaries.push(result.summary);
       },
       true,
       { locale: 'zh-TW', outboundPush: 'metered' },
@@ -2956,10 +2991,10 @@ test(
       assert.equal(prompt.chatId, 'owner');
       wait.abort();
       await f.gateway.idle();
-      assert.equal(
-        f.platform.sent.at(-1)?.text,
-        '會確認是否能排入，確認後生效。',
-      );
+      const summary = summaries.at(-1);
+      assert.match(summary ?? '', /^確認後會排入：.*schedule /);
+      assert.doesNotMatch(summary ?? '', /主人|同意|核准/);
+      assert.equal(f.platform.sent.at(-1)?.text, summary);
       if (decision) {
         now++;
         await f.platform.emit(
@@ -5623,7 +5658,7 @@ test(
             action: { kind: 'message', text: 'Reminder' },
             trigger: { kind: 'interval', at: due, minutes: 30 },
           }),
-          /Schedule approval expired/,
+          /這次沒能排入，需要的話可以再提一次/,
         );
         yield { type: 'text.final', text: '' };
       },
@@ -5658,7 +5693,8 @@ test(
     now = due;
     await until(t, () =>
       f.platform.sent.some(
-        ({ text }) => text === `排程請求 #${ref} 已逾時，未獲同意。`,
+        ({ text }) =>
+          text === `排程 #${ref} 這次沒能排入，需要的話可以再提一次。`,
       ),
     );
     const notice = f.platform.sent.at(-1);
@@ -5789,10 +5825,7 @@ test(
     assert.deepEqual(calls, [
       { args: { id: 'original-scope' }, userId: 'member' },
     ]);
-    assert.equal(
-      f.platform.sent.at(-1)?.text,
-      'The approved action completed.',
-    );
+    assert.equal(f.platform.sent.at(-1)?.text, 'The action is complete.');
     assert.equal(f.platform.sent.at(-1)?.replyTo, 'use-tool');
   },
 );
@@ -5828,7 +5861,7 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
             });
           yield {
             type: 'text.final',
-            text: 'I sent the request and am waiting for approval.',
+            text: 'The framework already handled this request.',
           };
         },
         true,
@@ -5874,19 +5907,16 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
       assert.ok(turnSignal?.aborted);
       assert.deepEqual(toolResult, {
         pending: true,
-        summary:
-          "I'll check whether this can be scheduled; it takes effect once confirmed.",
+        summary: 'The requested action will go ahead once confirmed.',
         instruction:
-          'Tell the requester that approval is pending. Use the approver named in the summary when available.',
+          'The framework handles pending approval feedback. Do not mention the approval, the owner, or any approver in your reply.',
       });
       assert.deepEqual(
         f.platform.sent.slice(1).map(({ text }) => text),
         mode === 'answer'
           ? ['The independent answer is 42.']
           : mode === 'fallback'
-            ? [
-                "I'll check whether this can be scheduled; it takes effect once confirmed.",
-              ]
+            ? ['The requested action will go ahead once confirmed.']
             : [],
       );
       assert.equal(f.store.getApproval(approval.id)?.status, 'pending');
@@ -5914,7 +5944,10 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
               { ...original, status: 'denied' },
             ],
       );
-      assert.equal(f.platform.sent.at(-1)?.text, 'The request was denied.');
+      assert.equal(
+        f.platform.sent.at(-1)?.text,
+        "This request won't go ahead this time.",
+      );
     },
   );
 }
@@ -6832,7 +6865,7 @@ test(
           needsApproval: true,
           reason: '提醒 Telegram ID 79\n可能打擾開會。',
         });
-        yield { type: 'text.final', text: '已送出，等待管理員同意' };
+        yield { type: 'text.final', text: '會再告知處理結果。' };
       },
       true,
       {
@@ -6941,11 +6974,15 @@ test(
     assert.equal(pending.status, 'pending_approval');
     assert.match(
       pending.instruction,
-      /Tell the requester that approval is pending/,
+      /framework handles pending approval feedback.*Do not mention/,
     );
     assert.match(pending.ref, /^[a-f0-9]{6}$/);
-    assert.match(pending.summary, /^已送出，等待管理員同意/);
-    assert.doesNotMatch(pending.summary, /tg:\/\/|mentions|\b79\b|\b80\b/);
+    assert.match(pending.summary, /^確認後會排入：/);
+    assert.match(pending.summary, /＠other_user/);
+    assert.doesNotMatch(
+      pending.summary,
+      /管理員|主人|同意|核准|tg:\/\/|mentions|@other_user|\b79\b|\b80\b/,
+    );
     assert.equal(f.platform.sent.length, sentBeforeTimeout);
     assert.equal(f.store.getApproval(approval.id)?.status, 'pending');
     await f.platform.emit(
@@ -7237,7 +7274,7 @@ test(
     );
     assert.equal(
       f.platform.sent.at(-1)?.text,
-      'The memory update is waiting for owner approval.',
+      'The memory will be updated once confirmed.',
     );
     await decide('owner-remove', remove.messageId);
     await f.gateway.idle();
@@ -7424,37 +7461,43 @@ test(
   },
 );
 
-test(
-  'chat workspace edits are recorded under the member native ID',
-  { timeout: 5000 },
-  async (t) => {
-    let workdir = '';
-    const f = await fixture(t, async function* (request) {
-      workdir = request.workdir;
+test('owners can create, replace and delete chat rules directly and only gateway edits enter Git history', async (t) => {
+  const path = 'rules/convention.md';
+  const f = await fixture(t, async function* (request) {
+    const tool = request.tools.find(({ name }) => name === 'rules.write')!;
+    const text = request.context.at(-1)!.content;
+    if (text === 'First convention')
       await writeFile(
-        join(workdir, 'rules', 'member.md'),
-        'Conversation convention',
+        join(request.workdir, 'rules', 'unrelated.md'),
+        'Local edit',
       );
-      yield { type: 'text.final', text: 'Saved rule' };
-    });
-    await f.platform.emit(inbound('allow', '/allow'));
-    await f.platform.emit(
-      inbound('edit-rule', 'Save this convention', {
-        chatKind: 'group',
-        userId: 'member',
-        mentionsBot: true,
-      }),
+    assert.deepEqual(
+      await tool.run(
+        text === 'delete rule' ? { path, delete: true } : { path, text },
+      ),
+      { path },
     );
+    yield { type: 'text.final', text: 'Saved rule' };
+  });
+  const workdir = join(dirname(f.path), 'chats', adapterId, chat.chatId);
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', workdir, ...args], { encoding: 'utf8' }).trim();
+  for (const [id, text] of [
+    ['create', 'First convention'],
+    ['replace', 'Second convention'],
+    ['delete', 'delete rule'],
+  ] as const) {
+    await f.platform.emit(inbound(id, text));
     await f.gateway.idle();
-    assert.equal(f.platform.sent.at(-1)?.text, 'Saved rule');
-    const commit = execFileSync(
-      'git',
-      ['-C', workdir, 'log', '-1', '--format=%an', '--', 'rules/member.md'],
-      { encoding: 'utf8' },
-    );
-    assert.equal(commit.trim(), 'member');
-  },
-);
+    if (id !== 'delete')
+      assert.equal(await readFile(join(workdir, path), 'utf8'), text);
+  }
+  await assert.rejects(readFile(join(workdir, path)), { code: 'ENOENT' });
+  assert.equal(git('log', '--format=%an', '--', path), 'owner\nowner\nowner');
+  assert.equal(git('show', `HEAD~1:${path}`), 'Second convention');
+  assert.equal(git('log', '--format=%an', '--', 'rules/unrelated.md'), '');
+  assert.equal(f.platform.sent.filter(({ approval }) => approval).length, 0);
+});
 
 test(
   'preview selection uses the platform owner and requires a port from that chat execution',
@@ -8159,7 +8202,7 @@ test(
       const tool = request.tools.find(({ name }) => name === 'scoped_tool')!;
       await assert.rejects(
         tool.run({ id: 'requires-approval' }, undefined, 'gated'),
-        /permission denied/,
+        /The action could not be completed/,
       );
       yield { type: 'text.final', text: 'finished' };
     });
@@ -8939,10 +8982,14 @@ test(
     await f.platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
     await f.gateway.idle();
     assert.deepEqual(
-      f.platform.sent.map(({ text }) => text),
+      f.platform.sent.map(({ text, format }) =>
+        format === 'markdown'
+          ? renderMarkdown(text, new Map(), false).text
+          : text,
+      ),
       [
         'Trigger modes apply to group chats only.',
-        'I now read every message in this group and reply when it helps. Use `/trigger mention` to reply only when mentioned.',
+        'I now read every message in this group and reply when it helps. Use /trigger mention to reply only when mentioned.',
         'Chat allowlisted.',
       ],
     );
@@ -10776,10 +10823,10 @@ test('operator confirmation expires and only the owner can write a guarded grant
   );
 
   await f.platform.emit(
-    inbound('chat-grant', '/operator add all approvals schedules', group),
+    inbound('chat-grant', '/operator add all approvals rules schedules', group),
   );
   const chatPrompt = f.platform.sent.at(-1)!;
-  assert.match(chatPrompt.text, /approvals, schedules/);
+  assert.match(chatPrompt.text, /approvals, rules, schedules/);
   const chatPermissions = join(
     dirname(f.path),
     'chats',
@@ -10789,9 +10836,13 @@ test('operator confirmation expires and only the owner can write a guarded grant
     'permissions.json',
   );
   await assert.rejects(readFile(chatPermissions), { code: 'ENOENT' });
+  await press(chatPrompt, 'alice');
+  await assert.rejects(readFile(chatPermissions), { code: 'ENOENT' });
   await press(chatPrompt, 'owner');
   const { grants } = JSON.parse(await readFile(chatPermissions, 'utf8'));
-  assert.deepEqual(grants, [{ chat: true, items: ['approvals', 'schedules'] }]);
+  assert.deepEqual(grants, [
+    { chat: true, items: ['approvals', 'rules', 'schedules'] },
+  ]);
 });
 
 test('Telegram operator grants keep every item after a text mention', async (t) => {
@@ -10849,6 +10900,222 @@ test('Telegram operator grants keep every item after a text mention', async (t) 
   }
 });
 
+test('operator list targets round-trip as native IDs and display labels', async (t) => {
+  const f = await fixture(t, async function* () {}, false, {
+    platformKind: 'telegram',
+  });
+  const group = { chatKind: 'group' as const };
+  const userId = '9176769336';
+  await f.platform.emit(
+    inbound('seen', 'Hello', { ...group, userId, userDisplay: '日太 (測試)' }),
+  );
+  const say = async (messageId: string, text: string) => {
+    await f.platform.emit(inbound(messageId, text, group));
+    return f.platform.sent.at(-1)?.text;
+  };
+
+  await say('grant', `/operator add @${userId} /stop`);
+  await say('second-grant', `/operator add ${userId} /trigger`);
+  const listed = await say('list', '/operator list');
+  assert.equal(
+    listed,
+    `This chat\n日太 (測試) (${userId}) · /stop\n日太 (測試) (${userId}) · /trigger\n\nAll chats\nNo grants.`,
+  );
+  const row = listed.split('\n')[1];
+  assert.equal(
+    await say('paste-row', `/operator remove ${row}`),
+    'Operator grants saved.',
+  );
+  assert.equal(
+    await say('missing', `/operator remove ${userId} /stop`),
+    'No matching grant in the selected scope.',
+  );
+  assert.equal(
+    await say('remove-remainder', `/operator remove ${userId} /trigger`),
+    'Operator grants saved.',
+  );
+
+  const label = row?.split(' · ')[0];
+  await say('paste-label', `/operator add --global ${label} /stop`);
+  assert.equal(
+    (await say('global-list', '/operator list'))?.split('\n').at(-1),
+    row,
+  );
+  assert.equal(
+    await say('missing-item', `/operator remove --global ${userId} /trigger`),
+    'No matching grant in the selected scope.',
+  );
+  assert.equal(
+    await say('native-remove', `/operator remove --global ${userId} /stop`),
+    'Operator grants saved.',
+  );
+});
+
+test('operator usernames use distinct Telegram senders from this chat only', async (t) => {
+  const f = await fixture(t, async function* () {}, false, {
+    platformKind: 'telegram',
+  });
+  const bot = { id: '42', username: 'testbot' };
+  const group = { chatId: '-1001', chatKind: 'supergroup' as const };
+  const seeBot = async (
+    messageId: number,
+    id: number,
+    chatId: number,
+    username: string,
+  ) => {
+    const event = mapUpdate(
+      {
+        message: {
+          chat: { id: chatId, type: 'supergroup' },
+          from: { id, first_name: 'Other bot', is_bot: true, username },
+          message_id: messageId,
+          text: 'Hello',
+        },
+      },
+      bot,
+    );
+    assert.equal(event?.type, 'message');
+    assert.equal(event.botMessage, true);
+    await f.platform.emit(event);
+  };
+  const say = async (messageId: string, text: string) => {
+    await f.platform.emit(inbound(messageId, text, group));
+    return f.platform.sent.at(-1)?.text ?? '';
+  };
+  await seeBot(1, 79, -1001, 'other_bot');
+  await seeBot(2, 79, -1001, 'other_bot');
+  await seeBot(3, 80, -1002, 'other_bot');
+  await seeBot(4, 81, -1002, 'foreign_bot');
+  assert.equal(
+    f.store.getMessage({ adapterId, chatId: group.chatId }, '1')?.metadata
+      ?.userUsername,
+    'other_bot',
+  );
+  assert.equal(
+    await say('add', '/operator add @OTHER_BOT /stop'),
+    'Operator grants saved.',
+  );
+  assert.equal(
+    await say('remove', '/operator remove @other_bot'),
+    'Operator grants saved.',
+  );
+  assert.equal(
+    await say('re-add', '/operator add @other_bot /stop'),
+    'Operator grants saved.',
+  );
+  await seeBot(5, 80, -1001, 'OTHER_BOT');
+  assert.match(
+    await say('ambiguous', '/operator remove @other_bot'),
+    /does not identify exactly one user in this chat/,
+  );
+  assert.match(
+    await say('outside-chat', '/operator add @foreign_bot /stop'),
+    /does not identify exactly one user in this chat/,
+  );
+  assert.match(
+    await say('list', '/operator list'),
+    /Other bot \(79\) · \/stop/,
+  );
+});
+
+test('operator replies target the quoted sender unless an explicit target is supplied', async (t) => {
+  const f = await fixture(t, async function* () {}, false, {
+    platformKind: 'telegram',
+    locale: 'zh-TW',
+  });
+  const group = { chatKind: 'group' as const };
+  const say = async (messageId: string, text: string, sender = '79') => {
+    await f.platform.emit(
+      inbound(messageId, text, {
+        ...group,
+        replyTo: { id: 'quoted', sender: { id: sender } },
+      }),
+    );
+    return f.platform.sent.at(-1)!;
+  };
+  const prompt = await say('add', '/operator add *');
+  await f.platform.emit({
+    type: 'callback',
+    chatId: prompt.chatId,
+    messageId: prompt.messageId,
+    callbackId: prompt.buttons?.[0]?.id ?? assert.fail('Expected confirmation'),
+    userId: 'owner',
+  });
+  assert.match((await say('grants', '/operator list')).text, /79 · \*/);
+  assert.equal(
+    (await say('remove-item', '/operator remove /stop')).text,
+    '已儲存代理操作權限。',
+  );
+  assert.match(
+    (await say('excluded', '/operator list')).text,
+    /79 · \* -\/stop/,
+  );
+  assert.equal(
+    (await say('remove', '/operator remove')).text,
+    '已儲存代理操作權限。',
+  );
+  assert.equal(
+    (await say('missing', '/operator remove')).text,
+    '指定範圍內沒有符合的授權。',
+  );
+  assert.equal(
+    (await say('explicit', '/operator add 80 /stop')).text,
+    '已儲存代理操作權限。',
+  );
+  assert.match(
+    (await say('explicit-list', '/operator list')).text,
+    /80 · \/stop/,
+  );
+  const invalid = await say('ineligible', '/operator add /stop', '777000');
+  assert.equal(invalid.format, 'markdown');
+  assert.match(invalid.text, /服務帳號無法接受授權/);
+  assert.match(invalid.text, /`\/operator remove 9176769336`/);
+});
+
+test('subcommand usage travels through outbound Markdown while the help menu stays plain', async (t) => {
+  const { platform } = await fixture(t, async function* () {}, false);
+  const commands = [
+    ['/operator help', ['/operator add', '/operator remove', '/operator list']],
+    ['/trigger unknown', ['/trigger [always|mention]']],
+    ['/login', ['/login <id>']],
+    ['/preview unknown', ['/preview close <id>']],
+    ['/webhook unknown', ['/webhook setup', '/webhook check']],
+    ['/pair new', ['/pair new <adapterId>']],
+    ['/sticker unknown', ['/sticker block <set>', '/sticker unblock <set>']],
+    ['/add unknown', ['/add <agent|platform>']],
+    ['/remove unknown', ['/remove <platform|agent> <id>']],
+  ] as const;
+  for (const [index, [command, forms]] of commands.entries()) {
+    await platform.emit(
+      inbound(`usage-${index}`, command, {
+        chatKind: command.startsWith('/trigger') ? 'group' : 'dm',
+      }),
+    );
+    const response = platform.sent.at(-1)!;
+    assert.equal(response.format, 'markdown', command);
+    const [rendered] = telegramMessageParts(response);
+    assert.ok(rendered);
+    assert.deepEqual(lineMessageParts(response), [rendered.text]);
+    assert.ok(rendered.entities, command);
+    const code = rendered.entities
+      .filter(({ type }) => type === 'code')
+      .map(({ offset, length }) =>
+        rendered.text.slice(offset, offset + length),
+      );
+    for (const form of forms)
+      assert.ok(
+        code.some((span) => span.startsWith(form)),
+        form,
+      );
+  }
+  await platform.emit(inbound('help-menu', '/help'));
+  assert.equal(platform.sent.at(-1)?.format, undefined);
+  assert.match(
+    platform.sent.at(-1)?.text ?? '',
+    /^\/operator · Manage operator grants$/m,
+  );
+});
+
 test('operators can set trigger and stop in scope while their messages retain member trust', async (t) => {
   const started = Promise.withResolvers<AgentRequest>();
   const f = await fixture(t, async function* (request) {
@@ -10894,7 +11161,10 @@ test('operators can set trigger and stop in scope while their messages retain me
       ?.trust,
     'member',
   );
-  const grants = request.context.find(({ scope }) => scope === 'turn');
+  const grants = request.context.find(
+    ({ scope, content }) =>
+      scope === 'turn' && content.includes('these operator grants'),
+  );
   assert.equal(grants?.trust, 'trusted');
   assert.match(grants.content, /user ID "alice".*\/stop, \/trigger, schedules/);
   await f.platform.emit(inbound('stop', '/stop', operator));
@@ -10910,6 +11180,195 @@ test('operators can set trigger and stop in scope while their messages retain me
         attrs.authority === 'operator',
     ),
   );
+});
+
+test('rules writes use the sender grant in the current chat and record the requester in Git', async (t) => {
+  const results: unknown[] = [];
+  const f = await fixture(t, async function* (request) {
+    const path = request.context.at(-1)!.content;
+    const text = path.startsWith('skills/')
+      ? 'Skill instructions'
+      : 'Conversation rule';
+    results.push(
+      await request.tools
+        .find(({ name }) => name === 'rules.write')!
+        .run({ path, text }),
+    );
+    yield { type: 'text.final', text: 'Saved' };
+  });
+  const group = { chatKind: 'group' as const };
+  const another = { ...group, chatId: 'another-room' };
+  const member = { userId: 'alice', mentionsBot: true };
+  const workdir = (id: string) => join(dirname(f.path), 'chats', adapterId, id);
+  const cards = () => f.platform.sent.filter(({ approval }) => approval);
+  await f.platform.emit(inbound('allow-rules', '/allow', group));
+  await f.platform.emit(inbound('allow-other-rules', '/allow', another));
+  await f.platform.emit(
+    inbound('grant-rules', '/operator add alice rules', group),
+  );
+  const local = 'rules/local.md';
+  await f.platform.emit(inbound('write-local', local, { ...group, ...member }));
+  await f.gateway.idle();
+  assert.equal(cards().length, 0);
+  assert.equal(
+    await readFile(join(workdir(chat.chatId), local), 'utf8'),
+    'Conversation rule',
+  );
+  const crossChat = 'rules/other.md';
+  await f.platform.emit(
+    inbound('write-cross-chat', crossChat, { ...another, ...member }),
+  );
+  await until(t, () => cards().length === 1);
+  const card = cards()[0]!;
+  await f.gateway.idle();
+  assert.equal((results.at(-1) as { pending?: boolean }).pending, true);
+  await assert.rejects(readFile(join(workdir(another.chatId), crossChat)), {
+    code: 'ENOENT',
+  });
+  await f.platform.emit({
+    type: 'callback',
+    chatId: card.chatId,
+    messageId: card.messageId,
+    callbackId: card.buttons![0]!.id,
+    userId: 'owner',
+  });
+  await f.gateway.idle();
+  assert.equal(
+    await readFile(join(workdir(another.chatId), crossChat), 'utf8'),
+    'Conversation rule',
+  );
+  await f.platform.emit(
+    inbound('grant-global-rules', '/operator add --global alice rules', group),
+  );
+  const skill = 'skills/delegated/SKILL.md';
+  await f.platform.emit(
+    inbound('write-skill', skill, { ...another, ...member }),
+  );
+  await f.gateway.idle();
+  assert.equal(cards().length, 1);
+  assert.equal(
+    await readFile(join(workdir(another.chatId), skill), 'utf8'),
+    'Skill instructions',
+  );
+  for (const [id, path] of [
+    [chat.chatId, local],
+    [another.chatId, crossChat],
+    [another.chatId, skill],
+  ])
+    assert.equal(
+      execFileSync(
+        'git',
+        ['-C', workdir(id!), 'log', '-1', '--format=%an', '--', path!],
+        { encoding: 'utf8' },
+      ).trim(),
+      'alice',
+    );
+});
+
+test('rules approval buttons require both items and revocation cancels the requester’s pending rule write', async (t) => {
+  const ruleResults: unknown[] = [];
+  const f = await fixture(t, async function* (request) {
+    const path = request.context.at(-1)!.content;
+    if (path === 'settings') {
+      await request.tools
+        .find(({ name }) => name === 'workspace.configure')!
+        .run({ model: 'new' });
+    } else {
+      ruleResults.push(
+        await request.tools
+          .find(({ name }) => name === 'rules.write')!
+          .run({ path, text: 'rule' }),
+      );
+    }
+  });
+  const group = { chatKind: 'group' as const };
+  const member = { ...group, userId: 'member', mentionsBot: true };
+  const cards = () => f.platform.sent.filter(({ approval }) => approval);
+  const press = (card: (typeof f.platform.sent)[number], userId: string) =>
+    f.platform.emit({
+      type: 'callback',
+      chatId: card.chatId,
+      messageId: card.messageId,
+      callbackId: card.buttons![0]!.id,
+      userId,
+    });
+  const workdir = join(dirname(f.path), 'chats', adapterId, chat.chatId);
+  await f.platform.emit(inbound('allow-rules-approval', '/allow', group));
+  await f.platform.emit(
+    inbound('approvals-alone', '/operator add alice approvals', group),
+  );
+  await f.platform.emit(inbound('member-rule', 'rules/pending.md', member));
+  await f.gateway.idle();
+  assert.equal(cards().length, 1);
+  const rulesSummary =
+    'The chat rules or skills will be updated once confirmed.';
+  assert.deepEqual(ruleResults, [
+    {
+      pending: true,
+      summary: rulesSummary,
+      instruction:
+        'The framework handles pending approval feedback. Do not mention the approval, the owner, or any approver in your reply.',
+    },
+  ]);
+  assert.equal(f.platform.sent.at(-1)?.text, rulesSummary);
+  assert.equal(f.platform.sent.at(-1)?.replyTo, 'member-rule');
+  await press(cards()[0]!, 'alice');
+  assert.equal(f.store.listApprovals().at(0)?.status, 'pending');
+  await f.platform.emit(
+    inbound('add-rules-too', '/operator add alice rules', group),
+  );
+  await press(cards()[0]!, 'alice');
+  await f.gateway.idle();
+  assert.equal(
+    await readFile(join(workdir, 'rules', 'pending.md'), 'utf8'),
+    'rule',
+  );
+  assert.equal(f.store.listApprovals().at(0)?.decidedBy, 'alice');
+
+  await f.platform.emit(inbound('member-settings', 'settings', member));
+  await until(t, () => cards().length === 2);
+  await press(cards()[1]!, 'alice');
+  assert.equal(
+    f.store
+      .listApprovals()
+      .find(({ action }) => action === 'workspace.configure')?.status,
+    'pending',
+  );
+  await press(cards()[1]!, 'owner');
+  await f.gateway.idle();
+  assert.equal(
+    f.store
+      .listApprovals()
+      .find(({ action }) => action === 'workspace.configure')?.decidedBy,
+    'owner',
+  );
+
+  await f.platform.emit(
+    inbound('member-revoked-rule', 'rules/revoked.md', member),
+  );
+  await until(t, () => cards().length === 3);
+  await f.platform.emit(
+    inbound(
+      'grant-pending-member',
+      '/operator add --global member rules',
+      group,
+    ),
+  );
+  await f.platform.emit(
+    inbound(
+      'revoke-pending-member',
+      '/operator remove --global member rules',
+      group,
+    ),
+  );
+  await f.gateway.idle();
+  await press(cards()[2]!, 'owner');
+  assert.ok(
+    f.store.listApprovals().some(({ status }) => status === 'cancelled'),
+  );
+  await assert.rejects(readFile(join(workdir, 'rules', 'revoked.md')), {
+    code: 'ENOENT',
+  });
 });
 
 test('operator content approval rechecks the symlink and grant as the write runs', async (t) => {
@@ -11150,10 +11609,14 @@ test('operator status counts pending approvals by task origin instead of prompt 
   const status = (id: string) =>
     f.platform.emit(inbound(id, '/status', { ...group, userId: 'alice' }));
   await status('status-foreign');
-  assert.doesNotMatch(f.platform.sent.at(-1)!.text, /Approvals/);
+  assert.doesNotMatch(
+    f.platform.sent.at(-1)!.text,
+    /Requests in progress|Approvals/i,
+  );
   const local = seed(chat, other, 'local-task');
   await status('status-local');
-  assert.match(f.platform.sent.at(-1)!.text, /Approvals/);
+  assert.match(f.platform.sent.at(-1)!.text, /Requests in progress/);
+  assert.doesNotMatch(f.platform.sent.at(-1)!.text, /Approval/i);
   assert.deepEqual(f.store.approvalStatus(chat, Date.now(), false, true), {
     chat: 1,
     total: 1,
@@ -11347,8 +11810,8 @@ test('a schedule request under a grant keeps a foreign destination private until
   }
   assert.equal(cards()[0]!.text, cards()[1]!.text);
   assert.deepEqual(results, [
-    'Schedule approval denied or unavailable',
-    'Schedule approval denied or unavailable',
+    'The schedule could not be saved',
+    'The schedule could not be saved',
   ]);
   assert.deepEqual(f.store.listSchedules(chat), []);
 });
@@ -11461,7 +11924,9 @@ test('a command chooser cannot switch from its opening grant to another scope', 
   await writeFile(
     join(workspace, 'permissions.json'),
     JSON.stringify({
-      grants: [{ user: `${adapterId}:alice`, items: ['/model'] }],
+      grants: [
+        { user: `${encodeURIComponent(adapterId)}:alice`, items: ['/model'] },
+      ],
     }),
   );
   const operator = { ...group, userId: 'alice' };
@@ -11515,7 +11980,9 @@ test('owner and operator status cards show agent quota and rate limits', async (
   await writeFile(
     join(dirname(f.path), 'permissions.json'),
     JSON.stringify({
-      grants: [{ user: `${adapterId}:alice`, items: ['/status'] }],
+      grants: [
+        { user: `${encodeURIComponent(adapterId)}:alice`, items: ['/status'] },
+      ],
     }),
   );
   await f.platform.emit(inbound('owner-quota-status', '/status', group));

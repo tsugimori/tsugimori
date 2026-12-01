@@ -22,7 +22,7 @@ import {
   systemInstallPlan,
   Webhooks,
 } from '@tsugimori/core';
-import { SetupError } from '@tsugimori/core';
+import { plainSetupText, SetupError } from '@tsugimori/core';
 import sandbox from '@tsugimori/exec-local-sandbox';
 import line from '@tsugimori/platform-line';
 import teamsPersonal from '@tsugimori/platform-teams-personal';
@@ -198,12 +198,14 @@ export async function main(
           activateGatewayLogin(workspace, target, signal),
       });
       console.log(
-        [
-          `Saved ${result.id}. A running gateway will attach it after reloading the workspace.`,
-          result.summary,
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        plainSetupText(
+          [
+            `Saved ${result.id}. A running gateway will attach it after reloading the workspace.`,
+            result.summary,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        ),
       );
     } catch (error) {
       if (!(error instanceof SetupCancelled)) throw error;
@@ -578,7 +580,7 @@ export function reportError(error: unknown) {
     error instanceof ConfigError ||
     error instanceof SetupError
   )
-    reason = error.message;
+    reason = plainSetupText(error.message);
   else if (
     error instanceof Error &&
     'code' in error &&

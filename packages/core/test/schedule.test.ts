@@ -114,7 +114,7 @@ test('delegated schedule resumes, retargets, and edits without delivery approval
       },
       task,
     ),
-    /approval denied or unavailable/,
+    /The schedule could not be saved/,
   );
   assert.equal(requested, 1);
   assert.deepEqual(store.getSchedule(id), { ...original, status: 'active' });
@@ -137,7 +137,7 @@ test('delegated schedule resumes, retargets, and edits without delivery approval
   grant = true;
   await assert.rejects(
     resume.run({ id, paused: false }, task),
-    /approval again/,
+    /Update the schedule before resuming delivery/,
   );
 });
 
@@ -382,7 +382,7 @@ test('operators cannot mutate existing deliveries in another chat', async (t) =>
   assert.equal(store.getSchedule(schedule.id)?.status, 'paused');
   await assert.rejects(
     async () => run('update', { ...edit, trigger: schedule.trigger }, 'owner'),
-    /approval denied or unavailable/,
+    /The schedule could not be saved/,
   );
   assert.equal(changes[0]?.operatorApproval, false);
   await run('update', edit, 'owner');
@@ -437,7 +437,7 @@ test('schedule lists and approval cards show mention names only in the viewing c
         },
         task,
       ),
-    /approval denied or unavailable/,
+    /The schedule could not be saved/,
   );
   const [schedule] = requests;
   assert.ok(schedule);
@@ -547,7 +547,7 @@ test('members keep recurring cross-chat reminder approval for edits in the appro
   ] as const) {
     await assert.rejects(
       async () => update(args),
-      /approval denied or unavailable/,
+      /The schedule could not be saved/,
     );
     assert.deepEqual(requests.at(-1)?.reasons, reasons);
     assert.equal(requests.at(-1)?.reuseGrant, false);
@@ -567,7 +567,7 @@ test('members keep recurring cross-chat reminder approval for edits in the appro
           targetChatId: task.chat.chatId,
           trigger: timing,
         }),
-      /approval denied or unavailable/,
+      /The schedule could not be saved/,
     );
     assert.equal(requests.at(-1)?.reuseGrant, false);
   }
@@ -586,7 +586,7 @@ test('an operator editing their own recurring reminder cannot reuse owner approv
       },
       task,
     ),
-    /approval denied or unavailable/,
+    /The schedule could not be saved/,
   );
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.reuseGrant, false);
@@ -1048,7 +1048,7 @@ test('one-time group delivery checks native IDs, user links, and usernames indep
         },
         task,
       ),
-      /Schedule approval denied/,
+      /The schedule could not be saved/,
     );
   }
   assert.deepEqual(reasons, [['delivery'], ['delivery'], ['delivery']]);
@@ -1220,7 +1220,7 @@ test('schedule summaries and short references use the current chat, locale, and 
   const listed = (await run('list', {})) as { summary: string };
   assert.ok(
     listed.summary.includes(
-      `#${pending.ref} Today 07:45 月光 休息一下 (Awaiting approval)`,
+      `#${pending.ref} Today 07:45 月光 休息一下 (Being arranged)`,
     ),
   );
   assert.equal(

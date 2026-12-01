@@ -12,10 +12,11 @@ import {
   fstatSync,
   lstatSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { Command } from './chat-commands.ts';
 import type { Logger } from './hooks.ts';
@@ -25,10 +26,11 @@ import { writeProtectedWorkspaceFile } from './workspace-files.ts';
 
 export const permissionsFilename = 'permissions.json';
 
-type OperatorItem = `/${Command['name']}` | 'approvals' | 'schedules';
+type OperatorItem = `/${Command['name']}` | 'approvals' | 'rules' | 'schedules';
 type Item = OperatorItem | '*' | `-${OperatorItem}`;
 export type OperatorTarget = { chat: true } | { user: string };
 type Grant = OperatorTarget & { id?: string; items: Item[] };
+type ListedGrant = { items: Item[]; userId?: string };
 type Scope = ChatRef | undefined;
 
 const delegable = (Object.keys(commandScopes) as Command['name'][]).flatMap(
@@ -37,10 +39,19 @@ const delegable = (Object.keys(commandScopes) as Command['name'][]).flatMap(
       ? [`/${name}`]
       : [],
 );
-const items = new Set<OperatorItem>([...delegable, 'approvals', 'schedules']);
+const items = new Set<OperatorItem>([
+  ...delegable,
+  'approvals',
+  'rules',
+  'schedules',
+]);
 
 function isItem(value: string): value is OperatorItem {
   return items.has(value as OperatorItem);
+}
+
+export function isOperatorItem(value: string) {
+  return value === '*' || isItem(value);
 }
 
 export function parseOperatorItems(values: readonly unknown[]): Item[] {
@@ -72,34 +83,42 @@ export function guardedOperatorItems(target: OperatorTarget, values: Item[]) {
   return [...items].filter(
     (item) =>
       allows({ ...target, items: values }, item) &&
-      (item === 'approvals' || item === 'schedules'
+      (item === 'approvals' || item === 'rules' || item === 'schedules'
         ? 'chat' in target
         : commandScopes[item.slice(1) as Command['name']] === 'global'),
   );
 }
 
-function validUser(value: unknown): value is string {
-  return typeof value === 'string' && /^[^\s:]+:[^\s]+$/u.test(value);
+function userKey(adapterId: string, userId: string) {
+  return `${encodeURIComponent(adapterId)}:${userId}`;
 }
 
-function isTelegramServiceUser(
-  user: string,
-  adapterKind?: Dependencies['adapterKind'],
-) {
-  if (!user.endsWith(':777000')) return false;
-  const raw = user.slice(0, -':777000'.length);
-  let adapter = raw;
+function parseUserKey(value: unknown) {
+  if (typeof value !== 'string') return;
+  const match = /^([^\s:]+):([^\s]+)$/u.exec(value);
+  if (!match) return;
   try {
-    adapter = decodeURIComponent(raw);
+    const adapterId = decodeURIComponent(match[1]!);
+    const userId = match[2]!;
+    if (userKey(adapterId, userId) === value) return { adapterId, userId };
   } catch {
-    // Raw adapter IDs can contain a percent sign.
+    return;
   }
-  const kind = adapterKind?.(adapter);
-  return (
-    kind === 'telegram' ||
-    (kind === undefined &&
-      (adapter === 'telegram' || adapter.startsWith('telegram:')))
+}
+
+function readPermissions(path: string) {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1)
+      throw new Error('Expected a regular permission file');
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function parsePermissions(
@@ -141,15 +160,19 @@ export function parsePermissions(
     const grant = { ...(id && { id }), items: parsed };
     if ('chat' in value && value.chat === true && scope)
       return { chat: true, ...grant };
-    if (
-      'user' in value &&
-      validUser(value.user) &&
-      !isTelegramServiceUser(value.user, adapterKind) &&
-      (!scope ||
-        value.user.startsWith(encodeURIComponent(scope.adapterId) + ':') ||
-        value.user.startsWith(scope.adapterId + ':'))
-    )
-      return { user: value.user, ...grant };
+    if ('user' in value && typeof value.user === 'string') {
+      const user = parseUserKey(value.user);
+      if (user && (!scope || user.adapterId === scope.adapterId)) {
+        const { adapterId, userId } = user;
+        const kind = adapterKind?.(adapterId);
+        const telegram =
+          kind === 'telegram' ||
+          (kind === undefined &&
+            (adapterId === 'telegram' || adapterId.startsWith('telegram:')));
+        if (userId !== '777000' || !telegram)
+          return { user: value.user, ...grant };
+      }
+    }
     throw new Error('Invalid grant target');
   });
 }
@@ -171,33 +194,82 @@ export class Operators {
   }
 
   userKey(adapterId: string, userId: string) {
-    return `${encodeURIComponent(adapterId)}:${userId}`;
+    return userKey(adapterId, userId);
   }
 
-  #targetUser(
-    grant: Extract<Grant, { user: string }>,
-    chat: ChatRef,
-    scoped: boolean,
-  ) {
-    const { adapterId } = chat;
-    const encoded = this.userKey(adapterId, '');
-    if (encoded.includes('%') && grant.user.startsWith(encoded))
-      return grant.user.slice(encoded.length);
-    const prefix = adapterId + ':';
-    if (!grant.user.startsWith(prefix)) return;
-    if (!scoped) {
-      // A raw key with more than one possible adapter must use an escaped ID.
-      for (
-        let index = grant.user.indexOf(':');
-        index !== -1;
-        index = grant.user.indexOf(':', index + 1)
-      ) {
-        const candidate = grant.user.slice(0, index);
-        if (candidate !== adapterId && this.#deps.adapterKind(candidate))
-          return;
+  migratePermissions(platforms: readonly { id: string; kind: string }[]) {
+    const workspace = realpathSync(this.#deps.workspace);
+    const adapters = new Map(platforms.map(({ id, kind }) => [id, kind]));
+    let count = 0;
+    const migrate = (path: string, scope?: ChatRef) => {
+      try {
+        const currentDirectory = () =>
+          realpathSync(dirname(path)) === dirname(path);
+        if (!currentDirectory()) return;
+        const oldText = readPermissions(path);
+        const data = JSON.parse(oldText) as { grants?: { user?: unknown }[] };
+        if (!Array.isArray(data?.grants)) return;
+        let changed = false;
+        for (const grant of data.grants) {
+          if (typeof grant?.user !== 'string') continue;
+          const raw = grant.user;
+          const candidates = (
+            scope ? [scope.adapterId] : [...adapters.keys()]
+          ).filter((id) => raw.startsWith(id + ':'));
+          const current = parseUserKey(raw);
+          if (
+            candidates.length !== 1 ||
+            (current &&
+              current.adapterId !== candidates[0] &&
+              adapters.has(current.adapterId))
+          )
+            continue;
+          const adapterId = candidates[0]!;
+          const encoded = userKey(adapterId, raw.slice(adapterId.length + 1));
+          if (encoded === raw) continue;
+          grant.user = encoded;
+          changed = true;
+        }
+        if (!changed) return;
+        const newText = JSON.stringify(data, null, 2) + '\n';
+        parsePermissions(newText, scope, (id) => adapters.get(id));
+        writeProtectedWorkspaceFile(
+          path,
+          newText,
+          () => currentDirectory() && readPermissions(path) === oldText,
+        );
+        count++;
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'ENOENT'
+        ))
+          this.#deps.log({
+            event: 'operator.permissions_migration_failed',
+            level: 'warn',
+          });
+      }
+    };
+    migrate(join(workspace, permissionsFilename));
+    const chats = join(workspace, 'chats');
+    if (lstatSync(chats, { throwIfNoEntry: false })?.isDirectory()) {
+      for (const adapter of adapters.keys()) {
+        const dir = join(chats, pathId(adapter));
+        if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const config = join(dir, entry.name, chatConfigDirectory);
+          if (lstatSync(config, { throwIfNoEntry: false })?.isDirectory())
+            migrate(join(config, permissionsFilename), {
+              adapterId: adapter,
+              chatId: entry.name,
+            });
+        }
       }
     }
-    return grant.user.slice(prefix.length);
+    if (count)
+      this.#deps.log({ event: 'operator.permissions_migrated', level: 'info' });
   }
 
   eligible({ adapterId }: ChatRef, userId: string) {
@@ -215,10 +287,7 @@ export class Operators {
     if (!this.eligible(chat, userId)) return;
     for (const scope of [chat, undefined]) {
       for (const grant of this.list(scope)) {
-        if (
-          'chat' in grant ||
-          this.#targetUser(grant, chat, Boolean(scope)) === userId
-        )
+        if ('chat' in grant || grant.user === userKey(chat.adapterId, userId))
           yield { grant, scope };
       }
     }
@@ -249,12 +318,17 @@ export class Operators {
   }
 
   forChat(chat: ChatRef) {
+    const list = (scope: Scope) =>
+      this.list(scope).flatMap((grant): ListedGrant[] => {
+        if ('chat' in grant) return [{ items: grant.items }];
+        const user = parseUserKey(grant.user);
+        return user?.adapterId === chat.adapterId
+          ? [{ items: grant.items, userId: user.userId }]
+          : [];
+      });
     return {
-      local: this.list(chat),
-      global: this.list().filter(
-        (grant) =>
-          'user' in grant && this.#targetUser(grant, chat, false) !== undefined,
-      ),
+      local: list(chat),
+      global: list(undefined),
     };
   }
 
@@ -282,27 +356,12 @@ export class Operators {
         if (!lstatSync(dir).isDirectory())
           throw new Error('Invalid permissions directory');
       }
-      const fd = openSync(
-        join(dir, permissionsFilename),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
-      try {
-        const stat = fstatSync(fd, { bigint: true });
-        if (!stat.isFile() || stat.nlink !== 1n)
-          throw new Error('Expected a regular permission file');
-        const contents = readFileSync(fd, 'utf8');
-        signature = 'file:' + contents;
-        if (previous?.signature === signature) return previous.grants;
-        const grants = parsePermissions(
-          contents,
-          scope,
-          this.#deps.adapterKind,
-        );
-        this.#files.set(path, { grants, signature });
-        return grants;
-      } finally {
-        closeSync(fd);
-      }
+      const contents = readPermissions(join(dir, permissionsFilename));
+      signature = 'file:' + contents;
+      if (previous?.signature === signature) return previous.grants;
+      const grants = parsePermissions(contents, scope, this.#deps.adapterKind);
+      this.#files.set(path, { grants, signature });
+      return grants;
     } catch (error) {
       if (
         error instanceof Error &&
@@ -329,18 +388,15 @@ export class Operators {
 
   change(
     scope: Scope,
-    chat: ChatRef,
     directory: string,
     target: OperatorTarget,
     values: Item[] | undefined,
     add: boolean,
     authorized: () => boolean,
+    beforeChange?: () => void,
   ) {
     const change = this.#changes.then(async () => {
-      if (!authorized()) return false;
-      const configDir = scope
-        ? await ensureChatConfigDirectory(directory)
-        : directory;
+      if (!authorized()) return;
       const grants = this.list(scope);
       const key = join(
         this.#deps.workspace,
@@ -348,13 +404,22 @@ export class Operators {
         permissionsFilename,
       );
       const revision = this.#files.get(key);
-      const matches = (grant: Grant) =>
-        'chat' in target
-          ? 'chat' in grant
-          : 'user' in grant &&
-            (grant.user === target.user ||
-              this.#targetUser(grant, chat, Boolean(scope)) ===
-                target.user.slice(this.userKey(chat.adapterId, '').length));
+      const matches = (grant: Grant) => {
+        const sameTarget =
+          'chat' in target
+            ? 'chat' in grant
+            : 'user' in grant && grant.user === target.user;
+        return (
+          sameTarget &&
+          (!values ||
+            values.some((value) =>
+              value === '*'
+                ? grant.items.includes('*')
+                : isItem(value) && allows(grant, value),
+            ))
+        );
+      };
+      if (!add && !grants.some(matches)) return 'missing';
       const added = values && { ...target, items: values };
       const next =
         add && added
@@ -375,16 +440,21 @@ export class Operators {
               }
               return [{ ...grant, items: kept }];
             });
+      const configDir = scope
+        ? await ensureChatConfigDirectory(directory)
+        : directory;
       writeProtectedWorkspaceFile(
         join(configDir, permissionsFilename),
         JSON.stringify({ grants: next }, null, 2) + '\n',
         () => {
           if (!authorized()) return false;
           this.list(scope);
-          return this.#files.get(key) === revision;
+          if (this.#files.get(key) !== revision) return false;
+          beforeChange?.();
+          return true;
         },
       );
-      return true;
+      return 'changed';
     });
     this.#changes = change.catch(() => undefined);
     return change;

@@ -311,16 +311,14 @@ class Session implements ExecSession {
       ])
         args.push('--ro-bind-try', path, path);
     }
-    if (relay) {
-      for (const name of ['rules', 'skills']) {
-        const path = join(workdir, name);
-        await mkdir(path, { recursive: true });
-        if ((await realpath(path)) !== path)
-          throw new ToolFailure(
-            'Chat rules and skills directories must be local',
-          );
-        args.push('--ro-bind', path, join(sandboxRoot, name));
-      }
+    for (const name of ['rules', 'skills']) {
+      const path = join(workdir, name);
+      await mkdir(path, { recursive: true });
+      if ((await realpath(path)) !== path)
+        throw new ToolFailure(
+          'Chat rules and skills directories must be local',
+        );
+      args.push('--ro-bind', path, join(sandboxRoot, name));
     }
     const mount = references && (await referenceMount(references, denyRead));
     if (mount) args.push('--ro-bind', mount.path, sandboxReferences);

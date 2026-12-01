@@ -14,6 +14,7 @@ import type {
 import type { Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
+import { setupCode as c } from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -264,8 +265,8 @@ export class StickerIndex {
       (action !== 'block' && action !== 'unblock')
     )
       return zh
-        ? '用法：/sticker block <貼圖集> 或 /sticker unblock <貼圖集>'
-        : 'Use /sticker block <set> or /sticker unblock <set>.';
+        ? `用法：${c('/sticker block <貼圖集>')} 或 ${c('/sticker unblock <貼圖集>')}`
+        : `Use ${c('/sticker block <set>')} or ${c('/sticker unblock <set>')}.`;
     const name = rawName.toLowerCase();
     const blocked = action === 'block';
     store.setStickerSetBlocked(name, blocked);

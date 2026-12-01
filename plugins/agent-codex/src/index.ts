@@ -56,17 +56,36 @@ import {
   codexSetup,
 } from './setup.ts';
 import {
-  approvalPolicy,
   approvalsReviewer,
-  approve,
+  declineApproval,
   lastUsage,
   observeSupplementFrame,
   renderContext,
-  replyToApproval,
   TurnCompactions,
   TurnFrames,
   TurnOutput,
 } from './turn.ts';
+
+const chatPermissions = 'tsugimori-chat';
+const chatPermissionConfig = {
+  default_permissions: chatPermissions,
+  [`permissions.${chatPermissions}`]: {
+    filesystem: {
+      ':root': 'read',
+      ':workspace_roots': {
+        '.': 'write',
+        '.agents': 'read',
+        '.aws': 'read',
+        '.codex': 'read',
+        '.config': 'read',
+        '.git': 'read',
+        rules: 'read',
+        skills: 'read',
+      },
+    },
+    network: { enabled: false },
+  },
+};
 
 interface CodexOptions {
   asyncCompaction?: boolean;
@@ -614,35 +633,25 @@ export class CodexAgent implements AgentConnector {
       this.#options.compactAt ?? defaultCompactAt,
       window,
     );
-    // With a gateway execution scope, Codex gets no native execution environment:
-    // commands run only through gateway tools inside the scope's sandbox.
-    const scoped = scope
-      ? {
-          sandbox: 'read-only',
-          runtimeWorkspaceRoots: [workdir],
-        }
-      : undefined;
+    // Scoped turns use the gateway's execution sandbox. Unscoped turns use
+    // Codex's named profile to keep protected directories read-only.
+    const workspaceWrite = !scope && !summarize;
     const threadOptions = {
       cwd: workdir,
       model,
       serviceTier,
-      approvalPolicy: scope ? 'never' : approvalPolicy,
+      approvalPolicy: 'never',
       approvalsReviewer,
-      ...(scoped ?? { sandbox: summarize ? 'read-only' : 'workspace-write' }),
+      runtimeWorkspaceRoots: [workdir],
+      ...(workspaceWrite
+        ? { permissions: chatPermissions }
+        : { sandbox: 'read-only' }),
       config: {
         ...(webSearch && { web_search: webSearch }),
         model_reasoning_effort: effort,
         ...compaction.config,
-        ...(scope
-          ? { project_doc_max_bytes: 0 }
-          : {
-              sandbox_workspace_write: {
-                writable_roots: [],
-                network_access: false,
-                exclude_tmpdir_env_var: true,
-                exclude_slash_tmp: true,
-              },
-            }),
+        ...(scope && { project_doc_max_bytes: 0 }),
+        ...(workspaceWrite && chatPermissionConfig),
         shell_environment_policy: {
           inherit: scope ? 'none' : 'core',
           set: scope
@@ -679,6 +688,11 @@ export class CodexAgent implements AgentConnector {
       (resumeSessionId && threadId !== resumeSessionId)
     )
       throw new Error('Codex returned an invalid thread ID');
+    if (
+      workspaceWrite &&
+      asRecord(result.activePermissionProfile).id !== chatPermissions
+    )
+      throw new Error('Codex did not activate the chat permission profile');
     if (!request.ephemeral && !forkThreadId) signal.throwIfAborted();
     const reportedTier = result.serviceTier;
     const resolvedModel =
@@ -857,25 +871,13 @@ export class CodexAgent implements AgentConnector {
         model,
         effort,
         serviceTier,
-        approvalPolicy: scope ? 'never' : approvalPolicy,
+        approvalPolicy: 'never',
         approvalsReviewer,
-        ...(scope
-          ? {
-              runtimeWorkspaceRoots: [workdir],
-              environments: [],
-              sandboxPolicy: { type: 'readOnly', networkAccess: false },
-            }
-          : {
-              sandboxPolicy: summarize
-                ? { type: 'readOnly', networkAccess: false }
-                : {
-                    type: 'workspaceWrite',
-                    writableRoots: [workdir],
-                    networkAccess: false,
-                    excludeTmpdirEnvVar: true,
-                    excludeSlashTmp: true,
-                  },
-            }),
+        runtimeWorkspaceRoots: [workdir],
+        ...(scope && { environments: [] }),
+        ...(scope || summarize
+          ? { sandboxPolicy: { type: 'readOnly', networkAccess: false } }
+          : { permissions: chatPermissions }),
         input: [
           {
             type: 'text',
@@ -1029,19 +1031,10 @@ export class CodexAgent implements AgentConnector {
             await server.reject(frame.id);
             continue;
           }
+          if (!server.signal.aborted) await declineApproval(server, frame);
+          if (typeof frame.params.itemId === 'string')
+            io.reportToolDenial?.(frame.params.itemId);
           yield { type: 'approval.requested', request: approval };
-          let allowed = false;
-          try {
-            const callId =
-              typeof frame.params.itemId === 'string'
-                ? frame.params.itemId
-                : undefined;
-            allowed = !scope && (await approve(io, approval, signal, callId));
-            if (!allowed && callId) io.reportToolDenial?.(callId);
-          } finally {
-            if (!server.signal.aborted)
-              await replyToApproval(server, frame, allowed);
-          }
         } else if (frame.params.turnId === turnId) {
           const details = compactions.observe(frame);
           if (details) {

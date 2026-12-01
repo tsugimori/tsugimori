@@ -139,6 +139,8 @@ function entityTags(entity: MarkdownEntity): [string, string] | undefined {
       return ['<strong>', '</strong>'];
     case 'italic':
       return ['<em>', '</em>'];
+    case 'code':
+      return ['<code>', '</code>'];
     case 'text_link': {
       const href = webLink(entity.url);
       if (href) return [`<a href="${escapeHtml(href)}">`, '</a>'];
@@ -186,7 +188,14 @@ export function renderText(
   const styles = ranges.flatMap((entity) => {
     const tags = entityTags(entity);
     return tags
-      ? [{ start: entity.offset, end: entity.offset + entity.length, tags }]
+      ? [
+          {
+            start: entity.offset,
+            end: entity.offset + entity.length,
+            tags,
+            type: entity.type,
+          },
+        ]
       : [];
   });
   const mentions: {
@@ -260,9 +269,13 @@ export function renderText(
       content += '</p><p>';
       consumed = separator;
     } else {
-      const active = touchesCode(start, end)
-        ? []
-        : styles.filter((range) => range.start <= start && range.end >= end);
+      const literal = touchesCode(start, end);
+      const active = styles.filter(
+        (range) =>
+          range.start <= start &&
+          range.end >= end &&
+          (!literal || range.type === 'code'),
+      );
       content +=
         active.map(({ tags }) => tags[0]).join('') +
         htmlText(text.slice(start, end)) +

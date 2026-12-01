@@ -20,7 +20,11 @@ import {
   statIfPresent,
 } from './removal-files.ts';
 import { removalMessages } from './removal-messages.ts';
-import { recordWorkspace, writeWorkspaceSettings } from './workspace-files.ts';
+import {
+  chatAgentSettingsPath,
+  recordWorkspace,
+  writeWorkspaceSettings,
+} from './workspace-files.ts';
 
 interface RemovalDependencies {
   registry: PluginRegistry;
@@ -338,7 +342,7 @@ export class Removal {
               await recordWorkspace(
                 workdir,
                 options.actor ?? 'local-owner',
-                true,
+                chatAgentSettingsPath,
               );
           });
         }

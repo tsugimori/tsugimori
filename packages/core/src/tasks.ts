@@ -48,6 +48,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { QuotedAttachmentSources } from './attachments.ts';
+import type { ContentWriteOutcome } from './content-write.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { MemoryResult } from './memory.ts';
 import type { Runtime } from './runtime.ts';
@@ -70,7 +71,12 @@ import {
   rememberQuotedAttachments,
   turnAttachments,
 } from './attachments.ts';
-import { contentWriteAction } from './content-write.ts';
+import {
+  contentWriteAction,
+  contentWriteApproval,
+  isContentWrite,
+  rulesWriteAction,
+} from './content-write.ts';
 import { describeError } from './errors.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
@@ -83,7 +89,7 @@ import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
 import { canTrigger } from './trigger.ts';
 import { webFetchTool } from './web-fetch.ts';
-import { prepareWorkspace, recordWorkspace } from './workspace-files.ts';
+import { prepareWorkspace } from './workspace-files.ts';
 
 interface TaskDependencies {
   auth: Auth;
@@ -95,6 +101,11 @@ interface TaskDependencies {
   now(): number;
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
+  rulesGrant(
+    chat: ChatRef,
+    userId: string,
+    grantId?: string,
+  ): string | undefined;
   runtime: Runtime;
   scope(workdir: string): ExecScope;
   stickers: StickerIndex;
@@ -150,29 +161,22 @@ type Work = {
   stopExec?: Promise<void>;
   supplements: Supplements;
   temporaryAttachments: Set<string>;
-  workdir?: string;
 };
 
 export type TaskStage =
-  | 'preparing'
-  | 'context'
-  | 'agent'
-  | 'approval'
-  | 'compaction'
-  | 'delivery'
-  | 'recording';
+  'preparing' | 'context' | 'agent' | 'approval' | 'compaction' | 'delivery';
 
 type ApprovalAnswer =
   | {
       approved: boolean;
-      contentOutcome?: Promise<{ error: string } | { path: string }>;
+      contentOutcome?: Promise<ContentWriteOutcome>;
       failureReason?: string;
       memoryOutcome?: Promise<MemoryResult>;
       reaction?: Promise<boolean>;
       scheduleApplied?: boolean;
     }
   | 'expired'
-  | 'timeout';
+  | 'pending';
 
 const contextWindowMs = 60_000;
 const sourceEditDelayMs = 1_500;
@@ -198,6 +202,7 @@ export class Tasks {
       work: Work;
     }
   >();
+  #ruleApprovalGrants = new Map<string, string>();
 
   constructor(deps: TaskDependencies) {
     this.#deps = deps;
@@ -781,7 +786,7 @@ export class Tasks {
   }
 
   async #execute(work: Work) {
-    const { store, log, runtime, toolDetails, workspace } = this.#deps;
+    const { store, log, toolDetails, workspace } = this.#deps;
     const { id } = work;
     const recorder = new TaskRecorder(
       { store, log, redact: toolDetails.redactor(), taskId: id, workspace },
@@ -822,24 +827,6 @@ export class Tasks {
       recorder.finish(outcome);
     } finally {
       clearTimeout(work.sourceTimer);
-      const { workdir } = work;
-      if (workdir && !runtime.disabled('workspace.record')) {
-        work.progress.stage = 'recording';
-        try {
-          await this.#deps.trace.span(
-            'workspace.record',
-            { ...work.chat, taskId: id },
-            () => recordWorkspace(workdir, work.input.message.userId),
-          );
-        } catch (error) {
-          log({
-            level: 'error',
-            event: 'workspace.record_failed',
-            taskId: id,
-            error: describeError(error),
-          });
-        }
-      }
     }
   }
 
@@ -1119,11 +1106,9 @@ export class Tasks {
           ? 'queue'
           : stage === 'compaction'
             ? 'agent'
-            : stage === 'recording'
-              ? 'record'
-              : stage === 'approval'
-                ? 'other'
-                : stage,
+            : stage === 'approval'
+              ? 'other'
+              : stage,
       );
       if (ranAgent && !ephemeral && !work.stopExec && sameIncognitoWindow())
         store.clearSession(work.chat);
@@ -1289,6 +1274,18 @@ export class Tasks {
 
   revokeAuthority() {
     for (const work of this.#work) this.#authorityCurrent(work);
+    const { store, rulesGrant } = this.#deps;
+    const now = Date.now();
+    const next = new Map<string, string>();
+    for (const approval of store.listApprovals(now, 0)) {
+      const { action, id, requester } = approval;
+      if (action !== rulesWriteAction) continue;
+      const previous = this.#ruleApprovalGrants.get(id);
+      const grant = rulesGrant(approval, requester, previous);
+      if (grant) next.set(id, grant);
+      else if (previous) store.cancelApproval(id, now);
+    }
+    this.#ruleApprovalGrants = next;
   }
 
   #authorityCurrent(work: Work) {
@@ -1746,6 +1743,7 @@ export class Tasks {
           ...chat,
           botIdentity: adapter.botIdentity,
           kind: adapter.kind,
+          locale: runtime.config.locale,
           richText: adapter.capabilities.richText,
           ownerId: auth.owner(chat.adapterId),
           operatorGrants: input.scheduled
@@ -1854,7 +1852,6 @@ export class Tasks {
         await recorder.context(entries, incognitoId !== undefined);
         const workdir = await context.workdir(chat);
         await prepareWorkspace(workdir, !runtime.disabled('workspace.record'));
-        work.workdir = workdir;
         return {
           blocks: entries.map(({ block }) => block),
           newMessages: new Set(
@@ -2291,6 +2288,21 @@ export class Tasks {
     continuation?: ApprovalContinuation,
     onPending?: (approvalId: string) => void,
   ) {
+    const { auth, workspace, rulesGrant } = this.#deps;
+    const requester = work.input.message.userId;
+    const rules = request.action === rulesWriteAction;
+    if (rules && !work.input.scheduled) {
+      const owner = () => auth.isOwner({ ...work.chat, userId: requester });
+      const grant = rulesGrant(work.chat, requester);
+      if (owner() || grant)
+        return {
+          current: () =>
+            (owner() ||
+              (grant !== undefined &&
+                rulesGrant(work.chat, requester, grant) === grant)) &&
+            contentWriteApproval(workspace, work.chat, request, continuation),
+        };
+    }
     const approval = await this.#openApproval(
       work,
       request,
@@ -2302,13 +2314,26 @@ export class Tasks {
     if (!approval) return false;
     if ('approvedBy' in approval) return true;
     const result = await approval.decision;
-    if (result === 'timeout') {
+    if (result === 'pending') {
+      const messages = approvalMessages(this.#deps.runtime.config.locale);
+      const action = request.action;
+      let summary = messages.pending;
+      if (rules) summary = messages.rulesPending;
+      else if (action === memoryAction) summary = messages.memoryPending;
+      else if (action === contentWriteAction)
+        summary = messages.workspaceWritePending;
+      else if (action === 'workspace.configure')
+        summary = messages.configurePending;
+      else if (action === 'codex.command' || action === 'claude.Bash')
+        summary = messages.commandPending;
+      else if (action === 'codex.file_change')
+        summary = messages.fileChangePending;
+      else if (action === 'codex.permissions')
+        summary = messages.permissionsPending;
+      this.#markApprovalPending(work, summary);
       return {
         ...pendingApprovalResult,
-        summary: this.#markApprovalPending(
-          work,
-          request.action === memoryAction,
-        ),
+        summary,
       };
     }
     if (!result || result === 'expired') return false;
@@ -2322,6 +2347,7 @@ export class Tasks {
     task: ToolContext,
     schedule: ScheduleApprovalRequest,
     change: ScheduleChange,
+    pendingSummary: () => string,
   ): Promise<ScheduleApproval | undefined> {
     const work = [...this.#running.values()].find(
       ({ id }) => id === task.taskId,
@@ -2350,13 +2376,17 @@ export class Tasks {
     }
     if ('approvedBy' in approval) return approval;
     const result = await approval.decision;
-    if (result === 'timeout') {
-      this.#markApprovalPending(work);
+    if (result === 'pending') {
+      this.#markApprovalPending(work, pendingSummary());
       return { pending: true };
     }
     if (result === 'expired') {
       detail?.deny();
-      throw new Error('Schedule approval expired');
+      throw new Error(
+        approvalMessages(
+          this.#deps.runtime.config.locale,
+        ).outcomes.scheduleExpired(schedule.id.slice(0, 6)),
+      );
     }
     await result?.reaction;
     if (result?.approved) {
@@ -2369,9 +2399,7 @@ export class Tasks {
     detail?.deny();
   }
 
-  #markApprovalPending(work: Work, memory = false) {
-    const messages = approvalMessages(this.#deps.runtime.config.locale);
-    const summary = memory ? messages.memoryPending : messages.pending;
+  #markApprovalPending(work: Work, summary: string) {
     const push = work.adapter.capabilities.outboundPush ?? 'free';
     if (!work.endForApproval.signal.aborted) {
       if (
@@ -2383,7 +2411,6 @@ export class Tasks {
         work.pendingApprovalFallback = summary;
       work.endForApproval.abort();
     }
-    return summary;
   }
 
   async #openApproval(
@@ -2414,7 +2441,7 @@ export class Tasks {
         ? schedule.reuseGrant
         : request.action !== memoryAction &&
           request.resource.type !== 'schedule' &&
-          request.action !== contentWriteAction;
+          !isContentWrite(request.action);
       if (reuseGrant) {
         const requester = input.message.userId;
         for (const approver of new Set([schedule?.approverId, owner])) {
@@ -2444,14 +2471,17 @@ export class Tasks {
       };
       const cancel = () => {
         cleanup();
-        answer.resolve(signal.aborted ? undefined : 'timeout');
+        answer.resolve(signal.aborted ? undefined : 'pending');
       };
-      this.#approvals.set(approval.id, {
-        resolve: answer.resolve,
-        signal: wait,
-        work,
-      });
-      wait.addEventListener('abort', cancel, { once: true });
+      const deferred = request.action === rulesWriteAction;
+      if (!deferred) {
+        this.#approvals.set(approval.id, {
+          resolve: answer.resolve,
+          signal: wait,
+          work,
+        });
+        wait.addEventListener('abort', cancel, { once: true });
+      }
       let linked = false;
       try {
         const { locale } = runtime.config;
@@ -2546,6 +2576,7 @@ export class Tasks {
             },
           },
         );
+        if (deferred) answer.resolve('pending');
         return { decision: answer.promise.finally(cleanup) };
       } catch (error) {
         cleanup();

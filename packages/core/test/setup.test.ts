@@ -438,6 +438,7 @@ test('/pair new is an owner DM command and its code works in any chat', async (t
     origin.sent.at(-1)?.text ?? '',
     /Use \/pair new in a direct message/,
   );
+  assert.match(origin.sent.at(-1)?.source ?? '', /`\/pair new`/);
   await origin.receive('unknown', '/pair new unknown');
   assert.match(origin.sent.at(-1)?.text ?? '', /Unknown adapter: unknown/);
   await origin.receive('wrong-category', '/pair new agent-target');

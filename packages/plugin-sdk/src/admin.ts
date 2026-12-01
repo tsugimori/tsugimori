@@ -206,6 +206,8 @@ export type TaskContextRef =
         | 'authorization'
         | 'guidelines'
         | 'private-guidelines'
+        | 'reply-language-en'
+        | 'reply-language-zh-TW'
         | 'schedule-style'
         | 'teams-mentions'
         | 'telegram-tables-bullets'

@@ -1479,6 +1479,26 @@ export class SqliteStore implements Store {
     );
   }
 
+  getChatUserIdByUsername(ref: ChatRef, username: string) {
+    const matches = this.#db
+      .selectDistinct({ userId: messages.userId })
+      .from(messages)
+      .where(
+        and(
+          chatScope(messages, this.resolveChat(ref)),
+          eq(messages.direction, 'inbound'),
+          isNotNull(messages.userId),
+          eq(
+            sql`lower(json_extract(${messages.metadata}, '$.userUsername'))`,
+            username.toLowerCase(),
+          ),
+        ),
+      )
+      .limit(2)
+      .all();
+    if (matches.length === 1) return matches[0]?.userId ?? undefined;
+  }
+
   recordUser(user: Parameters<Store['recordUser']>[0]) {
     saveUser(this.#db, user);
   }

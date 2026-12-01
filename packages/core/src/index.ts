@@ -38,7 +38,9 @@ import { ContextAssembler } from '@tsugimori/context';
 import {
   chatSetupText,
   defaultCompactAt,
+  plainSetupText,
   SendFailure,
+  setupCode,
   SetupError,
   ToolFailure,
 } from '@tsugimori/plugin-sdk';
@@ -49,7 +51,6 @@ import {
   scheduleRecordTime,
 } from '@tsugimori/scheduler';
 import { Tracer } from '@tsugimori/trace';
-import { realpathSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 
 import type {
@@ -58,6 +59,7 @@ import type {
   ChoiceReplacement,
 } from './chat-choices.ts';
 import type { Command } from './chat-commands.ts';
+import type { ContentWriteOutcome } from './content-write.ts';
 import type { Logger } from './hooks.ts';
 import type { MemoryResult } from './memory.ts';
 import type { PreviewProviders } from './previews.ts';
@@ -76,10 +78,11 @@ import { ChatSetup } from './chat-setup.ts';
 import { EnvironmentChecks, failureText } from './checks.ts';
 import { CommandMenus } from './command-menus.ts';
 import {
-  chatDirectory,
-  contentPath,
-  contentWriteAction,
+  contentWriteApproval,
   contentWriteTool,
+  isContentWrite,
+  rulesWriteAction,
+  rulesWriteTool,
 } from './content-write.ts';
 import { Executions, sandboxScope } from './executions.ts';
 import { guideTools } from './guides.ts';
@@ -142,7 +145,7 @@ type LinkedApproval = Exclude<
   NonNullable<ReturnType<Auth['resolveApproval']>>,
   { decision: 'expired' }
 > & {
-  contentOutcome?: Promise<{ error: string } | { path: string }>;
+  contentOutcome?: Promise<ContentWriteOutcome>;
   live: boolean;
   memoryOutcome?: Promise<MemoryResult>;
   reaction?: Promise<boolean>;
@@ -433,8 +436,8 @@ export class Gateway {
     });
     this.#scheduler = new Scheduler({
       store,
-      approve: (task, request, change) =>
-        this.#tasks.approveSchedule(task, request, change),
+      approve: (task, request, change, pendingSummary) =>
+        this.#tasks.approveSchedule(task, request, change, pendingSummary),
       operatorGrant: (chat, userId, grantId) =>
         this.#operators.grant(chat, userId, 'schedules', grantId),
       supportsApprovalButtons: (chat) =>
@@ -533,6 +536,8 @@ export class Gateway {
         this.#operators.has(chat, userId, '/compact'),
       operatorGrants: (chat, userId) =>
         this.#operators.effectiveItems(chat, userId),
+      rulesGrant: (chat, userId, grantId) =>
+        this.#operators.grant(chat, userId, 'rules', grantId),
       scope,
       summarize: (job) => {
         if (!summary) this.#summaries.enqueue(job);
@@ -558,6 +563,10 @@ export class Gateway {
         }),
         ...(this.#previews?.tools() ?? []),
         contentWriteTool(workspace),
+        rulesWriteTool(
+          workspace,
+          () => !this.#runtime.disabled('workspace.record'),
+        ),
         ...this.#execution.workspaceTools(),
         ...(registry.execution('local-sandbox') ? this.#execution.tools() : []),
       ],
@@ -571,6 +580,7 @@ export class Gateway {
     const { store, workspace, log } = this.#deps;
     const snapshot = initial ?? (await loadConfig(workspace, this.#registry));
     if (this.#isStopping()) return;
+    this.#operators.migratePermissions(snapshot.config.platforms);
     store.interruptTasks(Date.now());
     this.#initialApply = this.#apply(snapshot);
     try {
@@ -939,6 +949,11 @@ export class Gateway {
     await this.#environmentNotification;
     while (this.#platformNotifications.size)
       await Promise.allSettled(this.#platformNotifications.values());
+    await this.#trace
+      .flush()
+      .catch(() =>
+        this.#deps.log({ level: 'error', event: 'trace.flush_failed' }),
+      );
   }
 
   stop() {
@@ -1288,6 +1303,7 @@ export class Gateway {
             replyTo,
             sender: event.sender,
             userDisplay: event.userDisplay,
+            userUsername: event.userUsername,
             ...(event.mentionsBot === true && { mentionsBot: true }),
             ...(event.repliesToBot === true && { repliesToBot: true }),
             ...(privateReply && { privateReply }),
@@ -1367,7 +1383,7 @@ export class Gateway {
             if (response)
               await this.#outbound.send(
                 adapter,
-                reply(message, response.text),
+                { ...reply(message, ''), ...chatSetupText(response.text) },
                 {
                   ...response,
                   incognitoThreadId:
@@ -1776,10 +1792,9 @@ export class Gateway {
       );
     }
     if (
-      approval.action !== contentWriteAction ||
+      !isContentWrite(approval.action) ||
       call?.kind !== 'tool' ||
-      call.name !== contentWriteAction ||
-      approval.resource.type !== 'path' ||
+      call.name !== approval.action ||
       !this.#operators.has(input, input.userId, 'approvals')
     )
       return false;
@@ -1790,21 +1805,18 @@ export class Gateway {
       source.chatId !== input.chatId
     )
       return false;
-    try {
-      const { args } = call;
-      return Boolean(
-        args &&
-        typeof args === 'object' &&
-        'path' in args &&
-        typeof args.path === 'string' &&
-        contentPath(
-          chatDirectory(realpathSync(this.#deps.workspace), input),
-          args.path,
-        ) === approval.resource.path,
-      );
-    } catch {
-      return false;
-    }
+    const write = contentWriteApproval(
+      this.#deps.workspace,
+      input,
+      approval,
+      call,
+    );
+    return Boolean(
+      write &&
+      (approval.action !== rulesWriteAction ||
+        (approval.requester !== input.userId &&
+          this.#operators.has(input, input.userId, 'rules'))),
+    );
   }
 
   #resolveApproval(
@@ -1856,6 +1868,16 @@ export class Gateway {
               return this.#runtime.config.scheduler?.maxActivePerUser ?? 20;
           },
           (approval) => this.#operatorCanApprove(input, approval),
+          (approval) =>
+            !isContentWrite(approval.action) ||
+            Boolean(
+              contentWriteApproval(
+                this.#deps.workspace,
+                input,
+                approval,
+                approval.continuation,
+              ),
+            ),
         ),
     );
     if (!result) return;
@@ -1880,14 +1902,13 @@ export class Gateway {
       );
     const contentOutcome =
       result.approved &&
-      record.action === contentWriteAction &&
+      isContentWrite(record.action) &&
       call?.kind === 'tool' &&
-      call.name === contentWriteAction
-        ? this.#applyContentApproval(
-            adapter,
-            source,
-            record,
-            () => !operator || this.#operatorCanApprove(input, record) === true,
+      call.name === record.action
+        ? this.#applyContentApproval(adapter, source, record, () =>
+            operator
+              ? this.#operatorCanApprove(input, record) === true
+              : this.#auth.isOwner(input),
           )
         : undefined;
     const memoryOutcome =
@@ -1924,6 +1945,12 @@ export class Gateway {
         source &&
         this.#canCompleteApproval(source, record.requester) &&
         this.#runtime.getAdapter(record.adapterId) === adapter &&
+        contentWriteApproval(
+          this.#deps.workspace,
+          record,
+          record,
+          record.continuation,
+        ) &&
         authorized(),
       );
     try {
@@ -1934,7 +1961,7 @@ export class Gateway {
           source,
           current,
         );
-        if (outcome) return outcome.result as { path: string };
+        if (outcome) return outcome.result as ContentWriteOutcome;
       }
     } catch {
       this.#deps.log({
@@ -1943,7 +1970,7 @@ export class Gateway {
         taskId: source?.id,
       });
     }
-    return { error: 'Approved content write could not be completed' };
+    return { error: 'The content write could not be completed' };
   }
 
   async #applyMemoryApproval(
@@ -2095,8 +2122,8 @@ export class Gateway {
           ? m.scheduleUpdated(ref, timing)
           : m.scheduleCreated(ref, timing);
       }
-    } else if (result.live) {
-      text = approvalDecisionText(locale, result.decision).decisionText ?? text;
+    } else if (result.live && approved) {
+      text = m.continuing;
     } else if (approved && continuation?.kind === 'tool') {
       text = m.failed;
       try {
@@ -2620,16 +2647,25 @@ export class Gateway {
                 fallback ??
                   m.choices.values(
                     choices
-                      .map(({ value }) => `/${choiceCommand} ${value}`)
+                      .map(({ value }) =>
+                        setupCode(`/${choiceCommand} ${value}`),
+                      )
                       .join(' · '),
                   ),
               ].join('\n')
             : text;
-          if (finish) await finish(body);
+          if (finish) await finish(plainSetupText(body));
           else
-            await this.#outbound.send(adapter, reply(message, body), {
-              incognitoThreadId,
-            });
+            await this.#outbound.send(
+              adapter,
+              {
+                ...reply(message, ''),
+                ...chatSetupText(body),
+              },
+              {
+                incognitoThreadId,
+              },
+            );
           return;
         }
         const replace =
@@ -2662,7 +2698,7 @@ export class Gateway {
           if (index + 1 < pages) page.push(next);
           await this.#chatChoices.send(
             adapter,
-            reply(message, prompt),
+            { ...reply(message, ''), ...chatSetupText(prompt) },
             message.userId,
             page,
             async (choice, edit, event) => {
@@ -2670,7 +2706,7 @@ export class Gateway {
                 const target = index + (choice === previous ? -1 : 1);
                 await showPage(target, {
                   address: event,
-                  fallback: () => edit(prompt),
+                  fallback: () => edit(plainSetupText(prompt)),
                 });
                 return;
               }
@@ -2767,6 +2803,7 @@ export class Gateway {
         await operatorCommand(
           {
             authorized: isCurrentOwner,
+            beforeChange: () => this.#tasks.revokeAuthority(),
             changed: () => {
               this.#chatSetup.revokeOperators();
               this.#chatChoices.revokeOperators();
@@ -2778,6 +2815,7 @@ export class Gateway {
               this.#outbound.send(adapter, outbound, { incognitoThreadId }),
             locale,
             operators: this.#operators,
+            store,
             workspace: this.#deps.workspace,
             workdir: () => this.#context.workdir(chat),
           },
@@ -2870,7 +2908,9 @@ export class Gateway {
               value,
               label: (label ?? kind) + suffix,
               text:
-                (label ? `${label} (/add ${value})` : `/add ${value}`) + suffix,
+                (label
+                  ? `${label} (${setupCode(`/add ${value}`)})`
+                  : setupCode(`/add ${value}`)) + suffix,
             };
           });
           await send(

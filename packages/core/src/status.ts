@@ -64,13 +64,14 @@ const messages = {
       approval: 'waiting for approval',
       compaction: 'compacting',
       delivery: 'sending',
-      recording: 'recording workspace',
     },
     running: 'running',
     runningFor: (duration: string, stage: string) =>
       `running for ${duration} (${stage})`,
     queued: (count: number) => `${count} queued`,
     approvals: 'Approvals',
+    requestsInProgress: 'Requests in progress',
+    arranging: 'being arranged',
     pending: (chat: number, total: number) => `${chat} here / ${total} total`,
     expires: (time: string) => `, earliest expiry ${time}`,
     lastApproval: 'Last approval',
@@ -140,13 +141,14 @@ const messages = {
       approval: '等待核准',
       compaction: '壓縮中',
       delivery: '傳送中',
-      recording: '記錄工作區',
     },
     running: '運作中',
     runningFor: (duration: string, stage: string) =>
       `執行中 ${duration}（${stage}）`,
     queued: (count: number) => `${count} 則排隊`,
     approvals: '待核准',
+    requestsInProgress: '處理中的請求',
+    arranging: '安排中',
     pending: (chat: number, total: number) =>
       `此聊天室 ${chat} 件／共 ${total} 件`,
     expires: (time: string) => `，最早 ${time} 到期`,
@@ -466,7 +468,12 @@ export function statusCard(
     field(
       m.work,
       running
-        ? m.runningFor(elapsed(running.startedAt), m.stages[running.stage])
+        ? m.runningFor(
+            elapsed(running.startedAt),
+            operator && running.stage === 'approval'
+              ? m.arranging
+              : m.stages[running.stage],
+          )
         : '',
       queued ? m.queued(queued) : '',
     );
@@ -480,7 +487,7 @@ export function statusCard(
   );
   if (approvals.total)
     field(
-      m.approvals,
+      operator ? m.requestsInProgress : m.approvals,
       m.pending(approvals.chat, approvals.total) +
         (approvals.nextExpiry === null
           ? ''

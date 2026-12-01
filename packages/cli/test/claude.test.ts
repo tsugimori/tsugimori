@@ -52,7 +52,18 @@ test(
     const agent = new ClaudeAgent(
       {
         async *query({ options, prompt }) {
-          const text = String(prompt);
+          let text = typeof prompt === 'string' ? prompt : '';
+          if (typeof prompt !== 'string') {
+            const first = await prompt[Symbol.asyncIterator]().next();
+            assert.equal(first.done, false);
+            const content = first.value.message.content;
+            if (typeof content === 'string') text = content;
+            else {
+              const block = content[0];
+              assert.equal(block?.type, 'text');
+              text = block.text;
+            }
+          }
           const summary = text.includes(
             'Update the rolling conversation summary',
           );
@@ -98,7 +109,7 @@ test(
             assert.equal(options?.effort, 'low');
             assert.deepEqual(options?.tools, []);
             assert.equal(options?.resume, undefined);
-            assert.match(String(prompt), /Please remember my preference/);
+            assert.match(text, /Please remember my preference/);
           } else if (scheduled) {
             assert.equal(options?.model, scheduleModel);
             assert.equal(options?.resume, undefined);
@@ -304,17 +315,24 @@ test(
     const systemPrompt = normal?.systemPrompt;
     assert.ok(typeof systemPrompt === 'string');
     assert.match(systemPrompt, /Fixture persona/);
+    assert.match(systemPrompt, /The framework handles pending feedback/);
     for (const turn of chatTurns) assert.equal(turn.systemPrompt, systemPrompt);
     assert.deepEqual(
       chatTurns.map(({ resume }) => resume),
       [undefined, undefined, undefined, 'chat', undefined],
     );
-    assert.match(ask!.prompt, /<trusted_turn_instructions>\n.*\/ask command/);
+    assert.match(
+      ask!.prompt,
+      /<trusted_turn_instructions>\n[\s\S]*\/ask command/,
+    );
     assert.match(
       scheduled!.prompt,
-      /<trusted_turn_instructions>\n.*without textual mentions/,
+      /<trusted_turn_instructions>\n[\s\S]*without textual mentions/,
     );
-    assert.doesNotMatch(resumed!.prompt, /trusted_turn_instructions/);
+    assert.doesNotMatch(
+      resumed!.prompt,
+      /The framework handles pending feedback/,
+    );
 
     const lines = btw!.prompt.split('\n');
     assert.equal(

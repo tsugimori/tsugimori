@@ -23,6 +23,7 @@ import {
   chatDirectory,
   contentPath,
   contentWriteTool,
+  rulesWriteTool,
 } from '../src/content-write.ts';
 import { Memory } from '../src/memory.ts';
 import {
@@ -42,10 +43,22 @@ test('operator permissions expand wildcard exclusions within each grant and reje
       { chat: true },
       parseOperatorItems(['*', '-/add', '-/login', '-approvals']),
     ),
-    ['/cancel', '/preview', '/previews', '/status', '/webhook', 'schedules'],
+    [
+      '/cancel',
+      '/preview',
+      '/previews',
+      '/status',
+      '/webhook',
+      'rules',
+      'schedules',
+    ],
   );
   assert.deepEqual(
-    guardedOperatorItems({ user: 'telegram:123' }, ['approvals', 'schedules']),
+    guardedOperatorItems({ user: 'telegram:123' }, [
+      'approvals',
+      'rules',
+      'schedules',
+    ]),
     [],
   );
   for (const item of [
@@ -102,14 +115,14 @@ test('operator files reload independently and retain the last valid grants after
     JSON.stringify({
       grants: [
         { chat: true, items: ['*', '-/add'] },
-        { user: 'telegram:main:alice', items: ['/add'] },
+        { user: 'telegram%3Amain:alice', items: ['/add'] },
       ],
     }),
   );
   await writeFile(
     global,
     JSON.stringify({
-      grants: [{ user: 'telegram:main:alice', items: ['/model'] }],
+      grants: [{ user: 'telegram%3Amain:alice', items: ['/model'] }],
     }),
   );
   assert.equal(operators.has(chat, 'alice', '/add'), true);
@@ -166,6 +179,47 @@ test('permission parsing rejects the Telegram service user in local and global g
   }
 });
 
+test('startup migrates raw adapter IDs in permission files once', async (t) => {
+  const workspace = await mkdtemp(
+    join(tmpdir(), 'tsugimori-permission-migration-'),
+  );
+  t.after(() => rm(workspace, { force: true, recursive: true }));
+  const events: string[] = [];
+  const operators = new Operators({
+    adapterKind: () => 'telegram',
+    log: ({ event }) => events.push(event),
+    owner: () => 'owner',
+    workspace,
+  });
+  const config = join(chatDirectory(workspace, chat), '.config');
+  await mkdir(config, { recursive: true });
+  const local = join(config, permissionsFilename);
+  const global = join(workspace, permissionsFilename);
+  await writeFile(
+    local,
+    '{"grants":[{"user":"telegram:main:alice","items":["rules"]}]}',
+  );
+  await writeFile(
+    global,
+    '{"grants":[{"user":"telegram:main:bob","items":["/stop"]}]}',
+  );
+  const platforms = [{ id: chat.adapterId, kind: 'telegram' }];
+  operators.migratePermissions(platforms);
+  assert.equal(operators.has(chat, 'alice', 'rules'), true);
+  assert.equal(operators.has(chat, 'bob', '/stop'), true);
+  for (const [path, user] of [
+    [local, 'alice'],
+    [global, 'bob'],
+  ] as const) {
+    assert.equal(
+      JSON.parse(await readFile(path, 'utf8')).grants[0]?.user,
+      `telegram%3Amain:${user}`,
+    );
+  }
+  operators.migratePermissions(platforms);
+  assert.deepEqual(events, ['operator.permissions_migrated']);
+});
+
 test('owner updates replace config files atomically within the same directory', async (t) => {
   const workspace = await realpath(
     await mkdtemp(join(tmpdir(), 'tsugimori-protected-')),
@@ -190,26 +244,10 @@ test('owner updates replace config files atomically within the same directory', 
     stat(config),
   ]);
   const target = { user: operators.userKey(chat.adapterId, 'alice') };
-  await operators.change(
-    chat,
-    chat,
-    directory,
-    target,
-    ['/stop'],
-    true,
-    () => true,
-  );
+  await operators.change(chat, directory, target, ['/stop'], true, () => true);
   assert.equal(operators.has(chat, 'alice', '/stop'), true);
   assert.notEqual((await stat(permissions)).ino, before[0].ino);
-  await operators.change(
-    chat,
-    chat,
-    directory,
-    target,
-    undefined,
-    false,
-    () => true,
-  );
+  await operators.change(chat, directory, target, undefined, false, () => true);
   assert.equal(operators.has(chat, 'alice', '/stop'), false);
   await writeWorkspaceSettings(directory, '{}', 'owner', true);
   const after = await Promise.all([stat(permissions), stat(settings)]);
@@ -303,6 +341,77 @@ test('approved content and memory writes refuse chat config paths and aliases', 
   );
   assert.deepEqual(await readdir(config), ['notes.md']);
   assert.equal(await readFile(saved, 'utf8'), 'preserved');
+});
+
+test('rules writes reject traversal, non-Markdown files, protected names, symlinks and oversized text', async (t) => {
+  const workspace = await realpath(
+    await mkdtemp(join(tmpdir(), 'tsugimori-rules-write-')),
+  );
+  t.after(() => rm(workspace, { force: true, recursive: true }));
+  const workdir = chatDirectory(workspace, chat);
+  const rules = join(workdir, 'rules');
+  const skills = join(workdir, 'skills');
+  await mkdir(rules, { recursive: true });
+  await mkdir(skills);
+  await mkdir(join(workdir, '.config'));
+  await writeFile(join(workdir, '.config', 'secret.md'), 'protected');
+  await writeFile(join(workspace, 'outside.md'), 'outside');
+  await symlink(join(workdir, '.config'), join(rules, 'private'));
+  await symlink(join(workspace, 'outside.md'), join(skills, 'escape.md'));
+  await symlink(rules, join(workdir, 'rule-alias'));
+  await writeFile(join(rules, 'original.md'), 'rule');
+  await symlink('original.md', join(rules, 'same-scope.md'));
+  await symlink(rules, join(skills, 'same-chat'));
+  const tool = rulesWriteTool(workspace, () => false);
+  const task = {
+    chat,
+    principal: { adapterId: chat.adapterId, userId: 'alice' },
+    signal: t.signal,
+    taskId: 'rules',
+  };
+  for (const path of [
+    'rules/.private.md',
+    'rules/plain.txt',
+    'rules/nested/../guide.md',
+    'rules/same-scope.md',
+    'skills/same-chat/new.md',
+    'rules\\new.md',
+    'rules/AGENTS.md',
+    'skills/permissions.json',
+    'rules/private/secret.md',
+    'skills/escape.md',
+    'rule-alias/write.md',
+    'rules/../.config/secret.md',
+    join(workspace, 'outside.md'),
+  ]) {
+    const args = { path, text: 'invalid' };
+    assert.throws(
+      () => tool.permission!.resource!(args, task),
+      /chat-relative Markdown path/,
+    );
+    await assert.rejects(tool.run(args, task), /chat-relative Markdown path/);
+  }
+  const tooLarge = { path: 'rules/large.md', text: '字'.repeat(333_334) };
+  assert.throws(() => tool.permission!.resource!(tooLarge, task), /1 MB/);
+  await assert.rejects(tool.run(tooLarge, task), /1 MB/);
+  const content = contentWriteTool(workspace);
+  await assert.rejects(
+    content.run({ path: 'rules/original.md', text: 'via content tool' }, task),
+    /plain content file/,
+  );
+  await assert.rejects(
+    tool.run({ path: 'rules/same-scope.md', delete: true }, task),
+    /chat-relative Markdown path/,
+  );
+  assert.equal(await readFile(join(rules, 'original.md'), 'utf8'), 'rule');
+  assert.equal(
+    await readFile(join(workdir, '.config', 'secret.md'), 'utf8'),
+    'protected',
+  );
+  assert.equal(
+    await readFile(join(workspace, 'outside.md'), 'utf8'),
+    'outside',
+  );
 });
 
 test('content write rejects a destination that becomes a symlink during approval', async (t) => {

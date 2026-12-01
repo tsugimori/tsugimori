@@ -1,6 +1,8 @@
 import type { Config } from '@tsugimori/config';
 import type { RemovalTarget } from '@tsugimori/storage';
 
+import { setupCode as c } from '@tsugimori/plugin-sdk';
+
 import type { RemovalPlan } from './removal.ts';
 
 function list(items: readonly string[]) {
@@ -17,7 +19,7 @@ export function removalMessages(locale: Config['locale']) {
         category === 'platform' ? '已設定的平台' : '已設定的代理',
       noRemovable: '沒有可在此移除的項目。',
       removeHint: (category: RemovalTarget['category']) =>
-        `傳送 /remove ${category} <id>`,
+        `傳送 ${c(`/remove ${category} <id>`)}`,
       backupStage: '建立備份',
       busy: '已有移除作業正在進行。',
       cancelled: '已取消移除。',
@@ -63,7 +65,7 @@ export function removalMessages(locale: Config['locale']) {
       unavailable: '無法產生或完成移除作業。請查看工作區與服務狀態。',
       unknown: (category: string, id: string, ids: string[]) =>
         `找不到${category === 'agent' ? '代理' : '平台'} ${id}。已設定（${ids.length}）：${list(ids)}。`,
-      usage: '用法：/remove <platform|agent> <id>',
+      usage: `用法：${c('/remove <platform|agent> <id>')}`,
     };
   }
   return {
@@ -74,7 +76,7 @@ export function removalMessages(locale: Config['locale']) {
       category === 'platform' ? 'Configured platforms' : 'Configured agents',
     noRemovable: 'There are no instances you can remove here.',
     removeHint: (category: RemovalTarget['category']) =>
-      `Send /remove ${category} <id>`,
+      `Send ${c(`/remove ${category} <id>`)}`,
     backupStage: 'Create backup',
     busy: 'A removal is already in progress.',
     cancelled: 'Removal cancelled.',
@@ -123,7 +125,7 @@ export function removalMessages(locale: Config['locale']) {
       'Unable to plan or complete removal. Check the workspace and gateway status.',
     unknown: (category: string, id: string, ids: string[]) =>
       `Unknown ${category} ${id}. Configured IDs (${ids.length}) · ${list(ids)}.`,
-    usage: 'Usage: /remove <platform|agent> <id>',
+    usage: `Usage: ${c('/remove <platform|agent> <id>')}`,
   };
 }
 

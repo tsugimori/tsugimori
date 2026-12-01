@@ -9,8 +9,8 @@ const messages = {
     pairing: {
       success: 'Owner paired.',
       invalid: 'Pairing code is invalid or expired.',
-      useNew: 'Usage: /pair new <adapterId>',
-      directOnly: 'Use /pair new in a direct message.',
+      useNew: `Usage: ${c('/pair new <adapterId>')}`,
+      directOnly: `Use ${c('/pair new')} in a direct message.`,
       unknown: (id: string) => `Unknown adapter: ${c(id)}.`,
       platformOnly: (id: string) =>
         `${c(id)} is an agent. Pairing requires a platform adapter.`,
@@ -51,15 +51,13 @@ const messages = {
       verify: 'Verify the public webhook route',
       saved: 'Webhook ingress is configured and the public check passed.',
       checked: (age: string) => `Checked ${age}`,
-      use: 'Use /webhook, /webhook setup, or /webhook check.',
-      changed:
-        'Webhook settings changed during setup. Run /webhook setup again.',
+      use: `Use /webhook, ${c('/webhook setup')}, or ${c('/webhook check')}.`,
+      changed: `Webhook settings changed during setup. Run ${c('/webhook setup')} again.`,
       occupied:
         'The webhook listener is already in use. Run /webhook check in the running gateway.',
     },
-    addUsage:
-      'Usage: /add <agent|platform> <kind> [--id <id>]. Omit --id to choose a name during setup.',
-    loginUsage: 'Usage: /login <id>',
+    addUsage: `Usage: ${c('/add <agent|platform> <kind> [--id <id>]')}. Omit --id to choose a name during setup.`,
+    loginUsage: `Usage: ${c('/login <id>')}`,
     allowlisted: 'Chat allowlisted.',
     removedFromAllowlist: 'Chat removed from the allowlist.',
     agentUnavailable: 'That agent is not attached.',
@@ -77,7 +75,8 @@ const messages = {
       failed: 'The selection could not be completed.',
       unavailable: 'This selection is unavailable.',
       values: (values: string) => `Choices: ${values}`,
-      addKind: (category: string) => `Choose a plugin for /add ${category}.`,
+      addKind: (category: string) =>
+        `Choose a plugin for ${c(`/add ${category}`)}.`,
       noPlugins: (category: string) => `No ${category} plugins are installed.`,
       page: (page: number, total: number) => `Page ${page} of ${total}`,
       previous: 'Previous',
@@ -98,10 +97,11 @@ const messages = {
     providerModels: (id: string) => `Choose a model for ${id}.`,
     providerModelDefault: 'Using the provider’s default model.',
     modelRouteCleared: 'Provider and model overrides cleared.',
-    thinkingUsage: (levels: string) => `Usage: /thinking <${levels}|default>`,
+    thinkingUsage: (levels: string) =>
+      `Usage: ${c(`/thinking <${levels}|default>`)}`,
     thinkingUnsupported:
       'This agent does not support reasoning effort overrides.',
-    fastUsage: 'Usage: /fast <on|off|default>',
+    fastUsage: `Usage: ${c('/fast <on|off|default>')}`,
     fastUnsupported: 'This agent does not support fast mode.',
     fastOn: 'on',
     fastOff: 'off',
@@ -116,33 +116,31 @@ const messages = {
     contextUsage: 'Usage: /context',
     stopUsage: 'Usage: /stop',
     trigger: {
-      always:
-        'I now read every message in this group and reply when it helps. Use `/trigger mention` to reply only when mentioned.',
+      always: `I now read every message in this group and reply when it helps. Use ${c('/trigger mention')} to reply only when mentioned.`,
       mention: 'I now reply here only when mentioned or replied to.',
       current: (mode: 'always' | 'mention') =>
         mode === 'always'
           ? 'Trigger: always (every message). Choose a mode:'
           : 'Trigger: mention (mentions and replies). Choose a mode:',
       groupOnly: 'Trigger modes apply to group chats only.',
-      usage: 'Usage: /trigger [always|mention]',
+      usage: `Usage: ${c('/trigger [always|mention]')}`,
     },
     stopIdle: 'No task is running in this chat.',
     stopped: (queued: number) => `Stopped the running task. ${queued} queued.`,
     newBusy: (command: string) =>
       `This chat has pending work. Try /${command} when it finishes.`,
-    incognitoOn:
-      'Incognito on. Reply to an earlier message to bring its thread into this conversation. After `/incognito off` or `/new`, messages from this window are available by explicit reply.',
+    incognitoOn: `Incognito on. Reply to an earlier message to bring its thread into this conversation. After ${c('/incognito off')} or ${c('/new')}, messages from this window are available by explicit reply.`,
     incognitoEnabled: 'Incognito on.',
     incognitoOff: 'Incognito off.',
     newSuccess:
       'Started a new conversation. Your next message will use a new session.',
-    btwUsage: 'Usage: /btw <message>',
-    askUsage: 'Usage: /ask <message>',
+    btwUsage: `Usage: ${c('/btw <message>')}`,
+    askUsage: `Usage: ${c('/ask <message>')}`,
     btwFresh: 'Answering in a fresh session without conversation history.',
     noPreviews: 'No open previews.',
     preview: (id: string, url: string, port: number, expires: string) =>
       `${id} · ${url} · port ${port} · expires ${expires}`,
-    previewCloseUsage: 'Usage: /preview close <id>',
+    previewCloseUsage: `Usage: ${c('/preview close <id>')}`,
     previewClosed: 'Preview closed.',
     previewMissing: 'No open preview with that ID.',
     platformUnavailable: (id: string) =>
@@ -170,7 +168,7 @@ const messages = {
       savesConfig: 'workspace configuration after all steps and checks pass',
       saving: (details: string[]) => `Saves: ${details.join(' · ')}.`,
       stagingPlan:
-        'Sign in and answer the prompts. The owner must approve before setup saves or activates the result.',
+        'Sign in and answer the prompts. Setup will save or activate the result once confirmed.',
       canCancel: 'Send /cancel at any time to cancel setup.',
       progress: (step: number, total: number) => `(${step}/${total})`,
       stepMessage: (progress: string, text: string) => `${progress} ${text}`,
@@ -200,9 +198,8 @@ const messages = {
       useDirectMessage:
         'Submit setup credentials only in the bot’s direct message.',
       ownerStep: 'This setup step requires the owner.',
-      setupCannotStage:
-        'This plugin does not support staging this setup for owner approval.',
-      waitingForOwner: 'Setup is waiting for the owner to approve saving.',
+      setupCannotStage: 'This plugin cannot prepare these settings for saving.',
+      setupPending: 'The setup will be saved once confirmed.',
       approveSetup: (id: string, steps: string) =>
         `Approve saving setup for ${id}?\nSteps: ${steps}`,
       approveAccount: (account: string) => `Account: ${account}`,
@@ -216,8 +213,9 @@ const messages = {
       declineSave: 'Decline',
       setupApproved: 'Setup save approved.',
       setupDeclined: 'The owner declined to save this setup.',
-      setupApprovalExpired:
-        'Owner approval expired. Run setup again to sign in.',
+      setupNotSaved: 'The setup won’t be saved this time.',
+      setupExpired:
+        'The setup could not be saved this time. Run setup again to sign in.',
       changedOwner: 'The platform or its owner changed during setup.',
       alreadyRunning:
         'A guided setup is already running. Finish it or send /cancel in that chat.',
@@ -260,8 +258,8 @@ const messages = {
     pairing: {
       success: '已完成主人配對。',
       invalid: '配對碼無效或已過期。',
-      useNew: '用法：/pair new <adapterId>',
-      directOnly: '請在私訊中使用 /pair new。',
+      useNew: `用法：${c('/pair new <adapterId>')}`,
+      directOnly: `請在私訊中使用 ${c('/pair new')}。`,
       unknown: (id: string) => `找不到平台轉接器 ${c(id)}。`,
       platformOnly: (id: string) =>
         `${c(id)} 是代理程式。只有平台轉接器可以配對。`,
@@ -300,14 +298,13 @@ const messages = {
       verify: '驗證公開的 Webhook 路由',
       saved: 'Webhook 已設定，公開路由驗證通過。',
       checked: (age: string) => `${age}檢查`,
-      use: '請使用 /webhook、/webhook setup 或 /webhook check。',
-      changed: '設定期間 Webhook 設定已變更，請重新執行 /webhook setup。',
+      use: `請使用 /webhook、${c('/webhook setup')} 或 ${c('/webhook check')}。`,
+      changed: `設定期間 Webhook 設定已變更，請重新執行 ${c('/webhook setup')}。`,
       occupied:
         'Webhook 監聽位址已使用。請在執行中的閘道器使用 /webhook check。',
     },
-    addUsage:
-      '用法：/add <agent|platform> <kind> [--id <id>]。省略 --id 可在設定時選擇名稱。',
-    loginUsage: '用法：/login <id>',
+    addUsage: `用法：${c('/add <agent|platform> <kind> [--id <id>]')}。省略 --id 可在設定時選擇名稱。`,
+    loginUsage: `用法：${c('/login <id>')}`,
     allowlisted: '已將此聊天室加入允許清單。',
     removedFromAllowlist: '已將此聊天室移出允許清單。',
     agentUnavailable: '該代理程式尚未接上。',
@@ -325,7 +322,7 @@ const messages = {
       failed: '無法完成此選擇。',
       unavailable: '此選項目前無法使用。',
       values: (values: string) => `選項：${values}`,
-      addKind: (category: string) => `請選擇 /add ${category} 的插件。`,
+      addKind: (category: string) => `請選擇 ${c(`/add ${category}`)} 的插件。`,
       noPlugins: (category: string) => `沒有已安裝的 ${category} 插件。`,
       page: (page: number, total: number) => `第 ${page} 頁，共 ${total} 頁`,
       previous: '上一頁',
@@ -342,9 +339,10 @@ const messages = {
     providerModels: (id: string) => `請選擇 ${id} 的模型。`,
     providerModelDefault: '已使用供應商的預設模型。',
     modelRouteCleared: '已清除本聊天室的供應商與模型覆寫。',
-    thinkingUsage: (levels: string) => `用法：/thinking <${levels}|default>`,
+    thinkingUsage: (levels: string) =>
+      `用法：${c(`/thinking <${levels}|default>`)}`,
     thinkingUnsupported: '此代理程式不支援設定推理強度。',
-    fastUsage: '用法：/fast <on|off|default>',
+    fastUsage: `用法：${c('/fast <on|off|default>')}`,
     fastUnsupported: '此代理程式不支援快速模式。',
     fastOn: '開',
     fastOff: '關',
@@ -358,33 +356,31 @@ const messages = {
     contextUsage: '用法：/context',
     stopUsage: '用法：/stop',
     trigger: {
-      always:
-        '之後我會看這個群組的每則訊息，需要時回應。用 `/trigger mention` 可改回只在被提及時回應。',
+      always: `之後我會看這個群組的每則訊息，需要時回應。用 ${c('/trigger mention')} 可改回只在被提及時回應。`,
       mention: '之後我只在被提及或被回覆時回應。',
       current: (mode: 'always' | 'mention') =>
         mode === 'always'
           ? '觸發：always（每則訊息）。選擇模式：'
           : '觸發：mention（提及與回覆）。選擇模式：',
       groupOnly: '觸發模式只適用於群組。',
-      usage: '用法：/trigger [always|mention]',
+      usage: `用法：${c('/trigger [always|mention]')}`,
     },
     stopIdle: '此聊天室目前沒有執行中的任務。',
     stopped: (queued: number) =>
       `已停止目前的任務。還有 ${queued} 個任務在佇列中。`,
     newBusy: (command: string) =>
       `此聊天室還有任務未完成，請等任務結束後再使用 /${command}。`,
-    incognitoOn:
-      '無痕模式已開啟。回覆先前的訊息，即可將該回覆串帶入這次對話。使用 `/incognito off` 或 `/new` 後，仍可透過明確回覆帶入這段無痕對話中的訊息。',
+    incognitoOn: `無痕模式已開啟。回覆先前的訊息，即可將該回覆串帶入這次對話。使用 ${c('/incognito off')} 或 ${c('/new')} 後，仍可透過明確回覆帶入這段無痕對話中的訊息。`,
     incognitoEnabled: '無痕模式已開啟。',
     incognitoOff: '無痕模式已關閉。',
     newSuccess: '已開始新對話，下一則訊息會用新的 session。',
-    btwUsage: '用法：/btw <訊息>',
-    askUsage: '用法：/ask <訊息>',
+    btwUsage: `用法：${c('/btw <訊息>')}`,
+    askUsage: `用法：${c('/ask <訊息>')}`,
     btwFresh: '將在不含對話紀錄的新工作階段回答。',
     noPreviews: '目前沒有開啟的預覽。',
     preview: (id: string, url: string, port: number, expires: string) =>
       `${id} · ${url} · 連接埠 ${port} · 到期時間 ${expires}`,
-    previewCloseUsage: '用法：/preview close <id>',
+    previewCloseUsage: `用法：${c('/preview close <id>')}`,
     previewClosed: '已關閉預覽。',
     previewMissing: '找不到此識別碼對應的開啟中預覽。',
     platformUnavailable: (id: string) =>
@@ -409,7 +405,7 @@ const messages = {
       savesAfter: (step: number, text: string) => `第 ${step} 步${text}`,
       savesConfig: '所有步驟及檢查通過後儲存工作區設定',
       saving: (details: string[]) => `儲存時機：${details.join('；')}。`,
-      stagingPlan: '請登入並回答提示。設定結果須經主人核准後才會儲存或啟用。',
+      stagingPlan: '請登入並回答提示。確認後會儲存或啟用設定結果。',
       canCancel: '隨時可以傳 /cancel 取消',
       progress: (step: number, total: number) => `（${step}/${total}）`,
       stepMessage: (progress: string, text: string) => `${progress}${text}`,
@@ -435,8 +431,8 @@ const messages = {
       replyPrivately: '請直接回覆目前的私訊設定提示以提交憑證。',
       useDirectMessage: '請在機器人的私訊中提交設定憑證。',
       ownerStep: '此設定步驟需要由主人執行。',
-      setupCannotStage: '此外掛無法暫存這項設定供主人核准。',
-      waitingForOwner: '正在等待主人核准儲存設定。',
+      setupCannotStage: '此外掛無法準備儲存這項設定。',
+      setupPending: '確認後會儲存設定。',
       approveSetup: (id: string, steps: string) =>
         `要核准儲存 ${id} 的設定嗎？\n步驟：${steps}`,
       approveAccount: (account: string) => `帳號：${account}`,
@@ -449,7 +445,8 @@ const messages = {
       declineSave: '拒絕',
       setupApproved: '已核准儲存設定。',
       setupDeclined: '主人拒絕儲存這項設定。',
-      setupApprovalExpired: '主人核准已過期。請重新執行設定以登入。',
+      setupNotSaved: '這次先不儲存這項設定。',
+      setupExpired: '這次沒能儲存設定。請重新執行設定以登入。',
       changedOwner: '設定期間，平台或主人身分已變更。',
       alreadyRunning:
         '已有設定流程進行中。請完成設定，或在原聊天室傳 /cancel。',

@@ -481,7 +481,7 @@ export class ChatSetup {
           }
           await deliver(source);
         });
-        await untilAborted(wait, () => show(m.waitingForOwner));
+        await untilAborted(wait, () => show(m.setupPending));
         const approved = await untilAborted(wait, () => answer.promise);
         if (!canChoose()) throw new SetupError(m.changedOwner);
         trace.record(
@@ -496,11 +496,11 @@ export class ChatSetup {
           0,
         );
         feedback = approved ? m.setupApproved : m.setupDeclined;
-        if (!approved) throw new SetupError(m.setupDeclined);
+        if (!approved) throw new SetupError(m.setupNotSaved);
       } catch (error) {
         if (expiry.signal.aborted) {
           feedback = choiceMessages.expired;
-          throw new SetupError(m.setupApprovalExpired);
+          throw new SetupError(m.setupExpired);
         }
         throw error;
       } finally {

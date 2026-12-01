@@ -9,6 +9,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Tracer } from '@tsugimori/trace';
 
+import { renderMarkdown } from '@tsugimori/plugin-sdk';
 import { randomBytes } from 'node:crypto';
 
 import type { Command } from './chat-commands.ts';
@@ -147,7 +148,11 @@ export class ChatChoices {
       if (address)
         await this.#feedback(adapter, address, {
           decisionText: text,
-          prompt: retainPrompt ? message.text : undefined,
+          prompt: retainPrompt
+            ? message.format === 'markdown'
+              ? renderMarkdown(message.text, new Map(), false).text
+              : message.text
+            : undefined,
           notice: '',
         });
     };

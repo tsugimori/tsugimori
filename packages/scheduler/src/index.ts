@@ -26,7 +26,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { Cron, minuteMs } from './cron.ts';
 import {
   emptyScheduleList,
-  scheduleMentionAudience,
   scheduleRef,
   scheduleRepeat,
   scheduleReplyStyle,
@@ -75,6 +74,7 @@ interface SchedulerDependencies {
     task: ToolContext,
     request: ScheduleApprovalRequest,
     change: ScheduleChange,
+    pendingSummary: () => string,
   ): Promise<ScheduleApproval | undefined>;
   attachedAdapters(): readonly string[];
   canFire?(schedule: ScheduleRecord): boolean;
@@ -310,7 +310,7 @@ export class Scheduler {
           const input = args as ScheduleInput & { id: string };
           const schedule = this.#get(task, input.id, 'update');
           if (this.#pending(task.chat).has(schedule.id))
-            throw new Error('Schedule is awaiting approval');
+            throw new Error('This schedule is still being arranged');
           return this.#save(input, task, schedule);
         },
       },
@@ -557,9 +557,7 @@ export class Scheduler {
     const existing = this.#get(task, id, status);
     const grant = this.#operatorGrant(task, existing);
     if (status === 'active' && existing.operatorDeliveryApproval === 'revoked')
-      throw new Error(
-        'Schedule delivery needs approval again. Update the schedule to request approval.',
-      );
+      throw new Error('Update the schedule before resuming delivery.');
     const next = { ...existing, status };
     if (status !== 'active' || existing.status !== 'active') {
       const mutation = { ...existing.operatorMutation };
@@ -576,7 +574,7 @@ export class Scheduler {
     const pending = this.#pending(task.chat).get(existing.id);
     if (pending) {
       if (status !== 'cancelled')
-        throw new Error('Schedule is awaiting approval');
+        throw new Error('This schedule is still being arranged');
       this.#deps.store.cancelApproval(pending.approvalId, this.#now());
     } else if (!this.#deps.store.updateSchedule(next, existing, Infinity)) {
       throw new Error('Schedule changed while the request was running');
@@ -607,7 +605,6 @@ export class Scheduler {
           ? 'scheduled'
           : schedule.status,
       {
-        approverName: pending?.approverName,
         chat: task.chat,
         ownerId: this.#deps.owner(task.chat.adapterId),
         hideDestination:
@@ -928,32 +925,25 @@ export class Scheduler {
         timezone,
         until: trigger.kind === 'once' ? undefined : trigger.until,
       };
-      const designated = approverId ?? ownerId;
-      const audience = approverId
-        ? scheduleMentionAudience(store, chat, settings.locale ?? 'en', ownerId)
-        : undefined;
       const change = {
         schedule,
         previous,
         operatorApproval,
         ...(ownerReviewDestination && { ownerReviewDestination }),
-        approverName: designated
-          ? audience && !audience.canShow(designated)
-            ? audience.placeholder
-            : (store.getUserDisplay({
-                adapterId: chat.adapterId,
-                userId: designated,
-              }) ??
-              reminder?.mentions.find(({ userId }) => userId === designated)
-                ?.displayName ??
-              (approverId ? '' : undefined))
-          : undefined,
       };
-      const approval = await this.#deps.approve(task, request, change);
-      if (!approval) throw new Error('Schedule approval denied or unavailable');
+      let pending: ReturnType<typeof scheduleResult>['result'] | undefined;
+      const pendingResult = () =>
+        (pending ??= this.#result(task, schedule, change));
+      const approval = await this.#deps.approve(
+        task,
+        request,
+        change,
+        () => pendingResult().summary,
+      );
+      if (!approval) throw new Error('The schedule could not be saved');
       if ('pending' in approval)
         return {
-          ...this.#result(task, schedule, change),
+          ...pendingResult(),
           ...pendingApprovalResult,
         };
       if ('scheduleApplied' in approval) {

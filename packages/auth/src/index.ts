@@ -196,6 +196,7 @@ export class Auth {
       schedule: ScheduleRecord,
     ) => number | string | undefined,
     canOperate?: (approval: ApprovalRecord) => boolean | string,
+    canApprove?: (approval: ApprovalRecord) => boolean,
   ) {
     let approval: ApprovalRecord | undefined;
     let decision: ApprovalDecision | undefined;
@@ -233,6 +234,7 @@ export class Auth {
     if (approval.status !== 'pending') return;
 
     const approved = decision === 'approve';
+    if (approved && canApprove?.(approval) === false) return;
     const grant: StoredGrant | undefined =
       approved && !operatorAuthority
         ? {

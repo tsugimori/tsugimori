@@ -141,7 +141,7 @@ export class Memory {
           },
         },
         run: async () => {
-          throw new ToolFailure('Memory changes require linked owner approval');
+          throw new ToolFailure('The memory update could not be completed');
         },
       },
     ];

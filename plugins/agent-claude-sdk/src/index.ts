@@ -579,7 +579,12 @@ export class ClaudeAgent implements AgentConnector {
                   '**/.env.*',
                   '**/permissions.json',
                 ],
-                denyWrite: [chatConfig, '**/permissions.json'],
+                denyWrite: [
+                  chatConfig,
+                  join(workdir, 'rules'),
+                  join(workdir, 'skills'),
+                  '**/permissions.json',
+                ],
               },
               network: { allowedDomains: [] },
               credentials: {

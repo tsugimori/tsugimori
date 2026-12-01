@@ -1,7 +1,6 @@
 import type {
   AgentCompaction,
   AgentEvent,
-  AgentIO,
   ApprovalRequest,
   ContextBlock,
   SupplementGate,
@@ -24,7 +23,6 @@ import {
   webSearchTimestamp,
 } from './web-search.ts';
 
-export const approvalPolicy = 'on-request';
 export const approvalsReviewer = 'user';
 
 const approvalMethods = new Set([
@@ -443,46 +441,11 @@ export class TurnOutput {
   }
 }
 
-export async function replyToApproval(
-  server: AppServer,
-  frame: ServerFrame,
-  allowed: boolean,
-) {
+export async function declineApproval(server: AppServer, frame: ServerFrame) {
   if (frame.id === undefined) return;
   if (frame.method === 'item/permissions/requestApproval') {
-    const { network, fileSystem } = asRecord(frame.params.permissions);
-    await server.answer(frame.id, {
-      permissions: allowed
-        ? {
-            network: network ?? undefined,
-            fileSystem: fileSystem ?? undefined,
-          }
-        : {},
-      scope: 'turn',
-    });
+    await server.answer(frame.id, { permissions: {}, scope: 'turn' });
   } else {
-    await server.answer(frame.id, { decision: allowed ? 'accept' : 'decline' });
-  }
-}
-
-export async function approve(
-  io: AgentIO,
-  request: ApprovalRequest,
-  signal: AbortSignal,
-  callId?: string,
-) {
-  if (signal.aborted) return false;
-  const interrupted = Promise.withResolvers<boolean>();
-  const abort = () => interrupted.resolve(false);
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    return (
-      (await Promise.race([
-        io.requestApproval(request, callId),
-        interrupted.promise,
-      ])) && !signal.aborted
-    );
-  } finally {
-    signal.removeEventListener('abort', abort);
+    await server.answer(frame.id, { decision: 'decline' });
   }
 }

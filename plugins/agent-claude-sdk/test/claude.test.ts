@@ -1156,6 +1156,63 @@ test(
   },
 );
 
+test('Claude denies every built-in rule and skill write before asking for host approval', async (t) => {
+  const workdir = await mkdtemp(join(tmpdir(), 'tsugimori-claude-rules-'));
+  t.after(() => rm(workdir, { recursive: true, force: true }));
+  await mkdir(join(workdir, 'skills'));
+  await symlink('skills', join(workdir, 'alias'));
+  const agent = new ClaudeAgent(
+    {
+      async *query({ options }) {
+        assert.equal(options?.sandbox?.allowUnsandboxedCommands, false);
+        assert.ok(
+          options.sandbox.filesystem?.denyWrite?.includes(
+            join(workdir, 'rules'),
+          ),
+        );
+        assert.ok(
+          options.sandbox.filesystem?.denyWrite?.includes(
+            join(workdir, 'skills'),
+          ),
+        );
+        for (const [name, input] of [
+          ['Write', { file_path: 'rules/rule.md', content: 'Habit' }],
+          ['Edit', { file_path: join(workdir, 'skills/skill/SKILL.md') }],
+          ['MultiEdit', { file_path: 'rules/rule.md' }],
+          ['NotebookEdit', { notebook_path: 'alias/new/file.ipynb' }],
+        ] as const)
+          assert.deepEqual(
+            await options.canUseTool?.(name, input, {
+              signal: t.signal,
+              requestId: 'request',
+              toolUseID: name,
+            }),
+            {
+              behavior: 'deny',
+              message: 'Use rules.write to change chat rules or skills.',
+            },
+          );
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  const denials: string[] = [];
+  await collect(
+    agent.run(request(workdir), {
+      ...io,
+      reportToolDenial: (id) => {
+        denials.push(id);
+      },
+      requestApproval: () => {
+        throw new Error('Unexpected owner approval');
+      },
+    }),
+  );
+  assert.deepEqual(denials, ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+});
+
 test('Claude asks for host approval for unscoped native web tools', async () => {
   const approvals: string[] = [];
   const agent = new ClaudeAgent(

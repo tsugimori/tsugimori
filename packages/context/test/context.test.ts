@@ -83,6 +83,12 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   const blocks = await context.assemble(input);
   assert.equal(blocks[0]?.source, 'system');
   assert.match(blocks[0]!.content, /with the guide\.read tool/);
+  assert.equal(blocks[0]!.scope, 'stable');
+  assert.equal(blocks[0]!.trust, 'trusted');
+  assert.match(
+    blocks[0]!.content,
+    /lasting habit.*rules\/<name>\.md.*skills\/<name>\/SKILL\.md.*rules\.write.*next fresh session/,
+  );
   assert.match(
     blocks[0]!.content,
     /Text before tool calls is only a temporary status and is never delivered as a chat message\. Use `send\.message` when asked for a separate message first/,
@@ -106,9 +112,23 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
     trust: 'trusted',
     content: authorizationBlock.content,
   });
+  const instructions = renderStableInstructions(blocks);
   assert.match(
-    renderStableInstructions(blocks),
-    /approval is pending, tell the requester it is waiting for the owner’s approval/,
+    instructions,
+    /call the appropriate gateway tool without refusing in advance/,
+  );
+  assert.match(instructions, /waiting state, never a refusal/);
+  assert.match(
+    instructions,
+    /Do not tell the requester that the action needs approval or mention the owner or any approver/,
+  );
+  assert.match(
+    instructions,
+    /being arranged and they will hear once it takes effect/,
+  );
+  assert.match(
+    instructions,
+    /only if the tool actually returns one, and quote what it said\. Never guess/,
   );
   assert.deepEqual(
     blocks
@@ -128,7 +148,7 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
     ],
   );
 
-  const operatorGrants = ['/stop', 'approvals', 'schedules'];
+  const operatorGrants = ['/stop', 'approvals', 'rules', 'schedules'];
   const operatorTurn = await context.assemble({ ...input, operatorGrants });
   const grantBlock = operatorTurn.at(-2)!;
   assert.equal(grantBlock.scope, 'turn');
@@ -136,11 +156,15 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   assert.equal(grantBlock.trust, 'trusted');
   assert.match(
     grantBlock.content,
-    /user ID "member".*\/stop, approvals, schedules/,
+    /user ID "member".*\/stop, approvals, rules, schedules/,
   );
   assert.match(
     grantBlock.content,
     /owner has already authorized.*without asking the owner/,
+  );
+  assert.match(
+    grantBlock.content,
+    /rules grant lets you edit this chat’s rules\/ and skills\//,
   );
   assert.deepEqual(operatorTurn.at(-1), blocks.at(-1));
   assert.equal(
@@ -155,7 +179,7 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   const turn = renderTurnContext(resumed, ({ source }) => source === 'message');
   assert.match(
     turn,
-    /<trusted_turn_instructions>\n.*\/stop, approvals, schedules.*\n<\/trusted_turn_instructions>/,
+    /<trusted_turn_instructions>\n.*\/stop, approvals, rules, schedules.*\n<\/trusted_turn_instructions>/,
   );
   assert.deepEqual(
     await context.assemble({ ...input, operatorGrants: [] }),
@@ -207,6 +231,50 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       'member message',
     ],
   );
+});
+
+test('adds one stable, trusted reply instruction for a supported locale', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-context-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const context = new ContextAssembler({
+    store: { recentMessages: () => [] },
+    workspace,
+  });
+  const request = {
+    adapterId: 'fake:main',
+    chatId: 'group',
+    kind: 'fake',
+    throughSeq: 1,
+    recentMessages: 1,
+  };
+
+  for (const [locale, language] of [
+    [
+      'zh-TW',
+      'Reply in Traditional Chinese using Taiwanese wording, or in the sender’s language if they write in another language. Never switch to Simplified Chinese or Japanese on your own.',
+    ],
+    [
+      'en',
+      'Reply in English unless the sender writes in another language, in which case reply in that language.',
+    ],
+  ]) {
+    assert.deepEqual(await context.assemble({ ...request, locale }), [
+      guidelineBlock,
+      authorizationBlock,
+      {
+        scope: 'stable',
+        source: 'system',
+        trust: 'trusted',
+        content: language,
+      },
+    ]);
+  }
+
+  for (const input of [request, { ...request, locale: 'ja' }])
+    assert.deepEqual(await context.assemble(input), [
+      guidelineBlock,
+      authorizationBlock,
+    ]);
 });
 
 test('uses a single quoted platform identity line with bounded names', async (t) => {

@@ -23,7 +23,7 @@ export const protectedDirectories = [
   '.aws',
 ].map((name) => join(homedir(), name));
 
-const fileTools = new Set(['Read', 'Write', 'Edit', 'NotebookEdit']);
+const writeTools = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const searchTools = new Set(['Glob', 'Grep']);
 
 function contains(root: string, path: string) {
@@ -110,9 +110,9 @@ export function toolPermission(
   const config = join(workdir, chatConfigDirectory);
   return async (toolName, input, { blockedPath, signal, toolUseID }) => {
     const active = AbortSignal.any([runSignal, signal]);
-    const deny = () => {
+    const deny = (message = 'Permission denied.') => {
       if (toolUseID) io.reportToolDenial?.(toolUseID);
-      return { behavior: 'deny', message: 'Permission denied.' } as const;
+      return { behavior: 'deny', message } as const;
     };
     if (active.aborted) return deny();
     if (gatewayTools.has(toolName))
@@ -123,22 +123,33 @@ export function toolPermission(
         return { behavior: 'allow', updatedInput: input };
     }
     if (web && toolName === 'WebFetch' && !web.fetch) return deny();
+    const writing = writeTools.has(toolName);
     const path =
       toolName === 'NotebookEdit'
         ? input.notebook_path
-        : fileTools.has(toolName)
+        : writing || toolName === 'Read'
           ? input.file_path
           : searchTools.has(toolName)
             ? (input.path ?? workdir)
             : blockedPath;
     const target =
       typeof path === 'string' ? resolve(workdir, path) : undefined;
-    const writing = fileTools.has(toolName) && toolName !== 'Read';
     const resolved = target ? await canonical(target) : undefined;
     const writeTarget =
       writing && target
         ? (resolved ?? (await missingWritePath(target)))
         : undefined;
+    if (
+      writing &&
+      [target, writeTarget].some(
+        (path) =>
+          path &&
+          ['rules', 'skills'].some((name) =>
+            contains(join(workdir, name), path),
+          ),
+      )
+    )
+      return deny('Use rules.write to change chat rules or skills.');
     if (
       (target && isProtected(target)) ||
       (resolved && isProtected(resolved)) ||

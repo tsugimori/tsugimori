@@ -60,6 +60,7 @@ export type MessageMetadata = Pick<
   | 'replyTo'
   | 'sender'
   | 'userDisplay'
+  | 'userUsername'
 > & {
   askReply?: boolean;
   incognitoPrompt?: boolean;
@@ -313,7 +314,6 @@ export interface ScheduleRecord extends ChatRef {
 }
 
 export interface ScheduleChange {
-  approverName?: string;
   operatorApproval?: boolean;
   ownerReviewDestination?: boolean;
   previous?: ScheduleRecord;
@@ -560,6 +560,8 @@ export interface Store {
   finishScheduleRun(run: ScheduleRun): void;
   getApproval(id: string): ApprovalRecord | undefined;
   getChat(ref: ChatRef): ChatRecord | undefined;
+  /** Resolve a username only when chat history associates it with one user. */
+  getChatUserIdByUsername(ref: ChatRef, username: string): string | undefined;
   getCursor(adapterId: string, stream: string): AdapterCursor | undefined;
   getIndexedSticker(
     name: string,
