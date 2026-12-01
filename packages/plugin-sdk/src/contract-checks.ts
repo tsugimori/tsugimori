@@ -6,6 +6,7 @@ import type {
   AgentEvent,
   AgentIO,
   AgentRequest,
+  AgentTool,
   InboundEvent,
   MediaUpload,
   OutboundMessage,
@@ -13,6 +14,8 @@ import type {
   PlatformInboundEvent,
   SendReceipt,
 } from './index.ts';
+
+import { webFetchToolName, webSearchTraceName } from './index.ts';
 
 const uploads = [
   ['images', 'sendImage'],
@@ -417,7 +420,41 @@ export interface AgentContractOptions {
   failure: { expected: Error | RegExp; request: AgentRequest };
   io: AgentIO;
   request: AgentRequest;
+  web: AgentWebContractFixture;
 }
+
+export interface AgentWebContractFixture {
+  /** Whether the connector declares native search support. */
+  nativeSearch: boolean;
+  /** Read the tools offered to the provider on the completed turn. */
+  readTools(events: readonly AgentEvent[]): {
+    gatewayFetch: boolean;
+    nativeSearch: boolean;
+  };
+  /** A normal request in a gateway execution scope. */
+  request: AgentRequest;
+}
+
+/** Replay this native search on fixture turns where the provider can search. */
+export const agentWebSearchSample = {
+  callId: 'search-1',
+  durationMs: 125,
+  query: 'example domain',
+  url: 'https://example.com/',
+} as const;
+
+export const agentWebFetchFixture: AgentTool = {
+  name: webFetchToolName,
+  description: 'Read a public web page',
+  schema: {
+    type: 'object',
+    properties: { url: { type: 'string' } },
+    required: ['url'],
+  },
+  async run() {
+    assert.fail('The web contract fixture only checks tool availability');
+  },
+};
 
 export function checkAgentContract(
   options: AgentContractOptions,
@@ -456,9 +493,79 @@ export async function checkAgentContract(
     await stopAgent(agent);
     await agent.start?.();
     await checkRun(agent, input.request, input.io);
+    await checkAgentWeb(agent, input.web, input.io);
     return events;
   } finally {
     await stopAgent(agent);
+  }
+}
+
+async function checkAgentWeb(
+  agent: AgentConnector,
+  fixture: AgentWebContractFixture,
+  io: AgentIO,
+) {
+  const on = { search: true, fetch: true };
+  const off = { search: false, fetch: false };
+  const { nativeSearch } = fixture;
+  assert.equal(
+    agent.capabilities?.webSearch,
+    nativeSearch ? 'native' : undefined,
+  );
+  const { callId, durationMs, query, url } = agentWebSearchSample;
+  const args = { type: 'search', query };
+  const result = {
+    status: 'completed',
+    durationMs,
+    resultCount: 1,
+    urls: [url],
+  };
+  for (const [label, policy, overrides] of [
+    ['search and fetch', on],
+    ['search only', { search: true, fetch: false }],
+    ['fetch only', { search: false, fetch: true }],
+    ['search and fetch disabled', off],
+    // The gateway represents incognito by resolving both capabilities off and omitting web.fetch.
+    ['incognito', off, { tools: [] }],
+    ['summary', off, { web: on, purpose: 'summary' }],
+    ['sticker index', off, { web: on, purpose: 'sticker-index' }],
+    ['toolsDisabled', off, { web: on, toolsDisabled: true }],
+  ] as const) {
+    const search = policy.search && nativeSearch;
+    const request = {
+      ...fixture.request,
+      web: { search, fetch: policy.fetch },
+      tools: [agentWebFetchFixture],
+      ...overrides,
+    };
+    const events = await checkRun(agent, request, io);
+    assert.deepEqual(
+      fixture.readTools(events),
+      { gatewayFetch: policy.fetch, nativeSearch: search },
+      label,
+    );
+    const trace = events.filter(
+      (event) =>
+        (event.type === 'tool.started' || event.type === 'tool.finished') &&
+        (event.name === webSearchTraceName || event.callId === callId),
+    );
+    assert.equal(trace.length, search ? 2 : 0, `${label} web search events`);
+    if (search)
+      assert.partialDeepStrictEqual(
+        trace,
+        [
+          { type: 'tool.started', callId, name: webSearchTraceName, args },
+          {
+            type: 'tool.finished',
+            callId,
+            name: webSearchTraceName,
+            args,
+            status: 'ok',
+            result,
+          },
+        ],
+        `${label} web search trace`,
+      );
   }
 }
 

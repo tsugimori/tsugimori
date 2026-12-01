@@ -7,8 +7,13 @@ import type {
   AgentIO,
   AgentRequest,
 } from '@tsugimori/plugin-sdk';
+import type { AgentWebContractFixture } from '@tsugimori/plugin-sdk/contract-test';
 
-import { checkAgentContract } from '@tsugimori/plugin-sdk/contract-test';
+import {
+  agentWebFetchFixture,
+  agentWebSearchSample,
+  checkAgentContract,
+} from '@tsugimori/plugin-sdk/contract-test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1007,18 +1012,90 @@ test('Claude sends native base64 image blocks with the new user message', async 
   );
 });
 
+function* claudeWebSearchFrames() {
+  const { callId, durationMs, query, url } = agentWebSearchSample;
+  yield frame({
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: {
+      content: [
+        { type: 'tool_use', id: callId, name: 'WebSearch', input: { query } },
+      ],
+    },
+  });
+  yield frame({
+    type: 'user',
+    message: {
+      content: [
+        { type: 'tool_result', tool_use_id: callId, content: 'Search summary' },
+      ],
+    },
+    tool_use_result: {
+      query,
+      durationSeconds: durationMs / 1_000,
+      results: [
+        { tool_use_id: callId, content: [{ title: 'Example', url }] },
+        'Search summary',
+      ],
+    },
+  });
+}
+
 test(
   'Claude SDK conforms to the agent contract',
   { timeout: 5000 },
   async () => {
     const providerFailure = new Error('Fixture query failed');
+    const workdir = tmpdir();
     let queries = 0;
+    let offered: ReturnType<AgentWebContractFixture['readTools']> | undefined;
     const events = await checkAgentContract({
       create: () =>
         new ClaudeAgent(
           {
-            async *query() {
+            async *query({ options }) {
               if (++queries === 2) throw providerFailure;
+              offered = undefined;
+              assert.ok(options);
+              if (!options.sandbox) {
+                assert.ok(Array.isArray(options.tools));
+                const nativeSearch = options.tools.includes('WebSearch');
+                const gateway = options.allowedTools ?? [];
+                const gatewayFetch = gateway.includes(
+                  'mcp__tsugimori__web_fetch',
+                );
+                offered = { nativeSearch, gatewayFetch };
+                assert.deepEqual(
+                  gateway,
+                  gatewayFetch ? ['mcp__tsugimori__web_fetch'] : [],
+                );
+                assert.deepEqual(
+                  options.tools.filter((name) => name.startsWith('Web')),
+                  nativeSearch ? ['WebSearch'] : [],
+                );
+                const permissions = {
+                  requestId: 'test-request',
+                  signal: new AbortController().signal,
+                  toolUseID: agentWebSearchSample.callId,
+                };
+                assert.equal(
+                  (await options.canUseTool?.('WebFetch', {}, permissions))
+                    ?.behavior,
+                  'deny',
+                );
+                const { query } = agentWebSearchSample;
+                assert.equal(
+                  (
+                    await options.canUseTool?.(
+                      'WebSearch',
+                      { query },
+                      permissions,
+                    )
+                  )?.behavior,
+                  nativeSearch ? 'allow' : 'deny',
+                );
+                if (nativeSearch) yield* claudeWebSearchFrames();
+              }
               yield frame({
                 type: 'system',
                 subtype: 'init',
@@ -1030,84 +1107,84 @@ test(
           'claude',
           null,
         ),
-      io,
-      request: request(tmpdir()),
-      failure: { request: request(tmpdir()), expected: providerFailure },
+      io: {
+        ...io,
+        async requestApproval() {
+          assert.fail('Scoped web tools should never request host approval');
+        },
+      },
+      request: request(workdir),
+      failure: { request: request(workdir), expected: providerFailure },
+      web: {
+        nativeSearch: true,
+        request: {
+          ...request(workdir),
+          sandbox: {
+            workdir,
+            writable: [workdir],
+            network: 'none',
+            denyRead: [],
+          },
+        },
+        readTools() {
+          assert.ok(offered, 'Expected scoped Claude tool options');
+          return offered;
+        },
+      },
     });
     assert.ok(events.some((event) => event.type === 'sessionId'));
     assert.ok(events.some((event) => event.type === 'usage'));
   },
 );
 
-test('Claude native search records the shared web_search trace shape', async () => {
+test('Claude asks for host approval for unscoped native web tools', async () => {
+  const approvals: string[] = [];
   const agent = new ClaudeAgent(
     {
-      async *query() {
-        yield frame({
-          type: 'assistant',
-          parent_tool_use_id: null,
-          message: {
-            content: [
-              {
-                type: 'tool_use',
-                id: 'search-1',
-                name: 'WebSearch',
-                input: { query: 'example domain' },
-              },
-            ],
-          },
-        });
-        yield frame({
-          type: 'user',
-          message: {
-            content: [
-              {
-                type: 'tool_result',
-                tool_use_id: 'search-1',
-                content: 'Search summary',
-              },
-            ],
-          },
-          tool_use_result: {
-            query: 'example domain',
-            durationSeconds: 0.125,
-            results: [
-              {
-                tool_use_id: 'search-1',
-                content: [{ title: 'Example', url: 'https://example.com/' }],
-              },
-              'Search summary',
-            ],
-          },
-        });
+      async *query({ options }) {
+        assert.ok(Array.isArray(options?.tools));
+        assert.deepEqual(options.allowedTools, ['mcp__tsugimori__web_fetch']);
+        assert.deepEqual(
+          options.tools.filter((name) => name.startsWith('Web')),
+          ['WebFetch', 'WebSearch'],
+        );
+        for (const tool of ['WebFetch', 'WebSearch']) {
+          assert.equal(
+            (
+              await options.canUseTool?.(
+                tool,
+                {},
+                {
+                  requestId: 'test-request',
+                  signal: new AbortController().signal,
+                  toolUseID: 'test-tool',
+                },
+              )
+            )?.behavior,
+            'deny',
+          );
+        }
         yield success;
       },
     },
     'claude',
     null,
   );
-  const events = await collect(agent.run(request(process.cwd()), io));
-  const args = { type: 'search', query: 'example domain' };
-  assert.deepEqual(
-    events.filter(
-      (event) =>
-        event.type === 'tool.started' || event.type === 'tool.finished',
-    ),
-    [
-      { type: 'tool.started', callId: 'search-1', name: 'web_search', args },
+  await collect(
+    agent.run(
       {
-        type: 'tool.finished',
-        callId: 'search-1',
-        name: 'web_search',
-        args,
-        status: 'ok',
-        result: {
-          status: 'completed',
-          durationMs: 125,
-          resultCount: 1,
-          urls: ['https://example.com/'],
+        ...request(tmpdir()),
+        tools: [agentWebFetchFixture],
+        web: { search: true, fetch: true },
+      },
+      {
+        ...io,
+        async requestApproval({ action }) {
+          approvals.push(action);
+          return false;
         },
       },
-    ],
+    ),
   );
+  assert.deepEqual(approvals, ['claude.WebFetch', 'claude.WebSearch']);
 });

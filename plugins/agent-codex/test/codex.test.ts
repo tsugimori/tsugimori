@@ -1,11 +1,16 @@
 import type {
+  AgentEvent,
   AgentIO,
   AgentRequest,
   CheckContext,
 } from '@tsugimori/plugin-sdk';
 
 import { nativeCompactionLimit } from '@tsugimori/plugin-sdk';
-import { checkAgentContract } from '@tsugimori/plugin-sdk/contract-test';
+import {
+  agentWebFetchFixture,
+  agentWebSearchSample,
+  checkAgentContract,
+} from '@tsugimori/plugin-sdk/contract-test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -68,6 +73,7 @@ let next = 0;
 let initialized = false;
 let quotaReads = 0;
 let settingsTurn = 0;
+const webSearch = process.env.TEST_CODEX_WEB_SEARCH && JSON.parse(process.env.TEST_CODEX_WEB_SEARCH);
 const settings = process.env.TEST_CODEX_AGENT_SETTINGS && [
   { model: 'configured-model', effort: 'low', tier: 'fast' },
   { model: 'chat-model', effort: 'xhigh', tier: 'default' },
@@ -140,7 +146,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.sandbox, 'read-only');
       assert.equal(params.config.permissions, undefined);
       assert.equal(params.approvalPolicy, 'never');
-      if (!params.threadId)
+      if (!webSearch && !params.threadId)
         assert.equal(params.dynamicTools[0].name, 'schedule_list');
     } else {
       assert.equal(params.sandbox, 'workspace-write');
@@ -151,7 +157,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.excludeTurns, true);
       assert.equal([...threads.values()].some(({ ephemeral }) => ephemeral), false);
     }
-    threads.set(threadId, { scoped, resumed: method === 'thread/resume', ephemeral: params.ephemeral });
+    const web = webSearch && {
+      method,
+      search: params.config.web_search,
+      tools: params.dynamicTools?.map(({ name }) => name),
+    };
+    threads.set(threadId, { scoped, resumed: method === 'thread/resume', ephemeral: params.ephemeral, web });
     answer({
       thread: { id: threadId },
       serviceTier: method === 'thread/start' ? 'fast' : params.threadId === 'thread-null' ? null : 'default',
@@ -235,6 +246,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       method, params: { threadId, turnId, ...parameters },
     });
     const item = { type: 'agentMessage', id: 'reply-' + turnId, text: 'pong', phase: 'final_answer' };
+    if (input === 'contract web') {
+      item.text = JSON.stringify(thread.web);
+      if (thread.web.search === 'cached') {
+        const { callId, durationMs, query, url } = webSearch;
+        const search = { type: 'webSearch', id: callId, action: { type: 'search', query } };
+        notify('item/started', { item: search, startedAtMs: 100 });
+        notify('item/completed', {
+          item: { ...search, status: 'completed', results: [{ url }] },
+          completedAtMs: 100 + durationMs,
+        });
+      }
+    }
     if (input === 'rejected effort') {
       const message = "Unsupported value: 'minimal' is not supported with the 'fake-model' model. Supported values are: 'low', 'medium', and 'max'.";
       answer({ turn: { id: turnId, status: 'inProgress' } });
@@ -1267,29 +1290,63 @@ test(
   },
 );
 
-test('Codex conforms to the agent contract', { timeout: 5000 }, async () => {
+function codexWebConfiguration(events: readonly AgentEvent[]): {
+  method: string;
+  search: string;
+  tools?: string[];
+} {
+  const reply = events.find((event) => event.type === 'text.final');
+  assert.ok(reply);
+  return JSON.parse(reply.text);
+}
+
+test('Codex conforms to the agent contract', { timeout: 5000 }, async (t) => {
   let processes = 0;
-  const events = await checkAgentContract({
-    create: () =>
-      new CodexAgent(
-        {
-          inspect: noInspection,
-          spawn(_command, _args, options) {
-            processes++;
-            return spawn(
-              process.execPath,
-              ['--input-type=module', '--eval', fakeServer],
-              options,
-            );
+  const agent = new CodexAgent(
+    {
+      inspect: noInspection,
+      spawn(_command, _args, options) {
+        processes++;
+        return spawn(
+          process.execPath,
+          ['--input-type=module', '--eval', fakeServer],
+          {
+            ...options,
+            env: {
+              ...options.env,
+              TEST_CODEX_WEB_SEARCH: JSON.stringify(agentWebSearchSample),
+            },
           },
-        },
-        'codex',
-      ),
+        );
+      },
+    },
+    'codex',
+  );
+  const webRequest = request('contract web');
+  webRequest.sandbox = {
+    workdir: webRequest.workdir,
+    writable: [webRequest.workdir],
+    network: 'none',
+    denyRead: [],
+  };
+  const events = await checkAgentContract({
+    create: () => agent,
     io,
     request: request('contract'),
     failure: {
       request: request('rejected effort'),
       expected: /not supported|does not support/i,
+    },
+    web: {
+      nativeSearch: true,
+      request: webRequest,
+      readTools(events) {
+        const { search, tools } = codexWebConfiguration(events);
+        assert.ok(search === 'cached' || search === 'disabled');
+        const gatewayFetch = tools?.includes('web_fetch') ?? false;
+        assert.deepEqual(tools, gatewayFetch ? ['web_fetch'] : undefined);
+        return { nativeSearch: search === 'cached', gatewayFetch };
+      },
     },
   });
   assert.equal(
@@ -1299,4 +1356,41 @@ test('Codex conforms to the agent contract', { timeout: 5000 }, async () => {
   );
   assert.ok(events.some((event) => event.type === 'sessionId'));
   assert.ok(events.some((event) => event.type === 'usage'));
+
+  await t.test('web policy changes replace a Codex thread', async (t) => {
+    t.after(() => agent.stop());
+    let previous: string | undefined;
+    for (const web of [
+      { search: true, fetch: true },
+      { search: true, fetch: false },
+      { search: false, fetch: false },
+      { search: false, fetch: true },
+    ]) {
+      const input = { ...webRequest, web, tools: [agentWebFetchFixture] };
+      const fresh = await collect(
+        agent.run({ ...input, resumeSessionId: previous }, io),
+      );
+      const session = fresh.find((event) => event.type === 'sessionId');
+      assert.ok(session);
+      const search = web.search ? 'cached' : 'disabled';
+      assert.deepEqual(codexWebConfiguration(fresh), {
+        method: 'thread/start',
+        search,
+        ...(web.fetch && { tools: ['web_fetch'] }),
+      });
+      assert.notEqual(session.sessionId, previous);
+      const resumed = await collect(
+        agent.run({ ...input, resumeSessionId: session.sessionId }, io),
+      );
+      assert.deepEqual(
+        resumed.find((event) => event.type === 'sessionId'),
+        session,
+      );
+      assert.deepEqual(codexWebConfiguration(resumed), {
+        method: 'thread/resume',
+        search,
+      });
+      previous = session.sessionId;
+    }
+  });
 });
