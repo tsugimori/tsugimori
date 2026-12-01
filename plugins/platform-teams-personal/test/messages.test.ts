@@ -43,6 +43,11 @@ test('normalizes DMs, group mentions, quoted replies, edits, and deletions', () 
   assert.equal(dm.userDisplay, 'Peer');
   assert.equal(dm.text, 'Hello & good morning');
   assert.equal(dm.at, start + 1);
+  const interop = '19:uni01_example@thread.v2';
+  const oneToOne = normalizeMessage(message(interop, 3), 'NewMessage', self);
+  assert.equal(oneToOne?.type, 'message');
+  assert.equal(oneToOne.chatKind, 'dm');
+  assert.equal(oneToOne.chatId, interop);
   const quoted = message(group, 2, {
     properties: {
       qtdMsgs: JSON.stringify([{ messageId: String(start + 1), sender: self }]),

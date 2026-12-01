@@ -41,6 +41,8 @@ export function messageId(value: unknown): string | undefined {
 
 export function chatKind(id: string) {
   if (mri(id)) return 'dm';
+  // Teams uses uni01 thread IDs for one-to-one chats across account types.
+  if (/^19:uni01_[A-Za-z0-9_-]{1,240}@thread\.v2$/u.test(id)) return 'dm';
   if (/^19:[A-Za-z0-9_-]{1,240}@thread\.v2$/u.test(id)) return 'group';
 }
 
