@@ -117,6 +117,7 @@ import {
   canTrigger as shouldTrigger,
   triggerModes,
 } from './trigger.ts';
+import { browserStartupWarning } from './web-browse.ts';
 import { Webhooks } from './webhooks.ts';
 
 export { decideTrigger, EnvironmentChecks, PluginRegistry, shouldTrigger };
@@ -601,7 +602,14 @@ export class Gateway {
     this.#startedAt = Date.now();
     const { store, workspace, log } = this.#deps;
     const snapshot = initial ?? (await loadConfig(workspace, this.#registry));
+    const browserWarning = await browserStartupWarning();
     if (this.#isStopping()) return;
+    if (browserWarning)
+      log({
+        level: 'warn',
+        event: 'web.browse_unavailable',
+        reason: browserWarning,
+      });
     this.#operators.migratePermissions(snapshot.config.platforms);
     store.interruptTasks(Date.now());
     this.#initialApply = this.#apply(snapshot);

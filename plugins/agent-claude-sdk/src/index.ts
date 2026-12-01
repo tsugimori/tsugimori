@@ -31,6 +31,7 @@ import {
   definePlugin,
   ensureChatConfigDirectory,
   imageLimits,
+  isGatewayWebReader,
   isStableInstruction,
   nativeCompactionLimit,
   noReplyReason,
@@ -38,7 +39,6 @@ import {
   renderTurnContext,
   SupplementGate,
   toolWireName,
-  webFetchToolName,
   webSearchTraceName,
 } from '@tsugimori/plugin-sdk';
 import { mkdir, realpath } from 'node:fs/promises';
@@ -467,7 +467,7 @@ export class ClaudeAgent implements AgentConnector {
       const web = agentWebPolicy(request);
       const tools = web.fetch
         ? request.tools
-        : request.tools.filter(({ name }) => name !== webFetchToolName);
+        : request.tools.filter(({ name }) => !isGatewayWebReader(name));
       const registered = tools.length
         ? gatewayTools(
             (await import('@anthropic-ai/claude-agent-sdk')).createSdkMcpServer,

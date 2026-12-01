@@ -715,6 +715,12 @@ export interface AgentWebPolicy {
 }
 
 export const webFetchToolName = 'web.fetch';
+export const webBrowseToolName = 'web.browse';
+
+export function isGatewayWebReader(name: string) {
+  return name === webFetchToolName || name === webBrowseToolName;
+}
+
 export const webSearchTraceName = 'web_search';
 
 export interface WebSearchTraceResult {

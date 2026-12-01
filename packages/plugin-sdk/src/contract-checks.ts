@@ -15,7 +15,12 @@ import type {
   SendReceipt,
 } from './index.ts';
 
-import { AgentFailure, webFetchToolName, webSearchTraceName } from './index.ts';
+import {
+  AgentFailure,
+  webBrowseToolName,
+  webFetchToolName,
+  webSearchTraceName,
+} from './index.ts';
 
 const uploads = [
   ['images', 'sendImage'],
@@ -428,6 +433,7 @@ export interface AgentWebContractFixture {
   nativeSearch: boolean;
   /** Read the tools offered to the provider on the completed turn. */
   readTools(events: readonly AgentEvent[]): {
+    gatewayBrowse: boolean;
     gatewayFetch: boolean;
     nativeSearch: boolean;
   };
@@ -454,6 +460,11 @@ export const agentWebFetchFixture: AgentTool = {
   async run() {
     assert.fail('The web contract fixture only checks tool availability');
   },
+};
+
+export const agentWebBrowseFixture: AgentTool = {
+  ...agentWebFetchFixture,
+  name: webBrowseToolName,
 };
 
 export function checkAgentContract(
@@ -532,7 +543,7 @@ async function checkAgentWeb(
     ['search only', { search: true, fetch: false }],
     ['fetch only', { search: false, fetch: true }],
     ['search and fetch disabled', off],
-    // The gateway represents incognito by resolving both capabilities off and omitting web.fetch.
+    // The gateway represents incognito by resolving both capabilities off and omitting both readers.
     ['incognito', off, { tools: [] }],
     ['summary', off, { web: on, purpose: 'summary' }],
     ['sticker index', off, { web: on, purpose: 'sticker-index' }],
@@ -542,13 +553,17 @@ async function checkAgentWeb(
     const request = {
       ...fixture.request,
       web: { search, fetch: policy.fetch },
-      tools: [agentWebFetchFixture],
+      tools: [agentWebFetchFixture, agentWebBrowseFixture],
       ...overrides,
     };
     const events = await checkRun(agent, request, io);
     assert.deepEqual(
       fixture.readTools(events),
-      { gatewayFetch: policy.fetch, nativeSearch: search },
+      {
+        gatewayBrowse: policy.fetch,
+        gatewayFetch: policy.fetch,
+        nativeSearch: search,
+      },
       label,
     );
     const trace = events.filter(

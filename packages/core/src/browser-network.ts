@@ -1,0 +1,135 @@
+import type { IncomingHttpHeaders } from 'node:http';
+import type { Duplex } from 'node:stream';
+
+import { createServer, request } from 'node:http';
+import { connect } from 'node:net';
+
+import { parsePublicWebUrl, resolvePublicWebAddress } from './public-web.ts';
+
+export const browserPageKind = 'Browser page';
+const maxNetworkBytes = 64 * 1024 * 1024;
+
+function proxyHeaders(headers: IncomingHttpHeaders) {
+  const forwarded = { ...headers };
+  for (const name of [
+    ...(headers.connection ?? '').split(','),
+    'connection',
+    'keep-alive',
+    'proxy-connection',
+    'proxy-authenticate',
+    'proxy-authorization',
+    'te',
+    'trailer',
+    'transfer-encoding',
+    'upgrade',
+  ])
+    delete forwarded[name.trim().toLowerCase()];
+  return forwarded;
+}
+
+// Playwright routes only the first URL of a redirect chain. The browser has
+// no direct network path: its proxy checks every HTTP request and pins each
+// HTTPS tunnel to a vetted IP. Chromium still verifies the TLS identity.
+export async function startBrowserProxy(signal: AbortSignal) {
+  const sockets = new Set<Duplex>();
+  let remaining = maxNetworkBytes;
+  const countBytes = (chunk: Buffer) => {
+    remaining -= chunk.byteLength;
+    if (remaining < 0) for (const socket of sockets) socket.destroy();
+  };
+  const track = (socket: Duplex) => {
+    sockets.add(socket);
+    socket.on('error', () => socket.destroy());
+    socket.once('close', () => sockets.delete(socket));
+  };
+  const server = createServer((incoming, outgoing) => {
+    void (async () => {
+      if (remaining < 0) return outgoing.destroy();
+      const url = parsePublicWebUrl(incoming.url ?? '', browserPageKind);
+      if (
+        url.protocol !== 'http:' ||
+        (incoming.method !== 'GET' && incoming.method !== 'HEAD') ||
+        incoming.headers['transfer-encoding'] ||
+        Number(incoming.headers['content-length'] ?? 0) !== 0
+      )
+        return outgoing.destroy();
+      const address = await resolvePublicWebAddress(
+        url,
+        browserPageKind,
+        signal,
+      );
+      if (outgoing.destroyed) return;
+      const upstream = request(
+        {
+          agent: false,
+          headers: { ...proxyHeaders(incoming.headers), host: url.host },
+          hostname: address,
+          method: incoming.method,
+          path: url.pathname + url.search,
+          port: url.port || 80,
+          signal,
+        },
+        (response) => {
+          response.on('data', countBytes);
+          response.on('error', () => outgoing.destroy());
+          outgoing.writeHead(
+            response.statusCode ?? 502,
+            proxyHeaders(response.headers),
+          );
+          response.pipe(outgoing);
+        },
+      );
+      upstream.on('error', () => outgoing.destroy());
+      outgoing.once('close', () => upstream.destroy());
+      upstream.end();
+    })().catch(() => outgoing.destroy());
+  });
+  server.on('connection', track);
+  server.on('upgrade', (_request, socket) => socket.destroy());
+  server.on('connect', (incoming, socket, head) => {
+    void (async () => {
+      if (remaining < 0) return socket.destroy();
+      const authority = incoming.url ?? '';
+      if (!/^(?:\[[a-f\d:.]+\]|[a-z\d.\-_]+):\d{1,5}$/i.test(authority))
+        return socket.destroy();
+      const url = parsePublicWebUrl(`https://${authority}`, browserPageKind);
+      const address = await resolvePublicWebAddress(
+        url,
+        browserPageKind,
+        signal,
+      );
+      if (socket.destroyed) return;
+      const upstream = connect({
+        host: address,
+        port: Number(url.port || 443),
+      });
+      track(upstream);
+      socket.once('close', () => upstream.destroy());
+      upstream.once('close', () => socket.destroy());
+      upstream.once('connect', () => {
+        upstream.on('data', countBytes);
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length) upstream.write(head);
+        socket.pipe(upstream).pipe(socket);
+      });
+    })().catch(() => socket.destroy());
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Browser proxy failed to listen');
+  return {
+    get exhausted() {
+      return remaining < 0;
+    },
+    close() {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    },
+    url: `http://127.0.0.1:${address.port}`,
+  };
+}

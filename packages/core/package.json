@@ -18,10 +18,11 @@
     "@tsugimori/config": "workspace:*",
     "@tsugimori/context": "workspace:*",
     "@tsugimori/plugin-sdk": "workspace:*",
+    "@tsugimori/scheduler": "workspace:*",
     "@tsugimori/storage": "workspace:*",
     "@tsugimori/trace": "workspace:*",
     "ajv": "8.20.0",
-    "@tsugimori/scheduler": "workspace:*"
+    "playwright-core": "1.65.1"
   },
   "devDependencies": {
     "@tsugimori/storage-sqlite": "workspace:*"

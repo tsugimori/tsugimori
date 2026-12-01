@@ -100,11 +100,21 @@ Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's 
 
 ### Agent web capabilities
 
-Set `agentWeb.search` and `agentWeb.fetch` in `tsugimori.json` to change the workspace defaults. Each defaults to `true`. An agent entry can override either field under `agents[].web`. For example, `"agentWeb": { "fetch": false }` disables gateway fetch by default, and `"web": { "fetch": true }` on an agent entry re-enables it for that agent. The chat's selected agent determines the policy for all members. Incognito, background purpose runs, and runs with tools disabled omit both web capabilities.
+Set `agentWeb.search` and `agentWeb.fetch` in `tsugimori.json` to change the workspace defaults. Each defaults to `true`. An agent entry can override either field under `agents[].web`. For example, `"agentWeb": { "fetch": false }` disables both gateway page readers by default, and `"web": { "fetch": true }` on an agent entry re-enables it for that agent. The chat's selected agent determines the policy for all members. Incognito, background purpose runs, and runs with tools disabled omit both web capabilities.
 
-Native search runs at OpenAI for Codex and Anthropic for Claude. Codex uses its cached search mode. The gateway offers its read-only `web.fetch` tool to both agents. Claude's native `WebFetch` is available only outside gateway execution scopes, where it makes requests from the host, keeps its existing approval flow, and follows the fetch setting.
+Native search runs at OpenAI for Codex and Anthropic for Claude. Codex uses its cached search mode. The gateway offers its read-only `web.fetch` and `web.browse` tools to both agents. Claude's native `WebFetch` is available only outside gateway execution scopes, where it makes requests from the host, keeps its existing approval flow, and follows the fetch setting.
 
 `web.fetch` makes an HTTP or HTTPS GET from the gateway, rejects URL credentials and non-public IP addresses, and validates DNS at every hop before connecting directly to a vetted address. It allows three redirects and has a 10-second deadline, a 512 KiB body limit, and a 12,000-character text limit. It extracts text from HTML and includes up to 512 characters of the page title when present. It returns plain text, JSON, and XML as text. Other media types and encoded bodies return metadata only. Results include the final URL, HTTP status, content type, and truncation flag. The title and page text are marked as untrusted external content.
+
+Try `web.fetch` first for ordinary URLs. Use `web.browse` for Threads or X post links, JavaScript-rendered pages, or fetch results that are empty or contain only a title. The browser tool reads rendered text in a fresh anonymous Chromium session. It adds structured post data for Threads and X, reports direct reply coverage, and can use X’s public embed fallback. The optional `wait` hint is in milliseconds, from 0 to 5,000. Calls have a 40-second deadline including queue time, and at most two browsers run per gateway process.
+
+On the production host, run this command from the deployment directory as the service user after installing the app dependencies.
+
+```sh
+runtime/bin/node app/node_modules/playwright-core/cli.js install chromium --only-shell
+```
+
+Install the Chromium system libraries from the same directory with `sudo runtime/bin/node app/node_modules/playwright-core/cli.js install-deps chromium`. The Chromium sandbox on Linux needs unprivileged user namespaces. Use the same `HOME` for installation and the gateway service, or set `PLAYWRIGHT_BROWSERS_PATH` to the same browser cache in both environments. At startup the gateway logs a warning if `playwright-core` or the Chromium headless shell is unavailable. In that case `web.browse` returns an error with installation guidance.
 
 ### Context and summaries
 

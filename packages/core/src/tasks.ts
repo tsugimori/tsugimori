@@ -94,6 +94,7 @@ import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
 import { canTrigger } from './trigger.ts';
+import { webBrowseTool } from './web-browse.ts';
 import { webFetchTool } from './web-fetch.ts';
 import { prepareWorkspace } from './workspace-files.ts';
 
@@ -226,6 +227,7 @@ const readOnlyTools = new Set([
   'schedule.list',
   'send.progress',
   'web.fetch',
+  'web.browse',
   webSearchTraceName,
   'Glob',
   'Grep',
@@ -1617,7 +1619,7 @@ export class Tasks {
         : []),
       ...(adapter.tools?.() ?? []),
       ...this.#deps.stickers.tools(adapter),
-      ...(webFetch ? [webFetchTool] : []),
+      ...(webFetch ? [webFetchTool, webBrowseTool] : []),
       ...(sendAllowed
         ? sendTools(
             { ...this.#deps, workdir: (chat) => context.workdir(chat) },

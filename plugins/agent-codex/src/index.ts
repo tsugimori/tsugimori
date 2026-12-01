@@ -21,11 +21,11 @@ import {
   defaultCompactAt,
   definePlugin,
   imageLimits,
+  isGatewayWebReader,
   renderTurnContext,
   SupplementGate,
   ToolFailure,
   toolWireName,
-  webFetchToolName,
 } from '@tsugimori/plugin-sdk';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -840,7 +840,7 @@ export class CodexAgent implements AgentConnector {
     const web = agentWebPolicy(request);
     const tools = web.fetch
       ? request.tools
-      : request.tools.filter(({ name }) => name !== webFetchToolName);
+      : request.tools.filter(({ name }) => !isGatewayWebReader(name));
     const mode = searchMode(request);
     const dynamicTools = describeTools(tools);
     const stamp = sessionPrefix(dynamicTools, mode);

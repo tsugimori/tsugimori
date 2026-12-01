@@ -1,0 +1,314 @@
+import { SqliteStore } from '@tsugimori/storage-sqlite';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+
+import type { Logger } from '../src/index.ts';
+
+import { startBrowserProxy } from '../src/browser-network.ts';
+import { browserPostTarget, extractThreadsPost } from '../src/browser-posts.ts';
+import { Gateway } from '../src/index.ts';
+import { resolvePublicWebAddress } from '../src/public-web.ts';
+import { browseWebPage, formatBrowseResult } from '../src/web-browse.ts';
+
+const threadsUrl = new URL('https://www.threads.com/@author/post/target');
+const snapshot = {
+  content: 'Page content',
+  replyLoginRequired: false,
+  scripts: [],
+  title: 'Page title',
+  truncated: false,
+};
+
+test('Threads associates separate reply data with the requested post', () => {
+  const makePost = (code: string, username: string) => ({
+    code,
+    user: { username },
+    caption: { text: code + ' text' },
+    taken_at: 1700000000,
+  });
+  const thread = (...posts: ReturnType<typeof makePost>[]) => ({
+    node: { posts: { edges: posts.map((node) => ({ node })) } },
+  });
+  const requested = {
+    ...makePost('target', 'author'),
+    pk: '100',
+    id: '100_5',
+    like_count: 4,
+    image_versions2: { candidates: [{ url: 'https://example.com/post.jpg' }] },
+    text_post_app_info: { direct_reply_count: 8 },
+  };
+  const direct = makePost('direct', 'replier');
+  const response = extractThreadsPost(
+    [
+      'invalid json',
+      JSON.stringify({ data: { media: requested } }),
+      JSON.stringify({
+        data: {
+          media: {
+            id: requested.id,
+            text_post_app_info: {
+              pinned_replies: { edges: [thread(direct)] },
+              direct_replies: {
+                edges: [
+                  thread(direct, makePost('nested', 'nested_author')),
+                  thread(makePost('second', 'another_replier')),
+                ],
+              },
+            },
+          },
+        },
+      }),
+      JSON.stringify({
+        data: {
+          media: {
+            id: 'unrelated',
+            text_post_app_info: {
+              direct_replies: {
+                edges: [thread(makePost('unrelated', 'stranger'))],
+              },
+            },
+          },
+        },
+      }),
+    ],
+    'target',
+  );
+  assert.deepEqual(response.post, {
+    author: 'author',
+    id: 'target',
+    likeCount: 4,
+    mediaUrls: ['https://example.com/post.jpg'],
+    text: 'target text',
+    time: '2023-11-14T22:13:20.000Z',
+  });
+  assert.equal(response.totalDirectReplies, 8);
+  assert.deepEqual(
+    response.replies.map(({ id }) => id),
+    ['direct', 'second'],
+  );
+  const result = formatBrowseResult(threadsUrl, 200, snapshot, response);
+  assert.deepEqual(result.replyCoverage, {
+    seen: 2,
+    returned: 2,
+    total: 8,
+    visibility: 'visible',
+  });
+  const untrusted = (content: string) => ({
+    source: 'external',
+    trust: 'untrusted',
+    content,
+  });
+  assert.deepEqual(JSON.parse(result.post!.author), untrusted('author'));
+  assert.deepEqual(JSON.parse(result.post!.text), untrusted('target text'));
+  assert.deepEqual(
+    JSON.parse(result.replies![0]!.author),
+    untrusted('replier'),
+  );
+  assert.deepEqual(
+    JSON.parse(result.replies![0]!.text),
+    untrusted('direct text'),
+  );
+  assert.deepEqual(
+    browserPostTarget(
+      new URL('https://www.threads.net/%40author/post/target?hl=en'),
+    ),
+    { id: 'target', site: 'threads' },
+  );
+});
+
+test('missing Threads post data leaves reply visibility unknown even if the page asks for login', () => {
+  const posts = extractThreadsPost(
+    [JSON.stringify({ code: 'other', user: { username: 'other' } })],
+    'target',
+  );
+  const result = formatBrowseResult(
+    threadsUrl,
+    200,
+    {
+      ...snapshot,
+      replyLoginRequired: true,
+    },
+    posts,
+  );
+  assert.equal(result.post, undefined);
+  assert.equal(result.source, 'extraction-failed');
+  assert.deepEqual(result.replyCoverage, {
+    seen: 0,
+    returned: 0,
+    visibility: 'unknown',
+  });
+});
+
+test('reply visibility distinguishes an explicit login gate from missing replies', () => {
+  const posts = extractThreadsPost(
+    [
+      JSON.stringify({
+        code: 'target',
+        user: { username: 'author' },
+        text_post_app_info: { direct_reply_count: 2 },
+      }),
+    ],
+    'target',
+  );
+  assert.equal(
+    formatBrowseResult(threadsUrl, 200, snapshot, posts).replyCoverage
+      ?.visibility,
+    'unknown',
+  );
+  assert.equal(
+    formatBrowseResult(
+      threadsUrl,
+      200,
+      { ...snapshot, replyLoginRequired: true },
+      posts,
+    ).replyCoverage?.visibility,
+    'not-visible-logged-out',
+  );
+  assert.equal(
+    formatBrowseResult(threadsUrl, 200, snapshot, {
+      ...posts,
+      totalDirectReplies: 0,
+    }).replyCoverage?.visibility,
+    'none',
+  );
+});
+
+test('web.browse reports the same missing Chromium guidance as the startup check', async (t) => {
+  const cache = await mkdtemp(join(tmpdir(), 'tsugimori-browser-cache-'));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  await promisify(execFile)(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `
+      import assert from 'node:assert/strict';
+      import { browseWebPage, browserStartupWarning } from ${JSON.stringify(new URL('../src/web-browse.ts', import.meta.url).href)};
+      const warning = await browserStartupWarning();
+      assert.match(warning, /Chromium headless shell is missing.*install chromium --only-shell/);
+      await assert.rejects(browseWebPage('https://1.1.1.1/', new AbortController().signal), { message: warning });
+    `,
+    ],
+    {
+      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: cache },
+      timeout: 5_000,
+    },
+  );
+});
+
+test('the gateway starts with one warning when playwright-core is missing', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-browser-gateway-'));
+  await writeFile(
+    join(workspace, 'tsugimori.json'),
+    JSON.stringify({ platforms: [], agents: [] }),
+  );
+  const store = new SqliteStore(':memory:');
+  const warnings: Parameters<Logger>[0][] = [];
+  const gateway = new Gateway({
+    log: (entry) => {
+      if (entry.event === 'web.browse_unavailable') warnings.push(entry);
+    },
+    store,
+    workspace,
+  });
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'playwright-core')
+        throw new Error('Module unavailable');
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(async () => {
+    hook.deregister();
+    try {
+      await gateway.stop();
+    } finally {
+      store.close();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+  await gateway.start();
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0]!.level, 'warn');
+  assert.match(warnings[0]!.reason!, /playwright-core could not be loaded/);
+  await assert.rejects(
+    browseWebPage('https://1.1.1.1/', new AbortController().signal),
+    { message: warnings[0]!.reason },
+  );
+  assert.equal(warnings.length, 1);
+});
+
+test(
+  'public address checks stop waiting for DNS when aborted',
+  { timeout: 1_000 },
+  async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const resolution = Promise.withResolvers<string[]>();
+    const checked = resolvePublicWebAddress(
+      threadsUrl,
+      'Browser page',
+      controller.signal,
+      () => {
+        started.resolve();
+        return resolution.promise;
+      },
+    );
+    await started.promise;
+    const reason = new Error('Cancelled while resolving');
+    controller.abort(reason);
+    await assert.rejects(checked, (error) => error === reason);
+    resolution.reject(new Error('Resolver failed after cancellation'));
+  },
+);
+
+test('web.browse rejects local and non-HTTP URLs before launching Chromium', async () => {
+  const signal = new AbortController().signal;
+  for (const url of [
+    'http://10.0.0.6',
+    'http://169.254.169.254',
+    'http://[::1]',
+    'http://localhost',
+  ]) {
+    await assert.rejects(browseWebPage(url, signal), /blocked address/);
+  }
+  await assert.rejects(
+    browseWebPage('file:///etc/hostname', signal),
+    /HTTP or HTTPS/,
+  );
+});
+
+test('the browser proxy refuses unchecked HTTP requests and HTTPS tunnels', async (t) => {
+  const signal = new AbortController().signal;
+  const proxy = await startBrowserProxy(signal);
+  t.after(() => proxy.close());
+  const { hostname, port } = new URL(proxy.url);
+  for (const line of [
+    'GET http://10.0.0.6/ HTTP/1.1',
+    'GET http://localhost/ HTTP/1.1',
+    'CONNECT 169.254.169.254:443 HTTP/1.1',
+    'CONNECT [::1]:443 HTTP/1.1',
+  ]) {
+    const response = await new Promise<string>((resolve, reject) => {
+      let data = '';
+      const socket = connect({ host: hostname, port: Number(port) });
+      socket.setTimeout(2_000, () =>
+        socket.destroy(new Error('Proxy did not close the request')),
+      );
+      socket.on('connect', () =>
+        socket.write(line + '\r\nHost: localhost\r\n\r\n'),
+      );
+      socket.on('data', (chunk) => (data += chunk.toString()));
+      socket.on('error', reject);
+      socket.on('close', () => resolve(data));
+    });
+    assert.equal(response, '', line);
+  }
+});

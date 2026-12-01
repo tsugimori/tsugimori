@@ -7,6 +7,7 @@ import type {
 
 import { nativeCompactionLimit } from '@tsugimori/plugin-sdk';
 import {
+  agentWebBrowseFixture,
   agentWebFetchFixture,
   agentWebSearchSample,
   checkAgentContract,
@@ -1565,8 +1566,16 @@ test('Codex conforms to the agent contract', { timeout: 5000 }, async (t) => {
         const { search, tools } = codexWebConfiguration(events);
         assert.ok(search === 'cached' || search === 'disabled');
         const gatewayFetch = tools?.includes('web_fetch') ?? false;
-        assert.deepEqual(tools, gatewayFetch ? ['web_fetch'] : undefined);
-        return { nativeSearch: search === 'cached', gatewayFetch };
+        const gatewayBrowse = tools?.includes('web_browse') ?? false;
+        assert.deepEqual(
+          tools,
+          gatewayFetch ? ['web_fetch', 'web_browse'] : undefined,
+        );
+        return {
+          nativeSearch: search === 'cached',
+          gatewayBrowse,
+          gatewayFetch,
+        };
       },
     },
   });
@@ -1587,7 +1596,11 @@ test('Codex conforms to the agent contract', { timeout: 5000 }, async (t) => {
       { search: false, fetch: false },
       { search: false, fetch: true },
     ]) {
-      const input = { ...webRequest, web, tools: [agentWebFetchFixture] };
+      const input = {
+        ...webRequest,
+        web,
+        tools: [agentWebFetchFixture, agentWebBrowseFixture],
+      };
       const fresh = await collect(
         agent.run({ ...input, resumeSessionId: previous }, io),
       );
@@ -1597,7 +1610,7 @@ test('Codex conforms to the agent contract', { timeout: 5000 }, async (t) => {
       assert.deepEqual(codexWebConfiguration(fresh), {
         method: 'thread/start',
         search,
-        ...(web.fetch && { tools: ['web_fetch'] }),
+        ...(web.fetch && { tools: ['web_fetch', 'web_browse'] }),
       });
       assert.notEqual(session.sessionId, previous);
       const resumed = await collect(

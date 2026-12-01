@@ -2,7 +2,7 @@ import type { WorkspaceConfig } from '@tsugimori/config';
 import type { ToolCallStatus, ToolContext } from '@tsugimori/plugin-sdk';
 import type { Store, ToolCallRecord } from '@tsugimori/storage';
 
-import { webFetchToolName } from '@tsugimori/plugin-sdk';
+import { isGatewayWebReader } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
@@ -204,7 +204,7 @@ export class ToolDetails {
       format.field(
         name === 'send.image' ||
           name === 'send.audio' ||
-          name === webFetchToolName
+          isGatewayWebReader(name)
           ? redactToolUrls(args)
           : args,
       );
@@ -245,7 +245,7 @@ export class ToolDetails {
           status: denied && status === 'error' ? 'denied' : status,
           endedAt: Date.now(),
           result: format.field(
-            name === webFetchToolName && !(result instanceof Error)
+            isGatewayWebReader(name) && !(result instanceof Error)
               ? redactToolUrls(result)
               : result,
             resultLimit,

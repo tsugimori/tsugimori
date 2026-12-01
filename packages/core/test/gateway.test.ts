@@ -1617,6 +1617,12 @@ test('/incognito limits context and tools across turns, model changes, compactio
     false,
   );
   const first = requests[1]!;
+  assert.deepEqual(
+    requests[0]?.tools
+      .filter(({ name }) => name.startsWith('web.'))
+      .map(({ name }) => name),
+    ['web.fetch', 'web.browse'],
+  );
   assert.deepEqual(downloads, ['old-file', 'private-file']);
   assert.equal(first.resumeSessionId, undefined);
   assert.deepEqual(
@@ -1680,7 +1686,8 @@ test('/incognito limits context and tools across turns, model changes, compactio
         ({ name }) =>
           !['schedule.create', 'schedule.update'].includes(name) &&
           !name.startsWith('memory.') &&
-          !name.startsWith('history.'),
+          !name.startsWith('history.') &&
+          !name.startsWith('web.'),
       ),
     );
   }
@@ -8955,6 +8962,12 @@ test('an overload retries in the same session with progress and earlier suppleme
       await request.tools
         .find(({ name }) => name === 'history.search')!
         .run({ query: 'Question' });
+      const browse = request.tools.find(({ name }) => name === 'web.browse');
+      assert.ok(browse);
+      await assert.rejects(
+        browse.run({ url: 'file:///etc/hostname' }),
+        /HTTP or HTTPS/,
+      );
       ready.resolve();
       for await (const supplement of io.supplements) {
         assert.equal(supplement.text, 'Follow-up');

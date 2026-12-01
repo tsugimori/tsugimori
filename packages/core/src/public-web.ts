@@ -72,6 +72,43 @@ function hostname(url: URL) {
   return url.hostname.replace(/^\[|\]$/g, '');
 }
 
+export function parsePublicWebUrl(
+  source: string,
+  kind: string,
+  base?: URL,
+  httpsOnly = false,
+) {
+  const url =
+    base || /^https?:\/\//i.test(source) ? URL.parse(source, base) : null;
+  if (httpsOnly && url?.protocol !== 'https:')
+    throw new ToolFailure(`Expected an HTTPS ${kind.toLowerCase()} URL`);
+  if (url?.protocol !== 'http:' && url?.protocol !== 'https:')
+    throw new ToolFailure(
+      `Expected an HTTP or HTTPS ${kind.toLowerCase()} URL`,
+    );
+  if (url.username || url.password)
+    throw new ToolFailure(`${kind} URLs cannot contain credentials`);
+  return url;
+}
+
+export async function resolvePublicWebAddress(
+  url: URL,
+  kind: string,
+  signal: AbortSignal,
+  resolve = publicWebNetwork.resolve,
+) {
+  const host = hostname(url);
+  const addresses = isIP(host)
+    ? [host]
+    : await untilAborted(signal, () => resolve(host));
+  signal.throwIfAborted();
+  if (addresses.some((address) => !publicAddress(address)))
+    throw new ToolFailure(`${kind} URL points to a blocked address`);
+  const address = addresses[0];
+  if (!address) throw new ToolFailure(`${kind} host could not be resolved`);
+  return address;
+}
+
 const publicWebNetwork: PublicWebNetwork = {
   async resolve(host) {
     return (await lookup(host, { all: true })).map(({ address }) => address);
@@ -127,35 +164,20 @@ export async function requestPublicWeb<T>(
   },
   consume: (response: WebResponse, url: URL, status: number) => Promise<T>,
 ): Promise<T> {
-  const parse = (source: string, base?: URL) => {
-    const url =
-      base || /^https?:\/\//i.test(source) ? URL.parse(source, base) : null;
-    if (httpsOnly && url?.protocol !== 'https:')
-      throw new ToolFailure(`Expected an HTTPS ${kind.toLowerCase()} URL`);
-    if (url?.protocol !== 'http:' && url?.protocol !== 'https:')
-      throw new ToolFailure(
-        `Expected an HTTP or HTTPS ${kind.toLowerCase()} URL`,
-      );
-    if (url.username || url.password)
-      throw new ToolFailure(`${kind} URLs cannot contain credentials`);
-    return url;
-  };
   const signal = AbortSignal.any([
     parentSignal,
     AbortSignal.timeout(timeoutMs),
   ]);
   try {
     return await untilAborted(signal, async () => {
-      let url = parse(source);
+      let url = parsePublicWebUrl(source, kind, undefined, httpsOnly);
       for (let hops = 0; ; hops++) {
-        const host = hostname(url);
-        const addresses = isIP(host) ? [host] : await io.resolve(host);
-        signal.throwIfAborted();
-        if (addresses.some((address) => !publicAddress(address)))
-          throw new ToolFailure(`${kind} URL points to a blocked address`);
-        const address = addresses[0];
-        if (!address)
-          throw new ToolFailure(`${kind} host could not be resolved`);
+        const address = await resolvePublicWebAddress(
+          url,
+          kind,
+          signal,
+          io.resolve.bind(io),
+        );
         const response = await io.connect(url, address, signal, accept);
         try {
           signal.throwIfAborted();
@@ -163,7 +185,12 @@ export async function requestPublicWeb<T>(
           if (redirects.has(status) && response.headers.location) {
             if (hops === 3)
               throw new ToolFailure(`Too many ${kind.toLowerCase()} redirects`);
-            url = parse(response.headers.location, url);
+            url = parsePublicWebUrl(
+              response.headers.location,
+              kind,
+              url,
+              httpsOnly,
+            );
             continue;
           }
           return await consume(response, url, status);

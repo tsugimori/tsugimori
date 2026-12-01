@@ -1205,10 +1205,18 @@ test(
                 const gatewayFetch = gateway.includes(
                   'mcp__tsugimori__web_fetch',
                 );
-                offered = { nativeSearch, gatewayFetch };
+                const gatewayBrowse = gateway.includes(
+                  'mcp__tsugimori__web_browse',
+                );
+                offered = { nativeSearch, gatewayBrowse, gatewayFetch };
                 assert.deepEqual(
                   gateway,
-                  gatewayFetch ? ['mcp__tsugimori__web_fetch'] : [],
+                  gatewayFetch
+                    ? [
+                        'mcp__tsugimori__web_fetch',
+                        'mcp__tsugimori__web_browse',
+                      ]
+                    : [],
                 );
                 assert.deepEqual(
                   options.tools.filter((name) => name.startsWith('Web')),
