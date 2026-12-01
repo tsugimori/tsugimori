@@ -803,13 +803,14 @@ for (const overflow of [false, true]) {
   });
 }
 
-test('LINE merges seven ordered texts into one reply with five bubbles', async (t) => {
+test('LINE merges seven ordered texts into one bubble', async (t) => {
   const f = await fixture(t);
   await f.post([message('source')]);
   await f.waitFor(1);
-  const texts = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Final'];
+  const texts = ['1', '2', '3', '4', '5', '6', '7'];
+  const text = texts.join('\n\n');
   const receipt = await f.adapter.send(
-    { chatId: userId, replyTo: 'source', text: texts.join('\n\n') },
+    { chatId: userId, replyTo: 'source', text: '7' },
     { parts: texts.map((text) => ({ text })), singleReply: true },
   );
   const deliveries = f.api.calls.filter(({ path }) =>
@@ -819,10 +820,47 @@ test('LINE merges seven ordered texts into one reply with five bubbles', async (
     deliveries.map(({ path }) => path),
     ['/v2/bot/message/reply'],
   );
-  assert.equal(deliveries[0]?.body?.messages?.length, 5);
-  assert.equal(
-    receipt.parts.map(({ text }) => text).join('\n\n'),
-    texts.join('\n\n'),
+  assert.deepEqual(deliveries[0]?.body?.messages, [
+    { type: 'text', text, quoteToken: 'quote-source' },
+  ]);
+  assert.deepEqual(
+    receipt.parts.map(({ text }) => text),
+    [text],
+  );
+});
+
+test('LINE prefers paragraph breaks and falls back to line breaks when splitting joined text', async (t) => {
+  const f = await fixture(t);
+  await f.post([message('source')]);
+  await f.waitFor(1);
+  const first = 'a'.repeat(3_600);
+  const line = 'b'.repeat(850) + '\n';
+  const rest = 'c'.repeat(4_500);
+  const tail = ['Three', 'Four', 'Five', 'Final'];
+  const texts = [first, line + rest, ...tail];
+  const receipt = await f.adapter.send(
+    { chatId: userId, replyTo: 'source', text: 'Final' },
+    { parts: texts.map((text) => ({ text })), singleReply: true },
+  );
+  const deliveries = f.api.calls.filter(({ path }) =>
+    path.includes('/message/'),
+  );
+  assert.deepEqual(
+    deliveries.map(({ path }) => path),
+    ['/v2/bot/message/reply'],
+  );
+  const expected = [first + '\n\n', line, [rest, ...tail].join('\n\n')];
+  assert.deepEqual(
+    deliveries[0]?.body?.messages,
+    expected.map((text, index) => ({
+      type: 'text',
+      text,
+      ...(index === 0 && { quoteToken: 'quote-source' }),
+    })),
+  );
+  assert.deepEqual(
+    receipt.parts.map(({ text }) => text),
+    expected,
   );
 });
 
@@ -861,7 +899,7 @@ test('LINE replies with the first five ordered media and pushes the remainder', 
   );
 });
 
-test('LINE counts the separator and UTF-16 units when merging ordered text', async (t) => {
+test('LINE splits joined text within the UTF-16 limit and pushes remaining parts', async (t) => {
   const f = await fixture(t);
   await f.post([message('source')]);
   await f.waitFor(1);
@@ -880,12 +918,12 @@ test('LINE counts the separator and UTF-16 units when merging ordered text', asy
     deliveries.map(({ path, body }) => [path, body?.messages?.length]),
     [
       ['/v2/bot/message/reply', 5],
-      ['/v2/bot/message/push', 1],
+      ['/v2/bot/message/push', 2],
     ],
   );
   assert.deepEqual(
     receipt.parts.map(({ text }) => text),
-    [first + '\n\nB', full, tail, 'C', full, 'Final'],
+    [first + '\n\n', 'B\n\n', full, tail + '\n\n', 'C\n\n', full, '\n\nFinal'],
   );
   assert.equal(receipt.parts.at(-1)?.metered, true);
 });
@@ -969,10 +1007,11 @@ for (const fits of [true, false]) {
     await f.waitFor(1);
     const prefix = 'x'.repeat(50_000);
     const tail = 'Conclusion';
+    const joinedTail = '\n\n' + tail;
     const budget = fits ? 3_000 : 500;
     const start = performance.now();
     const sending = f.adapter.send(
-      { chatId: userId, replyTo: 'source', text: prefix + tail },
+      { chatId: userId, replyTo: 'source', text: prefix + joinedTail },
       {
         deadline: start + budget,
         parts: [{ text: prefix }, { text: tail }],
@@ -998,7 +1037,9 @@ for (const fits of [true, false]) {
     assert.equal(reply?.path, '/v2/bot/message/reply');
     assert.equal(reply?.body?.replyToken, 'token-source');
     assert.equal(accepted?.body?.messages?.length, 5);
-    assert.deepEqual(rejected?.body?.messages, [{ type: 'text', text: tail }]);
+    assert.deepEqual(rejected?.body?.messages, [
+      { type: 'text', text: joinedTail },
+    ]);
     const key = rejected?.headers.get('X-Line-Retry-Key');
     assert.ok(key);
     assert.notEqual(accepted?.headers.get('X-Line-Retry-Key'), key);
@@ -1014,7 +1055,7 @@ for (const fits of [true, false]) {
     );
     assert.equal(
       received.map(({ text }) => text).join(''),
-      fits ? prefix + tail : prefix,
+      fits ? prefix + joinedTail : prefix,
     );
     assert.ok(received.slice(5).every(({ metered }) => metered));
   });

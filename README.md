@@ -52,7 +52,7 @@ Telegram platform entries can set `richMessages` to `true` for native Markdown t
 
 An agent can stay silent by returning `NO_REPLY: <short reason>` on a single line. A bare `NO_REPLY` also works. The console shows the reason, and any required approval notice still goes out.
 
-Text before tool calls is a temporary status on platforms that support it. Agents use `send.message` to leave a message in the current turn and `schedule.create` for future delivery. LINE keeps separate bubbles when the turn fits in five message objects. For longer turns, it merges adjacent text where possible before sending the remaining overflow by metered push. [LINE delivery](plugins/platform-line/README.md#delivery-and-limits)
+Text before tool calls is a temporary status on platforms that support it. Agents use `send.message` to leave a message in the current turn and `schedule.create` for future delivery. LINE keeps separate bubbles when the turn fits in five message objects. For longer turns, it joins each run of adjacent text and splits oversized runs at paragraph or line breaks where possible. Any remaining overflow uses metered push. [LINE delivery](plugins/platform-line/README.md#delivery-and-limits)
 
 ### Execution records
 

@@ -7,27 +7,26 @@ const maxText = 5000;
 export type MessageChunk = OutboundPart & { continuesText?: boolean };
 
 export function mergeTextParts(chunks: MessageChunk[], maxParts: number) {
-  let excess = chunks.length - maxParts;
-  if (excess <= 0) return chunks;
+  if (chunks.length <= maxParts) return chunks;
 
   const merged: OutboundPart[] = [];
+  const run: string[] = [];
+  const flushText = () => {
+    if (!run.length) return;
+    for (const text of splitText(run.join(''), true)) merged.push({ text });
+    run.length = 0;
+  };
+
   for (const chunk of chunks) {
-    const previous = merged.at(-1);
-    if (excess > 0 && previous && 'text' in previous && 'text' in chunk) {
-      const separator = chunk.continuesText ? '' : '\n\n';
-      if (
-        previous.text.length + separator.length + chunk.text.length <=
-        maxText
-      ) {
-        merged[merged.length - 1] = {
-          text: previous.text + separator + chunk.text,
-        };
-        excess--;
-        continue;
-      }
+    if ('text' in chunk) {
+      if (run.length && !chunk.continuesText) run.push('\n\n');
+      run.push(chunk.text);
+    } else {
+      flushText();
+      merged.push(chunk);
     }
-    merged.push(chunk);
   }
+  flushText();
   return merged;
 }
 

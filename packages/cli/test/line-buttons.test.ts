@@ -260,9 +260,7 @@ test(
     const expected = [
       '收到',
       '[sticker]',
-      moreText.slice(0, 5).join('\n\n'),
-      moreText[5],
-      '台北今天晴朗。',
+      [...moreText, '台北今天晴朗。'].join('\n\n'),
     ];
     assert.deepEqual(
       f.batches.map((batch) => batch.map(({ text }) => text)),
