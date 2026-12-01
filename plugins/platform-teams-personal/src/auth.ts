@@ -11,10 +11,17 @@ const clientId = '8ec6bc83-69c8-4392-8f08-b3c986009232';
 const scope =
   'service::api.fl.spaces.skype.com::MBI_SSL openid profile offline_access';
 const graphScope = 'https://graph.microsoft.com/Files.ReadWrite';
+// The web client resolves people through the middle tier with this scope.
+const mtScope = 'https://mtsvc.fl.teams.microsoft.com/teams.mt.readwrite';
+const defaultMiddleTier = 'https://teams.live.com/api/mt';
+
+type Resource = 'chat' | 'graph' | 'mt';
 
 export interface ChatToken {
   account: string;
   expiresAt: number;
+  /** Base URL of the people (middle tier) service for this account's region. */
+  middleTier?: string;
   region?: string;
   token: string;
 }
@@ -51,6 +58,21 @@ function displayName(...values: unknown[]) {
       .slice(0, 200);
     if (name) return name;
   }
+}
+
+function middleTier(value: unknown) {
+  const url = string(value);
+  if (!url || !URL.canParse(url)) return defaultMiddleTier;
+  const parsed = new URL(url);
+  return parsed.protocol === 'https:' &&
+    !parsed.username &&
+    !parsed.password &&
+    !parsed.port &&
+    !parsed.search &&
+    !parsed.hash &&
+    /(?:^|\.)teams\.(?:live|microsoft)\.com$/u.test(parsed.hostname)
+    ? parsed.href.replace(/\/+$/u, '')
+    : defaultMiddleTier;
 }
 
 export function microsoftAuth(
@@ -112,14 +134,19 @@ export function microsoftAuth(
   const refresh = (
     refreshToken: string,
     signal: AbortSignal,
-    resource: 'chat' | 'graph' = 'chat',
+    resource: Resource = 'chat',
   ) =>
     exchange(
       '/consumers/oauth2/v2.0/token',
       {
         grant_type: 'refresh_token',
         refresh_token: refreshToken,
-        scope: resource === 'graph' ? graphScope : scope,
+        scope:
+          resource === 'graph'
+            ? graphScope
+            : resource === 'mt'
+              ? mtScope
+              : scope,
       },
       signal,
     );
@@ -181,6 +208,7 @@ export function microsoftAuth(
       chat: {
         account,
         expiresAt,
+        middleTier: middleTier(object(result.regionGtms)?.middleTier),
         region: string(result.region),
         token,
       } satisfies ChatToken,
@@ -311,9 +339,10 @@ export function teamsPersonalSession(
   now = Date.now,
 ) {
   let current: (ChatToken & { displayName: string }) | undefined;
-  let graph: { expiresAt: number; token: string } | undefined;
+  type Access = { expiresAt: number; token: string };
+  const access = new Map<'graph' | 'mt', Access>();
+  const refreshingAccess = new Map<'graph' | 'mt', Promise<Access>>();
   let refreshing: Promise<NonNullable<typeof current>> | undefined;
-  let refreshingGraph: Promise<NonNullable<typeof graph>> | undefined;
   let serial = Promise.resolve();
   let required = false;
 
@@ -331,7 +360,7 @@ export function teamsPersonalSession(
     return next;
   }
 
-  async function grantFor(resource: 'chat' | 'graph') {
+  async function grantFor(resource: Resource) {
     const saved = await credentials.read();
     if (!saved || saved.account !== account) throw new LoginRequired();
     let grant;
@@ -341,6 +370,8 @@ export function teamsPersonalSession(
       if (error instanceof RefreshRejected) {
         if (resource === 'graph')
           throw new Error('Microsoft Graph file access was denied');
+        if (resource === 'mt')
+          throw new Error('Teams people lookup was denied');
         required = true;
         await credentials.clear();
       }
@@ -362,6 +393,39 @@ export function teamsPersonalSession(
       if (error instanceof LoginRequired) required = true;
       throw error;
     }
+  }
+
+  function accessToken(resource: 'graph' | 'mt') {
+    signal.throwIfAborted();
+    if (required) return Promise.reject(new LoginRequired());
+    const cached = access.get(resource);
+    if (cached && cached.expiresAt - now() > 120_000)
+      return Promise.resolve(cached);
+    let pending = refreshingAccess.get(resource);
+    if (!pending) {
+      pending = serialize(async () => {
+        const { grant } = await grantFor(resource);
+        const token = string(grant.access_token);
+        if (!token)
+          throw new Error(
+            resource === 'graph'
+              ? 'Microsoft did not return a Graph token'
+              : 'Microsoft did not return a Teams people token',
+          );
+        const fresh = {
+          expiresAt: now() + seconds(grant.expires_in, 3600) * 1000,
+          token,
+        };
+        access.set(resource, fresh);
+        return fresh;
+      }).finally(() => refreshingAccess.delete(resource));
+      refreshingAccess.set(resource, pending);
+    }
+    return pending;
+  }
+
+  function invalidateAccess(resource: 'graph' | 'mt', token: string) {
+    if (access.get(resource)?.token === token) access.delete(resource);
   }
 
   return {
@@ -386,28 +450,10 @@ export function teamsPersonalSession(
         });
       return refreshing;
     },
-    getGraph() {
-      signal.throwIfAborted();
-      if (required) return Promise.reject(new LoginRequired());
-      if (graph && graph.expiresAt - now() > 120_000)
-        return Promise.resolve(graph);
-      refreshingGraph ??= serialize(async () => {
-        const { grant } = await grantFor('graph');
-        const token = string(grant.access_token);
-        if (!token) throw new Error('Microsoft did not return a Graph token');
-        graph = {
-          expiresAt: now() + seconds(grant.expires_in, 3600) * 1000,
-          token,
-        };
-        return graph;
-      }).finally(() => {
-        refreshingGraph = undefined;
-      });
-      return refreshingGraph;
-    },
-    invalidateGraph(token: string) {
-      if (graph?.token === token) graph = undefined;
-    },
+    getGraph: () => accessToken('graph'),
+    invalidateGraph: (token: string) => invalidateAccess('graph', token),
+    getMt: () => accessToken('mt'),
+    invalidateMt: (token: string) => invalidateAccess('mt', token),
     async stop() {
       // The adapter aborts its signal before waiting for any pending token rotation.
       await serial;

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 
 import type { chatApi } from './chat-api.ts';
 import type { Change } from './inbound.ts';
+import type { teamsPeople } from './people.ts';
 import type { Data } from './wire.ts';
 
 import { arrival, normalizeMessage, notification } from './inbound.ts';
@@ -57,6 +58,7 @@ export function inboundMessages(
   account: string,
   startedAt = Date.now(),
   accountName: () => string | undefined = () => undefined,
+  people?: Pick<ReturnType<typeof teamsPeople>, 'name' | 'observe'>,
 ) {
   const chats = new Map<string, Conversation>();
   function observe(chat: string) {
@@ -74,8 +76,19 @@ export function inboundMessages(
     signal: AbortSignal,
     chat?: string,
   ) {
+    people?.observe(raw, account);
     const event = normalizeMessage(raw, change, account, chat, accountName());
     if (!event || (event.type !== 'message' && event.type !== 'delete')) return;
+    // The account's own name already comes from accountName().
+    if (event.type === 'message' && people && event.userId !== account) {
+      const name = await people.name(
+        event.userId,
+        event.userDisplay ?? event.userId,
+        signal,
+      );
+      event.userDisplay = name;
+      event.sender = { ...event.sender, id: event.userId, name };
+    }
     const state = observe(event.chatId);
     const previous = state.seen.get(event.messageId);
     const current = {

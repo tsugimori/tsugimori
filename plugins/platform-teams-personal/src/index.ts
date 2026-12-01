@@ -23,6 +23,7 @@ import { LoginRequired, microsoftAuth, teamsPersonalSession } from './auth.ts';
 import { chatApi } from './chat-api.ts';
 import { credentialStore } from './credentials.ts';
 import { inboundMessages } from './history.ts';
+import { teamsPeople } from './people.ts';
 import { teamsPersonalPresence } from './presence.ts';
 import { checks, loginCheck, teamsPersonalLogin } from './setup.ts';
 import { listen } from './trouter.ts';
@@ -59,12 +60,14 @@ export function createTeamsPersonalAdapter(
       : controller.signal;
     const auth = teamsPersonalSession(microsoft, store, account, signal);
     const api = chatApi(fetch, auth);
+    const people = teamsPeople(fetch, auth, (event) => ctx.logWarning?.(event));
     const inbound = inboundMessages(
       ctx,
       api,
       account ?? '',
       undefined,
       () => displayName,
+      people,
     );
     void store.read().then(
       (saved) => {

@@ -1,4 +1,4 @@
-import type { MediaUpload } from '@tsugimori/plugin-sdk';
+import type { MediaUpload, PlatformInboundEvent } from '@tsugimori/plugin-sdk';
 import type { AdapterStartScenario } from '@tsugimori/plugin-sdk/contract-test';
 import type { TestContext } from 'node:test';
 
@@ -19,6 +19,14 @@ import { credentialStore } from '../src/credentials.ts';
 import { createTeamsPersonalAdapter } from '../src/index.ts';
 import { listen } from '../src/trouter.ts';
 import { prepareImage } from '../src/upload.ts';
+
+// Waits for token refreshes and people lookups, which read saved credentials.
+async function settle(done: () => boolean) {
+  const deadline = Date.now() + 2_000;
+  while (!done() && Date.now() < deadline) await flush();
+}
+
+const peopleFetch = '/api/mt/beta/users/fetch';
 
 class FakeSocket extends EventTarget implements Socket {
   readyState = 1;
@@ -254,6 +262,10 @@ test('adapter waits for gateway readiness before delivery and cancels that wait 
         if (url.host === 'login.microsoftonline.com')
           return Response.json({ access_token: 'fake-access' });
         if (url.host === 'teams.microsoft.com') return new Response(null);
+        if (url.pathname === peopleFetch)
+          return Response.json({
+            value: [{ mri: '8:peer', displayName: 'Peer Profile' }],
+          });
         assert.equal(url.pathname, '/api/auth/v1.0/authz/consumer');
         const claims = Buffer.from(
           JSON.stringify({ skypeid: 'self' }),
@@ -285,9 +297,11 @@ test('adapter waits for gateway readiness before delivery and cancels that wait 
     }),
   })}`;
   let emissions = 0;
+  const names: unknown[] = [];
   const ready = Promise.withResolvers<void>();
-  const emit = async () => {
+  const emit = async (event: PlatformInboundEvent) => {
     emissions++;
+    if ('userDisplay' in event) names.push(event.userDisplay);
   };
   const starting = adapter.start({ ready: ready.promise, emit });
   const first = await nextSocket.promise;
@@ -302,8 +316,9 @@ test('adapter waits for gateway readiness before delivery and cancels that wait 
   assert.equal(emissions, 0);
   assert.equal(first.sent.length, 1);
   ready.resolve();
-  await flush();
+  await settle(() => emissions > 0);
   assert.equal(emissions, 1);
+  assert.deepEqual(names, ['Peer Profile']);
   assert.equal(first.sent.at(-1), '3:::{"id":9,"status":200,"body":""}');
   await adapter.stop();
 
@@ -380,6 +395,8 @@ async function adapterFixture(
         }
         if (url.hostname === 'teams.microsoft.com')
           return Promise.resolve(new Response(null));
+        if (url.pathname === peopleFetch)
+          return Promise.resolve(Response.json({ value: [] }));
         if (url.pathname === '/api/auth/v1.0/authz/consumer') {
           const claims = Buffer.from(
             JSON.stringify({ skypeid: account }),
@@ -855,7 +872,11 @@ test(
                   }),
               );
             }
-            await flush();
+            const acked = () =>
+              socket.sent.some((frame) =>
+                frame.includes('"id":103,"status":200'),
+              );
+            await settle(acked);
             assert.ok(
               socket.sent.some((frame) =>
                 frame.includes('"id":103,"status":200'),

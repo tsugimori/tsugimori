@@ -28,7 +28,7 @@ export function author(raw: Data) {
   );
 }
 
-function propertyList(value: unknown): Data[] {
+export function propertyList(value: unknown): Data[] {
   let list = value;
   if (typeof list === 'string') {
     try {
