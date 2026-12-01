@@ -41,6 +41,7 @@ import {
   isStableInstruction,
   pendingApprovalResult,
   ToolFailure,
+  webSearchTraceName,
 } from '@tsugimori/plugin-sdk';
 import { containsMention, scheduleReplyStyle } from '@tsugimori/scheduler';
 import { createHash, randomUUID } from 'node:crypto';
@@ -132,6 +133,7 @@ type Work = {
   acceptsContext?: boolean;
   acceptsSupplements: boolean;
   adapter: PlatformAdapter;
+  agentAttempts: number;
   cancel: AbortController;
   chat: ChatRef;
   createdAt: number;
@@ -140,6 +142,7 @@ type Work = {
   execution?: Promise<void>;
   // The model called send.progress, so commentary stops replacing it.
   explicitProgress?: boolean;
+  freshAgentRetry?: boolean;
   id: string;
   incognitoId?: number;
   input: TaskInput;
@@ -167,6 +170,24 @@ type Work = {
   stopExec?: Promise<void>;
   supplements: Supplements;
   temporaryAttachments: Set<string>;
+  transientAgentRetries: number;
+};
+
+type RunSession = {
+  instructionsHash?: string | null;
+  model: string;
+  scopeChatId?: string | null;
+  seenAfter: readonly number[];
+  sessionId: string;
+  throughSeq: number;
+};
+
+type RunAttempt = {
+  blocked?: boolean;
+  error?: { error: unknown };
+  fresh: boolean;
+  replaySupplements: boolean;
+  session?: RunSession;
 };
 
 export type TaskStage =
@@ -189,6 +210,38 @@ const sourceEditDelayMs = 1_500;
 const sourceRerunLimit = 2;
 const maxQueuedText = 4_000;
 const intermediateSendTimeoutMs = 10_000;
+const agentAttemptLimit = 3;
+const transientRetryDelays = [3_000, 10_000];
+const transientFailures = new Set([
+  'network',
+  'overloaded',
+  'rate_limit',
+  'server_error',
+  'unknown',
+]);
+const readOnlyTools = new Set([
+  'attachment.get',
+  'guide.read',
+  'memory.list',
+  'memory.read',
+  'memory.search',
+  'schedule.list',
+  'send.progress',
+  'web.fetch',
+  webSearchTraceName,
+  'Glob',
+  'Grep',
+  'Read',
+  'WebFetch',
+  'image_view',
+]);
+
+function resetsSession(error: unknown): error is AgentFailure {
+  return (
+    error instanceof AgentFailure &&
+    (error.code === 'refusal' || error.code === 'invalid_request')
+  );
+}
 
 function chatKey({ adapterId, chatId }: ChatRef) {
   return JSON.stringify([adapterId, chatId]);
@@ -370,7 +423,7 @@ export class Tasks {
   #clearSession(
     chat: ChatRef,
     incognitoId?: number | null,
-    refusalTaskId?: string,
+    failure?: { reason: string; taskId: string },
   ) {
     const { store, trace } = this.#deps;
     chat = store.resolveChat(chat);
@@ -387,7 +440,7 @@ export class Tasks {
             session.sessionId,
           )
         : null,
-      ...(refusalTaskId && { reason: 'refusal', taskId: refusalTaskId }),
+      ...failure,
     });
   }
 
@@ -437,11 +490,13 @@ export class Tasks {
       createdAt,
       id: randomUUID(),
       abort: new AbortController(),
+      agentAttempts: 0,
       cancel: new AbortController(),
       endForApproval: new AbortController(),
       messageIds: new Set([messageId]),
       outboundInFlight: 0,
       sourceReruns: 0,
+      transientAgentRetries: 0,
       supplements: new Supplements(
         collectsContext && receivedAt !== undefined
           ? receivedAt + contextWindowMs
@@ -573,6 +628,7 @@ export class Tasks {
       !work.abort.signal.aborted &&
       !work.outboundCommitted &&
       !work.outboundInFlight &&
+      work.agentAttempts < agentAttemptLimit &&
       work.sourceReruns < sourceRerunLimit &&
       work.deliveredSourceRevision !== undefined &&
       (work.sourceEdit?.revision ?? 0) > work.deliveredSourceRevision
@@ -990,7 +1046,14 @@ export class Tasks {
 
       ranAgent = true;
       work.progress.stage = 'context';
-      const result = await this.#run(work, selected.agent, settings, recorder);
+      const result = await this.#runWithRetry(
+        work,
+        selected.agent,
+        settings,
+        recorder,
+        sameIncognitoWindow,
+        activity.signal,
+      );
       work.acceptsSupplements = false;
       abort.signal.throwIfAborted();
       work.progressMessage?.stopUpdates();
@@ -1102,8 +1165,8 @@ export class Tasks {
           workdir: result.workdir,
         });
     } catch (error) {
-      const refused = error instanceof AgentFailure && error.code === 'refusal';
-      if (!refused) this.#restartIfEdited(work);
+      const reset = resetsSession(error);
+      this.#restartIfEdited(work);
       if (work.rerunRequested) return { kind: 'cancelled' };
       const stage = work.progress.stage;
       outcome.kind =
@@ -1127,9 +1190,12 @@ export class Tasks {
         !work.stopExec &&
         sameIncognitoWindow()
       ) {
-        if (refused) {
+        if (reset) {
           work.sessionId = undefined;
-          this.#clearSession(work.chat, undefined, id);
+          this.#clearSession(work.chat, undefined, {
+            reason: error.code,
+            taskId: id,
+          });
         } else store.clearSession(work.chat);
       }
       if (!delivered && !work.stopExec && !(error instanceof DeliveryError))
@@ -1157,7 +1223,8 @@ export class Tasks {
               ? message
               : describeError(error, redactor),
         });
-        if (refused) await this.#notifyTaskFailure(work);
+        if (stage === 'agent' && error instanceof AgentFailure)
+          await this.#notifyTaskFailure(work);
       }
     } finally {
       work.deliveredSourceRevision = undefined;
@@ -1648,11 +1715,115 @@ export class Tasks {
     }
   }
 
+  async #runWithRetry(
+    work: Work,
+    agent: AgentConnector,
+    settings: Pick<AgentRequest, 'model' | 'serviceTier' | 'thinking'>,
+    recorder: TaskRecorder,
+    sameIncognitoWindow: () => boolean,
+    sessionSignal: AbortSignal,
+  ) {
+    const { trace, runtime } = this.#deps;
+    const { signal } = work.abort;
+    let attempt: RunAttempt = { fresh: false, replaySupplements: false };
+    let sessionLease = new AbortController();
+    let leaseSignal = AbortSignal.any([sessionSignal, sessionLease.signal]);
+    for (;;) {
+      try {
+        return await this.#run(
+          work,
+          agent,
+          settings,
+          recorder,
+          attempt,
+          leaseSignal,
+        );
+      } catch (error) {
+        if (!attempt.error || attempt.error.error !== error) throw error;
+        this.#restartIfEdited(work);
+        if (signal.aborted) throw error;
+
+        const fresh = resetsSession(error);
+        let delayMs: number | null = null;
+        if (
+          work.agentAttempts < agentAttemptLimit &&
+          !attempt.blocked &&
+          !work.outboundCommitted &&
+          !work.outboundInFlight &&
+          !work.intermediateDelivered &&
+          !work.queued?.length &&
+          !work.endForApproval.signal.aborted &&
+          error instanceof AgentFailure
+        ) {
+          if (fresh && !work.freshAgentRetry) delayMs = 0;
+          else if (transientFailures.has(error.code)) {
+            const backoff = transientRetryDelays[work.transientAgentRetries];
+            const retryAfter = error.details.retryAfterMs;
+            if (backoff !== undefined)
+              delayMs =
+                typeof retryAfter === 'number' && Number.isFinite(retryAfter)
+                  ? Math.min(30_000, Math.max(0, retryAfter))
+                  : backoff;
+          }
+        }
+        const data = recorder.retry(error, work.agentAttempts, delayMs);
+        trace.record(
+          'agent.retry',
+          {
+            ...work.chat,
+            taskId: work.id,
+            agentId: agent.id,
+            ...data,
+            ...(runtime.config.web?.toolDetails?.enabled === false && {
+              message: null,
+            }),
+          },
+          0,
+          'error',
+        );
+        if (delayMs === null) throw error;
+        if (fresh) {
+          work.freshAgentRetry = true;
+          work.sessionId = undefined;
+          sessionLease.abort();
+          sessionLease = new AbortController();
+          leaseSignal = AbortSignal.any([sessionSignal, sessionLease.signal]);
+          const { incognitoThreadId, scheduled, sessionCommand } = work.input;
+          if (
+            !scheduled &&
+            !sessionCommand &&
+            incognitoThreadId === undefined &&
+            sameIncognitoWindow()
+          )
+            this.#clearSession(work.chat, undefined, {
+              reason: error.code,
+              taskId: work.id,
+            });
+        } else work.transientAgentRetries++;
+        await delay(delayMs, undefined, { signal });
+        this.#checkTaskAuthority(work);
+        this.#restartIfEdited(work);
+        signal.throwIfAborted();
+        recorder.restartContext();
+        work.supplements.restartContext(true);
+        work.quotedAttachments.clear();
+        work.progress.stage = 'context';
+        attempt = {
+          fresh: fresh || (attempt.fresh && !attempt.session),
+          replaySupplements: true,
+          session: fresh ? undefined : attempt.session,
+        };
+      }
+    }
+  }
+
   async #run(
     work: Work,
     agent: AgentConnector,
     settings: Pick<AgentRequest, 'model' | 'serviceTier' | 'thinking'>,
     recorder: TaskRecorder,
+    attempt: RunAttempt,
+    sessionSignal: AbortSignal,
   ) {
     const { store, auth, context, runtime, trace, hooks, stickers } =
       this.#deps;
@@ -1733,17 +1904,19 @@ export class Tasks {
         ? previousSession
         : undefined;
     // Keep the pre-task cursor when resuming the interrupted native turn.
-    const storedSession =
-      work.sourceReruns && work.sessionValid && work.sessionId
-        ? {
-            sessionId: work.sessionId,
-            instructionsHash: work.sessionInstructionsHash,
-            scopeChatId: work.sessionScopeChatId,
-            model: work.sessionScopeModel ?? model,
-            throughSeq: committedSession?.throughSeq ?? input.seq - 1,
-            seenAfter: committedSession?.seenAfter ?? [],
-          }
-        : committedSession;
+    const storedSession = attempt.fresh
+      ? undefined
+      : (attempt.session ??
+        (work.sourceReruns && work.sessionValid && work.sessionId
+          ? {
+              sessionId: work.sessionId,
+              instructionsHash: work.sessionInstructionsHash,
+              scopeChatId: work.sessionScopeChatId,
+              model: work.sessionScopeModel ?? model,
+              throughSeq: committedSession?.throughSeq ?? input.seq - 1,
+              seenAfter: committedSession?.seenAfter ?? [],
+            }
+          : committedSession));
     work.acceptsSupplements = !ephemeral;
     if (
       input.message.albumId &&
@@ -1826,13 +1999,20 @@ export class Tasks {
             ? storedSession
             : undefined;
         const forkSessionId =
-          btw && agent.supportsSessionFork
+          btw && agent.supportsSessionFork && !attempt.session
             ? compatibleSession?.sessionId
             : undefined;
-        const session = ephemeral ? undefined : compatibleSession;
+        const session =
+          ephemeral &&
+          (!attempt.session || agent.supportsEphemeralResume === false)
+            ? undefined
+            : compatibleSession;
         if (ephemeral) {
-          recorder.session({ mode: forkSessionId ? 'fork' : 'ephemeral' });
-          work.sideQuestionFallback = btw && !forkSessionId;
+          if (!session) work.sideQuestionFallback = btw && !forkSessionId;
+          recorder.session(
+            { mode: btw && !work.sideQuestionFallback ? 'fork' : 'ephemeral' },
+            forkSessionId ?? session?.sessionId,
+          );
         } else
           recorder.session(
             session
@@ -1845,18 +2025,21 @@ export class Tasks {
                   mode: 'new',
                   previousSessionId:
                     storedSession?.sessionId ?? previousSession?.sessionId,
-                  reason: input.scheduled
-                    ? 'scheduled'
-                    : instructionsChanged
-                      ? 'instructions-changed'
-                      : storedSession
-                        ? 'connector-rejected-session'
-                        : previousSession
-                          ? 'agent-or-model-changed'
-                          : 'no-session',
+                  reason: attempt.fresh
+                    ? 'agent-failed'
+                    : input.scheduled
+                      ? 'scheduled'
+                      : instructionsChanged
+                        ? 'instructions-changed'
+                        : storedSession
+                          ? 'connector-rejected-session'
+                          : previousSession
+                            ? 'agent-or-model-changed'
+                            : 'no-session',
                 },
           );
-        if (!session && tracksSession) store.clearSession(chat);
+        if (!session && tracksSession && !attempt.fresh)
+          store.clearSession(chat);
         work.sessionId = session?.sessionId;
         work.sessionInstructionsHash = instructions.instructionsHash;
         work.sessionScopeChatId = session?.scopeChatId;
@@ -1980,6 +2163,7 @@ export class Tasks {
     let blocks = assembled.blocks;
     let newMessages = assembled.newMessages;
     let sessionId = session?.sessionId;
+    attempt.session = session;
     const answers: string[] = [];
     const describeSupplement = (
       message: TaskInput['message'],
@@ -2089,16 +2273,27 @@ export class Tasks {
       work.acceptsContext && supplements.contextDeadline !== undefined;
     supplements.discardSource(assembled.sourceRevision);
     const initialContext =
-      acceptsContext || work.sourceReruns
+      acceptsContext || work.sourceReruns || attempt.replaySupplements
         ? supplements.takeContext(now())
         : undefined;
-    if (initialContext) {
-      const initial = appendContext(initialContext);
-      blocks = [...blocks, ...initial];
-      for (const block of initial)
+    const initialContextBlocks = appendContext(initialContext);
+    if (initialContextBlocks.length) {
+      blocks = [...blocks, ...initialContextBlocks];
+      for (const block of initialContextBlocks)
         if (block.source === 'message') newMessages.add(block);
     }
-    let media = assembled.media;
+    const initialReplies = attempt.replaySupplements
+      ? supplements
+          .takePending()
+          .replies.map((input) => deliverSupplement(input).block)
+      : [];
+    for (const block of initialReplies) newMessages.add(block);
+    if (initialReplies.length) blocks = [...blocks, ...initialReplies];
+    let media = [
+      ...assembled.media,
+      ...initialReplies,
+      ...(attempt.replaySupplements ? initialContextBlocks : []),
+    ];
     const seenImages = new Set<string>();
     let firstPass = true;
     for (;;) {
@@ -2113,6 +2308,10 @@ export class Tasks {
         // Let the tool result settle before interrupting the connector.
         setImmediate(() => pass.abort());
       };
+      const onSideEffect = (name: string) => {
+        if (!readOnlyTools.has(name) && !name.startsWith('history.'))
+          attempt.blocked = true;
+      };
       const requestApproval = (
         request: ApprovalRequest,
         continuation?: ApprovalContinuation,
@@ -2124,7 +2323,10 @@ export class Tasks {
           request,
           toolSignal,
           continuation,
-          onPending,
+          (approvalId) => {
+            attempt.blocked = true;
+            onPending?.(approvalId);
+          },
         );
         pending.add(approval);
         void approval.then(
@@ -2140,6 +2342,7 @@ export class Tasks {
           hooks,
           toolDetails: this.#deps.toolDetails,
           recorder,
+          onInvoke: onSideEffect,
           onResult(result) {
             if (
               approvalPending.aborted &&
@@ -2171,6 +2374,7 @@ export class Tasks {
         if (firstPass) {
           signal.throwIfAborted();
           markSourceDelivered(initialContext);
+          work.agentAttempts++;
           firstPass = false;
         }
         const result = await runAgent(
@@ -2183,6 +2387,7 @@ export class Tasks {
             incognito: incognitoId !== undefined,
             instructions,
             instructionsChanged: instructionsChanged || undefined,
+            onSideEffect,
             waitForClose: () => work.stopExec !== undefined,
             onCommentary:
               sendAllowed && canShowProgress(adapter)
@@ -2194,17 +2399,24 @@ export class Tasks {
                 : undefined,
             scopeModel:
               sessionId === session?.sessionId ? session?.model : undefined,
-            onSession: !tracksSession
-              ? undefined
-              : (sessionId) => {
-                  work.sessionId = sessionId;
-                  work.sessionScopeChatId =
-                    sessionId === session?.sessionId
-                      ? session?.scopeChatId
-                      : undefined;
-                  work.sessionScopeModel =
-                    sessionId === session?.sessionId ? session?.model : model;
-                },
+            onSession: (sessionId) => {
+              attempt.session = {
+                instructionsHash: instructions.instructionsHash,
+                model: sessionId === session?.sessionId ? session.model : model,
+                scopeChatId:
+                  sessionId === session?.sessionId
+                    ? session.scopeChatId
+                    : undefined,
+                sessionId,
+                seenAfter: session?.seenAfter ?? [],
+                throughSeq: session?.throughSeq ?? input.seq - 1,
+              };
+              if (tracksSession) {
+                work.sessionId = sessionId;
+                work.sessionScopeChatId = attempt.session.scopeChatId;
+                work.sessionScopeModel = attempt.session.model;
+              }
+            },
           },
           agent,
           {
@@ -2235,13 +2447,14 @@ export class Tasks {
               }
               return result === true;
             },
+            sessionSignal,
             supplements: supplements.stream(
               passSignal,
               (input) => deliverSupplement(input).described,
             ),
             ...(acceptsContext && {
               contextFinished: () => {
-                if (!signal.aborted) supplements.finishContext();
+                if (!passSignal.aborted) supplements.finishContext();
               },
               contextSupplements: (signal) =>
                 supplements.contextStream(
@@ -2256,7 +2469,10 @@ export class Tasks {
                 ),
             }),
           },
-        );
+        ).catch((error: unknown) => {
+          attempt.error = { error };
+          throw error;
+        });
         answered = Boolean(result.text.trim());
         if (answered) answers.push(result.text);
         sessionId = result.sessionId ?? sessionId;

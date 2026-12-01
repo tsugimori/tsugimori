@@ -214,6 +214,20 @@ export class TurnOutput {
     return this.#final !== undefined;
   }
 
+  nativeToolName(item: Record<string, unknown>) {
+    if (typeof item.type !== 'string') return;
+    const name =
+      toolNames[item.type] ??
+      (typeof item.tool === 'string' ? item.tool : undefined) ??
+      (toolItems.has(item.type) ? item.type : undefined);
+    if (
+      item.type !== 'dynamicToolCall' ||
+      !name ||
+      !this.#frameworkTools.has(name)
+    )
+      return name;
+  }
+
   events({ method, params }: ServerFrame, knownWindow?: number): AgentEvent[] {
     if (
       method === 'item/agentMessage/delta' &&
@@ -267,11 +281,7 @@ export class TurnOutput {
     const item = asRecord(params.item);
     if (typeof item.type !== 'string' || typeof item.id !== 'string') return [];
     const callId = item.id;
-    const name =
-      toolNames[item.type] ??
-      (typeof item.tool === 'string' ? item.tool : undefined);
-    const framework =
-      item.type === 'dynamicToolCall' && name && this.#frameworkTools.has(name);
+    const name = this.nativeToolName(item);
     const webSearch = item.type === 'webSearch';
     const started = this.#items.get(callId);
     const data = toolData(item);
@@ -288,7 +298,7 @@ export class TurnOutput {
             }
           : item,
       );
-      return name && !framework
+      return name
         ? [
             {
               type: 'tool.started',
@@ -329,7 +339,7 @@ export class TurnOutput {
     )
       return [{ type: 'text.delta', text: item.text }];
     this.#streamedText.delete(callId);
-    if (!name || framework) return [];
+    if (!name) return [];
     const failed =
       item.status === 'failed' ||
       item.status === 'cancelled' ||

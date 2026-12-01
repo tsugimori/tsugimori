@@ -3649,7 +3649,12 @@ export class SqliteStore implements Store {
     };
     if (replaceAfterSeq === undefined && events.length <= 100) write(this.#db);
     else this.#db.transaction(write);
-    if (events.some(({ kind }) => kind === 'delivery' || kind === 'progress')) {
+    if (
+      events.some(
+        ({ kind }) =>
+          kind === 'delivery' || kind === 'progress' || kind === 'retry',
+      )
+    ) {
       const task = this.getTask(taskId);
       if (task) this.#publishTask(task);
     }

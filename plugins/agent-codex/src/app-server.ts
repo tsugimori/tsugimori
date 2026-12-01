@@ -1,5 +1,6 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 
+import { AgentFailure } from '@tsugimori/plugin-sdk';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -19,13 +20,15 @@ export interface ServerFrame {
 
 export class RpcError extends Error {
   readonly code: number | undefined;
+  readonly data: Record<string, unknown>;
 
-  constructor(code: unknown, message?: unknown) {
+  constructor(code: unknown, message?: unknown, data?: unknown) {
     super(
       reasoningEffortError(message) ??
         `Codex RPC rejected${typeof code === 'number' ? ` (${code})` : ''}`,
     );
     this.code = typeof code === 'number' ? code : undefined;
+    this.data = asRecord(data);
   }
 }
 
@@ -94,7 +97,7 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
 
   fail(message: string) {
     if (this.signal.aborted) return;
-    const error = new Error(message);
+    const error = new AgentFailure('network', message);
     this.#failure.abort(error);
     for (const pending of this.#requests.values()) pending.reject(error);
     void this.close();
@@ -189,8 +192,8 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
     if (typeof id !== 'number') return;
     const pending = this.#requests.get(id);
     if (payload.error) {
-      const { code, message } = asRecord(payload.error);
-      pending?.reject(new RpcError(code, message));
+      const { code, message, data } = asRecord(payload.error);
+      pending?.reject(new RpcError(code, message, data));
     } else pending?.resolve(payload.result);
   }
 }

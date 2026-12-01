@@ -1180,7 +1180,6 @@ test(
   'Claude SDK conforms to the agent contract',
   { timeout: 5000 },
   async () => {
-    const providerFailure = new Error('Fixture query failed');
     const workdir = tmpdir();
     let queries = 0;
     let offered: ReturnType<AgentWebContractFixture['readTools']> | undefined;
@@ -1189,9 +1188,16 @@ test(
         new ClaudeAgent(
           {
             async *query({ options }) {
-              if (++queries === 2) throw providerFailure;
+              if (++queries === 2)
+                throw new TypeError('fetch failed', {
+                  cause: Object.assign(new Error('closed'), {
+                    code: 'UND_ERR_SOCKET',
+                  }),
+                });
               offered = undefined;
               assert.ok(options);
+              assert.equal(options.env?.CLAUDE_CODE_MAX_RETRIES, '0');
+              assert.equal(options.env?.CLAUDE_CODE_DISABLE_REFUSAL_RETRY, '1');
               if (!options.sandbox) {
                 assert.ok(Array.isArray(options.tools));
                 const nativeSearch = options.tools.includes('WebSearch');
@@ -1249,7 +1255,11 @@ test(
         },
       },
       request: request(workdir),
-      failure: { request: request(workdir), expected: providerFailure },
+      failure: {
+        request: request(workdir),
+        code: 'network',
+        expected: /fetch failed/u,
+      },
       web: {
         nativeSearch: true,
         request: {

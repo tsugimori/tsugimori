@@ -33,12 +33,7 @@ import { debuglog, promisify } from 'node:util';
 
 import type { ServerFrame, SpawnServer } from './app-server.ts';
 
-import {
-  AppServer,
-  asRecord,
-  reasoningEffortError,
-  RpcError,
-} from './app-server.ts';
+import { AppServer, asRecord, RpcError } from './app-server.ts';
 import {
   bundledContextWindows,
   codexCompactionConfig,
@@ -47,6 +42,7 @@ import {
 } from './compaction.ts';
 import { codexAuthArgs } from './credentials.ts';
 import { readCodexDefaults } from './defaults.ts';
+import { codexRpcFailure, codexTurnFailure } from './failure.ts';
 import { installCodex, packageDirectory, pinnedVersion } from './install.ts';
 import { mergeQuota } from './quota.ts';
 import {
@@ -571,6 +567,10 @@ export class CodexAgent implements AgentConnector {
     AppServer,
     Map<string, (frame: ServerFrame) => void>
   >();
+  readonly #ephemeralThreads = new WeakMap<
+    AbortSignal,
+    Map<string, AppServer>
+  >();
 
   acceptsSession(
     id: string,
@@ -600,12 +600,18 @@ export class CodexAgent implements AgentConnector {
     resumeSessionId?: string,
     dynamicTools?: ReturnType<typeof describeTools>,
     webSearch?: ReturnType<typeof searchMode>,
+    ephemeralServer?: AppServer,
   ) {
     request.signal.throwIfAborted();
     if (!this.#lifecycle) await this.start();
     const server = await this.#connect();
     const signal = AbortSignal.any([request.signal, server.signal]);
     signal.throwIfAborted();
+    const reuseEphemeral =
+      request.ephemeral &&
+      server === ephemeralServer &&
+      resumeSessionId !== undefined;
+    if (request.ephemeral && !reuseEphemeral) resumeSessionId = undefined;
     const { workdir } = request;
     const forkThreadId = request.forkSessionId
       ? nativeSessionId(request.forkSessionId)
@@ -661,27 +667,32 @@ export class CodexAgent implements AgentConnector {
         },
       },
     };
-    const result = forkThreadId
-      ? await server.request('thread/fork', {
-          ...threadOptions,
-          threadId: forkThreadId,
-          ephemeral: true,
-          excludeTurns: true,
-        })
-      : resumeSessionId
-        ? await server.request('thread/resume', {
+    // The app-server already owns this memory-only thread on this connection.
+    const result = reuseEphemeral
+      ? {}
+      : forkThreadId
+        ? await server.request('thread/fork', {
             ...threadOptions,
-            ...(scope && { environments: [] }),
-            threadId: resumeSessionId,
+            threadId: forkThreadId,
+            ephemeral: true,
             excludeTurns: true,
           })
-        : await server.request('thread/start', {
-            ...threadOptions,
-            ...(scope && { environments: [] }),
-            ephemeral: request.ephemeral || summarize || undefined,
-            dynamicTools: dynamicTools?.length ? dynamicTools : undefined,
-          });
-    const threadId = asRecord(result.thread).id;
+        : resumeSessionId
+          ? await server.request('thread/resume', {
+              ...threadOptions,
+              ...(scope && { environments: [] }),
+              threadId: resumeSessionId,
+              excludeTurns: true,
+            })
+          : await server.request('thread/start', {
+              ...threadOptions,
+              ...(scope && { environments: [] }),
+              ephemeral: request.ephemeral || summarize || undefined,
+              dynamicTools: dynamicTools?.length ? dynamicTools : undefined,
+            });
+    const threadId = reuseEphemeral
+      ? resumeSessionId
+      : asRecord(result.thread).id;
     if (
       typeof threadId !== 'string' ||
       threadId === forkThreadId ||
@@ -690,6 +701,7 @@ export class CodexAgent implements AgentConnector {
       throw new Error('Codex returned an invalid thread ID');
     if (
       workspaceWrite &&
+      !reuseEphemeral &&
       asRecord(result.activePermissionProfile).id !== chatPermissions
     )
       throw new Error('Codex did not activate the chat permission profile');
@@ -724,6 +736,7 @@ export class CodexAgent implements AgentConnector {
       serviceTier,
       resolvedModel,
       resolvedEffort,
+      resumed: resumeSessionId !== undefined,
       summarize,
       compaction,
       window,
@@ -800,6 +813,18 @@ export class CodexAgent implements AgentConnector {
   }
 
   async *run(request: AgentRequest, io: AgentIO): AsyncIterable<AgentEvent> {
+    try {
+      yield* this.#runTurn(request, io);
+    } catch (error) {
+      if (error instanceof RpcError) throw codexRpcFailure(error);
+      throw error;
+    }
+  }
+
+  async *#runTurn(
+    request: AgentRequest,
+    io: AgentIO,
+  ): AsyncIterable<AgentEvent> {
     const { workdir, sandbox: scope } = request;
     const web = agentWebPolicy(request);
     const tools = web.fetch
@@ -819,6 +844,11 @@ export class CodexAgent implements AgentConnector {
       matches(request.resumeSessionId)
         ? request.resumeSessionId.slice(stamp.length)
         : undefined;
+    const sessionSignal = request.ephemeral ? io.sessionSignal : undefined;
+    const ephemeralThreads = sessionSignal
+      ? (this.#ephemeralThreads.get(sessionSignal) ??
+        new Map<string, AppServer>())
+      : undefined;
     const {
       server,
       signal,
@@ -828,13 +858,34 @@ export class CodexAgent implements AgentConnector {
       serviceTier,
       resolvedModel,
       resolvedEffort,
+      resumed,
       summarize,
       compaction,
       window,
-    } = await this.#thread(request, resumeSessionId, dynamicTools, mode);
+    } = await this.#thread(
+      request,
+      resumeSessionId,
+      dynamicTools,
+      mode,
+      resumeSessionId ? ephemeralThreads?.get(resumeSessionId) : undefined,
+    );
     const listeners = this.#listeners.get(server)!;
     if (listeners.has(threadId))
       throw new Error('Codex thread already has an active turn');
+    if (
+      sessionSignal &&
+      ephemeralThreads &&
+      ephemeralThreads.get(threadId) !== server
+    ) {
+      this.#ephemeralThreads.set(sessionSignal, ephemeralThreads);
+      ephemeralThreads.set(threadId, server);
+      const unload = () => {
+        ephemeralThreads.delete(threadId);
+        void this.#unloadEphemeral(server, threadId);
+      };
+      if (sessionSignal.aborted) unload();
+      else sessionSignal.addEventListener('abort', unload, { once: true });
+    }
 
     const frames = new TurnFrames();
     const output = new TurnOutput(
@@ -849,6 +900,14 @@ export class CodexAgent implements AgentConnector {
     const earlyFrames: ServerFrame[] = [];
     listeners.set(threadId, (frame) => {
       // Observe frames at receipt, even while the event iterator is paused.
+      if (
+        frame.method === 'item/completed' &&
+        (!turnId || frame.params.turnId === turnId)
+      ) {
+        const item = asRecord(frame.params.item);
+        const name = output.nativeToolName(item);
+        if (name && item.status !== 'declined') io.reportToolActivity?.(name);
+      }
       if (turnId) observeSupplementFrame(gate, turnId, frame);
       else earlyFrames.push(frame);
       frames.push(frame);
@@ -883,7 +942,7 @@ export class CodexAgent implements AgentConnector {
             type: 'text',
             text: renderContext(
               request.context,
-              Boolean(resumeSessionId || request.forkSessionId),
+              resumed || Boolean(request.forkSessionId),
             ),
             text_elements: [],
           },
@@ -969,20 +1028,7 @@ export class CodexAgent implements AgentConnector {
           complete = true;
           gate.stop();
           await steer;
-          if (turn.status !== 'completed') {
-            const {
-              additionalDetails,
-              codexErrorInfo: info,
-              message,
-            } = asRecord(turn.error);
-            const tag =
-              typeof info === 'string' ? info : Object.keys(asRecord(info))[0];
-            throw new Error(
-              reasoningEffortError(message) ??
-                reasoningEffortError(additionalDetails) ??
-                `Codex turn ${turn.status === 'interrupted' ? 'interrupted' : 'failed'}${tag && /^[a-zA-Z]+$/.test(tag) ? ` (${tag})` : ''}`,
-            );
-          }
+          if (turn.status !== 'completed') throw codexTurnFailure(turn);
           const final = output.final(turn);
           if (final) yield { type: 'text.final', text: final };
           return;
@@ -1068,20 +1114,23 @@ export class CodexAgent implements AgentConnector {
       listeners.delete(threadId);
       await interruption;
       await steer;
-      if (request.ephemeral || request.forkSessionId) {
-        if (!server.signal.aborted) {
-          try {
-            await server.request('thread/unsubscribe', { threadId }, 5_000, {
-              failOnTimeout: false,
-            });
-          } catch (error) {
-            if (!(error instanceof RpcError && error.code === -32601))
-              debug('Could not unload an ephemeral thread');
-          }
-        }
-        this.#threadContexts.get(server)?.delete(threadId);
+      if (!sessionSignal && (request.ephemeral || request.forkSessionId))
+        await this.#unloadEphemeral(server, threadId);
+    }
+  }
+
+  async #unloadEphemeral(server: AppServer, threadId: string) {
+    if (!server.signal.aborted) {
+      try {
+        await server.request('thread/unsubscribe', { threadId }, 5_000, {
+          failOnTimeout: false,
+        });
+      } catch (error) {
+        if (!(error instanceof RpcError && error.code === -32601))
+          debug('Could not unload an ephemeral thread');
       }
     }
+    this.#threadContexts.get(server)?.delete(threadId);
   }
 }
 

@@ -486,6 +486,23 @@ useHead({
                 >
                 · {{ t('Source question edited', '原始問題已編輯') }}
               </p>
+              <p v-else-if="event.kind === 'retry'">
+                <strong
+                  >{{ t('Attempt', '嘗試') }} {{ event.data.attempt }} ·
+                  {{ event.data.code }}</strong
+                >
+                · {{ event.data.message }}
+                <template v-if="event.data.delayMs !== null">
+                  ·
+                  {{
+                    event.data.delayMs
+                      ? t('Retry in', '重試等待') +
+                        ' ' +
+                        duration(event.data.delayMs, locale)
+                      : t('Retry immediately', '立即重試')
+                  }}
+                </template>
+              </p>
               <p v-else-if="event.kind === 'error'" class="error-text">
                 <strong>{{ event.data.stage }} · {{ event.data.code }}</strong>
                 · {{ event.data.message }}

@@ -291,6 +291,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       continue;
     }
+    if (input === 'busy') {
+      if (thread.ephemeral) thread.resumed = true;
+      answer({ turn: { id: turnId, status: 'inProgress' } });
+      notify('turn/completed', {
+        turn: { id: turnId, status: 'failed', error: {
+          codexErrorInfo: 'serverOverloaded',
+          retryAfterMs: 30,
+        } },
+      });
+      continue;
+    }
     const compact = (totalTokens) => {
       const item = { type: 'contextCompaction', id: 'compact-' + turnId };
       notify('thread/tokenUsage/updated', { tokenUsage: { last: { totalTokens, inputTokens: totalTokens - 100, outputTokens: 100 } } });
@@ -1123,16 +1134,67 @@ test(
     await assert.rejects(pending, { name: 'AbortError' });
     await interrupted.promise;
 
-    await assert.rejects(
-      collect(agent.run(request('crash'), io)),
-      /Codex app-server exited/,
-    );
+    await assert.rejects(collect(agent.run(request('crash'), io)), {
+      code: 'network',
+      message: /Codex app-server exited/,
+    });
     const resumed = await collect(agent.run(request('after crash'), io));
     assert.deepEqual(resumed.at(-1), { type: 'text.final', text: 'pong' });
     assert.equal(spawns, 2);
     await agent.stop();
     await delay(300);
     assert.equal(spawns, 2);
+  },
+);
+
+test(
+  'Codex retains a failed ephemeral thread for the task to retry',
+  { timeout: 5_000 },
+  async (t) => {
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn: (_command, _args, options) =>
+          spawn(
+            process.execPath,
+            ['--input-type=module', '--eval', fakeServer],
+            options,
+          ),
+      },
+      'codex',
+    );
+    t.after(() => agent.stop());
+    const [mainSession] = await collect(agent.run(request('main'), io));
+    assert.ok(mainSession?.type === 'sessionId');
+    const lifetime = new AbortController();
+    const taskIO = { ...io, sessionSignal: lifetime.signal };
+    const failed = agent
+      .run({ ...request('busy'), ephemeral: true }, taskIO)
+      [Symbol.asyncIterator]();
+    const { value: session } = await failed.next();
+    assert.equal(session.type, 'sessionId');
+    assert.equal((await failed.next()).value.type, 'model');
+    await assert.rejects(failed.next(), {
+      code: 'overloaded',
+      details: { retryAfterMs: 30 },
+    });
+    const retried = await collect(
+      agent.run(
+        {
+          ...request('retry'),
+          ephemeral: true,
+          resumeSessionId: session.sessionId,
+        },
+        taskIO,
+      ),
+    );
+    assert.deepEqual(retried[0], session);
+    assert.deepEqual(retried.at(-1), { type: 'text.final', text: 'pong' });
+    lifetime.abort();
+    const next = await collect(
+      agent.run(request('after retry', undefined, mainSession.sessionId), io),
+    );
+    assert.deepEqual(next[0], mainSession);
   },
 );
 
@@ -1481,6 +1543,7 @@ test('Codex conforms to the agent contract', { timeout: 5000 }, async (t) => {
     request: request('contract'),
     failure: {
       request: request('rejected effort'),
+      code: 'invalid_request',
       expected: /not supported|does not support/i,
     },
     web: {

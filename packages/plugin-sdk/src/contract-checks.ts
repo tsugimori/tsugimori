@@ -15,7 +15,7 @@ import type {
   SendReceipt,
 } from './index.ts';
 
-import { webFetchToolName, webSearchTraceName } from './index.ts';
+import { AgentFailure, webFetchToolName, webSearchTraceName } from './index.ts';
 
 const uploads = [
   ['images', 'sendImage'],
@@ -417,7 +417,7 @@ async function checkUploads(
 
 export interface AgentContractOptions {
   create(): AgentConnector | Promise<AgentConnector>;
-  failure: { expected: Error | RegExp; request: AgentRequest };
+  failure: { code?: string; expected: Error | RegExp; request: AgentRequest };
   io: AgentIO;
   request: AgentRequest;
   web: AgentWebContractFixture;
@@ -486,10 +486,17 @@ export async function checkAgentContract(
     await Promise.all([agent.start?.(), agent.start?.()]);
     await agent.start?.();
     const events = await checkRun(agent, input.request, input.io);
-    await assert.rejects(
-      checkRun(agent, input.failure.request, input.io),
-      input.failure.expected,
-    );
+    const { code, expected, request: failingRequest } = input.failure;
+    const failed = checkRun(agent, failingRequest, input.io);
+    if (code === undefined) await assert.rejects(failed, expected);
+    else
+      await assert.rejects(failed, (error: unknown) => {
+        assert.ok(error instanceof AgentFailure);
+        assert.equal(error.code, code);
+        if (expected instanceof RegExp) assert.match(error.message, expected);
+        else assert.equal(error.message, expected.message);
+        return true;
+      });
     await stopAgent(agent);
     await agent.start?.();
     await checkRun(agent, input.request, input.io);

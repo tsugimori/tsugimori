@@ -22,6 +22,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import {
+  agentConnectionFailure,
   AgentFailure,
   agentWebPolicy,
   chatConfigDirectory,
@@ -231,6 +232,7 @@ export class ClaudeAgent implements AgentConnector {
   readonly implementation = implementation;
   readonly kind = 'claude-sdk';
   readonly loop = 'external';
+  readonly supportsEphemeralResume = false;
   readonly settings: AgentSettings = {
     perTurn: ['model', 'thinking', 'serviceTier'],
     serviceTiers: ['fast', 'default'],
@@ -502,6 +504,9 @@ export class ClaudeAgent implements AgentConnector {
           ...claudeEnvironment(this.#home),
           [apiKeyName]: this.#apiKey,
           [oauthTokenName]: this.#token,
+          CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1',
+          CLAUDE_CODE_DISABLE_REFUSAL_RETRY: '1',
+          CLAUDE_CODE_MAX_RETRIES: '0',
           DISABLE_AUTOUPDATER: '1',
           CLAUDE_AGENT_SDK_CLIENT_APP: 'tsugimori/0.0.0',
           CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(
@@ -687,6 +692,8 @@ export class ClaudeAgent implements AgentConnector {
         };
         void compaction.then(report, () => report());
       });
+    } catch (error) {
+      throw agentConnectionFailure(error) ?? error;
     } finally {
       slot?.release();
     }
@@ -876,7 +883,8 @@ export class ClaudeAgent implements AgentConnector {
         result = event;
       }
     }
-    if (!result) throw new Error('Claude query ended before a result');
+    if (!result)
+      throw new AgentFailure('network', 'Claude query ended before a result');
     const usageByModel = result.modelUsage ?? {};
     const reportedModels = Object.values(usageByModel);
     const reportedWindow = (
@@ -930,9 +938,17 @@ export class ClaudeAgent implements AgentConnector {
 }
 
 function claudeFailure(event: SDKMessage, model?: string) {
+  if (event.type === 'system' && event.subtype === 'api_retry') {
+    const code = event.error_status === null ? 'network' : event.error;
+    return new AgentFailure(code, `Claude API request failed (${code})`, {
+      retryAfterMs: event.retry_delay_ms,
+    });
+  }
   if (
     event.type === 'system' &&
-    event.subtype === 'model_refusal_no_fallback'
+    (event.subtype === 'model_refusal_no_fallback' ||
+      (event.subtype === 'model_refusal_fallback' &&
+        event.direction === 'retry'))
   ) {
     return new AgentFailure('refusal', 'Claude refused the request', {
       category: event.api_refusal_category ?? undefined,
@@ -992,8 +1008,18 @@ function assertSuccess(
   SDKMessage,
   { subtype: 'success'; type: 'result' }
 > {
+  if (event.stop_reason === 'max_tokens')
+    throw new AgentFailure(
+      'max_output_tokens',
+      'Claude reached its output limit',
+    );
   if (event.subtype !== 'success' || event.is_error)
-    throw new Error(`Claude query failed (${event.subtype})`);
+    throw new AgentFailure(
+      event.subtype === 'error_max_budget_usd'
+        ? 'billing_error'
+        : 'execution_error',
+      `Claude query failed (${event.subtype})`,
+    );
 }
 
 function compactionDetails(

@@ -82,6 +82,14 @@ In groups, follow-ups from senders who could trigger the bot can reach an active
 
 Claude keeps workspace and platform guidance in the system prompt across chat turns. Both adapters put trusted instructions for a single turn after the conversation input in a delimited section. The recorded instruction hash measures the stable guidance.
 
+### Failed turns
+
+The gateway can retry a failed agent turn before any answer or media has been delivered and before a tool may have caused a side effect. Read-only tools and progress messages still allow retries. Sending a message, changing a schedule or file, running a command, or requesting approval prevents retry when it may have changed state. A progress message can be reused and is cleaned up when the task ends. Collected follow-up messages are included in the retry.
+
+Overload, rate limits, server and connection errors, and provider errors classified as unknown can retry up to twice in the same session. The delays are 3 seconds and then 10 seconds, or the provider's retry delay when available, capped at 30 seconds. Refusals and invalid requests can retry once immediately in a fresh session. Each task has at most three attempts. Authentication, billing, account holds, OAuth or verification errors, missing models, output limits, cloud credential errors, context assembly failures, and delivery failures end the task. Stopping the task, deleting its source, or rerunning it for an edit cancels pending retries.
+
+Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat. A failure notice for a provider error is sent only after the last attempt. The task page in the web console shows the failed attempts, redacted errors, and retry delays.
+
 ### Agent web capabilities
 
 Set `agentWeb.search` and `agentWeb.fetch` in `tsugimori.json` to change the workspace defaults. Each defaults to `true`. An agent entry can override either field under `agents[].web`. For example, `"agentWeb": { "fetch": false }` disables gateway fetch by default, and `"web": { "fetch": true }` on an agent entry re-enables it for that agent. The chat's selected agent determines the policy for all members. Incognito, background purpose runs, and runs with tools disabled omit both web capabilities.

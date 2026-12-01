@@ -288,6 +288,15 @@ export type TaskEvent = { at: number; seq: number } & (
   | { data: { messageId: string; text: string }; kind: 'progress' }
   | { data: { toolSeq: number }; kind: 'tool'; tool?: AdminToolCall }
   | { data: { contextOnly?: true; messageId: string }; kind: 'supplement' }
+  | {
+      data: {
+        attempt: number;
+        code: string;
+        delayMs: number | null;
+        message: string;
+      };
+      kind: 'retry';
+    }
   | { data: { attempt: number; reason: 'source_edited' }; kind: 'rerun' }
   | {
       data: {

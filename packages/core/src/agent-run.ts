@@ -15,6 +15,7 @@ import type { ApprovalContinuation, TraceSpan } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import {
+  agentConnectionFailure,
   agentWebPolicy,
   renderContextLine,
   renderStableInstructions,
@@ -40,6 +41,7 @@ interface AgentRunDependencies {
   /** Text the model wrote right before it started a tool call. */
   onCommentary?(text: string): void;
   onSession?(sessionId: string): void;
+  onSideEffect?(name: string): void;
   recorder?: TaskRecorder;
   scopeChatId?: string | null;
   scopeModel?: string;
@@ -143,6 +145,7 @@ export async function runAgent(
     newMessages,
     onCommentary,
     onSession,
+    onSideEffect,
     recorder,
     task,
     scopeChatId,
@@ -252,6 +255,7 @@ export async function runAgent(
       {
         detail?: ToolDetail;
         end: ReturnType<Tracer['begin']>;
+        name: string;
         timed?: () => void;
       }
     >();
@@ -293,6 +297,7 @@ export async function runAgent(
       recorder?.toolStarted(detail?.seq);
       const tool = {
         detail,
+        name,
         timed: recorder?.timing('toolsMs'),
         end: trace.begin('agent.tool', {
           ...attrs,
@@ -310,6 +315,7 @@ export async function runAgent(
     ) => {
       if (status !== 'ok') toolErrors++;
       const tool = tools.get(callId);
+      if (tool && status !== 'denied') onSideEffect?.(tool.name);
       tool?.timed?.();
       tool?.detail?.finish(status, result);
       tool?.end(
@@ -347,6 +353,7 @@ export async function runAgent(
         {
           ...io,
           reportCompaction,
+          reportToolActivity: onSideEffect,
           reportToolDenial: (callId) => denying.add(callId),
           requestApproval: async (approval, callId) => {
             if (callId === undefined) return io.requestApproval(approval);
@@ -442,6 +449,7 @@ export async function runAgent(
             break;
           }
           case 'approval.requested':
+            onSideEffect?.('approval');
             trace.begin('agent.approval_requested', attrs)();
             break;
           case 'usage': {
@@ -493,7 +501,10 @@ export async function runAgent(
             throw event.error;
         }
       }
-    } catch (error) {
+    } catch (caught) {
+      const error = onSideEffect
+        ? (agentConnectionFailure(caught) ?? caught)
+        : caught;
       failure = error;
       if (signal.aborted || !approvalPending?.aborted) {
         outcome =
@@ -542,20 +553,23 @@ export async function runAgent(
         const closed = Promise.resolve()
           .then(() => iterator?.return?.())
           .catch(() => {
+            onSideEffect?.('iterator.close');
             log({
               level: 'error',
               event: 'agent.iterator_close_failed',
               taskId,
             });
           });
-        if (waitForClose?.()) {
+        if (waitForClose?.() || (onSideEffect && outcome === 'error')) {
           await untilAborted(AbortSignal.timeout(5_000), () => closed).catch(
-            () =>
+            () => {
+              onSideEffect?.('iterator.close');
               log({
                 level: 'warn',
                 event: 'agent.iterator_close_timeout',
                 taskId,
-              }),
+              });
+            },
           );
         }
       }
@@ -571,6 +585,7 @@ export function protectTools(
     checkAuthority,
     trace,
     hooks,
+    onInvoke,
     onResult,
     recorder,
     toolDetails,
@@ -579,6 +594,7 @@ export function protectTools(
   }: {
     checkAuthority?(): void;
     hooks: HookRunner;
+    onInvoke?(name: string): void;
     onResult?(result: unknown): void;
     recorder?: TaskRecorder;
     requestApproval(
@@ -665,6 +681,7 @@ export function protectTools(
               detail && toolDetails
                 ? toolDetails.associate(authorizedTask, detail)
                 : authorizedTask;
+            onInvoke?.(name);
             result = await tool.run(args, invocation);
           }
           status = isPendingApproval(result) ? 'pending-approval' : 'ok';

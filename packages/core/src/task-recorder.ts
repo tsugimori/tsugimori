@@ -91,7 +91,7 @@ export class TaskRecorder {
   #output: string | null = null;
   #delivery?: Delivery;
   #agentStarted?: number;
-  #ephemeralSessionId?: string;
+  readonly #errorSessionIds = new Set<string>();
 
   constructor(deps: Dependencies, queuedMs: number) {
     this.#deps = deps;
@@ -200,16 +200,20 @@ export class TaskRecorder {
     });
   }
 
-  session(session: TaskRefs['session']) {
+  session(session: TaskRefs['session'], hiddenSessionId?: string) {
     this.#refs.session = session;
+    for (const id of [
+      session.sessionId,
+      session.previousSessionId,
+      hiddenSessionId,
+    ])
+      if (id) this.#errorSessionIds.add(id);
   }
 
   sessionId(id: string) {
+    if (id) this.#errorSessionIds.add(id);
     const previous = this.#refs.session;
-    if (previous.mode === 'ephemeral' || previous.mode === 'fork') {
-      this.#ephemeralSessionId = id;
-      return;
-    }
+    if (previous.mode === 'ephemeral' || previous.mode === 'fork') return;
     this.#refs.session =
       previous.mode === 'resumed' && previous.sessionId !== id
         ? {
@@ -247,12 +251,16 @@ export class TaskRecorder {
     this.#output = this.#deps.redact(text);
   }
 
-  rerun(attempt: number) {
+  restartContext() {
     this.#input.length = 0;
     this.#refs.order.length = 0;
     this.#refs.history = {};
     this.#refs.summary = undefined;
     this.#refs.workspace = undefined;
+  }
+
+  rerun(attempt: number) {
+    this.restartContext();
     this.event({ kind: 'rerun', data: { attempt, reason: 'source_edited' } });
   }
 
@@ -373,9 +381,10 @@ export class TaskRecorder {
   }
 
   #redactError(text: string, singleLine: boolean) {
-    const { sessionId, previousSessionId } = this.#refs.session;
-    for (const id of [sessionId, previousSessionId, this.#ephemeralSessionId])
-      if (id) text = text.replaceAll(id, '[redacted session]');
+    for (const id of [...this.#errorSessionIds].sort(
+      (a, b) => b.length - a.length,
+    ))
+      text = text.replaceAll(id, '[redacted session]');
     const redacted = this.#deps.redact(text);
     return singleLine ? redacted.replace(/\s+/gu, ' ').trim() : redacted;
   }
@@ -386,13 +395,28 @@ export class TaskRecorder {
     );
   }
 
-  error(error: unknown, stage: OutcomeError['stage']): OutcomeError {
+  retry(error: unknown, attempt: number, delayMs: number | null) {
+    const data = {
+      attempt,
+      code: this.#errorCode(error),
+      delayMs,
+      message: this.errorMessage(error),
+    };
+    this.event({ kind: 'retry', data });
+    return data;
+  }
+
+  #errorCode(error: unknown) {
     const code =
       error instanceof Error
         ? 'code' in error && typeof error.code === 'string'
           ? error.code
           : error.name
         : 'Error';
+    return this.#deps.redact(code).slice(0, 100);
+  }
+
+  error(error: unknown, stage: OutcomeError['stage']): OutcomeError {
     const details: AgentFailureDetails = {};
     if (error instanceof AgentFailure)
       for (const key of [
@@ -409,7 +433,7 @@ export class TaskRecorder {
       }
     const data = {
       ...details,
-      code: this.#deps.redact(code).slice(0, 100),
+      code: this.#errorCode(error),
       message: this.errorMessage(error),
       stage,
     };

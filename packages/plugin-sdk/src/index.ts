@@ -784,12 +784,16 @@ export interface AgentIO {
   contextFinished?(): void;
   contextSupplements?(signal: AbortSignal): AsyncIterable<ContextSupplement>;
   reportCompaction?(event: AgentCompactionEvent): void;
+  /** Report native tool effects observed before their events can be yielded. */
+  reportToolActivity?(name: string): void;
   reportToolDenial?(callId: string): void;
   requestApproval(
     request: ApprovalRequest,
     callId?: string,
     onPending?: (approvalId: string) => void,
   ): Promise<boolean>;
+  /** Lifetime of an ephemeral session that can be reused within the task. */
+  sessionSignal?: AbortSignal;
   supplements: AsyncIterable<InboundMessage>;
 }
 
@@ -844,6 +848,7 @@ export interface AgentFailureDetails {
   explanation?: string;
   model?: string;
   requestId?: string;
+  retryAfterMs?: number;
 }
 
 export class AgentFailure extends Error {
@@ -859,6 +864,38 @@ export class AgentFailure extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+/** Normalize transport errors without classifying arbitrary connector errors. */
+export function agentConnectionFailure(error: unknown) {
+  if (error instanceof AgentFailure || !(error instanceof Error)) return;
+  const transportCodes = [
+    'EAI_AGAIN',
+    'ECONNABORTED',
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'EHOSTUNREACH',
+    'ENETUNREACH',
+    'ENOTFOUND',
+    'EPIPE',
+    'ETIMEDOUT',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_HEADERS_TIMEOUT',
+    'UND_ERR_BODY_TIMEOUT',
+    'UND_ERR_SOCKET',
+  ];
+  const hasTransportCode = (value: unknown) =>
+    value instanceof Error &&
+    'code' in value &&
+    typeof value.code === 'string' &&
+    transportCodes.includes(value.code);
+  if (
+    error.name === 'TimeoutError' ||
+    (error instanceof TypeError && error.message === 'fetch failed') ||
+    hasTransportCode(error) ||
+    hasTransportCode(error.cause)
+  )
+    return new AgentFailure('network', error.message);
 }
 
 export type AgentEvent =
@@ -970,6 +1007,7 @@ export interface AgentConnector {
   settings?: AgentSettings;
   start?(): Promise<void>;
   stop?(): Promise<void>;
+  supportsEphemeralResume?: boolean;
   supportsSessionFork?: boolean;
   /** Supported efforts in ascending order, or undefined when the catalog has no data. */
   thinkingLevels?(model?: string): Promise<readonly string[] | undefined>;

@@ -37,6 +37,7 @@ export interface PendingContext {
 export class Supplements {
   readonly #contextSeqs = new Set<number>();
   readonly #collected: TaskInput[] = [];
+  readonly #replies: TaskInput[] = [];
   readonly #queue: TaskInput[] = [];
   readonly contextDeadline?: number;
   readonly delivered = new Set<number>();
@@ -62,6 +63,7 @@ export class Supplements {
 
   push(input: TaskInput) {
     this.#queue.push(input);
+    this.#replies.push(input);
     if (this.contextDeadline !== undefined) this.#collected.push(input);
     this.#wake();
   }
@@ -131,14 +133,17 @@ export class Supplements {
       this.#sourceEdit = undefined;
   }
 
-  restartContext() {
+  restartContext(replayReplies = false) {
     this.#contextGeneration++;
     this.#contextClosed = false;
     this.#contextFinished = false;
     this.#omitted = this.#omittedTotal;
     this.#queue.length = 0;
     this.delivered.clear();
-    this.#context = this.#collected.slice();
+    this.#context = replayReplies
+      ? this.#collected.filter((input) => !this.#replies.includes(input))
+      : this.#collected.slice();
+    if (replayReplies) this.#queue.push(...this.#replies);
     this.#sourceEdit = undefined;
   }
 

@@ -927,12 +927,12 @@ test('/btw uses a fresh session without a parent or fork support', async (t) => 
 
   await platform.emit(inbound('resume', 'Resume the conversation'));
   await gateway.idle();
-  assert.equal(requests[4]?.resumeSessionId, 'ongoing');
+  assert.equal(requests[5]?.resumeSessionId, 'ongoing');
   assert.deepEqual(
     trace.recent
       .filter(({ name }) => name === 'agent.run')
       .map(({ attrs }) => attrs.sessionMode),
-    ['ephemeral', 'new', 'ephemeral', 'ephemeral', 'resume'],
+    ['ephemeral', 'new', 'ephemeral', 'ephemeral', 'ephemeral', 'resume'],
   );
 });
 
@@ -9173,6 +9173,269 @@ test('failed agent run records the same short redacted error as the task outcome
   );
 });
 
+test('an overload retries in the same session with progress and earlier supplements', async (t) => {
+  const requests: AgentRequest[] = [];
+  const ready = Promise.withResolvers<void>();
+  const deleted: string[] = [];
+  const f = await fixture(t, async function* (request, io) {
+    requests.push(request);
+    if (requests.length === 1) {
+      yield { type: 'sessionId', sessionId: 'private-session' };
+      await request.tools
+        .find(({ name }) => name === 'send.progress')!
+        .run({ text: 'Working' });
+      await request.tools
+        .find(({ name }) => name === 'history.search')!
+        .run({ query: 'Question' });
+      ready.resolve();
+      for await (const supplement of io.supplements) {
+        assert.equal(supplement.text, 'Follow-up');
+        break;
+      }
+      throw new AgentFailure(
+        'overloaded',
+        'Busy private-session secret=fixture-secret',
+        {
+          retryAfterMs: 5,
+        },
+      );
+    }
+    assert.equal(request.resumeSessionId, 'private-session');
+    assert.ok(request.context.some(({ content }) => content === 'Follow-up'));
+    await request.tools
+      .find(({ name }) => name === 'send.progress')!
+      .run({ text: 'Working' });
+    yield { type: 'text.final', text: 'Answer' };
+  });
+  f.platform.platform.editMessage = async () => {};
+  f.platform.platform.deleteMessage = async ({ messageId }) => {
+    deleted.push(messageId);
+  };
+  await f.platform.emit(inbound('overload', 'Question'));
+  await ready.promise;
+  await f.platform.emit(
+    inbound('follow-up', 'Follow-up', {
+      replyTo: { id: 'overload' },
+    }),
+  );
+  await f.gateway.idle();
+  const [task] = f.store.listChatTasks(chat);
+  assert.equal(task?.status, 'sent');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(
+    f.platform.sent.map(({ text }) => text),
+    ['Working', 'Answer'],
+  );
+  assert.deepEqual(deleted, ['bot-1']);
+  const record = await f.gateway.admin.task(task!.id);
+  const retry = {
+    attempt: 1,
+    code: 'overloaded',
+    delayMs: 5,
+    message: 'Error: Busy [redacted session] secret=[redacted]',
+  };
+  assert.deepEqual(
+    record?.events
+      .filter(({ kind }) => kind === 'retry')
+      .map(({ data }) => data),
+    [retry],
+  );
+  assert.equal(record?.task.agentRuns?.length, 2);
+  assert.ok(
+    f.trace.recent.some(
+      ({ name, attrs }) =>
+        name === 'agent.retry' &&
+        attrs.code === retry.code &&
+        attrs.delayMs === retry.delayMs,
+    ),
+  );
+});
+
+test('a refusal retries once with a fresh main session before sending the answer', async (t) => {
+  const requests: AgentRequest[] = [];
+  const f = await fixture(t, async function* (request) {
+    requests.push(request);
+    if (requests.length === 2)
+      throw new AgentFailure('refusal', 'The request was refused');
+    yield {
+      type: 'sessionId',
+      sessionId: requests.length === 1 ? 'original' : 'fresh',
+    };
+    yield { type: 'text.final', text: 'Answer' };
+  });
+  await f.platform.emit(inbound('initial', 'Start a session'));
+  await f.gateway.idle();
+  await f.platform.emit(inbound('refused', 'Second question'));
+  await f.gateway.idle();
+  assert.deepEqual(
+    requests.map(({ resumeSessionId }) => resumeSessionId),
+    [undefined, 'original', undefined],
+  );
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'fresh');
+  assert.deepEqual(
+    f.platform.sent
+      .filter(({ replyTo }) => replyTo === 'refused')
+      .map(({ text }) => text),
+    ['Answer'],
+  );
+  assert.deepEqual(
+    f.trace.recent
+      .filter(({ name }) => name === 'session.reset')
+      .map(({ attrs }) => attrs.reason),
+    ['refusal'],
+  );
+});
+
+for (const tool of ['send.message', 'schedule.create', undefined] as const) {
+  test(`the gateway does not retry ${tool ? 'after ' + tool : 'authentication failures'}`, async (t) => {
+    let attempts = 0;
+    const code = tool ? 'overloaded' : 'authentication_failed';
+    const f = await fixture(t, async function* (request) {
+      attempts++;
+      if (tool)
+        await request.tools
+          .find(({ name }) => name === tool)!
+          .run(
+            tool === 'send.message'
+              ? { text: 'Already delivered' }
+              : {
+                  action: { kind: 'message', text: 'Reminder' },
+                  trigger: { kind: 'once', at: Date.now() + 60_000 },
+                },
+          );
+      yield {
+        type: 'error',
+        error: new AgentFailure(code, 'Failed', { retryAfterMs: 0 }),
+      };
+    });
+    await f.platform.emit(inbound('blocked', 'Question'));
+    await f.gateway.idle();
+    const [task] = f.store.listChatTasks(chat);
+    assert.equal(attempts, 1);
+    assert.equal(task?.status, 'failed');
+    assert.equal(f.store.getTaskExecution(task!.id)?.outcome.error?.code, code);
+    assert.deepEqual(
+      f.store
+        .getTaskEvents(task!.id)
+        .flatMap((event) =>
+          event.kind === 'retry' ? [event.data.delayMs] : [],
+        ),
+      [null],
+    );
+    if (tool === 'send.message')
+      assert.equal(
+        f.platform.sent.filter(({ text }) => text === 'Already delivered')
+          .length,
+        1,
+      );
+    if (tool === 'schedule.create') {
+      const [call] = f.store.taskToolCalls([task!.id]);
+      assert.equal(call?.name, 'schedule.create');
+      assert.equal(call?.status, 'ok');
+    }
+  });
+}
+
+test('/stop cancels a retry waiting in backoff', async (t) => {
+  let attempts = 0;
+  const f = await fixture(t, async function* () {
+    attempts++;
+    yield { type: 'error', error: new AgentFailure('overloaded', 'Busy') };
+  });
+  await f.platform.emit(inbound('retrying', 'Question'));
+  await until(t, () =>
+    f.trace.recent.some(
+      ({ name, attrs }) => name === 'agent.retry' && attrs.delayMs === 3_000,
+    ),
+  );
+  await f.platform.emit(inbound('stop-retry', '/stop'));
+  await f.gateway.idle();
+  assert.equal(attempts, 1);
+  assert.equal(f.store.listChatTasks(chat)[0]?.status, 'cancelled');
+  assert.ok(
+    !f.platform.sent.some(
+      ({ text }) => text === 'The task could not be completed.',
+    ),
+  );
+});
+
+test('a task stops after three attempts across transient and fresh-session failures', async (t) => {
+  const sessions: (string | undefined)[] = [];
+  const f = await fixture(t, async function* (request) {
+    sessions.push(request.resumeSessionId);
+    yield {
+      type: 'sessionId',
+      sessionId: sessions.length === 3 ? 'fresh' : 'original',
+    };
+    const code = sessions.length === 2 ? 'invalid_request' : 'server_error';
+    throw new AgentFailure(code, 'Agent failed', { retryAfterMs: 0 });
+  });
+  await f.platform.emit(inbound('attempt-limit', 'Question'));
+  await f.gateway.idle();
+  assert.deepEqual(sessions, [undefined, 'original', undefined]);
+  assert.deepEqual(
+    f.platform.sent.map(({ text }) => text),
+    ['The task could not be completed.'],
+  );
+  const [task] = f.store.listChatTasks(chat);
+  assert.equal(task?.status, 'failed');
+  assert.deepEqual(
+    f.store
+      .getTaskEvents(task!.id)
+      .flatMap((event) => (event.kind === 'retry' ? [event.data.delayMs] : [])),
+    [0, 0, null],
+  );
+});
+
+test(
+  'a scheduled refusal retries without changing the main session',
+  { timeout: 5_000 },
+  async (t) => {
+    const scheduled: AgentRequest[] = [];
+    const f = await fixture(t, async function* (request) {
+      if (
+        request.context.some(
+          ({ content }) => content === '[Scheduled task] Report',
+        )
+      ) {
+        scheduled.push(request);
+        if (scheduled.length === 1) {
+          yield { type: 'sessionId', sessionId: 'scheduled-session' };
+          throw new AgentFailure(
+            'refusal',
+            'The scheduled request was refused',
+          );
+        }
+        yield { type: 'text.final', text: 'Scheduled report' };
+        return;
+      }
+      yield { type: 'sessionId', sessionId: 'main-session' };
+      await request.tools
+        .find(({ name }) => name === 'schedule.create')!
+        .run({
+          action: { kind: 'agent', prompt: 'Report' },
+          trigger: { kind: 'once', at: Date.now() + 250 },
+        });
+      yield { type: 'text.final', text: 'Scheduled' };
+    });
+    await f.platform.emit(inbound('schedule-retry', 'Schedule a report'));
+    await until(t, () =>
+      f.platform.sent.some(({ text }) => text === 'Scheduled report'),
+    );
+    await f.gateway.idle();
+    assert.deepEqual(
+      scheduled.map(({ resumeSessionId }) => resumeSessionId),
+      [undefined, undefined],
+    );
+    assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'main-session');
+    assert.ok(!f.trace.recent.some(({ name }) => name === 'session.reset'));
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      ['Scheduled', 'Scheduled report'],
+    );
+  },
+);
+
 test('a refusal discards the final reply, cleans up progress, and resets the main session', async (t) => {
   const requests: AgentRequest[] = [];
   const deleted: string[] = [];
@@ -9260,7 +9523,7 @@ test('assistant API errors record redacted details and drop the main session', a
     t,
     async function* (request) {
       yield { type: 'sessionId', sessionId: 'private-session' };
-      if (request.resumeSessionId)
+      if (request.context.some(({ content }) => content === 'Invalid question'))
         throw new AgentFailure(
           'invalid_request',
           'API Error: Invalid request.\nRejected private-session with secret=fixture-secret.',
