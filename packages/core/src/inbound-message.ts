@@ -168,7 +168,7 @@ function replyDetails(
     };
   }
   if (!sender && quoted?.direction === 'outbound' && bot?.id)
-    sender = { id: bot.id, name: bot.username };
+    sender = { id: bot.id, name: bot.username ?? bot.displayName };
   const attachments = quoted?.metadata?.attachments?.map((attachment) => {
     if (attachment.kind !== 'sticker' || attachment.stickerId)
       return attachment;

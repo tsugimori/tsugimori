@@ -100,6 +100,34 @@ test('normalizes DMs, group mentions, quoted replies, edits, and deletions', () 
   }
 });
 
+test('renders native mentions by account, not by the trimmed span text', () => {
+  const span = (itemid: number, text: string) =>
+    `<readonly contenteditable="false"><span itemtype="http://schema.skype.com/Mention" itemscope itemid="${itemid}">${text}</span></readonly>`;
+  const event = normalizeMessage(
+    message(group, 4, {
+      properties: {
+        mentions: JSON.stringify([
+          { itemid: '0', mri: self, displayName: '日太' },
+          { itemid: '1', mri: self, displayName: '二世' },
+          { itemid: 2, mri: peer, displayName: 'Peer Person' },
+          { itemid: '3', mri: self },
+        ]),
+      },
+      content: `<p>${span(0, '日太')} ${span(1, '二世')} ask ${span(2, 'Peer')} and <span style="color:red">${span(3, '@日')}</span>, plus ${span(9, 'Unknown')}</p>`,
+    }),
+    'NewMessage',
+    self,
+    undefined,
+    '日太 二世',
+  );
+  assert.equal(event?.type, 'message');
+  assert.equal(event.mentionsBot, true);
+  assert.equal(
+    event.text,
+    '@日太 二世 ask @Peer Person and @日太 二世, plus @Unknown',
+  );
+});
+
 test('renders Markdown, escaped links, code and explicit Teams mentions', () => {
   const output = renderText(
     {

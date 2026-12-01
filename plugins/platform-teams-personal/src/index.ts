@@ -49,6 +49,8 @@ export function createTeamsPersonalAdapter(
   const microsoft = microsoftAuth(fetch);
   const endpoint = randomUUID();
   let login: PlatformAdapter['login'];
+  // Shown to the model as its own name and used for its mentions.
+  let displayName: string | undefined;
 
   function start(ctx: AdapterContext) {
     const controller = new AbortController();
@@ -57,7 +59,20 @@ export function createTeamsPersonalAdapter(
       : controller.signal;
     const auth = teamsPersonalSession(microsoft, store, account, signal);
     const api = chatApi(fetch, auth);
-    const inbound = inboundMessages(ctx, api, account ?? '');
+    const inbound = inboundMessages(
+      ctx,
+      api,
+      account ?? '',
+      undefined,
+      () => displayName,
+    );
+    void store.read().then(
+      (saved) => {
+        if (saved && saved.account === account)
+          displayName ??= saved.displayName;
+      },
+      () => {},
+    );
     const warn = (event: string) => ctx.logWarning?.(event);
     const presence = teamsPersonalPresence(fetch, auth, warn, deps.wait);
     const images = new WeakMap<
@@ -82,7 +97,11 @@ export function createTeamsPersonalAdapter(
     }
     const listening = listen(
       {
-        authorize: () => auth.get(),
+        authorize: async () => {
+          const token = await auth.get();
+          displayName = token.displayName;
+          return token;
+        },
         invalidate: (token) => auth.invalidate(token),
         catchUp: async (signal, loss) => {
           await waitForGateway(signal);
@@ -185,7 +204,7 @@ export function createTeamsPersonalAdapter(
       return active?.auth.required ? 'required' : login;
     },
     get botIdentity() {
-      return account ? { id: account, username: account } : undefined;
+      return account ? { id: account, displayName } : undefined;
     },
     async start(ctx) {
       await stopping;

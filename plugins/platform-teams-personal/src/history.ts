@@ -56,6 +56,7 @@ export function inboundMessages(
   api: Pick<ReturnType<typeof chatApi>, 'page'>,
   account: string,
   startedAt = Date.now(),
+  accountName: () => string | undefined = () => undefined,
 ) {
   const chats = new Map<string, Conversation>();
   function observe(chat: string) {
@@ -73,7 +74,7 @@ export function inboundMessages(
     signal: AbortSignal,
     chat?: string,
   ) {
-    const event = normalizeMessage(raw, change, account, chat);
+    const event = normalizeMessage(raw, change, account, chat, accountName());
     if (!event || (event.type !== 'message' && event.type !== 'delete')) return;
     const state = observe(event.chatId);
     const previous = state.seen.get(event.messageId);

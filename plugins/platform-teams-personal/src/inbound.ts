@@ -1,9 +1,10 @@
 import type { PlatformInboundEvent, ReplyTarget } from '@tsugimori/plugin-sdk';
 
+import type { MentionTarget } from './text.ts';
 import type { Data } from './wire.ts';
 
 import { inboundMedia } from './attachments.ts';
-import { attribute, plainText, replySchema } from './text.ts';
+import { attribute, mentionText, plainText, replySchema } from './text.ts';
 import { chatKind, messageId, mri, object, string } from './wire.ts';
 
 export type Change = 'NewMessage' | 'MessageUpdate' | 'MessageRemoved';
@@ -104,6 +105,7 @@ export function normalizeMessage(
   change: Change,
   account: string,
   expectedChat?: string,
+  accountName?: string,
 ): PlatformInboundEvent | undefined {
   const nativeChat =
     string(raw.conversationid ?? raw.conversationId) ??
@@ -142,7 +144,24 @@ export function normalizeMessage(
     properties,
     type,
   );
-  const text = type === 'Text' ? content : plainText(media.text);
+  const mentions = propertyList(properties.mentions);
+  const targets = mentions.flatMap((item): MentionTarget[] => {
+    const id = mri(item.mri);
+    const itemid =
+      typeof item.itemid === 'number'
+        ? String(item.itemid)
+        : string(item.itemid);
+    const displayName = string(item.displayName)?.trim();
+    return id && itemid !== undefined
+      ? [{ itemid, mri: id, ...(displayName && { displayName }) }]
+      : [];
+  });
+  const text =
+    type === 'Text'
+      ? content
+      : plainText(
+          mentionText(media.text, targets, { id: account, name: accountName }),
+        );
   if (!text.trim() && !media.attachments.length) return;
   const userDisplay = string(raw.imdisplayname) ?? userId;
   return {
@@ -158,9 +177,7 @@ export function normalizeMessage(
     sender: { id: userId, name: userDisplay },
     text,
     edited: change === 'MessageUpdate',
-    mentionsBot: propertyList(properties.mentions).some(
-      (item) => item.mri === account,
-    ),
+    mentionsBot: mentions.some((item) => item.mri === account),
     replyTo,
     repliesToBot: replyTo?.sender?.id === account,
   };

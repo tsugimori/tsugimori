@@ -60,6 +60,48 @@ function webLink(value: string | undefined) {
     : undefined;
 }
 
+export interface MentionTarget {
+  displayName?: string;
+  itemid: string;
+  mri: string;
+}
+
+/**
+ * Rewrites native mention spans as `@name`. Teams lets users trim the span
+ * text and may split one full name into several spans, so the name comes from
+ * the mentioned account instead of the visible text.
+ */
+export function mentionText(
+  html: string,
+  targets: readonly MentionTarget[],
+  self: { id: string; name?: string },
+) {
+  const byItem = new Map(targets.map((target) => [target.itemid, target]));
+  const span =
+    /(?:<readonly\b[^>]*>\s*)?(<span\b[^>]*\sitemtype\s*=[^>]*>)([\s\S]*?)<\/span\s*>(?:\s*<\/readonly\s*>)?/giu;
+  let output = '';
+  let consumed = 0;
+  let previous: string | undefined;
+  for (const match of html.matchAll(span)) {
+    const [whole, tag = '', body = ''] = match;
+    if (
+      attribute(tag, 'itemtype')?.toLowerCase() !== mentionSchema.toLowerCase()
+    )
+      continue;
+    const target = byItem.get(attribute(tag, 'itemid') ?? '');
+    const between = html.slice(consumed, match.index);
+    const id = target?.mri;
+    consumed = match.index + whole.length;
+    if (id && id === previous && !plainText(between).trim()) continue;
+    previous = id;
+    const shown = plainText(body).replace(/^@/u, '').trim();
+    const name =
+      (id && id === self.id ? self.name : target?.displayName) || shown;
+    output += between + (name ? escapeHtml(`@${name}`) : '');
+  }
+  return output + html.slice(consumed);
+}
+
 export function plainText(html: string): string {
   return unescapeHtml(
     html

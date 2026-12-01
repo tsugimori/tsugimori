@@ -293,6 +293,10 @@ test('adapter waits for gateway readiness before delivery and cancels that wait 
   const first = await nextSocket.promise;
   first.connect();
   await starting;
+  assert.deepEqual(adapter.botIdentity, {
+    id: '8:self',
+    displayName: 'Offline fixture',
+  });
   first.receive(frame);
   await flush();
   assert.equal(emissions, 0);

@@ -389,11 +389,14 @@ export interface PlatformCommandErrorDetails {
 }
 
 export interface PlatformAdapter {
-  /** The bot's native identity. The username excludes the @ prefix. */
+  /**
+   * The bot's native identity. The username excludes the @ prefix; platforms
+   * without handles leave it out.
+   */
   readonly botIdentity?: {
     displayName?: string;
     id?: string;
-    username: string;
+    username?: string;
   };
   capabilities: PlatformCapabilities;
   /** A public link for opening a direct chat with the bot, when available. */
