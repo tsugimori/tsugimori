@@ -116,6 +116,12 @@ const messages = {
     compactSuccess: 'Agent session compacted.',
     contextUsage: `Usage: ${c('/context')}`,
     stopUsage: `Usage: ${c('/stop')}`,
+    memory: {
+      default: 'Background memory consolidation is on in this chat (default).',
+      off: 'Background memory consolidation is off in this chat.',
+      on: 'Background memory consolidation is on in this chat.',
+      usage: `Usage: ${c('/memory')} [on|off]`,
+    },
     trigger: {
       always: `I now read every message in this group and reply when it helps. Use ${c('/trigger mention')} to reply only when mentioned.`,
       mention: 'I now reply here only when mentioned or replied to.',
@@ -353,6 +359,12 @@ const messages = {
     compactSuccess: '已壓縮代理程式的工作階段。',
     contextUsage: `用法：${c('/context')}`,
     stopUsage: `用法：${c('/stop')}`,
+    memory: {
+      default: '這個對話的背景記憶整理為開啟（預設）。',
+      off: '這個對話的背景記憶整理已關閉。',
+      on: '這個對話的背景記憶整理已開啟。',
+      usage: `用法：${c('/memory')} [on|off]`,
+    },
     trigger: {
       always: `之後我會看這個群組的每則訊息，需要時回應。用 ${c('/trigger mention')} 可改回只在被提及時回應。`,
       mention: '之後我只在被提及或被回覆時回應。',

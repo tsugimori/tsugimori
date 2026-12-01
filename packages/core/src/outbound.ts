@@ -263,16 +263,14 @@ export class Outbound {
             threadId: address.threadId ?? null,
             text: part.text,
             raw: part.raw ?? null,
-            ...((sessionBoundary ||
-              sessionCommand ||
-              incognitoThreadId !== undefined) && {
-              metadata: {
-                askReply: sessionCommand === 'ask' || undefined,
-                sessionBoundary,
-                sideQuestion: sessionCommand === 'btw' || undefined,
-                incognitoThread: incognitoThreadId !== undefined || undefined,
-              },
-            }),
+            metadata: {
+              botMessage: true,
+              forwarded: false,
+              askReply: sessionCommand === 'ask' || undefined,
+              sessionBoundary,
+              sideQuestion: sessionCommand === 'btw' || undefined,
+              incognitoThread: incognitoThreadId !== undefined || undefined,
+            },
           },
           index === parts.length - 1 ? completedTaskId : undefined,
         );

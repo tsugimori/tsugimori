@@ -14,6 +14,7 @@ import type {
   SetupRun,
   StoredGrant,
   StoredPreview,
+  TaskRecord,
   TaskStatus,
   ToolCallRecord,
   TraceSpan,
@@ -64,6 +65,11 @@ export const chats = sqliteTable(
     sessionModel: text('session_model'),
     incognitoId: integer('incognito_id'),
     triggerMode: text('trigger_mode').$type<TriggerMode>(),
+    memoryEnabled: integer('memory_enabled', { mode: 'boolean' }),
+    memoryThroughSeq: integer('memory_through_seq'),
+    memoryForgetThrough: text('memory_forget_through', { mode: 'json' }).$type<
+      Record<string, number>
+    >(),
   },
   (table) => [primaryKey({ columns: [table.adapterId, table.chatId] })],
 );
@@ -177,6 +183,10 @@ export const tasks = sqliteTable(
     sourceChatId: text('source_chat_id'),
     sourceMessageId: text('source_message_id').notNull(),
     status: text('status').$type<TaskStatus>().notNull(),
+    purpose: text('purpose').$type<TaskRecord['purpose']>(),
+    memoryBatch: text('memory_batch', { mode: 'json' }).$type<
+      NonNullable<TaskRecord['memoryBatch']>
+    >(),
     agentId: text('agent_id'),
     model: text('model'),
     createdAt: integer('created_at').notNull(),

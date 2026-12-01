@@ -226,6 +226,7 @@ test(
         'help',
         'incognito',
         'login',
+        'memory',
         'model',
         'new',
         'operator',
@@ -318,9 +319,15 @@ test(
       set(
         allowlistedScope,
         ownerCommands.filter(({ command }) =>
-          ['ask', 'btw', 'context', 'help', 'new', 'incognito'].includes(
-            command,
-          ),
+          [
+            'ask',
+            'btw',
+            'context',
+            'help',
+            'incognito',
+            'memory',
+            'new',
+          ].includes(command),
         ),
       ),
     ]);

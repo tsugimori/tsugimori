@@ -114,7 +114,11 @@ function taskDetails(
     ...task,
     ...(includeRuns && {
       agentRuns: spans
-        .filter(({ attrs, name }) => name === 'agent.run' && !attrs.purpose)
+        .filter(
+          ({ attrs, name }) =>
+            name === 'agent.run' &&
+            (!attrs.purpose || attrs.purpose === 'memory'),
+        )
         .map(agentRunDetails),
     }),
     agentTiming: agentTiming(spans, toolSeqs),
@@ -583,7 +587,8 @@ export function adminReader({
         ...execution,
         task: detailedTask,
         events,
-        trigger: store.triggerForTask(task),
+        trigger:
+          task.purpose === 'memory' ? undefined : store.triggerForTask(task),
         context: execution
           ? await reconstructContext(store, workspace, task, execution)
           : [],

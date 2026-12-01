@@ -1,6 +1,7 @@
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
+export const chatMemoryDirectory = 'memory';
 export const chatConfigDirectory = '.config';
 
 export function pathWithin(parent: string, path: string) {

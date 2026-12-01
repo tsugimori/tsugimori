@@ -1,7 +1,10 @@
 import type { CanUseTool, HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentIO } from '@tsugimori/plugin-sdk';
 
-import { chatConfigDirectory } from '@tsugimori/plugin-sdk';
+import {
+  chatConfigDirectory,
+  chatMemoryDirectory,
+} from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -108,6 +111,8 @@ export function toolPermission(
   web?: { fetch: boolean; search: 'allow' | 'ask' | 'deny' },
 ): CanUseTool {
   const config = join(workdir, chatConfigDirectory);
+  const memory = join(workdir, chatMemoryDirectory);
+  const history = join(workdir, '.git');
   return async (toolName, input, { blockedPath, signal, toolUseID }) => {
     const active = AbortSignal.any([runSignal, signal]);
     const deny = (message = 'Permission denied.') => {
@@ -159,8 +164,20 @@ export function toolPermission(
     if (
       (target && isProtected(target)) ||
       (resolved && isProtected(resolved)) ||
-      (target && contains(config, target)) ||
-      (resolved && contains(config, resolved)) ||
+      [target, resolved, writeTarget].some(
+        (path) =>
+          path &&
+          (contains(config, path) ||
+            contains(memory, path) ||
+            contains(history, path)),
+      ) ||
+      (searching &&
+        resolved &&
+        (contains(resolved, memory) || contains(resolved, history)) &&
+        (await lstat(memory).then(
+          () => true,
+          (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
+        ))) ||
       (writing &&
         (!writeTarget ||
           contains(config, writeTarget) ||

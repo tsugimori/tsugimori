@@ -181,6 +181,7 @@ function mapMessage(
     ...((sender?.is_bot === true || userId === bot.id) && { botMessage: true }),
     ...(addressedToOther && { addressedToOther: true }),
     edited,
+    ...(record(message.forward_origin) && { forwarded: true }),
     sender:
       senderChatId === undefined
         ? { id: userId, name: userDisplay || undefined }

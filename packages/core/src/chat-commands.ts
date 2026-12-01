@@ -42,6 +42,10 @@ const descriptions = {
     'zh-TW': `切換無痕模式（on 或 off），或用 ${c('/incognito')} <訊息> 開始無痕串`,
   },
   login: { en: 'Sign in to an agent or platform', 'zh-TW': '登入代理或平台' },
+  memory: {
+    en: 'Show or set background memory consolidation (on or off)',
+    'zh-TW': '查看或設定背景記憶整理（on 或 off）',
+  },
   model: {
     en: `Choose a provider and model (${c('default')} to reset)`,
     'zh-TW': `選擇供應商和模型（${c('default')} 還原）`,
@@ -100,6 +104,7 @@ export const commandScopes = {
   // Delegation applies to the conversation where the command is issued.
   compact: 'chat',
   fast: 'chat',
+  memory: 'chat',
   model: 'chat',
   stop: 'chat',
   thinking: 'chat',
@@ -166,7 +171,7 @@ export function chatCommands(
   const names = Object.keys(descriptions) as Command['name'][];
   return {
     member: names
-      .filter((name) => commandScopes[name] === 'member')
+      .filter((name) => commandScopes[name] === 'member' || name === 'memory')
       .map(describe),
     owner: names.map(describe),
     pair: [

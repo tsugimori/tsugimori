@@ -11,12 +11,14 @@ import type { Store, WorkspaceSettings } from '@tsugimori/storage';
 
 import {
   agentHome,
+  chatMemoryDirectory,
   platformHomes,
   previewHomes,
   ToolFailure,
   webhookHomes,
 } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -62,8 +64,8 @@ export function sandboxScope(
           return typeof value === 'string' ? [resolve(workspace, value)] : [];
         }),
       ),
-      ...['.git', '.env', '.codex', '.claude'].map((name) =>
-        join(workdir, name),
+      ...['.git', '.env', '.codex', '.claude', chatMemoryDirectory].map(
+        (name) => join(workdir, name),
       ),
       ...denyRead.map((path) =>
         path.startsWith('~/')
@@ -110,6 +112,9 @@ export class Executions {
     const workdir = await this.#deps.workdir(chat);
     signal.throwIfAborted();
     if (this.#closed) throw new ToolFailure('Execution is stopping');
+    // Mount the reserved directories even if the first memory write happens later.
+    for (const name of ['.git', chatMemoryDirectory])
+      await mkdir(join(workdir, name), { recursive: true, mode: 0o700 });
     const scope = this.#deps.scope(workdir);
     const key = JSON.stringify([chat.adapterId, chat.chatId]);
     const current = this.#sessions.get(key);

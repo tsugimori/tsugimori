@@ -26,6 +26,9 @@ export interface ChatRecord extends ChatRef {
   allowlisted: boolean;
   incognitoId: number | null;
   kind: 'dm' | 'group' | 'supergroup';
+  memoryEnabled?: boolean | null;
+  memoryForgetThrough?: Record<string, number> | null;
+  memoryThroughSeq?: number | null;
   migratedToChatId: string | null;
   model: string | null;
   serviceTier: string | null;
@@ -55,6 +58,8 @@ export type MessageMetadata = Pick<
   InboundMessage,
   | 'at'
   | 'attachments'
+  | 'botMessage'
+  | 'forwarded'
   | 'mentionsBot'
   | 'repliesToBot'
   | 'replyTo'
@@ -88,6 +93,18 @@ export interface MessageRecord extends ChatRef {
   threadId: string | null;
   userId: string | null;
 }
+
+export type MemoryMessage = Pick<
+  MessageRecord,
+  | 'seq'
+  | 'direction'
+  | 'messageId'
+  | 'recordedAt'
+  | 'userId'
+  | 'text'
+  | 'migratedFromChatId'
+  | 'revision'
+> & { at: number | null };
 
 export type AlbumMessage = MessageRecord & { attachmentOffset: number };
 
@@ -176,7 +193,9 @@ export interface TaskRecord extends ChatRef {
   createdAt: number;
   finishedAt: number | null;
   id: string;
+  memoryBatch?: { priorFailures: number; throughSeq: number } | null;
   model: string | null;
+  purpose?: 'memory' | null;
   sourceChatId?: string | null;
   sourceMessageId: string;
   startedAt: number | null;
@@ -605,6 +624,7 @@ export interface Store {
   hasChatSender(ref: ChatRef, userId: string): boolean;
   hasStickerSet(name: string, botId: string): boolean;
   historyMessages(ref: ChatRef, query: HistoryQuery): HistoryMessage[];
+  initializeMemoryCursor(ref: ChatRef): void;
   insertGrant(grant: StoredGrant): void;
   inspectInstanceData(
     target: RemovalTarget,
@@ -657,6 +677,15 @@ export interface Store {
     migratedFromChatId?: string,
   ): void;
   markSetupSecret(ref: ChatRef, messageId: string): void;
+  memoryMessages(
+    ref: ChatRef,
+    afterSeq: number,
+    limit: number,
+    throughSeq?: number,
+  ): MemoryMessage[];
+  memoryRuns(
+    ref: ChatRef,
+  ): Pick<TaskRecord, 'createdAt' | 'finishedAt' | 'memoryBatch' | 'status'>[];
   messageAlbum(
     ref: ChatRef,
     albumId: string,
@@ -754,6 +783,9 @@ export interface Store {
     route: ChatRoute,
     invalidateSession?: boolean,
   ): void;
+  setMemoryCursor(ref: ChatRef, throughSeq: number): void;
+  setMemoryEnabled(ref: ChatRef, enabled: boolean): void;
+  setMemoryForget(ref: ChatRef, key: string, throughSeq: number): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;
   setTriggerMode(ref: ChatRef, mode: TriggerMode | null): void;

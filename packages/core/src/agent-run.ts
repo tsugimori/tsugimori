@@ -276,10 +276,11 @@ export async function runAgent(
     let deltas = '';
     // Text since the last tool call; it is commentary once a tool starts.
     let commentary = '';
-    const flushCommentary = () => {
+    const flushCommentary = (name: string) => {
       const text = commentary.trim();
       commentary = '';
-      if (text) onCommentary?.(text);
+      if (text && name !== progressToolName && !name.startsWith('memory.'))
+        onCommentary?.(text);
     };
     let final: string | undefined;
     let sessionId: string | undefined;
@@ -335,10 +336,8 @@ export async function runAgent(
             ...tool,
             async run(...args) {
               toolCalls++;
-              // Framework tools emit no tool.started event. The model's own
-              // status replaces the text it wrote before send.progress.
-              if (tool.name === progressToolName) commentary = '';
-              else flushCommentary();
+              // Framework tools emit no tool.started event.
+              flushCommentary(tool.name);
               try {
                 const result = await tool.run(...args);
                 if (isPendingApproval(result)) toolErrors++;
@@ -427,7 +426,7 @@ export async function runAgent(
             break;
           }
           case 'tool.started':
-            flushCommentary();
+            flushCommentary(event.name);
             if (tools.has(event.callId)) finishTool(event.callId, 'error');
             startTool(event.callId, event.name, event.args);
             break;
@@ -437,7 +436,7 @@ export async function runAgent(
           case 'tool.finished': {
             const existing = tools.get(event.callId);
             if (!existing) {
-              flushCommentary();
+              flushCommentary(event.name);
               startTool(event.callId, event.name, event.args);
             } else if (event.args !== undefined)
               existing.detail?.input(event.args);

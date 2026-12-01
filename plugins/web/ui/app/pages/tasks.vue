@@ -227,7 +227,10 @@ useHead({ title: computed(() => t('Tasks', '任務')) });
             /></small>
           </td>
           <td class="task-trigger" :data-label="m.trigger">
-            {{ task.triggerText ?? '—'
+            {{
+              task.purpose === 'memory'
+                ? t('Memory consolidation', '記憶整理')
+                : (task.triggerText ?? '—')
             }}<small v-if="task.triggerReason"
               ><code>{{ task.triggerReason }}</code></small
             ><small v-if="task.error" class="error-text">{{

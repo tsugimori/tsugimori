@@ -25,7 +25,6 @@ import {
   contentWriteTool,
   rulesWriteTool,
 } from '../src/content-write.ts';
-import { Memory } from '../src/memory.ts';
 import {
   operatorGrantItems,
   Operators,
@@ -49,6 +48,7 @@ test('operator permissions expand wildcard exclusions within each grant and reje
       '/previews',
       '/status',
       '/webhook',
+      'memory',
       'rules',
       'schedules',
     ],
@@ -275,6 +275,9 @@ test('plain content paths exclude private files and resolve symlinks inside the 
   await mkdir(join(dir, 'rules'), { recursive: true });
   await mkdir(join(dir, 'skills'), { recursive: true });
   await mkdir(join(dir, '.config'), { recursive: true });
+  await mkdir(join(dir, 'memory'), { recursive: true });
+  await writeFile(join(dir, 'memory', 'chat.md'), 'private memory');
+  await symlink(join(dir, 'memory'), join(dir, 'memory-alias'));
   await writeFile(join(dir, 'plain.txt'), 'old contents');
   await writeFile(join(dir, 'rules', 'guide.md'), 'private rules');
   await writeFile(join(workspace, 'outside.txt'), 'private');
@@ -294,6 +297,8 @@ test('plain content paths exclude private files and resolve symlinks inside the 
     'agents.json',
     'permissions.json',
     'MEMORY.md',
+    'memory/chat.md',
+    'memory-alias/chat.md',
     'escape',
     'rule-alias',
     join(workspace, 'outside.txt'),
@@ -301,7 +306,7 @@ test('plain content paths exclude private files and resolve symlinks inside the 
     assert.equal(contentPath(dir, path), undefined, path);
 });
 
-test('approved content and memory writes refuse chat config paths and aliases', async (t) => {
+test('approved content writes refuse chat config paths and aliases', async (t) => {
   const workspace = await realpath(
     await mkdtemp(join(tmpdir(), 'tsugimori-config-write-')),
   );
@@ -331,14 +336,6 @@ test('approved content and memory writes refuse chat config paths and aliases', 
     );
     await assert.rejects(tool.run(args, task), /plain content file/);
   }
-  await symlink(saved, join(workspace, 'MEMORY.md'));
-  await assert.rejects(
-    new Memory(workspace).apply(
-      { action: 'add', reason: 'test', text: 'new memory' },
-      'owner',
-    ),
-    /MEMORY.md must be a regular file/,
-  );
   assert.deepEqual(await readdir(config), ['notes.md']);
   assert.equal(await readFile(saved, 'utf8'), 'preserved');
 });

@@ -42,7 +42,6 @@ import {
   SendFailure,
   setupCode,
   SetupError,
-  ToolFailure,
 } from '@tsugimori/plugin-sdk';
 import {
   prepareReminder,
@@ -61,7 +60,6 @@ import type {
 import type { Command } from './chat-commands.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Logger } from './hooks.ts';
-import type { MemoryResult } from './memory.ts';
 import type { PreviewProviders } from './previews.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
@@ -71,6 +69,7 @@ import { untilAborted } from './abort.ts';
 import { adminReader } from './admin.ts';
 import { acceptsServiceTier, formatServiceTier } from './agent-settings.ts';
 import { approvalDecisionText, approvalMessages } from './approval-messages.ts';
+import { BackgroundMemory } from './background-memory.ts';
 import { ChatChoices, supportsChoices } from './chat-choices.ts';
 import { canRunCommand, chatCommands, parseCommand } from './chat-commands.ts';
 import { ChatRemoval } from './chat-removal.ts';
@@ -95,7 +94,7 @@ import {
   redactPairingCodes,
   resolveReplyTarget,
 } from './inbound-message.ts';
-import { Memory, memoryAction } from './memory.ts';
+import { Memory } from './memory.ts';
 import { operatorCommand } from './operator-command.ts';
 import { Operators } from './operators.ts';
 import { conversationId, Outbound } from './outbound.ts';
@@ -148,7 +147,6 @@ type LinkedApproval = Exclude<
 > & {
   contentOutcome?: Promise<ContentWriteOutcome>;
   live: boolean;
-  memoryOutcome?: Promise<MemoryResult>;
   reaction?: Promise<boolean>;
   record: ApprovalRecord;
 };
@@ -213,6 +211,7 @@ export class Gateway {
   readonly #previews?: Previews;
   readonly #execution: Executions;
   readonly #memory: Memory;
+  readonly #backgroundMemory: BackgroundMemory;
   readonly #chatSetup: ChatSetup;
   readonly #chatRemoval: ChatRemoval;
   readonly removal: Removal;
@@ -252,7 +251,15 @@ export class Gateway {
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, namedPreview };
     this.#now = now;
-    this.#memory = new Memory(workspace);
+    this.#memory = new Memory({
+      log,
+      store,
+      workspace,
+      invalidate: (chat) => {
+        store.clearSession(chat);
+        this.#tasks.invalidateSession(chat);
+      },
+    });
     this.admin = adminReader({
       store,
       workspace,
@@ -302,6 +309,7 @@ export class Gateway {
           agents,
           target?.category === 'agent' ? target.id : undefined,
         );
+        await this.#backgroundMemory.interrupt(adapters, agents);
         await this.#stickers.interrupt(adapters, agents);
         if (target) await this.#summaries.interrupt(target);
         await this.#previews?.detach(adapters);
@@ -336,8 +344,11 @@ export class Gateway {
       onMigration: (adapter, chatId, newChatId) => {
         this.#tasks.migrateChat(adapter.id, chatId, newChatId);
         const destination = { adapterId: adapter.id, chatId: newChatId };
-        if (store.getChat(destination)?.incognitoId != null)
+        this.#backgroundMemory.cancel({ adapterId: adapter.id, chatId });
+        if (store.getChat(destination)?.incognitoId != null) {
           this.#summaries.cancelChat(destination);
+          this.#backgroundMemory.cancel(destination);
+        } else this.#backgroundMemory.observe(destination);
         this.#restoreApprovalPrompts([adapter]);
       },
       owner: (id) => this.#auth.owner(id),
@@ -532,11 +543,14 @@ export class Gateway {
       trace: this.#trace,
       hooks: this.#hooks,
       context,
+      memory: this.#memory,
       backend,
       canCompact: (chat, userId) =>
         this.#operators.has(chat, userId, '/compact'),
       operatorGrants: (chat, userId) =>
         this.#operators.effectiveItems(chat, userId),
+      canManageMemory: (chat, userId) =>
+        this.#operators.has(chat, userId, 'memory'),
       rulesGrant: (chat, userId, grantId) =>
         this.#operators.grant(chat, userId, 'rules', grantId),
       scope,
@@ -556,12 +570,6 @@ export class Gateway {
           timezone: () => this.#runtime.config.timezone,
         }),
         ...guideTools({ log, workspace }),
-        ...this.#memory.tools(() => {
-          const { reason, separator } = approvalMessages(
-            this.#runtime.config.locale,
-          );
-          return reason + separator;
-        }),
         ...(this.#previews?.tools() ?? []),
         contentWriteTool(workspace),
         rulesWriteTool(
@@ -571,6 +579,19 @@ export class Gateway {
         ...this.#execution.workspaceTools(),
         ...(registry.execution('local-sandbox') ? this.#execution.tools() : []),
       ],
+    });
+    this.#backgroundMemory = new BackgroundMemory({
+      auth: this.#auth,
+      hooks: this.#hooks,
+      log,
+      memory: this.#memory,
+      now,
+      route: (chat, record) => this.#tasks.route(chat, record),
+      runtime: this.#runtime,
+      store,
+      toolDetails,
+      trace: this.#trace,
+      workspace,
     });
   }
 
@@ -608,6 +629,7 @@ export class Gateway {
     this.#state = 'running';
     this.#scheduleRecordPrune(60_000);
     this.#scheduler.start();
+    this.#backgroundMemory.start();
     this.#webhooks.start();
     if (this.#previews) this.#previews.start();
     else store.closePreviewsOnRestart(Date.now());
@@ -944,6 +966,7 @@ export class Gateway {
   async idle() {
     while (this.#inbound.size) await Promise.allSettled(this.#inbound.keys());
     await this.#tasks.idle();
+    await this.#backgroundMemory.idle();
     await this.#commandMenus.idle();
     while (this.#migratedPrompts.size)
       await Promise.allSettled(this.#migratedPrompts.values());
@@ -982,6 +1005,7 @@ export class Gateway {
         await this.#chatChoices.stop();
         await this.#stickers.stop();
         await this.#summaries.stop();
+        await this.#backgroundMemory.stop();
         await this.#expiry;
         await this.#runtime.stop();
         await this.#webhooks.stop();
@@ -1301,6 +1325,8 @@ export class Gateway {
           metadata: {
             at: event.at,
             attachments: event.attachments,
+            botMessage: event.botMessage === true,
+            forwarded: event.forwarded === true,
             replyTo,
             sender: event.sender,
             userDisplay: event.userDisplay,
@@ -1334,6 +1360,13 @@ export class Gateway {
       return;
     }
     const incognitoThreadId = messageIncognitoThreadId(stored);
+    if (
+      !event.edited &&
+      !event.botMessage &&
+      stored.incognitoId == null &&
+      !incognitoThread
+    )
+      this.#backgroundMemory.observe(chat);
     this.#stickers.observe(adapter, chat, event.attachments);
     this.#stickers.observe(adapter, chat, replyTo?.attachments);
     if (inbound.type === 'chat-migrated') {
@@ -1926,13 +1959,6 @@ export class Gateway {
               : this.#auth.isOwner(input),
           )
         : undefined;
-    const memoryOutcome =
-      result.approved &&
-      record.action === memoryAction &&
-      call?.kind === 'tool' &&
-      call.name === memoryAction
-        ? this.#applyMemoryApproval(source, record, call.args)
-        : undefined;
     const reaction =
       source &&
       this.#outbound.reactToApproval(
@@ -1943,10 +1969,9 @@ export class Gateway {
     const live = this.#tasks.resolveApproval(result.id, {
       ...result,
       contentOutcome,
-      memoryOutcome,
       reaction,
     });
-    return { ...result, live, contentOutcome, memoryOutcome, reaction, record };
+    return { ...result, live, contentOutcome, reaction, record };
   }
 
   async #applyContentApproval(
@@ -1986,47 +2011,6 @@ export class Gateway {
       });
     }
     return { error: 'The content write could not be completed' };
-  }
-
-  async #applyMemoryApproval(
-    source: TaskRecord | undefined,
-    { decidedBy, id, requester }: ApprovalRecord,
-    args: unknown,
-  ): Promise<MemoryResult> {
-    if (
-      !source ||
-      decidedBy === null ||
-      !this.#canCompleteApproval(source, requester) ||
-      !this.#canWriteChatKnowledge(source)
-    )
-      return { error: 'The requesting conversation is no longer authorized' };
-    try {
-      const result = await this.#trace.span(
-        'approval.apply',
-        { action: memoryAction, approvalId: id, taskId: source.id },
-        () => this.#memory.apply(args, decidedBy),
-      );
-      if ('warning' in result && result.warning)
-        this.#deps.log({
-          level: 'error',
-          event: 'memory.git_failed',
-          taskId: source.id,
-          reason: result.warning,
-        });
-      return result;
-    } catch (error) {
-      this.#deps.log({
-        level: 'error',
-        event: 'approval.action_failed',
-        taskId: source.id,
-      });
-      return {
-        error:
-          error instanceof ToolFailure
-            ? error.message
-            : 'Could not write MEMORY.md',
-      };
-    }
   }
 
   async #expireApprovals(now: number, adapterIds: readonly string[]) {
@@ -2107,17 +2091,6 @@ export class Gateway {
         'error' in outcome ? m.failed : m.completed,
         message,
       );
-      return;
-    }
-    if (result.memoryOutcome) {
-      const outcome = await result.memoryOutcome;
-      const text =
-        'error' in outcome
-          ? m.failed
-          : outcome.warning
-            ? m.memoryWarning(outcome.warning)
-            : m.memoryWritten;
-      await this.#notifyApproval(adapter, source, text, message);
       return;
     }
     if (approved && result.live && (reacted || !source.sourceChatId)) return;
@@ -2589,7 +2562,11 @@ export class Gateway {
         text: name === 'incognito' || active ? `${state} ${busy}` : busy,
       };
     }
-    if (active || desired) this.#summaries.cancelChat(chat);
+    if (active || desired) {
+      this.#summaries.cancelChat(chat);
+      this.#backgroundMemory.cancel(chat);
+      if (!desired) this.#backgroundMemory.observe(chat);
+    }
     return desired
       ? { incognitoId: seq, sessionBoundary: true, text: m.incognitoOn }
       : { text: active ? m.incognitoOff : m.newSuccess };
@@ -2820,9 +2797,11 @@ export class Gateway {
       }
       return;
     }
+    const allowlisted = this.#auth.isAllowlisted(chat);
     if (
-      !canRunCommand(name, owner, this.#auth.isAllowlisted(chat)) &&
-      !holdsGrant(name, operatorGrant)
+      !canRunCommand(name, owner, allowlisted) &&
+      !holdsGrant(name, operatorGrant) &&
+      !(name === 'memory' && !args && allowlisted)
     ) {
       if (finish) await finish(m.choices.unavailable);
       return;
@@ -2863,7 +2842,8 @@ export class Gateway {
           ({ name }) =>
             (message.chatKind === 'dm' || name !== 'pair') &&
             (canRunCommand(name, owner, this.#auth.isAllowlisted(chat)) ||
-              canRunAsOperator(name)),
+              canRunAsOperator(name) ||
+              (name === 'memory' && allowlisted)),
         );
         await send(
           commands
@@ -3086,9 +3066,34 @@ export class Gateway {
       case 'deny':
         store.setAllowlisted(chat, name === 'allow');
         this.#commandMenus.sync(adapter);
-        if (name === 'deny') this.#tasks.cancelApprovals(chat);
+        if (name === 'allow') this.#backgroundMemory.observe(chat);
+        else {
+          this.#tasks.cancelApprovals(chat);
+          this.#backgroundMemory.cancel(chat);
+        }
         await send(name === 'allow' ? m.allowlisted : m.removedFromAllowlist);
         break;
+      case 'memory': {
+        const target = store.resolveChat(chat);
+        if (args === 'on' || args === 'off') {
+          if (!isCurrentAuthorized()) break;
+          store.setMemoryEnabled(target, args === 'on');
+          if (args === 'on') this.#backgroundMemory.observe(target);
+          else this.#backgroundMemory.cancel(target);
+          await send(m.memory[args]);
+        } else if (args) await send(m.memory.usage);
+        else {
+          const enabled = store.getChat(target)?.memoryEnabled;
+          await send(
+            m.memory[enabled == null ? 'default' : enabled ? 'on' : 'off'],
+            isCurrentAuthorized()
+              ? ['on', 'off'].map((value) => ({ label: value, value }))
+              : [],
+            m.memory.usage,
+          );
+        }
+        break;
+      }
       case 'trigger': {
         if (message.chatKind === 'dm') {
           await send(m.trigger.groupOnly);

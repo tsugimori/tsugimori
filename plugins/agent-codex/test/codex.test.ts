@@ -156,6 +156,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.deepEqual(params.config['permissions.tsugimori-chat'], {
         filesystem: {
           ':root': 'read',
+          ...(process.env.TEST_CODEX_WORKSPACE && {
+            '/tmp/gateway/chats': {
+              '*/*/memory': 'deny',
+              '*/*/.git/objects': 'deny',
+            },
+          }),
           ':workspace_roots': {
             '.': 'write',
             '.agents': 'read',
@@ -163,6 +169,8 @@ for await (const line of createInterface({ input: process.stdin })) {
             '.codex': 'read',
             '.config': 'read',
             '.git': 'read',
+            '.git/objects': 'deny',
+            memory: 'deny',
             rules: 'read',
             skills: 'read',
           },
@@ -903,7 +911,7 @@ test(
 );
 
 test(
-  'streams and resumes Codex turns with read-only rules and skills and declines native permission escalations',
+  'streams and resumes Codex turns with protected chat paths and declines native permission escalations',
   { timeout: 5_000 },
   async (t) => {
     let spawns = 0;
@@ -918,12 +926,16 @@ test(
           return spawn(
             process.execPath,
             ['--input-type=module', '--eval', fakeServer],
-            options,
+            { ...options, env: { ...options.env, TEST_CODEX_WORKSPACE: '1' } },
           );
         },
       },
       'codex:example',
-      { command: 'fake-codex', codexHome: '/tmp/fake-codex-home' },
+      {
+        command: 'fake-codex',
+        codexHome: '/tmp/fake-codex-home',
+        workspace: '/tmp/gateway',
+      },
     );
     t.after(() => agent.stop());
     assert.deepEqual(await agent.listModels(), []);

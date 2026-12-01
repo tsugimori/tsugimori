@@ -26,7 +26,8 @@ import { writeProtectedWorkspaceFile } from './workspace-files.ts';
 
 export const permissionsFilename = 'permissions.json';
 
-type OperatorItem = `/${Command['name']}` | 'approvals' | 'rules' | 'schedules';
+type OperatorItem =
+  `/${Command['name']}` | 'approvals' | 'memory' | 'rules' | 'schedules';
 type Item = OperatorItem | '*' | `-${OperatorItem}`;
 export type OperatorTarget = { chat: true } | { user: string };
 type Grant = OperatorTarget & { id?: string; items: Item[] };
@@ -42,6 +43,7 @@ const delegable = (Object.keys(commandScopes) as Command['name'][]).flatMap(
 const items = new Set<OperatorItem>([
   ...delegable,
   'approvals',
+  'memory',
   'rules',
   'schedules',
 ]);
@@ -85,7 +87,10 @@ export function operatorGrantItems(
 ) {
   const expanded = [...items].filter((item) => allows(values, item));
   const guarded = expanded.filter((item) =>
-    item === 'approvals' || item === 'rules' || item === 'schedules'
+    item === 'approvals' ||
+    item === 'memory' ||
+    item === 'rules' ||
+    item === 'schedules'
       ? 'chat' in target
       : commandScopes[item.slice(1) as Command['name']] === 'global',
   );

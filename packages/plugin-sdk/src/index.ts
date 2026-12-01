@@ -8,7 +8,11 @@ export {
   renderMarkdown,
   renderMarkdownBlocks,
 } from './markdown.ts';
-export { chatConfigDirectory, ensureChatConfigDirectory } from './workspace.ts';
+export {
+  chatConfigDirectory,
+  chatMemoryDirectory,
+  ensureChatConfigDirectory,
+} from './workspace.ts';
 
 import type { TriggerReason } from './admin.ts';
 import type {
@@ -179,6 +183,7 @@ export interface InboundMessage extends InboundBase {
   chatKind: 'dm' | 'group' | 'supergroup';
   chatTitle?: string;
   edited?: boolean;
+  forwarded?: boolean;
   mentionsBot?: boolean;
   messageId: string;
   repliesToBot?: boolean;
@@ -759,7 +764,7 @@ export interface AgentRequest {
   forkSessionId?: string;
   images?: readonly AgentImage[];
   model: string;
-  purpose?: 'summary' | 'sticker-index';
+  purpose?: 'memory' | 'summary' | 'sticker-index';
   resumeSessionId?: string;
   sandbox?: ExecScope;
   serviceTier?: string;

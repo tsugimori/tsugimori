@@ -87,7 +87,7 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   assert.equal(blocks[0]!.trust, 'trusted');
   assert.match(
     blocks[0]!.content,
-    /lasting habit.*rules\/<name>\.md.*skills\/<name>\/SKILL\.md.*rules\.write.*next fresh session/,
+    /chat-wide instruction.*rules\/<name>\.md.*skills\/<name>\/SKILL\.md.*rules\.write.*next fresh session/,
   );
   assert.match(
     blocks[0]!.content,
@@ -134,7 +134,6 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       ['rule', 'trusted', '--- AGENTS.md ---\nworkspace rules'],
       ['rule', 'trusted', '--- SOUL.md ---\npersona'],
       ['rule', 'trusted', '--- WORDING.md ---\nwording'],
-      ['rule', 'trusted', '--- MEMORY.md ---\nmemory'],
       ['rule', 'trusted', '--- rules/global.md ---\nglobal'],
       ['rule', 'trusted', '--- platforms/fake.md ---\nplatform'],
       ['rule', 'member', '--- chat rules: 01.md ---\nchat first'],
@@ -205,7 +204,6 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       .map(({ content }) => content),
     [
       '--- SOUL.md ---\npersona',
-      '--- MEMORY.md ---\nmemory',
       '--- rules/global.md ---\nglobal',
       '--- platforms/fake.md ---\nplatform',
       '--- chat rules: 01.md ---\nupdated',
@@ -220,7 +218,6 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       guidelineBlock.content,
       authorizationBlock.content,
       '--- SOUL.md ---\npersona',
-      '--- MEMORY.md ---\nmemory',
       '--- rules/global.md ---\nglobal',
       '--- platforms/fake.md ---\nplatform',
       'owner message',

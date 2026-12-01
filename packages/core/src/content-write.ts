@@ -51,6 +51,7 @@ function pathKind(workdir: string, target: string) {
     )
   )
     return;
+  if (parts[0]?.toLowerCase() === 'memory') return;
   if (ruleDirectories.includes(parts[0]!) && parts.length > 1) return 'rules';
   if (!parts.some((part) => ruleDirectories.includes(part.toLowerCase())))
     return 'content';

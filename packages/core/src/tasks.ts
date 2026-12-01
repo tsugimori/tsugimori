@@ -52,7 +52,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { QuotedAttachmentSources } from './attachments.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { HookRunner, Logger } from './hooks.ts';
-import type { MemoryResult } from './memory.ts';
+import type { Memory } from './memory.ts';
 import type { Runtime } from './runtime.ts';
 import type { StickerIndex } from './stickers.ts';
 import type { BackgroundSummaries } from './summary.ts';
@@ -87,7 +87,6 @@ import {
 import { describeError } from './errors.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
-import { memoryAction } from './memory.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
 import { Supplements } from './supplements.ts';
@@ -102,9 +101,11 @@ interface TaskDependencies {
   auth: Auth;
   backend(): ExecBackend | undefined;
   canCompact(chat: ChatRef, userId: string): boolean;
+  canManageMemory(chat: ChatRef, userId: string): boolean;
   context: ContextAssembler;
   hooks: HookRunner;
   log: Logger;
+  memory: Memory;
   now(): number;
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
@@ -198,7 +199,6 @@ type ApprovalAnswer =
       approved: boolean;
       contentOutcome?: Promise<ContentWriteOutcome>;
       failureReason?: string;
-      memoryOutcome?: Promise<MemoryResult>;
       reaction?: Promise<boolean>;
       scheduleApplied?: boolean;
     }
@@ -222,9 +222,7 @@ const transientFailures = new Set([
 const readOnlyTools = new Set([
   'attachment.get',
   'guide.read',
-  'memory.list',
-  'memory.read',
-  'memory.search',
+  'memory.view',
   'schedule.list',
   'send.progress',
   'web.fetch',
@@ -1538,20 +1536,85 @@ export class Tasks {
       work?: Work;
     } = {},
   ) {
-    const { store, context, toolDetails } = this.#deps;
+    const { store, context, toolDetails, auth, memory, canManageMemory } =
+      this.#deps;
     const scheduled = work?.input.scheduled;
     const message = work?.input.message;
     const signal = work?.abort.signal;
+    const memorySource =
+      work &&
+      message &&
+      !message.botMessage &&
+      !message.forwarded &&
+      !scheduled &&
+      (work.input.sessionCommand ||
+        canTrigger(
+          message,
+          auth.isOwner({ ...work.chat, userId: message.userId }),
+          auth.isAllowlisted(work.chat),
+          adapter.capabilities.ownerReplyTriggers,
+          work.input.triggerMode,
+        ))
+        ? {
+            chat: work.chat,
+            source: {
+              userId: message.userId,
+              seq: work.input.seq,
+              messageId: message.messageId,
+              time: message.at ?? work.input.receivedAt ?? work.createdAt,
+            },
+            canManage: () => canManageMemory(work.chat, message.userId),
+            isAbout: (userId: string) => {
+              if (
+                message.replyTo?.sender?.id === userId ||
+                message.userMentions?.some(
+                  (mention) => mention.userId === userId,
+                )
+              )
+                return true;
+              const person = store.getUser({
+                adapterId: work.chat.adapterId,
+                userId,
+              });
+              const text = message.text.toLowerCase();
+              const words = new Intl.Segmenter(undefined, {
+                granularity: 'word',
+              });
+              const positions = Array.from(
+                words.segment(text),
+                ({ index }) => index,
+              );
+              const boundaries = new Set(positions).add(text.length);
+              return [person?.display, person?.username].some((value) => {
+                const name = value?.trim().toLowerCase();
+                return (
+                  name &&
+                  positions.some(
+                    (index) =>
+                      text.startsWith(name, index) &&
+                      boundaries.has(index + name.length),
+                  )
+                );
+              });
+            },
+            isOwner: () =>
+              auth.isOwner({ ...work.chat, userId: message.userId }),
+          }
+        : undefined;
     return [
       ...this.#deps.tools.filter(
         ({ name }) =>
           (!incognito ||
             (!name.startsWith('history.') &&
-              name !== memoryAction &&
               name !== 'schedule.create' &&
               name !== 'schedule.update')) &&
           (!name.startsWith('exec.') || Boolean(this.#deps.backend())),
       ),
+      ...(!incognito &&
+      work?.input.incognitoThreadId === undefined &&
+      work?.input.incognitoPrompt === undefined
+        ? memory.tools(memorySource)
+        : []),
       ...(adapter.tools?.() ?? []),
       ...this.#deps.stickers.tools(adapter),
       ...(webFetch ? [webFetchTool] : []),
@@ -2057,6 +2120,35 @@ export class Tasks {
           },
           guidance,
         );
+        if (
+          incognitoId === undefined &&
+          incognitoThreadId === undefined &&
+          (!input.scheduled ||
+            store.resolveChat({
+              adapterId: chat.adapterId,
+              chatId: conversationId(input.scheduled.target),
+            }).chatId === chat.chatId)
+        ) {
+          const recent = store.recentMessages(chat, {
+            limit: runtime.config.context.recentMessages,
+            throughSeq: input.seq,
+            includeRaw: false,
+          });
+          const people = [
+            ...new Set([
+              input.message.userId,
+              ...recent
+                .reverse()
+                .flatMap(({ direction, userId }) =>
+                  direction === 'inbound' && userId ? [userId] : [],
+                ),
+            ]),
+          ].slice(0, 8);
+          const memory = await this.#deps.memory.context(chat, people);
+          entries.unshift(
+            ...memory.map((block) => ({ kind: 'new' as const, block })),
+          );
+        }
         if (input.scheduled && !input.scheduled.allowTextMentions)
           entries.push({
             kind: 'new',
@@ -2641,7 +2733,6 @@ export class Tasks {
       const action = request.action;
       let summary = messages.pending;
       if (rules) summary = messages.rulesPending;
-      else if (action === memoryAction) summary = messages.memoryPending;
       else if (action === contentWriteAction)
         summary = messages.workspaceWritePending;
       else if (action === 'workspace.configure')
@@ -2660,7 +2751,6 @@ export class Tasks {
     }
     if (!result || result === 'expired') return false;
     await result.reaction;
-    if (result.memoryOutcome) return { result: await result.memoryOutcome };
     if (result.contentOutcome) return { result: await result.contentOutcome };
     return result.approved;
   }
@@ -2747,8 +2837,7 @@ export class Tasks {
         : chat;
       const reuseGrant = schedule
         ? schedule.reuseGrant
-        : request.action !== memoryAction &&
-          request.resource.type !== 'schedule' &&
+        : request.resource.type !== 'schedule' &&
           !isContentWrite(request.action);
       if (reuseGrant) {
         const requester = input.message.userId;

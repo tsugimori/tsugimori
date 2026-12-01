@@ -192,6 +192,10 @@ useHead({
         <code v-if="id" :title="id">{{
           id.length > 20 ? id.slice(0, 19) + '…' : id
         }}</code>
+        <Tag
+          v-if="task?.purpose === 'memory'"
+          :value="t('Memory consolidation', '記憶整理')"
+        />
         <StateTag
           v-if="task"
           :status="task.silent ? 'idle' : task.status"

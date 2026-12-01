@@ -67,6 +67,7 @@ import {
   min,
   ne,
   notInArray,
+  notLike,
   or,
   sql,
 } from 'drizzle-orm';
@@ -1349,12 +1350,31 @@ export class SqliteStore implements Store {
       thinking: current?.thinking ?? previous?.thinking ?? null,
     };
     const triggerMode = current?.triggerMode ?? previous?.triggerMode ?? null;
+    const memoryEnabled =
+      current?.memoryEnabled ?? previous?.memoryEnabled ?? null;
+    const memoryThroughSeq = Math.min(
+      current?.memoryThroughSeq ?? Infinity,
+      previous?.memoryThroughSeq ?? Infinity,
+    );
+    const memoryForgetThrough = { ...previous?.memoryForgetThrough };
+    for (const [key, through] of Object.entries(
+      current?.memoryForgetThrough ?? {},
+    ))
+      memoryForgetThrough[key] = Math.max(
+        through,
+        memoryForgetThrough[key] ?? 0,
+      );
     const incognitoId =
       Math.max(previous?.incognitoId ?? 0, current?.incognitoId ?? 0) || null;
     const destination = {
       ...route,
       incognitoId,
       triggerMode,
+      memoryEnabled,
+      memoryThroughSeq: Number.isFinite(memoryThroughSeq)
+        ? memoryThroughSeq
+        : null,
+      memoryForgetThrough,
       // A destination session might contain messages outside the merged boundary.
       sessionAgentId: incognitoId
         ? null
@@ -1897,6 +1917,7 @@ export class SqliteStore implements Store {
         chatId: tasks.chatId,
         chatTitle: chats.title,
         status: tasks.status,
+        purpose: tasks.purpose,
         createdAt: tasks.createdAt,
         startedAt: tasks.startedAt,
         finishedAt: tasks.finishedAt,
@@ -2692,6 +2713,123 @@ export class SqliteStore implements Store {
     this.#publishChat(ref);
   }
 
+  setMemoryEnabled(ref: ChatRef, memoryEnabled: boolean) {
+    this.#db
+      .update(chats)
+      .set({ memoryEnabled })
+      .where(chatScope(chats, ref))
+      .run();
+  }
+
+  initializeMemoryCursor(ref: ChatRef) {
+    this.#db
+      .update(chats)
+      .set({
+        memoryThroughSeq: sql`coalesce((select max(${messages.seq}) from ${messages} where ${chatScope(messages, ref)}), 0)`,
+      })
+      .where(and(chatScope(chats, ref), isNull(chats.memoryThroughSeq)))
+      .run();
+  }
+
+  setMemoryCursor(ref: ChatRef, throughSeq: number) {
+    const chat = this.getChat(ref);
+    if (!chat || throughSeq <= (chat.memoryThroughSeq ?? 0)) return;
+    const remaining = Object.entries(chat.memoryForgetThrough ?? {}).filter(
+      ([, seq]) => seq > throughSeq,
+    );
+    this.#db
+      .update(chats)
+      .set({
+        memoryThroughSeq: throughSeq,
+        memoryForgetThrough: remaining.length
+          ? Object.fromEntries(remaining)
+          : null,
+      })
+      .where(chatScope(chats, ref))
+      .run();
+  }
+
+  setMemoryForget(ref: ChatRef, key: string, throughSeq: number) {
+    const chat = this.getChat(ref);
+    if (!chat || throughSeq <= (chat.memoryThroughSeq ?? 0)) return;
+    const marks = chat.memoryForgetThrough ?? {};
+    this.#db
+      .update(chats)
+      .set({
+        memoryForgetThrough: {
+          ...marks,
+          [key]: Math.max(marks[key] ?? 0, throughSeq),
+        },
+      })
+      .where(chatScope(chats, ref))
+      .run();
+  }
+
+  memoryRuns(ref: ChatRef) {
+    return this.#db
+      .select({
+        createdAt: tasks.createdAt,
+        finishedAt: tasks.finishedAt,
+        memoryBatch: tasks.memoryBatch,
+        status: tasks.status,
+      })
+      .from(tasks)
+      .where(and(chatScope(tasks, ref), eq(tasks.purpose, 'memory')))
+      .orderBy(desc(tasks.createdAt), sql`${tasks}.rowid desc`)
+      .limit(12)
+      .all();
+  }
+
+  memoryMessages(
+    ref: ChatRef,
+    afterSeq: number,
+    limit: number,
+    throughSeq?: number,
+  ) {
+    return this.#db
+      .select({
+        at: sql`json_extract(${messages.metadata}, '$.at')`.mapWith(Number),
+        seq: messages.seq,
+        direction: messages.direction,
+        userId: messages.userId,
+        messageId: messages.messageId,
+        recordedAt: messages.recordedAt,
+        migratedFromChatId: messages.migratedFromChatId,
+        revision: messages.revision,
+        text: messages.text,
+      })
+      .from(messages)
+      .where(
+        and(
+          chatScope(messages, ref),
+          isNull(messages.incognitoId),
+          eq(messages.deleted, false),
+          notLike(messages.messageId, 'schedule:%'),
+          or(
+            and(
+              eq(messages.direction, 'inbound'),
+              sql`json_type(${messages.metadata}, '$.botMessage') = 'false'`,
+            ),
+            and(
+              eq(messages.direction, 'outbound'),
+              sql`json_type(${messages.metadata}, '$.botMessage') = 'true'`,
+            ),
+          ),
+          sql`json_type(${messages.metadata}, '$.forwarded') = 'false'`,
+          sql`json_extract(${messages.metadata}, '$.incognitoPrompt') is not 1`,
+          sql`json_extract(${messages.metadata}, '$.incognitoThread') is not 1`,
+          sql`json_extract(${messages.metadata}, '$.privateReply') is not 1`,
+          sql`json_extract(${messages.metadata}, '$.sessionBoundary') is not 1`,
+          sql`json_extract(${messages.metadata}, '$.sideQuestion') is not 1`,
+          gt(messages.seq, afterSeq),
+          throughSeq === undefined ? undefined : lte(messages.seq, throughSeq),
+        ),
+      )
+      .orderBy(messages.seq)
+      .limit(limit)
+      .all();
+  }
+
   setTriggerMode(ref: ChatRef, triggerMode: TriggerMode | null) {
     this.#db
       .update(chats)
@@ -2765,6 +2903,15 @@ export class SqliteStore implements Store {
           if (metadata || incognitoPrompt || incognitoThread)
             message.metadata = {
               ...metadata,
+              // Editing an old row must not make it eligible for memory.
+              botMessage:
+                previous.metadata?.botMessage === undefined
+                  ? undefined
+                  : metadata?.botMessage,
+              forwarded:
+                previous.metadata?.forwarded === undefined
+                  ? undefined
+                  : metadata?.forwarded,
               incognitoPrompt,
               incognitoThread,
             };
@@ -3927,7 +4074,7 @@ export class SqliteStore implements Store {
           .where(inArray(tasks.status, ['queued', 'running', 'sending']))
           .all();
         for (const task of interrupted) {
-          if (task.status !== 'queued') {
+          if (task.status !== 'queued' && task.purpose !== 'memory') {
             tx.update(chats)
               .set({ sessionAgentId: null, sessionModel: null })
               .where(chatScope(chats, task))

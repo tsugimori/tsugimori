@@ -162,6 +162,7 @@ async function fixture(
     agentKind?: string;
     agentOptions?: Config['agents'][number]['options'];
     agentSettings?(id: string): AgentConnector['settings'];
+    beforeStart?(store: SqliteStore): void;
     compact?: AgentConnector['compact'];
     context?: Config['context'];
     credentials?: Record<string, string>;
@@ -354,6 +355,7 @@ async function fixture(
     await namedCredentialStore(workspace, 'agent', 'test').save(
       options.credentials,
     );
+  options.beforeStart?.(store);
   await gateway.start();
   return {
     gateway,
@@ -1676,9 +1678,9 @@ test('/incognito limits context and tools across turns, model changes, compactio
     assert.ok(
       request.tools.every(
         ({ name }) =>
-          !['memory.propose', 'schedule.create', 'schedule.update'].includes(
-            name,
-          ) && !name.startsWith('history.'),
+          !['schedule.create', 'schedule.update'].includes(name) &&
+          !name.startsWith('memory.') &&
+          !name.startsWith('history.'),
       ),
     );
   }
@@ -2392,11 +2394,11 @@ test('/help formats the commands available to the sender without buttons', async
   const dmHelp = await help('dm-help');
   assert.match(dmHelp, /^\/pair · /m);
   assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
-  assert.equal(dmHelp.split('\n').length, 25);
+  assert.equal(dmHelp.split('\n').length, 26);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),
-    ['/ask', '/btw', '/context', '/help', '/incognito', '/new'],
+    ['/ask', '/btw', '/context', '/help', '/incognito', '/memory', '/new'],
   );
   assert.match(memberHelp, /^\/help · 查看可用指令$/m);
 
@@ -2808,6 +2810,7 @@ test(
     const f = await fixture(
       t,
       async function* (request) {
+        if (request.purpose === 'memory') return;
         requests.push(request);
         yield {
           type: 'sessionId',
@@ -7415,6 +7418,11 @@ test(
         path: 'writing/code.md',
         content: 'Review the diff. token=fixture-credential',
       });
+      const memeGuide = await read('skills/search-memes/SKILL.md');
+      assert.match(
+        JSON.stringify(memeGuide),
+        /\/references\/spongebob\/captions\.tsv.*search the web.*send\.image/u,
+      );
       for (const path of [
         '.env',
         '.hidden/x.md',
@@ -7448,6 +7456,15 @@ test(
     const outside = await mkdtemp(join(tmpdir(), 'tsugimori-guide-outside-'));
     t.after(() => rm(outside, { force: true, recursive: true }));
     await mkdir(join(workspace, 'writing/directory.md'), { recursive: true });
+    const memeGuide = 'skills/search-memes/SKILL.md';
+    const path = join(workspace, memeGuide);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(
+      path,
+      await readFile(
+        new URL(`../../../examples/workspace/${memeGuide}`, import.meta.url),
+      ),
+    );
     await writeFile(
       join(workspace, 'writing/code.md'),
       'Review the diff. token=fixture-credential',
@@ -7472,271 +7489,6 @@ test(
     assert.match(calls[0]?.result ?? '', /\[redacted\]/);
     assert.doesNotMatch(calls[0]?.result ?? '', /fixture-credential/);
     assert.match(calls.at(-1)?.result ?? '', /truncated \d+ bytes/);
-  },
-);
-
-test(
-  'memory.propose edits only after linked owner approval and keeps unrelated file bytes',
-  { timeout: 5_000 },
-  async (t) => {
-    const wait = new AbortController();
-    const timeout = AbortSignal.timeout;
-    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
-      ms === 120_000 ? wait.signal : timeout(ms),
-    );
-    const proposals = {
-      add: {
-        action: 'add',
-        text: 'Uses Taipei time',
-        reason: 'New preference',
-      },
-      replace: {
-        action: 'replace',
-        match: 'Uses Taipei time',
-        text: 'Uses UTC',
-        reason: 'Preference changed',
-      },
-      remove: {
-        action: 'remove',
-        match: 'Uses UTC',
-        reason: 'Preference expired',
-      },
-    };
-    const results: unknown[] = [];
-    let invalid = 0;
-    const f = await fixture(
-      t,
-      async function* (request) {
-        const tool = request.tools.find(
-          ({ name }) => name === 'memory.propose',
-        );
-        assert.ok(tool);
-        const action = request.context.at(-1)?.content as
-          keyof typeof proposals | 'invalid';
-        if (action === 'invalid') {
-          await assert.rejects(
-            tool.run({ ...proposals.remove, match: 'uses UTC' }),
-            /No MEMORY.md bullet exactly matches/,
-          );
-          await assert.rejects(
-            tool.run({ ...proposals.add, text: 'one\ntwo' }),
-            /single line/,
-          );
-          await assert.rejects(
-            tool.run({ ...proposals.add, text: 'a'.repeat(501) }),
-            /Invalid tool arguments/,
-          );
-          invalid++;
-        } else {
-          results.push(await tool.run(proposals[action]));
-        }
-        yield { type: 'text.final', text: 'NO_REPLY' };
-      },
-      true,
-      { outboundPush: 'metered' },
-    );
-    f.platform.platform.capabilities.inlineButtons = false;
-    const group = { chatKind: 'group' as const };
-    await f.platform.emit(inbound('allow-memory', '/allow', group));
-    const path = join(dirname(f.path), 'MEMORY.md');
-    const request = (action: string) =>
-      f.platform.emit(
-        inbound(`proposal-${action}`, action, {
-          ...group,
-          userId: 'member',
-          mentionsBot: true,
-        }),
-      );
-    const approval = async (count: number) => {
-      await until(
-        t,
-        () =>
-          f.platform.sent.filter(({ approval }) => approval).length === count,
-      );
-      const prompt = f.platform.sent.filter(({ approval }) => approval).at(-1)!;
-      await until(
-        t,
-        () =>
-          f.store.findApprovalByPrompt(chat, prompt.messageId) !== undefined,
-      );
-      assert.match(prompt.text, /Update long-term memory \(MEMORY.md\)/);
-      return prompt;
-    };
-    const decide = (id: string, replyTo: string, userId = 'owner') =>
-      f.platform.emit(
-        inbound(id, 'approve', { ...group, replyTo: { id: replyTo }, userId }),
-      );
-
-    await request('add');
-    const add = await approval(1);
-    assert.ok(add.text.split('\n').includes('Path: MEMORY.md'));
-    assert.match(add.text, /\+ - Uses Taipei time\n\nReason: New preference/);
-    await assert.rejects(readFile(path), { code: 'ENOENT' });
-    await decide('member-approval', add.messageId, 'member');
-    assert.equal(
-      f.store.findApprovalByPrompt(chat, add.messageId)?.status,
-      'pending',
-    );
-    await assert.rejects(readFile(path), { code: 'ENOENT' });
-    await decide('owner-add', add.messageId);
-    await f.gateway.idle();
-    assert.equal(
-      await readFile(path, 'utf8'),
-      '# MEMORY.md\n\n- Uses Taipei time\n',
-    );
-    assert.equal(f.platform.sent.at(-1)?.replyTo, 'owner-add');
-
-    const surroundings = Buffer.from([
-      0xef, 0xbb, 0xbf, 0x23, 0x20, 0xc3, 0x0d, 0x0a,
-    ]);
-    const suffix = Buffer.from('Other notes without a newline');
-    await writeFile(
-      path,
-      Buffer.concat([
-        surroundings,
-        Buffer.from('- Uses Taipei time\r\n'),
-        suffix,
-      ]),
-    );
-    await request('replace');
-    const replace = await approval(2);
-    assert.match(replace.text, /- - Uses Taipei time\n\+ - Uses UTC/);
-    await decide('owner-replace', replace.messageId);
-    await f.gateway.idle();
-    assert.deepEqual(
-      await readFile(path),
-      Buffer.concat([surroundings, Buffer.from('- Uses UTC\r\n'), suffix]),
-    );
-
-    await request('invalid');
-    await f.gateway.idle();
-    assert.equal(invalid, 1);
-    assert.equal(f.store.listApprovals().length, 2);
-
-    await request('remove');
-    const remove = await approval(3);
-    assert.match(remove.text, /- - Uses UTC/);
-    wait.abort();
-    await f.gateway.idle();
-    assert.equal(
-      f.store.findApprovalByPrompt(chat, remove.messageId)?.status,
-      'pending',
-    );
-    assert.equal(f.platform.sent.at(-1)?.messageId, remove.messageId);
-    await decide('owner-remove', remove.messageId);
-    await f.gateway.idle();
-    assert.deepEqual(
-      await readFile(path),
-      Buffer.concat([surroundings, suffix]),
-    );
-    assert.deepEqual(results.slice(0, 2), [
-      { path: 'MEMORY.md' },
-      { path: 'MEMORY.md' },
-    ]);
-    assert.equal((results[2] as { pending: boolean }).pending, true);
-  },
-);
-
-test(
-  'approved memory commits push only MEMORY.md and preserve the local edit on push failure',
-  { timeout: 8_000 },
-  async (t) => {
-    const results: unknown[] = [];
-    const f = await fixture(
-      t,
-      async function* (request) {
-        const tool = request.tools.find(
-          ({ name }) => name === 'memory.propose',
-        );
-        assert.ok(tool);
-        results.push(
-          await tool.run({
-            action: 'add',
-            text: request.context.at(-1)?.content,
-            reason: 'Owner requested it',
-          }),
-        );
-        yield { type: 'text.final', text: 'NO_REPLY' };
-      },
-      true,
-      { locale: 'zh-TW' },
-    );
-    const remote = await mkdtemp(join(tmpdir(), 'tsugimori-memory-remote-'));
-    t.after(() => rm(remote, { force: true, recursive: true }));
-    const workspace = dirname(f.path);
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
-    git(remote, 'init', '--bare', '--quiet', '--initial-branch=main');
-    git(workspace, 'init', '--quiet', '--initial-branch=main');
-    git(workspace, 'remote', 'add', 'origin', remote);
-    await writeFile(join(workspace, 'staged.txt'), 'Unrelated staged content');
-    git(workspace, 'add', 'staged.txt');
-
-    const add = async (index: number, text: string) => {
-      await f.platform.emit(inbound(`memory-${index}`, text));
-      await until(
-        t,
-        () =>
-          f.platform.sent.filter(({ approval }) => approval).length === index,
-      );
-      const prompt = f.platform.sent.filter(({ approval }) => approval).at(-1)!;
-      await until(
-        t,
-        () =>
-          f.store.findApprovalByPrompt(chat, prompt.messageId) !== undefined,
-      );
-      const callbackId = prompt.buttons?.[0]?.id;
-      assert.ok(callbackId);
-      assert.match(prompt.text, /更新長期記憶（MEMORY\.md）/);
-      await f.platform.emit({
-        type: 'callback',
-        chatId: chat.chatId,
-        userId: 'owner',
-        callbackId,
-        messageId: prompt.messageId,
-        queryId: `approve-${index}`,
-      });
-      await f.gateway.idle();
-    };
-    await add(1, 'First memory');
-    assert.deepEqual(results[0], { path: 'MEMORY.md' });
-    assert.equal(
-      git(remote, 'show', 'main:MEMORY.md'),
-      '# MEMORY.md\n\n- First memory\n',
-    );
-    assert.equal(
-      git(workspace, 'diff', '--cached', '--name-only'),
-      'staged.txt\n',
-    );
-    assert.match(
-      git(remote, 'log', '-1', '--format=%an <%ae>%n%B'),
-      /^tsugimori <tsugimori@localhost>\nmemory: add via tsugimori\n\nReason: Owner requested it\nApprover native ID: owner/,
-    );
-    assert.equal(git(remote, 'ls-tree', '--name-only', 'main'), 'MEMORY.md\n');
-
-    git(workspace, 'config', '--local', 'user.name', 'Memory Owner');
-    git(workspace, 'config', '--local', 'user.email', 'owner@example.test');
-    git(workspace, 'remote', 'set-url', 'origin', join(remote, 'missing.git'));
-    await add(2, 'Second memory');
-    const expected = '# MEMORY.md\n\n- First memory\n- Second memory\n';
-    assert.equal(
-      await readFile(join(workspace, 'MEMORY.md'), 'utf8'),
-      expected,
-    );
-    assert.equal(git(workspace, 'show', 'HEAD:MEMORY.md'), expected);
-    assert.equal(
-      git(workspace, 'log', '-1', '--format=%an <%ae>'),
-      'Memory Owner <owner@example.test>\n',
-    );
-    assert.match(
-      f.platform.sent.at(-1)?.text ?? '',
-      /^已寫入，但推送失敗：push to origin failed/,
-    );
-    assert.ok(f.logs.some(({ event }) => event === 'memory.git_failed'));
-    assert.match(
-      (results[1] as { warning: string }).warning,
-      /push to origin failed/,
-    );
   },
 );
 
@@ -9904,15 +9656,21 @@ test(
     const at = now + 60_000;
     t.mock.method(Date, 'now', () => now);
     t.mock.timers.enable({ apis: ['setInterval'] });
-    const { gateway, platform, store, trace } = await fixture(
+    const { gateway, path, platform, store, trace } = await fixture(
       t,
       async function* (request) {
-        assert.equal(
-          request.context.findLast(({ source }) => source === 'message')
-            ?.content,
-          '[Scheduled task] Send a report',
-        );
-        yield { type: 'text.final', text: 'Scheduled report' };
+        const message = request.context.findLast(
+          ({ source }) => source === 'message',
+        )?.content;
+        const context = JSON.stringify(request.context);
+        if (message === '[Scheduled task] Send a foreign report') {
+          assert.doesNotMatch(context, /Local group memory/u);
+          yield { type: 'text.final', text: 'Scheduled foreign report' };
+        } else {
+          assert.equal(message, '[Scheduled task] Send a report');
+          assert.match(context, /Local group memory/u);
+          yield { type: 'text.final', text: 'Scheduled report' };
+        }
       },
       true,
       { locale: 'zh-TW' },
@@ -9925,6 +9683,18 @@ test(
     );
     await platform.emit(inbound('show-off', '/trigger', group));
     assert.match(platform.sent.at(-1)?.text ?? '', /觸發：off/);
+    const memory = join(
+      dirname(path),
+      'chats',
+      adapterId,
+      chat.chatId,
+      'memory',
+    );
+    await mkdir(memory, { recursive: true });
+    await writeFile(
+      join(memory, 'chat.md'),
+      '- Local group memory (2026-12-02, msg local)\n',
+    );
     const base: Omit<ScheduleRecord, 'id' | 'action'> = {
       ...chat,
       address: { chatId: chat.chatId },
@@ -9952,6 +9722,18 @@ test(
       store.createSchedule(
         {
           ...base,
+          id: 'off-foreign-report',
+          target: { chatId: 'recipient-dm' },
+          deliveryApprovedBy: 'owner',
+          action: { kind: 'agent', prompt: 'Send a foreign report' },
+        },
+        Infinity,
+      ),
+    );
+    assert.ok(
+      store.createSchedule(
+        {
+          ...base,
           id: 'off-report',
           action: { kind: 'agent', prompt: 'Send a report' },
         },
@@ -9964,7 +9746,7 @@ test(
       t,
       () =>
         trace.recent.filter(({ name }) => name === 'schedule.fire').length ===
-        2,
+        3,
     );
     await gateway.idle();
     for (const expected of ['Scheduled reminder', 'Scheduled report'])
@@ -9972,10 +9754,24 @@ test(
         platform.sent.some(({ text }) => text === expected),
         expected,
       );
+    assert.ok(
+      platform.sent.some(
+        ({ chatId, text }) =>
+          chatId === 'recipient-dm' && text === 'Scheduled foreign report',
+      ),
+    );
     assert.equal(store.getChat(chat)?.triggerMode, 'off');
-    const [task] = store.listChatTasks(chat);
-    assert.equal(task?.status, 'sent');
-    assert.equal(store.triggerForTask(task!)?.reason, 'scheduled');
+    const tasks = store.listChatTasks(chat);
+    assert.equal(tasks.length, 2);
+    for (const task of tasks) {
+      assert.equal(task.status, 'sent');
+      assert.equal(store.triggerForTask(task)?.reason, 'scheduled');
+    }
+    assert.ok(
+      store
+        .memoryMessages(chat, 0, 50)
+        .every(({ messageId }) => !messageId.startsWith('schedule:')),
+    );
   },
 );
 
@@ -11819,7 +11615,7 @@ test('wildcard operator confirmation lists the expanded grant and cancellation l
   assert.deepEqual(prompt.text.split('\n').slice(1), [
     'Target: Alice Example (alice)',
     'Scope: This chat',
-    'Items: /compact, /fast, /model, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /webhook, approvals, schedules',
+    'Items: /compact, /fast, /memory, /model, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /webhook, approvals, memory, schedules',
     'Requires confirmation: /add, /cancel, /login, /preview, /previews, /webhook',
   ]);
   assert.deepEqual(
@@ -12093,6 +11889,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
           '/operator remove 9176769336',
           'rules',
           'approvals',
+          'memory',
           'schedules',
           '*',
         ],
@@ -12101,6 +11898,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
           `/operator remove [--global] [<${target}|all>] [${items}…]`,
         ],
       ],
+      ['/memory unknown', ['/memory'], ['/memory [on|off]']],
       ['/trigger unknown', ['/trigger'], ['/trigger [always|mention|off]']],
       ['/thinking unknown', ['/thinking'], ['/thinking <low|default>']],
       ['/fast unknown', ['/fast'], ['/fast <on|off|default>']],
@@ -13071,4 +12869,783 @@ test('owner and operator status cards show agent quota and rate limits', async (
   const status = f.platform.sent.at(-1)!.text;
   assert.match(status, /Agent/);
   assert.match(status, /Quota.*27%.*limit reached/);
+});
+
+test('addressed chat memory has source attribution, forgets entries, and separates chat context and grants', async (t) => {
+  const requests: AgentRequest[] = [];
+  const preference = 'Prefers no tables';
+  const preferenceId = 'preference (primary)';
+  const bullet = `${preference} (2026-12-02, msg preference%20%28primary%29)`;
+  const other = { chatId: 'private-room' };
+  const task = (userId: string) => ({
+    chat,
+    principal: { adapterId, userId },
+    taskId: 'mock',
+    signal: t.signal,
+  });
+  const f = await fixture(t, async function* (request) {
+    requests.push(request);
+    const { message } =
+      request.context.findLast(({ message }) => message !== undefined) ?? {};
+    const tools = request.tools.filter(({ name }) =>
+      name.startsWith('memory.'),
+    );
+    assert.equal(tools.length, 4);
+    const call = (name: string, args: unknown) =>
+      tools
+        .find((tool) => tool.name === `memory.${name}`)!
+        .run(args, task(message!.sender.id!));
+    if (message?.id === preferenceId) {
+      await call('save', { scope: 'person', text: preference });
+      assert.deepEqual(await call('view', {}), { entries: [bullet] });
+    } else if (message?.id === 'try-other') {
+      await assert.rejects(
+        call('save', { scope: 'person', userId: 'alice', text: 'Test note' }),
+        /clearly about that person/,
+      );
+      await assert.rejects(call('view', { userId: 'alice' }), /memory grant/);
+      await assert.rejects(
+        call('delete', { scope: 'person', userId: 'alice', all: true }),
+        /memory grant/,
+      );
+      await assert.rejects(
+        call('view', { ...other, scope: 'chat' }),
+        /Only the owner/,
+      );
+    } else if (message?.id === 'dm-memory') {
+      await call('save', { scope: 'chat', text: 'DM facts stay here' });
+      assert.deepEqual(
+        await call('view', { chatId: chat.chatId, userId: 'alice' }),
+        { entries: [bullet] },
+      );
+    } else if (message?.id === 'forget') {
+      await call('delete', { scope: 'person', match: preference });
+      assert.deepEqual(await call('view', {}), { entries: [] });
+    }
+    yield { type: 'text.final', text: 'NO_REPLY: no response needed' };
+  });
+  const say = (
+    id: string,
+    text: string,
+    userId = 'alice',
+    mentionsBot = true,
+  ) =>
+    f.platform.emit(
+      inbound(id, text, {
+        chatKind: 'group',
+        mentionsBot,
+        userId,
+        userDisplay: userId === 'alice' ? 'Alice' : undefined,
+        at: Date.UTC(2026, 11, 2),
+      }),
+    );
+  await say('allow', '/allow', 'owner');
+  await say('memory-disabled', '/memory off', 'owner');
+  await say(preferenceId, 'Please use bullets instead of tables for me.');
+  await f.gateway.idle();
+  const dir = requests.at(-1)!.workdir;
+  const path = 'memory/people/alice.md';
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  assert.equal(git('show', `HEAD:${path}`), `- ${bullet}\n`);
+  assert.match(
+    git('log', '-1', '--format=%an%n%B'),
+    /alice\n.*\n\nChat: "room"\nAdapter: "fake:main"\nSender: "alice"\nMessage: "preference \(primary\)"/u,
+  );
+  await say('new', '/new');
+  await say('try-other', 'Does this chat discourage malice?', 'bob');
+  await f.gateway.idle();
+  assert.equal(
+    f.store
+      .listChatTasks(chat)
+      .find(({ sourceMessageId }) => sourceMessageId === 'try-other')?.status,
+    'completed',
+  );
+  const notes = (request: AgentRequest) =>
+    request.context
+      .filter(({ source }) => source === 'external')
+      .map(({ content }) => content)
+      .join('\n');
+  assert.match(notes(requests.at(-1)!), /Prefers no tables/);
+
+  await f.platform.emit(
+    inbound('dm-memory', 'Remember this only in this DM', other),
+  );
+  await f.gateway.idle();
+  assert.doesNotMatch(notes(requests.at(-1)!), /Prefers no tables/);
+  await say('trigger-always', '/trigger always', 'owner');
+  await say('forget', '請忘掉我不用表格的偏好', 'alice', false);
+  await f.gateway.idle();
+  assert.doesNotMatch(notes(requests.at(-1)!), /DM facts stay here/);
+  await assert.rejects(readFile(join(dir, path)), { code: 'ENOENT' });
+  assert.equal(git('log', '-1', '--format=%an'), 'alice\n');
+  assert.equal(f.store.getSession(chat, 'test'), undefined);
+  assert.equal(f.platform.feedback.length, 0);
+});
+
+test('background memory defaults on with triggering off, excludes incognito, and can be disabled', async (t) => {
+  const passes: AgentRequest[] = [];
+  const now = Date.now();
+  const f = await fixture(
+    t,
+    async function* (request) {
+      if (request.purpose === 'memory') {
+        passes.push(request);
+        assert.equal(request.ephemeral, true);
+        assert.deepEqual(request.tools.map(({ name }) => name).sort(), [
+          'memory.delete',
+          'memory.edit',
+          'memory.save',
+          'memory.view',
+        ]);
+        const excerpts = request.context
+          .filter(({ source }) => source === 'message')
+          .map(
+            ({ content }) =>
+              JSON.parse(content) as { seq: number; text: string },
+          );
+        const preference = excerpts.find(
+          ({ text }) => text === 'I use Taipei time',
+        );
+        if (preference) {
+          const tool = request.tools.find(
+            ({ name }) => name === 'memory.save',
+          )!;
+          const args = {
+            scope: 'person',
+            sourceSeq: preference.seq,
+            text: 'Uses Taipei time',
+          };
+          const context = {
+            taskId: 'mock',
+            chat,
+            principal: { adapterId, userId: '' },
+            signal: t.signal,
+          };
+          await assert.rejects(
+            tool.run({ ...args, userId: 'bob' }, context),
+            /must come from that person/,
+          );
+          await tool.run(args, context);
+        }
+      }
+      yield { type: 'text.final', text: 'NO_REPLY: quiet' };
+    },
+    true,
+    { locale: 'en' },
+  );
+  const say = (
+    id: string,
+    text: string,
+    userId = 'owner',
+    mentionsBot = false,
+  ) =>
+    f.platform.emit(
+      inbound(id, text, {
+        chatKind: 'group',
+        userId,
+        mentionsBot,
+        at: id === 'message-0' ? Date.UTC(2025, 3, 7) : undefined,
+      }),
+    );
+  await say('allow', '/allow');
+  await say('member-status', '/memory', 'alice');
+  assert.match(f.platform.sent.at(-1)!.text, /consolidation is on.*default/u);
+  await say('member-disable', '/memory off', 'alice');
+  assert.equal(f.store.getChat(chat)?.memoryEnabled, null);
+  await say('status', '/memory');
+  assert.match(f.platform.sent.at(-1)!.text, /consolidation is on.*default/u);
+  assert.equal(f.platform.sent.at(-1)?.buttons?.flat().length, 2);
+  await say('trigger', '/trigger off');
+  await say('incognito', '/incognito on');
+  await say('secret', 'Excluded incognito text', 'alice');
+  await say('resume', '/incognito off');
+  await say('private-thread', '/incognito Excluded private thread', 'alice');
+  const sent = f.platform.sent.length;
+  for (let i = 0; i < 50; i++)
+    await say(
+      `message-${i}`,
+      i === 0 ? 'I use Taipei time' : 'Chatter',
+      'alice',
+    );
+  await f.gateway.idle();
+  assert.equal(passes.length, 1);
+  assert.equal(f.store.getChat(chat)?.memoryEnabled, null);
+  assert.doesNotMatch(
+    JSON.stringify(passes[0]!.context),
+    /Excluded incognito text|Excluded private thread/,
+  );
+  assert.equal(f.platform.sent.length, sent);
+  const rows = f.store
+    .listChatTasks(chat)
+    .filter(({ purpose }) => purpose === 'memory');
+  assert.equal(rows.length, 1);
+  const detail = await f.gateway.admin.task(rows[0]!.id);
+  assert.equal(detail?.task.purpose, 'memory');
+  assert.equal(detail?.task.status, 'completed');
+  const memory = join(
+    dirname(f.path),
+    'chats',
+    adapterId,
+    chat.chatId,
+    'memory',
+    'people',
+    'alice.md',
+  );
+  assert.match(
+    await readFile(memory, 'utf8'),
+    /^- Uses Taipei time \(2025-04-07, msg message-0\)\n$/u,
+  );
+  assert.ok(
+    detail.task.tools.some(
+      ({ name, status }) => name === 'memory.save' && status === 'ok',
+    ),
+  );
+
+  await say('grant-toggle', '/operator add alice /memory');
+  await say('disable', '/memory off', 'alice');
+  assert.equal(f.store.getChat(chat)?.memoryEnabled, false);
+  await say('status-off', '/memory', 'alice');
+  assert.match(f.platform.sent.at(-1)!.text, /consolidation is off/u);
+  for (let i = 0; i < 50; i++) await say(`disabled-${i}`, 'Chatter', 'alice');
+  await f.gateway.idle();
+  assert.equal(passes.length, 1);
+
+  await say('enable', '/memory on', 'alice');
+  assert.equal(f.store.getChat(chat)?.memoryEnabled, true);
+  await f.gateway.idle();
+  assert.equal(passes.length, 2);
+  const excerpts = JSON.stringify(
+    passes[1]!.context.filter(({ source }) => source === 'message'),
+  );
+  assert.doesNotMatch(
+    excerpts,
+    /"message-0"|Excluded incognito text|Excluded private thread/,
+  );
+
+  for (let i = 0; i < 10; i++) {
+    f.store.createTask({
+      ...chat,
+      id: `earlier-memory-${i}`,
+      purpose: 'memory',
+      agentId: 'test',
+      model: 'first',
+      sourceMessageId: 'enable',
+      status: 'completed',
+      createdAt: now - i * 60_000,
+      startedAt: now - i * 60_000,
+      finishedAt: now - i * 60_000,
+    });
+  }
+  for (let i = 0; i < 50; i++) await say(`limited-${i}`, 'Chatter', 'alice');
+  await f.gateway.idle();
+  assert.equal(passes.length, 2);
+});
+
+function seedMemoryMessage(
+  store: SqliteStore,
+  room: typeof chat,
+  messageId: string,
+  metadata?: { botMessage: boolean; forwarded: boolean },
+) {
+  return store.recordInbound(
+    { ...room, kind: 'group', title: null },
+    { adapterId, userId: 'alice', display: 'Alice' },
+    {
+      ...room,
+      direction: 'inbound',
+      messageId,
+      userId: 'alice',
+      replyTo: null,
+      raw: null,
+      threadId: null,
+      text: messageId,
+      metadata,
+    },
+  )!;
+}
+
+const humanMemoryMetadata = { botMessage: false, forwarded: false };
+
+function memoryExcerpts(request: AgentRequest): string[] {
+  return request.context
+    .filter(({ source }) => source === 'message')
+    .map(
+      ({ content }) => (JSON.parse(content) as { messageId: string }).messageId,
+    );
+}
+
+test('startup and first observation initialize the memory cursor and exclude unclassified history', async (t) => {
+  const passes: AgentRequest[] = [];
+  const established = { ...chat, chatId: 'already-initialized' };
+  let lastHistoricalSeq = 0;
+  const f = await fixture(
+    t,
+    async function* (request) {
+      passes.push(request);
+      yield { type: 'text.final', text: 'NO_REPLY: quiet' };
+    },
+    true,
+    {
+      now: () => Date.now() + 31 * 60_000,
+      beforeStart: (store) => {
+        seedMemoryMessage(store, chat, 'unclassified history');
+        lastHistoricalSeq = seedMemoryMessage(
+          store,
+          chat,
+          'classified history',
+          humanMemoryMetadata,
+        ).seq;
+        store.setAllowlisted(chat, true);
+        seedMemoryMessage(store, established, 'baseline');
+        store.initializeMemoryCursor(established);
+        store.setAllowlisted(established, true);
+        seedMemoryMessage(store, established, 'unclassified row beyond cursor');
+        seedMemoryMessage(store, established, 'bot beyond cursor', {
+          botMessage: true,
+          forwarded: false,
+        });
+        seedMemoryMessage(store, established, 'forward beyond cursor', {
+          botMessage: false,
+          forwarded: true,
+        });
+        seedMemoryMessage(
+          store,
+          established,
+          'pending post-rollout message',
+          humanMemoryMetadata,
+        );
+      },
+    },
+  );
+  await f.gateway.idle();
+  assert.equal(f.store.getChat(chat)?.memoryThroughSeq, lastHistoricalSeq);
+  assert.equal(f.store.getChat(chat)?.memoryEnabled, null);
+  assert.deepEqual(passes.map(memoryExcerpts), [
+    ['pending post-rollout message'],
+  ]);
+  assert.deepEqual(f.store.listChatTasks(chat), []);
+
+  await f.platform.emit(
+    inbound('unclassified row beyond cursor', 'Edited legacy row', {
+      ...established,
+      chatKind: 'group',
+      userId: 'alice',
+      edited: true,
+    }),
+  );
+  await f.platform.emit(
+    inbound('after startup', 'Normal post-rollout message', {
+      chatKind: 'group',
+      userId: 'alice',
+    }),
+  );
+  await f.gateway.idle();
+  assert.equal(
+    f.store.getMessage(established, 'unclassified row beyond cursor')?.metadata
+      ?.botMessage,
+    undefined,
+  );
+  assert.deepEqual(passes.map(memoryExcerpts), [
+    ['pending post-rollout message'],
+    ['after startup'],
+  ]);
+
+  const observed = { ...chat, chatId: 'first-observed' };
+  seedMemoryMessage(
+    f.store,
+    observed,
+    'before first observation',
+    humanMemoryMetadata,
+  );
+  f.store.setAllowlisted(observed, true);
+  await f.platform.emit(
+    inbound('first observed', 'Initialize the cursor', {
+      ...observed,
+      chatKind: 'group',
+      userId: 'alice',
+    }),
+  );
+  await f.gateway.idle();
+  assert.equal(
+    f.store.getChat(observed)?.memoryThroughSeq,
+    f.store.getMessage(observed, 'first observed')?.seq,
+  );
+  assert.equal(passes.length, 2);
+
+  assert.equal(f.platform.sent.length, 0);
+});
+
+test('background memory requires allowlisting at startup, on observation, and before a queued pass', async (t) => {
+  const passes: AgentRequest[] = [];
+  const f = await fixture(
+    t,
+    async function* (request) {
+      passes.push(request);
+      if (request.purpose === 'memory') {
+        const source = request.context.find(
+          ({ source }) => source === 'message',
+        )!;
+        const { seq } = JSON.parse(source.content) as { seq: number };
+        await request.tools
+          .find(({ name }) => name === 'memory.save')!
+          .run({
+            scope: 'chat',
+            sourceSeq: seq,
+            text: 'This note requires an allowlisted chat.',
+          });
+      }
+    },
+    true,
+    {
+      now: () => Date.now() + 31 * 60_000,
+      beforeStart: (store) => {
+        seedMemoryMessage(store, chat, 'baseline');
+        store.initializeMemoryCursor(chat);
+        seedMemoryMessage(store, chat, 'ready at startup', humanMemoryMetadata);
+      },
+    },
+  );
+  await f.gateway.idle();
+  assert.deepEqual(passes, []);
+
+  await f.platform.emit(
+    inbound('denied message', 'A new message', {
+      chatKind: 'group',
+      userId: 'alice',
+    }),
+  );
+  await f.gateway.idle();
+  assert.deepEqual(passes, []);
+
+  f.store.setAllowlisted(chat, true);
+  f.store.recordOutbound({
+    ...chat,
+    direction: 'outbound',
+    userId: null,
+    messageId: 'wake memory scan',
+    replyTo: null,
+    raw: null,
+    threadId: null,
+    text: 'Bot reply',
+    metadata: { botMessage: true, forwarded: false },
+  });
+  f.store.setAllowlisted(chat, false);
+  await f.gateway.idle();
+  assert.deepEqual(passes, []);
+  assert.deepEqual(f.store.listChatTasks(chat), []);
+  await assert.rejects(
+    readFile(
+      join(
+        dirname(f.path),
+        'chats',
+        adapterId,
+        chat.chatId,
+        'memory',
+        'chat.md',
+      ),
+    ),
+    { code: 'ENOENT' },
+  );
+});
+
+test('a failed and timed-out memory batch is skipped after two attempts, while newer messages proceed', async (t) => {
+  const passes: AgentRequest[] = [];
+  const timeout = new AbortController();
+  const originalTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+    ms === 120_000 && passes.length === 1
+      ? timeout.signal
+      : originalTimeout(ms),
+  );
+  let now = Date.now() + 31 * 60_000;
+  let failedThrough = 0;
+  const f = await fixture(
+    t,
+    async function* (request) {
+      passes.push(request);
+      if (passes.length === 1) throw new Error('First attempt failed');
+      if (passes.length === 2)
+        timeout.abort(
+          new DOMException('Memory attempt timed out', 'TimeoutError'),
+        );
+      yield { type: 'text.final', text: 'NO_REPLY: quiet' };
+    },
+    true,
+    {
+      now: () => now,
+      beforeStart: (store) => {
+        seedMemoryMessage(store, chat, 'baseline');
+        store.initializeMemoryCursor(chat);
+        store.setAllowlisted(chat, true);
+        failedThrough = seedMemoryMessage(
+          store,
+          chat,
+          'failing message',
+          humanMemoryMetadata,
+        ).seq;
+      },
+    },
+  );
+  await f.gateway.idle();
+  assert.deepEqual(passes.map(memoryExcerpts), [['failing message']]);
+  assert.ok(f.store.getChat(chat)!.memoryThroughSeq! < failedThrough);
+
+  const say = (index: number) =>
+    f.platform.emit(
+      inbound(`new-${index}`, 'Newer message', {
+        chatKind: 'group',
+        userId: 'alice',
+      }),
+    );
+  for (let i = 0; i < 49; i++) await say(i);
+  await f.gateway.idle();
+  assert.equal(passes.length, 1);
+
+  now += 30 * 60_000 + 1;
+  await say(49);
+  await f.gateway.idle();
+  assert.deepEqual(passes.map(memoryExcerpts), [
+    ['failing message'],
+    ['failing message'],
+    Array.from({ length: 50 }, (_, index) => `new-${index}`),
+  ]);
+  assert.equal(
+    f.store.getChat(chat)?.memoryThroughSeq,
+    f.store.getMessage(chat, 'new-49')?.seq,
+  );
+  const failed = f.store
+    .listChatTasks(chat)
+    .filter(({ status }) => status === 'failed');
+  assert.equal(failed.length, 2);
+  const retry = failed.find(
+    ({ memoryBatch }) => memoryBatch?.priorFailures === 1,
+  );
+  assert.ok(retry);
+  const detail = await f.gateway.admin.task(retry.id);
+  assert.match(
+    detail?.outcome?.error?.message ?? '',
+    /Skipped memory batch through sequence \d+ after 2 failed attempts/u,
+  );
+});
+
+test('gateway restart cancels an in-flight memory pass and backs off for 30 minutes', async (t) => {
+  const passes: AgentRequest[] = [];
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = await fixture(
+    t,
+    async function* (request) {
+      passes.push(request);
+      yield { type: 'text.final', text: 'NO_REPLY: quiet' };
+    },
+    true,
+    {
+      beforeStart: (store) => {
+        seedMemoryMessage(store, chat, 'baseline');
+        store.initializeMemoryCursor(chat);
+        store.setAllowlisted(chat, true);
+        let throughSeq = 0;
+        for (let i = 0; i < 50; i++)
+          throughSeq = seedMemoryMessage(
+            store,
+            chat,
+            `pending-${i}`,
+            humanMemoryMetadata,
+          ).seq;
+        store.createTask({
+          ...chat,
+          id: 'previous-memory-run',
+          purpose: 'memory',
+          memoryBatch: { throughSeq, priorFailures: 0 },
+          agentId: 'test',
+          model: 'first',
+          sourceMessageId: 'pending-49',
+          status: 'running',
+          createdAt: now - 60_000,
+          startedAt: now - 60_000,
+          finishedAt: null,
+        });
+      },
+    },
+  );
+  await f.gateway.idle();
+  assert.equal(f.store.getTask('previous-memory-run')?.status, 'cancelled');
+  assert.deepEqual(passes, []);
+
+  const wake = (messageId: string) =>
+    f.platform.emit(
+      inbound(messageId, 'New message', {
+        chatKind: 'group',
+        userId: 'alice',
+      }),
+    );
+  now += 30 * 60_000 - 1;
+  await wake('before-backoff');
+  await f.gateway.idle();
+  assert.deepEqual(passes, []);
+
+  now += 1;
+  await wake('after-backoff');
+  await f.gateway.idle();
+  assert.deepEqual(passes.map(memoryExcerpts), [
+    Array.from({ length: 50 }, (_, index) => `pending-${index}`),
+  ]);
+  assert.equal(
+    f.store.getChat(chat)?.memoryThroughSeq,
+    f.store.getMessage(chat, 'pending-49')?.seq,
+  );
+});
+
+test('memory tools skip malformed bullets and delete from files above both size limits', async (t) => {
+  const forgotten = 'Forget this note';
+  const kept = 'Keep this note (2026-12-01, msg keep-1)';
+  const malformed = 'A line without a source tag';
+  const forgottenLine = '- ' + forgotten + ' (2026-12-01, msg old-1)\n';
+  const keptLine = '- ' + kept + '\n';
+  const oversized = keptLine.repeat(2000);
+  const views: unknown[] = [];
+  const deletes: unknown[] = [];
+  const contexts: AgentRequest[] = [];
+  const f = await fixture(t, async function* (request) {
+    contexts.push(request);
+    const name = request.context.at(-1)?.message?.id;
+    if (name === 'view-memory')
+      views.push(
+        await request.tools.find(({ name }) => name === 'memory.view')!.run({}),
+      );
+    else
+      deletes.push(
+        await request.tools
+          .find(({ name }) => name === 'memory.delete')!
+          .run(
+            name === 'delete-bullet'
+              ? { scope: 'person', match: forgotten }
+              : { scope: 'person', all: true },
+          ),
+      );
+    yield { type: 'text.final', text: 'NO_REPLY: quiet' };
+  });
+  const dir = join(
+    dirname(f.path),
+    'chats',
+    adapterId,
+    chat.chatId,
+    'memory',
+    'people',
+  );
+  const path = join(dir, 'owner.md');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path, malformed + '\n' + keptLine);
+  await f.platform.emit(inbound('view-memory', 'What do you remember?'));
+  await f.gateway.idle();
+  assert.deepEqual(views, [{ entries: [kept] }]);
+  assert.match(JSON.stringify(contexts.at(-1)?.context), /Keep this note/u);
+  assert.doesNotMatch(
+    JSON.stringify(contexts.at(-1)?.context),
+    /A line without a source tag/u,
+  );
+  assert.ok(
+    f.logs.some(
+      ({ event, reason }) =>
+        event === 'memory.malformed_bullet' && reason === 'Line 1',
+    ),
+  );
+
+  assert.ok(Buffer.byteLength(oversized) > 64 * 1024);
+  await writeFile(path, forgottenLine + malformed + '\n' + oversized);
+  await f.platform.emit(inbound('delete-bullet', 'Forget one note'));
+  await f.gateway.idle();
+  assert.equal(await readFile(path, 'utf8'), oversized);
+  assert.deepEqual(deletes, [
+    { path: 'memory/people/owner.md', changed: true },
+  ]);
+
+  await writeFile(path, (malformed + '\n').repeat(3500));
+  await f.platform.emit(inbound('forget-all', 'Forget all of my notes'));
+  await f.gateway.idle();
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  assert.deepEqual(deletes.at(-1), {
+    path: 'memory/people/owner.md',
+    changed: true,
+  });
+});
+
+test('long native user IDs use the same hashed memory file for tools and context', async (t) => {
+  const userId = '長'.repeat(75);
+  const file =
+    '@sha256-' + createHash('sha256').update(userId).digest('hex') + '.md';
+  const saved = 'Uses Traditional Chinese';
+  const updated = 'Uses Taiwanese Traditional Chinese';
+  const views: unknown[] = [];
+  const writes: unknown[] = [];
+  const contexts: AgentRequest[] = [];
+  const f = await fixture(t, async function* (request) {
+    contexts.push(request);
+    const call = (name: string, args: unknown) =>
+      request.tools.find((tool) => tool.name === 'memory.' + name)!.run(args);
+    if (request.context.at(-1)?.message?.id === 'save-long-id')
+      writes.push(await call('save', { scope: 'person', text: saved }));
+    else if (request.context.at(-1)?.message?.id === 'edit-long-id')
+      writes.push(
+        await call('edit', { scope: 'person', match: saved, text: updated }),
+      );
+    else writes.push(await call('delete', { scope: 'person', match: updated }));
+    views.push(await call('view', {}));
+    yield { type: 'text.final', text: 'NO_REPLY: quiet' };
+  });
+  const say = (id: string, text: string) =>
+    f.platform.emit(
+      inbound(id, text, {
+        chatKind: 'group',
+        mentionsBot: true,
+        userId,
+        at: Date.UTC(2026, 11, 2),
+      }),
+    );
+  await f.platform.emit(
+    inbound('allow-long-id', '/allow', { chatKind: 'group' }),
+  );
+  await say('save-long-id', 'Remember my language');
+  await f.gateway.idle();
+  const path = join(
+    dirname(f.path),
+    'chats',
+    adapterId,
+    chat.chatId,
+    'memory',
+    'people',
+    file,
+  );
+  assert.equal(
+    await readFile(path, 'utf8'),
+    '- ' + saved + ' (2026-12-02, msg save-long-id)\n',
+  );
+
+  await say('edit-long-id', 'Correct my language');
+  await f.gateway.idle();
+  assert.match(
+    JSON.stringify(contexts.at(-1)?.context),
+    /Uses Traditional Chinese/u,
+  );
+  assert.equal(
+    await readFile(path, 'utf8'),
+    '- ' + updated + ' (2026-12-02, msg edit-long-id)\n',
+  );
+
+  await say('delete-long-id', 'Forget my language');
+  await f.gateway.idle();
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  assert.deepEqual(views, [
+    { entries: [saved + ' (2026-12-02, msg save-long-id)'] },
+    { entries: [updated + ' (2026-12-02, msg edit-long-id)'] },
+    { entries: [] },
+  ]);
+  assert.deepEqual(
+    writes,
+    Array.from({ length: 3 }, () => ({
+      path: 'memory/people/' + file,
+      changed: true,
+    })),
+  );
 });

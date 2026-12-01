@@ -38,9 +38,6 @@ const catalogs = {
       failed: 'The action could not be completed.',
       interrupted:
         'The action could not be completed this time. Please submit a new request.',
-      memoryWritten: 'Updated MEMORY.md.',
-      memoryWarning: (reason: string) =>
-        `MEMORY.md was written, but pushing failed: ${reason}`,
       scheduleCreated: (ref: string, timing?: string) =>
         `Schedule #${ref} was created.${timing ? ` It runs ${timing}.` : ''}`,
       scheduleUpdated: (ref: string, timing?: string) =>
@@ -60,7 +57,6 @@ const catalogs = {
     pendingReply:
       "Got it — this needs a quick confirmation first. I've sent it on and it'll take effect once confirmed; I'll let you know.",
     pending: 'The requested action will go ahead once confirmed.',
-    memoryPending: 'The memory will be updated once confirmed.',
     rulesPending: 'The chat rules or skills will be updated once confirmed.',
     workspaceWritePending: 'The file will be saved once confirmed.',
     configurePending: 'The chat settings will be updated once confirmed.',
@@ -79,7 +75,6 @@ const catalogs = {
       'codex.command': 'Run a Codex command',
       'codex.file_change': 'Apply Codex file changes',
       'codex.permissions': 'Change Codex permissions',
-      'memory.propose': 'Update long-term memory (MEMORY.md)',
       'workspace.write': 'Write a chat workspace content file',
       'rules.write': 'Change chat rules or skills',
       'workspace.configure': 'Change chat workspace settings',
@@ -129,8 +124,6 @@ const catalogs = {
       continuing: '會接著處理這項請求。',
       failed: '未能完成這項操作。',
       interrupted: '這次沒能完成這項操作，請再提出一次。',
-      memoryWritten: '已更新 MEMORY.md。',
-      memoryWarning: (reason: string) => `已寫入，但推送失敗：${reason}`,
       scheduleCreated: (ref: string, timing?: string) =>
         `已建立排程 #${ref}${timing ? `，${timing}` : ''}。`,
       scheduleUpdated: (ref: string, timing?: string) =>
@@ -145,7 +138,6 @@ const catalogs = {
     pendingReply:
       '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
     pending: '確認後會處理這項請求。',
-    memoryPending: '確認後會更新記憶。',
     rulesPending: '確認後會更新聊天室規則或技能。',
     workspaceWritePending: '確認後會儲存檔案。',
     configurePending: '確認後會更新聊天室設定。',
@@ -161,7 +153,6 @@ const catalogs = {
       'codex.command': '執行 Codex 指令',
       'codex.file_change': '套用 Codex 檔案變更',
       'codex.permissions': '變更 Codex 權限',
-      'memory.propose': '更新長期記憶（MEMORY.md）',
       'workspace.write': '寫入聊天室工作區的內容檔案',
       'rules.write': '變更聊天室規則或技能',
       'workspace.configure': '變更聊天室工作區設定',

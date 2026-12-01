@@ -17,6 +17,7 @@ import type {
 
 import {
   agentWebPolicy,
+  chatMemoryDirectory,
   defaultCompactAt,
   definePlugin,
   imageLimits,
@@ -28,6 +29,7 @@ import {
 } from '@tsugimori/plugin-sdk';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { debuglog, promisify } from 'node:util';
 
@@ -63,11 +65,17 @@ import {
 } from './turn.ts';
 
 const chatPermissions = 'tsugimori-chat';
-const chatPermissionConfig = {
+const chatPermissionConfig = (workspace?: string) => ({
   default_permissions: chatPermissions,
   [`permissions.${chatPermissions}`]: {
     filesystem: {
       ':root': 'read',
+      ...(workspace && {
+        [join(workspace, 'chats')]: {
+          [`*/*/${chatMemoryDirectory}`]: 'deny',
+          '*/*/.git/objects': 'deny',
+        },
+      }),
       ':workspace_roots': {
         '.': 'write',
         '.agents': 'read',
@@ -75,13 +83,16 @@ const chatPermissionConfig = {
         '.codex': 'read',
         '.config': 'read',
         '.git': 'read',
+        // Chat memory changes are also recorded in the chat's Git history.
+        '.git/objects': 'deny',
+        [chatMemoryDirectory]: 'deny',
         rules: 'read',
         skills: 'read',
       },
     },
     network: { enabled: false },
   },
-};
+});
 
 interface CodexOptions {
   asyncCompaction?: boolean;
@@ -640,7 +651,7 @@ export class CodexAgent implements AgentConnector {
       window,
     );
     // Scoped turns use the gateway's execution sandbox. Unscoped turns use
-    // Codex's named profile to keep protected directories read-only.
+    // Codex's named profile to protect chat files.
     const workspaceWrite = !scope && !summarize;
     const threadOptions = {
       cwd: workdir,
@@ -657,7 +668,7 @@ export class CodexAgent implements AgentConnector {
         model_reasoning_effort: effort,
         ...compaction.config,
         ...(scope && { project_doc_max_bytes: 0 }),
-        ...(workspaceWrite && chatPermissionConfig),
+        ...(workspaceWrite && chatPermissionConfig(this.#options.workspace)),
         shell_environment_policy: {
           inherit: scope ? 'none' : 'core',
           set: scope
