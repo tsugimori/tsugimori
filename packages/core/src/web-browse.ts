@@ -25,6 +25,7 @@ import { renderWebText } from './web-fetch.ts';
 const maxBrowsers = 2;
 const maxWait = 5_000;
 const navigationTimeout = 20_000;
+const postSettleTimeout = 6_000;
 const totalTimeout = 40_000;
 const maxTitle = 512;
 const maxContent = 12_000;
@@ -298,6 +299,13 @@ async function readBrowserPage(source: URL, wait: number, signal: AbortSignal) {
         .catch((error) => {
           if (!(error instanceof errors.TimeoutError)) throw error;
         });
+      // Post pages load replies after the document, so give them time to settle.
+      if (initialTarget)
+        await page
+          .waitForLoadState('networkidle', { timeout: postSettleTimeout })
+          .catch((error) => {
+            if (!(error instanceof errors.TimeoutError)) throw error;
+          });
     } catch (error) {
       // A public X embed can still be available when the status page fails.
       if (initialTarget?.site !== 'x') throw error;
