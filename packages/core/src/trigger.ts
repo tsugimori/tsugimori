@@ -1,14 +1,19 @@
 import type { InboundMessage, TriggerDecision } from '@tsugimori/plugin-sdk';
+import type { TriggerMode } from '@tsugimori/storage';
 
 type Decision = Pick<TriggerDecision, 'reason' | 'triggered'>;
+
+export const triggerModes = ['always', 'mention', 'off'] as const;
 
 export function shouldTrigger(
   message: InboundMessage,
   owner: boolean,
   allowlisted: boolean,
   ownerReplyTriggers = false,
-  always = false,
+  mode: TriggerMode | boolean | null = null,
 ): Decision {
+  if (mode === 'off' && message.chatKind !== 'dm')
+    return { triggered: false, reason: 'off' };
   if (message.addressedToOther && !message.mentionsBot && !message.repliesToBot)
     return { triggered: false, reason: 'addressed-to-other' };
   if (owner && message.chatKind === 'dm')
@@ -22,7 +27,7 @@ export function shouldTrigger(
     return { triggered: true, reason: 'mention' };
   // Other bots still need a mention or reply, which keeps bot pairs from looping.
   if (
-    always &&
+    (mode === 'always' || mode === true) &&
     message.chatKind !== 'dm' &&
     !message.botMessage &&
     (owner || allowlisted)
@@ -42,8 +47,8 @@ export function canTrigger(
   owner: boolean,
   allowlisted: boolean,
   ownerReplyTriggers?: boolean,
-  always?: boolean,
+  mode?: TriggerMode | boolean | null,
 ) {
-  return shouldTrigger(message, owner, allowlisted, ownerReplyTriggers, always)
+  return shouldTrigger(message, owner, allowlisted, ownerReplyTriggers, mode)
     .triggered;
 }

@@ -62,6 +62,7 @@ const messages = {
     removedFromAllowlist: 'Chat removed from the allowlist.',
     agentUnavailable: 'That agent is not attached.',
     noAgent: 'No agent is attached.',
+    taskFailed: 'The task could not be completed.',
     settingLabels: {
       provider: 'Provider',
       model: 'Model',
@@ -118,12 +119,14 @@ const messages = {
     trigger: {
       always: `I now read every message in this group and reply when it helps. Use ${c('/trigger mention')} to reply only when mentioned.`,
       mention: 'I now reply here only when mentioned or replied to.',
-      current: (mode: 'always' | 'mention') =>
-        mode === 'always'
-          ? 'Trigger: always (every message). Choose a mode:'
-          : 'Trigger: mention (mentions and replies). Choose a mode:',
+      off: `Group messages no longer start agent tasks. Commands and scheduled deliveries still work. Use ${c('/trigger mention')} to re-enable mentions and replies.`,
+      current: {
+        always: 'Trigger: always (every message). Choose a mode:',
+        mention: 'Trigger: mention (mentions and replies). Choose a mode:',
+        off: 'Trigger: off (message triggers disabled). Choose a mode:',
+      },
       groupOnly: 'Trigger modes apply to group chats only.',
-      usage: `Usage: ${c('/trigger [always|mention]')}`,
+      usage: `Usage: ${c('/trigger [always|mention|off]')}`,
     },
     stopIdle: 'No task is running in this chat.',
     stopped: (queued: number) => `Stopped the running task. ${queued} queued.`,
@@ -305,6 +308,7 @@ const messages = {
     removedFromAllowlist: '已將此聊天室移出允許清單。',
     agentUnavailable: '該代理程式尚未接上。',
     noAgent: '目前沒有接上的代理程式。',
+    taskFailed: '無法完成此任務。',
     settingLabels: {
       provider: '供應商',
       model: '模型',
@@ -354,12 +358,14 @@ const messages = {
     trigger: {
       always: `之後我會看這個群組的每則訊息，需要時回應。用 ${c('/trigger mention')} 可改回只在被提及時回應。`,
       mention: '之後我只在被提及或被回覆時回應。',
-      current: (mode: 'always' | 'mention') =>
-        mode === 'always'
-          ? '觸發：always（每則訊息）。選擇模式：'
-          : '觸發：mention（提及與回覆）。選擇模式：',
+      off: `群組訊息不再觸發代理程式任務。指令與排程傳送仍可使用。用 ${c('/trigger mention')} 可恢復提及與回覆觸發。`,
+      current: {
+        always: '觸發：always（每則訊息）。選擇模式：',
+        mention: '觸發：mention（提及與回覆）。選擇模式：',
+        off: '觸發：off（停用訊息觸發）。選擇模式：',
+      },
       groupOnly: '觸發模式只適用於群組。',
-      usage: `用法：${c('/trigger [always|mention]')}`,
+      usage: `用法：${c('/trigger [always|mention|off]')}`,
     },
     stopIdle: '此聊天室目前沒有執行中的任務。',
     stopped: (queued: number) =>

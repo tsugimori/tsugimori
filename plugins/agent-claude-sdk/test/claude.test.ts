@@ -9,6 +9,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { AgentWebContractFixture } from '@tsugimori/plugin-sdk/contract-test';
 
+import { AgentFailure } from '@tsugimori/plugin-sdk';
 import {
   agentWebFetchFixture,
   agentWebSearchSample,
@@ -86,6 +87,112 @@ const toolResult = frame({
   type: 'user',
   parent_tool_use_id: null,
   message: { content: [{ type: 'tool_result', tool_use_id: 'read' }] },
+});
+
+const refusalDetails = {
+  category: 'reasoning_extraction',
+  explanation: 'Claude declined to share private reasoning.',
+  model: 'refusal-model',
+  requestId: 'req_refusal',
+};
+
+for (const [source, refusal] of [
+  [
+    'system message',
+    frame({
+      type: 'system',
+      subtype: 'model_refusal_no_fallback',
+      api_refusal_category: refusalDetails.category,
+      api_refusal_explanation: refusalDetails.explanation,
+      original_model: refusalDetails.model,
+      request_id: refusalDetails.requestId,
+    }),
+  ],
+  ...['stop reason', 'stop details'].map(
+    (source) =>
+      [
+        source,
+        frame({
+          type: 'assistant',
+          parent_tool_use_id: null,
+          error: 'unknown',
+          request_id: refusalDetails.requestId,
+          message: {
+            content: [{ type: 'text', text: 'Refused content' }],
+            model: refusalDetails.model,
+            stop_reason: source === 'stop reason' ? 'refusal' : null,
+            stop_details: {
+              ...(source === 'stop details' && { type: 'refusal' }),
+              category: refusalDetails.category,
+              explanation: refusalDetails.explanation,
+            },
+          },
+        }),
+      ] as const,
+  ),
+] as const) {
+  test(`Claude fails after partial text on a refusal ${source}`, async () => {
+    const agent = new ClaudeAgent(
+      {
+        async *query() {
+          yield assistant('Partial text');
+          yield refusal;
+          yield success;
+        },
+      },
+      'claude',
+      null,
+    );
+    const events = agent.run(request(tmpdir()), io)[Symbol.asyncIterator]();
+    assert.deepEqual((await events.next()).value, {
+      type: 'sessionId',
+      sessionId: 'claude-native',
+    });
+    assert.deepEqual((await events.next()).value, {
+      type: 'text.delta',
+      text: 'Partial text',
+    });
+    await assert.rejects(events.next(), (error: unknown) => {
+      assert.ok(error instanceof AgentFailure);
+      assert.equal(error.code, 'refusal');
+      assert.deepEqual(error.details, refusalDetails);
+      return true;
+    });
+    assert.equal((await events.next()).done, true);
+  });
+}
+
+test('Claude reports the synthetic API error text and request ID', async () => {
+  const agent = new ClaudeAgent(
+    {
+      async *query() {
+        yield frame({
+          type: 'assistant',
+          parent_tool_use_id: null,
+          error: 'invalid_request',
+          isApiErrorMessage: true,
+          request_id: 'req_invalid',
+          message: {
+            content: [
+              { type: 'text', text: 'API Error: the request was invalid.' },
+            ],
+          },
+        });
+      },
+    },
+    'claude',
+    null,
+  );
+  await assert.rejects(
+    collect(agent.run(request(tmpdir()), io)),
+    (error: unknown) => {
+      assert.ok(error instanceof AgentFailure);
+      assert.equal(error.code, 'invalid_request');
+      assert.match(error.message, /API Error: the request was invalid\./);
+      assert.equal(error.details.requestId, 'req_invalid');
+      return true;
+    },
+  );
 });
 
 test(

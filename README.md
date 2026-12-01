@@ -171,11 +171,13 @@ sticker catalog.
 | `/cancel`                                             | Owner or setup initiator with a `/cancel` grant | Cancels guided setup or a pending removal.                                                                  |
 | `/previews`                                           | Owner or granted operator                       | Lists open previews on this adapter.                                                                        |
 | `/preview close <id>`                                 | Owner or granted operator                       | Closes a preview on this adapter.                                                                           |
-| `/trigger [always\|mention]`                          | Owner or granted operator                       | Shows or sets the group’s trigger mode.                                                                     |
+| `/trigger [always\|mention\|off]`                     | Owner or granted operator                       | Shows or sets the group’s trigger mode.                                                                     |
 | `/webhook [check\|setup]`                             | Owner or granted operator                       | Shows or verifies ingress. Setup requires the owner.                                                        |
 | `/operator add`, `/operator remove`, `/operator list` | Owner                                           | Manages and lists per-chat and global operator grants.                                                      |
 
 On Telegram, tapping through command menus such as `/model` updates the same message, including when you tap **Previous** or **Next**. On LINE, each page or submenu arrives in a new quick-reply message.
+
+Use `/trigger off` to pause message-triggered tasks in a group, including mentions and replies to the bot. The gateway still records messages for history and summaries. Slash commands, scheduled deliveries, and approval follow-ups still work, and running or queued tasks finish normally. Use `/trigger mention` to restore mention and reply triggers, or `/trigger always` to let eligible messages trigger without mentioning the bot.
 
 Use `/model <agentId>` to list a provider's models, or `/model <agentId> <model>` to select both directly. With one argument, configured agent IDs take precedence over model names. Use `/model <model>` for other model names on the current provider. `/model <agentId> default` uses that provider's default model. `/model default` clears both chat overrides and restores the configured route. Switching providers starts a fresh session and reports any incompatible thinking or fast overrides it clears.
 

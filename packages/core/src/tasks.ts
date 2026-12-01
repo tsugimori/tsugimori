@@ -37,6 +37,7 @@ import type { Tracer } from '@tsugimori/trace';
 import { approvalCallbackId } from '@tsugimori/auth';
 import { messageContext } from '@tsugimori/context';
 import {
+  AgentFailure,
   isStableInstruction,
   pendingApprovalResult,
   ToolFailure,
@@ -359,10 +360,20 @@ export class Tasks {
   }
 
   resetSession(chat: ChatRef, incognitoId: number | null) {
-    const { store, trace } = this.#deps;
-    chat = store.resolveChat(chat);
+    chat = this.#deps.store.resolveChat(chat);
     const key = chatKey(chat);
     if (this.#queues.has(key)) return false;
+    this.#clearSession(chat, incognitoId);
+    return true;
+  }
+
+  #clearSession(
+    chat: ChatRef,
+    incognitoId?: number | null,
+    refusalTaskId?: string,
+  ) {
+    const { store, trace } = this.#deps;
+    chat = store.resolveChat(chat);
     const agentId = store.getChat(chat)?.sessionAgentId;
     const session = agentId ? store.getSession(chat, agentId) : undefined;
     store.clearSession(chat, incognitoId);
@@ -376,8 +387,8 @@ export class Tasks {
             session.sessionId,
           )
         : null,
+      ...(refusalTaskId && { reason: 'refusal', taskId: refusalTaskId }),
     });
-    return true;
   }
 
   dispatch(
@@ -888,7 +899,7 @@ export class Tasks {
                 owner,
                 allowlisted,
                 adapter.capabilities.ownerReplyTriggers,
-                message.chatKind !== 'dm' && current?.triggerMode === 'always',
+                input.triggerMode,
               )
       ) {
         finish('cancelled');
@@ -1091,7 +1102,8 @@ export class Tasks {
           workdir: result.workdir,
         });
     } catch (error) {
-      this.#restartIfEdited(work);
+      const refused = error instanceof AgentFailure && error.code === 'refusal';
+      if (!refused) this.#restartIfEdited(work);
       if (work.rerunRequested) return { kind: 'cancelled' };
       const stage = work.progress.stage;
       outcome.kind =
@@ -1114,19 +1126,24 @@ export class Tasks {
         !input.scheduled &&
         !work.stopExec &&
         sameIncognitoWindow()
-      )
-        store.clearSession(work.chat);
+      ) {
+        if (refused) {
+          work.sessionId = undefined;
+          this.#clearSession(work.chat, undefined, id);
+        } else store.clearSession(work.chat);
+      }
       if (!delivered && !work.stopExec && !(error instanceof DeliveryError))
         finish(abort.signal.aborted ? 'cancelled' : 'failed');
       if (!abort.signal.aborted || error instanceof DeliveryError) {
+        const { code, message, ...details } = outcome.error;
+        const showDetails = runtime.config.web?.toolDetails?.enabled !== false;
         this.#deps.trace.record(
           'task.failed',
           {
             taskId: id,
-            error:
-              runtime.config.web?.toolDetails?.enabled === false
-                ? null
-                : outcome.error.message,
+            error: showDetails ? message : null,
+            ...(showDetails &&
+              error instanceof AgentFailure && { code, ...details }),
           },
           0,
           'error',
@@ -1135,8 +1152,12 @@ export class Tasks {
           level: 'error',
           event: 'task.failed',
           taskId: id,
-          error: describeError(error, redactor),
+          error:
+            error instanceof AgentFailure
+              ? message
+              : describeError(error, redactor),
         });
+        if (refused) await this.#notifyTaskFailure(work);
       }
     } finally {
       work.deliveredSourceRevision = undefined;
@@ -1165,6 +1186,34 @@ export class Tasks {
       work.acceptsSupplements = false;
     }
     return outcome;
+  }
+
+  async #notifyTaskFailure(work: Work) {
+    const { log, outbound, runtime } = this.#deps;
+    const { adapter, input, abort, id } = work;
+    work.acceptsSupplements = false;
+    work.deliveredSourceRevision = undefined;
+    work.progressMessage?.stopUpdates();
+    const message = reply(
+      input.message,
+      systemMessages(runtime.config.locale).taskFailed,
+    );
+    if (input.scheduled) message.replyTo = undefined;
+    try {
+      await outbound.send(adapter, message, {
+        ...this.#deliveryOptions(work, abort.signal),
+        intermediate: true,
+        onDelivery: (ids, error) => this.#recordDelivery(work, ids, error),
+        onParts: (parts) => work.recorder?.deliveredParts(parts, true),
+      });
+    } catch {
+      if (!abort.signal.aborted)
+        log({
+          level: 'warn',
+          event: 'outbound.failure_notice_failed',
+          taskId: id,
+        });
+    }
   }
 
   #closeProgress(work: Work) {
@@ -1707,6 +1756,10 @@ export class Tasks {
     const endContext = recorder.timing('contextMs');
     const assembled = await trace
       .span('context.assembled', attrs, async () => {
+        const triggerMode =
+          input.triggerMode === undefined
+            ? store.getChat(chat)?.triggerMode
+            : input.triggerMode;
         const contextRequest: ContextRequest = {
           ...chat,
           botIdentity: adapter.botIdentity,
@@ -1719,8 +1772,7 @@ export class Tasks {
             : this.#deps.operatorGrants(chat, task.principal.userId),
           recentMessages: runtime.config.context.recentMessages,
           readsEveryMessage:
-            input.message.chatKind !== 'dm' &&
-            store.getChat(chat)?.triggerMode === 'always',
+            input.message.chatKind !== 'dm' && triggerMode === 'always',
           throughSeq: input.seq,
           ...(ephemeral && { history: 'none' }),
           incognitoId,

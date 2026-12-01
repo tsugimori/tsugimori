@@ -20,6 +20,7 @@ import type { ScheduleRecord } from '@tsugimori/storage';
 
 import { Auth } from '@tsugimori/auth';
 import {
+  AgentFailure,
   isStableInstruction,
   namedCredentialStore,
   renderContextLine,
@@ -872,7 +873,7 @@ test('/btw uses a fresh session without a parent or fork support', async (t) => 
         sessionId: request.ephemeral ? 'one-off' : 'ongoing',
       };
       if (request.context.at(-1)?.content === 'Fail here')
-        throw new Error('One-off failure');
+        throw new AgentFailure('refusal', 'One-off refusal');
       yield { type: 'text.final', text: 'reply' };
     },
   );
@@ -921,6 +922,8 @@ test('/btw uses a fresh session without a parent or fork support', async (t) => 
     'failed',
   );
   assert.deepEqual(store.getSession(chat, 'test'), original);
+  assert.equal(platform.sent.at(-1)?.text, 'The task could not be completed.');
+  assert.ok(!trace.recent.some(({ name }) => name === 'session.reset'));
 
   await platform.emit(inbound('resume', 'Resume the conversation'));
   await gateway.idle();
@@ -6072,14 +6075,17 @@ test(
     );
     const [approval] = f.store.listApprovals();
     assert.ok(approval?.promptMessageId);
+    await f.platform.emit(inbound('disable-trigger', '/trigger off', group));
     await f.configure(false);
-    await until(t, () =>
-      f.logs.some(({ event }) => event === 'config.reloaded'),
-    );
+    await until(t, () => f.agentStops === 1);
     const replyTo = approval.promptMessageId;
     assert.equal(f.store.getApproval(approval.id)?.status, 'pending');
     await f.platform.emit(
-      inbound('tool-yes', 'yes', { ...group, replyTo: { id: replyTo } }),
+      inbound('tool-yes', 'yes', {
+        ...group,
+        repliesToBot: true,
+        replyTo: { id: replyTo },
+      }),
     );
     await f.platform.emit(
       inbound('tool-yes-again', 'yes', { ...group, replyTo: { id: replyTo } }),
@@ -6089,6 +6095,7 @@ test(
     ]);
     assert.equal(f.platform.sent.at(-1)?.text, 'The action is complete.');
     assert.equal(f.platform.sent.at(-1)?.replyTo, 'use-tool');
+    assert.equal(f.store.getChat(chat)?.triggerMode, 'off');
   },
 );
 
@@ -9166,6 +9173,124 @@ test('failed agent run records the same short redacted error as the task outcome
   );
 });
 
+test('a refusal discards the final reply, cleans up progress, and resets the main session', async (t) => {
+  const requests: AgentRequest[] = [];
+  const deleted: string[] = [];
+  const details = {
+    category: 'reasoning_extraction',
+    explanation: 'Claude declined to share private reasoning.',
+    model: 'refusal-model',
+    requestId: 'req_refusal',
+  };
+  const f = await fixture(t, async function* (request) {
+    requests.push(request);
+    yield {
+      type: 'sessionId',
+      sessionId: requests.length === 3 ? 'next' : 'current',
+    };
+    if (requests.length === 2) {
+      await request.tools
+        .find(({ name }) => name === 'send.progress')!
+        .run({ text: 'Working' });
+      await request.tools
+        .find(({ name }) => name === 'send.message')!
+        .run({ text: 'Already delivered' });
+      yield { type: 'text.delta', text: 'Partial answer' };
+      throw new AgentFailure('refusal', 'Claude refused the request', details);
+    }
+    yield { type: 'text.final', text: 'Answer' };
+  });
+  f.platform.platform.editMessage = async () => assert.fail('unexpected edit');
+  f.platform.platform.deleteMessage = async ({ messageId }) => {
+    deleted.push(messageId);
+  };
+  await f.platform.emit(inbound('initial', 'Start a session'));
+  await f.gateway.idle();
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'current');
+
+  await f.platform.emit(inbound('refused', 'Refused question'));
+  await f.gateway.idle();
+  assert.equal(requests[1]?.resumeSessionId, 'current');
+  assert.equal(f.store.getSession(chat, 'test'), undefined);
+  assert.deepEqual(
+    f.platform.sent
+      .filter(({ replyTo }) => replyTo === 'refused')
+      .map(({ text }) => text),
+    ['Working', 'Already delivered', 'The task could not be completed.'],
+  );
+  assert.deepEqual(deleted, ['bot-2']);
+  const task = f.store
+    .listChatTasks(chat)
+    .find(({ sourceMessageId }) => sourceMessageId === 'refused')!;
+  const record = await f.gateway.admin.task(task.id);
+  assert.equal(record?.task.status, 'failed');
+  assert.equal(record?.outcome?.kind, 'failed');
+  assert.equal(record?.output, null);
+  assert.deepEqual(record?.events.find(({ kind }) => kind === 'error')?.data, {
+    ...details,
+    code: 'refusal',
+    message: 'Error: Claude refused the request',
+    stage: 'agent',
+  });
+  assert.deepEqual(
+    f.trace.recent.find(({ name }) => name === 'session.reset')?.attrs,
+    {
+      ...chat,
+      reason: 'refusal',
+      sessionScope: sessionScope(chat, 'test', 'first', 'current'),
+      taskId: task.id,
+    },
+  );
+  const failureTrace = f.trace.recent.find(
+    ({ name }) => name === 'task.failed',
+  );
+  assert.equal(failureTrace?.attrs.category, details.category);
+  assert.equal(failureTrace?.attrs.explanation, details.explanation);
+  assert.equal(failureTrace?.attrs.requestId, details.requestId);
+  assert.equal(failureTrace?.attrs.model, details.model);
+
+  await f.platform.emit(inbound('next', 'Ask a new question'));
+  await f.gateway.idle();
+  assert.equal(requests[2]?.resumeSessionId, undefined);
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'next');
+});
+
+test('assistant API errors record redacted details and drop the main session', async (t) => {
+  const { gateway, platform, store } = await fixture(
+    t,
+    async function* (request) {
+      yield { type: 'sessionId', sessionId: 'private-session' };
+      if (request.resumeSessionId)
+        throw new AgentFailure(
+          'invalid_request',
+          'API Error: Invalid request.\nRejected private-session with secret=fixture-secret.',
+          { requestId: 'req_invalid' },
+        );
+      yield { type: 'text.final', text: 'Answer' };
+    },
+  );
+  await platform.emit(inbound('initial', 'Start a session'));
+  await gateway.idle();
+  const original = store.getSession(chat, 'test');
+  assert.ok(original);
+  await platform.emit(inbound('invalid', 'Invalid question'));
+  await gateway.idle();
+
+  const task = store
+    .listChatTasks(chat)
+    .find(({ sourceMessageId }) => sourceMessageId === 'invalid')!;
+  const record = await gateway.admin.task(task.id);
+  assert.equal(record?.task.status, 'failed');
+  assert.deepEqual(record?.events.find(({ kind }) => kind === 'error')?.data, {
+    code: 'invalid_request',
+    message:
+      'Error: API Error: Invalid request. Rejected [redacted session] with secret=[redacted]',
+    requestId: 'req_invalid',
+    stage: 'agent',
+  });
+  assert.equal(store.getSession(chat, 'test'), undefined);
+});
+
 test('stores trigger reasons for skipped messages, duplicates, deletions and commands without private raw data', async (t) => {
   const f = await fixture(t, async function* () {});
   const dm = inbound('normal', 'text');
@@ -9375,6 +9500,203 @@ test(
     await f.gateway.idle();
     assert.equal(f.store.getChat(chat)?.triggerMode, null);
     assert.equal(f.store.listChatTasks(chat).length, 2);
+  },
+);
+
+test(
+  '/trigger off stores mentions and replies, preserves queued work, and can be switched back',
+  { timeout: 5_000 },
+  async (t) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const inputs: (string | undefined)[] = [];
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* (request) {
+        const input = request.context.at(-1)?.content;
+        inputs.push(input);
+        if (input === 'First question') {
+          entered.resolve();
+          await release.promise;
+        }
+        yield { type: 'text.final', text: 'Answer' };
+      },
+    );
+    const group = { chatKind: 'group' } as const;
+    const member = { ...group, userId: 'member' };
+    await platform.emit(inbound('allow-off', '/allow', group));
+    await platform.emit(inbound('enable-always', '/trigger always', group));
+    await platform.emit(inbound('first', 'First question', member));
+    try {
+      await entered.promise;
+      await platform.emit(inbound('queued', 'Queued question', member));
+      assert.equal(
+        store
+          .listChatTasks(chat)
+          .find(({ sourceMessageId }) => sourceMessageId === 'queued')?.status,
+        'queued',
+      );
+      await platform.emit(inbound('trigger-menu', '/trigger', group));
+      const menu = platform.sent.at(-1)!;
+      assert.match(menu.text, /^Trigger: always\b/);
+      assert.deepEqual(
+        menu.buttons?.map(({ label }) => label),
+        ['always', 'mention', 'off'],
+      );
+      await platform.emit({
+        type: 'callback',
+        callbackId: menu.buttons![2]!.id,
+        chatId: menu.chatId,
+        messageId: menu.messageId,
+        userId: 'owner',
+      });
+      assert.equal(store.getChat(chat)?.triggerMode, 'off');
+      assert.match(
+        platform.feedback.at(-1)?.decisionText ?? '',
+        /Group messages no longer start agent tasks/,
+      );
+      await platform.emit(inbound('off-menu', '/trigger', group));
+      assert.match(platform.sent.at(-1)?.text ?? '', /^Trigger: off\b/);
+
+      await platform.emit(
+        inbound('blocked-mention', 'Mention while off', {
+          ...member,
+          mentionsBot: true,
+        }),
+      );
+      await platform.emit(
+        inbound('blocked-reply', 'Reply while off', {
+          ...member,
+          repliesToBot: true,
+          replyTo: { id: menu.messageId },
+        }),
+      );
+      assert.equal(
+        store.getMessage(chat, 'blocked-mention')?.text,
+        'Mention while off',
+      );
+      assert.equal(
+        store.getMessage(chat, 'blocked-reply')?.text,
+        'Reply while off',
+      );
+      for (const messageId of ['blocked-mention', 'blocked-reply']) {
+        const decision = gateway.admin
+          .chat(chat)
+          ?.messages.find(
+            ({ trigger }) => trigger?.messageId === messageId,
+          )?.trigger;
+        assert.equal(decision?.reason, 'off');
+        assert.equal(decision?.triggered, false);
+      }
+      assert.equal(store.listChatTasks(chat).length, 2);
+    } finally {
+      release.resolve();
+    }
+    await gateway.idle();
+    assert.deepEqual(inputs, ['First question', 'Queued question']);
+    assert.deepEqual(
+      store.listChatTasks(chat).map(({ status }) => status),
+      ['sent', 'sent'],
+    );
+
+    await platform.emit(inbound('restore-mention', '/trigger mention', group));
+    assert.equal(store.getChat(chat)?.triggerMode, null);
+    await platform.emit(inbound('still-quiet', 'Unaddressed message', member));
+    await platform.emit(
+      inbound('mention', 'Mention after restoring', {
+        ...member,
+        mentionsBot: true,
+      }),
+    );
+    await gateway.idle();
+    assert.deepEqual(inputs, [
+      'First question',
+      'Queued question',
+      'Mention after restoring',
+    ]);
+  },
+);
+
+test(
+  'scheduled messages and agent tasks deliver with group triggering off',
+  { timeout: 5_000 },
+  async (t) => {
+    let now = Date.now();
+    const at = now + 60_000;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { gateway, platform, store, trace } = await fixture(
+      t,
+      async function* (request) {
+        assert.equal(
+          request.context.findLast(({ source }) => source === 'message')
+            ?.content,
+          '[Scheduled task] Send a report',
+        );
+        yield { type: 'text.final', text: 'Scheduled report' };
+      },
+      true,
+      { locale: 'zh-TW' },
+    );
+    const group = { chatKind: 'group' } as const;
+    await platform.emit(inbound('turn-off', '/trigger off', group));
+    assert.match(
+      platform.sent.at(-1)?.text ?? '',
+      /群組訊息不再觸發代理程式任務/,
+    );
+    await platform.emit(inbound('show-off', '/trigger', group));
+    assert.match(platform.sent.at(-1)?.text ?? '', /觸發：off/);
+    const base: Omit<ScheduleRecord, 'id' | 'action'> = {
+      ...chat,
+      address: { chatId: chat.chatId },
+      target: { chatId: chat.chatId },
+      trigger: { kind: 'once', at },
+      nextDueAt: at,
+      status: 'active',
+      timezone: 'UTC',
+      missed: 'latest',
+      createdBy: 'owner',
+      deliveryApprovedBy: null,
+      mentions: [],
+    };
+    assert.ok(
+      store.createSchedule(
+        {
+          ...base,
+          id: 'off-reminder',
+          action: { kind: 'message', text: 'Scheduled reminder' },
+        },
+        Infinity,
+      ),
+    );
+    assert.ok(
+      store.createSchedule(
+        {
+          ...base,
+          id: 'off-report',
+          action: { kind: 'agent', prompt: 'Send a report' },
+        },
+        Infinity,
+      ),
+    );
+    now = at;
+    t.mock.timers.tick(1_000);
+    await until(
+      t,
+      () =>
+        trace.recent.filter(({ name }) => name === 'schedule.fire').length ===
+        2,
+    );
+    await gateway.idle();
+    for (const expected of ['Scheduled reminder', 'Scheduled report'])
+      assert.ok(
+        platform.sent.some(({ text }) => text === expected),
+        expected,
+      );
+    assert.equal(store.getChat(chat)?.triggerMode, 'off');
+    const [task] = store.listChatTasks(chat);
+    assert.equal(task?.status, 'sent');
+    assert.equal(store.triggerForTask(task!)?.reason, 'scheduled');
   },
 );
 
@@ -11400,7 +11722,7 @@ test('subcommand usage travels through outbound Markdown while the help menu sta
   const { platform } = await fixture(t, async function* () {}, false);
   const commands = [
     ['/operator help', ['/operator add', '/operator remove', '/operator list']],
-    ['/trigger unknown', ['/trigger [always|mention]']],
+    ['/trigger unknown', ['/trigger [always|mention|off]']],
     ['/login', ['/login <id>']],
     ['/preview unknown', ['/preview close <id>']],
     ['/webhook unknown', ['/webhook setup', '/webhook check']],
@@ -11438,6 +11760,10 @@ test('subcommand usage travels through outbound Markdown while the help menu sta
     platform.sent.at(-1)?.text ?? '',
     /^\/operator · Manage operator grants$/m,
   );
+  assert.match(
+    platform.sent.at(-1)?.text ?? '',
+    /^\/trigger · .*\(always, mention, off\)$/m,
+  );
 });
 
 test('operators can set trigger and stop in scope while their messages retain member trust', async (t) => {
@@ -11455,7 +11781,7 @@ test('operators can set trigger and stop in scope while their messages retain me
     inbound('grant', '/operator add alice /trigger /stop schedules', group),
   );
   await f.platform.emit(
-    inbound('trigger-other', '/trigger always', {
+    inbound('trigger-other', '/trigger off', {
       ...operator,
       chatId: 'other',
     }),
@@ -11464,6 +11790,8 @@ test('operators can set trigger and stop in scope while their messages retain me
     f.store.getChat({ ...chat, chatId: 'other' })?.triggerMode ?? null,
     null,
   );
+  await f.platform.emit(inbound('trigger-off', '/trigger off', operator));
+  assert.equal(f.store.getChat(chat)?.triggerMode, 'off');
   await f.platform.emit(inbound('trigger-room', '/trigger always', operator));
   assert.equal(f.store.getChat(chat)?.triggerMode, 'always');
   const before = f.platform.sent.length;

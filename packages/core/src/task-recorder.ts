@@ -1,5 +1,6 @@
 import type { AssembledEntry } from '@tsugimori/context';
 import type {
+  AgentFailureDetails,
   ContextBlock,
   SendPart,
   TaskAgent,
@@ -12,7 +13,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
 
-import { noReplyReason } from '@tsugimori/plugin-sdk';
+import { AgentFailure, noReplyReason } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
@@ -371,13 +372,18 @@ export class TaskRecorder {
       );
   }
 
-  errorMessage(error: unknown) {
+  #redactError(text: string, singleLine: boolean) {
     const { sessionId, previousSessionId } = this.#refs.session;
-    return describeTaskError(error, (text) => {
-      for (const id of [sessionId, previousSessionId, this.#ephemeralSessionId])
-        if (id) text = text.replaceAll(id, '[redacted session]');
-      return this.#deps.redact(text);
-    });
+    for (const id of [sessionId, previousSessionId, this.#ephemeralSessionId])
+      if (id) text = text.replaceAll(id, '[redacted session]');
+    const redacted = this.#deps.redact(text);
+    return singleLine ? redacted.replace(/\s+/gu, ' ').trim() : redacted;
+  }
+
+  errorMessage(error: unknown) {
+    return describeTaskError(error, (text) =>
+      this.#redactError(text, error instanceof AgentFailure),
+    );
   }
 
   error(error: unknown, stage: OutcomeError['stage']): OutcomeError {
@@ -387,7 +393,22 @@ export class TaskRecorder {
           ? error.code
           : error.name
         : 'Error';
+    const details: AgentFailureDetails = {};
+    if (error instanceof AgentFailure)
+      for (const key of [
+        'category',
+        'explanation',
+        'model',
+        'requestId',
+      ] as const) {
+        const value = error.details[key];
+        if (value)
+          details[key] = describeTaskError(value, (text) =>
+            this.#redactError(text, true),
+          );
+      }
     const data = {
+      ...details,
       code: this.#deps.redact(code).slice(0, 100),
       message: this.errorMessage(error),
       stage,

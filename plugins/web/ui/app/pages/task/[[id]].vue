@@ -489,6 +489,19 @@ useHead({
               <p v-else-if="event.kind === 'error'" class="error-text">
                 <strong>{{ event.data.stage }} · {{ event.data.code }}</strong>
                 · {{ event.data.message }}
+                <template v-if="event.data.category">
+                  <br />{{ t('Category', '類別') }} · {{ event.data.category }}
+                </template>
+                <template v-if="event.data.explanation">
+                  <br />{{ event.data.explanation }}
+                </template>
+                <template v-if="event.data.requestId">
+                  <br />{{ t('Request ID', '請求 ID') }} ·
+                  <code>{{ event.data.requestId }}</code>
+                </template>
+                <template v-if="event.data.model">
+                  <br />{{ t('Model', '模型') }} · {{ event.data.model }}
+                </template>
               </p>
             </li>
             <li v-if="data.outcome?.delivery" class="execution-event">

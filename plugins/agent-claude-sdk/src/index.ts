@@ -22,6 +22,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import {
+  AgentFailure,
   agentWebPolicy,
   chatConfigDirectory,
   defaultCompactAt,
@@ -722,6 +723,8 @@ export class ClaudeAgent implements AgentConnector {
         session(sessionId);
         yield { type: 'sessionId', sessionId };
       }
+      const failure = claudeFailure(event, model);
+      if (failure) throw failure;
       if (event.type === 'stream_event' && event.parent_tool_use_id === null) {
         const { event: part } = event;
         if (part.type === 'message_start') {
@@ -778,8 +781,6 @@ export class ClaudeAgent implements AgentConnector {
           }
         }
       } else if (event.type === 'assistant') {
-        if (event.error)
-          throw new Error(`Claude assistant failed (${event.error})`);
         if (
           event.parent_tool_use_id === null &&
           streamedContext === undefined
@@ -925,6 +926,45 @@ export class ClaudeAgent implements AgentConnector {
     };
     const text = turn.final(result.result);
     if (text) yield { type: 'text.final', text };
+  }
+}
+
+function claudeFailure(event: SDKMessage, model?: string) {
+  if (
+    event.type === 'system' &&
+    event.subtype === 'model_refusal_no_fallback'
+  ) {
+    return new AgentFailure('refusal', 'Claude refused the request', {
+      category: event.api_refusal_category ?? undefined,
+      explanation: event.api_refusal_explanation ?? undefined,
+      model: event.original_model || model,
+      requestId: event.request_id ?? undefined,
+    });
+  }
+  if (event.type !== 'assistant') return;
+  const { content, stop_details: details, stop_reason: reason } = event.message;
+  if (reason === 'refusal' || details?.type === 'refusal') {
+    return new AgentFailure('refusal', 'Claude refused the request', {
+      category: details?.category ?? undefined,
+      explanation: details?.explanation ?? undefined,
+      model: event.message.model || model,
+      requestId: event.request_id,
+    });
+  }
+  if (event.error) {
+    const text = content
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join(' ')
+      .trim();
+    // Synthetic SDK API errors carry their prose in assistant text blocks.
+    const summary = `Claude assistant failed (${event.error})`;
+    return new AgentFailure(
+      event.error,
+      text ? `${summary}: ${text}` : summary,
+      {
+        requestId: event.request_id,
+      },
+    );
   }
 }
 

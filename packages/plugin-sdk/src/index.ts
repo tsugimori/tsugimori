@@ -838,6 +838,29 @@ export function nativeCompactionLimit(
   return Math.min(limit, contextWindow ?? Number.MAX_SAFE_INTEGER);
 }
 
+export interface AgentFailureDetails {
+  category?: string;
+  /** Provider prose for display only. */
+  explanation?: string;
+  model?: string;
+  requestId?: string;
+}
+
+export class AgentFailure extends Error {
+  readonly code: string;
+  readonly details: AgentFailureDetails;
+
+  constructor(
+    code: string,
+    message: string,
+    details: AgentFailureDetails = {},
+  ) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
 export type AgentEvent =
   // Only visible reasoning text and provider-supplied summaries.
   | { text: string; type: 'reasoning' }

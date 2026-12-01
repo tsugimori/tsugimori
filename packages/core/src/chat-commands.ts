@@ -76,8 +76,8 @@ const descriptions = {
     'zh-TW': '查看或設定推理強度（default 還原）',
   },
   trigger: {
-    en: 'Choose when the bot replies in this group (always or mention)',
-    'zh-TW': '設定機器人在此群組何時回應（always 或 mention）',
+    en: 'Show or set group message triggers (always, mention, off)',
+    'zh-TW': '查看或設定群組訊息觸發模式（always、mention、off）',
   },
   webhook: {
     en: 'Configure or check webhook ingress',

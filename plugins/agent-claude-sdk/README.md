@@ -64,6 +64,10 @@ Usage events now include cache reads and writes in `inputTokens`. Earlier releas
 
 Claude reports the active model and reasoning effort from the SDK initialization message through the `model` event. It emits `reasoning` events for visible thinking text supplied by the SDK.
 
+When Claude reports a safeguard refusal, the gateway fails the task, discards the buffered reply, and sends a failure notice. It clears the active session for a regular chat turn so the next message starts a fresh session. Side questions, one-off questions, and schedules keep the main session. The gateway removes any progress message on failure. Previously sent messages remain visible.
+
+The task console records the refusal category, explanation, request ID, and model when the SDK supplies them. A main-session reset adds a `session.reset` trace with reason `refusal`. For other SDK assistant errors, the console records the error code, redacted API error text, and request ID when available. Other failed agent runs on a regular chat turn also clear the chat session, as before.
+
 ## Compaction
 
 After a completed turn reports a context above `compactAt`, the connector queues a background `/compact`. Further turns on that session wait for it. The owner can also use `/compact` to request compaction for the current session. The gateway records native, manual, and post-turn compaction and records before/after token counts when supplied.

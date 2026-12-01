@@ -4,6 +4,7 @@ import type {
   InboundMessage,
   OutboundMessage,
 } from '@tsugimori/plugin-sdk';
+import type { TriggerMode } from '@tsugimori/storage';
 
 export interface TaskInput {
   commandAuthorized?(): boolean;
@@ -24,6 +25,8 @@ export interface TaskInput {
   };
   seq: number;
   sessionCommand?: { mode: 'ask' | 'btw'; prompt: string };
+  /** Trigger mode when an ordinary message was admitted. */
+  triggerMode?: TriggerMode | null;
 }
 
 export interface PendingContext {

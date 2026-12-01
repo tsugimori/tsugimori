@@ -1,4 +1,5 @@
 import type {
+  AgentFailureDetails,
   ChatRef,
   ContextBlock,
   ResourcePattern,
@@ -174,6 +175,7 @@ export type TriggerReason =
   | 'mention'
   | 'reply-to-bot'
   | 'always'
+  | 'off'
   | 'command'
   | 'scheduled'
   | 'not-addressed'
@@ -246,7 +248,7 @@ export interface TaskOutcome {
     adapterId: string;
     parts: { error?: string; messageId?: string; ok: boolean }[];
   };
-  error?: {
+  error?: AgentFailureDetails & {
     code: string;
     message: string;
     stage: 'queue' | 'context' | 'agent' | 'delivery' | 'record' | 'other';

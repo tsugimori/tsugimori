@@ -116,6 +116,7 @@ import { ToolDetails } from './tool-details.ts';
 import {
   shouldTrigger as decideTrigger,
   canTrigger as shouldTrigger,
+  triggerModes,
 } from './trigger.ts';
 import { Webhooks } from './webhooks.ts';
 
@@ -1492,18 +1493,21 @@ export class Gateway {
         incognitoThreadId,
       )[0]?.seq !== stored.seq;
     const allowlisted = this.#auth.isAllowlisted(chat);
-    const always =
-      event.chatKind !== 'dm' &&
-      store.getChat(store.resolveChat(chat))?.triggerMode === 'always';
+    const getTriggerMode = () =>
+      event.chatKind === 'dm'
+        ? null
+        : (store.getChat(store.resolveChat(chat))?.triggerMode ?? null);
+    const triggerMode = getTriggerMode();
     const { triggered, reason } =
-      (event.chatKind === 'dm' || always) && isPriorAlbumItem()
+      (event.chatKind === 'dm' || triggerMode === 'always') &&
+      isPriorAlbumItem()
         ? { triggered: false, reason: 'not-addressed' as const }
         : decideTrigger(
             event,
             owner,
             allowlisted,
             adapter.capabilities.ownerReplyTriggers,
-            always,
+            triggerMode,
           );
     if (
       !triggered &&
@@ -1533,6 +1537,11 @@ export class Gateway {
       triggered,
       reason,
     });
+    // A command can disable triggering while a plugin hook is running.
+    if (triggered && getTriggerMode() === 'off') {
+      recordDecision('off', false, stored.seq);
+      return;
+    }
     const joined =
       triggered && reason === 'always' && incognitoThreadId === undefined
         ? this.#tasks.collectContext(
@@ -1559,7 +1568,13 @@ export class Gateway {
         this.#tasks.dispatch(
           adapter,
           chat,
-          { message, seq: stored.seq, incognitoThreadId, receivedAt: at },
+          {
+            message,
+            seq: stored.seq,
+            incognitoThreadId,
+            receivedAt: at,
+            triggerMode,
+          },
           (taskId) => recordDecision(reason, triggered, stored.seq, taskId),
         ),
       );
@@ -3077,21 +3092,15 @@ export class Gateway {
           break;
         }
         const target = store.resolveChat(chat);
-        if (args === 'always' || args === 'mention') {
-          store.setTriggerMode(target, args === 'always' ? 'always' : null);
-          await send(m.trigger[args]);
+        const mode = triggerModes.find((value) => value === args);
+        if (mode) {
+          store.setTriggerMode(target, mode === 'mention' ? null : mode);
+          await send(m.trigger[mode]);
         } else if (args) await send(m.trigger.usage);
         else
           await send(
-            m.trigger.current(
-              store.getChat(target)?.triggerMode === 'always'
-                ? 'always'
-                : 'mention',
-            ),
-            [
-              { label: 'always', value: 'always' },
-              { label: 'mention', value: 'mention' },
-            ],
+            m.trigger.current[store.getChat(target)?.triggerMode ?? 'mention'],
+            triggerModes.map((value) => ({ label: value, value })),
           );
         break;
       }

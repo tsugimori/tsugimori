@@ -32,11 +32,11 @@ export interface ChatRecord extends ChatRef {
   sessionAgentId?: string | null;
   thinking: string | null;
   title: string | null;
-  /** `always` lets eligible group messages trigger without a mention. */
+  /** Group trigger mode. `null` means mention mode. */
   triggerMode?: TriggerMode | null;
 }
 
-export type TriggerMode = 'always';
+export type TriggerMode = 'always' | 'off';
 
 export type ChatRoute = Partial<
   Pick<ChatRecord, 'agentId' | 'model' | 'serviceTier' | 'thinking'>
