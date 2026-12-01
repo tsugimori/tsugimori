@@ -43,6 +43,11 @@ export interface SetupIO {
   secretInput?: 'terminal';
   show(text: string, options?: { code?: string }): Promise<void>;
   signal: AbortSignal;
+  /**
+   * Show the setup plan or the current step line. Chat setup keeps both in one
+   * edited message; without this method they are shown like other text.
+   */
+  status?(text: string, kind: 'plan' | 'step'): Promise<void>;
   waitForAttach?(id: string): Promise<void>;
   waitForDetach?(id: string, category: 'agent' | 'platform'): Promise<void>;
   webhookStatus?(): Promise<WebhookStatus>;
@@ -237,14 +242,17 @@ export class GuidedSetup {
     const inputSignal = io.cancelSignal
       ? AbortSignal.any([io.signal, io.cancelSignal])
       : io.signal;
+    const showStatus = (text: string, kind: 'plan' | 'step') =>
+      io.status ? io.status(text, kind) : io.show(text);
     const showPlan = (
       signal: AbortSignal,
       start: number,
       disabledCategory: 'agent' | 'platform' | undefined,
     ) =>
       untilAborted(signal, () =>
-        io.show(
+        showStatus(
           planText(plan, start, locale, disabledCategory, io.secretInput),
+          'plan',
         ),
       );
     if (id === undefined) {
@@ -454,8 +462,14 @@ export class GuidedSetup {
           untilAborted(signal, () =>
             io.show(m.stepMessage(progress, text), options),
           );
-        await show(
-          (locale === 'zh-TW' && step.localized?.[locale]) || step.title,
+        await untilAborted(signal, () =>
+          showStatus(
+            m.stepMessage(
+              progress,
+              (locale === 'zh-TW' && step.localized?.[locale]) || step.title,
+            ),
+            'step',
+          ),
         );
         let questionNumber = 0;
         const ctx: SetupContext = {
@@ -567,7 +581,7 @@ export class GuidedSetup {
           );
         const progress = m.progress(plan.length, plan.length);
         await untilAborted(signal, () =>
-          io.show(m.stepMessage(progress, webhookMessage.verify)),
+          showStatus(m.stepMessage(progress, webhookMessage.verify), 'step'),
         );
         const status = await (io.measure
           ? io.measure('webhook-check', verify)

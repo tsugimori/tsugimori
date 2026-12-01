@@ -3,6 +3,7 @@ import type {
   AgentFactory,
   AgentRequest,
   InboundMessage,
+  MessageTarget,
   OutboundMessage,
   PluginDefinition,
 } from '@tsugimori/plugin-sdk';
@@ -43,6 +44,7 @@ const group = {
 
 function fixturePlatform({
   contactLink,
+  editable = false,
   kind = 'chat',
   onSend,
   onStart,
@@ -50,6 +52,7 @@ function fixturePlatform({
   setupSteps,
 }: {
   contactLink?: string;
+  editable?: boolean;
   kind?: string;
   onSend?(message: OutboundMessage): void;
   onStart?(): void;
@@ -59,9 +62,11 @@ function fixturePlatform({
   let callback: AdapterContext | undefined;
   const sent: (OutboundMessage & { messageId: string; source: string })[] = [];
   const removed: string[] = [];
+  const edited: { messageId: string; text: string }[] = [];
   return {
     sent,
     removed,
+    edited,
     plugin: {
       name: kind,
       credentialNames: () => [],
@@ -85,6 +90,11 @@ function fixturePlatform({
           async deleteMessage({ messageId }) {
             removed.push(messageId);
           },
+          ...(editable && {
+            async editMessage({ messageId }: MessageTarget, text: string) {
+              edited.push({ messageId, text });
+            },
+          }),
           async send(message) {
             onSend?.(message);
             const messageId = String(sent.length + 100);
@@ -1296,4 +1306,33 @@ test('setup text marks values as inline code and escapes the rest for chat', () 
     format: 'markdown',
     text: 'id a\\`b',
   });
+});
+
+test('chat setup edits one status message and removes it after the result', async (t) => {
+  const origin = fixturePlatform({ editable: true });
+  const target = fixturePlatform({
+    kind: 'trial',
+    setupSteps: [configureTrial],
+  });
+  await fixture(t, new PluginRegistry([origin.plugin, target.plugin]));
+  await origin.receive('add', '/add platform trial --id target');
+  const result = await until(() =>
+    origin.sent.find(({ text }) => text.startsWith('target is attached.')),
+  );
+  await until(() => origin.removed.length > 0 || undefined);
+  const status = origin.sent.find(({ text }) => text.startsWith('Setup plan'))!;
+  assert.ok(status);
+  assert.notEqual(result.messageId, status.messageId);
+  assert.deepEqual(
+    origin.edited.map(({ messageId }) => messageId),
+    [status.messageId],
+  );
+  assert.match(
+    origin.edited[0]!.text,
+    /^Setup plan\n[\s\S]*\n\n\(1\/1\) Configure the trial bot$/,
+  );
+  assert.ok(
+    !origin.sent.some(({ text }) => text.startsWith('(1/1) Configure')),
+  );
+  assert.deepEqual(origin.removed, [status.messageId]);
 });

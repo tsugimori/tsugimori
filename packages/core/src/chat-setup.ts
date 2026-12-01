@@ -2,13 +2,19 @@ import type { Auth } from '@tsugimori/auth';
 import type {
   ChatRef,
   InboundMessage,
+  MessageTarget,
   OutboundMessage,
   PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { chatSetupText, setupCode, SetupError } from '@tsugimori/plugin-sdk';
+import {
+  chatSetupText,
+  plainSetupText,
+  setupCode,
+  SetupError,
+} from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { ChatChoices, ChoiceAddress } from './chat-choices.ts';
@@ -250,6 +256,57 @@ export class ChatSetup {
       };
       await current.send(choiceReply(current, outbound, replyChoice));
     };
+    // Platforms that edit and delete their own messages keep the plan and the
+    // current step in one status message, removed once the result is sent.
+    let statusPlan: string | undefined;
+    let statusStep: string | undefined;
+    let statusMessage:
+      { adapter: PlatformAdapter; target: MessageTarget } | undefined;
+    const status = async (text: string, kind: 'plan' | 'step') => {
+      const current = platform();
+      if (!current.editMessage || !current.deleteMessage) return show(text);
+      if (kind === 'plan') [statusPlan, statusStep] = [text, undefined];
+      else statusStep = text;
+      const body = plainSetupText(
+        [statusPlan, statusStep].filter(Boolean).join('\n\n'),
+      );
+      if (statusMessage?.adapter === current)
+        try {
+          await current.editMessage(statusMessage.target, body, signal);
+          return;
+        } catch {
+          signal.throwIfAborted();
+          log({ level: 'warn', event: 'setup.status_edit_failed', adapterId });
+          await removeStatus();
+        }
+      const outbound = choiceReply(
+        current,
+        { ...reply(message, ''), text: body },
+        replyChoice,
+      );
+      const receipt = await current.send(outbound);
+      statusMessage = {
+        adapter: current,
+        target: {
+          chatId: receipt.parts?.[0]?.chatId ?? outbound.chatId,
+          messageId: receipt.messageId,
+          threadId: outbound.threadId,
+        },
+      };
+    };
+    const removeStatus = async () => {
+      const removed = statusMessage;
+      statusMessage = undefined;
+      if (!removed) return;
+      try {
+        await removed.adapter.deleteMessage!(
+          removed.target,
+          AbortSignal.timeout(5_000),
+        );
+      } catch {
+        log({ level: 'warn', event: 'setup.status_delete_failed', adapterId });
+      }
+    };
     if (this.#running) return false;
     const origin = conversationId(message);
     const originName = (
@@ -280,6 +337,7 @@ export class ChatSetup {
           originAdapterId: adapterId,
           locale,
           show,
+          status,
           signal: this.#shutdown.signal,
           cancelSignal: cancel.signal,
           measure: (name, run) => {
@@ -573,6 +631,7 @@ export class ChatSetup {
       }
       return undefined;
     })().finally(async () => {
+      await removeStatus();
       await promptClosed;
       this.#running = undefined;
     });
