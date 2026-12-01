@@ -143,7 +143,7 @@ export function sendTools(
   tools.push({
     name: 'send.message',
     description:
-      'Text before tool calls is only a temporary status and is never delivered as a chat message. Use send.message when asked for a separate message first or when text should stay in the chat. Each call sends a separate message in this turn, immediately with free push or at the end of the turn otherwise. For future delivery, use schedule.create when available.' +
+      'Text before tool calls is only a temporary status and is never delivered as a chat message. Use send.message when asked for a separate message first or when text should stay in the chat. Each call adds text to this turn, delivered immediately with free push or at the end of the turn otherwise. For future delivery, use schedule.create when available.' +
       completeReply,
     schema: properties({ text: string }, ['text']),
     run: (args, task) => {

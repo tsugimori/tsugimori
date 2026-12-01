@@ -6,7 +6,6 @@ import type {
   MediaHost,
   MediaUpload,
   OutboundMessage,
-  OutboundPart,
   PlatformAdapter,
   PlatformCapabilities,
   PlatformFactory,
@@ -30,10 +29,11 @@ import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import type { LineMessage } from './api.ts';
+import type { MessageChunk } from './message-text.ts';
 import type { LinePostback } from './updates.ts';
 
 import { LineApi, LineApiError, nonempty, record } from './api.ts';
-import { messageParts } from './message-text.ts';
+import { mergeTextParts, messageParts } from './message-text.ts';
 import {
   LinePostbacks,
   maxQuickReplies,
@@ -622,15 +622,18 @@ export class LineAdapter implements PlatformAdapter {
         !options?.parts && singleReply
           ? Math.max(1, messagesPerRequest - media.length)
           : undefined;
-      const chunks = content.flatMap<OutboundPart>((part) =>
+      const rendered = content.flatMap<MessageChunk>((part) =>
         'text' in part
           ? messageParts(
               { ...message, text: part.text },
               maxParts,
               options?.parts !== undefined,
-            ).map((text) => ({ text }))
+            ).map((text, index) => ({ text, continuesText: index > 0 }))
           : [part],
       );
+      const chunks = options?.parts
+        ? mergeTextParts(rendered, messagesPerRequest)
+        : rendered;
       let quoteToken =
         replyTo === undefined
           ? undefined

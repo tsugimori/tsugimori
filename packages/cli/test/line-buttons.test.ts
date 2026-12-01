@@ -217,7 +217,7 @@ async function wait<T>(read: () => T | undefined, signal: AbortSignal) {
 }
 
 test(
-  'LINE keeps seven queued messages, a sticker, and the final answer in order',
+  'LINE fits seven queued texts, a sticker, and the final answer in one ordered reply',
   { timeout: 8000 },
   async (t) => {
     const moreText = [
@@ -257,16 +257,22 @@ test(
     const chat = { adapterId, chatId: groupId };
     const task = await wait(() => f.store.listChatTasks(chat)[0], t.signal);
     await f.gateway.idle();
-    const expected = ['收到', '[sticker]', ...moreText, '台北今天晴朗。'];
+    const expected = [
+      '收到',
+      '[sticker]',
+      moreText.slice(0, 5).join('\n\n'),
+      moreText[5],
+      '台北今天晴朗。',
+    ];
     assert.deepEqual(
       f.batches.map((batch) => batch.map(({ text }) => text)),
-      [expected.slice(0, 5), expected.slice(5)],
+      [expected],
     );
     assert.deepEqual(
       f.batches.map((batch) => [
         ...new Set(batch.map(({ replyToken }) => replyToken)),
       ]),
-      [[token], [undefined]],
+      [[token]],
     );
     assert.equal(f.store.getTask(task.id)?.status, 'sent');
     const ids = f.deliveries.map(({ id }) => id);

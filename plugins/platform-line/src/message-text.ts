@@ -1,8 +1,35 @@
-import type { OutboundMessage } from '@tsugimori/plugin-sdk';
+import type { OutboundMessage, OutboundPart } from '@tsugimori/plugin-sdk';
 
 import { renderMarkdown } from '@tsugimori/plugin-sdk';
 
 const maxText = 5000;
+
+export type MessageChunk = OutboundPart & { continuesText?: boolean };
+
+export function mergeTextParts(chunks: MessageChunk[], maxParts: number) {
+  let excess = chunks.length - maxParts;
+  if (excess <= 0) return chunks;
+
+  const merged: OutboundPart[] = [];
+  for (const chunk of chunks) {
+    const previous = merged.at(-1);
+    if (excess > 0 && previous && 'text' in previous && 'text' in chunk) {
+      const separator = chunk.continuesText ? '' : '\n\n';
+      if (
+        previous.text.length + separator.length + chunk.text.length <=
+        maxText
+      ) {
+        merged[merged.length - 1] = {
+          text: previous.text + separator + chunk.text,
+        };
+        excess--;
+        continue;
+      }
+    }
+    merged.push(chunk);
+  }
+  return merged;
+}
 
 export function messageParts(
   message: OutboundMessage,

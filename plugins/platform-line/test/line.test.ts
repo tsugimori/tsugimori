@@ -727,6 +727,169 @@ test('keeps a merged task reply within one five-message reply-token request', as
   assert.equal(receipt.parts?.map(({ text }) => text).join(''), text);
 });
 
+for (const overflow of [false, true]) {
+  test(`LINE preserves ordered media, quotes, and quick replies when text ${overflow ? 'needs merging' : 'fits separately'}`, async (t) => {
+    const f = await fixture(t);
+    const target = { chatId: userId, replyTo: 'source' };
+    await f.post([message('source')]);
+    await f.waitFor(1);
+    const signal = AbortSignal.timeout(3000);
+    const sticker = f.adapter.searchStickers('apology bow', 1)[0]!;
+    const first = await f.adapter.sendSticker(
+      { ...target, ...sticker },
+      signal,
+    );
+    const second = await f.adapter.sendSticker(
+      { ...target, ...sticker },
+      signal,
+    );
+    const receipt = await f.adapter.send(
+      {
+        ...target,
+        text: 'Final',
+        buttons: [{ id: 'choice:one', label: 'One' }],
+      },
+      {
+        parts: [
+          { text: 'First' },
+          ...(overflow ? [{ text: 'More first' }] : []),
+          { media: first },
+          { text: 'Middle' },
+          ...(overflow ? [{ text: 'More middle' }] : []),
+          { media: second },
+          ...(overflow ? [{ text: 'Before final' }] : []),
+          { text: 'Final' },
+        ],
+        singleReply: true,
+        signal,
+      },
+    );
+    const deliveries = f.api.calls.filter(({ path }) =>
+      path.includes('/message/'),
+    );
+    assert.deepEqual(
+      deliveries.map(({ path }) => path),
+      ['/v2/bot/message/reply'],
+    );
+    const messages = deliveries[0]?.body?.messages;
+    const final = messages?.at(-1);
+    assert.equal(final?.type, 'text');
+    assert.equal(final.quickReply?.items[0]?.action.label, 'One');
+    const stickerMessage = {
+      type: 'sticker',
+      stickerId: sticker.fileId,
+      packageId: sticker.packageId,
+    };
+    assert.deepEqual(messages, [
+      {
+        type: 'text',
+        text: overflow ? 'First\n\nMore first' : 'First',
+        quoteToken: 'quote-source',
+      },
+      stickerMessage,
+      { type: 'text', text: overflow ? 'Middle\n\nMore middle' : 'Middle' },
+      stickerMessage,
+      {
+        type: 'text',
+        text: overflow ? 'Before final\n\nFinal' : 'Final',
+        quickReply: final.quickReply,
+      },
+    ]);
+    assert.deepEqual(
+      receipt.parts.map(({ mediaId }) => mediaId),
+      [undefined, first.id, undefined, second.id, undefined],
+    );
+    assert.equal(receipt.messageId, receipt.parts[4]?.messageId);
+  });
+}
+
+test('LINE merges seven ordered texts into one reply with five bubbles', async (t) => {
+  const f = await fixture(t);
+  await f.post([message('source')]);
+  await f.waitFor(1);
+  const texts = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Final'];
+  const receipt = await f.adapter.send(
+    { chatId: userId, replyTo: 'source', text: texts.join('\n\n') },
+    { parts: texts.map((text) => ({ text })), singleReply: true },
+  );
+  const deliveries = f.api.calls.filter(({ path }) =>
+    path.includes('/message/'),
+  );
+  assert.deepEqual(
+    deliveries.map(({ path }) => path),
+    ['/v2/bot/message/reply'],
+  );
+  assert.equal(deliveries[0]?.body?.messages?.length, 5);
+  assert.equal(
+    receipt.parts.map(({ text }) => text).join('\n\n'),
+    texts.join('\n\n'),
+  );
+});
+
+test('LINE replies with the first five ordered media and pushes the remainder', async (t) => {
+  const f = await fixture(t);
+  const target = { chatId: userId, replyTo: 'source' };
+  await f.post([message('source')]);
+  await f.waitFor(1);
+  const signal = AbortSignal.timeout(3000);
+  const sticker = f.adapter.searchStickers('apology bow', 1)[0]!;
+  const media = await Promise.all(
+    Array.from({ length: 7 }, () =>
+      f.adapter.sendSticker({ ...target, ...sticker }, signal),
+    ),
+  );
+  const receipt = await f.adapter.send(
+    { ...target, text: '' },
+    { parts: media.map((media) => ({ media })), singleReply: true, signal },
+  );
+  const deliveries = f.api.calls.filter(({ path }) =>
+    path.includes('/message/'),
+  );
+  assert.deepEqual(
+    deliveries.map(({ path, body }) => [
+      path,
+      body?.messages?.map(({ type }) => type),
+    ]),
+    [
+      ['/v2/bot/message/reply', Array(5).fill('sticker')],
+      ['/v2/bot/message/push', Array(2).fill('sticker')],
+    ],
+  );
+  assert.deepEqual(
+    receipt.parts.map(({ mediaId, metered }) => [mediaId, Boolean(metered)]),
+    media.map(({ id }, i) => [id, i >= 5]),
+  );
+});
+
+test('LINE counts the separator and UTF-16 units when merging ordered text', async (t) => {
+  const f = await fixture(t);
+  await f.post([message('source')]);
+  await f.waitFor(1);
+  const full = '😀'.repeat(2500);
+  const first = '😀'.repeat(2498) + 'a';
+  const tail = 'b'.repeat(4998);
+  const texts = [first, 'B', full + tail, 'C', full, 'Final'];
+  const receipt = await f.adapter.send(
+    { chatId: userId, replyTo: 'source', text: texts.join('\n\n') },
+    { parts: texts.map((text) => ({ text })), singleReply: true },
+  );
+  const deliveries = f.api.calls.filter(({ path }) =>
+    path.includes('/message/'),
+  );
+  assert.deepEqual(
+    deliveries.map(({ path, body }) => [path, body?.messages?.length]),
+    [
+      ['/v2/bot/message/reply', 5],
+      ['/v2/bot/message/push', 1],
+    ],
+  );
+  assert.deepEqual(
+    receipt.parts.map(({ text }) => text),
+    [first + '\n\nB', full, tail, 'C', full, 'Final'],
+  );
+  assert.equal(receipt.parts.at(-1)?.metered, true);
+});
+
 test('LINE sends all merged text before media and records metered overflow', async (t) => {
   const f = await fixture(t);
   const target = { chatId: userId, replyTo: 'source' };
