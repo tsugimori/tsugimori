@@ -43,6 +43,7 @@ import type {
   TaskRecord,
   ToolCallRecord,
   TraceSpan,
+  TriggerMode,
   UserRecord,
   WorkspaceSettings,
 } from '@tsugimori/storage';
@@ -1302,11 +1303,13 @@ export class SqliteStore implements Store {
       serviceTier: current?.serviceTier ?? previous?.serviceTier ?? null,
       thinking: current?.thinking ?? previous?.thinking ?? null,
     };
+    const triggerMode = current?.triggerMode ?? previous?.triggerMode ?? null;
     const incognitoId =
       Math.max(previous?.incognitoId ?? 0, current?.incognitoId ?? 0) || null;
     const destination = {
       ...route,
       incognitoId,
+      triggerMode,
       // A destination session might contain messages outside the merged boundary.
       sessionAgentId: incognitoId
         ? null
@@ -2566,6 +2569,15 @@ export class SqliteStore implements Store {
     this.#db
       .update(chats)
       .set({ allowlisted, allowlistConfigured: true })
+      .where(chatScope(chats, ref))
+      .run();
+    this.#publishChat(ref);
+  }
+
+  setTriggerMode(ref: ChatRef, triggerMode: TriggerMode | null) {
+    this.#db
+      .update(chats)
+      .set({ triggerMode })
       .where(chatScope(chats, ref))
       .run();
     this.#publishChat(ref);

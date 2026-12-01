@@ -73,14 +73,15 @@ export class Supplements {
     return this.#contextSeqs.has(seq);
   }
 
+  /** Returns whether the message was kept rather than counted as omitted. */
   pushContext(input: TaskInput, replacePending: boolean) {
-    if (this.#contextClosed) return;
+    if (this.#contextClosed) return false;
     const length = this.#contextLength + input.message.text.length;
     if (this.#omitted || this.#contextCount >= 20 || length > 4_000) {
       this.#omitted++;
       this.#omittedTotal++;
       if (this.#omitted === 1) this.#wakeContext();
-      return;
+      return false;
     }
     this.#contextCount++;
     this.#contextLength = length;
@@ -97,6 +98,7 @@ export class Supplements {
     }
     this.#contextSeqs.add(input.seq);
     this.#wakeContext();
+    return true;
   }
 
   pushSourceEdit(input: TaskInput) {

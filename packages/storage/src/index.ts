@@ -32,7 +32,11 @@ export interface ChatRecord extends ChatRef {
   sessionAgentId?: string | null;
   thinking: string | null;
   title: string | null;
+  /** `always` lets eligible group messages trigger without a mention. */
+  triggerMode?: TriggerMode | null;
 }
+
+export type TriggerMode = 'always';
 
 export type ChatRoute = Partial<
   Pick<ChatRecord, 'agentId' | 'model' | 'serviceTier' | 'thinking'>
@@ -725,6 +729,7 @@ export interface Store {
   ): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;
+  setTriggerMode(ref: ChatRef, mode: TriggerMode | null): void;
   setWorkspaceSettings(ref: ChatRef, settings: WorkspaceSettings): void;
   subscribeAdmin?(listener: (event: AdminEvent) => void): () => void;
   summaryMessages(

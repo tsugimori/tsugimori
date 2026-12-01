@@ -1385,14 +1385,18 @@ export class Gateway {
         incognitoThreadId,
       )[0]?.seq !== stored.seq;
     const allowlisted = this.#auth.isAllowlisted(chat);
+    const always =
+      event.chatKind !== 'dm' &&
+      store.getChat(store.resolveChat(chat))?.triggerMode === 'always';
     const { triggered, reason } =
-      event.chatKind === 'dm' && isPriorAlbumItem()
+      (event.chatKind === 'dm' || always) && isPriorAlbumItem()
         ? { triggered: false, reason: 'not-addressed' as const }
         : decideTrigger(
             event,
             owner,
             allowlisted,
             adapter.capabilities.ownerReplyTriggers,
+            always,
           );
     if (
       !triggered &&
@@ -1422,7 +1426,23 @@ export class Gateway {
       triggered,
       reason,
     });
-    if (
+    const joined =
+      triggered && reason === 'always' && incognitoThreadId === undefined
+        ? this.#tasks.collectContext(
+            chat,
+            {
+              message: {
+                ...message,
+                at: message.at ?? stored.recordedAt ?? at,
+              },
+              receivedAt: at,
+              seq: stored.seq,
+            },
+            true,
+          )
+        : undefined;
+    if (joined) recordDecision(reason, triggered, stored.seq, joined);
+    else if (
       triggered &&
       !this.#isStopping() &&
       !this.#removingPlatform(adapter.id) &&
@@ -2658,6 +2678,30 @@ export class Gateway {
         if (name === 'deny') this.#tasks.cancelApprovals(chat);
         await send(name === 'allow' ? m.allowlisted : m.removedFromAllowlist);
         break;
+      case 'trigger': {
+        if (message.chatKind === 'dm') {
+          await send(m.trigger.groupOnly);
+          break;
+        }
+        const target = store.resolveChat(chat);
+        if (args === 'always' || args === 'mention') {
+          store.setTriggerMode(target, args === 'always' ? 'always' : null);
+          await send(m.trigger[args]);
+        } else if (args) await send(m.trigger.usage);
+        else
+          await send(
+            m.trigger.current(
+              store.getChat(target)?.triggerMode === 'always'
+                ? 'always'
+                : 'mention',
+            ),
+            [
+              { label: 'always', value: 'always' },
+              { label: 'mention', value: 'mention' },
+            ],
+          );
+        break;
+      }
       case 'model': {
         const canChoose = () =>
           isCurrentOwner() &&

@@ -1,0 +1,1 @@
+ALTER TABLE `chats` ADD `trigger_mode` text;

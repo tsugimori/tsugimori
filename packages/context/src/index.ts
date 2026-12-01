@@ -44,6 +44,8 @@ export interface ContextRequest extends ChatRef {
   incognitoThreadId?: number;
   kind: string;
   ownerId?: string;
+  /** The chat triggers on every eligible message, not only mentions. */
+  readsEveryMessage?: boolean;
   recentMessages: number;
   richText?: boolean;
   skipSeq?: readonly number[];
@@ -113,6 +115,14 @@ export const telegramTableBlocks = {
       'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.',
   },
 } satisfies Record<string, ContextBlock>;
+
+// Not stable: resumed sessions keep their first system prompt, so this has to follow each turn.
+export const readsEveryMessageBlock: ContextBlock = {
+  source: 'system',
+  trust: 'trusted',
+  content:
+    'This chat sends you every message, including ones not addressed to you. Reply when the latest message is addressed to you or you can clearly help; otherwise answer `NO_REPLY: <short reason>`. Leave conversations between other people alone.',
+};
 
 export const teamsMentionBlock: ContextBlock = {
   scope: 'stable',
@@ -215,6 +225,8 @@ export class ContextAssembler {
     });
     const identity = platformIdentityBlock(request.botIdentity);
     if (identity) entries.push({ kind: 'new', block: identity });
+    if (request.readsEveryMessage)
+      entries.push({ kind: 'new', block: readsEveryMessageBlock });
     if (request.kind === 'telegram') {
       const name = request.richText
         ? 'telegram-tables-rich'

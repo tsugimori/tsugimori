@@ -7,6 +7,7 @@ export function shouldTrigger(
   owner: boolean,
   allowlisted: boolean,
   ownerReplyTriggers = false,
+  always = false,
 ): Decision {
   if (message.addressedToOther && !message.mentionsBot && !message.repliesToBot)
     return { triggered: false, reason: 'addressed-to-other' };
@@ -19,6 +20,14 @@ export function shouldTrigger(
     return { triggered: true, reason: 'reply-to-bot' };
   if (message.mentionsBot && (owner || allowlisted))
     return { triggered: true, reason: 'mention' };
+  // Other bots still need a mention or reply, which keeps bot pairs from looping.
+  if (
+    always &&
+    message.chatKind !== 'dm' &&
+    !message.botMessage &&
+    (owner || allowlisted)
+  )
+    return { triggered: true, reason: 'always' };
   return {
     triggered: false,
     reason:
@@ -33,7 +42,8 @@ export function canTrigger(
   owner: boolean,
   allowlisted: boolean,
   ownerReplyTriggers?: boolean,
+  always?: boolean,
 ) {
-  return shouldTrigger(message, owner, allowlisted, ownerReplyTriggers)
+  return shouldTrigger(message, owner, allowlisted, ownerReplyTriggers, always)
     .triggered;
 }

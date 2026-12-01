@@ -173,6 +173,7 @@ export type TriggerReason =
   | 'dm-owner'
   | 'mention'
   | 'reply-to-bot'
+  | 'always'
   | 'command'
   | 'scheduled'
   | 'not-addressed'

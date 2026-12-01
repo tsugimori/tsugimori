@@ -71,6 +71,10 @@ const descriptions = {
     en: 'Show or set reasoning effort (default to reset)',
     'zh-TW': '查看或設定推理強度（default 還原）',
   },
+  trigger: {
+    en: 'Choose when the bot replies in this group (always or mention)',
+    'zh-TW': '設定機器人在此群組何時回應（always 或 mention）',
+  },
   webhook: {
     en: 'Configure or check webhook ingress',
     'zh-TW': '設定或檢查 Webhook',

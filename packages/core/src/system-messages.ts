@@ -115,6 +115,17 @@ const messages = {
     compactSuccess: 'Agent session compacted.',
     contextUsage: 'Usage: /context',
     stopUsage: 'Usage: /stop',
+    trigger: {
+      always:
+        'I now read every message in this group and reply when it helps. Use `/trigger mention` to reply only when mentioned.',
+      mention: 'I now reply here only when mentioned or replied to.',
+      current: (mode: 'always' | 'mention') =>
+        mode === 'always'
+          ? 'Trigger: always (every message). Choose a mode:'
+          : 'Trigger: mention (mentions and replies). Choose a mode:',
+      groupOnly: 'Trigger modes apply to group chats only.',
+      usage: 'Usage: /trigger [always|mention]',
+    },
     stopIdle: 'No task is running in this chat.',
     stopped: (queued: number) => `Stopped the running task. ${queued} queued.`,
     newBusy: (command: string) =>
@@ -328,6 +339,17 @@ const messages = {
     compactSuccess: '已壓縮代理程式的工作階段。',
     contextUsage: '用法：/context',
     stopUsage: '用法：/stop',
+    trigger: {
+      always:
+        '之後我會看這個群組的每則訊息，需要時回應。用 `/trigger mention` 可改回只在被提及時回應。',
+      mention: '之後我只在被提及或被回覆時回應。',
+      current: (mode: 'always' | 'mention') =>
+        mode === 'always'
+          ? '觸發：always（每則訊息）。選擇模式：'
+          : '觸發：mention（提及與回覆）。選擇模式：',
+      groupOnly: '觸發模式只適用於群組。',
+      usage: '用法：/trigger [always|mention]',
+    },
     stopIdle: '此聊天室目前沒有執行中的任務。',
     stopped: (queued: number) =>
       `已停止目前的任務。還有 ${queued} 個任務在佇列中。`,

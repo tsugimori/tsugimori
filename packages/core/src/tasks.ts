@@ -468,19 +468,29 @@ export class Tasks {
     if (input.scheduled) return tail.then(() => store.getTask(work.id)?.status);
   }
 
-  collectContext(chat: ChatRef, input: TaskInput & { receivedAt: number }) {
+  /**
+   * Adds a message to the context of a task in this chat and returns the task ID.
+   * `queuedOnly` skips the running task, so a message that may need its own
+   * reply joins the next queued task instead.
+   */
+  collectContext(
+    chat: ChatRef,
+    input: TaskInput & { receivedAt: number },
+    queuedOnly = false,
+  ): string | undefined {
     const running = this.#running.get(chatKey(chat));
+    const queued = (work: Work) =>
+      !work.execution &&
+      !work.abort.signal.aborted &&
+      work.chat.adapterId === chat.adapterId &&
+      work.chat.chatId === chat.chatId &&
+      work.supplements.contextDeadline !== undefined;
     const work =
-      running?.supplements.contextDeadline !== undefined
+      !queuedOnly && running?.supplements.contextDeadline !== undefined
         ? running
-        : [...this.#work].find(
-            (work) =>
-              !work.execution &&
-              !work.abort.signal.aborted &&
-              work.chat.adapterId === chat.adapterId &&
-              work.chat.chatId === chat.chatId &&
-              work.supplements.contextDeadline !== undefined,
-          );
+        : queuedOnly
+          ? [...this.#work].findLast(queued)
+          : [...this.#work].find(queued);
     if (!work || work.cancel.signal.aborted) return;
     const { messageIds, supplements } = work;
     const { contextDeadline } = supplements;
@@ -523,7 +533,11 @@ export class Tasks {
     )
       return;
     if (isSourceEdit) supplements.pushSourceEdit(input);
-    else supplements.pushContext(input, edited === true && !work.execution);
+    else if (
+      !supplements.pushContext(input, edited === true && !work.execution)
+    )
+      return;
+    return work.id;
   }
 
   #sourceNeedsRerun(work: Work) {
@@ -874,6 +888,7 @@ export class Tasks {
                 owner,
                 allowlisted,
                 adapter.capabilities.ownerReplyTriggers,
+                message.chatKind !== 'dm' && current?.triggerMode === 'always',
               )
       ) {
         finish('cancelled');
@@ -1664,6 +1679,9 @@ export class Tasks {
           richText: adapter.capabilities.richText,
           ownerId: auth.owner(chat.adapterId),
           recentMessages: runtime.config.context.recentMessages,
+          readsEveryMessage:
+            input.message.chatKind !== 'dm' &&
+            store.getChat(chat)?.triggerMode === 'always',
           throughSeq: input.seq,
           ...(ephemeral && { history: 'none' }),
           incognitoId,

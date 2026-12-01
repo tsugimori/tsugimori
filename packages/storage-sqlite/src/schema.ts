@@ -17,6 +17,7 @@ import type {
   TaskStatus,
   ToolCallRecord,
   TraceSpan,
+  TriggerMode,
   WorkspaceSettings,
 } from '@tsugimori/storage';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
@@ -62,6 +63,7 @@ export const chats = sqliteTable(
     sessionAgentId: text('session_agent_id'),
     sessionModel: text('session_model'),
     incognitoId: integer('incognito_id'),
+    triggerMode: text('trigger_mode').$type<TriggerMode>(),
   },
   (table) => [primaryKey({ columns: [table.adapterId, table.chatId] })],
 );

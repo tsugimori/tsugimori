@@ -2142,7 +2142,7 @@ test('/help is plain text with the commands available to the sender', async (t) 
   assert.doesNotMatch(ownerHelp, /^\/pair ·/m);
   const dmHelp = await help('dm-help');
   assert.match(dmHelp, /^\/pair · /m);
-  assert.equal(dmHelp.split('\n').length, 23);
+  assert.equal(dmHelp.split('\n').length, 24);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),
@@ -8846,6 +8846,134 @@ test('stores trigger reasons for skipped messages, duplicates, deletions and com
   );
   assert.equal(f.store.listChatTasks(chat).length, 0);
 });
+
+test(
+  '/trigger always lets group messages trigger without a mention',
+  { timeout: 10_000 },
+  async (t) => {
+    for (const [message, owner, allowlisted, reason, triggered] of [
+      [inbound('a', 'Hi', { chatKind: 'group' }), false, true, 'always', true],
+      [inbound('b', 'Hi', { chatKind: 'group' }), true, false, 'always', true],
+      [
+        inbound('c', 'Hi', { chatKind: 'group' }),
+        false,
+        false,
+        'not-addressed',
+        false,
+      ],
+      [
+        inbound('d', 'Hi', { chatKind: 'group', botMessage: true }),
+        false,
+        true,
+        'not-addressed',
+        false,
+      ],
+      [
+        inbound('e', 'Hi', { chatKind: 'group', addressedToOther: true }),
+        false,
+        true,
+        'addressed-to-other',
+        false,
+      ],
+    ] as const)
+      assert.deepEqual(
+        decideTrigger(message, owner, allowlisted, false, true),
+        { triggered, reason },
+      );
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const requests: AgentRequest[] = [];
+    const f = await fixture(
+      t,
+      async function* (request) {
+        requests.push(request);
+        if (requests.length === 1) {
+          entered.resolve();
+          await release.promise;
+        }
+        yield { type: 'text.final', text: `Answer ${requests.length}` };
+      },
+      true,
+      { acceptsSupplements: true },
+    );
+    const group = { chatKind: 'group', userId: 'member' } as const;
+    await f.platform.emit(
+      inbound('dm-trigger', '/trigger always', { chatKind: 'dm' }),
+    );
+    await f.platform.emit(
+      inbound('set', '/trigger always', { chatKind: 'group' }),
+    );
+    await f.platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
+    await f.gateway.idle();
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      [
+        'Trigger modes apply to group chats only.',
+        'I now read every message in this group and reply when it helps. Use `/trigger mention` to reply only when mentioned.',
+        'Chat allowlisted.',
+      ],
+    );
+    assert.equal(f.store.getChat(chat)?.triggerMode, 'always');
+
+    await f.platform.emit(inbound('first', 'First', group));
+    await entered.promise;
+    await f.platform.emit(inbound('second', 'Second', group));
+    await f.platform.emit(inbound('third', 'Third', group));
+    await f.platform.emit(
+      inbound('bot', 'From a bot', { ...group, botMessage: true }),
+    );
+    release.resolve();
+    await f.gateway.idle();
+    // The bot message stays unaddressed context, so the first task reruns with it.
+    assert.deepEqual(
+      requests.map(({ context }) => context.at(-1)?.content),
+      ['First', 'From a bot', 'Third'],
+    );
+    assert.ok(
+      requests.every(({ context }) =>
+        context.some(({ content }) => /sends you every message/.test(content)),
+      ),
+    );
+    const tasks = f.store.listChatTasks(chat);
+    assert.equal(tasks.length, 2);
+    const queued = tasks.find(
+      ({ sourceMessageId }) => sourceMessageId === 'second',
+    );
+    assert.deepEqual(
+      f.store
+        .getTaskExecution(queued!.id)
+        ?.supplements.map(({ messageId, contextOnly }) => [
+          messageId,
+          contextOnly,
+        ]),
+      [['third', true]],
+    );
+    assert.deepEqual(
+      f.gateway.admin
+        .chat(chat)
+        ?.messages.filter(({ direction }) => direction === 'inbound')
+        .map(({ trigger }) => [trigger?.messageId, trigger?.reason]),
+      [
+        ['bot', 'not-addressed'],
+        ['third', 'always'],
+        ['second', 'always'],
+        ['first', 'always'],
+        ['allow', 'command'],
+        ['set', 'command'],
+        ['dm-trigger', 'command'],
+      ],
+    );
+
+    await f.platform.emit(
+      inbound('reset', '/trigger mention', { chatKind: 'group' }),
+    );
+    await f.platform.emit(inbound('quiet', 'Quiet', group));
+    await f.gateway.idle();
+    assert.equal(f.store.getChat(chat)?.triggerMode, null);
+    assert.equal(f.store.listChatTasks(chat).length, 2);
+  },
+);
 
 test(
   'guided chat setup logs a redacted unexpected error and keeps the generic reply',

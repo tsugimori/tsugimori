@@ -236,6 +236,7 @@ test(
         'sticker',
         'stop',
         'thinking',
+        'trigger',
         'webhook',
       ],
     );
