@@ -1,21 +1,153 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import localSandboxPlugin, { LocalSandbox } from '../src/index.ts';
 
 const namespaceArgs = ['--unshare-all', '--unshare-user', '--disable-userns'];
+
+test('sandbox binds the config directory read-only before files exist and across atomic replacements', async (t) => {
+  const workdir = await realpath(
+    await mkdtemp(join(tmpdir(), 'tsugimori-exec-config-')),
+  );
+  t.after(() => rm(workdir, { force: true, recursive: true }));
+  const config = join(workdir, '.config');
+  const launches: (readonly string[])[] = [];
+  const session = await new LocalSandbox({
+    platform: 'linux',
+    spawn(_command, args) {
+      launches.push(args);
+      return spawn(process.execPath, ['-e', ''], { stdio: 'pipe' });
+    },
+  }).start({
+    workdir,
+    writable: [workdir],
+    denyRead: [],
+    network: 'none',
+  });
+  t.after(() => session.stop());
+  await assert.rejects(stat(config), { code: 'ENOENT' });
+  assert.equal((await session.run(['true'], {})).exitCode, 0);
+  const dir = await stat(config);
+  const file = join(config, 'permissions.json');
+  await writeFile(file, 'original');
+  const original = await stat(file);
+  await writeFile(join(config, 'staged'), 'updated');
+  await rename(join(config, 'staged'), file);
+  assert.notEqual((await stat(file)).ino, original.ino);
+  assert.equal((await stat(config)).ino, dir.ino);
+  assert.equal((await session.run(['true'], {})).exitCode, 0);
+  for (const args of launches) {
+    const mount = args.indexOf('/workspace');
+    assert.ok(mount >= 2);
+    assert.deepEqual(args.slice(mount - 2, mount + 4), [
+      '--bind',
+      workdir,
+      '/workspace',
+      '--ro-bind',
+      config,
+      '/workspace/.config',
+    ]);
+    assert.ok(
+      !args.some(
+        (arg) =>
+          arg.endsWith('/permissions.json') || arg.endsWith('/agents.json'),
+      ),
+    );
+  }
+  for (const path of [
+    '.config/permissions.json',
+    'notes/../.config/new.json',
+    file,
+  ]) {
+    await assert.rejects(
+      session.writeFile(path, Buffer.from('changed')),
+      /configuration is read-only/,
+    );
+  }
+  assert.equal(launches.length, 2);
+  assert.equal(await readFile(file, 'utf8'), 'updated');
+});
+
+test(
+  'a running bubblewrap sandbox sees config replaced by the owner and still cannot write it',
+  { timeout: 15_000 },
+  async (t) => {
+    const probe = spawnSync('bwrap', [
+      ...namespaceArgs,
+      '--ro-bind',
+      '/',
+      '/',
+      '--',
+      '/bin/true',
+    ]);
+    if (probe.status !== 0) {
+      t.skip('bubblewrap with user namespaces is unavailable');
+      return;
+    }
+    const workdir = await realpath(
+      await mkdtemp(join(tmpdir(), 'tsugimori-live-config-')),
+    );
+    t.after(() => rm(workdir, { force: true, recursive: true }));
+    const config = join(workdir, '.config');
+    await mkdir(config);
+    const path = join(config, 'agents.json');
+    await writeFile(path, 'original');
+    const session = await new LocalSandbox().start({
+      workdir,
+      writable: [workdir],
+      denyRead: [],
+      network: 'none',
+    });
+    t.after(() => session.stop());
+    const running = session.run(
+      [
+        '/bin/sh',
+        '-c',
+        `
+    set -eu
+    file=.config/agents.json
+    test "$(cat "$file")" = original
+    touch ready
+    while [ "$(cat "$file")" = original ]; do sleep 0.05; done
+    test "$(cat "$file")" = updated
+    if (printf changed > "$file"); then exit 1; fi
+    printf changed > staged
+    if mv -f staged "$file"; then exit 1; fi
+  `,
+      ],
+      { signal: t.signal, timeoutMs: 10_000 },
+    );
+    const ready = (async () => {
+      while (!existsSync(join(workdir, 'ready')))
+        await delay(25, undefined, { signal: t.signal });
+    })();
+    await Promise.race([
+      ready,
+      running.then((result) => assert.fail(result.stderr)),
+    ]);
+    await writeFile(join(config, 'staged'), 'updated');
+    await rename(join(config, 'staged'), path);
+    const result = await running;
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(await readFile(path, 'utf8'), 'updated');
+  },
+);
 
 test('the bubblewrap probe and command both explicitly unshare the user namespace before disabling it', async (t) => {
   const workdir = await realpath(

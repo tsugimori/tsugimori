@@ -1,0 +1,2 @@
+ALTER TABLE `schedules` ADD `operator_delivery_approval` text;--> statement-breakpoint
+CREATE INDEX `schedules_operator_delivery` ON `schedules` (`operator_delivery_approval`) WHERE "schedules"."operator_delivery_approval" is not null;

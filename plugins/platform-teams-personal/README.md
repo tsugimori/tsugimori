@@ -11,10 +11,11 @@ message it as the owner.
   prompted. Then pair the owner through Teams using the usual pairing flow.
 - Run `/login teams-personal-home` from another platform or
   `tsugimori setup login teams-personal-home --dir <workspace>` in a terminal to sign in
-  again. The receiver stops during sign-in. A confirmed login restores the prior
-  enabled state. If you cancel, rerun login to resume. Login from the target
-  platform itself is refused because the setup conversation needs that receiver.
-  An account change needs explicit confirmation.
+  again. The receiver keeps using its current login until account confirmation.
+  If the replacement receiver fails to start, setup restores the previous
+  credentials and account. Run the command again after cancellation to start a
+  fresh attempt. The owner can confirm an account change, and a granted operator
+  can refresh the configured account.
 
 The confirmed MRI is stored in `options.accountMri` in `tsugimori.json`. The
 refresh credential lives at `data/platforms/<id>/home/refresh-token.json` in

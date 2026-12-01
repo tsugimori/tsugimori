@@ -6,6 +6,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 export interface TaskInput {
+  commandAuthorized?(): boolean;
   compact?: boolean;
   incognitoPrompt?: string;
   incognitoThreadId?: number;
@@ -16,6 +17,7 @@ export interface TaskInput {
   revision?: number;
   scheduled?: {
     allowTextMentions: boolean;
+    authorized(): boolean;
     delayNote: string;
     model?: string;
     target: Omit<OutboundMessage, 'text'>;

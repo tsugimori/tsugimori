@@ -902,3 +902,72 @@ test(
     });
   },
 );
+
+test(
+  'a running receiver recovers after same-account credentials are saved',
+  { timeout: 5_000 },
+  async (t) => {
+    const workspace = await mkdtemp(join(tmpdir(), 'teams-personal-recovery-'));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const home = platformHome(workspace, 'teams-personal');
+    const credentials = credentialStore(workspace, home);
+    const account = '8:self';
+    const saved = {
+      account,
+      refreshToken: 'initial',
+      displayName: 'Fixture account',
+    };
+    await credentials.save(saved);
+    const sockets: FakeSocket[] = [];
+    const warnings: string[] = [];
+    let acceptInitial = true;
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const adapter = createTeamsPersonalAdapter(
+      {
+        wait: async () => {},
+        socket() {
+          const socket = new FakeSocket();
+          sockets.push(socket);
+          queueMicrotask(() => socket.connect());
+          return socket;
+        },
+        async fetch(input, init) {
+          const url = new URL(String(input));
+          if (url.hostname === 'login.microsoftonline.com') {
+            const token = (init?.body as URLSearchParams).get('refresh_token');
+            return token === 'fresh' || acceptInitial
+              ? Response.json({ access_token: 'fake-access', expires_in: 360 })
+              : Response.json({ error: 'invalid_grant' }, { status: 400 });
+          }
+          if (url.pathname === '/api/auth/v1.0/authz/consumer') {
+            const claims = Buffer.from(
+              JSON.stringify({ skypeid: account }),
+            ).toString('base64url');
+            return Response.json({ skypeToken: `header.${claims}.signature` });
+          }
+          if (url.hostname === 'teams.microsoft.com') return new Response(null);
+          return Response.json({});
+        },
+      },
+      { id: 'teams-personal', account, workspace, home },
+    );
+    t.after(() => adapter.stop());
+    await adapter.start({
+      emit: async () => {},
+      logWarning: (event) => warnings.push(event),
+    });
+    assert.equal(adapter.login, 'signed-in');
+    assert.equal(sockets.length, 1);
+    acceptInitial = false;
+    now += 3_600_000;
+    sockets[0]!.close();
+    await settle(() => warnings.includes('teams_personal.login_required'));
+    assert.equal(adapter.login, 'required');
+    assert.equal(sockets.length, 1);
+    await credentials.save({ ...saved, refreshToken: 'fresh' });
+    await settle(() => adapter.login === 'signed-in');
+    assert.equal(adapter.login, 'signed-in');
+    assert.equal(sockets.length, 2);
+  },
+);

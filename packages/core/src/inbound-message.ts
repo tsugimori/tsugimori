@@ -16,7 +16,11 @@ const pairingCode =
 
 export function hasPrivateArguments(name: string) {
   return (
-    name === 'pair' || name === 'login' || name === 'add' || name === 'webhook'
+    name === 'pair' ||
+    name === 'login' ||
+    name === 'add' ||
+    name === 'webhook' ||
+    name === 'operator'
   );
 }
 

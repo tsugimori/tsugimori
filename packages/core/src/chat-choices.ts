@@ -30,6 +30,7 @@ interface Dependencies {
   isOwner(adapter: PlatformAdapter, userId: string): boolean;
   locale(): Config['locale'];
   log: Logger;
+  now?(): number;
   trace: Tracer;
 }
 
@@ -61,11 +62,11 @@ export function choiceReply(
 }
 
 interface PendingChoice {
-  active(): boolean;
   adapter: PlatformAdapter;
   canChoose(): boolean;
   choose(event: Callback): void | Promise<void>;
   finish: Finish;
+  operator: boolean;
   ready: Promise<ChoiceAddress | undefined>;
   userId: string;
 }
@@ -81,6 +82,7 @@ interface ChoiceOptions {
   command?: Command['name'];
   deliver?(message: OutboundMessage): Promise<SendReceipt>;
   expires?: boolean;
+  operator?: boolean;
   replace?: ChoiceReplacement;
 }
 
@@ -111,9 +113,13 @@ export class ChatChoices {
       command,
       deliver = (outbound) => adapter.send(outbound),
       expires = false,
+      operator = false,
       replace,
     }: ChoiceOptions = {},
   ) {
+    const now = this.#deps.now ?? Date.now;
+    const deadline = expires ? now() + lifetime : Infinity;
+    const current = () => now() < deadline && canChoose() && active();
     const locale = this.#deps.locale();
     const m = systemMessages(locale).choices;
     const ready = Promise.withResolvers<ChoiceAddress | undefined>();
@@ -148,11 +154,11 @@ export class ChatChoices {
     for (const { id, choice } of buttons) {
       this.#pending.set(id, {
         adapter,
-        active,
-        canChoose,
+        canChoose: current,
         userId,
         ready: ready.promise,
         finish,
+        operator,
         choose: (event) => {
           deactivate();
           return select(choice, finish, event);
@@ -188,6 +194,7 @@ export class ChatChoices {
           userId,
           claim: (typed) => {
             if (
+              !current() ||
               typed.name !== command ||
               !choices.some(({ value }) => value === typed.args)
             )
@@ -215,12 +222,7 @@ export class ChatChoices {
     message: InboundMessage,
     command: Command,
   ) {
-    if (
-      !message.replyTo ||
-      !command.args ||
-      !this.#deps.isOwner(adapter, message.userId)
-    )
-      return;
+    if (!message.replyTo || !command.args) return;
     const reply = this.#replies.get(
       this.#replyKey(adapter, {
         chatId: message.chatId,
@@ -251,8 +253,7 @@ export class ChatChoices {
       address.chatId !== event.chatId ||
       address.threadId !== event.threadId ||
       this.#pending.get(event.callbackId) !== pending ||
-      !pending.canChoose() ||
-      !pending.active()
+      !pending.canChoose()
     ) {
       if (queryId)
         await this.#feedback(adapter, event, {
@@ -265,7 +266,16 @@ export class ChatChoices {
       ? this.#feedback(adapter, address, { queryId, notice: '' })
       : undefined;
     try {
-      await pending.choose(event);
+      await this.#deps.trace.span(
+        'choice.select',
+        {
+          adapterId: adapter.id,
+          chatId: conversationId(event),
+          callbackId: event.callbackId,
+          userId,
+        },
+        () => pending.choose(event),
+      );
     } catch {
       this.#deps.log({
         level: 'error',
@@ -276,6 +286,13 @@ export class ChatChoices {
     }
     await answer;
     return true;
+  }
+
+  revokeOperators() {
+    const text = systemMessages(this.#deps.locale()).choices.unavailable;
+    for (const choice of this.#pending.values())
+      if (choice.operator && !choice.canChoose())
+        void choice.finish(text, true);
   }
 
   async stop() {

@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { permissionsFilename } from './operators.ts';
 import { writeWorkspaceSettings } from './workspace-files.ts';
 
 const string = { type: 'string', minLength: 1 };
@@ -41,6 +42,7 @@ export function sandboxScope(
         join(home, name),
       ),
       join(workspace, '.env'),
+      join(workspace, permissionsFilename),
       join(workspace, 'data', '.remove'),
       join(workspace, 'data', 'backups'),
       join(workspace, 'agents'),
@@ -54,7 +56,7 @@ export function sandboxScope(
             : [];
         }),
       ),
-      ...['.git', '.env', 'agents.json', '.codex', '.claude'].map((name) =>
+      ...['.git', '.env', '.codex', '.claude'].map((name) =>
         join(workdir, name),
       ),
       ...denyRead.map((path) =>

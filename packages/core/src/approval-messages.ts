@@ -13,11 +13,15 @@ import {
   recurringScheduleTime,
   scheduleCadence,
   scheduleChatName,
+  scheduleMentionAudience,
   scheduleTime,
 } from '@tsugimori/scheduler';
 
+import { conversationId } from './outbound.ts';
+
 const catalogs = {
   en: {
+    privateDestination: 'Another chat',
     buttons: {
       approve: 'Approve',
       deny: 'Deny',
@@ -65,6 +69,7 @@ const catalogs = {
       'codex.file_change': 'Apply Codex file changes',
       'codex.permissions': 'Change Codex permissions',
       'memory.propose': 'Update long-term memory (MEMORY.md)',
+      'workspace.write': 'Write a chat workspace content file',
       'workspace.configure': 'Change chat workspace settings',
     },
     chat: 'Location',
@@ -95,6 +100,7 @@ const catalogs = {
     names: ', ',
   },
   'zh-TW': {
+    privateDestination: '其他聊天室',
     buttons: {
       approve: '同意',
       deny: '拒絕',
@@ -133,6 +139,7 @@ const catalogs = {
       'codex.file_change': '套用 Codex 檔案變更',
       'codex.permissions': '變更 Codex 權限',
       'memory.propose': '更新長期記憶（MEMORY.md）',
+      'workspace.write': '寫入聊天室工作區的內容檔案',
       'workspace.configure': '變更聊天室工作區設定',
     },
     chat: '位置',
@@ -188,8 +195,10 @@ function withoutPings(text: string) {
 
 export function approvalPrompt({
   chat,
+  hideScheduleDestination = false,
   locale,
   now = Date.now(),
+  ownerId,
   request,
   requester,
   schedule,
@@ -197,8 +206,10 @@ export function approvalPrompt({
   useButtons,
 }: {
   chat: ChatRef;
+  hideScheduleDestination?: boolean;
   locale: Config['locale'];
   now?: number;
+  ownerId?: string;
   request: ApprovalRequest;
   requester?: string;
   schedule?: ScheduleApprovalRequest;
@@ -248,14 +259,25 @@ export function approvalPrompt({
   }
 
   const { dueAt, recipients, repeat, timezone, until } = schedule;
+  const audience = scheduleMentionAudience(
+    store,
+    { adapterId: chat.adapterId, chatId: conversationId(schedule.address) },
+    locale,
+    ownerId,
+  );
+  const hideDestination = hideScheduleDestination && !audience.ownerDm;
   const title = field('🔔 ' + m.title, m[schedule.operation][schedule.kind]);
   const recipientsPrefix = field(
     schedule.targetUserId ? m.recipient : m.mentions,
     '',
   );
   let names = '';
-  for (const { name, userId } of recipients) {
+  for (const { name, userId } of hideDestination ? [] : recipients) {
     if (names) names += m.names;
+    if (userId && !audience.canShow(userId)) {
+      names += audience.placeholder;
+      continue;
+    }
     const user = userId
       ? store.getUser({ adapterId: schedule.target.adapterId, userId })
       : undefined;
@@ -274,7 +296,7 @@ export function approvalPrompt({
   }
   const lines = [
     title,
-    recipientsPrefix + (names || m.noMentions),
+    ...(hideDestination ? [] : [recipientsPrefix + (names || m.noMentions)]),
     field(
       m.when,
       repeat
@@ -285,7 +307,14 @@ export function approvalPrompt({
     field(
       m.chat,
       withoutPings(
-        scheduleChatName(store, schedule.target, locale, schedule.targetUserId),
+        hideDestination
+          ? m.privateDestination
+          : scheduleChatName(
+              store,
+              schedule.target,
+              locale,
+              schedule.targetUserId,
+            ),
       ),
     ),
     field(m.requester, withoutPings(requester || m.unknownUser)),
@@ -294,7 +323,7 @@ export function approvalPrompt({
   const reasons = schedule.reasons
     .filter((reason) => reason !== 'agent')
     .flatMap((reason) => {
-      if (reason !== 'delivery' || schedule.targetUserId)
+      if (reason !== 'delivery' || hideDestination || schedule.targetUserId)
         return [m.reasons[reason]];
       const reasons = repeat ? [m.reasons.recurringGroup] : [];
       if (recipients.length) reasons.push(m.reasons.mentions);
@@ -304,12 +333,17 @@ export function approvalPrompt({
     const reason = schedule.agentReason.replace(
       /\b(?:Telegram\s+)?(?:user\s+)?ID\s*[:：=]?\s*([1-9]\d{0,19})\b/gi,
       (_match, userId: string) =>
-        store.getUserDisplay({
-          adapterId: schedule.target.adapterId,
-          userId,
-        }) || m.unknownUser,
+        (!hideDestination &&
+          audience.canShow(userId) &&
+          store.getUserDisplay({
+            adapterId: schedule.target.adapterId,
+            userId,
+          })) ||
+        (audience.ownerDm ? m.unknownUser : audience.placeholder),
     );
-    const description = withoutPings(reason).replace(/\s+/g, ' ').trim();
+    const description = withoutPings(audience.content(reason))
+      .replace(/\s+/g, ' ')
+      .trim();
     if (description) reasons.push(description);
   }
   const withoutPeriod = (reason: string) => reason.replace(/[.。]+$/u, '');
@@ -333,5 +367,8 @@ export function approvalPrompt({
     ),
   );
   if (!useButtons) lines.push(m.reply);
-  return withContent(lines, schedule.content);
+  return withContent(
+    lines,
+    audience.content(schedule.content, schedule.contentMentions),
+  );
 }

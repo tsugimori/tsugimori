@@ -1,9 +1,15 @@
-import type { ChatRef, ScheduleApprovalRequest } from '@tsugimori/plugin-sdk';
+import type {
+  ChatRef,
+  ScheduleApprovalRequest,
+  TextRange,
+} from '@tsugimori/plugin-sdk';
 import type {
   ScheduleRecord,
   ScheduleTrigger,
   Store,
 } from '@tsugimori/storage';
+
+import { userMentionLinks } from '@tsugimori/plugin-sdk';
 
 import type { ScheduleLocale } from './cadence.ts';
 
@@ -21,8 +27,10 @@ type ScheduleRepeat = NonNullable<ScheduleApprovalRequest['repeat']>;
 const messages = {
   en: {
     privateChat: 'Private chat',
+    otherChat: 'Another chat',
     unnamedChat: 'Unnamed chat',
     unknownUser: 'the recipient',
+    hiddenMention: 'a user',
     owner: 'the owner',
     everyone: 'everyone',
     noSchedules: 'There are no schedules to manage in this chat.',
@@ -48,8 +56,10 @@ const messages = {
   },
   'zh-TW': {
     privateChat: '私人對話',
+    otherChat: '其他聊天室',
     unnamedChat: '未命名的聊天室',
     unknownUser: '收件人',
+    hiddenMention: '某位使用者',
     owner: '主人',
     everyone: '大家',
     noSchedules: '這個聊天室目前沒有可管理的排程。',
@@ -92,6 +102,61 @@ export function scheduleChatName(
     (recipient && store.getUserDisplay({ ...chat, userId: recipient })) ||
     m.privateChat
   );
+}
+
+export function scheduleMentionAudience(
+  store: Store,
+  chat: ChatRef,
+  locale: ScheduleLocale,
+  ownerId?: string,
+) {
+  chat = store.resolveChat(chat);
+  const dm =
+    ownerId !== undefined && store.getChat(chat)?.kind === 'dm'
+      ? store.deliveryAddress(chat)
+      : undefined;
+  const ownerDm = Boolean(
+    dm && dm.threadId === undefined && dm.userId === ownerId,
+  );
+  const known = new Map<string, boolean>();
+  const canShow = (userId: string) => {
+    if (ownerDm) return true;
+    if (!known.has(userId))
+      known.set(userId, store.hasChatSender(chat, userId));
+    return known.get(userId) === true;
+  };
+  const placeholder = messages[locale].hiddenMention;
+  const content = (
+    text: string,
+    mentions: readonly (TextRange & { userId: string })[] = [],
+  ) => {
+    if (ownerDm) return text;
+    const spans = [
+      ...mentions.map(({ offset, length, userId }) => ({
+        start: offset,
+        end: offset + length,
+        label: canShow(userId)
+          ? text.slice(offset, offset + length)
+          : placeholder,
+      })),
+      ...[...userMentionLinks(text), ...userMentionLinks(text, 'teams')].map(
+        ({ start, end, label, userId }) => ({
+          start,
+          end,
+          label: canShow(userId) ? label : placeholder,
+        }),
+      ),
+    ].sort((a, b) => a.start - b.start);
+    let result = '';
+    let end = 0;
+    for (const span of spans) {
+      if (span.start < end) continue;
+      result += text.slice(end, span.start) + span.label;
+      end = span.end;
+    }
+    return result + text.slice(end);
+  };
+  return { canShow, content, ownerDm, placeholder };
 }
 
 export function scheduleTime(
@@ -234,11 +299,31 @@ export function scheduleResult(
   locale: ScheduleLocale,
   now: number,
   status: ScheduleStatus,
-  approverName?: string,
+  {
+    approverName,
+    chat: shownIn,
+    hideDestination,
+    ownerId,
+  }: {
+    approverName?: string;
+    chat: ChatRef;
+    hideDestination?: boolean;
+    ownerId?: string;
+  },
 ) {
   const m = messages[locale];
   const ref = scheduleRef(schedule.id);
+  const listTime = scheduleRecordTime(schedule, locale, now);
+  if (hideDestination) {
+    const statusText = status === 'scheduled' ? '' : ` (${m[status]})`;
+    const summary = `${listTime} · ${m.otherChat}${statusText}`;
+    return {
+      line: `#${ref} ${summary}`,
+      result: { ok: true, summary, status, ref },
+    };
+  }
   const { action, adapterId, target } = schedule;
+  const audience = scheduleMentionAudience(store, shownIn, locale, ownerId);
   const chat = {
     adapterId,
     chatId:
@@ -263,8 +348,17 @@ export function scheduleResult(
       ? [recipient.userId, ...schedule.mentions]
       : schedule.mentions;
   const labels = reminder?.mentions ?? [];
-  const names = new Map(ids.map((id) => [id, display(id)]));
-  for (const { userId, displayName } of labels) names.set(userId, displayName);
+  const names = new Map(
+    ids.map((id) => [
+      id,
+      audience.canShow(id) ? display(id) : audience.placeholder,
+    ]),
+  );
+  for (const { userId, displayName } of labels)
+    names.set(
+      userId,
+      audience.canShow(userId) ? displayName : audience.placeholder,
+    );
   const ordinary = reminder ? unlinkedText(reminder.text, labels) : '';
   const handles = ordinary.match(/@[\p{L}\p{N}_]+/gu) ?? [];
   const targets =
@@ -274,18 +368,23 @@ export function scheduleResult(
         ...handles,
       ]),
     ].join(locale === 'zh-TW' ? '、' : ', ') || m.everyone;
-  let content = compact(
+  const ranges = reminderEntities(labels);
+  const visibleText = audience.content(
     reminder?.text ?? (action.kind === 'agent' ? action.prompt : action.text),
+    ranges,
   );
+  let content = compact(visibleText);
   if (reminder) {
-    const first = reminderEntities(labels)[0];
+    const first = ranges[0];
     if (first && !reminder.text.slice(0, first.offset).trim()) {
-      const remainder = reminder.text.slice(first.offset + first.length);
+      const length = audience.canShow(first.userId)
+        ? first.length
+        : audience.placeholder.length;
+      const remainder = visibleText.slice(first.offset + length);
       if (/^[\s:：,，、]+/u.test(remainder))
         content = compact(remainder.replace(/^[\s:：,，、]+/u, '')) || content;
     }
   }
-  const listTime = scheduleRecordTime(schedule, locale, now);
   const time =
     schedule.trigger.kind === 'once'
       ? scheduleRecordTime(schedule, locale, now, true)

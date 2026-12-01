@@ -371,6 +371,12 @@ export const schedules = sqliteTable(
       .notNull(),
     createdBy: text('created_by').notNull(),
     deliveryApprovedBy: text('delivery_approved_by'),
+    operatorDeliveryApproval: text('operator_delivery_approval').$type<
+      ScheduleRecord['operatorDeliveryApproval']
+    >(),
+    operatorMutation: text('operator_mutation', { mode: 'json' }).$type<
+      NonNullable<ScheduleRecord['operatorMutation']>
+    >(),
     failureReason: text('failure_reason'),
     mentions: text('mentions', { mode: 'json' }).$type<string[]>().notNull(),
     missed: text('missed').$type<ScheduleRecord['missed']>().notNull(),
@@ -384,6 +390,12 @@ export const schedules = sqliteTable(
   },
   (table) => [
     index('schedules_due').on(table.status, table.nextDueAt),
+    index('schedules_operator_delivery')
+      .on(table.operatorDeliveryApproval)
+      .where(sql`${table.operatorDeliveryApproval} is not null`),
+    index('schedules_operator_mutation')
+      .on(table.operatorMutation)
+      .where(sql`${table.operatorMutation} is not null`),
     index('schedules_creator').on(
       table.adapterId,
       table.createdBy,

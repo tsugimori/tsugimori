@@ -1,10 +1,19 @@
 import type { CanUseTool, HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentIO } from '@tsugimori/plugin-sdk';
 
+import { chatConfigDirectory } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 
 export const protectedDirectories = [
   '.ssh',
@@ -28,7 +37,14 @@ function contains(root: string, path: string) {
 function isProtected(path: string) {
   return (
     protectedDirectories.some((directory) => contains(directory, path)) ||
-    path.split(sep).some((part) => part === '.env' || part.startsWith('.env.'))
+    path
+      .split(sep)
+      .some(
+        (part) =>
+          part === 'permissions.json' ||
+          part === '.env' ||
+          part.startsWith('.env.'),
+      )
   );
 }
 
@@ -41,11 +57,24 @@ async function canonical(path: string): Promise<string | undefined> {
       'code' in error &&
       (error.code === 'ENOENT' ||
         error.code === 'ENOTDIR' ||
+        error.code === 'ELOOP' ||
         error.code === 'EACCES')
     )
       return;
     throw error;
   }
+}
+
+async function missingWritePath(path: string): Promise<string | undefined> {
+  const missing = await lstat(path).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+  );
+  const parent = dirname(path);
+  if (!missing || parent === path) return;
+  const resolved =
+    (await canonical(parent)) ?? (await missingWritePath(parent));
+  return resolved && join(resolved, basename(path));
 }
 
 function stable(value: unknown) {
@@ -78,6 +107,7 @@ export function toolPermission(
   denyRead?: readonly string[],
   web?: { fetch: boolean; search: 'allow' | 'ask' | 'deny' },
 ): CanUseTool {
+  const config = join(workdir, chatConfigDirectory);
   return async (toolName, input, { blockedPath, signal, toolUseID }) => {
     const active = AbortSignal.any([runSignal, signal]);
     const deny = () => {
@@ -103,10 +133,21 @@ export function toolPermission(
             : blockedPath;
     const target =
       typeof path === 'string' ? resolve(workdir, path) : undefined;
+    const writing = fileTools.has(toolName) && toolName !== 'Read';
     const resolved = target ? await canonical(target) : undefined;
+    const writeTarget =
+      writing && target
+        ? (resolved ?? (await missingWritePath(target)))
+        : undefined;
     if (
       (target && isProtected(target)) ||
       (resolved && isProtected(resolved)) ||
+      (target && contains(config, target)) ||
+      (resolved && contains(config, resolved)) ||
+      (writing &&
+        (!writeTarget ||
+          contains(config, writeTarget) ||
+          isProtected(writeTarget))) ||
       denyRead?.some(
         (path) =>
           (target && contains(path, target)) ||

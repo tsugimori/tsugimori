@@ -1,10 +1,12 @@
 import type { Config } from '@tsugimori/config';
 import type {
   AgentInstanceConfig,
+  PlatformInstanceConfig,
   SetupContext,
   SetupDependencies,
   SetupPrompt,
   SetupStep,
+  StagedLogin,
   WebhookConfig,
   WebhookIngress,
   WebhookStatus,
@@ -19,7 +21,7 @@ import {
   webhookListen,
   writeCredential,
 } from '@tsugimori/config';
-import { platformHomes, SetupError } from '@tsugimori/plugin-sdk';
+import { platformHomes, setupCode, SetupError } from '@tsugimori/plugin-sdk';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -35,7 +37,14 @@ import { systemMessages } from './system-messages.ts';
 type Category = SetupRun['category'];
 
 export interface SetupIO {
+  activateLogin?(
+    target: { category: 'agent' | 'platform'; id: string },
+    signal?: AbortSignal,
+  ): Promise<boolean | void>;
+  actor?: NonNullable<SetupRun['draft']['startedBy']>;
+  authorize?(): void;
   cancelSignal?: AbortSignal;
+  delegated?: boolean;
   locale?: Config['locale'];
   measure?<T>(step: string, run: () => Promise<T>): Promise<T>;
   originAdapterId?: string;
@@ -49,11 +58,19 @@ export interface SetupIO {
    */
   status?(text: string, kind: 'plan' | 'step'): Promise<void>;
   waitForAttach?(id: string): Promise<void>;
-  waitForDetach?(id: string, category: 'agent' | 'platform'): Promise<void>;
   webhookStatus?(): Promise<WebhookStatus>;
 }
 
 export class SetupCancelled extends SetupError {}
+
+export class SetupOwnerConfirmation extends SetupError {
+  readonly request: SetupRequest;
+
+  constructor(message: string, request: SetupRequest) {
+    super(message);
+    this.request = request;
+  }
+}
 
 export type SetupRequest =
   | { category: Category; id?: string; kind: string; mode: 'add' }
@@ -111,12 +128,11 @@ function planText(
   steps: readonly Pick<SetupStep, 'asks' | 'localized' | 'saves' | 'title'>[],
   start: number,
   locale: Config['locale'],
-  disabledCategory: 'agent' | 'platform' | undefined,
   secretInput?: SetupIO['secretInput'],
 ) {
   const m = systemMessages(locale).setup;
   const lines = [m.plan];
-  const saves = disabledCategory ? [m.disablesForLogin(disabledCategory)] : [];
+  const saves: string[] = [];
   const privateInput = secretInput === 'terminal' ? m.hiddenInput : m.private;
   for (const [index, step] of steps.entries()) {
     if (index < start) continue;
@@ -163,10 +179,26 @@ export class GuidedSetup {
   async run(request: SetupRequest, io: SetupIO) {
     const { store, registry, workspace, webhooks } = this.#deps;
     const { mode } = request;
+    const delegatedLogin = mode === 'login' && io.delegated;
     let config = await loadSettings(workspace, registry);
     const locale = io.locale ?? config.locale;
     const m = systemMessages(locale).setup;
-    const prompt: SetupIO['prompt'] = (options, progress) => {
+    let handOffAdd: (() => never) | undefined;
+    const requireOwner = () => {
+      if (!io.delegated) return;
+      handOffAdd?.();
+      throw new SetupError(m.ownerStep);
+    };
+    const authorize = (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      io.authorize?.();
+    };
+    const prompt = (
+      options: SetupPrompt,
+      progress: string,
+      loginCode?: true,
+    ) => {
+      if (options.secret && !(delegatedLogin && loginCode)) requireOwner();
       const { choices, secret, text } = options;
       const values = systemMessages(locale).choices.values;
       return io.prompt(
@@ -185,7 +217,10 @@ export class GuidedSetup {
     const { category, kind } =
       mode === 'login' ? loginTarget(config, request.id, locale) : request;
     const webhook = category === 'webhook';
-    if (webhook) id = 'webhooks';
+    if (webhook) {
+      requireOwner();
+      id = 'webhooks';
+    }
     const provider = webhook ? webhooks?.provider(kind) : undefined;
     const plugin = webhook ? undefined : registry.forInstance(category, kind);
     const steps = (provider?.setupSteps ?? plugin?.setupSteps ?? []).filter(
@@ -199,6 +234,12 @@ export class GuidedSetup {
       id === io.originAdapterId
     )
       throw new SetupError(m.loginFromAnotherPlatform);
+    const ownerLogin = (): never => {
+      const command = setupCode(`/login ${id}`);
+      throw new SetupError(m.ownerLogin(command));
+    };
+    if (delegatedLogin && steps.some((step) => !step.supportsDelegatedLogin))
+      ownerLogin();
     const requiresWebhook =
       category === 'platform' && registry.requiresWebhook(kind);
     const webhookMessage = systemMessages(locale).webhook;
@@ -244,20 +285,13 @@ export class GuidedSetup {
       : io.signal;
     const showStatus = (text: string, kind: 'plan' | 'step') =>
       io.status ? io.status(text, kind) : io.show(text);
-    const showPlan = (
-      signal: AbortSignal,
-      start: number,
-      disabledCategory: 'agent' | 'platform' | undefined,
-    ) =>
+    const showPlan = (signal: AbortSignal, start: number) =>
       untilAborted(signal, () =>
-        showStatus(
-          planText(plan, start, locale, disabledCategory, io.secretInput),
-          'plan',
-        ),
+        showStatus(planText(plan, start, locale, io.secretInput), 'plan'),
       );
     if (id === undefined) {
       try {
-        await showPlan(inputSignal, 0, undefined);
+        await showPlan(inputSignal, 0);
         const suggested = suggestedId(config, category, kind);
         const progress = m.progress(1, plan.length);
         let reason: string | undefined;
@@ -301,9 +335,26 @@ export class GuidedSetup {
         throw error;
       }
     }
+    if (io.delegated && mode === 'add')
+      handOffAdd = () => {
+        throw new SetupOwnerConfirmation(m.ownerStep, {
+          mode,
+          category,
+          kind,
+          id,
+        });
+      };
     const existing = entries(config, category).find((item) => item.id === id);
     const key = JSON.stringify([mode, category, id]);
     const previous = store.getSetupRun(key);
+    if (
+      io.delegated &&
+      previous &&
+      previous.status === 'pending' &&
+      (!previous.draft.delegated ||
+        !isDeepStrictEqual(previous.draft.startedBy, io.actor))
+    )
+      throw new SetupError(m.busy);
     if (
       !webhook &&
       previous?.status === 'pending' &&
@@ -323,15 +374,10 @@ export class GuidedSetup {
     const now = Date.now();
     const lease = randomUUID();
     const entry = { ...(existing ?? { id, kind, enabled: true }) };
-    if (
-      mode === 'login' &&
-      entry.enabled === false &&
-      previous?.status === 'cancelled' &&
-      previous.draft.entry.kind === kind
-    )
-      entry.enabled = previous.draft.entry.enabled;
     const draft = {
       entry,
+      delegated: io.delegated || undefined,
+      startedBy: io.actor,
       ...(webhook
         ? {
             webhooks: {
@@ -344,6 +390,7 @@ export class GuidedSetup {
           }
         : {}),
     };
+    authorize(inputSignal);
     const run = store.claimSetupRun(
       {
         id: key,
@@ -356,6 +403,7 @@ export class GuidedSetup {
         draft: structuredClone(draft),
       },
       now,
+      io.delegated,
     );
     if (!run) throw new SetupError(m.busy);
     const lost = new AbortController();
@@ -365,7 +413,18 @@ export class GuidedSetup {
       ...(io.cancelSignal ? [io.cancelSignal] : []),
     ]);
     const credentials = new Set<string>();
-    let disabledId: string | undefined;
+    let staged: StagedLogin | undefined;
+    const pendingEnv = new Map<string, string>();
+    const rollback: (() => Promise<void>)[] = [];
+    const activation =
+      mode === 'login' && category !== 'webhook' ? { category, id } : undefined;
+    let activating = false;
+    let saved = false;
+    // Staged logins are process-local. Each new attempt starts with the live entry.
+    if (mode === 'login') {
+      run.step = 0;
+      run.draft = structuredClone(draft);
+    }
     let checkpoint = structuredClone(run);
     const save = () => {
       checkpoint.leaseUntil = Date.now() + leaseLength;
@@ -380,14 +439,35 @@ export class GuidedSetup {
       }
     }, leaseLength / 3);
     heartbeat.unref();
-    const snapshot = async () => {
-      signal.throwIfAborted();
+    const authorizeSave = async () => {
+      authorize(signal);
+      if (mode !== 'login') return;
+      const config = await loadSettings(workspace, registry);
+      authorize(signal);
+      const target = loginTarget(config, id, locale);
+      if (
+        target.category !== category ||
+        !isDeepStrictEqual(
+          entries(config, category).find((entry) => entry.id === id),
+          existing,
+        )
+      )
+        throw new SetupError(m.changedConfig);
+    };
+    const snapshot = async (candidate = false) => {
+      authorize(signal);
       const { config, env } = await loadConfig(workspace, registry);
-      signal.throwIfAborted();
-      const ctx = this.#checks.context(run.draft.entry, env, config);
+      authorize(signal);
+      const entry = candidate
+        ? { ...run.draft.entry, ...staged?.entry }
+        : run.draft.entry;
+      const ctx = this.#checks.context(entry, env, config);
       if (webhook) ctx.webhooks = run.draft.webhooks;
       return {
         ...ctx,
+        credential: (name) =>
+          (candidate ? pendingEnv.get(name) : undefined) ??
+          ctx.credential(name),
         fetch: (input, init) => {
           const caller =
             init?.signal ??
@@ -406,13 +486,13 @@ export class GuidedSetup {
           }),
       } satisfies ReturnType<EnvironmentChecks['context']>;
     };
-    const check = async () =>
+    const check = async (candidate = false) =>
       webhook
         ? []
         : (
             await this.#checks.plugin(
               plugin,
-              await snapshot(),
+              await snapshot(candidate),
               `${category}/${id}`,
               category,
             )
@@ -421,41 +501,19 @@ export class GuidedSetup {
               !requiresWebhook || !item.capabilities?.includes('webhook'),
           );
     try {
-      const disabledCategory =
-        mode === 'login' &&
-        category !== 'webhook' &&
-        existing?.enabled !== false
-          ? category
-          : undefined;
-      if (!nameQuestion) await showPlan(signal, run.step, disabledCategory);
+      if (!nameQuestion) await showPlan(signal, run.step);
       if (mode === 'add' && !existing) {
         const current = await loadSettings(workspace, registry);
         if (entries(current, category).some((item) => item.id === id))
           throw new SetupError(m.configuredId);
       }
-      if (mode === 'login' && category !== 'webhook') {
-        if (disabledCategory) {
-          await updateSettings(workspace, registry, (config) => {
-            signal.throwIfAborted();
-            const current = loginTarget(config, id, locale);
-            const target = entries(config, category).find(
-              (entry) => entry.id === id,
-            );
-            if (
-              !target ||
-              current.category !== category ||
-              current.kind !== kind
-            )
-              throw new SetupError(m.changedConfig);
-            target.enabled = false;
-          });
-          disabledId = id;
-        }
-        const waitForDetach = io.waitForDetach;
-        if (waitForDetach)
-          await untilAborted(signal, () => waitForDetach(id, category));
-      }
       for (const step of steps.slice(run.step)) {
+        if (
+          step.id === 'login' ||
+          step.runOnLogin ||
+          step.asks?.some(({ secret }) => secret)
+        )
+          handOffAdd?.();
         const current = await snapshot();
         const progress = m.progress(nameOffset + run.step + 1, plan.length);
         const show = (text: string, options?: { code?: string }) =>
@@ -474,8 +532,20 @@ export class GuidedSetup {
         let questionNumber = 0;
         const ctx: SetupContext = {
           ...current,
+          ...(delegatedLogin && {
+            delegatedLogin: {
+              requireOwner: () => {
+                const command = setupCode(`/login ${id}`);
+                throw new SetupOwnerConfirmation(m.ownerLogin(command), {
+                  mode: 'login',
+                  id,
+                });
+              },
+              authorizeSave,
+            },
+          }),
           get entry() {
-            return run.draft.entry;
+            return delegatedLogin ? entry : run.draft.entry;
           },
           get webhooks() {
             return webhook ? run.draft.webhooks : current.webhooks;
@@ -483,7 +553,7 @@ export class GuidedSetup {
           signal,
           locale,
           show,
-          prompt: ({ choices, questions, secret, text }) => {
+          prompt: ({ choices, loginCode, questions, secret, text }) => {
             questionNumber++;
             const total = questions?.total ?? step.asks?.length ?? 0;
             const message =
@@ -504,23 +574,37 @@ export class GuidedSetup {
                   text: message,
                 },
                 progress,
+                loginCode,
               ),
             );
+          },
+          stageLogin(login) {
+            if (staged)
+              throw new SetupError('This setup already has a staged login');
+            staged = login;
           },
           recordCredential(name) {
             credentials.add(name);
           },
           writeConfig(patch) {
-            signal.throwIfAborted();
+            if (delegatedLogin) ownerLogin();
+            authorize(signal);
             run.draft.entry = { ...run.draft.entry, ...patch.entry, id, kind };
             if (webhook && run.draft.webhooks && patch.webhooks)
               run.draft.webhooks = { ...run.draft.webhooks, ...patch.webhooks };
-            if (patch.ownerId !== undefined) run.draft.ownerId = patch.ownerId;
+            if (patch.ownerId !== undefined) {
+              requireOwner();
+              run.draft.ownerId = patch.ownerId;
+            }
           },
           writeEnv: async (key, value) => {
-            signal.throwIfAborted();
-            await writeCredential(workspace, key, value);
-            credentials.add(key);
+            requireOwner();
+            authorize(signal);
+            if (mode === 'login' || staged) pendingEnv.set(key, value);
+            else {
+              await writeCredential(workspace, key, value);
+              credentials.add(key);
+            }
           },
           runCheck: async (id) => {
             const item = (await check()).find((result) => result.id === id);
@@ -528,14 +612,22 @@ export class GuidedSetup {
             return item;
           },
           install: async () => {
+            if (delegatedLogin) ownerLogin();
             const version = await plugin?.install?.(await snapshot(), {
               upgrade: false,
               signal,
             });
             if (version) ctx.writeConfig({ entry: { version } });
           },
-          testTurn: () =>
-            this.#testTurn(run.draft.entry, current, signal, m.testFailed),
+          testTurn: async () => {
+            const candidate = await snapshot(true);
+            await this.#testTurn(
+              candidate.entry,
+              candidate,
+              signal,
+              m.testFailed,
+            );
+          },
         };
         try {
           if (io.measure) await io.measure(step.id, async () => step.run(ctx));
@@ -550,10 +642,13 @@ export class GuidedSetup {
           }
           throw error;
         }
-        signal.throwIfAborted();
+        authorize(signal);
         run.step++;
-        checkpoint = structuredClone(run);
-        save();
+        // A later process must redo the login if its staged candidate is gone.
+        if (!staged && !pendingEnv.size) {
+          checkpoint = structuredClone(run);
+          save();
+        }
       }
       if (webhook && webhooks && run.draft.webhooks) {
         const initial = await loadConfig(workspace, registry);
@@ -569,7 +664,7 @@ export class GuidedSetup {
         const verify = () =>
           webhooks.verifySetup(candidate, initial, signal, (verified) =>
             updateSettings(workspace, registry, (current) => {
-              signal.throwIfAborted();
+              authorize(signal);
               if (
                 !isDeepStrictEqual(current.webhooks, initial.config.webhooks) ||
                 webhookListen(current) !== verified.listen
@@ -586,7 +681,7 @@ export class GuidedSetup {
         const status = await (io.measure
           ? io.measure('webhook-check', verify)
           : verify());
-        signal.throwIfAborted();
+        authorize(signal);
         if (status.state !== 'ok') {
           run.step = 0;
           run.draft = structuredClone(draft);
@@ -602,49 +697,103 @@ export class GuidedSetup {
         save();
         return { category, id, enabled: true, summary: webhookMessage.saved };
       }
-      const failures = failureText(await check(), locale);
-      signal.throwIfAborted();
-      if (failures) {
-        run.step = 0;
-        checkpoint = structuredClone(run);
-        save();
-        throw new SetupError(failures);
-      }
-      signal.throwIfAborted();
-      await requireWebhook();
-      let ownedPlatform = false;
-      await updateSettings(workspace, registry, (config) => {
-        signal.throwIfAborted();
-        if (mode === 'login') {
-          const current = loginTarget(config, id, locale);
-          if (current.category !== category || current.kind !== kind)
-            throw new SetupError(m.changedConfig);
+      const verify = async (candidate: boolean) => {
+        const failures = failureText(await check(candidate), locale);
+        authorize(signal);
+        if (failures) {
+          if (!staged && !pendingEnv.size) {
+            run.step = 0;
+            checkpoint = structuredClone(run);
+            save();
+          }
+          throw new SetupError(failures);
         }
-        const list = entries(config, category);
-        const index = list.findIndex((item) => item.id === id);
-        if (index < 0 && mode === 'add') list.push(run.draft.entry);
-        else if (
-          index >= 0 &&
-          list[index]?.kind === kind &&
-          (mode === 'login' || existing)
-        )
-          list[index] = run.draft.entry;
-        else throw new SetupError(m.changedConfig);
-        if (run.draft.ownerId !== undefined)
-          Object.defineProperty(config.owner, id, {
-            value: run.draft.ownerId,
-            enumerable: true,
-            configurable: true,
-            writable: true,
-          });
-        ownedPlatform =
-          category === 'platform' &&
-          configuredOwner(config, id, kind) !== undefined;
-      });
+      };
+      const checkBeforeActivation = !staged?.activate || Boolean(staged.entry);
+      if (checkBeforeActivation) await verify(true);
+      await requireWebhook();
+      await authorizeSave();
+      if (staged?.activate) rollback.push(await staged.activate(authorizeSave));
+      if (!checkBeforeActivation) await verify(true);
+      for (const [key, value] of pendingEnv) {
+        authorize(signal);
+        if (process.env[key] !== undefined && process.env[key] !== value)
+          throw new SetupError(m.loginCredentialOverride);
+        rollback.push(await writeCredential(workspace, key, value));
+      }
+      let ownedPlatform = false;
+      if (
+        !delegatedLogin &&
+        (mode === 'add' || !isDeepStrictEqual(existing, run.draft.entry))
+      ) {
+        await updateSettings(workspace, registry, (config) => {
+          authorize(signal);
+          const list = entries(config, category);
+          const index = list.findIndex((item) => item.id === id);
+          if (mode === 'login') {
+            const current = loginTarget(config, id, locale);
+            if (
+              current.category !== category ||
+              !isDeepStrictEqual(list[index], existing)
+            )
+              throw new SetupError(m.changedConfig);
+          }
+          if (index < 0 && mode === 'add') list.push(run.draft.entry);
+          else if (
+            index >= 0 &&
+            list[index]?.kind === kind &&
+            (mode === 'login' || existing)
+          )
+            list[index] = run.draft.entry;
+          else throw new SetupError(m.changedConfig);
+          if (run.draft.ownerId !== undefined) {
+            requireOwner();
+            Object.defineProperty(config.owner, id, {
+              value: run.draft.ownerId,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+          }
+          ownedPlatform =
+            category === 'platform' &&
+            configuredOwner(config, id, kind) !== undefined;
+        });
+        if (existing && mode === 'login') {
+          rollback.push(() =>
+            updateSettings(workspace, registry, (config) => {
+              const list = entries(config, category);
+              const index = list.findIndex((entry) => entry.id === id);
+              if (isDeepStrictEqual(list[index], run.draft.entry))
+                list[index] = existing;
+            }),
+          );
+        }
+      }
+      authorize(signal);
+      if (activation && rollback.length) {
+        activating = Boolean(io.activateLogin);
+        const attached = await io.activateLogin?.(activation, signal);
+        if (attached === false) activating = false;
+        if (
+          (attached === false || !io.activateLogin) &&
+          activation.category === 'platform' &&
+          run.draft.entry.enabled !== false
+        ) {
+          await this.#testReceiver(
+            run.draft.entry,
+            await snapshot(),
+            signal,
+            m.loginActivationFailed,
+          );
+        }
+        authorize(signal);
+      }
       if (ownedPlatform) store.deletePairingCode(id);
       run.status = 'complete';
       checkpoint = structuredClone(run);
       save();
+      saved = true;
       let summary: string | undefined;
       if (completion) {
         if (requiresWebhook && io.waitForAttach)
@@ -679,14 +828,32 @@ export class GuidedSetup {
         summaryOnly: requiresWebhook && !!completion,
       };
     } catch (error) {
-      if (run.status === 'complete') {
+      if (saved) {
         if (io.cancelSignal?.aborted)
           throw new SetupCancelled(m.completeCancelled(id));
         throw new SetupError(m.completeFailed(id), { cause: error });
       }
-      if (!io.cancelSignal?.aborted) throw error;
-      // A cancelled login stays detached until a later login is confirmed.
-      if (mode === 'login') draft.entry.enabled = run.draft.entry.enabled;
+      const rollbackErrors = [];
+      for (const undo of rollback.reverse()) {
+        try {
+          await undo();
+        } catch (failure) {
+          rollbackErrors.push(failure);
+        }
+      }
+      if (activating && activation) {
+        try {
+          await io.activateLogin?.(activation);
+        } catch (failure) {
+          rollbackErrors.push(failure);
+        }
+      }
+      if (rollbackErrors.length)
+        throw new AggregateError(
+          [error, ...rollbackErrors],
+          'Could not restore the previous login',
+        );
+      if (mode !== 'login' && !io.cancelSignal?.aborted) throw error;
       if (
         !store.saveSetupRun(
           {
@@ -701,13 +868,56 @@ export class GuidedSetup {
         )
       )
         throw new SetupError(m.leaseExpired);
-      throw new SetupCancelled(m.cancelled([...credentials], disabledId));
+      if (io.cancelSignal?.aborted)
+        throw new SetupCancelled(m.cancelled([...credentials]));
+      throw error;
     } finally {
       clearInterval(heartbeat);
-      const current = store.getSetupRun(run.id);
-      // Release the lease with the last checkpointed draft.
-      if (current?.lease === lease)
-        store.saveSetupRun({ ...current, lease: null, leaseUntil: 0 }, lease);
+      try {
+        await staged?.dispose?.(
+          saved,
+          this.#checks.context(entry, new Map()).runCommand,
+        );
+      } finally {
+        const current = store.getSetupRun(run.id);
+        if (current?.lease === lease)
+          store.saveSetupRun({ ...current, lease: null, leaseUntil: 0 }, lease);
+      }
+    }
+  }
+
+  async #testReceiver(
+    entry: PlatformInstanceConfig,
+    ctx: ReturnType<EnvironmentChecks['context']>,
+    setupSignal: AbortSignal,
+    errorMessage: string,
+  ) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([
+      setupSignal,
+      controller.signal,
+      AbortSignal.timeout(15_000),
+    ]);
+    try {
+      const adapter = await this.#deps.registry.platform(entry.kind)(
+        entry,
+        ctx,
+      );
+      try {
+        await untilAborted(signal, () =>
+          adapter.start({
+            emit: async () => {},
+            ready: new Promise<void>(() => {}),
+            signal,
+          }),
+        );
+        if (adapter.login === 'required') throw new SetupError(errorMessage);
+      } finally {
+        controller.abort();
+        await adapter.stop();
+      }
+    } catch {
+      throw new SetupError(errorMessage);
     }
   }
 

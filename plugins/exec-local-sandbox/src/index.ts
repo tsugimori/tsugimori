@@ -6,7 +6,12 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
-import { definePlugin, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  chatConfigDirectory,
+  definePlugin,
+  ensureChatConfigDirectory,
+  ToolFailure,
+} from '@tsugimori/plugin-sdk';
 import { spawn } from 'node:child_process';
 import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import {
@@ -231,7 +236,7 @@ class Session implements ExecSession {
     if (data.byteLength > maxOutput)
       throw new ToolFailure('Chat file exceeds 1 MiB');
     const result = await this.#run(
-      [node, worker, 'write', this.#path(path)],
+      [node, worker, 'write', this.#path(path, true)],
       opts,
       data,
     );
@@ -239,7 +244,7 @@ class Session implements ExecSession {
       throw new ToolFailure('Could not write the chat file');
   }
 
-  #path(path: string) {
+  #path(path: string, writing = false) {
     const { workdir, denyRead } = this.#scope;
     const host = resolve(workdir, path);
     if (
@@ -248,11 +253,14 @@ class Session implements ExecSession {
       denyRead.some((root) => inside(root, host))
     )
       throw new ToolFailure('File is outside the accessible chat workspace');
+    if (writing && inside(join(workdir, chatConfigDirectory), host))
+      throw new ToolFailure('Chat configuration is read-only');
     return join(sandboxRoot, relative(workdir, host));
   }
 
   async #args(relay?: Relay) {
     const { workdir, denyRead, network, references } = this.#scope;
+    const config = await ensureChatConfigDirectory(workdir);
     const args = [
       ...namespaceArgs,
       '--die-with-parent',
@@ -281,6 +289,9 @@ class Session implements ExecSession {
       '--bind',
       workdir,
       sandboxRoot,
+      '--ro-bind',
+      config,
+      join(sandboxRoot, chatConfigDirectory),
       '--ro-bind',
       process.execPath,
       node,

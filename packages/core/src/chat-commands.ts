@@ -48,6 +48,10 @@ const descriptions = {
     en: 'Start a new conversation',
     'zh-TW': '開始新對話',
   },
+  operator: {
+    en: 'Manage operator grants',
+    'zh-TW': '管理代理操作權限',
+  },
   pair: {
     en: 'Get a new pairing code in DM (/pair new <adapterId>)',
     'zh-TW': '在私訊取得新配對碼（/pair new <adapterId>）',
@@ -83,21 +87,47 @@ const descriptions = {
 
 export type Command = { args: string; name: keyof typeof descriptions };
 
-const memberCommands = new Set<Command['name']>([
-  'ask',
-  'btw',
-  'context',
-  'help',
-  'incognito',
-  'new',
-]);
+export const commandScopes = {
+  // Available to members of allowlisted chats without delegation.
+  ask: 'member',
+  btw: 'member',
+  context: 'member',
+  help: 'member',
+  incognito: 'member',
+  new: 'member',
+  // Delegation applies to the conversation where the command is issued.
+  compact: 'chat',
+  fast: 'chat',
+  model: 'chat',
+  stop: 'chat',
+  thinking: 'chat',
+  trigger: 'chat',
+  // These commands can read or change adapter-wide or gateway-wide state.
+  add: 'global',
+  cancel: 'global',
+  login: 'global',
+  preview: 'global',
+  previews: 'global',
+  status: 'global',
+  webhook: 'global',
+  // Ownership, allowlist, grant management, removal and sticker controls.
+  allow: 'owner',
+  deny: 'owner',
+  operator: 'owner',
+  pair: 'owner',
+  remove: 'owner',
+  sticker: 'owner',
+} as const satisfies Record<
+  Command['name'],
+  'chat' | 'global' | 'member' | 'owner'
+>;
 
 export function canRunCommand(
   name: Command['name'],
   owner: boolean,
   allowlisted: boolean,
 ) {
-  return owner || (allowlisted && memberCommands.has(name));
+  return owner || (allowlisted && commandScopes[name] === 'member');
 }
 
 export function parseCommand(
@@ -125,9 +155,12 @@ export function chatCommands(locale: Config['locale']) {
     name,
     description: descriptions[name][locale],
   });
+  const names = Object.keys(descriptions) as Command['name'][];
   return {
-    member: Array.from(memberCommands, describe),
-    owner: (Object.keys(descriptions) as Command['name'][]).map(describe),
+    member: names
+      .filter((name) => commandScopes[name] === 'member')
+      .map(describe),
+    owner: names.map(describe),
     pair: [
       {
         name: 'pair',

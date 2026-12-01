@@ -8,7 +8,7 @@ import {
 } from '@tsugimori/plugin-sdk';
 
 import { microsoftAuth } from './auth.ts';
-import { credentialName, credentialStore } from './credentials.ts';
+import { credentialStore } from './credentials.ts';
 
 export function loginCheck(id: string, signedIn = false): CheckItem {
   return {
@@ -61,6 +61,7 @@ export async function checks({ entry, workspace }: CheckContext) {
 export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
   return {
     id: 'login',
+    supportsDelegatedLogin: true,
     title: 'Sign in to Teams Personal',
     localized: { 'zh-TW': '登入 Teams 個人版' },
     asks: [
@@ -70,11 +71,14 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
       },
     ],
     saves: {
-      text: 'Teams Personal sign-in in the platform home',
-      localized: { 'zh-TW': '將 Teams 個人版登入資料儲存到平台主目錄' },
+      text: 'saves the confirmed Teams Personal sign-in and restores the previous login if the replacement cannot start',
+      localized: {
+        'zh-TW':
+          '儲存已確認的 Teams 個人版登入；若新登入無法啟動，則還原原本的登入',
+      },
     },
     async run(ctx) {
-      const { entry, fetch, locale, signal, workspace } = ctx;
+      const { delegatedLogin, entry, fetch, locale, signal, workspace } = ctx;
       const zh = locale === 'zh-TW';
       const signedIn = await microsoftAuth(fetch, Date.now, wait).signIn(
         (url, code) =>
@@ -87,6 +91,8 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
         signal,
       );
       const existing = entry.options?.accountMri;
+      if (delegatedLogin && existing !== signedIn.account)
+        delegatedLogin.requireOwner();
       const switching =
         typeof existing === 'string' && existing !== signedIn.account;
       const identity = `${signedIn.displayName} (${setupCode(signedIn.account)})`;
@@ -111,11 +117,13 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
         workspace,
         platformHome(workspace, entry.id),
       );
-      await store.save(signedIn);
-      ctx.recordCredential(credentialName);
-      ctx.writeConfig({
-        entry: { options: { ...entry.options, accountMri: signedIn.account } },
-      });
+      ctx.stageLogin(await store.stage(signedIn));
+      if (!delegatedLogin)
+        ctx.writeConfig({
+          entry: {
+            options: { ...entry.options, accountMri: signedIn.account },
+          },
+        });
     },
   } satisfies SetupStep;
 }

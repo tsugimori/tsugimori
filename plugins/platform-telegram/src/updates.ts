@@ -137,6 +137,24 @@ function mapMessage(
     typeof message.text === 'string'
       ? message.entities
       : message.caption_entities;
+  const userMentions = Array.isArray(entities)
+    ? entities.flatMap((value: unknown) => {
+        const entity = record(value);
+        if (entity?.type !== 'text_mention') return [];
+        const { offset, length } = entity;
+        const userId = nativeId(record(entity.user)?.id);
+        return userId &&
+          typeof offset === 'number' &&
+          Number.isSafeInteger(offset) &&
+          typeof length === 'number' &&
+          Number.isSafeInteger(length) &&
+          offset >= 0 &&
+          length > 0 &&
+          offset + length <= text.length
+          ? [{ offset, length, userId }]
+          : [];
+      })
+    : [];
   const reply = record(message.reply_to_message);
   const replySender = record(reply?.sender_chat) ?? record(reply?.from);
   const replyId = nativeId(reply?.message_id);
@@ -175,6 +193,7 @@ function mapMessage(
           },
     userId,
     userDisplay: userDisplay || undefined,
+    ...(userMentions.length && { userMentions }),
     userUsername: typeof sender?.username === 'string' ? sender.username : null,
     text,
     ...(reply &&

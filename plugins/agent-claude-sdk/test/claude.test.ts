@@ -493,9 +493,12 @@ test(
     t.after(() => rm(root, { recursive: true, force: true }));
     const workdir = join(root, 'chat');
     await mkdir(workdir);
+    await mkdir(join(workdir, '.config'));
     await writeFile(join(workdir, 'inside.txt'), 'example');
     await writeFile(join(root, 'outside.txt'), 'example');
     await symlink('../outside.txt', join(workdir, 'link.txt'));
+    await symlink('.config', join(workdir, 'config-link'));
+    await symlink('.config/new.txt', join(workdir, 'dangling-config-link'));
     const approvals: string[] = [];
     const agent = new ClaudeAgent(
       {
@@ -509,6 +512,11 @@ test(
           assert.deepEqual(options.skills, []);
           assert.equal(options.permissionMode, 'default');
           assert.equal(options.sandbox?.allowUnsandboxedCommands, false);
+          assert.ok(
+            options.sandbox?.filesystem?.denyWrite?.includes(
+              join(workdir, '.config'),
+            ),
+          );
           assert.equal(options.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '400000');
           assert.match(String(options.systemPrompt), /trusted rule/);
           assert.doesNotMatch(String(options.systemPrompt), /member rule/);
@@ -541,6 +549,17 @@ test(
           assert.equal(allowed?.behavior, 'allow');
           assert.equal(denied?.behavior, 'deny');
           assert.equal(bash?.behavior, 'allow');
+          for (const [tool, input] of [
+            ['Write', { file_path: '.config/new.txt' }],
+            ['Write', { file_path: 'dangling-config-link' }],
+            ['Edit', { file_path: 'config-link/new.txt' }],
+            ['NotebookEdit', { notebook_path: 'config-link/new.ipynb' }],
+          ] as const) {
+            assert.equal(
+              (await options.canUseTool(tool, input, control))?.behavior,
+              'deny',
+            );
+          }
 
           yield frame({
             type: 'system',

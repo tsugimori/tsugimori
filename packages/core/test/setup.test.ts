@@ -22,7 +22,7 @@ import {
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -45,6 +45,7 @@ const group = {
 function fixturePlatform({
   contactLink,
   editable = false,
+  inlineButtons = false,
   kind = 'chat',
   onSend,
   onStart,
@@ -53,6 +54,7 @@ function fixturePlatform({
 }: {
   contactLink?: string;
   editable?: boolean;
+  inlineButtons?: boolean;
   kind?: string;
   onSend?(message: OutboundMessage): void;
   onStart?(): void;
@@ -75,7 +77,8 @@ function fixturePlatform({
         [kind]: ({ id }) => ({
           id,
           kind,
-          capabilities: {},
+          capabilities: { inlineButtons },
+          ...(inlineButtons && { async respondToApproval() {} }),
           async contactLink() {
             return contactLink;
           },
@@ -113,6 +116,17 @@ function fixturePlatform({
         }),
       },
     } satisfies PluginDefinition,
+    async press(message: (typeof sent)[number], userId: string) {
+      assert.ok(callback);
+      await callback.emit({
+        type: 'callback',
+        callbackId: message.buttons![0]!.id,
+        chatId: message.chatId,
+        threadId: message.threadId,
+        messageId: message.messageId,
+        userId,
+      });
+    },
     async receive(
       messageId: string,
       text: string,
@@ -890,7 +904,10 @@ test('only the owner can cancel setup in the origin or pending secret DM, and th
     step: 0,
     lease: null,
     leaseUntil: 0,
-    draft: { entry: { id: 'trial', kind: 'trial', enabled: true } },
+    draft: {
+      entry: { id: 'trial', kind: 'trial', enabled: true },
+      startedBy: { adapterId, userId: ownerId },
+    },
   });
   const afterCancel = platform.sent.length;
   await platform.receive('late-linked-secret', 'arbitrary credential', {
@@ -1148,35 +1165,42 @@ test('completed steps and the setup lease survive reopening SQLite', async (t) =
   assert.equal(reopened.getSetupRun(key)?.status, 'complete');
 });
 
-test('platform /login refuses the origin and waits for complete detachment before prompting', async (t) => {
+test('platform /login keeps the receiver running through confirmation and restores it after failed activation', async (t) => {
   const origin = fixturePlatform();
   let starts = 0;
   let stops = 0;
-  let logins = 0;
-  const enteredStop = Promise.withResolvers<void>();
-  const allowStop = Promise.withResolvers<void>();
-  t.after(() => allowStop.resolve());
+  let credential = 'old';
+  let failStart = true;
   const target = fixturePlatform({
     kind: 'login-platform',
     onStart() {
       starts++;
+      if (credential === 'new' && failStart)
+        throw new Error('Receiver rejected new login');
     },
-    async onStop() {
+    onStop() {
       stops++;
-      enteredStop.resolve();
-      await allowStop.promise;
     },
     setupSteps: [
       {
-        id: 'refresh',
-        runOnLogin: true,
+        id: 'login',
         title: 'Confirm login',
         async run(ctx) {
-          logins++;
           const answer = await ctx.prompt({
             text: 'Confirm this platform account',
           });
           assert.equal(answer, 'yes');
+          ctx.stageLogin({
+            async activate(authorize) {
+              await authorize();
+              const previous = credential;
+              credential = 'new';
+              return async () => {
+                credential = previous;
+              };
+            },
+          });
+          ctx.writeConfig({ entry: { options: { account: 'new' } } });
         },
       },
     ],
@@ -1186,7 +1210,7 @@ test('platform /login refuses the origin and waits for complete detachment befor
     owner: { chat: ownerId, target: ownerId },
     platforms: [
       { id: 'chat', kind: 'chat' },
-      { id: 'target', kind: 'login-platform' },
+      { id: 'target', kind: 'login-platform', options: { account: 'old' } },
     ],
   });
   await target.receive('same', '/login target');
@@ -1195,71 +1219,145 @@ test('platform /login refuses the origin and waits for complete detachment befor
       text.includes('another platform or the terminal'),
     ),
   );
-  assert.equal(stops, 0);
-  assert.equal(logins, 0);
 
-  await origin.receive('cross', '/login target');
-  await enteredStop.promise;
-  assert.equal(logins, 0);
+  const prompt = async (attempt: number) => {
+    await origin.receive(`login-${attempt}`, '/login target');
+    return until(
+      () =>
+        origin.sent.filter(({ text }) =>
+          text.includes('Confirm this platform account'),
+        )[attempt - 1],
+    );
+  };
+  const state = () => gateway.admin.overview(Date.now()).platforms?.[1]?.state;
+  const account = async () =>
+    (await loadSettings(workspace, registry)).platforms[1]?.options?.account;
+
+  await prompt(1);
   assert.equal(starts, 1);
-  assert.equal(
-    (await loadSettings(workspace, registry)).platforms[1]?.enabled,
-    false,
-  );
-  allowStop.resolve();
-  const prompt = await until(() =>
-    origin.sent.find(({ text }) =>
-      text.includes('Confirm this platform account'),
-    ),
-  );
-  await origin.receive('confirm', 'yes', { replyTo: { id: prompt.messageId } });
-  await until(() =>
-    origin.sent.find(({ text }) => text.includes('target is attached')),
-  );
-  assert.equal(starts, 2);
-  assert.equal(logins, 1);
-  assert.equal(
-    gateway.admin.overview(Date.now()).platforms?.[1]?.state,
-    'running',
-  );
-
-  await origin.receive('cross-again', '/login target');
-  await until(
-    () =>
-      origin.sent.filter(({ text }) =>
-        text.includes('Confirm this platform account'),
-      )[1],
-  );
+  assert.equal(stops, 0);
+  assert.equal(credential, 'old');
+  assert.equal(await account(), 'old');
+  assert.equal(state(), 'running');
   await origin.receive('cancel-target', '/cancel');
   await until(() =>
     origin.sent.find(({ text }) => text.includes('Setup cancelled')),
   );
-  assert.equal(starts, 2);
-  assert.equal(stops, 2);
-  assert.equal(
-    (await loadSettings(workspace, registry)).platforms[1]?.enabled,
-    false,
-  );
+  assert.equal(starts, 1);
+  assert.equal(stops, 0);
   assert.equal(
     store.getSetupRun(JSON.stringify(['login', 'platform', 'target']))?.status,
     'cancelled',
   );
 
-  await origin.receive('resume', '/login target');
-  const resumed = await until(
-    () =>
-      origin.sent.filter(({ text }) =>
-        text.includes('Confirm this platform account'),
-      )[2],
-  );
-  await origin.receive('resume-yes', 'yes', {
-    replyTo: { id: resumed.messageId },
+  const failing = await prompt(2);
+  await origin.receive('confirm-failure', 'yes', {
+    replyTo: { id: failing.messageId },
   });
-  await until(() => (starts === 3 ? true : undefined));
-  assert.equal(
-    (await loadSettings(workspace, registry)).platforms[1]?.enabled,
-    true,
+  await until(() =>
+    origin.sent.find(({ text }) =>
+      text.includes('replacement could not start'),
+    ),
   );
+  assert.equal(starts, 3);
+  assert.equal(credential, 'old');
+  assert.equal(await account(), 'old');
+  assert.equal(state(), 'running');
+
+  failStart = false;
+  const succeeding = await prompt(3);
+  await origin.receive('confirm-success', 'yes', {
+    replyTo: { id: succeeding.messageId },
+  });
+  await until(() =>
+    origin.sent.find(({ text }) => text.includes('target is attached')),
+  );
+  assert.equal(credential, 'new');
+  assert.equal(await account(), 'new');
+  assert.equal(state(), 'running');
+});
+
+test('delegated login leaves the live instance and its configuration intact', async (t) => {
+  const origin = fixturePlatform();
+  let starts = 0;
+  let stops = 0;
+  let operatorConfigs = false;
+  let refreshes = 0;
+  const target = fixturePlatform({
+    kind: 'same-account',
+    onStart: () => {
+      starts++;
+    },
+    onStop: () => {
+      stops++;
+    },
+    setupSteps: [
+      {
+        id: 'login',
+        title: 'Sign in',
+        supportsDelegatedLogin: true,
+        async run(ctx) {
+          assert.ok(ctx.delegatedLogin);
+          await ctx.delegatedLogin.authorizeSave();
+          if (operatorConfigs) ctx.writeConfig({ entry: { enabled: false } });
+          refreshes++;
+        },
+      },
+    ],
+  });
+  const unsafe = fixturePlatform({
+    kind: 'legacy-login',
+    setupSteps: [
+      {
+        id: 'login',
+        title: 'Sign in',
+        run: () => assert.fail('An unverified external login must not run'),
+      },
+    ],
+  });
+  const registry = new PluginRegistry([
+    origin.plugin,
+    target.plugin,
+    unsafe.plugin,
+  ]);
+  const { workspace } = await fixture(t, registry, {
+    platforms: [
+      { id: adapterId, kind: 'chat' },
+      { id: 'target', kind: 'same-account' },
+      { id: 'legacy', kind: 'legacy-login' },
+    ],
+  });
+  const configFile = join(workspace, 'tsugimori.json');
+  const before = await readFile(configFile, 'utf8');
+  await writeFile(
+    join(workspace, 'permissions.json'),
+    JSON.stringify({
+      grants: [{ user: 'chat:alice', items: ['/login'] }],
+    }),
+  );
+  const operator = { chatId: 'alice', userId: 'alice' };
+  await origin.receive('refresh', '/login target', operator);
+  await until(() =>
+    origin.sent.find(({ text }) => text.includes('target is attached')),
+  );
+  assert.equal(refreshes, 1);
+  operatorConfigs = true;
+  await origin.receive('reconfigure', '/login target', operator);
+  await until(() =>
+    origin.sent.find(({ text }) =>
+      text.includes('Ask the owner to run /login target'),
+    ),
+  );
+  await origin.receive('legacy', '/login legacy', operator);
+  await until(() =>
+    origin.sent.find(({ text }) =>
+      text.includes('Ask the owner to run /login legacy'),
+    ),
+  );
+  assert.equal(refreshes, 1);
+  assert.equal(starts, 1);
+  assert.equal(stops, 0);
+  assert.equal(await readFile(configFile, 'utf8'), before);
 });
 
 test('platform and agent IDs are ambiguous for /login', async (t) => {
@@ -1337,4 +1435,267 @@ test('chat setup edits one status message and removes it after the result', asyn
     !origin.sent.some(({ text }) => text.startsWith('(1/1) Configure')),
   );
   assert.deepEqual(origin.removed, [status.messageId]);
+});
+
+test(
+  'delegated setup keeps its initiating user and requires the owner for secret steps',
+  { timeout: 5_000 },
+  async (t) => {
+    const platform = fixturePlatform();
+    const registry = new PluginRegistry([
+      platform.plugin,
+      {
+        name: 'delegated-target',
+        adapters: {
+          test: () => assert.fail('Unfinished setup must stay detached'),
+        },
+        setupSteps: [
+          {
+            id: 'prepare',
+            title: 'Prepare the instance',
+            async run(ctx) {
+              const answer = await ctx.prompt({
+                text: 'Continue delegated setup?',
+              });
+              if (answer === 'interrupt')
+                throw new SetupError('Setup interrupted here.');
+            },
+          },
+          {
+            id: 'credential',
+            title: 'Set a credential',
+            async run(ctx) {
+              await ctx.prompt({ text: 'Enter the credential.', secret: true });
+            },
+          },
+        ],
+      },
+    ]);
+    const { store, workspace } = await fixture(t, registry);
+    await writeFile(
+      join(workspace, 'permissions.json'),
+      JSON.stringify({
+        grants: ['alice', 'bob'].map((user) => ({
+          user: `${adapterId}:${user}`,
+          items: ['/add', '/cancel'],
+        })),
+      }),
+    );
+    const command = '/add platform test --id delegated';
+    const key = '["add","platform","delegated"]';
+    const alice = { ...group, userId: 'alice' };
+    const bob = { ...group, userId: 'bob' };
+    const ownerDraft = {
+      id: '["add","platform","owner-draft"]',
+      category: 'platform',
+      mode: 'add',
+      status: 'pending',
+      step: 1,
+      lease: null,
+      leaseUntil: 0,
+      draft: {
+        entry: { id: 'owner-draft', kind: 'test', enabled: true },
+        startedBy: { adapterId, userId: 'alice' },
+        ownerId: 'alice',
+      },
+    } as const;
+    assert.ok(store.claimSetupRun(ownerDraft, Date.now()));
+    const beforeOwnerDraft = platform.sent.length;
+    await platform.receive(
+      'alice-resumes-owner-draft',
+      '/add platform test --id owner-draft',
+      alice,
+    );
+    await until(() =>
+      platform.sent
+        .slice(beforeOwnerDraft)
+        .find(
+          ({ text }) =>
+            text ===
+            'Another setup is in progress. Retry once it has finished.',
+        ),
+    );
+    assert.equal(store.getSetupRun(ownerDraft.id)?.lease, null);
+    assert.equal(store.getSetupRun(ownerDraft.id)?.step, 1);
+    await platform.receive('alice-add', command, alice);
+    const prompt = await until(() =>
+      platform.sent.find(({ text }) =>
+        text.includes('Continue delegated setup?'),
+      ),
+    );
+    await platform.receive('bob-cancel', '/cancel', bob);
+    assert.equal(platform.sent.at(-1)?.text, 'No setup is in progress.');
+    assert.equal(store.getSetupRun(key)?.status, 'pending');
+
+    await platform.receive('alice-interrupt', 'interrupt', {
+      ...alice,
+      replyTo: { id: prompt.messageId },
+    });
+    await until(() =>
+      store.getSetupRun(key)?.lease === null
+        ? platform.sent.find(({ text }) => text === 'Setup interrupted here.')
+        : undefined,
+    );
+    assert.deepEqual(store.getSetupRun(key)?.draft.startedBy, {
+      adapterId,
+      userId: 'alice',
+    });
+    const beforeBob = platform.sent.length;
+    await platform.receive('bob-resume', command, bob);
+    await until(() =>
+      platform.sent
+        .slice(beforeBob)
+        .find(
+          ({ text }) =>
+            text ===
+            'Another setup is in progress. Retry once it has finished.',
+        ),
+    );
+    assert.deepEqual(store.getSetupRun(key)?.draft.startedBy, {
+      adapterId,
+      userId: 'alice',
+    });
+
+    await platform.receive('alice-resume', command, alice);
+    const resumed = await until(() =>
+      platform.sent
+        .slice(beforeBob)
+        .find(({ text }) => text.includes('Continue delegated setup?')),
+    );
+    await platform.receive('alice-next', 'continue', {
+      ...alice,
+      replyTo: { id: resumed.messageId },
+    });
+    await until(() =>
+      platform.sent.find(
+        ({ text }) => text === 'This setup step requires the owner.',
+      ),
+    );
+    assert.ok(
+      !platform.sent.some(({ text }) => text.includes('Enter the credential.')),
+    );
+  },
+);
+
+test('delegated add stops before an external login can save credentials', async (t) => {
+  const origin = fixturePlatform({ inlineButtons: true });
+  const target = fixturePlatform({
+    kind: 'device-login',
+    setupSteps: [
+      {
+        id: 'prepare',
+        title: 'Prepare the instance',
+        run: (ctx) => ctx.show('Prepared instance'),
+      },
+      {
+        id: 'login',
+        title: 'External device sign-in',
+        async run(ctx) {
+          await writeFile(
+            join(ctx.workspace, 'external-login-result'),
+            'credential',
+          );
+          ctx.recordCredential('external-login-result');
+        },
+      },
+    ],
+  });
+  const { workspace, store } = await fixture(
+    t,
+    new PluginRegistry([origin.plugin, target.plugin]),
+  );
+  await writeFile(
+    join(workspace, 'permissions.json'),
+    JSON.stringify({
+      grants: [{ user: 'chat:alice', items: ['/add'] }],
+    }),
+  );
+  const file = join(workspace, 'external-login-result');
+  await origin.receive('device-add', '/add platform device-login --id trial', {
+    ...group,
+    userId: 'alice',
+  });
+  const confirmation = await until(() =>
+    origin.sent.find(
+      ({ buttons, text }) =>
+        buttons?.length &&
+        text.includes('/add platform device-login --id trial'),
+    ),
+  );
+  assert.ok(origin.sent.some(({ text }) => text.includes('Prepared instance')));
+  assert.equal(store.getSetupRun('["add","platform","trial"]')?.step, 1);
+  await origin.press(confirmation, 'alice');
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  await origin.press(confirmation, ownerId);
+  assert.equal(
+    await until(() =>
+      store.getSetupRun('["add","platform","trial"]')?.status === 'complete'
+        ? 'complete'
+        : undefined,
+    ),
+    'complete',
+  );
+  assert.equal(await readFile(file, 'utf8'), 'credential');
+});
+
+test('an account mismatch sends a login confirmation only the owner can accept', async (t) => {
+  for (const ownerHasDm of [true, false]) {
+    await t.test(ownerHasDm ? 'owner DM' : 'source fallback', async (t) => {
+      const origin = fixturePlatform({ inlineButtons: true });
+      let ownerLogins = 0;
+      const target = fixturePlatform({
+        kind: 'account-login',
+        setupSteps: [
+          {
+            id: 'login',
+            title: 'Sign in',
+            supportsDelegatedLogin: true,
+            run(ctx) {
+              if (ctx.delegatedLogin) ctx.delegatedLogin.requireOwner();
+              ownerLogins++;
+            },
+          },
+        ],
+      });
+      const { workspace } = await fixture(
+        t,
+        new PluginRegistry([origin.plugin, target.plugin]),
+        {
+          platforms: [
+            { id: adapterId, kind: 'chat' },
+            { id: 'target', kind: 'account-login' },
+          ],
+        },
+      );
+      if (ownerHasDm)
+        await origin.receive('known-owner-dm', '/help', { chatId: 'owner-dm' });
+      await writeFile(
+        join(workspace, 'permissions.json'),
+        JSON.stringify({
+          grants: [{ user: 'chat:alice', items: ['/login'] }],
+        }),
+      );
+      await origin.receive('operator-login-mismatch', '/login target', {
+        ...group,
+        userId: 'alice',
+      });
+      const confirmation = await until(() =>
+        origin.sent.find(
+          ({ buttons, text }) =>
+            buttons?.length &&
+            text.includes('An operator requested an owner sign-in'),
+        ),
+      );
+      assert.equal(confirmation.chatId, ownerHasDm ? 'owner-dm' : group.chatId);
+      assert.equal(
+        confirmation.threadId,
+        ownerHasDm ? undefined : group.threadId,
+      );
+      await origin.press(confirmation, 'alice');
+      assert.equal(ownerLogins, 0);
+      await origin.press(confirmation, ownerId);
+      await until(() => ownerLogins || undefined);
+      assert.equal(ownerLogins, 1);
+    });
+  }
 });

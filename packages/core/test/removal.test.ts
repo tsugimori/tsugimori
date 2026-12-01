@@ -450,8 +450,15 @@ test('agent removal clears only its routes, sessions and agent schedules', async
   seedSchedule(store, bound, 'cancel-me');
   seedSchedule(store, bound, 'fixed', 'message');
   seedSchedule(store, kept, 'keep-me');
-  const file = join(workspace, 'chats', 'console', 'bound', 'agents.json');
-  await mkdir(join(workspace, 'chats', 'console', 'bound'), {
+  const file = join(
+    workspace,
+    'chats',
+    'console',
+    'bound',
+    '.config',
+    'agents.json',
+  );
+  await mkdir(join(workspace, 'chats', 'console', 'bound', '.config'), {
     recursive: true,
   });
   await writeFile(
@@ -488,7 +495,7 @@ test('agent removal clears only its routes, sessions and agent schedules', async
       '工作區預設代理：否',
       '清除對話的代理、模型、推理與快速模式覆寫 (1) · console/bound',
       '清除資料庫中的對話代理預設 (1) · console/bound',
-      '清除 agents.json 內的代理預設 (1) · chats/console/bound/agents.json',
+      '清除 .config/agents.json 內的代理預設 (1) · chats/console/bound/.config/agents.json',
       '資料庫筆數 · agent_sessions=1, setup_runs=0, chat_session_pointers=1, pending_approvals=0, tool_calls=1',
       '取消進行中的任務 (0) · —',
       '取消排程 (1) · cancel-me',

@@ -20,6 +20,7 @@ interface Dependencies {
   receive(body: Data, signal: AbortSignal): Promise<void>;
   registered(signal: AbortSignal): void;
   socket(url: URL): Socket;
+  waitForLogin?(): Promise<void>;
   warn(event: string): void;
 }
 
@@ -362,6 +363,10 @@ export async function listen(
       );
     } catch (error) {
       if (signal.aborted) return;
+      if (established && error instanceof LoginRequired && deps.waitForLogin) {
+        await deps.waitForLogin();
+        continue;
+      }
       if (!established || error instanceof LoginRequired) throw error;
       deps.warn('teams_personal.trouter_disconnected');
     }

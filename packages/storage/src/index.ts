@@ -209,8 +209,10 @@ export type ApprovalContinuation =
 export interface SetupRun {
   category: 'agent' | 'platform' | 'webhook';
   draft: {
+    delegated?: boolean;
     entry: PluginInstanceConfig & Record<string, unknown>;
     ownerId?: string;
+    startedBy?: { adapterId: string; userId: string };
     webhooks?: WebhookConfig;
   };
   id: string;
@@ -293,6 +295,17 @@ export interface ScheduleRecord extends ChatRef {
   mentions: string[];
   missed: 'latest' | 'skip';
   nextDueAt: number | null;
+  operatorDeliveryApproval?: 'approved' | 'revoked' | null;
+  operatorMutation?: {
+    deliveryGrant?: string;
+    editApprovedByOwner?: true;
+    editedBy?: string;
+    editGrant?: string;
+    // The grant holder for a delegated edit whose action was later replaced.
+    editGrantUserId?: string;
+    resumedBy?: string;
+    resumeGrant?: string;
+  } | null;
   status: 'active' | 'paused' | 'cancelled' | 'done' | 'failed';
   target: ScheduleAddress;
   timezone: string;
@@ -301,6 +314,8 @@ export interface ScheduleRecord extends ChatRef {
 
 export interface ScheduleChange {
   approverName?: string;
+  operatorApproval?: boolean;
+  ownerReviewDestination?: boolean;
   previous?: ScheduleRecord;
   schedule: ScheduleRecord;
 }
@@ -444,6 +459,7 @@ export interface Store {
     ref: ChatRef,
     now: number,
     includeRecent?: boolean,
+    chatOnly?: boolean,
   ): {
     chat: number;
     latest?: Pick<ApprovalRecord, 'failureReason' | 'status'>;
@@ -466,7 +482,11 @@ export interface Store {
     nextDueAt: number | null,
     failureReason?: string,
   ): boolean;
-  claimSetupRun(run: SetupRun, now: number): SetupRun | undefined;
+  claimSetupRun(
+    run: SetupRun,
+    now: number,
+    sameActor?: boolean,
+  ): SetupRun | undefined;
   clearAgentSessions(agentId: string): void;
   clearSession(ref: ChatRef, incognitoId?: number | null): void;
   clearUnavailableCommandScopes(ref: CommandScopeChat): void;
@@ -518,6 +538,7 @@ export interface Store {
     },
     grant?: StoredGrant,
     scheduleLimit?: number,
+    scheduleAuthority?: 'owner' | { operatorGrant: string },
   ): { scheduleApplied?: boolean } | undefined;
   deleteInstanceData(
     target: RemovalTarget,
@@ -578,6 +599,7 @@ export interface Store {
   getUser(ref: PrincipalRef): UserRecord | undefined;
   getUserDisplay(ref: PrincipalRef): string | undefined;
   getWorkspaceSettings(ref: ChatRef): WorkspaceSettings | undefined;
+  hasChatSender(ref: ChatRef, userId: string): boolean;
   hasStickerSet(name: string, botId: string): boolean;
   historyMessages(ref: ChatRef, query: HistoryQuery): HistoryMessage[];
   insertGrant(grant: StoredGrant): void;
@@ -613,6 +635,7 @@ export interface Store {
   listChatTasks(ref: ChatRef): TaskRecord[];
   listGrants(): StoredGrant[];
   listMigratedApprovalPrompts(adapterId: string, now: number): ApprovalRecord[];
+  listOperatorSchedules(ref?: ChatRef): ScheduleRecord[];
   listPendingApprovals(ref: ChatRef): ApprovalRecord[];
   listPreviews(adapterId?: string): StoredPreview[];
   listPromptHistory(runsPerChat: number): {
@@ -707,6 +730,7 @@ export interface Store {
   scheduleStatus(
     adapterId: string,
     target: ScheduleAddress,
+    sourceChatId?: string,
   ): {
     count: number;
     failed?: Pick<ScheduleRecord, 'failureReason' | 'id'>;

@@ -18,6 +18,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { ScheduleRecord } from '@tsugimori/storage';
 
+import { Auth } from '@tsugimori/auth';
 import {
   isStableInstruction,
   renderContextLine,
@@ -551,6 +552,16 @@ test(
     await platform.emit(inbound('next-turn', 'continue'));
     await gateway.idle();
     assert.deepEqual(order, ['turn', 'compact', 'resume']);
+
+    await platform.emit(
+      inbound('grant-compact', '/operator add member /compact'),
+    );
+    await platform.emit(
+      inbound('operator-compact', '/compact', { userId: 'member' }),
+    );
+    await gateway.idle();
+    assert.deepEqual(order, ['turn', 'compact', 'resume', 'compact']);
+    assert.equal(platform.sent.at(-1)?.replyTo, 'operator-compact');
   },
 );
 
@@ -2142,7 +2153,8 @@ test('/help is plain text with the commands available to the sender', async (t) 
   assert.doesNotMatch(ownerHelp, /^\/pair ·/m);
   const dmHelp = await help('dm-help');
   assert.match(dmHelp, /^\/pair · /m);
-  assert.equal(dmHelp.split('\n').length, 24);
+  assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
+  assert.equal(dmHelp.split('\n').length, 25);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),
@@ -5474,7 +5486,8 @@ for (const mode of ['reload', 'restart'] as const) {
       );
       assert.ok(approval && prompt?.buttons?.[0]);
       assert.equal(approval.status, 'pending');
-      assert.equal(prompt.chatId, 'owner');
+      assert.equal(prompt.chatId, chat.chatId);
+      assert.equal(prompt.threadId, topic.threadId);
       assert.match(prompt.text, /^Mentions: none$/m);
       assert.ok(
         prompt.text
@@ -5524,7 +5537,8 @@ for (const mode of ['reload', 'restart'] as const) {
         if (mode === 'reload') {
           await platform.emit({
             type: 'callback',
-            chatId: 'owner',
+            chatId: prompt.chatId,
+            threadId: prompt.threadId,
             userId: 'owner',
             callbackId: prompt.buttons[0].id,
             messageId: prompt.messageId,
@@ -5532,7 +5546,7 @@ for (const mode of ['reload', 'restart'] as const) {
         } else {
           await platform.emit(
             inbound('accept-schedule', 'yes', {
-              chatId: 'owner',
+              ...topic,
               replyTo: { id: prompt.messageId },
             }),
           );
@@ -5556,7 +5570,7 @@ for (const mode of ['reload', 'restart'] as const) {
         assert.equal(outcome?.replyTo, 'original');
         await platform.emit(
           inbound('repeated-decision', 'yes', {
-            chatId: 'owner',
+            ...topic,
             replyTo: { id: prompt.messageId },
           }),
         );
@@ -5622,7 +5636,8 @@ test(
     assert.ok(prompt?.buttons?.[0]);
     const ref = approval.continuation.change.schedule.id.slice(0, 6);
     assert.equal(approval.expiresAt, due);
-    assert.equal(prompt.chatId, 'owner');
+    assert.equal(prompt.chatId, chat.chatId);
+    assert.equal(prompt.threadId, topic.threadId);
     now = due;
     await until(t, () =>
       f.platform.sent.some(
@@ -5640,14 +5655,15 @@ test(
     assert.equal(f.store.getApproval(approval.id)?.status, 'expired');
     assert.ok(f.trace.recent.some(({ name }) => name === 'approval.expired'));
     const [edit] = f.platform.feedback;
-    assert.equal(edit?.chatId, 'owner');
+    assert.equal(edit?.chatId, prompt.chatId);
     assert.equal(edit?.messageId, prompt.messageId);
     assert.equal(edit?.prompt, prompt.text);
     assert.equal(edit?.decisionText, '⌛ 已逾時');
 
     await f.platform.emit({
       type: 'callback',
-      chatId: 'owner',
+      chatId: prompt.chatId,
+      threadId: prompt.threadId,
       userId: 'owner',
       callbackId: prompt.buttons[0].id,
       messageId: prompt.messageId,
@@ -9840,7 +9856,8 @@ test('send.image maps sandbox paths and enforces chat workspace file checks', as
       await writeFile(join(request.workdir, 'a.png'), webPng);
       await writeFile(join(request.workdir, 'relative.png'), webPng);
       await writeFile(join(request.workdir, '.env'), 'test fixture');
-      await writeFile(join(request.workdir, 'agents.json'), '{}');
+      await mkdir(join(request.workdir, '.config'), { recursive: true });
+      await writeFile(join(request.workdir, '.config', 'agents.json'), '{}');
       await writeFile(join(request.workdir, 'large.png'), Buffer.alloc(17));
       await symlink('a.png', join(request.workdir, 'link.png'));
 
@@ -9850,7 +9867,7 @@ test('send.image maps sandbox paths and enforces chat workspace file checks', as
         '/workspace',
         '/workspace/../etc/passwd',
         '/workspace/.env',
-        '/workspace/agents.json',
+        '/workspace/.config/agents.json',
         '/workspace/link.png',
         '/workspace-other/a.png',
         '/references/a.png',
@@ -10679,3 +10696,778 @@ test(
     assert.equal(modelCalls, 2);
   },
 );
+
+test('operator confirmation expires and only the owner can write a guarded grant', async (t) => {
+  let now = Date.now();
+  const f = await fixture(t, async function* () {}, false, {
+    locale: 'zh-TW',
+    now: () => now,
+  });
+  const permissions = join(dirname(f.path), 'permissions.json');
+  const group = { chatKind: 'group' as const };
+  const press = (prompt: (typeof f.platform.sent)[number], userId: string) =>
+    f.platform.emit({
+      type: 'callback',
+      chatId: prompt.chatId,
+      messageId: prompt.messageId,
+      callbackId: prompt.buttons![0]!.id,
+      queryId: `confirm-${userId}`,
+      userId,
+    });
+  async function ask(messageId: string) {
+    await f.platform.emit(
+      inbound(messageId, '/operator add --global alice /stop /status', group),
+    );
+    const prompt = f.platform.sent.at(-1)!;
+    assert.match(prompt.text, /\/status/);
+    assert.doesNotMatch(prompt.text, /\/stop/);
+    assert.equal(prompt.buttons?.[0]?.label, '確認開放');
+    return prompt;
+  }
+  const expired = await ask('first-grant');
+  await assert.rejects(readFile(permissions), { code: 'ENOENT' });
+  await press(expired, 'alice');
+  await assert.rejects(readFile(permissions), { code: 'ENOENT' });
+  now += 10 * 60_000;
+  await press(expired, 'owner');
+  await assert.rejects(readFile(permissions), { code: 'ENOENT' });
+  const fresh = await ask('second-grant');
+  await press(fresh, 'owner');
+  assert.deepEqual(
+    JSON.parse(await readFile(permissions, 'utf8')).grants[0]?.items,
+    ['/stop', '/status'],
+  );
+
+  await f.platform.emit(
+    inbound('chat-grant', '/operator add all approvals schedules', group),
+  );
+  const chatPrompt = f.platform.sent.at(-1)!;
+  assert.match(chatPrompt.text, /approvals, schedules/);
+  const chatPermissions = join(
+    dirname(f.path),
+    'chats',
+    adapterId,
+    chat.chatId,
+    '.config',
+    'permissions.json',
+  );
+  await assert.rejects(readFile(chatPermissions), { code: 'ENOENT' });
+  await press(chatPrompt, 'owner');
+  const { grants } = JSON.parse(await readFile(chatPermissions, 'utf8'));
+  assert.deepEqual(grants, [{ chat: true, items: ['approvals', 'schedules'] }]);
+});
+
+test('Telegram operator grants keep every item after a text mention', async (t) => {
+  const f = await fixture(t, async function* () {}, false);
+  const bot = { id: '42', username: 'testbot' };
+  Object.assign(f.platform.platform, { botIdentity: bot });
+  const cases = [
+    { prefix: '/operator add ', name: 'Alice', suffix: ' --global' },
+    { prefix: '/operator add --global ', name: 'Alice Example', suffix: '' },
+    { prefix: '/operator add ', name: 'Alice Example', suffix: '' },
+    { prefix: '/operator add ', name: 'Alice --global Example', suffix: '' },
+    { prefix: '  /operator@testbot add\t', name: '🧑 Alice', suffix: '' },
+    { prefix: '/operator@TESTBOT add --global ', name: 'Alice', suffix: '' },
+  ];
+  const workspace = dirname(f.path);
+  const local = join(
+    workspace,
+    'chats',
+    adapterId,
+    '-1001',
+    '.config',
+    'permissions.json',
+  );
+  for (const [index, { prefix, name, suffix }] of cases.entries()) {
+    const id = 100 + index;
+    const event = mapUpdate(
+      {
+        message: {
+          chat: { id: -1001, type: 'group' },
+          from: { id: 79 },
+          message_id: id,
+          text: `${prefix}${name}${suffix} /stop /trigger`,
+          entities: [
+            {
+              type: 'text_mention',
+              offset: prefix.length,
+              length: name.length,
+              user: { id },
+            },
+          ],
+        },
+      },
+      bot,
+    );
+    assert.equal(event?.type, 'message');
+    await f.platform.emit({ ...event, userId: 'owner' });
+    const file = (prefix + suffix).includes('--global')
+      ? join(workspace, 'permissions.json')
+      : local;
+    const { grants } = JSON.parse(await readFile(file, 'utf8'));
+    assert.deepEqual(grants.at(-1), {
+      user: `${encodeURIComponent(adapterId)}:${id}`,
+      items: ['/stop', '/trigger'],
+    });
+  }
+});
+
+test('operators can set trigger and stop in scope while their messages retain member trust', async (t) => {
+  const started = Promise.withResolvers<AgentRequest>();
+  const f = await fixture(t, async function* (request) {
+    started.resolve(request);
+    await new Promise<void>((resolve) =>
+      request.signal.addEventListener('abort', () => resolve(), { once: true }),
+    );
+  });
+  const group = { chatKind: 'group' as const };
+  const operator = { ...group, userId: 'alice' };
+  await f.platform.emit(inbound('allow', '/allow', group));
+  await f.platform.emit(
+    inbound('grant', '/operator add alice /trigger /stop', group),
+  );
+  await f.platform.emit(
+    inbound('trigger-other', '/trigger always', {
+      ...operator,
+      chatId: 'other',
+    }),
+  );
+  assert.equal(
+    f.store.getChat({ ...chat, chatId: 'other' })?.triggerMode ?? null,
+    null,
+  );
+  await f.platform.emit(inbound('trigger-room', '/trigger always', operator));
+  assert.equal(f.store.getChat(chat)?.triggerMode, 'always');
+  const before = f.platform.sent.length;
+  await f.platform.emit(
+    inbound('pair', '/pair new fake:another', {
+      ...operator,
+      chatKind: 'dm',
+      chatId: 'alice',
+    }),
+  );
+  assert.equal(f.platform.sent.length, before);
+  assert.equal(f.store.getOwner(adapterId), undefined);
+  await f.platform.emit(
+    inbound('operator-message', 'A message from Alice', operator),
+  );
+  const request = await started.promise;
+  assert.equal(
+    request.context.find(({ content }) => content === 'A message from Alice')
+      ?.trust,
+    'member',
+  );
+  await f.platform.emit(inbound('stop', '/stop', operator));
+  await f.gateway.idle();
+  assert.equal(request.signal.aborted, true);
+  await f.trace.flush();
+  assert.ok(
+    f.trace.recent.some(
+      ({ name, attrs }) =>
+        name === 'trigger.command' &&
+        attrs.command === 'stop' &&
+        attrs.userId === 'alice' &&
+        attrs.authority === 'operator',
+    ),
+  );
+});
+
+test('operator content approval rechecks the symlink and grant as the write runs', async (t) => {
+  let checkWrite: (() => Promise<void>) | undefined;
+  let calls = 0;
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const tool = request.tools.find(({ name }) => name === 'workspace.write');
+      assert.ok(tool);
+      await tool.run({ path: 'note.txt', text: 'new contents' });
+    },
+    true,
+    {
+      plugins: [
+        {
+          name: 'race-check',
+          hooks: {
+            'tool.before': {
+              mode: 'sync',
+              timeoutMs: 1_000,
+              async run({ name }) {
+                if (name === 'workspace.write' && ++calls % 2 === 0)
+                  await checkWrite?.();
+              },
+            },
+          },
+        },
+      ],
+    },
+  );
+  const group = { chatKind: 'group' as const };
+  const operator = { ...group, userId: 'alice' };
+  await f.platform.emit(inbound('allow-content', '/allow', group));
+  await f.platform.emit(
+    inbound('grant-content', '/operator add alice approvals', group),
+  );
+  const workdir = join(dirname(f.path), 'chats', adapterId, chat.chatId);
+  const path = join(workdir, 'note.txt');
+  const outside = join(dirname(f.path), 'outside.txt');
+  await writeFile(outside, 'preserved');
+  checkWrite = () => symlink(outside, path);
+  async function approve(messageId: string, number: number) {
+    await f.platform.emit(
+      inbound(messageId, 'Write my note', { ...operator, mentionsBot: true }),
+    );
+    await until(
+      t,
+      () =>
+        f.platform.sent.filter(({ approval }) => approval).length === number,
+    );
+    const card = f.platform.sent.filter(({ approval }) => approval).at(-1)!;
+    await f.platform.emit({
+      type: 'callback',
+      chatId: chat.chatId,
+      messageId: card.messageId,
+      callbackId: card.buttons![0]!.id,
+      userId: 'alice',
+    });
+    await f.gateway.idle();
+  }
+  await approve('write-race', 1);
+  assert.equal(await readFile(outside, 'utf8'), 'preserved');
+  assert.equal(await readFile(path, 'utf8'), 'preserved');
+  await rm(path);
+  checkWrite = undefined;
+  await approve('write-allowed', 2);
+  assert.equal(await readFile(path, 'utf8'), 'new contents');
+  await writeFile(path, 'preserved after revocation');
+  checkWrite = () =>
+    writeFile(join(workdir, '.config', 'permissions.json'), '{"grants":[]}');
+  await approve('revoked-at-write', 3);
+  assert.equal(await readFile(path, 'utf8'), 'preserved after revocation');
+  await f.trace.flush();
+  assert.ok(
+    f.trace.recent.some(
+      ({ name, attrs }) =>
+        name === 'approval.operator' &&
+        attrs.userId === 'alice' &&
+        attrs.action === 'workspace.write',
+    ),
+  );
+});
+
+test('schedule cards use current grants and revocation follows the grant used to approve', async (t) => {
+  const f = await fixture(t, async function* (request) {
+    const action = request.context.at(-1)?.content;
+    if (action !== 'new schedule' && action !== 'cancel schedule') return;
+    if (action === 'new schedule') {
+      await request.tools
+        .find(({ name }) => name === 'schedule.create')!
+        .run({
+          action: { kind: 'message', text: 'Recurring group reminder' },
+          trigger: { kind: 'interval', at: Date.now() + 60_000, minutes: 30 },
+        });
+    } else {
+      const tool = request.tools.find(
+        ({ name }) => name === 'schedule.cancel',
+      )!;
+      await tool.run({ id: cancelId });
+    }
+  });
+  let cancelId = '';
+  const group = { chatKind: 'group' as const };
+  await f.platform.emit(inbound('owner-dm', 'hello', { chatId: 'owner' }));
+  await f.platform.emit(inbound('allow-schedule', '/allow', group));
+  async function create(userId: string, number: number) {
+    await f.platform.emit(
+      inbound(`schedule-${number}`, 'new schedule', {
+        ...group,
+        userId: 'creator',
+        mentionsBot: true,
+      }),
+    );
+    await until(
+      t,
+      () =>
+        f.platform.sent.filter(({ approval }) => approval).length === number,
+    );
+    const card = f.platform.sent.filter(({ approval }) => approval).at(-1)!;
+    assert.equal(card.chatId, chat.chatId);
+    if (number === 1) {
+      await f.platform.emit({
+        type: 'callback',
+        chatId: card.chatId,
+        messageId: card.messageId,
+        callbackId: card.buttons![0]!.id,
+        userId,
+      });
+      assert.equal(f.store.listSchedules(chat).length, 0);
+      await f.platform.emit(
+        inbound(
+          'grant-fallback',
+          '/operator add --global alice schedules',
+          group,
+        ),
+      );
+      await f.platform.emit(
+        inbound('grant-schedule', '/operator add alice schedules /stop', group),
+      );
+    }
+    await f.platform.emit({
+      type: 'callback',
+      chatId: card.chatId,
+      messageId: card.messageId,
+      callbackId: card.buttons![0]!.id,
+      userId,
+    });
+    await f.gateway.idle();
+    const schedule = f.store
+      .listSchedules(chat)
+      .find(
+        ({ deliveryApprovedBy, status }) =>
+          deliveryApprovedBy === userId && status === 'active',
+      );
+    assert.ok(schedule);
+    return schedule;
+  }
+  const operatorSchedule = await create('alice', 1);
+  assert.ok(operatorSchedule.operatorMutation?.deliveryGrant);
+  await f.platform.emit(
+    inbound('revoke-unrelated', '/operator remove alice /stop', group),
+  );
+  assert.deepEqual(f.store.getSchedule(operatorSchedule.id), operatorSchedule);
+  const ownerSchedule = await create('owner', 2);
+  await create('owner', 3);
+  // Pick the second owner-approved schedule independently of storage order.
+  cancelId = f.store
+    .listSchedules(chat)
+    .find(
+      ({ id, deliveryApprovedBy }) =>
+        id !== ownerSchedule.id && deliveryApprovedBy === 'owner',
+    )!.id;
+  await f.platform.emit(
+    inbound('cancel-schedule', 'cancel schedule', {
+      ...group,
+      userId: 'alice',
+      mentionsBot: true,
+    }),
+  );
+  await f.gateway.idle();
+  assert.equal(f.store.getSchedule(cancelId)?.status, 'cancelled');
+  await f.platform.emit(
+    inbound('revoke-schedule', '/operator remove alice schedules', group),
+  );
+  const revoked = f.store.getSchedule(operatorSchedule.id);
+  assert.equal(revoked?.status, 'paused');
+  assert.equal(revoked?.deliveryApprovedBy, null);
+  assert.equal(revoked?.operatorDeliveryApproval, 'revoked');
+  assert.equal(f.store.getSchedule(ownerSchedule.id)?.status, 'active');
+  assert.equal(
+    f.store.getSchedule(ownerSchedule.id)?.deliveryApprovedBy,
+    'owner',
+  );
+  assert.deepEqual(
+    f.store
+      .listSchedules(chat)
+      .filter(
+        ({ operatorDeliveryApproval }) =>
+          operatorDeliveryApproval === 'approved',
+      ),
+    [],
+  );
+});
+
+test('operator status counts pending approvals by task origin instead of prompt destination', async (t) => {
+  const f = await fixture(t, async function* () {}, false);
+  const group = { chatKind: 'group' as const };
+  await f.platform.emit(inbound('allow-status', '/allow', group));
+  await writeFile(
+    join(dirname(f.path), 'permissions.json'),
+    JSON.stringify({
+      grants: [
+        { user: `${encodeURIComponent(adapterId)}:alice`, items: ['/status'] },
+      ],
+    }),
+  );
+  const other = { ...chat, chatId: 'other' };
+  const auth = new Auth({ store: f.store });
+  const seed = (source: typeof chat, prompt: typeof chat, id: string) => {
+    f.store.createTask({
+      ...source,
+      agentId: 'first',
+      model: 'default',
+      id,
+      sourceMessageId: 'seed',
+      status: 'running',
+      createdAt: Date.now(),
+      startedAt: Date.now(),
+      finishedAt: null,
+    });
+    return auth.createApproval(prompt, id, 'owner', {
+      action: 'schedule.create',
+      resource: { type: 'chat', ...source },
+    });
+  };
+  seed(other, chat, 'foreign-task');
+  const status = (id: string) =>
+    f.platform.emit(inbound(id, '/status', { ...group, userId: 'alice' }));
+  await status('status-foreign');
+  assert.doesNotMatch(f.platform.sent.at(-1)!.text, /Approvals/);
+  const local = seed(chat, other, 'local-task');
+  await status('status-local');
+  assert.match(f.platform.sent.at(-1)!.text, /Approvals/);
+  assert.deepEqual(f.store.approvalStatus(chat, Date.now(), false, true), {
+    chat: 1,
+    total: 1,
+    nextExpiry: local.expiresAt,
+  });
+});
+
+test(
+  'operator edits require fresh schedule approval and run with the editor’s member trust',
+  { timeout: 5_000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    let now = Date.now();
+    const at = now + 60_000;
+    t.mock.method(Date, 'now', () => now);
+    const trigger = { kind: 'interval', at, minutes: 30 } as const;
+    const scheduled: ContextBlock[] = [];
+    const f = await fixture(t, async function* (request) {
+      const message = request.context
+        .filter(({ source }) => source === 'message')
+        .at(-1);
+      if (!message) return;
+      if (message.content.startsWith('[Scheduled task]')) {
+        scheduled.push(message);
+        yield { type: 'text.final', text: 'Scheduled reply' };
+      } else if (message.content.startsWith('edit ')) {
+        const id = message.content.slice('edit '.length);
+        await request.tools
+          .find(({ name }) => name === 'schedule.update')!
+          .run({
+            id,
+            action: {
+              kind: 'agent',
+              prompt: `Replacement for ${id}`,
+              model: 'first',
+            },
+            trigger,
+          });
+      }
+    });
+    const group = { chatKind: 'group' as const };
+    await f.platform.emit(inbound('allow-edit', '/allow', group));
+    await f.platform.emit(
+      inbound('grant-edit', '/operator add alice schedules', group),
+    );
+    const original: ScheduleRecord = {
+      ...chat,
+      id: '00000100-0000-4000-8000-000000000000',
+      action: {
+        kind: 'agent',
+        prompt: 'Original owner prompt',
+        model: 'first',
+      },
+      address: { chatId: chat.chatId },
+      target: { chatId: chat.chatId },
+      createdBy: 'owner',
+      deliveryApprovedBy: 'owner',
+      mentions: [],
+      missed: 'latest',
+      nextDueAt: at,
+      status: 'active',
+      timezone: 'Asia/Taipei',
+      trigger,
+    };
+    const second = { ...original, id: '00000200-0000-4000-8000-000000000000' };
+    const cards = () => f.platform.sent.filter(({ approval }) => approval);
+    for (const [index, existing] of [original, second].entries()) {
+      assert.ok(f.store.createSchedule(existing, 20));
+      await f.platform.emit(
+        inbound(`edit-${index}`, `edit ${existing.id}`, {
+          ...group,
+          userId: 'alice',
+          mentionsBot: true,
+        }),
+      );
+      await until(t, () => cards().length === index + 1);
+      assert.deepEqual(f.store.getSchedule(existing.id), existing);
+      const card = cards().at(-1)!;
+      await f.platform.emit({
+        type: 'callback',
+        chatId: card.chatId,
+        messageId: card.messageId,
+        callbackId: card.buttons![0]!.id,
+        userId: index === 0 ? 'alice' : 'owner',
+      });
+      await f.gateway.idle();
+      const edited = f.store.getSchedule(existing.id)!;
+      assert.deepEqual(edited.action, {
+        kind: 'agent',
+        prompt: `Replacement for ${existing.id}`,
+        model: 'first',
+      });
+      assert.equal(edited.deliveryApprovedBy, index === 0 ? 'alice' : 'owner');
+      assert.equal(edited.operatorMutation?.editedBy, 'alice');
+    }
+
+    await f.platform.emit(
+      inbound('revoke-edit', '/operator remove alice schedules', group),
+    );
+    assert.equal(f.store.getSchedule(original.id)?.status, 'paused');
+    assert.equal(f.store.getSchedule(second.id)?.status, 'active');
+    now = at;
+    t.mock.timers.tick(1_000);
+    await until(t, () => scheduled.length > 0);
+    await f.gateway.idle();
+    assert.deepEqual(
+      scheduled.map(({ content, trust }) => ({ content, trust })),
+      [
+        {
+          content: `[Scheduled task] Replacement for ${second.id}`,
+          trust: 'member',
+        },
+      ],
+    );
+  },
+);
+
+test('a schedule request under a grant keeps a foreign destination private until the owner decides', async (t) => {
+  const results: unknown[] = [];
+  const due = Date.now() + 60_000;
+  const f = await fixture(t, async function* (request) {
+    const targetChatId = request.context
+      .filter(({ source }) => source === 'message')
+      .at(-1)!.content;
+    try {
+      results.push(
+        await request.tools
+          .find(({ name }) => name === 'schedule.create')!
+          .run({
+            targetChatId,
+            action: { kind: 'message', text: 'A reminder' },
+            trigger: { kind: 'once', at: due },
+          }),
+      );
+    } catch (error) {
+      results.push((error as Error).message);
+    }
+  });
+  const group = { chatKind: 'group' as const };
+  await f.platform.emit(inbound('allow-private-schedule', '/allow', group));
+  await f.platform.emit(
+    inbound('grant-private-schedule', '/operator add alice schedules', group),
+  );
+  await f.platform.emit(
+    inbound('remember-private-schedule', 'Hello', {
+      chatId: 'private-dm',
+      chatTitle: 'Secret Chat Title',
+      userDisplay: 'Private Recipient',
+      userId: 'recipient',
+    }),
+  );
+  const cards = () => f.platform.sent.filter(({ approval }) => approval);
+  for (const [index, destination] of ['private-dm', 'unknown-dm'].entries()) {
+    await f.platform.emit(
+      inbound(`destination-${index}`, destination, {
+        ...group,
+        userId: 'alice',
+        mentionsBot: true,
+      }),
+    );
+    await until(t, () => cards().length === index + 1);
+    const card = cards()[index]!;
+    assert.equal(card.chatId, chat.chatId);
+    assert.match(card.text, /Another chat/);
+    assert.doesNotMatch(card.text, /Secret Chat Title|Private Recipient/);
+    assert.ok(!card.entities?.some(({ type }) => type === 'mention'));
+    await f.platform.emit({
+      type: 'callback',
+      chatId: card.chatId,
+      messageId: card.messageId,
+      callbackId: card.buttons![1]!.id,
+      userId: 'owner',
+    });
+    await f.gateway.idle();
+  }
+  assert.equal(cards()[0]!.text, cards()[1]!.text);
+  assert.deepEqual(results, [
+    'Schedule approval denied or unavailable',
+    'Schedule approval denied or unavailable',
+  ]);
+  assert.deepEqual(f.store.listSchedules(chat), []);
+});
+
+test(
+  'revoking schedule authority aborts the live agent signal and protects subsequent tools',
+  { timeout: 5_000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    let now = Date.now();
+    const due = now + 60_000;
+    t.mock.method(Date, 'now', () => now);
+    const agent = Promise.withResolvers<AgentRequest>();
+    const release = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<unknown>();
+    t.after(() => release.resolve());
+    const f = await fixture(t, async function* (request) {
+      if (
+        request.context.some(
+          ({ source, content }) =>
+            source === 'message' && content.startsWith('[Scheduled task]'),
+        )
+      ) {
+        agent.resolve(request);
+        await release.promise;
+        try {
+          result.resolve(
+            await request.tools
+              .find(({ name }) => name === 'schedule.create')!
+              .run({
+                action: { kind: 'message', text: 'Created after revocation' },
+                trigger: { kind: 'once', at: due + 60_000 },
+              }),
+          );
+        } catch (error) {
+          result.resolve(error);
+        }
+        return;
+      }
+      const update = request.tools.find(
+        ({ name }) => name === 'schedule.update',
+      )!;
+      await update.run({
+        id: 'abcdef',
+        action: { kind: 'agent', prompt: 'Run the edited job' },
+        trigger: { kind: 'once', at: due },
+      });
+    });
+    const group = { chatKind: 'group' as const };
+    await f.platform.emit(inbound('allow-revoke-run', '/allow', group));
+    await f.platform.emit(
+      inbound('grant-revoke-run', '/operator add alice schedules', group),
+    );
+    const original: ScheduleRecord = {
+      ...chat,
+      id: 'abcdef00-0000-4000-8000-000000000000',
+      action: { kind: 'agent', prompt: 'Original job' },
+      address: { chatId: chat.chatId },
+      target: { chatId: chat.chatId },
+      createdBy: 'owner',
+      deliveryApprovedBy: null,
+      mentions: [],
+      missed: 'latest',
+      nextDueAt: due,
+      status: 'active',
+      timezone: 'Asia/Taipei',
+      trigger: { kind: 'once', at: due },
+    };
+    assert.ok(f.store.createSchedule(original, 20));
+    await f.platform.emit(
+      inbound('edit-revoke-run', 'Edit the job', {
+        ...group,
+        userId: 'alice',
+        mentionsBot: true,
+      }),
+    );
+    await f.gateway.idle();
+    assert.ok(f.store.getSchedule(original.id)?.operatorMutation?.editGrant);
+    now = due;
+    t.mock.timers.tick(1_000);
+    const request = await agent.promise;
+    assert.equal(request.signal.aborted, false);
+    try {
+      await f.platform.emit(
+        inbound('remove-revoke-run', '/operator remove alice schedules', group),
+      );
+      assert.equal(request.signal.aborted, true);
+    } finally {
+      release.resolve();
+    }
+    assert.ok((await result.promise) instanceof Error);
+    await f.gateway.idle();
+    assert.deepEqual(
+      f.store.listSchedules(chat).map(({ id }) => id),
+      [original.id],
+    );
+  },
+);
+
+test('a command chooser cannot switch from its opening grant to another scope', async (t) => {
+  const f = await fixture(t, async function* () {}, true, {
+    listModels: () => ['new-model'],
+  });
+  const workspace = dirname(f.path);
+  const group = { chatKind: 'group' as const };
+  await f.platform.emit(inbound('allow-model-grant', '/allow', group));
+  await f.platform.emit(
+    inbound('local-model-grant', '/operator add alice /model', group),
+  );
+  await writeFile(
+    join(workspace, 'permissions.json'),
+    JSON.stringify({
+      grants: [{ user: `${adapterId}:alice`, items: ['/model'] }],
+    }),
+  );
+  const operator = { ...group, userId: 'alice' };
+  const press = async (label: string) => {
+    const card = f.platform.sent.at(-1)!;
+    const button = card.buttons?.find((item) => item.label === label);
+    assert.ok(button);
+    await f.platform.emit({
+      type: 'callback',
+      chatId: card.chatId,
+      messageId: card.messageId,
+      callbackId: button.id,
+      queryId: 'model-grant-query',
+      userId: 'alice',
+    });
+  };
+  await f.platform.emit(inbound('local-model-picker', '/model', operator));
+  await press('test');
+  await writeFile(
+    join(
+      workspace,
+      'chats',
+      adapterId,
+      chat.chatId,
+      '.config',
+      'permissions.json',
+    ),
+    '{"grants":[]}',
+  );
+  await press('new-model');
+  assert.equal(f.store.getChat(chat)?.model, null);
+  assert.equal(
+    f.platform.feedback.at(-1)?.notice,
+    'This selection is unavailable.',
+  );
+  await f.platform.emit(inbound('global-model-picker', '/model', operator));
+  await press('test');
+  await press('new-model');
+  assert.equal(f.store.getChat(chat)?.model, 'new-model');
+});
+
+test('only the owner status card shows shared agent quota and rate limits', async (t) => {
+  const f = await fixture(t, async function* () {}, true, {
+    describeQuota: () => ({
+      primary: { usedPercent: 73, windowDurationMins: 300 },
+      rateLimitReachedType: 'plan',
+    }),
+  });
+  const group = { chatKind: 'group' as const };
+  await f.platform.emit(inbound('allow-quota-status', '/allow', group));
+  await writeFile(
+    join(dirname(f.path), 'permissions.json'),
+    JSON.stringify({
+      grants: [{ user: `${adapterId}:alice`, items: ['/status'] }],
+    }),
+  );
+  await f.platform.emit(inbound('owner-quota-status', '/status', group));
+  assert.match(f.platform.sent.at(-1)!.text, /Quota.*27%.*limit reached/);
+  await f.platform.emit(
+    inbound('operator-quota-status', '/status', { ...group, userId: 'alice' }),
+  );
+  const status = f.platform.sent.at(-1)!.text;
+  assert.match(status, /Agent/);
+  assert.doesNotMatch(status, /Quota|27%|limit reached/);
+});

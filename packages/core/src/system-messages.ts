@@ -168,8 +168,6 @@ const messages = {
       hiddenInput: ' (hidden input)',
       savesAfter: (step: number, text: string) => `Step ${step}: ${text}`,
       savesConfig: 'workspace configuration after all steps and checks pass',
-      disablesForLogin: (category: 'agent' | 'platform') =>
-        `the ${category} is disabled in tsugimori.json before sign-in`,
       saving: (details: string[]) => `Saves: ${details.join(' · ')}.`,
       canCancel: 'Send /cancel at any time to cancel setup.',
       progress: (step: number, total: number) => `(${step}/${total})`,
@@ -185,13 +183,10 @@ const messages = {
       directMessage: 'this direct message',
       origin: (name: string) => `Setup started in ${name}.`,
       idle: 'No setup is in progress.',
-      cancelled: (credentials: string[], disabledId?: string) => {
+      cancelled: (credentials: string[]) => {
         const saved = [
           ...(credentials.length
             ? [`credentials (${credentials.join(', ')})`]
-            : []),
-          ...(disabledId
-            ? [`tsugimori.json (${disabledId} disabled for sign-in)`]
             : []),
         ];
         return saved.length
@@ -202,6 +197,12 @@ const messages = {
         'Reply directly to the current private setup prompt to submit credentials.',
       useDirectMessage:
         'Submit setup credentials only in the bot’s direct message.',
+      ownerStep: 'This setup step requires the owner.',
+      confirmOwnerSetup: (command: string) =>
+        `An operator requested an owner sign-in. Continue with ${command} to confirm the account yourself.`,
+      confirmOwnerSetupButton: 'Continue as owner',
+      ownerLogin: (command: string) =>
+        `Ask the owner to run ${command} to complete this sign-in.`,
       changedOwner: 'The platform or its owner changed during setup.',
       alreadyRunning:
         'A guided setup is already running. Finish it or send /cancel in that chat.',
@@ -221,8 +222,12 @@ const messages = {
       loginMissing: 'No configured agent or platform has that ID.',
       ambiguousLogin:
         'That ID matches an agent and a platform. Rename one instance before signing in.',
+      loginActivationFailed:
+        'The replacement could not start. The previous login was restored.',
+      loginCredentialOverride:
+        'The gateway process environment overrides the replacement credential.',
       loginFromAnotherPlatform:
-        'Signing in stops this platform. Run /login from another platform or the terminal.',
+        'Run /login from another platform or the terminal so you can receive the result.',
       noSteps: (login: boolean, category: string, kind: string) =>
         `No ${login ? 'login step' : 'guided setup'} is registered for ${category} ${kind}.`,
       pendingId:
@@ -390,8 +395,6 @@ const messages = {
       hiddenInput: '（隱藏輸入）',
       savesAfter: (step: number, text: string) => `第 ${step} 步${text}`,
       savesConfig: '所有步驟及檢查通過後儲存工作區設定',
-      disablesForLogin: (category: 'agent' | 'platform') =>
-        `登入前先在 tsugimori.json 停用${category === 'agent' ? '代理程式' : '平台'}`,
       saving: (details: string[]) => `儲存時機：${details.join('；')}。`,
       canCancel: '隨時可以傳 /cancel 取消',
       progress: (step: number, total: number) => `（${step}/${total}）`,
@@ -407,10 +410,9 @@ const messages = {
       directMessage: '這個私訊',
       origin: (name: string) => `設定來自「${name}」。`,
       idle: '目前沒有進行中的設定',
-      cancelled: (credentials: string[], disabledId?: string) => {
+      cancelled: (credentials: string[]) => {
         const saved = [
           ...(credentials.length ? [`憑證（${credentials.join('、')}）`] : []),
-          ...(disabledId ? [`tsugimori.json（登入前停用 ${disabledId}）`] : []),
         ];
         return saved.length
           ? `已取消設定，本次已儲存${saved.join('、')}。${credentials.length ? '重新執行設定可覆寫憑證。' : ''}`
@@ -418,6 +420,11 @@ const messages = {
       },
       replyPrivately: '請直接回覆目前的私訊設定提示以提交憑證。',
       useDirectMessage: '請在機器人的私訊中提交設定憑證。',
+      ownerStep: '此設定步驟需要由主人執行。',
+      confirmOwnerSetup: (command: string) =>
+        `代理操作者請求由主人登入。請執行 ${command} 並親自確認帳號。`,
+      confirmOwnerSetupButton: '以主人身分繼續',
+      ownerLogin: (command: string) => `請主人執行 ${command} 以完成登入。`,
       changedOwner: '設定期間，平台或主人身分已變更。',
       alreadyRunning:
         '已有設定流程進行中。請完成設定，或在原聊天室傳 /cancel。',
@@ -434,8 +441,10 @@ const messages = {
       loginMissing: '找不到使用此識別碼的代理程式或平台。',
       ambiguousLogin:
         '代理程式和平台使用了相同的識別碼。請先變更其中一個識別碼再登入。',
+      loginActivationFailed: '新登入無法啟動，已還原原本的登入。',
+      loginCredentialOverride: '閘道程序的環境變數會覆寫新的憑證。',
       loginFromAnotherPlatform:
-        '登入會停止此平台。請從另一個平台或終端機執行 /login。',
+        '請從另一個平台或終端機執行 /login，以便接收登入結果。',
       noSteps: (login: boolean, category: string, kind: string) =>
         `${category === 'agent' ? '代理程式' : '平台'} ${kind} 沒有提供${login ? '登入步驟' : '引導設定'}。`,
       pendingId:

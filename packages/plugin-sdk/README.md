@@ -85,3 +85,18 @@ event shape, and provider failure checks.
 LINE retains its existing `/line/<instance>/media/<token>` URLs and on-disk
 metadata. Existing unexpired files remain available with the same instance
 and public webhook URL, subject to the shared storage limits.
+
+## Guided sign-in
+
+A plugin login step should keep candidate credentials isolated until the user
+confirms the account and the checks pass. Register the candidate with
+`ctx.stageLogin`. Its optional `entry` overrides apply only to final checks and
+`ctx.testTurn()`. `activate` publishes the validated credential and returns a
+rollback function. Use `dispose` to remove staging resources after success or
+rollback. `ctx.writeConfig` describes settings to save on success, and
+`ctx.writeEnv` defers credential writes during staged setup and re-login.
+
+Set `supportsDelegatedLogin` on the login step and any validation steps that
+also run on re-login. For a different or unverified account, call
+`ctx.delegatedLogin.requireOwner()` before activation. A verified same-account
+refresh may update credentials while keeping the existing instance settings.

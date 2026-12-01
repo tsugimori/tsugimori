@@ -546,6 +546,7 @@ const validator = new Ajv();
 
 export function protectTools(
   {
+    checkAuthority,
     trace,
     hooks,
     onResult,
@@ -554,6 +555,7 @@ export function protectTools(
     task,
     requestApproval,
   }: {
+    checkAuthority?(): void;
     hooks: HookRunner;
     onResult?(result: unknown): void;
     recorder?: TaskRecorder;
@@ -594,10 +596,13 @@ export function protectTools(
         let result: unknown;
         let before = false;
         try {
+          checkAuthority?.();
           signal.throwIfAborted();
           if (!validate(args)) throw new Error('Invalid tool arguments');
           await hooks.emit('tool.before', { task, name });
           before = true;
+          checkAuthority?.();
+          signal.throwIfAborted();
           const permission = tool.permission;
           if (permission) {
             const approval = await requestApproval(
@@ -621,6 +626,7 @@ export function protectTools(
             }
           }
           if (result === undefined) {
+            checkAuthority?.();
             signal.throwIfAborted();
             const invocation =
               detail && toolDetails

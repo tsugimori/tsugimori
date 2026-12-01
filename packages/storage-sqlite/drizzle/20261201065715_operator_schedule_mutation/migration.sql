@@ -1,0 +1,2 @@
+ALTER TABLE `schedules` ADD `operator_mutation` text;--> statement-breakpoint
+CREATE INDEX `schedules_operator_mutation` ON `schedules` (`operator_mutation`) WHERE "schedules"."operator_mutation" is not null;

@@ -8,6 +8,7 @@ export {
   renderMarkdown,
   renderMarkdownBlocks,
 } from './markdown.ts';
+export { chatConfigDirectory, ensureChatConfigDirectory } from './workspace.ts';
 
 import type { TriggerReason } from './admin.ts';
 import type {
@@ -45,7 +46,13 @@ export type {
   SetupPatch,
   SetupPrompt,
   SetupStep,
+  StagedLogin,
 } from './setup.ts';
+export {
+  activeAgentHome,
+  isLoginProfile,
+  stageAgentHome,
+} from './login-home.ts';
 export {
   agentHome,
   chatSetupText,
@@ -177,6 +184,7 @@ export interface InboundMessage extends InboundBase {
   type: 'message';
   userDisplay?: string;
   userId: string;
+  userMentions?: readonly { length: number; offset: number; userId: string }[];
   userUsername?: string | null;
 }
 
@@ -575,6 +583,7 @@ export interface ScheduleApprovalRequest {
   agentReason?: string;
   approverId?: string;
   content: string;
+  contentMentions?: readonly (TextRange & { userId: string })[];
   deliveryKey: string;
   dueAt: number;
   id: string;
@@ -597,6 +606,8 @@ export type ScheduleApproval =
   | { failureReason?: string; scheduleApplied: boolean };
 
 export interface ToolContext {
+  /** Recheck a linked approval immediately before a deferred write. */
+  approvalCurrent?(): boolean;
   chat: ChatRef;
   principal: PrincipalRef;
   signal: AbortSignal;

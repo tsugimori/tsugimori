@@ -2,12 +2,15 @@ import type { Config } from '@tsugimori/config';
 import type { ChatRef } from '@tsugimori/plugin-sdk';
 
 import { configFilename, envFilename } from '@tsugimori/config';
-import { agentHome } from '@tsugimori/plugin-sdk';
+import { agentHome, chatConfigDirectory } from '@tsugimori/plugin-sdk';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type { PluginRegistry } from './registry.ts';
+
+import { permissionsFilename } from './operators.ts';
+import { chatAgentSettingsPath } from './workspace-files.ts';
 
 type Agent = Config['agents'][number];
 
@@ -16,6 +19,7 @@ export interface ChatDefaults {
   original: string;
   path: string;
   updated: string;
+  workdir: string;
 }
 
 export async function statIfPresent(path: string) {
@@ -79,7 +83,9 @@ export async function findChatDefaults(workspace: string, agentId: string) {
       if (!chat.isDirectory()) continue;
       const workdir = join(directory, chat.name);
       if (!(await secureDirectory(workdir))) continue;
-      const path = join(workdir, 'agents.json');
+      if (!(await secureDirectory(join(workdir, chatConfigDirectory))))
+        continue;
+      const path = join(workdir, chatAgentSettingsPath);
       if (!(await statIfPresent(path))?.isFile()) continue;
       const original = await readFile(path, 'utf8');
       let contents: Record<string, unknown> | null;
@@ -100,6 +106,7 @@ export async function findChatDefaults(workspace: string, agentId: string) {
         original,
         path,
         updated: JSON.stringify(contents, null, 2) + '\n',
+        workdir,
       });
     }
   }
@@ -147,6 +154,7 @@ export async function agentDirectories(
   );
   const directories = [home(entry), ...runtimePaths(entry)];
   const protectedPaths = [
+    join(workspace, permissionsFilename),
     resolve(workspace, config.storage.path),
     join(workspace, configFilename),
     join(workspace, envFilename),

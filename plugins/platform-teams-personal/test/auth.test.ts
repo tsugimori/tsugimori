@@ -1,13 +1,14 @@
-import type { SetupContext } from '@tsugimori/plugin-sdk';
+import type { SetupContext, StagedLogin } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
 import {
   chatSetupText,
   plainSetupText,
   platformHome,
+  SetupError,
 } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -21,12 +22,16 @@ import { credentialName, credentialStore } from '../src/credentials.ts';
 import { checks, teamsPersonalLogin } from '../src/setup.ts';
 
 const account = '8:live:.cid.fixture';
-const token = `header.${Buffer.from(JSON.stringify({ skypeid: account.slice(2) })).toString('base64url')}.signature`;
-const skypeToken = {
-  region: 'us',
-  tokens: { skypeToken: { skypetoken: token, expiresIn: 3600 } },
-  profile: { displayName: 'Teams Fixture' },
-};
+function skypeTokenFor(account: string) {
+  const token = `header.${Buffer.from(JSON.stringify({ skypeid: account.slice(2) })).toString('base64url')}.signature`;
+  return {
+    region: 'us',
+    tokens: { skypeToken: { skypetoken: token, expiresIn: 3600 } },
+    profile: { displayName: 'Teams Fixture' },
+  };
+}
+const skypeToken = skypeTokenFor(account);
+const token = skypeToken.tokens.skypeToken.skypetoken;
 
 async function fixture(t: TestContext) {
   const workspace = await mkdtemp(join(tmpdir(), 'teams-personal-auth-'));
@@ -39,9 +44,11 @@ test('setup shows only the verification URL and user code and saves a confirmed 
   const { workspace, home, credentials } = await fixture(t);
   const shown: string[] = [];
   const prompted: string[] = [];
-  const recorded: string[] = [];
+  let staged: StagedLogin | undefined;
   let polls = 0;
   let answer = 'no';
+  let signedIn = account;
+  let refreshToken = 'rotated-refresh';
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     const form = init?.body as URLSearchParams;
@@ -94,7 +101,7 @@ test('setup shows only the verification URL and user code and saves a confirmed 
       );
       return Response.json({
         access_token: 'private-access',
-        refresh_token: 'rotated-refresh',
+        refresh_token: refreshToken,
       });
     }
     assert.equal(
@@ -105,7 +112,7 @@ test('setup shows only the verification URL and user code and saves a confirmed 
       new Headers(init?.headers).get('Authorization'),
       'Bearer private-access',
     );
-    return Response.json(skypeToken);
+    return Response.json(skypeTokenFor(signedIn));
   };
   let config = {
     id: 'teams-personal-home',
@@ -139,8 +146,10 @@ test('setup shows only the verification URL and user code and saves a confirmed 
     writeConfig: ({ entry }) => {
       config = { ...config, ...entry } as typeof config;
     },
-    recordCredential: (name: string) => {
-      recorded.push(name);
+    recordCredential: () => assert.fail('unexpected credential write'),
+    stageLogin: (login) => {
+      assert.equal(staged, undefined);
+      staged = login;
     },
   } satisfies SetupContext;
   const waits: number[] = [];
@@ -150,9 +159,22 @@ test('setup shows only the verification URL and user code and saves a confirmed 
   await assert.rejects(step.run(context), /account was declined/);
   assert.equal(await credentials.read(), undefined);
   assert.equal(config.options.accountMri, '8:old');
-  assert.deepEqual(recorded, []);
+  assert.equal(staged, undefined);
   answer = 'yes';
+  const finish = async (authorize = async () => {}) => {
+    assert.ok(staged?.activate);
+    let saved = false;
+    try {
+      await staged.activate(authorize);
+      saved = true;
+    } finally {
+      await staged.dispose?.(saved, context.runCommand);
+      staged = undefined;
+    }
+  };
   await step.run(context);
+  assert.equal(await credentials.read(), undefined);
+  await finish();
   assert.deepEqual(config.options, { accountMri: account, custom: true });
   assert.match(
     plainSetupText(prompted[0]!),
@@ -167,7 +189,6 @@ test('setup shows only the verification URL and user code and saves a confirmed 
     'Open https://login.microsoft.com/device and enter this code: [FIXTURE]',
   ]);
   assert.deepEqual(waits, [5000, 5000, 10000, 5000, 5000, 10000]);
-  assert.deepEqual(recorded, [credentialName]);
   assert.equal((await stat(home)).mode & 0o777, 0o700);
   assert.equal((await stat(join(home, credentialName))).mode & 0o777, 0o600);
   assert.equal((await credentials.read())?.refreshToken, 'rotated-refresh');
@@ -178,6 +199,64 @@ test('setup shows only the verification URL and user code and saves a confirmed 
     fetch: async () => assert.fail('network during startup check'),
   });
   assert.equal(check?.login, 'signed-in');
+
+  const delegated = {
+    ...context,
+    entry: config,
+    delegatedLogin: {
+      authorizeSave: async () => {},
+      requireOwner: (): never => {
+        throw new SetupError('Ask the owner to sign in');
+      },
+    },
+    writeConfig: () =>
+      assert.fail('Delegated login must leave configuration intact'),
+  };
+  signedIn = '8:live:.cid.other';
+  refreshToken = 'different-account';
+  await assert.rejects(step.run(delegated), /Ask the owner to sign in/);
+  assert.equal(prompted.length, 2);
+  assert.equal((await credentials.read())?.refreshToken, 'rotated-refresh');
+  signedIn = account;
+  refreshToken = 'same-account';
+  await step.run(delegated);
+  await finish(delegated.delegatedLogin.authorizeSave);
+  assert.equal(prompted.length, 3);
+  assert.equal((await credentials.read())?.refreshToken, 'same-account');
+  await step.run(delegated);
+  await assert.rejects(
+    finish(async () => {
+      throw new SetupError('Grant was revoked');
+    }),
+    /Grant was revoked/,
+  );
+  assert.equal((await credentials.read())?.refreshToken, 'same-account');
+});
+
+test('login rollback restores the previous Teams credentials after receiver startup rejects the replacement', async (t) => {
+  const { home, credentials } = await fixture(t);
+  await credentials.save({
+    account,
+    displayName: 'Old',
+    refreshToken: 'fake-previous',
+  });
+  const path = join(home, credentialName);
+  const previous = await readFile(path);
+  const candidate = await credentials.stage({
+    account: '8:live:.cid.other',
+    displayName: 'New',
+    refreshToken: 'fake-replacement',
+  });
+  assert.deepEqual(await readFile(path), previous);
+  const restore = await candidate.activate(async () => {});
+  const published = await credentials.readVersion();
+  assert.ok(published);
+  assert.equal(published.login.refreshToken, 'fake-replacement');
+  await credentials.clear(published.version);
+  await restore();
+  await candidate.dispose(false);
+  assert.deepEqual(await readFile(path), previous);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
 });
 
 test('refresh coalesces, atomically rotates the stored grant, and stops after rejection', async (t) => {

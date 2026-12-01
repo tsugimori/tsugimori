@@ -113,13 +113,25 @@ export class Previews {
     );
   }
 
-  list(adapterId: string) {
-    return this.#deps.store.listPreviews(adapterId);
+  list(adapterId: string, chatId?: string) {
+    return this.#deps.store
+      .listPreviews(adapterId)
+      .filter(
+        (preview) =>
+          chatId === undefined ||
+          this.#deps.store.resolveChat(preview).chatId === chatId,
+      );
   }
 
-  async ownerClose(adapterId: string, previewId: string) {
+  async ownerClose(adapterId: string, previewId: string, chatId?: string) {
     const entry = this.#live.get(previewId);
-    if (!entry || entry.record.adapterId !== adapterId) return false;
+    if (
+      !entry ||
+      entry.record.adapterId !== adapterId ||
+      (chatId !== undefined &&
+        this.#deps.store.resolveChat(entry.record).chatId !== chatId)
+    )
+      return false;
     await this.#close(entry, 'requested');
     return true;
   }

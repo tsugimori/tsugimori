@@ -14,7 +14,7 @@ import type { Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 import type { FileHandle } from 'node:fs/promises';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { chatConfigDirectory, ToolFailure } from '@tsugimori/plugin-sdk';
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import {
@@ -449,7 +449,10 @@ async function readWorkspaceMedia(
     !denyRead.some((denied) => inside(denied, candidate)) &&
     !relative(root, candidate)
       .split(sep)
-      .some((part) => part === '.env' || part === '.git');
+      .some(
+        (part) =>
+          part === chatConfigDirectory || part === '.env' || part === '.git',
+      );
   const unavailable = () =>
     new ToolFailure(
       'File is outside the accessible chat workspace or is unavailable',

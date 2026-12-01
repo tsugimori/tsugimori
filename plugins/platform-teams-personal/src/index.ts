@@ -121,6 +121,14 @@ export function createTeamsPersonalAdapter(
           login = 'signed-in';
           ready.resolve();
         },
+        waitForLogin: async () => {
+          login = 'required';
+          ctx.logWarning?.(
+            'teams_personal.login_required',
+            loginCheck(id).fix?.hint,
+          );
+          await auth.waitForLogin();
+        },
         warn,
       },
       endpoint,

@@ -200,7 +200,9 @@ export function formatRemovalPlan(
         scopes(rows.workspaceSettings),
       ),
       row(
-        zh ? '清除 agents.json 內的代理預設' : 'Clear agents.json defaults',
+        zh
+          ? '清除 .config/agents.json 內的代理預設'
+          : 'Clear .config/agents.json defaults',
         chatDefaults,
       ),
     );

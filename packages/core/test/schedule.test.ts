@@ -1,4 +1,6 @@
-import type { ScheduleRecord } from '@tsugimori/storage';
+import type { ScheduleApprovalRequest } from '@tsugimori/plugin-sdk';
+import type { ScheduleChange, ScheduleRecord } from '@tsugimori/storage';
+import type { TestContext } from 'node:test';
 
 import { Auth } from '@tsugimori/auth';
 import { Scheduler } from '@tsugimori/scheduler';
@@ -10,6 +12,639 @@ import { test } from 'node:test';
 import { approvalPrompt } from '../src/approval-messages.ts';
 
 const minute = 60_000;
+
+test('delegated schedule resumes, retargets, and edits without delivery approval are revocable', async (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const chat = { adapterId: 'fake', chatId: 'room' };
+  const target = { ...chat, chatId: 'other' };
+  for (const ref of [chat, target]) {
+    store.recordInbound(
+      { ...ref, kind: 'group', title: null },
+      { adapterId: ref.adapterId, userId: 'owner', display: null },
+      {
+        ...ref,
+        direction: 'inbound',
+        messageId: 'origin',
+        raw: null,
+        replyTo: null,
+        text: 'Schedule origin',
+        threadId: null,
+        userId: 'owner',
+      },
+    );
+  }
+  const now = Date.now();
+  const at = now + minute;
+  const original: ScheduleRecord = {
+    ...chat,
+    action: { kind: 'message', text: 'Reminder', mentions: [] },
+    address: { chatId: chat.chatId },
+    createdBy: 'owner',
+    deliveryApprovedBy: 'owner',
+    id: 'abcdef00-0000-4000-8000-000000000000',
+    mentions: [],
+    missed: 'latest',
+    nextDueAt: at,
+    status: 'paused',
+    target: { chatId: chat.chatId },
+    timezone: 'UTC',
+    trigger: { kind: 'interval', at, minutes: 30 },
+  };
+  assert.ok(store.createSchedule(original, 20));
+  let grant = true;
+  let requested = 0;
+  const scheduler = new Scheduler({
+    attachedAdapters: () => [],
+    approve: async (_task, request, change) => {
+      requested++;
+      assert.deepEqual(request.target, target);
+      assert.equal(request.reuseGrant, false);
+      assert.ok(request.reasons.includes('crossChat'));
+      assert.equal(change.operatorApproval, false);
+      assert.equal(change.schedule.deliveryApprovedBy, null);
+      assert.equal(change.schedule.operatorMutation?.editedBy, 'operator');
+      return undefined;
+    },
+    operatorGrant: (_chat, userId, id) =>
+      grant && userId === 'operator' && (id === undefined || id === 'grant')
+        ? 'grant'
+        : undefined,
+    canSchedule: () => true,
+    deliver: async () => assert.fail('Unexpected schedule run'),
+    logError: (event) => assert.fail(event),
+    model: () => 'test',
+    now: () => now,
+    owner: () => 'owner',
+    settings: () => ({ timezone: 'UTC' }),
+    store,
+  });
+  const tools = new Map(scheduler.tools().map((tool) => [tool.name, tool]));
+  const task = {
+    chat,
+    principal: { adapterId: chat.adapterId, userId: 'operator' },
+    taskId: 'task',
+    signal: t.signal,
+  };
+  const { id, action } = original;
+  const resume = tools.get('schedule.pause')!;
+  const update = tools.get('schedule.update')!;
+  await resume.run({ id, paused: false }, task);
+  assert.equal(store.getSchedule(id)?.operatorMutation?.resumedBy, 'operator');
+  assert.equal(store.getSchedule(id)?.deliveryApprovedBy, 'owner');
+  grant = false;
+  scheduler.revokeOperatorAuthority();
+  assert.deepEqual(store.getSchedule(id), original);
+
+  await resume.run(
+    { id, paused: false },
+    {
+      ...task,
+      principal: { ...task.principal, userId: 'owner' },
+    },
+  );
+  grant = true;
+  await assert.rejects(
+    update.run(
+      {
+        id,
+        action,
+        trigger: { kind: 'once', at },
+        targetChatId: target.chatId,
+      },
+      task,
+    ),
+    /approval denied or unavailable/,
+  );
+  assert.equal(requested, 1);
+  assert.deepEqual(store.getSchedule(id), { ...original, status: 'active' });
+
+  await update.run(
+    {
+      id,
+      action: { kind: 'message', text: 'Edited reminder' },
+      trigger: { kind: 'once', at },
+    },
+    task,
+  );
+  assert.equal(requested, 1);
+  assert.equal(store.getSchedule(id)?.deliveryApprovedBy, null);
+  assert.equal(store.getSchedule(id)?.operatorMutation?.editedBy, 'operator');
+  grant = false;
+  scheduler.revokeOperatorAuthority();
+  assert.equal(store.getSchedule(id)?.status, 'paused');
+  assert.equal(store.getSchedule(id)?.operatorDeliveryApproval, 'revoked');
+  grant = true;
+  await assert.rejects(
+    resume.run({ id, paused: false }, task),
+    /approval again/,
+  );
+});
+
+function delegatedSchedules(t: TestContext) {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const chat = { adapterId: 'fake', chatId: 'room' };
+  const other = { ...chat, chatId: 'other' };
+  const now = Date.now();
+  const at = now + minute;
+  for (const ref of [chat, other]) {
+    const room = ref === chat;
+    const userId = room ? 'owner' : 'private-user';
+    store.recordInbound(
+      { ...ref, kind: room ? 'group' : 'dm', title: null },
+      {
+        adapterId: ref.adapterId,
+        userId,
+        display: room ? null : 'Private Recipient',
+      },
+      {
+        ...ref,
+        direction: 'inbound',
+        messageId: 'origin',
+        raw: null,
+        replyTo: null,
+        text: 'Origin',
+        threadId: null,
+        userId,
+      },
+    );
+  }
+  const original: ScheduleRecord = {
+    ...chat,
+    id: 'abcdef00-0000-4000-8000-000000000000',
+    status: 'active',
+    action: {
+      kind: 'message',
+      text: 'Private Recipient reminder',
+      mentions: [],
+    },
+    address: { chatId: chat.chatId },
+    target: { chatId: chat.chatId },
+    createdBy: 'operator',
+    deliveryApprovedBy: 'owner',
+    mentions: [],
+    missed: 'latest',
+    nextDueAt: at,
+    timezone: 'UTC',
+    trigger: { kind: 'interval', at, minutes: 30 },
+  };
+  const requests: ScheduleApprovalRequest[] = [];
+  const changes: ScheduleChange[] = [];
+  let grant = true;
+  let locale: 'en' | 'zh-TW' = 'en';
+  const scheduler = new Scheduler({
+    attachedAdapters: () => [],
+    approve: async (_task, request, change) => {
+      requests.push(request);
+      changes.push(change);
+      return undefined;
+    },
+    operatorGrant: (chat, userId, id) =>
+      grant &&
+      chat.chatId === 'room' &&
+      userId === 'operator' &&
+      (id === undefined || id === 'local')
+        ? 'local'
+        : undefined,
+    canSchedule: () => true,
+    deliver: async () => assert.fail('Unexpected schedule run'),
+    logError: (event) => assert.fail(event),
+    model: () => 'test',
+    now: () => now,
+    owner: () => 'owner',
+    settings: () => ({ locale, timezone: 'UTC' }),
+    store,
+    supportsApprovalButtons: () => true,
+  });
+  const tools = new Map(scheduler.tools().map((tool) => [tool.name, tool]));
+  const task = {
+    chat,
+    principal: { adapterId: chat.adapterId, userId: 'operator' },
+    taskId: 'task',
+    signal: t.signal,
+  };
+  return {
+    changes,
+    original,
+    other,
+    requests,
+    revokeGrant: () => {
+      grant = false;
+      scheduler.revokeOperatorAuthority();
+    },
+    scheduler,
+    setLocale: (value: typeof locale) => (locale = value),
+    store,
+    task,
+    tools,
+  };
+}
+
+test('creator edits preserve the authority behind delegated schedule changes', async (t) => {
+  for (const operation of ['resume', 'edit', 'pause'] as const) {
+    await t.test(operation, async (t) => {
+      const { original, requests, revokeGrant, store, task, tools } =
+        delegatedSchedules(t);
+      const schedule: ScheduleRecord = {
+        ...original,
+        createdBy: 'member',
+        status: operation === 'resume' ? 'paused' : 'active',
+      };
+      assert.ok(store.createSchedule(schedule, 20));
+      const { id } = schedule;
+      const member = {
+        ...task,
+        principal: { ...task.principal, userId: 'member' },
+      };
+      const pause = tools.get('schedule.pause')!;
+      const update = tools.get('schedule.update')!;
+      const trigger =
+        operation === 'edit'
+          ? { kind: 'once', at: schedule.nextDueAt }
+          : schedule.trigger;
+      if (operation === 'edit') {
+        await update.run(
+          { id, trigger, action: { kind: 'agent', prompt: 'Operator prompt' } },
+          task,
+        );
+      } else {
+        await pause.run({ id, paused: operation === 'pause' }, task);
+      }
+      const action =
+        operation === 'edit'
+          ? { kind: 'agent', prompt: 'Creator prompt' }
+          : { kind: 'message', text: 'Creator reminder' };
+      await update.run({ id, trigger, action }, member);
+      assert.deepEqual(requests, []);
+      const edited = store.getSchedule(id);
+      assert.equal(edited?.status, operation === 'pause' ? 'paused' : 'active');
+      if (operation === 'resume') {
+        assert.equal(edited?.deliveryApprovedBy, 'owner');
+        assert.equal(edited.operatorMutation?.resumeGrant, 'local');
+      } else if (operation === 'edit') {
+        assert.equal(edited?.operatorMutation?.editedBy, undefined);
+      } else {
+        await pause.run({ id, paused: false }, member);
+      }
+      revokeGrant();
+      const revoked = store.getSchedule(id);
+      assert.equal(
+        revoked?.status,
+        operation === 'pause' ? 'active' : 'paused',
+      );
+      if (operation === 'resume') {
+        assert.equal(revoked?.deliveryApprovedBy, 'owner');
+        await pause.run({ id, paused: false }, member);
+        assert.equal(store.getSchedule(id)?.status, 'active');
+      } else if (operation === 'edit') {
+        assert.equal(revoked?.operatorDeliveryApproval, 'revoked');
+      }
+    });
+  }
+});
+
+test('creator edits reuse recurring approval after the owner approves an operator edit', async (t) => {
+  const { original, other, requests, revokeGrant, store, task, tools } =
+    delegatedSchedules(t);
+  for (const [index, target] of [task.chat, other].entries()) {
+    const schedule: ScheduleRecord = {
+      ...original,
+      id: `${index}${original.id.slice(1)}`,
+      createdBy: 'member',
+      operatorMutation: { editedBy: 'operator', editApprovedByOwner: true },
+      target: { chatId: target.chatId },
+    };
+    assert.ok(store.createSchedule(schedule, 20));
+    const action = { kind: 'message', text: 'Creator reminder' };
+    await tools.get('schedule.update')!.run(
+      {
+        id: schedule.id,
+        targetChatId: target.chatId,
+        action,
+        trigger: schedule.trigger,
+      },
+      { ...task, principal: { ...task.principal, userId: 'member' } },
+    );
+    const edited = store.getSchedule(schedule.id);
+    assert.equal(edited?.deliveryApprovedBy, 'owner');
+    assert.deepEqual(edited?.target, schedule.target);
+    assert.deepEqual(edited?.action, { ...action, mentions: [] });
+  }
+  assert.deepEqual(requests, []);
+  revokeGrant();
+  assert.deepEqual(
+    store.listSchedules(task.chat).map(({ status }) => status),
+    ['active', 'active'],
+  );
+});
+
+test('operators cannot mutate existing deliveries in another chat', async (t) => {
+  const { changes, original, other, requests, store, task, tools } =
+    delegatedSchedules(t);
+  const schedule = {
+    ...original,
+    createdBy: 'member',
+    target: { chatId: other.chatId },
+  };
+  assert.ok(store.createSchedule(schedule, 20));
+  const id = schedule.id.slice(0, 6);
+  const run = (
+    name: string,
+    args: Record<string, unknown>,
+    userId = 'operator',
+  ) =>
+    tools
+      .get('schedule.' + name)!
+      .run(
+        { id, ...args },
+        { ...task, principal: { ...task.principal, userId } },
+      );
+  const edit = {
+    action: { kind: 'message', text: 'Replacement' },
+    trigger: { kind: 'once', at: schedule.nextDueAt },
+  };
+  for (const [tool, args] of [
+    ['update', { ...edit, targetChatId: other.chatId }],
+    ['update', edit],
+    ['update', { ...edit, targetChatId: 'unknown' }],
+    ['pause', {}],
+    ['pause', { paused: false }],
+    ['cancel', {}],
+  ] as const)
+    await assert.rejects(async () => run(tool, args), {
+      message: 'Managing delivery in another chat requires the owner',
+    });
+  assert.deepEqual(requests, []);
+  assert.deepEqual(store.getSchedule(schedule.id), schedule);
+
+  await run('pause', {}, 'member');
+  assert.equal(store.getSchedule(schedule.id)?.status, 'paused');
+  await assert.rejects(
+    async () => run('update', { ...edit, trigger: schedule.trigger }, 'owner'),
+    /approval denied or unavailable/,
+  );
+  assert.equal(changes[0]?.operatorApproval, false);
+  await run('update', edit, 'owner');
+  assert.deepEqual(store.getSchedule(schedule.id)?.target, original.target);
+});
+
+test('schedule lists and approval cards show mention names only in the viewing chat or the owner DM', async (t) => {
+  const { original, other, requests, setLocale, store, task, tools } =
+    delegatedSchedules(t);
+  const { chat } = task;
+  const ownerDm = { ...chat, chatId: 'owner' };
+  const privateUserId = '2378019945';
+  for (const [ref, userId, display] of [
+    [chat, '17', 'Local Sender'],
+    [other, privateUserId, 'Private Sender'],
+    [ownerDm, 'owner', 'Owner'],
+  ] as const)
+    store.recordInbound(
+      { ...ref, kind: ref === chat ? 'group' : 'dm', title: null },
+      { adapterId: ref.adapterId, display, userId },
+      {
+        ...ref,
+        direction: 'inbound',
+        messageId: 'observed-user',
+        raw: null,
+        replyTo: null,
+        text: 'Hello',
+        threadId: null,
+        userId,
+      },
+    );
+  const text = `Remind [Local Sender](tg://user?id=17) and [Private Sender](tg://user?id=${privateUserId})`;
+  const action = { kind: 'message', text };
+  const mentions = ['17', privateUserId];
+  const { id, nextDueAt: dueAt, trigger } = original;
+  assert.ok(
+    store.createSchedule(
+      { ...original, action: { kind: 'message', text }, mentions },
+      20,
+    ),
+  );
+  await assert.rejects(
+    async () =>
+      tools.get('schedule.update')!.run(
+        {
+          id,
+          action,
+          mentions,
+          trigger,
+          needsApproval: true,
+          reason: `Notify user ID ${privateUserId}.`,
+        },
+        task,
+      ),
+    /approval denied or unavailable/,
+  );
+  const [schedule] = requests;
+  assert.ok(schedule);
+  const card = (chatId: string, locale: 'en' | 'zh-TW' = 'en') =>
+    approvalPrompt({
+      chat,
+      locale,
+      now: dueAt!,
+      ownerId: 'owner',
+      request: {
+        action: 'schedule.update',
+        resource: { type: 'schedule', id, deliveryKey: schedule.deliveryKey },
+      },
+      schedule: { ...schedule, address: { chatId } },
+      store,
+      useButtons: true,
+    });
+  for (const [locale, placeholder] of [
+    ['en', 'a user'],
+    ['zh-TW', '某位使用者'],
+  ] as const) {
+    setLocale(locale);
+    const listed = (await tools.get('schedule.list')!.run({}, task)) as {
+      summary: string;
+    };
+    const prompt = card(chat.chatId, locale);
+    for (const output of [listed.summary, prompt.text]) {
+      assert.ok(
+        output.includes(`Remind Local Sender and ${placeholder}`),
+        output,
+      );
+      assert.doesNotMatch(output, /Private Sender|tg:\/\//);
+      assert.ok(!output.includes(privateUserId), output);
+    }
+    const mentionEntities = prompt.entities.filter(
+      (entity) => 'userId' in entity && entity.type === 'mention',
+    );
+    assert.deepEqual(
+      mentionEntities.map(({ userId }) => userId),
+      ['17'],
+    );
+    const entity = mentionEntities[0]!;
+    assert.equal(
+      prompt.text.slice(entity.offset, entity.offset + entity.length),
+      '＠Local Sender',
+    );
+    assert.ok(prompt.pre);
+    assert.equal(
+      prompt.text.slice(
+        prompt.pre.offset,
+        prompt.pre.offset + prompt.pre.length,
+      ),
+      `Remind Local Sender and ${placeholder}`,
+    );
+  }
+  const privateCard = card(other.chatId);
+  assert.match(privateCard.text, /Remind a user and Private Sender/);
+  assert.doesNotMatch(privateCard.text, /Local Sender/);
+  assert.match(
+    card(ownerDm.chatId).text,
+    /Remind Local Sender and Private Sender/,
+  );
+});
+
+test('members keep recurring cross-chat reminder approval for edits in the approved scope', async (t) => {
+  const { original, other, requests, store, task, tools } =
+    delegatedSchedules(t);
+  const schedule = {
+    ...original,
+    createdBy: 'member',
+    target: { chatId: other.chatId },
+  };
+  assert.ok(store.createSchedule(schedule, 20));
+  const trigger = {
+    kind: 'interval' as const,
+    at: schedule.nextDueAt!,
+    minutes: 45,
+  };
+  const action = { kind: 'message', text: 'Changed reminder' };
+  const input = {
+    id: schedule.id,
+    targetChatId: other.chatId,
+    action,
+    trigger,
+  };
+  const update = (args: Record<string, unknown>) =>
+    tools
+      .get('schedule.update')!
+      .run(
+        { ...input, ...args },
+        { ...task, principal: { ...task.principal, userId: 'member' } },
+      );
+  await update({});
+  assert.equal(requests.length, 0);
+  const saved = store.getSchedule(schedule.id);
+  assert.equal(saved?.deliveryApprovedBy, 'owner');
+  assert.deepEqual(saved?.target, schedule.target);
+  assert.deepEqual(saved?.trigger, trigger);
+  assert.deepEqual(saved?.action, { ...action, mentions: [] });
+  for (const [args, reasons] of [
+    [{ mentions: ['19'] }, ['crossChat', 'delivery']],
+    [{ targetChatId: 'unknown' }, ['crossChat', 'delivery']],
+    [
+      { trigger: { ...trigger, minutes: 1 } },
+      ['frequency', 'crossChat', 'delivery'],
+    ],
+  ] as const) {
+    await assert.rejects(
+      async () => update(args),
+      /approval denied or unavailable/,
+    );
+    assert.deepEqual(requests.at(-1)?.reasons, reasons);
+    assert.equal(requests.at(-1)?.reuseGrant, false);
+    assert.deepEqual(store.getSchedule(schedule.id), saved);
+  }
+  const agent: ScheduleRecord = {
+    ...schedule,
+    action: { kind: 'agent', model: 'test', prompt: 'Original instructions' },
+    target: original.target,
+  };
+  assert.ok(store.updateSchedule(agent, saved!, 20));
+  for (const timing of [trigger, { kind: 'once', at: trigger.at }]) {
+    await assert.rejects(
+      async () =>
+        update({
+          action: { ...agent.action, prompt: 'New instructions' },
+          targetChatId: task.chat.chatId,
+          trigger: timing,
+        }),
+      /approval denied or unavailable/,
+    );
+    assert.equal(requests.at(-1)?.reuseGrant, false);
+  }
+  assert.deepEqual(store.getSchedule(schedule.id), agent);
+});
+
+test('an operator editing their own recurring reminder cannot reuse owner approval', async (t) => {
+  const { original, requests, store, task, tools } = delegatedSchedules(t);
+  assert.ok(store.createSchedule(original, 20));
+  await assert.rejects(
+    tools.get('schedule.update')!.run(
+      {
+        id: original.id,
+        action: { ...original.action, text: 'Changed reminder' },
+        trigger: original.trigger,
+      },
+      task,
+    ),
+    /approval denied or unavailable/,
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.reuseGrant, false);
+  assert.equal(requests[0]?.content, 'Changed reminder');
+  assert.deepEqual(store.getSchedule(original.id), original);
+});
+
+test('operator schedule listing redacts destinations outside the current chat', async (t) => {
+  const { original, other, store, task, tools } = delegatedSchedules(t);
+  assert.ok(
+    store.createSchedule(
+      { ...original, createdBy: 'owner', target: { chatId: other.chatId } },
+      20,
+    ),
+  );
+  const list = tools.get('schedule.list')!;
+  const operator = await list.run({}, task);
+  assert.match(
+    String((operator as { summary: string }).summary),
+    /#abcdef.*Another chat/,
+  );
+  assert.doesNotMatch(
+    String((operator as { summary: string }).summary),
+    /Private Recipient/,
+  );
+  const owner = await list.run(
+    {},
+    { ...task, principal: { ...task.principal, userId: 'owner' } },
+  );
+  assert.match(
+    String((owner as { summary: string }).summary),
+    /Private Recipient/,
+  );
+});
+
+test('schedule listing and lookup only revoke authority in the requesting chat', async (t) => {
+  const { original, other, scheduler, store, task, tools } =
+    delegatedSchedules(t);
+  const foreign: ScheduleRecord = {
+    ...original,
+    ...other,
+    address: { chatId: other.chatId },
+    target: { chatId: other.chatId },
+    deliveryApprovedBy: 'operator',
+    operatorDeliveryApproval: 'approved',
+    operatorMutation: { deliveryGrant: 'revoked-in-other' },
+  };
+  assert.ok(store.createSchedule(foreign, 20));
+  await tools.get('schedule.list')!.run({}, task);
+  assert.deepEqual(store.getSchedule(foreign.id), foreign);
+  await assert.rejects(
+    async () => tools.get('schedule.cancel')!.run({ id: foreign.id }, task),
+    /unavailable/,
+  );
+  assert.deepEqual(store.getSchedule(foreign.id), foreign);
+  scheduler.tick();
+  assert.equal(store.getSchedule(foreign.id)?.status, 'paused');
+});
 
 test('approval reasons deduplicate program text and retain the generic fallback', (t) => {
   const store = new SqliteStore(':memory:');
@@ -367,6 +1002,20 @@ test('schedule summaries and short references use the current chat, locale, and 
       text: 'Schedule this',
       threadId: null,
       userId: principal.userId,
+    },
+  );
+  store.recordInbound(
+    { ...chat, kind: 'group', title: 'Development' },
+    { ...principal, userId: '20', display: '月光' },
+    {
+      ...chat,
+      direction: 'inbound',
+      messageId: 'recipient',
+      raw: null,
+      replyTo: null,
+      text: 'Hello',
+      threadId: null,
+      userId: '20',
     },
   );
   let locale: 'en' | 'zh-TW' = 'zh-TW';

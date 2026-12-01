@@ -6,10 +6,15 @@ import type {
   SetupStep,
 } from '@tsugimori/plugin-sdk';
 
-import { agentHome, SetupError, yesNoChoices } from '@tsugimori/plugin-sdk';
-import { mkdir } from 'node:fs/promises';
+import {
+  activeAgentHome,
+  agentHome,
+  SetupError,
+  stageAgentHome,
+  yesNoChoices,
+} from '@tsugimori/plugin-sdk';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import { asRecord } from './app-server.ts';
 import { codexCompactionSupport, compactionMode } from './compaction.ts';
@@ -23,6 +28,8 @@ const loginMessages = {
     missingAccount: 'Codex did not report a ChatGPT account to confirm.',
     confirm: (email: string) =>
       `Codex signed in as ${email}. Reply yes to confirm this account or no to decline.`,
+    switchAccount: (current: string, email: string) =>
+      `Codex signed in as ${email}. Switch Codex from ${current} to this account?`,
     unconfirmed:
       'The Codex account was not confirmed. Rerun the command to sign in again.',
   },
@@ -35,6 +42,8 @@ const loginMessages = {
     missingAccount: 'Codex 未回報可供確認的 ChatGPT 帳號。',
     confirm: (email: string) =>
       `Codex 已使用 ${email} 登入。請回覆 yes 確認此帳號，或回覆 no 拒絕。`,
+    switchAccount: (current: string, email: string) =>
+      `Codex 已使用 ${email} 登入。要將 Codex 從 ${current} 改為此帳號嗎？`,
     unconfirmed: 'Codex 帳號尚未確認。請重新執行指令登入。',
   },
 };
@@ -55,10 +64,12 @@ export function codexLocation(
           ? resolve(workspace, explicit)
           : explicit
         : 'codex',
-    codexHome: agentHome(
-      workspace,
-      entry.id,
-      typeof home === 'string' ? home : undefined,
+    codexHome: activeAgentHome(
+      agentHome(
+        workspace,
+        entry.id,
+        typeof home === 'string' ? home : undefined,
+      ),
     ),
   };
 }
@@ -91,7 +102,7 @@ export function codexEnvironment(home?: string) {
   return env;
 }
 
-function authContext(ctx: CheckContext) {
+function authContext(ctx: CheckContext, home?: string) {
   const { command, codexHome } = codexLocation(
     ctx.entry,
     ctx.workspace,
@@ -100,12 +111,16 @@ function authContext(ctx: CheckContext) {
   return {
     argv: command,
     cwd: ctx.workspace,
-    env: { ...codexEnvironment(codexHome), NO_COLOR: '1' },
+    env: { ...codexEnvironment(home ?? codexHome), NO_COLOR: '1' },
   };
 }
 
-async function loggedIn(ctx: CheckContext, signal?: AbortSignal) {
-  const { argv, ...options } = authContext(ctx);
+async function loggedIn(
+  ctx: CheckContext,
+  signal?: AbortSignal,
+  home?: string,
+) {
+  const { argv, ...options } = authContext(ctx, home);
   try {
     return (
       (await ctx.runCommand([argv, 'login', 'status'], { ...options, signal }))
@@ -233,8 +248,8 @@ export async function codexChecks(ctx: CheckContext): Promise<CheckItem[]> {
   ];
 }
 
-async function codexAccount(ctx: SetupContext) {
-  const { argv, ...options } = authContext(ctx);
+async function codexAccount(ctx: SetupContext, home?: string) {
+  const { argv, ...options } = authContext(ctx, home);
   let email: unknown;
   const init = {
     id: 1,
@@ -272,7 +287,10 @@ async function codexAccount(ctx: SetupContext) {
       }
     },
   });
-  return email;
+  return typeof email === 'string' &&
+    /^[^\s@]{1,100}@[A-Za-z0-9.-]{1,100}\.[A-Za-z]{2,24}$/.test(email)
+    ? email
+    : undefined;
 }
 
 async function login(ctx: SetupContext) {
@@ -283,67 +301,74 @@ async function login(ctx: SetupContext) {
       (ctx.locale === 'zh-TW' && check.localized?.[ctx.locale]?.hint) ||
         check.detail,
     );
-  await mkdir(codexLocation(ctx.entry, ctx.workspace, ctx.platform).codexHome, {
-    recursive: true,
-    mode: 0o700,
+  const override = ctx.entry.options?.codexHome;
+  const base = agentHome(
+    ctx.workspace,
+    ctx.entry.id,
+    typeof override === 'string' ? override : undefined,
+  );
+  const current = existsSync(activeAgentHome(base))
+    ? await codexAccount(ctx).catch(() => ctx.signal.throwIfAborted())
+    : undefined;
+  ctx.signal.throwIfAborted();
+  const stage = await stageAgentHome(base, {
+    credentialFiles: ['auth.json'],
+    exclude: ['secrets'],
   });
-  const { argv, ...options } = authContext(ctx);
-  const poll = new AbortController();
-  const signal = AbortSignal.any([ctx.signal, poll.signal]);
+  const { argv, ...options } = authContext(ctx, stage.home);
+  ctx.stageLogin({
+    entry: { options: { ...ctx.entry.options, codexHome: stage.home } },
+    activate: stage.activate,
+    async dispose(saved, runCommand) {
+      if (!saved && activeAgentHome(base) !== stage.home) {
+        // Keyring-backed logins use the physical profile path as their key.
+        await runCommand([argv, 'logout'], {
+          ...options,
+          timeoutMs: 5_000,
+        }).catch(() => {});
+      }
+      await stage.dispose(saved);
+    },
+  });
   let sawUrl = false;
   let sawCode = false;
-  const device = ctx
-    .runCommand([argv, 'login', '--device-auth'], {
-      ...options,
-      signal: ctx.signal,
-      timeoutMs: 16 * 60_000,
-      async onLine(raw) {
-        const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
-        if (
-          !sawUrl &&
-          /^https:\/\/auth\.openai\.com\/codex\/device$/.test(line)
-        ) {
-          sawUrl = true;
-          await ctx.show(m.open(line));
-        } else if (
-          sawUrl &&
-          !sawCode &&
-          /^[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/.test(line)
-        ) {
-          sawCode = true;
-          await ctx.show(m.code, { code: line });
-        }
-      },
-    })
-    .finally(() => poll.abort());
-  const status = async () => {
-    try {
-      while (!signal.aborted) {
-        await delay(2_000, undefined, { signal });
-        if (sawCode) await loggedIn(ctx, signal);
+  const result = await ctx.runCommand([argv, 'login', '--device-auth'], {
+    ...options,
+    signal: ctx.signal,
+    timeoutMs: 16 * 60_000,
+    async onLine(raw) {
+      const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
+      if (
+        !sawUrl &&
+        /^https:\/\/auth\.openai\.com\/codex\/device$/.test(line)
+      ) {
+        sawUrl = true;
+        await ctx.show(m.open(line));
+      } else if (
+        sawUrl &&
+        !sawCode &&
+        /^[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/.test(line)
+      ) {
+        sawCode = true;
+        await ctx.show(m.code, { code: line });
       }
-    } catch (error) {
-      if (!signal.aborted) throw error;
-    }
-  };
-  const [result] = await Promise.all([device, status()]);
-  if (result.exitCode === 0)
-    ctx.recordCredential(
-      ctx.locale === 'zh-TW'
-        ? 'Codex 裝置登入憑證（代理程式主目錄）'
-        : 'Codex device login (agent home)',
-    );
-  if (result.exitCode !== 0 || !(await loggedIn(ctx, ctx.signal)))
+    },
+  });
+  if (result.exitCode !== 0 || !(await loggedIn(ctx, ctx.signal, stage.home)))
     throw new SetupError(m.incomplete);
-  const email = await codexAccount(ctx);
-  if (
-    typeof email !== 'string' ||
-    !/^[^\s@]{1,100}@[A-Za-z0-9.-]{1,100}\.[A-Za-z]{2,24}$/.test(email)
-  )
+  const email = await codexAccount(ctx, stage.home);
+  if (!email) {
+    ctx.delegatedLogin?.requireOwner();
     throw new SetupError(m.missingAccount);
+  }
+  const sameAccount = current === email;
+  if (!sameAccount) ctx.delegatedLogin?.requireOwner();
   const answer = await ctx.prompt({
     choices: yesNoChoices,
-    text: m.confirm(email),
+    text:
+      current && !sameAccount
+        ? m.switchAccount(current, email)
+        : m.confirm(email),
   });
   if (answer.trim().toLowerCase() !== 'yes')
     throw new SetupError(m.unconfirmed);
@@ -372,6 +397,7 @@ export const codexSetup: SetupStep[] = [
   },
   {
     id: 'login',
+    supportsDelegatedLogin: true,
     title: 'Sign in to Codex',
     localized: { 'zh-TW': '登入 Codex' },
     asks: [
@@ -381,8 +407,10 @@ export const codexSetup: SetupStep[] = [
       },
     ],
     saves: {
-      text: 'saves device sign-in in the agent home before account confirmation',
-      localized: { 'zh-TW': '在確認帳號前將裝置登入憑證儲存到代理程式主目錄' },
+      text: 'activates the confirmed device sign-in after the test turn and checks pass',
+      localized: {
+        'zh-TW': '確認帳號且測試回合與檢查通過後，啟用裝置登入憑證',
+      },
     },
     run: login,
   },
@@ -391,6 +419,9 @@ export const codexSetup: SetupStep[] = [
     title: 'Run a Codex test turn',
     asks: [],
     localized: { 'zh-TW': '執行 Codex 測試回合' },
+    retryFrom: 'login',
     run: (ctx) => ctx.testTurn(),
+    runOnLogin: true,
+    supportsDelegatedLogin: true,
   },
 ];

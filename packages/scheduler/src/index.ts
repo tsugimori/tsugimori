@@ -21,21 +21,28 @@ import {
   textMentionMatches,
 } from '@tsugimori/plugin-sdk';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Cron, minuteMs } from './cron.ts';
 import {
   emptyScheduleList,
+  scheduleMentionAudience,
   scheduleRef,
   scheduleRepeat,
   scheduleReplyStyle,
   scheduleResult,
 } from './messages.ts';
-import { prepareReminder, unlinkedText } from './reminders.ts';
+import {
+  prepareReminder,
+  reminderEntities,
+  unlinkedText,
+} from './reminders.ts';
 
 export {
   recurringScheduleTime,
   scheduleCadence,
   scheduleChatName,
+  scheduleMentionAudience,
   scheduleRecordTime,
   scheduleRef,
   scheduleReplyStyle,
@@ -81,6 +88,11 @@ interface SchedulerDependencies {
   logError(event: string, id?: string): void;
   model(chat: ChatRef): string;
   now?(): number;
+  operatorGrant?(
+    chat: ChatRef,
+    userId: string,
+    grantId?: string,
+  ): string | undefined;
   owner(adapterId: string): string | undefined;
   pushFailure?(
     chat: ChatRef,
@@ -88,6 +100,12 @@ interface SchedulerDependencies {
   ): string | undefined;
   settings(): Settings & { locale?: 'en' | 'zh-TW'; timezone: string };
   store: Store;
+  supportsApprovalButtons?(chat: ChatRef): boolean;
+  traceOperator?(
+    task: ToolContext,
+    scheduleId: string,
+    operation: string,
+  ): void;
 }
 
 const text = { type: 'string', minLength: 1, maxLength: 10_000 };
@@ -152,6 +170,9 @@ const fields = {
 };
 const id = { type: 'string', pattern: '^(#?[a-fA-F0-9]{6}|[a-f0-9-]{36})$' };
 const empty = object({}, []);
+const delegatedMutations =
+  'Operators can manage existing schedules whose source and delivery are both in this chat. ';
+
 function deliveryKey({ action, mentions, target }: ScheduleRecord) {
   const ordinary =
     action.kind === 'agent'
@@ -169,6 +190,10 @@ function deliveryKey({ action, mentions, target }: ScheduleRecord) {
       ]),
     )
     .digest('hex');
+}
+
+function sameAddress(a: ScheduleRecord['address'], b: typeof a) {
+  return a.chatId === b.chatId && a.threadId === b.threadId;
 }
 
 function occurrence(
@@ -238,6 +263,7 @@ export class Scheduler {
       const now = this.#now();
       const adapterIds = this.#deps.attachedAdapters();
       this.#deps.expireApprovals?.(now, adapterIds);
+      this.revokeOperatorAuthority();
       for (const schedule of this.#deps.store.dueSchedules(now, adapterIds)) {
         if (this.#active.size >= 2) break;
         if (this.#deps.canFire?.(schedule) === false) continue;
@@ -266,7 +292,7 @@ export class Scheduler {
       {
         name: 'schedule.list',
         description:
-          'List schedules created in this conversation that you can manage. Relay the readable list and use its six-character references for management. ' +
+          'List schedules created in this conversation. Operators can see timing and status for deliveries outside this chat. Relay the readable list and use its six-character references for management. ' +
           scheduleReplyStyle,
         schema: empty,
         run: async (_args, task) => this.#list(task),
@@ -274,13 +300,15 @@ export class Scheduler {
       {
         name: 'schedule.update',
         description:
-          'Replace the timing and action of a schedule in this chat using its six-character reference as id. Pass recipients in mentions as native platform user IDs (strings). Edits are checked for delivery and resource approval. ' +
+          'Replace the timing and action of a schedule in this chat using its six-character reference as id. Pass recipients in mentions as native platform user IDs (strings). ' +
+          delegatedMutations +
+          'Edits under operator authority are checked for fresh approval. Other edits can reuse recurring approval with the same delivery scope, unchanged agent instructions, and resource checks. ' +
           triggerGuide +
           scheduleReplyStyle,
         schema: object({ ...fields, id }, ['id', 'action', 'trigger']),
         run: (args, task) => {
           const input = args as ScheduleInput & { id: string };
-          const schedule = this.#get(task, input.id);
+          const schedule = this.#get(task, input.id, 'update');
           if (this.#pending(task.chat).has(schedule.id))
             throw new Error('Schedule is awaiting approval');
           return this.#save(input, task, schedule);
@@ -290,6 +318,7 @@ export class Scheduler {
         name: 'schedule.pause',
         description:
           'Pause or resume a schedule in this chat using its six-character reference as id. Pass paused=false to resume. ' +
+          delegatedMutations +
           scheduleReplyStyle,
         schema: object({ id, paused: { type: 'boolean' } }, ['id']),
         run: (args, task) => {
@@ -305,6 +334,7 @@ export class Scheduler {
         name: 'schedule.cancel',
         description:
           'Cancel a schedule in this chat using its six-character reference as id. ' +
+          delegatedMutations +
           scheduleReplyStyle,
         schema: object({ id }, ['id']),
         run: (args, task) =>
@@ -313,14 +343,115 @@ export class Scheduler {
     ];
   }
 
-  #canManage({ principal, chat }: ToolContext, schedule: ScheduleRecord) {
-    chat = this.#deps.store.resolveChat(chat);
+  revokeOperatorAuthority(chat?: ChatRef) {
+    const { store, operatorGrant } = this.#deps;
+    if (!operatorGrant) return;
+    for (const schedule of store.listOperatorSchedules(
+      chat && store.resolveChat(chat),
+    )) {
+      const { edit, delivery, resume } = this.#revokedAuthority(schedule);
+      const revokeDelivery =
+        (edit || delivery) && schedule.operatorDeliveryApproval !== 'revoked';
+      if (!revokeDelivery && !resume) continue;
+      const mutation = { ...schedule.operatorMutation };
+      if (revokeDelivery) delete mutation.deliveryGrant;
+      if (resume) {
+        delete mutation.resumedBy;
+        delete mutation.resumeGrant;
+      }
+      store.updateSchedule(
+        {
+          ...schedule,
+          ...(revokeDelivery && {
+            deliveryApprovedBy: null,
+            operatorDeliveryApproval: 'revoked' as const,
+          }),
+          operatorMutation: Object.keys(mutation).length ? mutation : undefined,
+          status: 'paused',
+        },
+        schedule,
+        Infinity,
+      );
+    }
+  }
+
+  #revokedAuthority(schedule: ScheduleRecord) {
+    const {
+      deliveryGrant,
+      editedBy,
+      editApprovedByOwner,
+      editGrant,
+      editGrantUserId,
+      resumedBy,
+      resumeGrant,
+    } = schedule.operatorMutation ?? {};
+    // Existing records without a grant ID cannot be attributed to a current
+    // grant. Require a fresh approval instead of transferring their authority.
+    const hasGrant = (userId: string, grantId?: string) =>
+      grantId !== undefined &&
+      this.#deps.operatorGrant?.(schedule, userId, grantId) === grantId;
+    const editGrantHolder = editGrantUserId ?? editedBy;
+    return {
+      delivery:
+        schedule.operatorDeliveryApproval === 'approved' &&
+        (!schedule.deliveryApprovedBy ||
+          !hasGrant(schedule.deliveryApprovedBy, deliveryGrant)),
+      edit: Boolean(
+        editGrantHolder &&
+        !editApprovedByOwner &&
+        !hasGrant(editGrantHolder, editGrant),
+      ),
+      resume: Boolean(resumedBy && !hasGrant(resumedBy, resumeGrant)),
+    };
+  }
+
+  canRun(schedule: ScheduleRecord) {
+    const { edit, delivery, resume } = this.#revokedAuthority(schedule);
     return (
-      schedule.adapterId === chat.adapterId &&
-      schedule.chatId === chat.chatId &&
-      (principal.userId === schedule.createdBy ||
-        principal.userId === this.#deps.owner(chat.adapterId))
+      !edit &&
+      !delivery &&
+      !resume &&
+      schedule.operatorDeliveryApproval !== 'revoked' &&
+      this.#deps.canSchedule(
+        schedule,
+        schedule.operatorMutation?.editedBy ?? schedule.createdBy,
+      )
     );
+  }
+
+  #operatorGrant(task: ToolContext, chat: ChatRef) {
+    const { userId } = task.principal;
+    return userId !== this.#deps.owner(chat.adapterId)
+      ? this.#deps.operatorGrant?.(chat, userId)
+      : undefined;
+  }
+
+  #crossChat(schedule: ScheduleRecord) {
+    const { adapterId, chatId, target } = schedule;
+    const destination = this.#deps.store.resolveChat({
+      adapterId,
+      chatId:
+        target.threadId === undefined
+          ? target.chatId
+          : `${target.chatId}_${target.threadId}`,
+    });
+    return destination.chatId !== chatId;
+  }
+
+  #canManage(task: ToolContext, schedule: ScheduleRecord, operation?: string) {
+    const { principal } = task;
+    let { chat } = task;
+    chat = this.#deps.store.resolveChat(chat);
+    if (
+      schedule.adapterId !== chat.adapterId ||
+      schedule.chatId !== chat.chatId
+    )
+      return false;
+    if (principal.userId === this.#deps.owner(chat.adapterId)) return true;
+    const grant = this.#operatorGrant(task, chat);
+    if (grant && operation)
+      this.#deps.traceOperator?.(task, schedule.id, operation);
+    return Boolean(grant || schedule.createdBy === principal.userId);
   }
 
   #pending(chat: ChatRef) {
@@ -350,11 +481,12 @@ export class Scheduler {
   }
 
   #list(task: ToolContext) {
+    this.revokeOperatorAuthority(task.chat);
     const locale = this.#deps.settings().locale ?? 'en';
     const now = this.#now();
     const changes = this.#pending(task.chat);
     const schedules = this.#inChat(task.chat, changes)
-      .filter((schedule) => this.#canManage(task, schedule))
+      .filter((schedule) => this.#canManage(task, schedule, 'list'))
       .sort((a, b) => (a.nextDueAt ?? Infinity) - (b.nextDueAt ?? Infinity));
     const entries = schedules.map((schedule) => {
       const pending = changes.get(schedule.id);
@@ -368,7 +500,13 @@ export class Scheduler {
           : schedule.status === 'active'
             ? 'scheduled'
             : schedule.status,
-        pending?.approverName,
+        {
+          chat: task.chat,
+          ownerId: this.#deps.owner(task.chat.adapterId),
+          hideDestination:
+            pending?.ownerReviewDestination ||
+            this.#hideDestination(task, schedule),
+        },
       ).line;
     });
     return {
@@ -377,23 +515,31 @@ export class Scheduler {
     };
   }
 
-  #get(task: ToolContext, id: string) {
+  #get(task: ToolContext, id: string, operation: string) {
+    this.revokeOperatorAuthority(task.chat);
+    const { store } = this.#deps;
+    const pending = this.#pending(task.chat);
     const ref = id.replace(/^#/, '').toLowerCase();
     let schedule: ScheduleRecord | undefined;
     if (ref.length === 6) {
-      const matches = this.#inChat(task.chat).filter(({ id }) =>
+      const matches = this.#inChat(task.chat, pending).filter(({ id }) =>
         id.startsWith(ref),
       );
       if (matches.length > 1)
         throw new Error('Schedule reference is ambiguous in this conversation');
       schedule = matches[0];
     } else {
-      schedule =
-        this.#pending(task.chat).get(ref)?.schedule ??
-        this.#deps.store.getSchedule(ref);
+      schedule = pending.get(ref)?.schedule ?? store.getSchedule(ref);
     }
-    if (!schedule || !this.#canManage(task, schedule))
+    if (!schedule || !this.#canManage(task, schedule, operation))
       throw new Error('Schedule is unavailable in this conversation');
+    if (this.#operatorGrant(task, schedule)) {
+      const saved = pending.has(schedule.id)
+        ? store.getSchedule(schedule.id)
+        : undefined;
+      if (this.#crossChat(schedule) || (saved && this.#crossChat(saved)))
+        throw new Error('Managing delivery in another chat requires the owner');
+    }
     if (
       schedule.status === 'cancelled' ||
       schedule.status === 'done' ||
@@ -408,8 +554,25 @@ export class Scheduler {
     id: string,
     status: ScheduleRecord['status'],
   ) {
-    const existing = this.#get(task, id);
+    const existing = this.#get(task, id, status);
+    const grant = this.#operatorGrant(task, existing);
+    if (status === 'active' && existing.operatorDeliveryApproval === 'revoked')
+      throw new Error(
+        'Schedule delivery needs approval again. Update the schedule to request approval.',
+      );
     const next = { ...existing, status };
+    if (status !== 'active' || existing.status !== 'active') {
+      const mutation = { ...existing.operatorMutation };
+      delete mutation.resumedBy;
+      delete mutation.resumeGrant;
+      if (status === 'active' && grant) {
+        mutation.resumedBy = task.principal.userId;
+        mutation.resumeGrant = grant;
+      }
+      next.operatorMutation = Object.keys(mutation).length
+        ? mutation
+        : undefined;
+    }
     const pending = this.#pending(task.chat).get(existing.id);
     if (pending) {
       if (status !== 'cancelled')
@@ -418,10 +581,21 @@ export class Scheduler {
     } else if (!this.#deps.store.updateSchedule(next, existing, Infinity)) {
       throw new Error('Schedule changed while the request was running');
     }
-    return this.#result(next);
+    return this.#result(task, next);
   }
 
-  #result(schedule: ScheduleRecord, pending?: ScheduleChange) {
+  #hideDestination(task: ToolContext, schedule: ScheduleRecord) {
+    return (
+      task.principal.userId !== this.#deps.owner(schedule.adapterId) &&
+      this.#crossChat(schedule)
+    );
+  }
+
+  #result(
+    task: ToolContext,
+    schedule: ScheduleRecord,
+    pending?: ScheduleChange,
+  ) {
     return scheduleResult(
       this.#deps.store,
       schedule,
@@ -432,7 +606,14 @@ export class Scheduler {
         : schedule.status === 'active'
           ? 'scheduled'
           : schedule.status,
-      pending?.approverName,
+      {
+        approverName: pending?.approverName,
+        chat: task.chat,
+        ownerId: this.#deps.owner(task.chat.adapterId),
+        hideDestination:
+          pending?.ownerReviewDestination ||
+          this.#hideDestination(task, schedule),
+      },
     ).result;
   }
 
@@ -455,18 +636,38 @@ export class Scheduler {
     const settings = this.#deps.settings();
     const timezone = input.timezone ?? settings.timezone;
     new Intl.DateTimeFormat('en', { timeZone: timezone });
+    signal.throwIfAborted();
+    const userId = principal.userId;
+    const ownerId = this.#deps.owner(chat.adapterId);
+    const grant = this.#operatorGrant(task, chat);
+    const requestedChatId = input.targetChatId ?? chat.chatId;
+    const foreignRequest = requestedChatId !== chat.chatId;
+    const unavailable = () => new Error('Schedule destination is unavailable');
+    if (foreignRequest && !this.#deps.canSchedule(chat, userId))
+      throw unavailable();
+    // Keep the owner approval flow identical for known and unknown IDs.
+    const ownerReviewDestination =
+      foreignRequest && userId !== ownerId && Boolean(previous || grant);
     const address = store.deliveryAddress(chat);
-    const targetScope =
-      input.targetChatId === undefined
-        ? chat
-        : store.resolveChat({ ...chat, chatId: input.targetChatId });
-    const target = store.deliveryAddress(targetScope);
-    if (!address || !target)
-      throw new Error('Schedule destination is unavailable');
-    const failureReason = this.#deps.pushFailure?.(targetScope, {
-      taskId: task.taskId,
-    });
-    if (failureReason) throw new Error(failureReason);
+    const targetScope = foreignRequest
+      ? store.resolveChat({ ...chat, chatId: requestedChatId })
+      : chat;
+    const destination = store.deliveryAddress(targetScope);
+    const target = destination ?? {
+      chatId: requestedChatId,
+      threadId: undefined,
+      kind: undefined,
+      userId: undefined,
+    };
+    if (!address || (!destination && !ownerReviewDestination))
+      throw unavailable();
+    const checkPush = () => {
+      const failureReason = this.#deps.pushFailure?.(targetScope, {
+        taskId: task.taskId,
+      });
+      if (failureReason) throw new Error(failureReason);
+    };
+    if (!ownerReviewDestination) checkPush();
     const { action, trigger } = input;
     if (
       trigger.kind === 'cron' &&
@@ -482,7 +683,6 @@ export class Scheduler {
       (trigger.kind === 'interval' && trigger.at <= time)
     )
       throw new Error('Schedule must have a future occurrence');
-    const userId = principal.userId;
     const ids = [
       ...new Set([...(input.mentions ?? []), ...(input.targets ?? [])]),
     ];
@@ -513,7 +713,7 @@ export class Scheduler {
       trigger.kind === 'once' &&
       !mentions.length &&
       !explicitMention;
-    const restricted = !self && !untargetedGroup;
+    const restricted = ownerReviewDestination || (!self && !untargetedGroup);
     const reasons: ScheduleApprovalReason[] = [];
     const minInterval = settings.minIntervalMinutes ?? 15;
     if (trigger.kind !== 'once') {
@@ -534,8 +734,16 @@ export class Scheduler {
         : undefined;
     if (model && settings.highCostModels?.includes(model))
       reasons.push('model');
-    if (input.needsApproval) reasons.push('agent');
-    if (action.kind === 'agent' && targetScope.chatId !== chat.chatId)
+    if (
+      input.needsApproval ||
+      (!restricted &&
+        previous?.deliveryApprovedBy &&
+        previous.action.kind === 'agent' &&
+        action.kind === 'agent' &&
+        previous.action.prompt !== action.prompt)
+    )
+      reasons.push('agent');
+    if (targetScope.chatId !== chat.chatId && action.kind === 'agent')
       reasons.push('crossChat');
     const id = previous?.id ?? this.#newId(chat);
     const schedule: ScheduleRecord = {
@@ -555,59 +763,142 @@ export class Scheduler {
       target: { chatId: target.chatId, threadId: target.threadId },
       createdBy: previous?.createdBy ?? userId,
       missed: input.missed ?? 'latest',
-      status: previous?.status === 'paused' ? 'paused' : 'active',
+      status:
+        previous?.status === 'paused' &&
+        previous.operatorDeliveryApproval !== 'revoked'
+          ? 'paused'
+          : 'active',
       nextDueAt: due,
     };
+    const payloadChanged =
+      previous !== undefined &&
+      (!isDeepStrictEqual(previous.action, schedule.action) ||
+        !isDeepStrictEqual(previous.mentions, schedule.mentions) ||
+        !sameAddress(previous.address, schedule.address) ||
+        !sameAddress(previous.target, schedule.target));
+    const editGrant = previous && grant;
+    const revoked = previous?.operatorDeliveryApproval === 'revoked';
+    if (
+      editGrant &&
+      !revoked &&
+      !payloadChanged &&
+      !input.needsApproval &&
+      isDeepStrictEqual(previous.trigger, schedule.trigger) &&
+      previous.timezone === schedule.timezone &&
+      previous.missed === schedule.missed
+    )
+      return this.#result(task, previous);
+    const previousMutation = previous?.operatorMutation;
+    const { deliveryGrant, ...mutation } = previousMutation ?? {};
+    if (editGrant) {
+      mutation.editedBy = userId;
+      mutation.editGrant = editGrant;
+      delete mutation.editApprovedByOwner;
+      delete mutation.editGrantUserId;
+    } else if (payloadChanged) {
+      if (mutation.editApprovedByOwner) delete mutation.editGrant;
+      else if (mutation.editedBy) mutation.editGrantUserId = mutation.editedBy;
+      delete mutation.editedBy;
+      delete mutation.editApprovedByOwner;
+    }
+    schedule.operatorMutation = Object.keys(mutation).length
+      ? mutation
+      : undefined;
+    // A delivery approval does not change the principal that supplied the action.
+    // An explicit owner approval can adopt a delegated edit independently of its grant.
+    const editor = schedule.operatorMutation?.editedBy;
+    if (this.#revokedAuthority(schedule).edit && userId !== ownerId)
+      throw new Error('Schedule edit is no longer authorized');
     const limit = settings.maxActivePerUser ?? 20;
-    const save = (approvedBy: string | null) => {
-      const next = { ...schedule, deliveryApprovedBy: approvedBy };
+    const save = (approvedBy: string | null, deliveryGrant?: string) => {
+      const next: ScheduleRecord = {
+        ...schedule,
+        deliveryApprovedBy: approvedBy,
+        operatorDeliveryApproval: deliveryGrant ? 'approved' : undefined,
+        ...(deliveryGrant && {
+          operatorMutation: { ...schedule.operatorMutation, deliveryGrant },
+        }),
+      };
       const saved = previous
         ? store.updateSchedule(next, previous, limit)
         : store.createSchedule(next, limit);
       if (!saved) throw new Error('Schedule limit reached or schedule changed');
-      return this.#result(next);
+      return this.#result(task, next);
     };
     if (restricted || reasons.length) {
-      const ownerOnly = reasons.length > 0;
-      if (restricted) reasons.push('delivery');
-      const approverId =
-        ownerOnly || explicitMention
-          ? undefined
-          : target.kind === 'dm' && mentions.every((id) => id === target.userId)
-            ? target.userId
-            : mentions.length === 1 && target.kind !== 'dm'
-              ? mentions[0]
-              : undefined;
-      const ownerId = this.#deps.owner(chat.adapterId);
+      const ownerOnly = ownerReviewDestination || reasons.length > 0;
+      const deliveryApprover = explicitMention
+        ? undefined
+        : target.kind === 'dm' && mentions.every((id) => id === target.userId)
+          ? target.userId
+          : mentions.length === 1 && target.kind !== 'dm'
+            ? mentions[0]
+            : undefined;
+      const approverId = ownerOnly ? undefined : deliveryApprover;
       const ownerAddress =
         ownerId && store.deliveryAddress({ ...chat, chatId: ownerId });
+      const operatorApproval =
+        !ownerOnly &&
+        !approverId &&
+        targetScope.chatId === chat.chatId &&
+        (!previous || !this.#crossChat(previous)) &&
+        this.#deps.supportsApprovalButtons?.(chat) === true;
       const promptAddress = approverId
         ? target
-        : ownerAddress &&
-            ownerAddress.kind === 'dm' &&
-            ownerAddress.userId === ownerId
-          ? ownerAddress
-          : address;
+        : operatorApproval
+          ? address
+          : ownerAddress &&
+              ownerAddress.kind === 'dm' &&
+              ownerAddress.userId === ownerId
+            ? ownerAddress
+            : address;
       const agentReason = input.needsApproval ? input.reason : undefined;
       const key = deliveryKey(schedule);
-      const sameDelivery =
-        previous !== undefined && !ownerOnly && deliveryKey(previous) === key;
       const priorApprover = previous?.deliveryApprovedBy;
+      // A foreign reminder can bypass review only with its existing approval.
+      const sameDelivery =
+        previous !== undefined &&
+        !editGrant &&
+        !revoked &&
+        reasons.length === 0 &&
+        (!ownerReviewDestination ||
+          (destination !== undefined && action.kind === 'message')) &&
+        (previousMutation?.editedBy === editor ||
+          (previousMutation?.editApprovedByOwner === true &&
+            priorApprover === ownerId)) &&
+        ((previous.action.kind === 'message' && action.kind === 'message') ||
+          isDeepStrictEqual(previous.action, schedule.action)) &&
+        sameAddress(previous.address, schedule.address) &&
+        deliveryKey(previous) === key;
+      const operatorApproved =
+        previous?.operatorDeliveryApproval === 'approved';
       if (
         sameDelivery &&
         previous.trigger.kind !== 'once' &&
         priorApprover &&
-        (priorApprover === approverId || priorApprover === ownerId)
+        (operatorApproved
+          ? deliveryGrant &&
+            !approverId &&
+            targetScope.chatId === chat.chatId &&
+            this.#deps.operatorGrant?.(chat, priorApprover, deliveryGrant) ===
+              deliveryGrant
+          : priorApprover === deliveryApprover || priorApprover === ownerId)
       ) {
         signal.throwIfAborted();
-        return save(priorApprover);
+        if (ownerReviewDestination) checkPush();
+        return save(priorApprover, deliveryGrant);
       }
+      if (ownerReviewDestination && !ownerId) throw unavailable();
+      if (ownerReviewDestination && !reasons.includes('crossChat'))
+        reasons.push('crossChat');
+      if (restricted) reasons.push('delivery');
       const request: ScheduleApprovalRequest = {
         id,
         address: promptAddress,
         agentReason,
         approverId,
         content,
+        contentMentions: reminder && reminderEntities(reminder.mentions),
         deliveryKey: key,
         dueAt: due,
         kind: action.kind,
@@ -631,31 +922,38 @@ export class Scheduler {
         operation: previous ? 'update' : 'create',
         reasons,
         repeat: trigger.kind === 'once' ? undefined : scheduleRepeat(trigger),
-        reuseGrant: sameDelivery,
+        reuseGrant: sameDelivery && !ownerReviewDestination,
         target: targetScope,
         targetUserId: target.kind === 'dm' ? target.userId : undefined,
         timezone,
         until: trigger.kind === 'once' ? undefined : trigger.until,
       };
       const designated = approverId ?? ownerId;
+      const audience = approverId
+        ? scheduleMentionAudience(store, chat, settings.locale ?? 'en', ownerId)
+        : undefined;
       const change = {
         schedule,
         previous,
+        operatorApproval,
+        ...(ownerReviewDestination && { ownerReviewDestination }),
         approverName: designated
-          ? (store.getUserDisplay({
-              adapterId: chat.adapterId,
-              userId: designated,
-            }) ??
-            reminder?.mentions.find(({ userId }) => userId === designated)
-              ?.displayName ??
-            (approverId ? '' : undefined))
+          ? audience && !audience.canShow(designated)
+            ? audience.placeholder
+            : (store.getUserDisplay({
+                adapterId: chat.adapterId,
+                userId: designated,
+              }) ??
+              reminder?.mentions.find(({ userId }) => userId === designated)
+                ?.displayName ??
+              (approverId ? '' : undefined))
           : undefined,
       };
       const approval = await this.#deps.approve(task, request, change);
       if (!approval) throw new Error('Schedule approval denied or unavailable');
       if ('pending' in approval)
         return {
-          ...this.#result(schedule, change),
+          ...this.#result(task, schedule, change),
           ...pendingApprovalResult,
         };
       if ('scheduleApplied' in approval) {
@@ -664,12 +962,16 @@ export class Scheduler {
             approval.failureReason ??
               'Schedule limit reached or schedule changed',
           );
-        return this.#result(schedule);
+        return this.#result(task, schedule);
       }
       signal.throwIfAborted();
       return save(approval.approvedBy);
     }
     signal.throwIfAborted();
+    if (revoked && userId === ownerId)
+      schedule.operatorMutation = editor
+        ? { editedBy: editor, editApprovedByOwner: true }
+        : undefined;
     return save(null);
   }
 
@@ -718,8 +1020,7 @@ export class Scheduler {
     let status: ScheduleRun['status'] = 'failed';
     try {
       status =
-        (delayed && schedule.missed === 'skip') ||
-        !this.#deps.canSchedule(schedule, schedule.createdBy)
+        (delayed && schedule.missed === 'skip') || !this.canRun(schedule)
           ? 'skipped'
           : await this.#deps.deliver(schedule, record, delayed);
     } finally {

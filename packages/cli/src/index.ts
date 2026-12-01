@@ -38,11 +38,11 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 import { formatPromptReport } from './prompt-report.ts';
 import {
+  activateGatewayLogin,
   listenForRemoval,
   readGatewayPromptReport,
   readGatewayWebhook,
   runRemoval,
-  waitForGatewayPlatformDetach,
 } from './removal.ts';
 import { doctorText, runSetup, terminalIO } from './setup.ts';
 
@@ -191,10 +191,8 @@ export async function main(
         ...io,
         webhookStatus: webhook?.status,
         waitForAttach: webhook?.waitForAttach,
-        waitForDetach: async (id, category) => {
-          if (category === 'platform')
-            await waitForGatewayPlatformDetach(workspace, id, io.signal);
-        },
+        activateLogin: (target, signal) =>
+          activateGatewayLogin(workspace, target, signal),
       });
       console.log(
         [
@@ -419,8 +417,12 @@ async function start(
     plan: async (target) => (await gateway()).removal.plan(target),
     execute: async (plan) => (await gateway()).removeInstance(plan),
     webhookInfo: async (id) => (await gateway()).webhookInfo(id),
-    waitForPlatformDetach: async (id) =>
-      (await gateway()).waitForPlatformDetach(id),
+    activateLogin: async (target, restoring) =>
+      (await gateway()).activateLogin(
+        target,
+        restoring ? undefined : AbortSignal.timeout(20_000),
+      ),
+
     promptReport: async () => (await gateway()).promptReport(),
   });
   try {

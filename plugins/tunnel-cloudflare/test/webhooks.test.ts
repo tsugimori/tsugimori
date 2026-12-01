@@ -91,6 +91,7 @@ function setupCase(fetch: typeof globalThis.fetch, selected?: string) {
     runCommand: async () => assert.fail('Unexpected command'),
     show: async () => {},
     recordCredential: () => assert.fail('Unexpected external credential'),
+    stageLogin: () => assert.fail('Unexpected login staging'),
     testTurn: async () => assert.fail('Unexpected test turn'),
   };
   return { ctx, credentials, questions };

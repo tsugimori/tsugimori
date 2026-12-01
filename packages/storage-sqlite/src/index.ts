@@ -76,6 +76,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   decodeRecord,
@@ -303,9 +304,36 @@ type Transaction = Parameters<
 
 function scheduleRecord({
   failureReason,
+  operatorDeliveryApproval,
+  operatorMutation,
   ...row
-}: ScheduleRecord): ScheduleRecord {
-  return failureReason == null ? row : { ...row, failureReason };
+}: typeof schedules.$inferSelect): ScheduleRecord {
+  return {
+    ...row,
+    ...(failureReason != null && { failureReason }),
+    ...(operatorDeliveryApproval != null && { operatorDeliveryApproval }),
+    ...(operatorMutation != null && { operatorMutation }),
+  };
+}
+
+function scheduleVersion(schedule: ScheduleRecord) {
+  return [
+    eq(schedules.adapterId, schedule.adapterId),
+    eq(schedules.chatId, schedule.chatId),
+    eq(schedules.action, schedule.action),
+    eq(schedules.address, schedule.address),
+    eq(schedules.createdBy, schedule.createdBy),
+    eq(schedules.mentions, schedule.mentions),
+    eq(schedules.missed, schedule.missed),
+    eq(schedules.target, schedule.target),
+    eq(schedules.timezone, schedule.timezone),
+    eq(schedules.trigger, schedule.trigger),
+    sql`${schedules.deliveryApprovedBy} is ${schedule.deliveryApprovedBy}`,
+    sql`${schedules.operatorDeliveryApproval} is ${schedule.operatorDeliveryApproval ?? null}`,
+    schedule.operatorMutation
+      ? eq(schedules.operatorMutation, schedule.operatorMutation)
+      : isNull(schedules.operatorMutation),
+  ];
 }
 
 function readdressSchedule(
@@ -891,7 +919,7 @@ export class SqliteStore implements Store {
     );
   }
 
-  claimSetupRun(run: SetupRun, now: number) {
+  claimSetupRun(run: SetupRun, now: number, sameActor = false) {
     return this.#db.transaction(
       (tx) => {
         if (
@@ -932,11 +960,28 @@ export class SqliteStore implements Store {
           .from(setupRuns)
           .where(eq(setupRuns.id, run.id))
           .get();
+        if (
+          sameActor &&
+          existing &&
+          existing.status === 'pending' &&
+          (!existing.draft.delegated ||
+            !isDeepStrictEqual(existing.draft.startedBy, run.draft.startedBy))
+        )
+          return;
         const claimed =
           existing?.status === 'pending' &&
           (run.category !== 'webhook' ||
             existing.draft.entry.kind === run.draft.entry.kind)
-            ? { ...existing, lease: run.lease, leaseUntil: run.leaseUntil }
+            ? {
+                ...existing,
+                draft: {
+                  ...existing.draft,
+                  startedBy: run.draft.startedBy,
+                  delegated: run.draft.delegated,
+                },
+                lease: run.lease,
+                leaseUntil: run.leaseUntil,
+              }
             : run;
         tx.insert(setupRuns)
           .values(claimed)
@@ -1416,6 +1461,22 @@ export class SqliteStore implements Store {
 
   getUserDisplay(ref: PrincipalRef) {
     return this.getUser(ref)?.display ?? undefined;
+  }
+
+  hasChatSender(ref: ChatRef, userId: string) {
+    return Boolean(
+      this.#db
+        .select({ seq: messages.seq })
+        .from(messages)
+        .where(
+          and(
+            chatScope(messages, this.resolveChat(ref)),
+            eq(messages.direction, 'inbound'),
+            eq(messages.userId, userId),
+          ),
+        )
+        .get(),
+    );
   }
 
   recordUser(user: Parameters<Store['recordUser']>[0]) {
@@ -1991,16 +2052,26 @@ export class SqliteStore implements Store {
       .all();
   }
 
-  approvalStatus(ref: ChatRef, now: number, includeRecent = false) {
+  approvalStatus(
+    ref: ChatRef,
+    now: number,
+    includeRecent = false,
+    chatOnly = false,
+  ) {
+    const origin = chatOnly ? chatScope(tasks, ref) : undefined;
     const pending = this.#db
       .select({
-        chat: sql<number>`count(*) filter (where ${chatScope(approvals, ref)})`,
+        chat: sql<number>`count(*) filter (where ${origin ?? chatScope(approvals, ref)})`.mapWith(
+          Number,
+        ),
         total: count(),
         nextExpiry: min(approvals.expiresAt),
       })
       .from(approvals)
+      .innerJoin(tasks, eq(tasks.id, approvals.taskId))
       .where(
         and(
+          origin,
           eq(approvals.status, 'pending'),
           sql`(${approvals.expiresAt} is null or ${approvals.expiresAt} > ${now})`,
         ),
@@ -2031,7 +2102,7 @@ export class SqliteStore implements Store {
       )
       .where(
         and(
-          or(chatScope(tasks, ref), chatScope(approvals, ref)),
+          origin ?? or(chatScope(tasks, ref), chatScope(approvals, ref)),
           inArray(approvals.status, ['approved', 'denied', 'expired']),
         ),
       )
@@ -2339,6 +2410,24 @@ export class SqliteStore implements Store {
     return row && scheduleRecord(row);
   }
 
+  listOperatorSchedules(ref?: ChatRef) {
+    return this.#db
+      .select()
+      .from(schedules)
+      .where(
+        and(
+          ref && chatScope(schedules, ref),
+          or(
+            eq(schedules.operatorDeliveryApproval, 'approved'),
+            isNotNull(schedules.operatorMutation),
+          ),
+          inArray(schedules.status, ['active', 'paused']),
+        ),
+      )
+      .all()
+      .map(scheduleRecord);
+  }
+
   listSchedules(ref: ChatRef) {
     return this.#db
       .select()
@@ -2348,9 +2437,16 @@ export class SqliteStore implements Store {
       .map(scheduleRecord);
   }
 
-  scheduleStatus(adapterId: string, target: ScheduleAddress) {
+  scheduleStatus(
+    adapterId: string,
+    target: ScheduleAddress,
+    sourceChatId?: string,
+  ) {
     const destination = and(
       eq(schedules.adapterId, adapterId),
+      sourceChatId === undefined
+        ? undefined
+        : eq(schedules.chatId, sourceChatId),
       eq(sql`json_extract(${schedules.target}, '$.chatId')`, target.chatId),
       sql`json_extract(${schedules.target}, '$.threadId') is ${target.threadId ?? null}`,
     );
@@ -2447,14 +2543,17 @@ export class SqliteStore implements Store {
         : eq(schedules.nextDueAt, expected.nextDueAt);
     return !!this.#db
       .update(schedules)
-      .set(schedule)
+      .set({
+        ...schedule,
+        operatorDeliveryApproval: schedule.operatorDeliveryApproval ?? null,
+        operatorMutation: schedule.operatorMutation ?? null,
+      })
       .where(
         and(
           eq(schedules.id, expected.id),
           eq(schedules.status, expected.status),
           nextDue,
-          eq(schedules.trigger, expected.trigger),
-          eq(schedules.action, expected.action),
+          ...scheduleVersion(expected),
         ),
       )
       .returning({ id: schedules.id })
@@ -2494,8 +2593,7 @@ export class SqliteStore implements Store {
               eq(schedules.id, schedule.id),
               eq(schedules.status, 'active'),
               eq(schedules.nextDueAt, schedule.nextDueAt),
-              eq(schedules.trigger, schedule.trigger),
-              eq(schedules.action, schedule.action),
+              ...scheduleVersion(schedule),
             ),
           )
           .returning({ id: schedules.id })
@@ -3972,6 +4070,7 @@ export class SqliteStore implements Store {
     decision: Parameters<Store['decideApproval']>[1],
     grant?: StoredGrant,
     scheduleLimit?: number,
+    scheduleAuthority?: Parameters<Store['decideApproval']>[4],
   ) {
     const change = this.#db.transaction(
       (tx) => {
@@ -3997,7 +4096,28 @@ export class SqliteStore implements Store {
           const scheduleApplied =
             scheduleLimit !== undefined &&
             this.#saveSchedule(
-              { ...schedule, deliveryApprovedBy: decision.decidedBy },
+              {
+                ...schedule,
+                deliveryApprovedBy: decision.decidedBy,
+                operatorDeliveryApproval:
+                  typeof scheduleAuthority === 'object'
+                    ? 'approved'
+                    : undefined,
+                operatorMutation:
+                  scheduleAuthority === 'owner'
+                    ? schedule.operatorMutation?.editedBy
+                      ? {
+                          editedBy: schedule.operatorMutation.editedBy,
+                          editApprovedByOwner: true,
+                        }
+                      : undefined
+                    : scheduleAuthority
+                      ? {
+                          ...schedule.operatorMutation,
+                          deliveryGrant: scheduleAuthority.operatorGrant,
+                        }
+                      : schedule.operatorMutation,
+              },
               scheduleLimit,
               previous,
             );

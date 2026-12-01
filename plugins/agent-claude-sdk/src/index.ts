@@ -23,8 +23,10 @@ import type {
 
 import {
   agentWebPolicy,
+  chatConfigDirectory,
   defaultCompactAt,
   definePlugin,
+  ensureChatConfigDirectory,
   imageLimits,
   isStableInstruction,
   nativeCompactionLimit,
@@ -37,6 +39,7 @@ import {
   webSearchTraceName,
 } from '@tsugimori/plugin-sdk';
 import { mkdir, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import {
   askThroughHost,
@@ -441,6 +444,10 @@ export class ClaudeAgent implements AgentConnector {
       signal.addEventListener('abort', () => turn.gate.stop(), { once: true });
     try {
       const workdir = await realpath(request.workdir);
+      const chatConfig =
+        request.sandbox || request.purpose || request.toolsDisabled
+          ? join(workdir, chatConfigDirectory)
+          : await ensureChatConfigDirectory(workdir);
       if (this.#home) await mkdir(this.#home, { recursive: true, mode: 0o700 });
       const query =
         this.#query ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
@@ -490,8 +497,7 @@ export class ClaudeAgent implements AgentConnector {
                 ...(web.search ? ['WebSearch'] : []),
               ],
         env: {
-          ...claudeEnvironment(),
-          CLAUDE_CONFIG_DIR: this.#home,
+          ...claudeEnvironment(this.#home),
           [apiKeyName]: this.#apiKey,
           [oauthTokenName]: this.#token,
           DISABLE_AUTOUPDATER: '1',
@@ -548,6 +554,7 @@ export class ClaudeAgent implements AgentConnector {
             blockWritesOutsideWorkingDirectories: true,
             disableBypassPermissionsMode: 'disable',
             deny: [
+              'Read(**/permissions.json)',
               'Read(**/.env)',
               'Read(**/.env.*)',
               ...protectedDirectories.map(
@@ -565,7 +572,13 @@ export class ClaudeAgent implements AgentConnector {
               autoAllowBashIfSandboxed: false,
               filesystem: {
                 allowWrite: [workdir],
-                denyRead: [...protectedDirectories, '**/.env', '**/.env.*'],
+                denyRead: [
+                  ...protectedDirectories,
+                  '**/.env',
+                  '**/.env.*',
+                  '**/permissions.json',
+                ],
+                denyWrite: [chatConfig, '**/permissions.json'],
               },
               network: { allowedDomains: [] },
               credentials: {

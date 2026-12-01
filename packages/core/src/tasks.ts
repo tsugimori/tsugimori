@@ -69,6 +69,7 @@ import {
   rememberQuotedAttachments,
   turnAttachments,
 } from './attachments.ts';
+import { contentWriteAction } from './content-write.ts';
 import { describeError } from './errors.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
@@ -86,6 +87,7 @@ import { prepareWorkspace, recordWorkspace } from './workspace-files.ts';
 interface TaskDependencies {
   auth: Auth;
   backend(): ExecBackend | undefined;
+  canCompact(chat: ChatRef, userId: string): boolean;
   context: ContextAssembler;
   hooks: HookRunner;
   log: Logger;
@@ -159,6 +161,7 @@ export type TaskStage =
 type ApprovalAnswer =
   | {
       approved: boolean;
+      contentOutcome?: Promise<{ error: string } | { path: string }>;
       failureReason?: string;
       memoryOutcome?: Promise<MemoryResult>;
       reaction?: Promise<boolean>;
@@ -726,6 +729,7 @@ export class Tasks {
     adapter: PlatformAdapter,
     approval: ApprovalRecord,
     source: TaskRecord,
+    approvalCurrent?: () => boolean,
   ) {
     const call = approval.continuation;
     if (call?.kind !== 'tool') return false;
@@ -754,6 +758,7 @@ export class Tasks {
     );
     if (!tool) return false;
     const task: ToolContext = {
+      approvalCurrent,
       chat,
       principal: { adapterId, userId: approval.requester },
       signal: AbortSignal.timeout(120_000),
@@ -768,8 +773,7 @@ export class Tasks {
       },
       [tool],
     );
-    await guarded!.run(call.args);
-    return true;
+    return { result: await guarded!.run(call.args) };
   }
 
   async #execute(work: Work) {
@@ -852,6 +856,7 @@ export class Tasks {
     let ranAgent = false;
     let delivered = false;
     try {
+      this.#checkTaskAuthority(work);
       abort.signal.throwIfAborted();
       const transition = runtime.transition;
       if (transition) await untilAborted(abort.signal, () => transition);
@@ -878,7 +883,7 @@ export class Tasks {
       const allowlisted = current?.allowlisted ?? false;
       if (
         input.compact
-          ? !owner
+          ? !owner && !this.#deps.canCompact(chat, message.userId)
           : input.scheduled ||
               input.sessionCommand ||
               input.incognitoPrompt !== undefined
@@ -947,6 +952,7 @@ export class Tasks {
           ? await this.thinkingLevels(route, model, abort.signal)
           : undefined;
       abort.signal.throwIfAborted();
+      this.#checkTaskAuthority(work);
       const settings = {
         model,
         serviceTier: route.serviceTier.value,
@@ -1243,6 +1249,7 @@ export class Tasks {
 
   #beforeDelivery(work: Work, signal: AbortSignal) {
     signal.throwIfAborted();
+    this.#checkTaskAuthority(work);
     this.#restartIfEdited(work);
     signal.throwIfAborted();
     work.outboundInFlight++;
@@ -1251,6 +1258,26 @@ export class Tasks {
       work.outboundCommitted ||= committed;
       this.#scheduleSourceCheck(work);
     };
+  }
+
+  revokeAuthority() {
+    for (const work of this.#work) this.#authorityCurrent(work);
+  }
+
+  #authorityCurrent(work: Work) {
+    if (work.cancel.signal.aborted) return false;
+    const { commandAuthorized, scheduled } = work.input;
+    if (commandAuthorized?.() !== false && scheduled?.authorized() !== false)
+      return true;
+    for (const [id, pending] of this.#approvals)
+      if (pending.work === work)
+        this.#deps.store.cancelApproval(id, Date.now());
+    this.#cancel(work);
+    return false;
+  }
+
+  #checkTaskAuthority(work: Work) {
+    if (!this.#authorityCurrent(work)) work.abort.signal.throwIfAborted();
   }
 
   async #deliver(work: Work, message: OutboundMessage, finalReply = false) {
@@ -1310,6 +1337,7 @@ export class Tasks {
     signal: AbortSignal,
   ) {
     const { scheduled, message } = work.input;
+    this.#checkTaskAuthority(work);
     if (!message) throw new ToolFailure('Progress needs a source message');
     if (scheduled && !scheduled.allowTextMentions && containsMention(text))
       throw new ToolFailure(
@@ -1945,6 +1973,7 @@ export class Tasks {
         continuation?: ApprovalContinuation,
         onPending?: (approvalId: string) => void,
       ) => {
+        this.#checkTaskAuthority(work);
         const approval = this.#requestApproval(
           work,
           request,
@@ -1977,6 +2006,7 @@ export class Tasks {
               stopForApproval();
           },
           task: { ...task, signal: toolSignal },
+          checkAuthority: () => this.#checkTaskAuthority(work),
           requestApproval,
         },
         definitions,
@@ -2239,6 +2269,7 @@ export class Tasks {
     if (!result || result === 'expired') return false;
     await result.reaction;
     if (result.memoryOutcome) return { result: await result.memoryOutcome };
+    if (result.contentOutcome) return { result: await result.contentOutcome };
     return result.approved;
   }
 
@@ -2337,7 +2368,8 @@ export class Tasks {
       const reuseGrant = schedule
         ? schedule.reuseGrant
         : request.action !== memoryAction &&
-          request.resource.type !== 'schedule';
+          request.resource.type !== 'schedule' &&
+          request.action !== contentWriteAction;
       if (reuseGrant) {
         const requester = input.message.userId;
         for (const approver of new Set([schedule?.approverId, owner])) {
@@ -2383,8 +2415,15 @@ export class Tasks {
         const { text, pre, entities } = approvalPrompt({
           chat,
           locale,
+          ownerId: owner,
           request,
           schedule,
+          hideScheduleDestination: Boolean(
+            schedule &&
+            (store.resolveChat(schedule.target).chatId !== chat.chatId ||
+              (continuation?.kind === 'schedule' &&
+                continuation.change.ownerReviewDestination)),
+          ),
           store,
           useButtons,
           requester:

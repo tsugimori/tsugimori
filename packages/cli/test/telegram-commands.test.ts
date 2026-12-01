@@ -228,6 +228,7 @@ test(
         'login',
         'model',
         'new',
+        'operator',
         'pair',
         'preview',
         'previews',
@@ -964,12 +965,12 @@ test(
     await deliver(kicked, 'group', { message_id: 100 }, true);
     assert.deepEqual(requests.splice(0), []);
 
-    await configure('zh-TW');
-    await until(() => logs.some(({ event }) => event === 'config.reloaded'));
-    await gateway.idle();
     const expected = [apiSource, updateToSource, updateFromSource]
       .map(supergroup)
       .sort();
+    await configure('zh-TW');
+    await until(() => expected.every((id) => requests.includes(id)));
+    await gateway.idle();
     assert.deepEqual(requests.splice(0).sort(), expected);
 
     await gateway.stop();

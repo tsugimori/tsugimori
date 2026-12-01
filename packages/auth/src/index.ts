@@ -195,6 +195,7 @@ export class Auth {
       approval: ApprovalRecord,
       schedule: ScheduleRecord,
     ) => number | string | undefined,
+    canOperate?: (approval: ApprovalRecord) => boolean | string,
   ) {
     let approval: ApprovalRecord | undefined;
     let decision: ApprovalDecision | undefined;
@@ -212,10 +213,14 @@ export class Auth {
     if (
       !decision ||
       approval?.adapterId !== input.adapterId ||
-      approval.chatId !== input.chatId ||
-      (!this.isOwner(input) && approval.approverId !== input.userId)
+      approval.chatId !== input.chatId
     )
       return;
+
+    const owner = this.isOwner(input);
+    const operatorAuthority = !owner && approval.approverId !== input.userId;
+    const operatorGrant = operatorAuthority && canOperate?.(approval);
+    if (operatorAuthority && !operatorGrant) return;
 
     const now = this.#now();
     if (
@@ -228,24 +233,25 @@ export class Auth {
     if (approval.status !== 'pending') return;
 
     const approved = decision === 'approve';
-    const grant: StoredGrant | undefined = approved
-      ? {
-          adapterId: approval.adapterId,
-          chatId: approval.chatId,
-          id: randomUUID(),
-          action:
-            approval.resource.type === 'schedule'
-              ? scheduleGrantAction
-              : approval.action,
-          scope: approval.resource,
-          mode: 'once',
-          grantedTo: approval.requester,
-          grantedBy: input.userId,
-          createdAt: now,
-          revokedAt: null,
-          consumedAt: now,
-        }
-      : undefined;
+    const grant: StoredGrant | undefined =
+      approved && !operatorAuthority
+        ? {
+            adapterId: approval.adapterId,
+            chatId: approval.chatId,
+            id: randomUUID(),
+            action:
+              approval.resource.type === 'schedule'
+                ? scheduleGrantAction
+                : approval.action,
+            scope: approval.resource,
+            mode: 'once',
+            grantedTo: approval.requester,
+            grantedBy: input.userId,
+            createdAt: now,
+            revokedAt: null,
+            consumedAt: now,
+          }
+        : undefined;
     const eligibility =
       approved && approval.continuation?.kind === 'schedule'
         ? checkSchedule?.(approval, approval.continuation.change.schedule)
@@ -262,12 +268,18 @@ export class Auth {
       },
       grant,
       typeof eligibility === 'number' ? eligibility : undefined,
+      owner
+        ? 'owner'
+        : typeof operatorGrant === 'string'
+          ? { operatorGrant }
+          : undefined,
     );
     if (changed)
       return {
         id: approval.id,
         approved,
         decision,
+        ...(operatorAuthority && { operatorAuthority }),
         ...(failureReason && { failureReason }),
         ...changed,
       };

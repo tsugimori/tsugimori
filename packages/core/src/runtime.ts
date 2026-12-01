@@ -23,6 +23,7 @@ import type { CheckReport, EnvironmentChecks } from './checks.ts';
 import type { Logger } from './hooks.ts';
 import type { PluginRegistry } from './registry.ts';
 
+import { untilAborted } from './abort.ts';
 import { failureText } from './checks.ts';
 import { describeError } from './errors.ts';
 
@@ -46,6 +47,7 @@ export type PlatformNotice =
   | { kind: 'unavailable' | 'recovered' }
   | { kind: 'environment'; report: CheckReport };
 
+type LoginStartup = { retry: boolean; signal: AbortSignal };
 type AdapterEntry = {
   adapter: PlatformAdapter;
   alert?: NodeJS.Timeout;
@@ -316,6 +318,7 @@ export class Runtime {
     snapshot: WorkspaceConfig,
     removal?: RemovalTarget,
     configureWebhooks?: () => Promise<void>,
+    login?: { signal?: AbortSignal; target: RemovalTarget },
   ) {
     const { workspace, registry } = this.#deps;
     const config = parseConfig(JSON.stringify(snapshot.config), registry);
@@ -327,6 +330,17 @@ export class Runtime {
     ) {
       throw new Error('Changing the database path requires a restart');
     }
+    const refreshing = (category: RemovalTarget['category'], id: string) =>
+      login?.target.category === category && login.target.id === id;
+    const startup: LoginStartup | undefined = login
+      ? {
+          retry: !login.signal,
+          signal: AbortSignal.any([
+            AbortSignal.timeout(15_000),
+            ...(login.signal ? [login.signal] : []),
+          ]),
+        }
+      : undefined;
     const envChanged = !isDeepStrictEqual(env, this.#snapshot?.env);
     const credentialsChanged = (
       category: 'agent' | 'platform',
@@ -422,6 +436,7 @@ export class Runtime {
         const old = this.#agents.get(entry.id);
         if (
           old &&
+          !refreshing('agent', entry.id) &&
           !credentialsChanged('agent', entry) &&
           isDeepStrictEqual(old.config, entry)
         ) {
@@ -440,7 +455,9 @@ export class Runtime {
               checks.context(entry, env),
             );
             checkIdentity(entry, agent);
-            await agent.start?.();
+            if (startup && refreshing('agent', entry.id))
+              await untilAborted(startup.signal, async () => agent?.start?.());
+            else await agent.start?.();
             const next = { config: entry, agent };
             createdAgents.push(next);
             nextAgents.set(entry.id, next);
@@ -456,6 +473,7 @@ export class Runtime {
         const old = this.#adapters.get(entry.id);
         if (
           old &&
+          !refreshing('platform', entry.id) &&
           !credentialsChanged('platform', entry) &&
           isDeepStrictEqual(old.config, entry)
         ) {
@@ -633,32 +651,43 @@ export class Runtime {
     this.#transition = undefined;
     ready.resolve();
     await Promise.all(
-      [...nextAdapters.values()].map((entry) => this.#resume(entry)),
+      [...nextAdapters.values()].map((entry) =>
+        this.#resume(
+          entry,
+          refreshing('platform', entry.adapter.id) ? startup : undefined,
+        ),
+      ),
     );
     if (removalStopFailed)
       throw new Error('Removed plugin did not stop cleanly');
   }
 
-  #resume(entry: AdapterEntry) {
+  #resume(entry: AdapterEntry, startup?: LoginStartup) {
     if (this.#stopping || entry.state === 'active' || entry.inFlight) return;
     entry.state = 'starting';
     if (entry.failure) {
       this.#schedule(entry);
       return;
     }
-    return this.#launch(entry);
+    return this.#launch(entry, startup);
   }
 
-  #launch(entry: AdapterEntry) {
+  #launch(entry: AdapterEntry, startup?: LoginStartup) {
     const controller = new AbortController();
     entry.controller = controller;
-    entry.inFlight = this.#attempt(entry, controller.signal).finally(() => {
-      entry.inFlight = undefined;
-    });
+    entry.inFlight = this.#attempt(entry, controller.signal, startup).finally(
+      () => {
+        entry.inFlight = undefined;
+      },
+    );
     return entry.inFlight;
   }
 
-  async #attempt(entry: AdapterEntry, signal: AbortSignal) {
+  async #attempt(
+    entry: AdapterEntry,
+    signal: AbortSignal,
+    startup?: LoginStartup,
+  ) {
     const { adapter } = entry;
     const { store, log, trace } = this.#deps;
     const attempt = ++entry.attempt;
@@ -701,9 +730,14 @@ export class Runtime {
               ...(reason === undefined ? {} : { reason }),
             }),
         };
-        await adapter.start(context);
-        await entry.mediaHost?.start(signal, context);
-        signal.throwIfAborted();
+        const start = async () => {
+          await adapter.start(context);
+          signal.throwIfAborted();
+          await entry.mediaHost?.start(signal, context);
+          signal.throwIfAborted();
+        };
+        if (startup) await untilAborted(startup.signal, start);
+        else await start();
       });
     } catch (error) {
       if (signal.aborted) return;
@@ -750,7 +784,12 @@ export class Runtime {
       entry.controller = undefined;
       controller?.abort();
       await this.#stop(() => this.#stopPlatform(entry));
-      if (entry.state === 'starting' && !this.#stopping) this.#schedule(entry);
+      if (
+        (startup?.retry ?? true) &&
+        entry.state === 'starting' &&
+        !this.#stopping
+      )
+        this.#schedule(entry);
       return;
     }
 

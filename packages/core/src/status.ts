@@ -263,6 +263,7 @@ export function contextCard(
 
 interface StatusDependencies {
   build?: { revision?: string; version: string };
+  operator?: boolean;
   runtime: Pick<Runtime, 'attachments' | 'config' | 'environmentReports'>;
   sandboxEnabled: boolean;
   showRecentApproval?: boolean;
@@ -281,6 +282,7 @@ export function statusCard(
     build = gatewayBuild,
     runtime,
     sandboxEnabled,
+    operator = false,
     showRecentApproval,
     startedAt,
     webhook = { state: 'unconfigured' },
@@ -405,7 +407,7 @@ export function statusCard(
           )
         : m.unknown,
     );
-    if (quota) {
+    if (!operator && quota) {
       const details = [
         quotaWindow(quota.primary, m, date),
         quotaWindow(quota.secondary, m, date),
@@ -470,7 +472,12 @@ export function statusCard(
     );
   }
 
-  const approvals = store.approvalStatus(chat, now, showRecentApproval);
+  const approvals = store.approvalStatus(
+    chat,
+    now,
+    showRecentApproval && !operator,
+    operator,
+  );
   if (approvals.total)
     field(
       m.approvals,
@@ -492,7 +499,11 @@ export function statusCard(
       incognitoId == null ? (latest.failureReason ?? '') : '',
     );
 
-  const { count, next, failed } = store.scheduleStatus(chat.adapterId, target);
+  const { count, next, failed } = store.scheduleStatus(
+    chat.adapterId,
+    target,
+    operator ? chat.chatId : undefined,
+  );
   if (count || failed) {
     let details = m.active(count);
     if (next?.nextDueAt != null) {
@@ -508,7 +519,7 @@ export function statusCard(
       m.schedules,
       details,
       failed ? `#${scheduleRef(failed.id)} ${m.failed}` : '',
-      incognitoId == null ? (failed?.failureReason ?? '') : '',
+      !operator && incognitoId == null ? (failed?.failureReason ?? '') : '',
     );
   }
 
@@ -532,7 +543,7 @@ export function statusCard(
     text += `\n${runningNames.join(m.componentSeparator)} ${m.running}`;
   for (const { name, entry } of components) {
     if (entry.state !== 'running')
-      text += `\n${name} ${attachmentState(entry, m, locale, date, now)}`;
+      text += `\n${name} ${attachmentState(entry, m, locale, date, now, operator)}`;
   }
   for (const platform of runtime.config.platforms) {
     if (platform.kind === 'telegram')
@@ -572,6 +583,7 @@ function attachmentState(
   locale: Runtime['config']['locale'],
   date: (timestamp: number) => string,
   now: number,
+  operator: boolean,
 ) {
   if (entry.state === 'retrying')
     return (
@@ -582,7 +594,9 @@ function attachmentState(
     const { failure } = entry;
     const localized =
       locale === 'zh-TW' ? failure?.localized?.[locale] : undefined;
-    const reason = localized?.detail ?? localized?.hint ?? failure?.detail;
+    const reason = operator
+      ? undefined
+      : (localized?.detail ?? localized?.hint ?? failure?.detail);
     return reason
       ? `${m.unavailable}${separator}${shortText(reason, 72)}`
       : m.unavailable;

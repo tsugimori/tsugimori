@@ -345,6 +345,7 @@ export function teamsPersonalSession(
   let refreshing: Promise<NonNullable<typeof current>> | undefined;
   let serial = Promise.resolve();
   let required = false;
+  let rejectedVersion: string | undefined;
 
   function serialize<T>(run: () => Promise<T>) {
     const next = serial.then(() => {
@@ -361,8 +362,10 @@ export function teamsPersonalSession(
   }
 
   async function grantFor(resource: Resource) {
-    const saved = await credentials.read();
-    if (!saved || saved.account !== account) throw new LoginRequired();
+    const stored = await credentials.readVersion();
+    if (!stored || stored.login.account !== account) throw new LoginRequired();
+    const { login: saved, version } = stored;
+    if (resource === 'chat') rejectedVersion = version;
     let grant;
     try {
       grant = await auth.refresh(saved.refreshToken, signal, resource);
@@ -373,13 +376,19 @@ export function teamsPersonalSession(
         if (resource === 'mt')
           throw new Error('Teams people lookup was denied');
         required = true;
-        await credentials.clear();
+        await credentials.clear(version);
       }
       throw error;
     }
     const refreshToken = string(grant.refresh_token);
-    if (refreshToken && refreshToken !== saved.refreshToken)
-      await credentials.save({ ...saved, refreshToken });
+    if (refreshToken && refreshToken !== saved.refreshToken) {
+      const rotated = await credentials.save(
+        { ...saved, refreshToken },
+        undefined,
+        version,
+      );
+      if (resource === 'chat' && rotated) rejectedVersion = rotated;
+    }
     return { grant, saved };
   }
 
@@ -429,6 +438,23 @@ export function teamsPersonalSession(
   }
 
   return {
+    async waitForLogin() {
+      while (required) {
+        signal.throwIfAborted();
+        const stored = await credentials.readVersion();
+        if (
+          stored &&
+          stored.login.account === account &&
+          stored.version !== rejectedVersion
+        ) {
+          current = undefined;
+          access.clear();
+          required = false;
+          return;
+        }
+        await delay(250, undefined, { signal, ref: false });
+      }
+    },
     get required() {
       return required;
     },

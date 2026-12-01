@@ -371,11 +371,11 @@ export class Removal {
         }
 
         for (const settings of defaults) {
-          const workdir = dirname(settings.path);
+          const { workdir } = settings;
           const file = displayPath(workspace, settings.path);
           await stage('chat_defaults', file, async () => {
             if (
-              !(await secureDirectory(workdir)) ||
+              !(await secureDirectory(dirname(settings.path))) ||
               !(await statIfPresent(settings.path))?.isFile() ||
               (await readFile(settings.path, 'utf8')) !== settings.original
             )

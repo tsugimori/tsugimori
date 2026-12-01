@@ -49,6 +49,7 @@ import {
   scheduleRecordTime,
 } from '@tsugimori/scheduler';
 import { Tracer } from '@tsugimori/trace';
+import { realpathSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 
 import type {
@@ -74,6 +75,12 @@ import { ChatRemoval } from './chat-removal.ts';
 import { ChatSetup } from './chat-setup.ts';
 import { EnvironmentChecks, failureText } from './checks.ts';
 import { CommandMenus } from './command-menus.ts';
+import {
+  chatDirectory,
+  contentPath,
+  contentWriteAction,
+  contentWriteTool,
+} from './content-write.ts';
 import { Executions, sandboxScope } from './executions.ts';
 import { guideTools } from './guides.ts';
 import { historyTools } from './history.ts';
@@ -86,6 +93,8 @@ import {
   resolveReplyTarget,
 } from './inbound-message.ts';
 import { Memory, memoryAction } from './memory.ts';
+import { operatorCommand } from './operator-command.ts';
+import { Operators } from './operators.ts';
 import { conversationId, Outbound } from './outbound.ts';
 import { pairingContact } from './pairing.ts';
 import { Previews } from './previews.ts';
@@ -130,6 +139,7 @@ type LinkedApproval = Exclude<
   NonNullable<ReturnType<Auth['resolveApproval']>>,
   { decision: 'expired' }
 > & {
+  contentOutcome?: Promise<{ error: string } | { path: string }>;
   live: boolean;
   memoryOutcome?: Promise<MemoryResult>;
   reaction?: Promise<boolean>;
@@ -185,9 +195,11 @@ export class Gateway {
   #configWarnings: readonly string[] = [];
   readonly #hooks: HookRunner;
   readonly #auth: Auth;
+  readonly #operators: Operators;
   readonly #outbound: Outbound;
   readonly #now: () => number;
   readonly #tasks: Tasks;
+  readonly #context: ContextAssembler;
   readonly #stickers: StickerIndex;
   readonly #summaries: BackgroundSummaries;
   readonly #scheduler: Scheduler;
@@ -306,6 +318,12 @@ export class Gateway {
           this.#runtime.adapterKind(id),
         ),
     });
+    this.#operators = new Operators({
+      adapterKind: (id) => this.#runtime.adapterKind(id),
+      owner: (id) => this.#auth.owner(id),
+      log,
+      workspace,
+    });
     this.#commandMenus = new CommandMenus({
       log,
       onMigration: (adapter, chatId, newChatId) => {
@@ -327,6 +345,7 @@ export class Gateway {
         this.#auth.isOwner({ adapterId: adapter.id, userId }),
       locale: () => this.#runtime.config.locale,
       log,
+      now,
       trace: this.#trace,
     });
     const toolDetails = new ToolDetails({
@@ -335,7 +354,9 @@ export class Gateway {
       store,
     });
     this.#chatSetup = new ChatSetup({
+      activateLogin: (target, signal) => this.activateLogin(target, signal),
       auth: this.#auth,
+      canCancel: (chat, userId) => this.#operators.has(chat, userId, '/cancel'),
       redact: (text) => toolDetails.redactor()(text),
       choices: this.#chatChoices,
       setup: new GuidedSetup({
@@ -366,11 +387,11 @@ export class Gateway {
       outbound: this.#outbound,
       removal: this.removal,
     });
-    const context = new ContextAssembler({
+    const context = (this.#context = new ContextAssembler({
       workspace,
       store,
       summary: summary ?? { get: (chat) => this.#summaries.get(chat) },
-    });
+    }));
     const backend = () =>
       this.#runtime.config.exec && !this.#runtime.disabled('exec')
         ? registry.execution(this.#runtime.config.exec.kind ?? 'local-sandbox')
@@ -410,12 +431,31 @@ export class Gateway {
       store,
       approve: (task, request, change) =>
         this.#tasks.approveSchedule(task, request, change),
+      operatorGrant: (chat, userId, grantId) =>
+        this.#operators.grant(chat, userId, 'schedules', grantId),
+      supportsApprovalButtons: (chat) =>
+        this.#runtime.getAdapter(chat.adapterId)?.capabilities.inlineButtons ===
+        true,
+      traceOperator: ({ chat, principal, taskId }, scheduleId, operation) =>
+        this.#trace.record(
+          'schedule.operator',
+          {
+            ...chat,
+            userId: principal.userId,
+            taskId,
+            scheduleId,
+            operation,
+          },
+          0,
+        ),
       canSchedule: (chat, userId) =>
         this.#auth.isOwner({ ...chat, userId }) ||
         this.#auth.isAllowlisted(chat),
       deliver: (schedule, run, delayed) =>
         this.#fireSchedule(schedule, run, delayed),
       expireApprovals: (now, adapterIds) => {
+        this.#chatChoices.revokeOperators();
+        this.#tasks.revokeAuthority();
         if (!this.#applyingConfig && !this.#expiry && adapterIds.length)
           this.#expiry = this.#expireApprovals(now, adapterIds)
             .catch(() =>
@@ -485,6 +525,8 @@ export class Gateway {
       hooks: this.#hooks,
       context,
       backend,
+      canCompact: (chat, userId) =>
+        this.#operators.has(chat, userId, '/compact'),
       scope,
       summarize: (job) => {
         if (!summary) this.#summaries.enqueue(job);
@@ -509,6 +551,7 @@ export class Gateway {
           return reason + separator;
         }),
         ...(this.#previews?.tools() ?? []),
+        contentWriteTool(workspace),
         ...this.#execution.workspaceTools(),
         ...(registry.execution('local-sandbox') ? this.#execution.tools() : []),
       ],
@@ -580,7 +623,33 @@ export class Gateway {
     return this.#runtime.waitForPlatformDetach(id);
   }
 
-  #reload(removal?: { current: Config; next: Config; plan: RemovalPlan }) {
+  async activateLogin(target: RemovalTarget, signal?: AbortSignal) {
+    if (!(await this.#reload(undefined, { target, signal })))
+      throw new SetupError(
+        systemMessages(this.#runtime.config.locale).setup.loginActivationFailed,
+      );
+    const { category, id } = target;
+    const entries =
+      category === 'agent'
+        ? this.#runtime.config.agents
+        : this.#runtime.config.platforms;
+    if (entries.find((entry) => entry.id === id)?.enabled === false) return;
+    const attached =
+      category === 'agent'
+        ? this.#runtime.getAgent(id)
+        : this.#runtime.getAdapter(id);
+    if (signal && !attached)
+      throw new SetupError(
+        systemMessages(this.#runtime.config.locale).setup.loginActivationFailed,
+      );
+    // The new process may use a new profile or a different provider account.
+    if (signal && category === 'agent') this.#deps.store.clearAgentSessions(id);
+  }
+
+  #reload(
+    removal?: { current: Config; next: Config; plan: RemovalPlan },
+    login?: { signal?: AbortSignal; target: RemovalTarget },
+  ) {
     const work = this.#configUpdates.then(() =>
       this.#trace.span('config.reload', {}, async () => {
         if (!removal && this.#activeRemoval) {
@@ -597,7 +666,8 @@ export class Gateway {
             removal.plan,
           );
         } else {
-          await this.#apply(snapshot);
+          login?.signal?.throwIfAborted();
+          await this.#apply(snapshot, undefined, login);
         }
         return true;
       }),
@@ -610,12 +680,19 @@ export class Gateway {
     return work;
   }
 
-  async #apply(snapshot: WorkspaceConfig, removal?: RemovalTarget) {
+  async #apply(
+    snapshot: WorkspaceConfig,
+    removal?: RemovalTarget,
+    login?: { signal?: AbortSignal; target: RemovalTarget },
+  ) {
     this.#applyingConfig = true;
     try {
       await this.#expiry;
-      await this.#runtime.apply(snapshot, removal, () =>
-        this.#webhooks.configure(snapshot, this.#state === 'running'),
+      await this.#runtime.apply(
+        snapshot,
+        removal,
+        () => this.#webhooks.configure(snapshot, this.#state === 'running'),
+        login,
       );
       const { config } = this.#runtime;
       const owned = new Set(Object.keys(config.owner));
@@ -1336,9 +1413,7 @@ export class Gateway {
       userId: event.userId,
     });
     if (command) {
-      const finish = owner
-        ? this.#chatChoices.claimReply(adapter, message, command)
-        : undefined;
+      const finish = this.#chatChoices.claimReply(adapter, message, command);
       let recorded = false;
       const commandDecision = (taskId?: string) => {
         if (recorded) return;
@@ -1347,7 +1422,15 @@ export class Gateway {
       };
       await this.#trace.span(
         'trigger.command',
-        { ...chat, command: command.name },
+        {
+          ...chat,
+          command: command.name,
+          ...(!owner &&
+            this.#operators.has(chat, event.userId, `/${command.name}`) && {
+              authority: 'operator',
+              userId: event.userId,
+            }),
+        },
         async () => {
           try {
             await this.#command(
@@ -1361,6 +1444,7 @@ export class Gateway {
                 finish,
                 incognitoThreadId,
                 onTask: commandDecision,
+                rawMessage: event,
               },
             );
           } catch (error) {
@@ -1466,6 +1550,7 @@ export class Gateway {
   ): Promise<ScheduleRun['status']> {
     const { store } = this.#deps;
     const { id, adapterId, chatId, createdBy, action } = schedule;
+    const actor = schedule.operatorMutation?.editedBy ?? createdBy;
     const metered =
       this.#runtime.getAdapter(adapterId)?.capabilities.outboundPush ===
       'metered';
@@ -1481,6 +1566,22 @@ export class Gateway {
           new Date(run.dueAt).toISOString(),
         ) + '\n\n'
       : '';
+    const authorized = () => {
+      const current = store.getSchedule(id);
+      return (
+        current !== undefined &&
+        (current.status === 'active' || current.status === 'done') &&
+        isDeepStrictEqual(
+          {
+            ...current,
+            status: schedule.status,
+            nextDueAt: schedule.nextDueAt,
+          },
+          schedule,
+        ) &&
+        this.#scheduler.canRun(current)
+      );
+    };
     return this.#trace.span('schedule.fire', attrs, async () => {
       await this.#hooks.emit('schedule.fired', { scheduleId: id });
       const chat = store.resolveChat({ adapterId, chatId });
@@ -1489,12 +1590,13 @@ export class Gateway {
       if (
         !adapter ||
         !origin ||
-        !this.#canCompleteApproval(chat, createdBy) ||
+        !authorized() ||
         this.#removingPlatform(adapterId) ||
         (action.kind === 'agent' && this.#removingAgentRoute(chat))
       )
         return 'skipped';
       if (action.kind === 'message') {
+        let blocked = false;
         const reminder =
           action.mentions === undefined
             ? prepareReminder(action.text, schedule.mentions, (userId) =>
@@ -1513,10 +1615,19 @@ export class Gateway {
               })),
               parseTextMentions: false,
             },
-            { scheduled: true },
+            {
+              scheduled: true,
+              beforeDelivery: () => {
+                blocked = !authorized();
+                if (blocked)
+                  throw new Error('Schedule is no longer authorized');
+                return () => {};
+              },
+            },
           );
           return 'sent';
         } catch (error) {
+          if (blocked) return 'skipped';
           this.#deps.log({
             level: 'error',
             event: 'schedule.delivery_failed',
@@ -1540,7 +1651,7 @@ export class Gateway {
           chatId: schedule.address.chatId,
         }).chatId,
         chatKind: origin.kind,
-        userId: createdBy,
+        userId: actor,
         messageId: `schedule:${id}:${run.dueAt}`,
         text: `[Scheduled task] ${action.prompt}`,
       };
@@ -1548,12 +1659,12 @@ export class Gateway {
       const stored = this.#trace.span('inbound.scheduled', attrs, () =>
         store.recordInbound(
           { ...chat, kind: origin.kind, title: origin.title },
-          { adapterId, userId: createdBy, display: null },
+          { adapterId, userId: actor, display: null },
           {
             ...chat,
             messageId: event.messageId,
             direction: 'inbound',
-            userId: createdBy,
+            userId: actor,
             replyTo: null,
             threadId: event.threadId ?? null,
             text: event.text,
@@ -1578,10 +1689,12 @@ export class Gateway {
           message,
           seq: stored.seq,
           scheduled: {
+            authorized,
             model: action.model,
             target,
             delayNote,
             allowTextMentions:
+              schedule.operatorDeliveryApproval !== 'approved' &&
               schedule.deliveryApprovedBy !== null &&
               schedule.deliveryApprovedBy === this.#auth.owner(adapterId),
           },
@@ -1634,39 +1747,109 @@ export class Gateway {
     return reason;
   }
 
+  #operatorCanApprove(
+    input: Parameters<Auth['resolveApproval']>[0],
+    approval: ApprovalRecord,
+  ) {
+    if (!('callbackId' in input)) return false;
+    const call = approval.continuation;
+    if (call?.kind === 'schedule') {
+      const { previous, schedule } = call.change;
+      return (
+        call.change.operatorApproval === true &&
+        schedule.adapterId === input.adapterId &&
+        schedule.chatId === input.chatId &&
+        conversationId(schedule.target) === input.chatId &&
+        (!previous ||
+          this.#deps.store.resolveChat({
+            adapterId: previous.adapterId,
+            chatId: conversationId(previous.target),
+          }).chatId === input.chatId) &&
+        (this.#operators.grant(input, input.userId, 'schedules') ?? false)
+      );
+    }
+    if (
+      approval.action !== contentWriteAction ||
+      call?.kind !== 'tool' ||
+      call.name !== contentWriteAction ||
+      approval.resource.type !== 'path' ||
+      !this.#operators.has(input, input.userId, 'approvals')
+    )
+      return false;
+    const source = this.#deps.store.getTask(approval.taskId);
+    if (
+      !source ||
+      source.adapterId !== input.adapterId ||
+      source.chatId !== input.chatId
+    )
+      return false;
+    try {
+      const { args } = call;
+      return Boolean(
+        args &&
+        typeof args === 'object' &&
+        'path' in args &&
+        typeof args.path === 'string' &&
+        contentPath(
+          chatDirectory(realpathSync(this.#deps.workspace), input),
+          args.path,
+        ) === approval.resource.path,
+      );
+    } catch {
+      return false;
+    }
+  }
+
   #resolveApproval(
     adapter: PlatformAdapter,
     input: Parameters<Auth['resolveApproval']>[0],
   ): LinkedApproval | { decision: 'expired' } | undefined {
+    this.#tasks.revokeAuthority();
     const { store } = this.#deps;
     const result = this.#trace.span(
       'approval.resolve',
       {
         adapterId: input.adapterId,
         chatId: input.chatId,
+        userId: input.userId,
       },
       () =>
-        this.#auth.resolveApproval(input, (approval, schedule) => {
-          const failure = this.#schedulePushFailure(
-            {
+        this.#auth.resolveApproval(
+          input,
+          (approval, schedule) => {
+            const target = {
               adapterId: schedule.adapterId,
               chatId: conversationId(schedule.target),
-            },
-            {
+            };
+            if (
+              approval.continuation?.kind === 'schedule' &&
+              approval.continuation.change.ownerReviewDestination
+            ) {
+              const destination = store.deliveryAddress(target);
+              if (
+                !destination ||
+                destination.chatId !== schedule.target.chatId ||
+                destination.threadId !== schedule.target.threadId
+              )
+                return 'Schedule destination is unavailable';
+            }
+            const failure = this.#schedulePushFailure(target, {
               taskId: approval.taskId,
               approvalId: approval.id,
               scheduleId: schedule.id,
-            },
-          );
-          if (failure) return failure;
-          const source = store.getTask(approval.taskId);
-          if (
-            source &&
-            this.#canCompleteApproval(source, approval.requester) &&
-            this.#canWriteChatKnowledge(source)
-          )
-            return this.#runtime.config.scheduler?.maxActivePerUser ?? 20;
-        }),
+            });
+            if (failure) return failure;
+            const source = store.getTask(approval.taskId);
+            if (
+              source &&
+              this.#canCompleteApproval(source, approval.requester) &&
+              this.#canWriteChatKnowledge(source) &&
+              (this.#auth.isOwner(input) || this.#scheduler.canRun(schedule))
+            )
+              return this.#runtime.config.scheduler?.maxActivePerUser ?? 20;
+          },
+          (approval) => this.#operatorCanApprove(input, approval),
+        ),
     );
     if (!result) return;
     if (result.decision === 'expired') return result;
@@ -1674,6 +1857,32 @@ export class Gateway {
     if (!record) return;
     const source = store.getTask(record.taskId);
     const call = record.continuation;
+    const operator = 'operatorAuthority' in result && result.operatorAuthority;
+    if (operator)
+      this.#trace.record(
+        'approval.operator',
+        {
+          adapterId: input.adapterId,
+          chatId: input.chatId,
+          userId: input.userId,
+          approvalId: record.id,
+          action: record.action,
+          decision: result.decision,
+        },
+        0,
+      );
+    const contentOutcome =
+      result.approved &&
+      record.action === contentWriteAction &&
+      call?.kind === 'tool' &&
+      call.name === contentWriteAction
+        ? this.#applyContentApproval(
+            adapter,
+            source,
+            record,
+            () => !operator || this.#operatorCanApprove(input, record) === true,
+          )
+        : undefined;
     const memoryOutcome =
       result.approved &&
       record.action === memoryAction &&
@@ -1690,10 +1899,44 @@ export class Gateway {
       );
     const live = this.#tasks.resolveApproval(result.id, {
       ...result,
+      contentOutcome,
       memoryOutcome,
       reaction,
     });
-    return { ...result, live, memoryOutcome, reaction, record };
+    return { ...result, live, contentOutcome, memoryOutcome, reaction, record };
+  }
+
+  async #applyContentApproval(
+    adapter: PlatformAdapter,
+    source: TaskRecord | undefined,
+    record: ApprovalRecord,
+    authorized: () => boolean,
+  ) {
+    const current = () =>
+      Boolean(
+        source &&
+        this.#canCompleteApproval(source, record.requester) &&
+        this.#runtime.getAdapter(record.adapterId) === adapter &&
+        authorized(),
+      );
+    try {
+      if (source && current()) {
+        const outcome = await this.#tasks.runApprovedTool(
+          adapter,
+          record,
+          source,
+          current,
+        );
+        if (outcome) return outcome.result as { path: string };
+      }
+    } catch {
+      this.#deps.log({
+        level: 'warn',
+        event: 'approval.content_write_failed',
+        taskId: source?.id,
+      });
+    }
+    return { error: 'Approved content write could not be completed' };
   }
 
   async #applyMemoryApproval(
@@ -1807,6 +2050,16 @@ export class Gateway {
     if (!source) return;
     const { locale } = this.#runtime.config;
     const m = approvalMessages(locale).outcomes;
+    if (result.contentOutcome) {
+      const outcome = await result.contentOutcome;
+      await this.#notifyApproval(
+        adapter,
+        source,
+        'error' in outcome ? m.failed : m.completed,
+        message,
+      );
+      return;
+    }
     if (result.memoryOutcome) {
       const outcome = await result.memoryOutcome;
       const text =
@@ -2291,16 +2544,41 @@ export class Gateway {
       finish,
       incognitoThreadId,
       onTask,
+      rawMessage = message,
+      operatorGrant: openingGrant,
     }: {
       address?: ChoiceAddress;
       finish?: (text: string) => Promise<void>;
       incognitoThreadId?: number;
       onTask?: (taskId: string) => void;
+      operatorGrant?: string;
+      rawMessage?: InboundMessage;
     } = {},
   ) {
     const { store } = this.#deps;
     const { locale } = this.#runtime.config;
     const m = systemMessages(locale);
+    const principal = { adapterId: adapter.id, userId: message.userId };
+    const isCurrentOwner = () =>
+      !this.#isStopping() &&
+      this.#runtime.getAdapter(adapter.id) === adapter &&
+      this.#auth.isOwner(principal);
+    const canRunAsOperator = (command: Command['name']) =>
+      !this.#isStopping() &&
+      this.#runtime.getAdapter(adapter.id) === adapter &&
+      this.#operators.has(chat, message.userId, `/${command}`);
+    const operatorGrant = owner
+      ? undefined
+      : (openingGrant ??
+        this.#operators.grant(chat, message.userId, `/${name}`));
+    const holdsGrant = (command: Command['name'], grant: string | undefined) =>
+      grant !== undefined &&
+      !this.#isStopping() &&
+      this.#runtime.getAdapter(adapter.id) === adapter &&
+      this.#operators.grant(chat, message.userId, `/${command}`, grant) ===
+        grant;
+    const isCurrentAuthorized = () =>
+      owner ? isCurrentOwner() : holdsGrant(name, operatorGrant);
     const selectedCommand = m.choices.answer(
       args ? `/${name} ${args}` : `/${name}`,
     );
@@ -2316,6 +2594,13 @@ export class Gateway {
         fallback,
         { canChoose, command: choiceCommand = name, describePage, select } = {},
       ) => {
+        const choiceGrant =
+          choiceCommand === name
+            ? operatorGrant
+            : this.#operators.grant(chat, message.userId, `/${choiceCommand}`);
+        const mayChoose = () =>
+          (canChoose?.() ?? isCurrentAuthorized()) &&
+          (owner ? isCurrentOwner() : holdsGrant(choiceCommand, choiceGrant));
         const limit = adapter.capabilities.maxInlineButtons ?? Infinity;
         if (
           !choices.length ||
@@ -2351,7 +2636,7 @@ export class Gateway {
             : Math.min(defaultChoicesPerPage, limit - 2);
         const pages = Math.ceil(choices.length / choicesPerPage);
         const showPage = async (index: number, replace?: ChoiceReplacement) => {
-          if (this.#isStopping() || canChoose?.() === false) {
+          if (!mayChoose()) {
             await replace?.fallback();
             return;
           }
@@ -2388,7 +2673,14 @@ export class Gateway {
               }
               await this.#trace.span(
                 'trigger.command',
-                { ...chat, command: name },
+                {
+                  ...chat,
+                  command: choiceCommand,
+                  ...(!isCurrentOwner() && {
+                    authority: 'operator',
+                    userId: message.userId,
+                  }),
+                },
                 () =>
                   this.#command(
                     adapter,
@@ -2400,16 +2692,22 @@ export class Gateway {
                       userId: message.userId,
                     }),
                     { name: choiceCommand, args: choice.value },
-                    { address: event, finish: edit, incognitoThreadId },
+                    {
+                      address: event,
+                      finish: edit,
+                      incognitoThreadId,
+                      operatorGrant: choiceGrant,
+                    },
                   ),
               );
             },
             {
-              canChoose,
+              canChoose: mayChoose,
               command: select ? undefined : choiceCommand,
               deliver: (outbound) =>
                 this.#outbound.send(adapter, outbound, { incognitoThreadId }),
               expires: true,
+              operator: !owner,
               replace,
             },
           );
@@ -2423,6 +2721,7 @@ export class Gateway {
         message,
         request,
         address,
+        owner ? undefined : isCurrentAuthorized,
       );
       if (!started) await send(m.setup.alreadyRunning);
       else if (adapter.updateChoices) await finish?.(selectedCommand);
@@ -2449,22 +2748,48 @@ export class Gateway {
       }
       return;
     }
-    if (!canRunCommand(name, owner, this.#auth.isAllowlisted(chat))) {
+    if (
+      !canRunCommand(name, owner, this.#auth.isAllowlisted(chat)) &&
+      !holdsGrant(name, operatorGrant)
+    ) {
       if (finish) await finish(m.choices.unavailable);
       return;
     }
-    const isCurrentOwner = () =>
-      !this.#isStopping() &&
-      this.#runtime.getAdapter(adapter.id) === adapter &&
-      this.#auth.isOwner({ adapterId: adapter.id, userId: message.userId });
     switch (name) {
+      case 'operator':
+        await operatorCommand(
+          {
+            authorized: isCurrentOwner,
+            changed: () => {
+              this.#chatChoices.revokeOperators();
+              this.#tasks.revokeAuthority();
+              this.#scheduler.revokeOperatorAuthority(chat);
+            },
+            choices: this.#chatChoices,
+            deliver: (outbound) =>
+              this.#outbound.send(adapter, outbound, { incognitoThreadId }),
+            locale,
+            operators: this.#operators,
+            workspace: this.#deps.workspace,
+            workdir: () => this.#context.workdir(chat),
+          },
+          adapter,
+          chat,
+          message,
+          rawMessage,
+          args,
+        );
+        break;
       case 'sticker':
         await send(this.#stickers.command(args, locale));
         break;
       case 'help': {
-        const commands = chatCommands(locale)[
-          owner ? 'owner' : 'member'
-        ].filter(({ name }) => message.chatKind === 'dm' || name !== 'pair');
+        const commands = chatCommands(locale).owner.filter(
+          ({ name }) =>
+            (message.chatKind === 'dm' || name !== 'pair') &&
+            (canRunCommand(name, owner, this.#auth.isAllowlisted(chat)) ||
+              canRunAsOperator(name)),
+        );
         await send(
           commands
             .map(({ name, description }) => `/${name} · ${description}`)
@@ -2474,7 +2799,9 @@ export class Gateway {
       }
       case 'webhook': {
         const w = m.webhook;
-        if (args === 'setup') {
+        if (!owner && /^setup(?:\s|$)/u.test(args)) {
+          await send(m.setup.ownerStep);
+        } else if (args === 'setup') {
           await send(w.providers, [
             ...(this.#webhooks.provider('cloudflare')
               ? [{ value: 'setup cloudflare', label: 'Cloudflare Tunnel' }]
@@ -2488,11 +2815,11 @@ export class Gateway {
           else await setup({ mode: 'add', category: 'webhook', kind });
         } else if (args === 'check') {
           await send(
-            webhookStatusLine(await this.#webhooks.check(true), locale),
+            webhookStatusLine(await this.#webhooks.check(owner), locale),
           );
         } else if (!args) {
           await send(webhookStatusLine(this.#webhooks.status(), locale), [
-            { value: 'setup', label: w.setup },
+            ...(owner ? [{ value: 'setup', label: w.setup }] : []),
             { value: 'check', label: w.check },
           ]);
         } else await send(w.use);
@@ -2565,10 +2892,14 @@ export class Gateway {
               : w.states[status.state];
             await send(
               w.blocked(match[2] === 'line' ? 'LINE' : match[2], state),
-              [
-                { value: 'setup', label: w.setupWebhook },
-                { value: 'check', label: w.check },
-              ],
+              owner || canRunAsOperator('webhook')
+                ? [
+                    ...(owner
+                      ? [{ value: 'setup', label: w.setupWebhook }]
+                      : []),
+                    { value: 'check', label: w.check },
+                  ]
+                : [],
               undefined,
               { command: 'webhook' },
             );
@@ -2704,7 +3035,7 @@ export class Gateway {
       }
       case 'model': {
         const canChoose = () =>
-          isCurrentOwner() &&
+          isCurrentAuthorized() &&
           !this.#removingPlatform(adapter.id) &&
           !this.#removingAgentRoute(chat);
         if (!canChoose()) {
@@ -2768,7 +3099,14 @@ export class Gateway {
             select: (choice, edit, event) =>
               this.#trace.span(
                 'trigger.command',
-                { ...chat, command: name },
+                {
+                  ...chat,
+                  command: name,
+                  ...(!isCurrentOwner() && {
+                    authority: 'operator',
+                    userId: message.userId,
+                  }),
+                },
                 () => {
                   const send = respond(
                     edit,
@@ -2809,7 +3147,13 @@ export class Gateway {
       }
       case 'thinking':
       case 'fast':
-        await this.#chatAgentSetting(chat, name, args, send, isCurrentOwner);
+        await this.#chatAgentSetting(
+          chat,
+          name,
+          args,
+          send,
+          isCurrentAuthorized,
+        );
         break;
       case 'compact':
         if (
@@ -2822,7 +3166,13 @@ export class Gateway {
           this.#tasks.dispatch(
             adapter,
             chat,
-            { message, seq, incognitoThreadId, compact: true },
+            {
+              message,
+              seq,
+              incognitoThreadId,
+              compact: true,
+              commandAuthorized: owner ? undefined : isCurrentAuthorized,
+            },
             onTask,
           );
           if (finish) await finish(selectedCommand);
@@ -2894,7 +3244,11 @@ export class Gateway {
         break;
       }
       case 'previews': {
-        const open = this.#previews?.list(chat.adapterId) ?? [];
+        const open =
+          this.#previews?.list(
+            chat.adapterId,
+            owner ? undefined : chat.chatId,
+          ) ?? [];
         await send(
           open.length
             ? open
@@ -2913,7 +3267,11 @@ export class Gateway {
       }
       case 'preview': {
         if (!args || args === 'close') {
-          const open = this.#previews?.list(chat.adapterId) ?? [];
+          const open =
+            this.#previews?.list(
+              chat.adapterId,
+              owner ? undefined : chat.chatId,
+            ) ?? [];
           await send(
             open.length || !args ? m.previewCloseUsage : m.noPreviews,
             open.map(({ id }) => ({ value: `close ${id}`, label: id })),
@@ -2928,6 +3286,7 @@ export class Gateway {
         const closed = await this.#previews?.ownerClose(
           chat.adapterId,
           match[1],
+          owner ? undefined : chat.chatId,
         );
         await send(closed ? m.previewClosed : m.previewMissing);
         break;
@@ -2936,6 +3295,7 @@ export class Gateway {
         const card = statusCard(
           {
             runtime: this.#runtime,
+            operator: !owner,
             showRecentApproval:
               (adapter.capabilities.outboundPush ?? 'free') !== 'free',
             sandboxEnabled: this.#execution.enabled,

@@ -16,6 +16,7 @@ import {
   readdir,
   readFile,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -83,9 +84,9 @@ test('guided setup sends localized plans before any prompts', async (t) => {
       locale: undefined,
       plan: [
         '設定流程',
-        '1. 登入 Claude · 登入方式（login/token） / 設定權杖，或瀏覽器登入所需的一次性授權碼（私訊） / 瀏覽器登入時確認帳號（yes/no）',
+        '1. 登入 Claude · 登入方式（login/token） / 設定權杖，或瀏覽器登入所需的一次性授權碼（私訊） / 確認帳號或已驗證的設定權杖（yes/no）',
         '2. 執行 Claude 測試回合 · 自動執行',
-        '儲存時機：第 1 步將驗證通過的設定權杖寫入 .env，或在確認帳號前將瀏覽器登入憑證儲存到代理程式主目錄；所有步驟及檢查通過後儲存工作區設定。',
+        '儲存時機：第 1 步確認帳號或設定權杖且測試回合與檢查通過後，儲存登入憑證；所有步驟及檢查通過後儲存工作區設定。',
         '隨時可以傳 /cancel 取消',
       ],
       header: '（1/2）登入 Claude',
@@ -582,7 +583,7 @@ test('managed Codex setup selects the Windows package and reports when it is mis
   );
 });
 
-test('Codex add confirms the device-login account and /login runs only the login step', async (t) => {
+test('Codex add and /login confirm the device-login account and test it before activation', async (t) => {
   const workspace = await fixture(t);
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
@@ -611,13 +612,17 @@ test('Codex add confirms the device-login account and /login runs only the login
         bin,
         join(workspace, 'runtime', 'codex', '1.2.3', entrypoint),
       );
-      assert.equal(options?.env?.CODEX_HOME, home);
+      const commandHome = options?.env?.CODEX_HOME;
+      assert.ok(commandHome);
+      assert.ok(commandHome === home || dirname(commandHome) === home);
+      if (command === 'logout') return ok;
       if (command === '--version') return { ...ok, stdout: 'codex-cli 1.2.3' };
       if (command === 'login' && subcommand === 'status') return ok;
       const io = { close() {}, write() {} };
       const onLine = options?.onLine;
       assert.ok(onLine);
       if (command === 'login') {
+        assert.notEqual(commandHome, home);
         await onLine('https://auth.openai.com/codex/device', io);
         await onLine('ABCD-EFGH', io);
         await onLine('unrelated output never relayed', io);
@@ -678,8 +683,8 @@ test('Codex add confirms the device-login account and /login runs only the login
   const login = seen.length;
   await setup.run({ mode: 'login', id: 'codex-1' }, io);
   assert.match(seen[login] ?? '', /^Setup plan\n1\. Sign in to Codex/);
-  assert.doesNotMatch(seen[login] ?? '', /test turn/);
-  assert.equal(tested, 1);
+  assert.match(seen[login] ?? '', /test turn/);
+  assert.equal(tested, 2);
   assert.equal(
     (await loadSettings(workspace, registry)).agents[0]?.enabled,
     true,
@@ -702,6 +707,9 @@ test('Claude uses the SDK binary and keeps setup-token auth out of the config an
     workspace,
     store,
     testAgent: async (_entry, ctx) => {
+      await assert.rejects(readFile(join(workspace, '.env')), {
+        code: 'ENOENT',
+      });
       const key = (await loadSettings(workspace, registry)).agents[0]?.options
         ?.tokenEnv;
       assert.equal(key, undefined);
@@ -716,7 +724,9 @@ test('Claude uses the SDK binary and keeps setup-token auth out of the config an
       assert.equal(subcommand, 'auth');
       assert.equal(action, 'status');
       assert.equal(flag, '--json');
-      assert.equal(options?.env?.CLAUDE_CONFIG_DIR, home);
+      const commandHome = options?.env?.CLAUDE_CONFIG_DIR;
+      assert.ok(commandHome);
+      assert.equal(dirname(commandHome), home);
       assert.equal(
         options?.env?.CLAUDE_CODE_OAUTH_TOKEN,
         tested === 0 ? rejected : token,
@@ -732,16 +742,22 @@ test('Claude uses the SDK binary and keeps setup-token auth out of the config an
         show: async (text) => {
           progress.push(text);
         },
-        prompt: async ({ secret }) => {
+        prompt: async ({ secret, text }) => {
           prompts.push(Boolean(secret));
-          return secret ? (tested === 0 ? rejected : token) : 'token';
+          return secret
+            ? tested === 0
+              ? rejected
+              : token
+            : text.includes('Claude accepted')
+              ? 'yes'
+              : 'token';
         },
       },
     );
   await assert.rejects(run(), /test turn rejected/);
   assert.deepEqual((await loadSettings(workspace, registry)).agents, []);
   await run();
-  assert.deepEqual(prompts, [false, true, false, true]);
+  assert.deepEqual(prompts, [false, true, false, false, true, false]);
   assert.equal(tested, 2);
   assert.ok(
     !JSON.stringify(await loadSettings(workspace, registry)).includes(token),
@@ -832,11 +848,11 @@ test('Claude browser login relays the vendor URL, handles a partial code prompt 
   await run('add', 'yes');
   await assert.rejects(
     run('login', 'yes', new AbortController()),
-    /Already saved: credentials \(Claude browser login \(agent home\)\) and tsugimori\.json \(claude disabled for sign-in\)/,
+    /No credentials or configuration were saved/,
   );
   assert.equal(
     (await loadSettings(workspace, registry)).agents[0]?.enabled,
-    false,
+    true,
   );
   await run('login', 'yes');
   assert.notEqual(
@@ -853,6 +869,321 @@ test('Claude browser login relays the vendor URL, handles a partial code prompt 
   assert.ok(progress.some((text) => text.includes(signIn)));
   assert.ok(!progress.join('\n').includes(code));
   assert.ok(!progress.join('\n').includes('ignored-callback-secret'));
+});
+
+for (const kind of ['codex', 'claude-sdk'] as const) {
+  test(`${kind} /login stages browser credentials for owner and operator attempts`, async (t) => {
+    const usesCodex = kind === 'codex';
+    const initial = {
+      id: kind,
+      kind,
+      options: usesCodex
+        ? { command: 'fake-codex' }
+        : { tokenEnv: null, apiKeyEnv: null },
+    };
+    const configuration = JSON.stringify({ agents: [initial] });
+    const workspace = await fixture(t, { agents: [initial] });
+    const path = join(workspace, 'tsugimori.json');
+    const home = join(workspace, 'agents', kind, 'home');
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    const activeProfile = async () => {
+      const pointer = await readFile(join(home, '.login-active'), 'utf8').catch(
+        (error: unknown) => {
+          if (
+            error instanceof Error &&
+            'code' in error &&
+            error.code === 'ENOENT'
+          )
+            return '';
+          throw error;
+        },
+      );
+      return join(home, pointer.trim());
+    };
+    const authFile = usesCodex ? 'auth.json' : '.credentials.json';
+    const credentials = (directory: string) => join(directory, authFile);
+    const old = 'old@example.test';
+    const next = 'next@example.test';
+    const settings = usesCodex ? 'config.toml' : 'settings.json';
+    const unrelated = join(home, 'secrets');
+    const orphan = join(home, '.login-profile-orphan');
+    await writeFile(credentials(home), old, { mode: 0o600 });
+    await writeFile(join(home, settings), 'fake existing settings');
+    await writeFile(unrelated, 'fake unrelated data');
+    await mkdir(orphan);
+    await writeFile(credentials(orphan), 'fake abandoned credentials');
+
+    const registry = new PluginRegistry([usesCodex ? codex : claude]);
+    const store = new SqliteStore(':memory:');
+    t.after(() => store.close());
+    let nextAccount = next;
+    let knowCurrent = true;
+    let failSignIn = false;
+    let failTest = false;
+    let confirmations = 0;
+    let live = home;
+    const setup = new GuidedSetup({
+      workspace,
+      registry,
+      store,
+      async testAgent(entry) {
+        const candidate =
+          entry.options?.[usesCodex ? 'codexHome' : 'claudeHome'];
+        assert.equal(typeof candidate, 'string');
+        assert.equal(
+          await readFile(credentials(candidate as string), 'utf8'),
+          nextAccount,
+        );
+        assert.equal(await activeProfile(), live);
+        assert.equal(await readFile(credentials(live), 'utf8'), old);
+        assert.equal(await readFile(path, 'utf8'), configuration);
+        if (failTest) throw new Error('fake test turn failed');
+      },
+      async runCommand([, verb, action], options) {
+        const directory =
+          options?.env?.[usesCodex ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'];
+        assert.ok(directory);
+        if (verb === '--version' || verb === '--help') return ok;
+        if (verb === 'logout' || (verb === 'auth' && action === 'logout'))
+          return ok;
+        const staged = directory !== home;
+        const signingIn = usesCodex
+          ? verb === 'login' && action === '--device-auth'
+          : verb === 'auth' && action === 'login';
+        if (signingIn) {
+          assert.ok(staged);
+          assert.equal(dirname(directory), home);
+          assert.equal((await stat(directory)).mode & 0o777, 0o700);
+          assert.equal(
+            await readFile(join(directory, settings), 'utf8'),
+            'fake existing settings',
+          );
+          await assert.rejects(readFile(credentials(directory)), {
+            code: 'ENOENT',
+          });
+          await writeFile(credentials(directory), nextAccount, { mode: 0o600 });
+          if (!usesCodex) {
+            assert.equal(
+              options?.env?.CLAUDE_SECURESTORAGE_CONFIG_DIR,
+              directory,
+            );
+            const io = {
+              close() {},
+              write(input: string) {
+                assert.equal(input, 'fake-code-with-state\n');
+              },
+            };
+            await options?.onChunk?.(
+              'https://claude.com/cai/oauth/authorize?code=true&state=fake\nPaste code here > ',
+              io,
+            );
+          }
+          return failSignIn ? missing : ok;
+        }
+        const email =
+          staged || knowCurrent
+            ? await readFile(credentials(directory), 'utf8')
+            : undefined;
+        if (verb === 'app-server')
+          await options?.onLine?.(
+            JSON.stringify({
+              id: 2,
+              result: { account: email ? { type: 'chatgpt', email } : null },
+            }),
+            { close() {}, write() {} },
+          );
+        return {
+          ...ok,
+          stdout: JSON.stringify({ loggedIn: Boolean(email), email }),
+        };
+      },
+    });
+    const request = { mode: 'login', id: kind } as const;
+    const attempt = ({
+      answer = 'yes',
+      cancel,
+      delegated,
+      failActivation,
+    }: {
+      answer?: string;
+      cancel?: AbortController;
+      delegated?: boolean;
+      failActivation?: boolean;
+    } = {}) =>
+      setup.run(request, {
+        delegated,
+        cancelSignal: cancel?.signal,
+        signal: AbortSignal.timeout(5_000),
+        show: async () => {},
+        async prompt({ secret, text }) {
+          if (secret) return 'fake-code-with-state';
+          if (text.includes('Reply login')) return 'login';
+          confirmations++;
+          assert.match(text, new RegExp(nextAccount.replace('.', '\.')));
+          if (knowCurrent && nextAccount !== old)
+            assert.match(text, /Switch .* from old@example\.test/);
+          assert.equal(await readFile(credentials(live), 'utf8'), old);
+          assert.equal(await readFile(path, 'utf8'), configuration);
+          cancel?.abort();
+          return answer;
+        },
+        async activateLogin(_target, signal) {
+          if (!signal) {
+            assert.equal(await activeProfile(), live);
+            return;
+          }
+          assert.equal(
+            await readFile(credentials(await activeProfile()), 'utf8'),
+            nextAccount,
+          );
+          assert.equal(await readFile(credentials(live), 'utf8'), old);
+          if (failActivation) throw new Error('fake activation failed');
+        },
+      });
+    const oldLogin = async () => {
+      assert.equal(await activeProfile(), home);
+      assert.deepEqual(
+        (await readdir(home)).sort(),
+        [authFile, settings, 'secrets'].sort(),
+      );
+      assert.equal(await readFile(credentials(home), 'utf8'), old);
+      assert.equal(await readFile(path, 'utf8'), configuration);
+    };
+
+    await assert.rejects(attempt({ answer: 'no' }), /not confirmed/);
+    await oldLogin();
+    await assert.rejects(
+      attempt({ cancel: new AbortController() }),
+      /Setup cancelled/,
+    );
+    await oldLogin();
+    failSignIn = true;
+    await assert.rejects(
+      attempt(),
+      /sign-in could not complete|device login did not complete/,
+    );
+    failSignIn = false;
+    await oldLogin();
+    const beforeHandoff = confirmations;
+    await assert.rejects(attempt({ delegated: true }), { request });
+    knowCurrent = false;
+    nextAccount = old;
+    await assert.rejects(attempt({ delegated: true }), { request });
+    assert.equal(confirmations, beforeHandoff);
+    await oldLogin();
+    knowCurrent = true;
+    nextAccount = next;
+    failTest = true;
+    await assert.rejects(attempt(), /fake test turn failed/);
+    failTest = false;
+    await oldLogin();
+    await assert.rejects(
+      attempt({ failActivation: true }),
+      /fake activation failed/,
+    );
+    await oldLogin();
+
+    nextAccount = old;
+    await attempt({ delegated: true });
+    const active = await activeProfile();
+    assert.notEqual(active, home);
+    assert.equal(await readFile(credentials(active), 'utf8'), old);
+    assert.equal(
+      await readFile(join(active, settings), 'utf8'),
+      'fake existing settings',
+    );
+    assert.equal(await readFile(path, 'utf8'), configuration);
+    await assert.rejects(stat(credentials(home)), { code: 'ENOENT' });
+    assert.equal(
+      await readFile(join(home, settings), 'utf8'),
+      'fake existing settings',
+    );
+    assert.equal(await readFile(unrelated, 'utf8'), 'fake unrelated data');
+
+    live = active;
+    nextAccount = next;
+    failTest = true;
+    await assert.rejects(attempt(), /fake test turn failed/);
+    failTest = false;
+    await assert.rejects(
+      attempt({ failActivation: true }),
+      /fake activation failed/,
+    );
+    assert.equal(await activeProfile(), active);
+    assert.equal(await readFile(credentials(active), 'utf8'), old);
+    await attempt();
+    const replacement = await activeProfile();
+    assert.notEqual(replacement, active);
+    assert.equal(await readFile(credentials(replacement), 'utf8'), next);
+    await assert.rejects(stat(active), { code: 'ENOENT' });
+    assert.deepEqual(
+      (await readdir(home)).filter((name) =>
+        name.startsWith('.login-profile-'),
+      ),
+      [basename(replacement)],
+    );
+  });
+}
+
+test('Claude /login keeps the existing setup token byte for byte until its replacement passes a test turn', async (t) => {
+  const id = 'claude';
+  const key = 'CLAUDE_CODE_OAUTH_TOKEN_636C61756465';
+  const workspace = await fixture(t, {
+    agents: [
+      { id, kind: 'claude-sdk', options: { apiKeyEnv: null, tokenEnv: key } },
+    ],
+  });
+  const env = join(workspace, '.env');
+  const old =
+    '# fake environment\n' +
+    key +
+    '=sk-ant-oat-old-fake-setup-token\nOTHER=fake\n';
+  const next = 'sk-ant-oat-replacement-fake-setup-token';
+  await writeFile(env, old, { mode: 0o600 });
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  let failTest = true;
+  const setup = new GuidedSetup({
+    workspace,
+    store,
+    registry: new PluginRegistry([claude]),
+    async testAgent(_entry, ctx) {
+      assert.equal(ctx.credential(key), next);
+      assert.equal(await readFile(env, 'utf8'), old);
+      if (failTest) throw new Error('fake token test turn failed');
+    },
+    async runCommand([, verb], options) {
+      if (verb === '--help') return ok;
+      assert.equal(options?.env?.CLAUDE_CODE_OAUTH_TOKEN, next);
+      return { ...ok, stdout: '{"loggedIn":true}' };
+    },
+  });
+  const request = { mode: 'login', id } as const;
+  const login = (answer: string, delegated = false) =>
+    setup.run(request, {
+      delegated,
+      signal: AbortSignal.timeout(5_000),
+      show: async () => {},
+      async prompt({ secret, text }) {
+        assert.equal(await readFile(env, 'utf8'), old);
+        if (secret) {
+          assert.equal(delegated, false);
+          return next;
+        }
+        return text.includes('Claude accepted') ? answer : 'token';
+      },
+    });
+  await assert.rejects(login('yes', true), { request });
+  await assert.rejects(login('no'), /not confirmed/);
+  assert.equal(await readFile(env, 'utf8'), old);
+  await assert.rejects(login('yes'), /fake token test turn failed/);
+  assert.equal(await readFile(env, 'utf8'), old);
+  failTest = false;
+  await login('yes');
+  const saved = await readFile(env, 'utf8');
+  assert.ok(saved.includes(next));
+  assert.ok(saved.includes('OTHER=fake'));
+  assert.ok(!saved.includes('old-fake-setup-token'));
 });
 
 test('setup and doctor report the bundled Claude CLI and the agent home', async (t) => {

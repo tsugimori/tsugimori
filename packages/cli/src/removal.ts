@@ -23,10 +23,10 @@ type WebhookInfo = ReturnType<Gateway['webhookInfo']>;
 type PromptReport = ReturnType<Gateway['promptReport']>;
 
 interface Controller {
+  activateLogin?(target: RemovalTarget, restoring: boolean): Promise<void>;
   execute(plan: RemovalPlan): Promise<string>;
   plan(target: RemovalTarget): Promise<RemovalPlan>;
   promptReport?(): Promise<PromptReport>;
-  waitForPlatformDetach?(id: string): Promise<void>;
   webhookInfo?(platformId?: string): Promise<WebhookInfo>;
 }
 
@@ -36,7 +36,7 @@ type Response =
   | { promptReport: PromptReport }
   | { result: string }
   | { webhook: WebhookInfo }
-  | { detached: true };
+  | { activated: true };
 
 type SocketClaim =
   | { close?: never; socket: Socket }
@@ -152,13 +152,15 @@ async function serve(socket: Socket, controller: Controller) {
       payload &&
       typeof payload === 'object' &&
       'action' in payload &&
-      payload.action === 'wait-for-platform-detach' &&
-      'id' in payload &&
-      typeof payload.id === 'string' &&
-      controller.waitForPlatformDetach
+      payload.action === 'activate-login' &&
+      'target' in payload &&
+      controller.activateLogin
     ) {
-      await controller.waitForPlatformDetach(payload.id);
-      socket.end(JSON.stringify({ detached: true }) + '\n');
+      await controller.activateLogin(
+        removeTarget(payload.target),
+        'restoring' in payload && payload.restoring === true,
+      );
+      socket.end(JSON.stringify({ activated: true }) + '\n');
       return;
     }
     const plan = await controller.plan(removeTarget(payload));
@@ -354,19 +356,25 @@ export async function readGatewayPromptReport(workspace: string) {
   );
 }
 
-export async function waitForGatewayPlatformDetach(
+export async function activateGatewayLogin(
   workspace: string,
-  id: string,
-  signal: AbortSignal,
+  target: RemovalTarget,
+  signal?: AbortSignal,
 ) {
   const response = await requestGateway(
     workspace,
-    { action: 'wait-for-platform-detach', id },
-    16_000,
+    { action: 'activate-login', target, restoring: !signal },
+    30_000,
     signal,
   );
-  if (response && !('detached' in response))
-    throw new SetupError('Could not stop the platform in the running gateway.');
+  if (!response) return false;
+  if (!('activated' in response))
+    throw new SetupError(
+      'error' in response
+        ? response.error
+        : 'Could not activate the login in the running gateway.',
+    );
+  return true;
 }
 
 async function confirm(locale: RemovalPlan['locale'], yes: boolean) {

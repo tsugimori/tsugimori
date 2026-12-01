@@ -8,13 +8,16 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import {
+  activeAgentHome,
   agentHome,
   credentialKey,
+  isLoginProfile,
   SetupError,
+  stageAgentHome,
   yesNoChoices,
 } from '@tsugimori/plugin-sdk';
 import { constants } from 'node:fs';
-import { access, mkdir, stat } from 'node:fs/promises';
+import { access, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 
@@ -35,6 +38,10 @@ const loginMessages = {
       'Claude did not report a signed-in account. Retry with login or use a setup token.',
     confirm: (email: string) =>
       `Claude signed in as ${email}. Reply yes to confirm this account or no to decline.`,
+    switchAccount: (current: string, email: string) =>
+      `Claude signed in as ${email}. Switch Claude from ${current} to this account?`,
+    confirmToken: (current?: string) =>
+      `Claude accepted the setup token. Confirm switching ${current ? `from ${current} ` : ''}to the account associated with this token?`,
     unconfirmed: 'The Claude account was not confirmed.',
     open: (url: string) => `Open this Claude sign-in link: ${url}`,
     code: 'Enter the one-time authorization code shown by Claude.',
@@ -55,6 +62,10 @@ const loginMessages = {
       'Claude 未回報已登入的帳號。請重新以 login 登入，或使用設定權杖。',
     confirm: (email: string) =>
       `Claude 已使用 ${email} 登入。請回覆 yes 確認此帳號，或回覆 no 拒絕。`,
+    switchAccount: (current: string, email: string) =>
+      `Claude 已使用 ${email} 登入。要將 Claude 從 ${current} 改為此帳號嗎？`,
+    confirmToken: (current?: string) =>
+      `Claude 已接受設定權杖。要確認${current ? `從 ${current} ` : ''}切換至此權杖的帳號嗎？`,
     unconfirmed: 'Claude 帳號尚未確認。',
     open: (url: string) => `請開啟 Claude 登入連結：${url}`,
     code: '請輸入 Claude 顯示的一次性授權碼。',
@@ -78,8 +89,15 @@ const childKeys = [
   'NODE_EXTRA_CA_CERTS',
 ] as const;
 
-export function claudeEnvironment() {
-  return Object.fromEntries(childKeys.map((name) => [name, process.env[name]]));
+export function claudeEnvironment(home?: string) {
+  return {
+    ...Object.fromEntries(childKeys.map((name) => [name, process.env[name]])),
+    CLAUDE_CONFIG_DIR: home,
+    // Use a distinct secure-store namespace on macOS as well as a private file
+    // store on platforms where Claude stores credentials on disk.
+    CLAUDE_SECURESTORAGE_CONFIG_DIR:
+      home && isLoginProfile(home) ? home : undefined,
+  };
 }
 
 function resolveBundledCli(
@@ -129,10 +147,12 @@ export function claudeOptions(
   const token =
     typeof tokenEnv === 'string' ? ctx.credential(tokenEnv) : undefined;
   return {
-    home: agentHome(
-      ctx.workspace,
-      entry.id,
-      typeof home === 'string' ? home : undefined,
+    home: activeAgentHome(
+      agentHome(
+        ctx.workspace,
+        entry.id,
+        typeof home === 'string' ? home : undefined,
+      ),
     ),
     token,
     apiKey:
@@ -155,8 +175,7 @@ async function authStatus(
       cwd: ctx.workspace,
       signal,
       env: {
-        ...claudeEnvironment(),
-        CLAUDE_CONFIG_DIR: options.home,
+        ...claudeEnvironment(options.home),
         [apiKeyName]: options.apiKey,
         [oauthTokenName]: options.token,
         DISABLE_AUTOUPDATER: '1',
@@ -204,8 +223,7 @@ export async function claudeChecks(ctx: CheckContext): Promise<CheckItem[]> {
     const help = await ctx.runCommand([bundled, '--help'], {
       cwd: ctx.workspace,
       env: {
-        ...claudeEnvironment(),
-        CLAUDE_CONFIG_DIR: options.home,
+        ...claudeEnvironment(options.home),
         DISABLE_AUTOUPDATER: '1',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       },
@@ -338,71 +356,103 @@ async function login(ctx: SetupContext) {
   )
     .trim()
     .toLowerCase();
+  if (method === 'token') ctx.delegatedLogin?.requireOwner();
+  if (method !== 'login' && method !== 'token')
+    throw new SetupError(m.invalidMethod);
   const options = claudeOptions(ctx.entry, ctx);
-  await mkdir(options.home, { recursive: true, mode: 0o700 });
-  if (method === 'token') {
-    const token = (
-      await ctx.prompt({
-        questions: { total: 2 },
-        secret: true,
-        text: m.token,
-      })
+  const current =
+    !options.token &&
+    !options.apiKey &&
+    (await homeState(options.home)) === 'writable'
+      ? accountEmail((await authStatus(ctx, cli, options, ctx.signal))?.email)
+      : undefined;
+  const override = ctx.entry.options?.claudeHome;
+  const base = agentHome(
+    ctx.workspace,
+    ctx.entry.id,
+    typeof override === 'string' ? override : undefined,
+  );
+  const stage = await stageAgentHome(base, {
+    credentialFiles: ['.credentials.json'],
+  });
+  const usingBrowser = method === 'login';
+  const browserConfig = { tokenEnv: null, apiKeyEnv: null };
+  const key = credentialKey(oauthTokenName, ctx.entry.id);
+  const tokenConfig = { tokenEnv: key, apiKeyEnv: null };
+  const authConfig = usingBrowser ? browserConfig : tokenConfig;
+  ctx.stageLogin({
+    entry: {
+      options: { ...ctx.entry.options, ...authConfig, claudeHome: stage.home },
+    },
+    activate: usingBrowser ? stage.activate : undefined,
+    async dispose(saved, runCommand) {
+      if (
+        !saved &&
+        usingBrowser &&
+        ctx.platform === 'darwin' &&
+        activeAgentHome(base) !== stage.home
+      ) {
+        // The Keychain entry outlives the directory. Log out only from the staged namespace.
+        await runCommand([cli, 'auth', 'logout'], {
+          cwd: ctx.workspace,
+          env: claudeEnvironment(stage.home),
+          timeoutMs: 5_000,
+        }).catch(() => {});
+      }
+      await stage.dispose(saved && usingBrowser);
+    },
+  });
+  let token: string | undefined;
+  if (!usingBrowser) {
+    token = (
+      await ctx.prompt({ questions: { total: 3 }, secret: true, text: m.token })
     ).trim();
     if (!/^sk-ant-oat[0-9A-Za-z_-]{20,}$/.test(token))
       throw new SetupError(m.invalidToken);
-    if (
-      !(await authStatus(
-        ctx,
-        cli,
-        { ...options, apiKey: undefined, token },
-        ctx.signal,
-      ))
-    )
-      throw new SetupError(m.rejectedToken);
-    const key = credentialKey('CLAUDE_CODE_OAUTH_TOKEN', ctx.entry.id);
-    await ctx.writeEnv(key, token);
-    ctx.writeConfig({
-      entry: {
-        options: { ...ctx.entry.options, tokenEnv: key, apiKeyEnv: undefined },
-      },
-    });
-    return;
   }
-  if (method !== 'login') throw new SetupError(m.invalidMethod);
-  const result = await browserLogin(ctx, cli, options.home);
-  if (result?.exitCode === 0)
-    ctx.recordCredential(
-      ctx.locale === 'zh-TW'
-        ? 'Claude 瀏覽器登入憑證（代理程式主目錄）'
-        : 'Claude browser login (agent home)',
-    );
-  const info =
-    result?.exitCode === 0
-      ? await authStatus(
-          ctx,
-          cli,
-          { home: options.home, apiKey: undefined, token: undefined },
-          ctx.signal,
-        )
-      : undefined;
-  const email = info?.email;
-  if (
-    typeof email !== 'string' ||
-    !/^[^\s@]{1,100}@[A-Za-z0-9.-]{1,100}\.[A-Za-z]{2,24}$/.test(email)
-  )
+  const result = usingBrowser
+    ? await browserLogin(ctx, cli, stage.home)
+    : undefined;
+  if (usingBrowser && result?.exitCode !== 0)
+    throw new SetupError(m.incomplete);
+  const info = await authStatus(
+    ctx,
+    cli,
+    { home: stage.home, apiKey: undefined, token },
+    ctx.signal,
+  );
+  if (!usingBrowser && !info) throw new SetupError(m.rejectedToken);
+  // Token authentication can report the profile metadata copied from another login.
+  const email = usingBrowser ? accountEmail(info?.email) : undefined;
+  if (usingBrowser && !email) {
+    ctx.delegatedLogin?.requireOwner();
     throw new SetupError(m.missingAccount);
+  }
+  const sameAccount = email !== undefined && current === email;
+  if (!sameAccount) ctx.delegatedLogin?.requireOwner();
   const answer = await ctx.prompt({
     choices: yesNoChoices,
-    questions: { total: result?.prompted ? 3 : 2 },
-    text: m.confirm(email),
+    questions: { total: result?.prompted || !usingBrowser ? 3 : 2 },
+    text: email
+      ? current && !sameAccount
+        ? m.switchAccount(current, email)
+        : m.confirm(email)
+      : m.confirmToken(current),
   });
   if (answer.trim().toLowerCase() !== 'yes')
     throw new SetupError(m.unconfirmed);
-  ctx.writeConfig({
-    entry: {
-      options: { ...ctx.entry.options, tokenEnv: null, apiKeyEnv: null },
-    },
-  });
+  if (token) await ctx.writeEnv(key, token);
+  if (!ctx.delegatedLogin)
+    ctx.writeConfig({
+      entry: { options: { ...ctx.entry.options, ...authConfig } },
+    });
+}
+
+function accountEmail(value: unknown) {
+  return typeof value === 'string' &&
+    /^[^\s@]{1,100}@[A-Za-z0-9.-]{1,100}\.[A-Za-z]{2,24}$/.test(value)
+    ? value
+    : undefined;
 }
 
 async function browserLogin(ctx: SetupContext, cli: string, home: string) {
@@ -414,8 +464,7 @@ async function browserLogin(ctx: SetupContext, cli: string, home: string) {
     const result = await ctx.runCommand([cli, 'auth', 'login'], {
       cwd: ctx.workspace,
       env: {
-        ...claudeEnvironment(),
-        CLAUDE_CONFIG_DIR: home,
+        ...claudeEnvironment(home),
         NO_COLOR: '1',
         BROWSER: 'false',
         DISABLE_AUTOUPDATER: '1',
@@ -451,6 +500,7 @@ async function browserLogin(ctx: SetupContext, cli: string, home: string) {
           prompted = true;
           const code = (
             await ctx.prompt({
+              loginCode: true,
               secret: true,
               text: m.code,
             })
@@ -471,6 +521,7 @@ async function browserLogin(ctx: SetupContext, cli: string, home: string) {
 export const claudeSetup: SetupStep[] = [
   {
     id: 'login',
+    supportsDelegatedLogin: true,
     title: 'Sign in to Claude',
     localized: { 'zh-TW': '登入 Claude' },
     asks: [
@@ -484,15 +535,14 @@ export const claudeSetup: SetupStep[] = [
         secret: true,
       },
       {
-        text: 'For browser login, confirm the account (yes/no)',
-        localized: { 'zh-TW': '瀏覽器登入時確認帳號（yes/no）' },
+        text: 'Confirm the account or verified setup token (yes/no)',
+        localized: { 'zh-TW': '確認帳號或已驗證的設定權杖（yes/no）' },
       },
     ],
     saves: {
-      text: 'writes the verified setup token to .env or saves browser sign-in in the agent home before account confirmation',
+      text: 'saves the confirmed browser sign-in or setup token after the test turn and checks pass',
       localized: {
-        'zh-TW':
-          '將驗證通過的設定權杖寫入 .env，或在確認帳號前將瀏覽器登入憑證儲存到代理程式主目錄',
+        'zh-TW': '確認帳號或設定權杖且測試回合與檢查通過後，儲存登入憑證',
       },
     },
     run: login,
@@ -505,5 +555,6 @@ export const claudeSetup: SetupStep[] = [
     retryFrom: 'login',
     run: (ctx) => ctx.testTurn(),
     runOnLogin: true,
+    supportsDelegatedLogin: true,
   },
 ];

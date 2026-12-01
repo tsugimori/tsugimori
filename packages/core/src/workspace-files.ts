@@ -1,10 +1,23 @@
+import {
+  chatConfigDirectory,
+  ensureChatConfigDirectory,
+} from '@tsugimori/plugin-sdk';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import {
+  closeSync,
+  lstatSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
 const git = promisify(execFile);
+export const chatAgentSettingsPath = `${chatConfigDirectory}/agents.json`;
 
 const environment = {
   PATH: process.env.PATH,
@@ -94,7 +107,7 @@ export async function recordWorkspace(
         },
       },
     );
-  const paths = settings ? ['agents.json'] : ['rules', 'skills'];
+  const paths = settings ? [chatAgentSettingsPath] : ['rules', 'skills'];
   const pending = await run(
     'status',
     '--porcelain=v1',
@@ -134,7 +147,8 @@ export async function writeWorkspaceSettings(
   userId: string,
   record: boolean,
 ) {
-  await writeWorkspaceFile(join(workdir, 'agents.json'), contents);
+  await ensureChatConfigDirectory(workdir);
+  writeProtectedWorkspaceFile(join(workdir, chatAgentSettingsPath), contents);
   if (record) await recordWorkspace(workdir, userId, true);
 }
 
@@ -154,6 +168,30 @@ export async function writeWorkspaceFile(
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });
+  }
+}
+
+export function writeProtectedWorkspaceFile(
+  path: string,
+  contents: string,
+  authorize?: () => boolean,
+) {
+  const previous = lstatSync(path, { throwIfNoEntry: false });
+  if (previous && (!previous.isFile() || previous.nlink !== 1))
+    throw new Error('Expected a private workspace settings file');
+  const temporary = join(dirname(path), `.tsugimori-${randomUUID()}`);
+  const fd = openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, contents);
+    } finally {
+      closeSync(fd);
+    }
+    if (authorize?.() === false)
+      throw new Error('Workspace write is no longer authorized');
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
   }
 }
 

@@ -33,7 +33,7 @@ Add an entry under `agents` in `tsugimori.json`.
 | `options.apiKeyEnv`     | Name of the API key variable. The implicit name is `ANTHROPIC_API_KEY` when neither credential option is set.                                                            |
 | `options.tokenEnv`      | Name of a Claude Code OAuth token variable. Set it explicitly for manual token authentication.                                                                           |
 
-Choose the credential option for your authentication method and omit the other from the example. Credentials can come from the process environment or workspace `.env`. For browser sign-in, the wizard configures both credential options as `null`, which uses the login in `claudeHome` and suppresses the implicit API key. The SDK supplies the CLI version, so a workspace `version` field does not pin Claude.
+Choose the credential option for your authentication method and omit the other from the example. Credentials can come from the process environment or workspace `.env`. For browser sign-in, the wizard configures both credential options as `null`, which uses the active browser login profile under `claudeHome` and suppresses the implicit API key. The SDK supplies the CLI version, so a workspace `version` field does not pin Claude.
 
 ## Web capabilities
 
@@ -43,8 +43,10 @@ Set `agentWeb.search` and `agentWeb.fetch` globally or override either under thi
 
 Run `corepack pnpm exec tsugimori add agent claude-sdk --dir ./ws` or `/add agent claude-sdk [--id <id>]` as the owner. For an existing instance, use `/login <id>` or `corepack pnpm exec tsugimori setup login <id> --dir ./ws`.
 
-1. Choose `login` or `token`. For `login`, follow the supplied browser link, provide the one-time authorization code if prompted, then type `yes` to confirm the reported account. The bundled CLI saves browser login in the agent home. For `token`, generate a token with `claude setup-token` and enter it at the secret prompt. Setup checks the token and saves it to `.env` under `CLAUDE_CODE_OAUTH_TOKEN_<ID_HEX>`, where `ID_HEX` is the uppercase UTF-8 hex encoding of the instance ID.
-2. Setup runs a test turn. After the final checks, it saves the instance configuration.
+1. Choose `login` or `token`. For `login`, follow the supplied browser link, provide the one-time authorization code if prompted, then type `yes` to confirm the reported account. The bundled CLI signs in inside a private profile under the agent home. For `token`, generate a token with `claude setup-token`, enter it at the secret prompt, then confirm the verified token.
+2. Setup runs a test turn and final checks using the candidate login. Once they pass, it activates the browser profile or saves the setup token to `.env` under `CLAUDE_CODE_OAUTH_TOKEN_<ID_HEX>`, where `ID_HEX` is the uppercase UTF-8 hex encoding of the instance ID.
+
+During re-login, the current login remains active through confirmation and validation. Operators can refresh a browser login for the verified current account. Account switches, setup tokens, and refreshes where the current identity cannot be verified go to the owner.
 
 For manual API-key authentication, configure the key before starting the gateway. The wizard offers browser sign-in and setup-token entry.
 

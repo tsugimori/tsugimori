@@ -88,11 +88,27 @@ export const yesNoChoices: readonly PromptChoice[] = [
   { value: 'no', label: 'No', localized: { 'zh-TW': '否' } },
 ];
 
+export interface StagedLogin {
+  /** Publish the candidate and return an action that restores the previous login. */
+  activate?(authorize: () => Promise<void>): Promise<() => Promise<void>>;
+  /** Release resources. When saved is true, the previous login is no longer needed for rollback. */
+  dispose?(saved: boolean, runCommand: CommandRunner): Promise<void>;
+  /** Candidate-only instance options used for the test turn and final checks. */
+  entry?: Partial<PluginInstanceConfig>;
+}
+
 export interface SetupContext extends CheckContext {
+  /** Present for a same-account login that must leave configuration intact. */
+  delegatedLogin?: {
+    authorizeSave(): Promise<void>;
+    requireOwner(): never;
+  };
   install(): Promise<void>;
   locale?: 'en' | 'zh-TW';
   prompt(
     options: SetupPrompt & {
+      /** A one-time browser sign-in code, also permitted during delegated sign-in. */
+      loginCode?: true;
       /** Override the plan's question count for a conditional path. */
       questions?: { maximum?: boolean; total: number };
     },
@@ -106,6 +122,7 @@ export interface SetupContext extends CheckContext {
    */
   show(text: string, options?: { code?: string }): Promise<void>;
   signal: AbortSignal;
+  stageLogin(login: StagedLogin): void;
   testTurn(): Promise<void>;
   writeConfig(patch: SetupPatch): void;
   writeEnv(key: string, value: string): Promise<void>;
@@ -125,6 +142,8 @@ export interface SetupStep {
   run(ctx: SetupContext): void | Promise<void>;
   runOnLogin?: boolean;
   saves?: SetupText;
+  /** The step verifies the configured account before saving any credentials. */
+  supportsDelegatedLogin?: true;
   title: string;
 }
 
