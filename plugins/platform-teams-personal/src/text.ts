@@ -159,9 +159,15 @@ export function renderText(
   );
   const rendered =
     message.format === 'markdown' && !message.approval
-      ? renderMarkdown(message.text, explicit, false, true, {
-          tables: 'bullets',
-        })
+      ? renderMarkdown(
+          message.text,
+          explicit,
+          message.parseTextMentions !== false && 'teams',
+          true,
+          {
+            tables: 'bullets',
+          },
+        )
       : { text: message.text, entities: [...(message.entities ?? [])] };
   const { text } = rendered;
   if ((!allowEmpty && !text.trim()) || text.length > 20_000)

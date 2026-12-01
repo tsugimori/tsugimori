@@ -128,6 +128,42 @@ test('renders native mentions by account, not by the trimmed span text', () => {
   );
 });
 
+test('turns teams://user links into native mentions', () => {
+  const text =
+    'Hi [Peer Person](teams://user?id=8:live:peer), [Encoded](teams://user?id=8%3Alive%3Aself) and [Telegram](tg://user?id=42)';
+  const output = renderText({ chatId: group, format: 'markdown', text });
+  assert.equal(
+    output.content,
+    '<p>Hi <readonly contenteditable="false"><span itemtype="http://schema.skype.com/Mention" itemscope itemid="0">Peer Person</span></readonly>, <readonly contenteditable="false"><span itemtype="http://schema.skype.com/Mention" itemscope itemid="1">Encoded</span></readonly> and [Telegram](tg://user?id=42)</p>',
+  );
+  assert.deepEqual(
+    JSON.parse(output.properties.mentions!).map(
+      ({ mri, displayName }: { displayName: string; mri: string }) => [
+        mri,
+        displayName,
+      ],
+    ),
+    [
+      [peer, 'Peer Person'],
+      [self, 'Encoded'],
+    ],
+  );
+  const plain = renderText({
+    chatId: group,
+    format: 'markdown',
+    text,
+    parseTextMentions: false,
+  });
+  assert.equal(plain.properties.mentions, undefined);
+  const blocked = renderText({
+    chatId: group,
+    format: 'markdown',
+    text,
+    allowTextMentions: false,
+  });
+  assert.equal(blocked.properties.mentions, undefined);
+});
+
 test('renders Markdown, escaped links, code and explicit Teams mentions', () => {
   const output = renderText(
     {

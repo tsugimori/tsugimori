@@ -205,6 +205,7 @@ export type TaskContextRef =
         | 'guidelines'
         | 'private-guidelines'
         | 'schedule-style'
+        | 'teams-mentions'
         | 'telegram-tables-bullets'
         | 'telegram-tables-rich';
     }

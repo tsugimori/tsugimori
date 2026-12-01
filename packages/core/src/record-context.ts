@@ -12,6 +12,7 @@ import {
   messageAlbumLookup,
   messageContext,
   privateGuidelineBlock,
+  teamsMentionBlock,
   telegramTableBlocks,
 } from '@tsugimori/context';
 import { scheduleReplyStyle } from '@tsugimori/scheduler';
@@ -127,6 +128,10 @@ export async function reconstructContext(
           'schedule-style': {
             title: 'Scheduled reply style',
             text: scheduleReplyStyle,
+          },
+          'teams-mentions': {
+            title: 'Teams mentions',
+            text: teamsMentionBlock.content,
           },
           'telegram-tables-bullets': {
             title: 'Telegram table formatting',

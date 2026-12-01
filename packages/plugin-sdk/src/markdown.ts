@@ -1,4 +1,5 @@
 import type { TextEntity, TextRange } from './index.ts';
+import type { MentionScheme } from './mentions.ts';
 
 import { userMentionLinks } from './mentions.ts';
 
@@ -95,7 +96,7 @@ function renderInline(
   source: string,
   base: number,
   explicit: ReadonlyMap<number, TextEntity>,
-  parseMentions: boolean,
+  parseMentions: boolean | MentionScheme,
   links = true,
 ): Formatted {
   const tokens: Formatted[] = [];
@@ -152,9 +153,12 @@ function renderInline(
       const match = link.exec(source);
       if (match) {
         const [syntax, image, label = '', destination = ''] = match;
-        const native = userMentionLinks(syntax).next().value;
+        const scheme = parseMentions === true ? 'tg' : parseMentions;
+        const native = scheme
+          ? userMentionLinks(syntax, scheme).next().value
+          : undefined;
         const target = destination.replace(/^<|>$/gu, '');
-        if (!image && native && parseMentions) {
+        if (!image && native) {
           push({
             text: label,
             entities: [
@@ -364,7 +368,7 @@ function startsBlock(line: string, allowQuotes: boolean) {
 export function parseMarkdown(
   source: string,
   explicit: ReadonlyMap<number, TextEntity>,
-  parseMentions: boolean,
+  parseMentions: boolean | MentionScheme,
   {
     tables = 'pre',
     nesting = 1,
@@ -648,7 +652,7 @@ export function renderMarkdownBlocks(blocks: MarkdownBlock[]): MarkdownText {
 export function renderMarkdown(
   source: string,
   explicit: ReadonlyMap<number, TextEntity>,
-  parseMentions: boolean,
+  parseMentions: boolean | MentionScheme,
   allowQuotes = true,
   options: MarkdownOptions = {},
 ) {

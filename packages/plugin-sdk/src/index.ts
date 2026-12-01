@@ -75,6 +75,7 @@ export type {
   WebhookRoute,
   WebhookStatus,
 } from './webhooks.ts';
+export type { MentionScheme } from './mentions.ts';
 export {
   containsMention,
   textMentionMatches,

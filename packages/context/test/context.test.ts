@@ -12,7 +12,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { ContextAssembler, guidelineBlock } from '../src/index.ts';
+import {
+  ContextAssembler,
+  guidelineBlock,
+  teamsMentionBlock,
+} from '../src/index.ts';
 
 test('assembles ordered rules, marked recent messages, and scoped resume context', async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-context-'));
@@ -175,6 +179,16 @@ test('uses a single quoted platform identity line with bounded names', async (t)
     await context.assemble({ ...resumed, botIdentity: { username: '\n' } }),
     [guidelineBlock],
   );
+  const [, teamsName, teamsMentions] = await context.assemble({
+    ...resumed,
+    kind: 'teams-personal',
+    botIdentity: { id: '8:live:bot', displayName: '日太 二世' },
+  });
+  assert.equal(
+    teamsName?.content,
+    'On this platform you are "日太 二世". A mention of this name or a reply to your message refers to you.',
+  );
+  assert.deepEqual(teamsMentions, teamsMentionBlock);
 });
 
 test('includes the current Telegram table capability next to system guidance, including on resume', async (t) => {

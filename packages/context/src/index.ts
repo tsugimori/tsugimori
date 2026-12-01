@@ -114,6 +114,14 @@ export const telegramTableBlocks = {
   },
 } satisfies Record<string, ContextBlock>;
 
+export const teamsMentionBlock: ContextBlock = {
+  scope: 'stable',
+  source: 'system',
+  trust: 'trusted',
+  content:
+    "To mention someone on Teams, write [Name](teams://user?id=ID) with the person's sender id. Plain @Name text does not notify them. Mention people only when they need to see the message.",
+};
+
 function sanitizeBotName(name = '') {
   return Array.from(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim())
     .slice(0, 64)
@@ -213,6 +221,12 @@ export class ContextAssembler {
         : 'telegram-tables-bullets';
       entries.push({ kind: 'system', name, block: telegramTableBlocks[name] });
     }
+    if (request.kind === 'teams-personal')
+      entries.push({
+        kind: 'system',
+        name: 'teams-mentions',
+        block: teamsMentionBlock,
+      });
     entries.push(...(await this.#loadRules(request)));
     if (request.afterSeq === undefined) {
       const summary =
