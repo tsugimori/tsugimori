@@ -10859,7 +10859,7 @@ test('operators can set trigger and stop in scope while their messages retain me
   const operator = { ...group, userId: 'alice' };
   await f.platform.emit(inbound('allow', '/allow', group));
   await f.platform.emit(
-    inbound('grant', '/operator add alice /trigger /stop', group),
+    inbound('grant', '/operator add alice /trigger /stop schedules', group),
   );
   await f.platform.emit(
     inbound('trigger-other', '/trigger always', {
@@ -10892,6 +10892,9 @@ test('operators can set trigger and stop in scope while their messages retain me
       ?.trust,
     'member',
   );
+  const grants = request.context.find(({ scope }) => scope === 'turn');
+  assert.equal(grants?.trust, 'trusted');
+  assert.match(grants.content, /user ID "alice".*\/stop, \/trigger, schedules/);
   await f.platform.emit(inbound('stop', '/stop', operator));
   await f.gateway.idle();
   assert.equal(request.signal.aborted, true);

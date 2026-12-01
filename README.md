@@ -46,7 +46,7 @@ Telegram platform entries can set `richMessages` to `true` for native Markdown t
 
 An agent can stay silent by returning `NO_REPLY: <short reason>` on a single line. A bare `NO_REPLY` also works. The console shows the reason, and any required approval notice still goes out.
 
-Text before tool calls is a temporary status on platforms that support it. Agents use `send.message` to leave a separate message in the chat. On LINE, each call gets its own message bubble when the turn finishes.
+Text before tool calls is a temporary status on platforms that support it. Agents use `send.message` to leave a separate message in the current turn and `schedule.create` for future delivery. On LINE, each `send.message` call gets its own message bubble when the turn finishes.
 
 ### Execution records
 
@@ -179,7 +179,7 @@ Turning incognito off starts another fresh session and restores ordinary history
 
 ### Delegated operators
 
-Use `/operator add <user-id|all> <items...>`, `/operator remove <user-id|all> [items...]`, and `/operator list`. A user target takes an adapter-native ID or a platform mention that contains the native ID, such as a Telegram mention by name. `all` applies to every eligible member in the current conversation. Add `--global` to add or remove a user grant across all conversations on that adapter. Removing a target without items removes all its grants in the selected scope. Owners and Telegram's anonymous/channel user `777000` are ineligible. Bot users are eligible. Operator messages retain member trust and ordinary messages follow the chat's usual trigger policy.
+Use `/operator add <user-id|all> <items...>`, `/operator remove <user-id|all> [items...]`, and `/operator list`. A user target takes an adapter-native ID or a platform mention that contains the native ID, such as a Telegram mention by name. `all` applies to every eligible member in the current conversation. Add `--global` to add or remove a user grant across all conversations on that adapter. Removing a target without items removes all its grants in the selected scope. Owners and Telegram's anonymous/channel user `777000` are ineligible. Bot users are eligible. Operator messages retain member trust and ordinary messages follow the chat's usual trigger policy. The agent receives the sender's effective grants for that turn and treats them as already authorized by the owner. Separate tool approvals still apply.
 
 Chat commands that can be granted are `/stop`, `/compact`, `/trigger`, `/model`, `/thinking`, and `/fast`. The following commands require confirmation because they provide access to adapter or gateway functions. They are `/status`, `/preview`, `/previews`, `/add`, `/login`, `/webhook`, and `/cancel`. The operator view of previews and chat details is confined to the conversation. Approval counts in an operator's `/status` use the chat where the request originated. A grant to `all` also requires confirmation for `approvals` or `schedules`. The owner must press **Confirm access** (**確認開放**) within ten minutes. A platform without choice buttons cannot confirm these changes in chat.
 
@@ -209,6 +209,7 @@ An operator with `schedules` can change existing schedules and press eligible de
 Ask the agent to create or manage a schedule in the conversation where it belongs. It uses `schedule.create`, `schedule.list`, `schedule.update`, `schedule.pause`, and `schedule.cancel`. The creator and platform owner can manage it from that conversation. Fixed messages send directly. Agent tasks run the supplied instructions when due.
 
 - Use a `once` trigger with `at`, an `interval` trigger with `at` and `minutes`, or five-field `cron` with `expr` and optional `from`. Use Unix milliseconds for `at`, `from`, and an optional recurring `until`, which is inclusive. For cron, `from` must precede `until` when both are set. Cron uses the schedule's time zone (the workspace time zone by default), including daylight saving transitions.
+- A one-time `at` must be in the future. A recurring schedule starts at its first occurrence after the current time. An interval keeps the cadence anchored to its requested `at` even if that time has passed.
 - Self-delivery and untargeted one-time group delivery ordinarily proceed without approval. Other delivery scopes, frequent or high-cost jobs, cross-chat agent tasks, and jobs flagged by the agent can require approval. Recurring approval covers future runs and edits made without operator authority when the approved delivery scope stays the same and the edit passes resource checks, including for cross-chat reminders. Changing an agent task's instructions requires fresh approval for the edited task. Use native platform user IDs in `mentions`.
 - Schedules persist in SQLite and stay due while their platform is unavailable. The default `missed: "latest"` delivers the latest missed occurrence with a delay note. Use `"skip"` to skip missed deliveries. Metered deliveries use quota and carry `push.metered=true` in traces. A reply-only platform cannot schedule delivery. Existing schedules fail on their next due run if the platform becomes reply-only.
 

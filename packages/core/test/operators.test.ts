@@ -123,6 +123,12 @@ test('operator files reload independently and retain the last valid grants after
   );
   assert.equal(operators.has(chat, 'owner', '/trigger'), false);
   assert.equal(operators.has(chat, '777000', '/trigger'), false);
+  assert.deepEqual(operators.effectiveItems(other, 'alice'), ['/model']);
+  assert.deepEqual(operators.effectiveItems(other, 'bob'), []);
+  assert.deepEqual(operators.effectiveItems(chat, 'owner'), []);
+  assert.deepEqual(operators.effectiveItems(chat, '777000'), []);
+  assert.ok(operators.effectiveItems(chat, 'alice').includes('/add'));
+  assert.ok(!operators.effectiveItems(chat, 'bob').includes('/add'));
   const staged = join(config, 'staged.json');
   await writeFile(staged, '{"grants":[{"chat":true,"items":["/pair"]}]}');
   await rename(staged, local);

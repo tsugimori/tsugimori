@@ -753,7 +753,7 @@ test('a recurring group approval identifies the delivery and lack of mentions in
   }
 });
 
-test('cron tools accept a delayed start and the scheduler delivers only eligible occurrences', async (t) => {
+function selfDeliveryScheduler(t: TestContext, now: () => number) {
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
   const chat = { adapterId: 'fake', chatId: 'owner' };
@@ -772,11 +772,6 @@ test('cron tools accept a delayed start and the scheduler delivers only eligible
       userId: principal.userId,
     },
   );
-  let now = Date.UTC(2026, 10, 26, 10);
-  const noon = Date.UTC(2026, 10, 26, 12);
-  const from = noon + 30 * minute;
-  const firstDueAt = noon + 60 * minute;
-  const until = noon + 120 * minute;
   const delivered: number[] = [];
   const scheduler = new Scheduler({
     attachedAdapters: () => ['fake'],
@@ -788,13 +783,97 @@ test('cron tools accept a delayed start and the scheduler delivers only eligible
     },
     logError: (event) => assert.fail(event),
     model: () => 'test',
-    now: () => now,
+    now,
     owner: () => principal.userId,
     settings: () => ({ timezone: 'UTC' }),
     store,
   });
   const task = { chat, principal, taskId: 'task', signal: t.signal };
   const tools = new Map(scheduler.tools().map((tool) => [tool.name, tool]));
+  return { chat, delivered, scheduler, store, task, tools };
+}
+
+test('past interval starts advance to the next aligned occurrence without replay', async (t) => {
+  let now = Date.UTC(2026, 10, 26, 10);
+  const { chat, delivered, scheduler, store, task, tools } =
+    selfDeliveryScheduler(t, () => now);
+  const create = tools.get('schedule.create')!;
+  const at = now - 47 * minute;
+  const firstDueAt = at + 60 * minute;
+  const until = firstDueAt + 30 * minute;
+  const input = {
+    action: { kind: 'message', text: 'Reminder' },
+    trigger: { kind: 'interval', at, minutes: 30, until },
+  };
+  await assert.rejects(
+    create.run(
+      { ...input, trigger: { ...input.trigger, until: firstDueAt - 1 } },
+      task,
+    ),
+    /Schedule must have a future occurrence/,
+  );
+  await create.run(input, task);
+  const [schedule] = store.listSchedules(chat);
+  assert.ok(schedule);
+  assert.deepEqual(schedule.trigger, input.trigger);
+  assert.equal(schedule.nextDueAt, firstDueAt);
+
+  scheduler.start();
+  t.after(() => scheduler.stop());
+  now = firstDueAt - 1;
+  scheduler.tick();
+  await scheduler.idle();
+  assert.deepEqual(delivered, []);
+  now = firstDueAt;
+  scheduler.tick();
+  await scheduler.idle();
+  assert.deepEqual(delivered, [firstDueAt]);
+  assert.equal(store.getSchedule(schedule.id)?.nextDueAt, until);
+
+  const exact = { ...input.trigger, at: now - 30 * minute };
+  await create.run({ ...input, trigger: exact }, task);
+  const newSchedule = store
+    .listSchedules(chat)
+    .find(({ id }) => id !== schedule.id);
+  assert.equal(newSchedule?.nextDueAt, until);
+});
+
+test('one-time schedules reject past or current times and report the scheduler clock', async (t) => {
+  const now = Date.UTC(2026, 10, 26, 10, 0, 15);
+  const { chat, store, task, tools } = selfDeliveryScheduler(t, () => now);
+  const create = tools.get('schedule.create')!;
+  const createOnce = (at: number) =>
+    create.run(
+      {
+        action: { kind: 'message', text: 'Reminder' },
+        trigger: { kind: 'once', at },
+      },
+      task,
+    );
+  for (const at of [now - minute, now]) {
+    await assert.rejects(createOnce(at), (error: Error) => {
+      assert.match(error.message, /one-time schedule.*in the past/);
+      assert.ok(
+        error.message.includes(
+          `Current time is ${new Date(now).toISOString()} (${now} Unix milliseconds)`,
+        ),
+      );
+      return true;
+    });
+  }
+  assert.equal(store.listSchedules(chat).length, 0);
+  await createOnce(now + 1);
+  assert.equal(store.listSchedules(chat)[0]?.nextDueAt, now + 1);
+});
+
+test('cron tools accept a delayed start and the scheduler delivers only eligible occurrences', async (t) => {
+  let now = Date.UTC(2026, 10, 26, 10);
+  const noon = Date.UTC(2026, 10, 26, 12);
+  const from = noon + 30 * minute;
+  const firstDueAt = noon + 60 * minute;
+  const until = noon + 120 * minute;
+  const { chat, delivered, scheduler, store, task, tools } =
+    selfDeliveryScheduler(t, () => now);
   const create = tools.get('schedule.create')!;
   const update = tools.get('schedule.update')!;
   const list = tools.get('schedule.list')!;

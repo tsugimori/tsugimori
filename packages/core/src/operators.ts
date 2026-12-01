@@ -211,28 +211,40 @@ export class Operators {
     return this.grant(chat, userId, item) !== undefined;
   }
 
-  grant(chat: ChatRef, userId: string, item: string, requiredId?: string) {
-    if (!isItem(item) || !this.eligible(chat, userId)) return;
+  *#matchingGrants(chat: ChatRef, userId: string) {
+    if (!this.eligible(chat, userId)) return;
     for (const scope of [chat, undefined]) {
       for (const grant of this.list(scope)) {
         if (
-          !allows(grant, item) ||
-          ('user' in grant &&
-            this.#targetUser(grant, chat, Boolean(scope)) !== userId)
+          'chat' in grant ||
+          this.#targetUser(grant, chat, Boolean(scope)) === userId
         )
-          continue;
-        const identity = createHash('sha256')
-          .update(
-            JSON.stringify([
-              scope ? [scope.adapterId, scope.chatId] : null,
-              'chat' in grant ? true : this.userKey(chat.adapterId, userId),
-              item,
-            ]),
-          )
-          .digest('hex');
-        if (requiredId === undefined || requiredId === identity)
-          return identity;
+          yield { grant, scope };
       }
+    }
+  }
+
+  effectiveItems(chat: ChatRef, userId: string) {
+    const grants = [...this.#matchingGrants(chat, userId)];
+    return [...items].filter((item) =>
+      grants.some(({ grant }) => allows(grant, item)),
+    );
+  }
+
+  grant(chat: ChatRef, userId: string, item: string, requiredId?: string) {
+    if (!isItem(item)) return;
+    for (const { grant, scope } of this.#matchingGrants(chat, userId)) {
+      if (!allows(grant, item)) continue;
+      const identity = createHash('sha256')
+        .update(
+          JSON.stringify([
+            scope ? [scope.adapterId, scope.chatId] : null,
+            'chat' in grant ? true : this.userKey(chat.adapterId, userId),
+            item,
+          ]),
+        )
+        .digest('hex');
+      if (requiredId === undefined || requiredId === identity) return identity;
     }
   }
 

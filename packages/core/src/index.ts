@@ -527,6 +527,8 @@ export class Gateway {
       backend,
       canCompact: (chat, userId) =>
         this.#operators.has(chat, userId, '/compact'),
+      operatorGrants: (chat, userId) =>
+        this.#operators.effectiveItems(chat, userId),
       scope,
       summarize: (job) => {
         if (!summary) this.#summaries.enqueue(job);

@@ -1,3 +1,7 @@
+import {
+  renderStableInstructions,
+  renderTurnContext,
+} from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import {
@@ -63,9 +67,9 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   }
   const old = record(chat.chatId, 'owner', 'older');
   record('private', 'owner', 'other chat');
-  record(chat.chatId, 'owner', 'owner message');
+  const owner = record(chat.chatId, 'owner', 'owner message');
   const recent = record(chat.chatId, 'member', 'member message');
-  assert.ok(old && recent);
+  assert.ok(old && owner && recent);
   const context = new ContextAssembler({ store, workspace });
   const input = {
     ...chat,
@@ -110,6 +114,50 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       ['message', 'owner', 'owner message'],
       ['message', 'member', 'member message'],
     ],
+  );
+
+  const operatorGrants = ['/stop', 'approvals', 'schedules'];
+  const operatorTurn = await context.assemble({ ...input, operatorGrants });
+  const grantBlock = operatorTurn.at(-2)!;
+  assert.equal(grantBlock.scope, 'turn');
+  assert.equal(grantBlock.source, 'system');
+  assert.equal(grantBlock.trust, 'trusted');
+  assert.match(
+    grantBlock.content,
+    /user ID "member".*\/stop, approvals, schedules/,
+  );
+  assert.match(
+    grantBlock.content,
+    /owner has already authorized.*without asking the owner/,
+  );
+  assert.deepEqual(operatorTurn.at(-1), blocks.at(-1));
+  assert.equal(
+    renderStableInstructions(operatorTurn),
+    renderStableInstructions(blocks),
+  );
+  const resumed = await context.assemble({
+    ...input,
+    operatorGrants,
+    afterSeq: owner.seq,
+  });
+  const turn = renderTurnContext(resumed, ({ source }) => source === 'message');
+  assert.match(
+    turn,
+    /<trusted_turn_instructions>\n.*\/stop, approvals, schedules.*\n<\/trusted_turn_instructions>/,
+  );
+  assert.deepEqual(
+    await context.assemble({ ...input, operatorGrants: [] }),
+    blocks,
+  );
+  const ownerTurn = { ...input, throughSeq: owner.seq };
+  assert.deepEqual(
+    await context.assemble({ ...ownerTurn, operatorGrants }),
+    await context.assemble(ownerTurn),
+  );
+  const historyOnly = { ...input, skipSeq: [recent.seq] };
+  assert.deepEqual(
+    await context.assemble({ ...historyOnly, operatorGrants }),
+    await context.assemble(historyOnly),
   );
 
   const replacement = join(rules, 'new.md');

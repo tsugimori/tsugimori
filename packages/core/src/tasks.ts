@@ -93,6 +93,7 @@ interface TaskDependencies {
   hooks: HookRunner;
   log: Logger;
   now(): number;
+  operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
   runtime: Runtime;
   scope(workdir: string): ExecScope;
@@ -1747,6 +1748,9 @@ export class Tasks {
           kind: adapter.kind,
           richText: adapter.capabilities.richText,
           ownerId: auth.owner(chat.adapterId),
+          operatorGrants: input.scheduled
+            ? undefined
+            : this.#deps.operatorGrants(chat, task.principal.userId),
           recentMessages: runtime.config.context.recentMessages,
           readsEveryMessage:
             input.message.chatKind !== 'dm' &&

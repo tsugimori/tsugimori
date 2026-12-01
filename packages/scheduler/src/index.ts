@@ -117,7 +117,7 @@ const at = timestamp;
 const from = timestamp;
 const until = timestamp;
 const triggerGuide =
-  'At, from, and until are Unix milliseconds. For starting at T and repeating every N minutes or hours, use interval with at=T and minutes set to the cadence in minutes. Use cron for calendar patterns such as weekdays or specific hours or days, with from for a delayed start. Never create an agent-action schedule to modify, create, or cancel other schedules later. Express the requested timing in one trigger. ';
+  'At, from, and until are Unix milliseconds. A once trigger requires a future at. For a fixed cadence, use interval with at as the start and minutes as the cadence. If at is in the past or due now, the first run is the next aligned occurrence after now. Use cron for calendar patterns such as weekdays or specific hours or days, with from for a delayed start. Never create an agent-action schedule to modify, create, or cancel other schedules later. Express the requested timing in one trigger. ';
 const nativeUserIds = {
   type: 'array',
   maxItems: 20,
@@ -171,7 +171,7 @@ const fields = {
 const id = { type: 'string', pattern: '^(#?[a-fA-F0-9]{6}|[a-f0-9-]{36})$' };
 const empty = object({}, []);
 const delegatedMutations =
-  'Operators can manage existing schedules whose source and delivery are both in this chat. ';
+  'The schedules operator grant authorizes managing existing schedules whose source and delivery are both in this chat. ';
 
 function deliveryKey({ action, mentions, target }: ScheduleRecord) {
   const ordinary =
@@ -283,7 +283,7 @@ export class Scheduler {
       {
         name: 'schedule.create',
         description:
-          'Create a reminder or agent task. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text or write it as [Name](tg://user?id=ID) to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
+          'Create a reminder or agent task for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text or write it as [Name](tg://user?id=ID) to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
           triggerGuide +
           scheduleReplyStyle,
         schema: object(fields, ['action', 'trigger']),
@@ -302,7 +302,7 @@ export class Scheduler {
         description:
           'Replace the timing and action of a schedule in this chat using its six-character reference as id. Pass recipients in mentions as native platform user IDs (strings). ' +
           delegatedMutations +
-          'Edits under operator authority are checked for fresh approval. Other edits can reuse recurring approval with the same delivery scope, unchanged agent instructions, and resource checks. ' +
+          'The tool checks edits under operator authority for fresh approval and initiates it when required. Other edits can reuse recurring approval with the same delivery scope, unchanged agent instructions, and resource checks. ' +
           triggerGuide +
           scheduleReplyStyle,
         schema: object({ ...fields, id }, ['id', 'action', 'trigger']),
@@ -669,6 +669,10 @@ export class Scheduler {
     };
     if (!ownerReviewDestination) checkPush();
     const { action, trigger } = input;
+    if (trigger.kind === 'once' && trigger.at <= time)
+      throw new Error(
+        `The one-time schedule's at time is in the past or due now. Current time is ${new Date(time).toISOString()} (${time} Unix milliseconds). Use a future at time.`,
+      );
     if (
       trigger.kind === 'cron' &&
       trigger.from !== undefined &&
@@ -677,11 +681,7 @@ export class Scheduler {
     )
       throw new Error('Cron from must be earlier than until');
     const due = occurrence({ trigger, timezone }, time);
-    if (
-      due === undefined ||
-      due <= time ||
-      (trigger.kind === 'interval' && trigger.at <= time)
-    )
+    if (due === undefined || due <= time)
       throw new Error('Schedule must have a future occurrence');
     const ids = [
       ...new Set([...(input.mentions ?? []), ...(input.targets ?? [])]),

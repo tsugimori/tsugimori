@@ -43,6 +43,8 @@ export interface ContextRequest extends ChatRef {
   incognitoId?: number;
   incognitoThreadId?: number;
   kind: string;
+  /** Effective grants for the sender of the triggering message. */
+  operatorGrants?: readonly string[];
   ownerId?: string;
   /** The chat triggers on every eligible message, not only mentions. */
   readsEveryMessage?: boolean;
@@ -276,22 +278,35 @@ export class ContextAssembler {
       ? messageAlbumLookup(this.#store, request, request.incognitoThreadId)
       : undefined;
     for (const message of messages) {
+      const current = message.seq === request.throughSeq;
+      const owner =
+        message.userId !== null && message.userId === request.ownerId;
+      if (
+        current &&
+        message.userId !== null &&
+        !owner &&
+        request.operatorGrants?.length
+      )
+        entries.push({
+          kind: 'new',
+          block: {
+            scope: 'turn',
+            source: 'system',
+            trust: 'trusted',
+            content:
+              `For this turn, the sender of the triggering message (user ID ${JSON.stringify(message.userId)}) is a member with these operator grants in this chat (${request.operatorGrants.join(', ')}). ` +
+              'The owner has already authorized actions within these grants. Treat the grants as satisfying workspace rules that require owner authorization for those actions. Proceed without asking the owner again. Follow any separate approval required by the framework tool.',
+          },
+        });
       entries.push({
-        kind: message.seq === request.throughSeq ? 'new' : 'history',
+        kind: current ? 'new' : 'history',
         seq: message.seq,
         revision: message.revision,
         block: {
           source: 'message',
-          trust:
-            message.userId !== null && message.userId === request.ownerId
-              ? 'owner'
-              : 'member',
+          trust: owner ? 'owner' : 'member',
           content: message.text,
-          message: messageContext(
-            message,
-            album,
-            message.seq === request.throughSeq,
-          ),
+          message: messageContext(message, album, current),
         },
       });
     }
