@@ -1621,7 +1621,7 @@ test('/incognito limits context and tools across turns, model changes, compactio
     requests[0]?.tools
       .filter(({ name }) => name.startsWith('web.'))
       .map(({ name }) => name),
-    ['web.fetch', 'web.browse'],
+    ['web.fetch', 'web.browse', 'web.download'],
   );
   assert.deepEqual(downloads, ['old-file', 'private-file']);
   assert.equal(first.resumeSessionId, undefined);

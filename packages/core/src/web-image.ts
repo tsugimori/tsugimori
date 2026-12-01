@@ -17,7 +17,7 @@ const imageExtensions = {
   'image/webp': ['.webp'],
 } as const;
 
-function urlFilename(url: URL) {
+export function urlFilename(url: URL) {
   const segment = url.pathname.split('/').at(-1) ?? '';
   let name = segment;
   try {

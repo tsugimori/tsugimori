@@ -12,7 +12,11 @@ import { promisify } from 'node:util';
 import type { Logger } from '../src/index.ts';
 
 import { startBrowserProxy } from '../src/browser-network.ts';
-import { browserPostTarget, extractThreadsPost } from '../src/browser-posts.ts';
+import {
+  browserPostTarget,
+  extractEmbeddedXPosts,
+  extractThreadsPost,
+} from '../src/browser-posts.ts';
 import { Gateway } from '../src/index.ts';
 import { resolvePublicWebAddress } from '../src/public-web.ts';
 import { browseWebPage, formatBrowseResult } from '../src/web-browse.ts';
@@ -44,7 +48,14 @@ test('Threads associates separate reply data with the requested post', () => {
     image_versions2: { candidates: [{ url: 'https://example.com/post.jpg' }] },
     text_post_app_info: { direct_reply_count: 8 },
   };
-  const direct = makePost('direct', 'replier');
+  const direct = {
+    ...makePost('direct', 'replier'),
+    video_versions: [
+      { url: 'blob:https://www.threads.com/video' },
+      { url: 'https://example.com/reply.m3u8?token=discarded' },
+      { url: 'https://example.com/reply.mp4' },
+    ],
+  };
   const response = extractThreadsPost(
     [
       'invalid json',
@@ -84,7 +95,8 @@ test('Threads associates separate reply data with the requested post', () => {
     author: 'author',
     id: 'target',
     likeCount: 4,
-    mediaUrls: ['https://example.com/post.jpg'],
+    mediaUrls: [{ kind: 'image', url: 'https://example.com/post.jpg' }],
+    streams: 0,
     text: 'target text',
     time: '2023-11-14T22:13:20.000Z',
   });
@@ -105,6 +117,10 @@ test('Threads associates separate reply data with the requested post', () => {
     trust: 'untrusted',
     content,
   });
+  assert.deepEqual(result.replies![0]!.mediaUrls, [
+    { kind: 'video', url: 'https://example.com/reply.mp4' },
+  ]);
+  assert.equal(result.replies![0]!.streams, 2);
   assert.deepEqual(JSON.parse(result.post!.author), untrusted('author'));
   assert.deepEqual(JSON.parse(result.post!.text), untrusted('target text'));
   assert.deepEqual(
@@ -120,6 +136,77 @@ test('Threads associates separate reply data with the requested post', () => {
       new URL('https://www.threads.net/%40author/post/target?hl=en'),
     ),
     { id: 'target', site: 'threads' },
+  );
+});
+
+test('X returns media for the requested post and explicitly linked replies', () => {
+  const reply = (id_str: string, in_reply_to_status_id_str: string) => ({
+    id_str,
+    in_reply_to_status_id_str,
+    text: 'reply',
+    created_at: '2026-11-01T00:00:00Z',
+    user: { screen_name: 'replier' },
+    photos: [{ url: 'https://pbs.twimg.com/media/reply.png' }],
+  });
+  const { mediaUrls, streams, replies } = extractEmbeddedXPosts(
+    [
+      JSON.stringify({
+        replies: [reply('43', '42'), reply('44', '43')],
+        data: {
+          rest_id: '42',
+          legacy: {
+            extended_entities: {
+              media: [
+                {
+                  media_url_https: 'https://pbs.twimg.com/media/post.jpg',
+                  video_info: {
+                    variants: [
+                      {
+                        url: 'https://video.twimg.com/high.mp4',
+                        content_type: 'video/mp4',
+                        bitrate: 400,
+                      },
+                      {
+                        url: 'https://video.twimg.com/low.mp4',
+                        content_type: 'video/mp4',
+                        bitrate: 100,
+                      },
+                      {
+                        url: 'https://video.twimg.com/index',
+                        content_type: 'application/x-mpegURL',
+                      },
+                      { url: 'blob:https://x.com/session' },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    ],
+    '42',
+  );
+  assert.deepEqual(
+    { mediaUrls, streams },
+    {
+      mediaUrls: [
+        { kind: 'image', url: 'https://pbs.twimg.com/media/post.jpg' },
+        { kind: 'video', url: 'https://video.twimg.com/high.mp4' },
+      ],
+      streams: 2,
+    },
+  );
+  assert.deepEqual(
+    replies.map(({ id, mediaUrls }) => ({ id, mediaUrls })),
+    [
+      {
+        id: '43',
+        mediaUrls: [
+          { kind: 'image', url: 'https://pbs.twimg.com/media/reply.png' },
+        ],
+      },
+    ],
   );
 });
 

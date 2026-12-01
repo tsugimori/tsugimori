@@ -64,6 +64,7 @@ export interface PublicWebNetwork {
     address: string,
     signal: AbortSignal,
     accept: string,
+    headers?: Readonly<Record<string, string>>,
   ): Promise<WebResponse>;
   resolve(hostname: string): Promise<readonly string[]>;
 }
@@ -113,7 +114,7 @@ const publicWebNetwork: PublicWebNetwork = {
   async resolve(host) {
     return (await lookup(host, { all: true })).map(({ address }) => address);
   },
-  connect(url, address, signal, accept) {
+  connect(url, address, signal, accept, headers) {
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const host = hostname(url);
     return new Promise((resolve, reject) => {
@@ -132,6 +133,7 @@ const publicWebNetwork: PublicWebNetwork = {
             'User-Agent': 'Tsugimori',
             Accept: accept,
             'Accept-Encoding': 'identity',
+            ...headers,
           },
         },
         resolve,
@@ -147,6 +149,7 @@ const redirects = new Set([301, 302, 303, 307, 308]);
 export async function requestPublicWeb<T>(
   {
     accept,
+    headers,
     kind,
     parentSignal,
     source,
@@ -155,6 +158,7 @@ export async function requestPublicWeb<T>(
     io = publicWebNetwork,
   }: {
     accept: string;
+    headers?: (url: URL) => Readonly<Record<string, string>>;
     httpsOnly?: boolean;
     io?: PublicWebNetwork;
     kind: string;
@@ -178,7 +182,13 @@ export async function requestPublicWeb<T>(
           signal,
           io.resolve.bind(io),
         );
-        const response = await io.connect(url, address, signal, accept);
+        const response = await io.connect(
+          url,
+          address,
+          signal,
+          accept,
+          headers?.(url),
+        );
         try {
           signal.throwIfAborted();
           const status = response.statusCode ?? 0;

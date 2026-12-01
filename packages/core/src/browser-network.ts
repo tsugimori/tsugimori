@@ -122,14 +122,21 @@ export async function startBrowserProxy(signal: AbortSignal) {
   const address = server.address();
   if (!address || typeof address === 'string')
     throw new Error('Browser proxy failed to listen');
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    signal.removeEventListener('abort', close);
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  };
+  if (signal.aborted) close();
+  else signal.addEventListener('abort', close, { once: true });
   return {
     get exhausted() {
       return remaining < 0;
     },
-    close() {
-      for (const socket of sockets) socket.destroy();
-      server.close();
-    },
+    close,
     url: `http://127.0.0.1:${address.port}`,
   };
 }

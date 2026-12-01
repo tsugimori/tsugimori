@@ -716,9 +716,14 @@ export interface AgentWebPolicy {
 
 export const webFetchToolName = 'web.fetch';
 export const webBrowseToolName = 'web.browse';
+export const webDownloadToolName = 'web.download';
 
 export function isGatewayWebReader(name: string) {
-  return name === webFetchToolName || name === webBrowseToolName;
+  return (
+    name === webFetchToolName ||
+    name === webBrowseToolName ||
+    name === webDownloadToolName
+  );
 }
 
 export const webSearchTraceName = 'web_search';

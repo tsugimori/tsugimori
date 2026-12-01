@@ -6,11 +6,23 @@ import { readWebBody, requestPublicWeb } from './public-web.ts';
 
 type JsonObject = Record<string, unknown>;
 
+export interface BrowserMedia {
+  kind: 'image' | 'video';
+  url: string;
+}
+
+type MediaCandidate = {
+  kind: BrowserMedia['kind'];
+  type?: string;
+  url: unknown;
+};
+
 export interface BrowserPost {
   author: string;
   id: string;
   likeCount?: number;
-  mediaUrls: string[];
+  mediaUrls: BrowserMedia[];
+  streams: number;
   text: string;
   time?: string;
 }
@@ -86,30 +98,66 @@ function isoTime(value: unknown) {
     : undefined;
 }
 
-function mediaUrls(values: unknown[]) {
-  const urls = new Set<string>();
-  for (const value of values) {
+function isStream(url: URL, type?: string) {
+  return (
+    url.protocol === 'blob:' ||
+    /\.m3u8(?:$|\/)/i.test(url.pathname) ||
+    /(?:mpegurl|m3u8)/i.test(type ?? '')
+  );
+}
+
+function postMedia(values: MediaCandidate[]) {
+  const media = new Map<string, BrowserMedia>();
+  const streams = new Set<string>();
+  for (const { kind, type, url: value } of values) {
     if (typeof value !== 'string' || value.length > 8192) continue;
     const url = URL.parse(value);
-    if (
-      (url?.protocol === 'https:' || url?.protocol === 'http:') &&
-      !url.username &&
-      !url.password
-    )
-      urls.add(url.href);
+    if (!url || url.username || url.password) continue;
+    if (isStream(url, type)) {
+      if (kind === 'video') streams.add(url.href);
+    } else if (url.protocol === 'https:' || url.protocol === 'http:') {
+      media.set(url.href, { kind, url: url.href });
+    }
   }
-  return [...urls];
+  return { mediaUrls: [...media.values()], streams: streams.size };
+}
+
+function videoVariants(values: unknown[], urlField: 'src' | 'url') {
+  const candidates: MediaCandidate[] = [];
+  let direct: { bitrate: number; media: MediaCandidate } | undefined;
+  for (const value of values) {
+    const variant = object(value);
+    if (!variant) continue;
+    const source = string(variant[urlField]);
+    const url = source && source.length <= 8192 ? URL.parse(source) : null;
+    if (!url || url.username || url.password) continue;
+    const type = string(variant.content_type);
+    const media = { kind: 'video', type, url: source } as const;
+    if (isStream(url, type)) {
+      candidates.push(media);
+      continue;
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') continue;
+    if (type && type !== 'video/mp4' && !/\.mp4$/i.test(url.pathname)) continue;
+    const bitrate = count(variant.bitrate) ?? 0;
+    if (!direct || bitrate > direct.bitrate) direct = { bitrate, media };
+  }
+  if (direct) candidates.push(direct.media);
+  return candidates;
 }
 
 function getThreadsMedia(post: JsonObject) {
   const carousel = list(post.carousel_media);
-  const urls = (carousel.length ? carousel : [post]).flatMap((item) => {
-    const media = object(item);
-    const image = object(list(object(media?.image_versions2)?.candidates)[0]);
-    const video = object(list(media?.video_versions)[0]);
-    return [image?.url, video?.url];
-  });
-  return mediaUrls(urls);
+  return postMedia(
+    (carousel.length ? carousel : [post]).flatMap((item): MediaCandidate[] => {
+      const media = object(item);
+      const image = object(list(object(media?.image_versions2)?.candidates)[0]);
+      return [
+        { kind: 'image', url: image?.url },
+        ...videoVariants(list(media?.video_versions), 'url'),
+      ];
+    }),
+  );
 }
 
 function threadsPost(value: JsonObject): BrowserPost | undefined {
@@ -122,7 +170,7 @@ function threadsPost(value: JsonObject): BrowserPost | undefined {
     author,
     id,
     likeCount: count(value.like_count),
-    mediaUrls: getThreadsMedia(value),
+    ...getThreadsMedia(value),
     text:
       string(object(value.caption)?.text) ??
       fragments
@@ -242,16 +290,24 @@ export async function extractRenderedXPost(
       const author =
         handle ?? user?.textContent?.match(/@[a-z\d_]+/i)?.[0]?.slice(1);
       if (!time || !author) continue;
-      const media = [
+      const media: { kind: 'image' | 'video'; type?: string; url: string }[] = [
         ...tweet.querySelectorAll<HTMLImageElement>(
           'img[src*="pbs.twimg.com/media/"]',
         ),
       ]
         .filter((image) => !insideQuote(image))
-        .map((image) => image.currentSrc || image.src);
+        .map((image) => ({
+          kind: 'image',
+          url: image.currentSrc || image.src,
+        }));
       for (const video of tweet.querySelectorAll('video')) {
         if (insideQuote(video)) continue;
-        media.push(video.currentSrc || video.src, video.poster);
+        media.push(
+          { kind: 'video', url: video.currentSrc || video.src },
+          { kind: 'image', url: video.poster },
+        );
+        for (const source of video.querySelectorAll('source'))
+          media.push({ kind: 'video', type: source.type, url: source.src });
       }
       const text = [
         ...tweet.querySelectorAll<HTMLElement>('[data-testid="tweetText"]'),
@@ -269,10 +325,86 @@ export async function extractRenderedXPost(
   return {
     author: rendered.author,
     id,
-    mediaUrls: mediaUrls(rendered.media),
+    ...postMedia(rendered.media),
     text: rendered.text,
     time,
   };
+}
+
+function getXMedia(data: JsonObject) {
+  const media: MediaCandidate[] = [];
+  for (const entry of [
+    ...list(data.mediaDetails),
+    ...list(object(data.extended_entities)?.media),
+    ...list(object(object(data.legacy)?.extended_entities)?.media),
+  ]) {
+    const item = object(entry);
+    media.push(
+      { kind: 'image', url: item?.media_url_https },
+      ...videoVariants(list(object(item?.video_info)?.variants), 'url'),
+    );
+  }
+  for (const photo of list(data.photos))
+    media.push({ kind: 'image', url: object(photo)?.url });
+  media.push(...videoVariants(list(object(data.video)?.variants), 'src'));
+  return postMedia(media);
+}
+
+function embeddedXPost(data: JsonObject, legacy: JsonObject, id: string) {
+  const user =
+    object(object(object(data.core)?.user_results)?.result) ??
+    object(data.user);
+  const author =
+    string(object(user?.core)?.screen_name) ??
+    string(object(user?.legacy)?.screen_name) ??
+    string(user?.screen_name);
+  const time = isoTime(legacy.created_at);
+  const text = string(legacy.full_text) ?? string(legacy.text);
+  if (!author || !time || text === undefined) return;
+  return { author, id, time, text, ...getXMedia(data) };
+}
+
+export function extractEmbeddedXPosts(scripts: string[], id: string) {
+  const candidates: BrowserMedia[] = [];
+  const replies = new Map<string, BrowserPost>();
+  let post: BrowserPost | undefined;
+  let streams = 0;
+  for (const script of scripts) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(script);
+    } catch {
+      continue;
+    }
+    const pending = [parsed];
+    while (pending.length) {
+      const value = pending.pop();
+      if (Array.isArray(value)) {
+        for (const child of value) pending.push(child);
+        continue;
+      }
+      const data = object(value);
+      if (!data) continue;
+      const legacy = object(data.legacy) ?? data;
+      const postId = string(data.rest_id ?? legacy.id_str);
+      if (postId === id) {
+        const media = getXMedia(data);
+        for (const item of media.mediaUrls) candidates.push(item);
+        streams = Math.max(streams, media.streams);
+        post ??= embeddedXPost(data, legacy, id);
+      } else if (
+        postId &&
+        legacy.in_reply_to_status_id_str === id &&
+        !replies.has(postId)
+      ) {
+        const reply = embeddedXPost(data, legacy, postId);
+        if (reply) replies.set(postId, reply);
+      }
+      for (const child of Object.values(data)) pending.push(child);
+    }
+  }
+  const mediaUrls = postMedia(candidates).mediaUrls;
+  return { mediaUrls, streams, post, replies: [...replies.values()] };
 }
 
 export async function readSyndicatedXPost(id: string, signal: AbortSignal) {
@@ -308,22 +440,7 @@ export async function readSyndicatedXPost(id: string, signal: AbortSignal) {
           !time
         )
           return;
-        const media = list(data.mediaDetails).flatMap((entry) => {
-          const item = object(entry);
-          const variants = list(object(item?.video_info)?.variants);
-          const video = variants
-            .map(object)
-            .filter((variant) => variant?.content_type === 'video/mp4')
-            .sort(
-              (a, b) => (count(b?.bitrate) ?? 0) - (count(a?.bitrate) ?? 0),
-            )[0];
-          return [item?.media_url_https, video?.url];
-        });
-        for (const photo of list(data.photos)) media.push(object(photo)?.url);
-        const video = object(data.video);
-        for (const variant of list(video?.variants))
-          media.push(object(variant)?.src);
-        return { author, id, mediaUrls: mediaUrls(media), text, time };
+        return { author, id, ...getXMedia(data), text, time };
       },
     );
   } catch (error) {

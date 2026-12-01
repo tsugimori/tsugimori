@@ -8,9 +8,12 @@ import type { MessageRecord, Store } from '@tsugimori/storage';
 
 import { albumAttachments } from '@tsugimori/context';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
-import { randomUUID } from 'node:crypto';
-import { rm, writeFile } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+
+import {
+  mediaExtensions,
+  safeExtension,
+  writeDownloadFile,
+} from './download-file.ts';
 
 export function visual(
   attachment: Pick<
@@ -126,43 +129,22 @@ export function attachmentTool(
         throw new ToolFailure(
           'Temporary downloads require an active chat task',
         );
-      const extension = extname(attachment.name ?? '').toLowerCase();
-      const suffix = /^\.[a-z0-9]{1,10}$/.test(extension)
-        ? extension
-        : (mediaExtensions.get(contentType) ?? '');
-      const path = join(
+      const suffix =
+        safeExtension(attachment.name ?? '') ||
+        mediaExtensions.get(contentType) ||
+        '';
+      const path = await writeDownloadFile(
         await workdir(chat),
-        'attachment-' + randomUUID() + suffix,
+        'attachment-',
+        suffix,
+        bytes,
+        signal,
+        ephemeral ? temporaryFiles : undefined,
       );
-      try {
-        await writeFile(path, bytes, { flag: 'wx', mode: 0o600, signal });
-        signal.throwIfAborted();
-      } catch (error) {
-        if (!(
-          error instanceof Error &&
-          'code' in error &&
-          error.code === 'EEXIST'
-        ))
-          await rm(path, { force: true });
-        throw error;
-      }
-      if (ephemeral) temporaryFiles?.add(path);
       return { path, mime: contentType, size: bytes.byteLength };
     },
   };
 }
-
-const mediaExtensions = new Map([
-  ['application/pdf', '.pdf'],
-  ['application/x-tgsticker', '.tgs'],
-  ['audio/ogg', '.ogg'],
-  ['image/gif', '.gif'],
-  ['image/jpeg', '.jpg'],
-  ['image/png', '.png'],
-  ['image/webp', '.webp'],
-  ['video/mp4', '.mp4'],
-  ['video/webm', '.webm'],
-]);
 
 export function findAttachments(
   store: Store,

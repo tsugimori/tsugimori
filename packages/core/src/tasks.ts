@@ -45,7 +45,7 @@ import {
 } from '@tsugimori/plugin-sdk';
 import { containsMention, scheduleReplyStyle } from '@tsugimori/scheduler';
 import { createHash, randomUUID } from 'node:crypto';
-import { realpath, rm } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -78,12 +78,15 @@ import {
   rememberQuotedAttachments,
   turnAttachments,
 } from './attachments.ts';
+import { BrowserDownloads } from './browser-downloads.ts';
+import { TaskBrowserSession } from './browser-session.ts';
 import {
   contentWriteAction,
   contentWriteApproval,
   isContentWrite,
   rulesWriteAction,
 } from './content-write.ts';
+import { removeTemporaryFiles } from './download-file.ts';
 import { describeError } from './errors.ts';
 import { asksForScheduling, promisedFollowUp } from './follow-through.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
@@ -96,6 +99,7 @@ import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
 import { canTrigger } from './trigger.ts';
 import { webBrowseTool } from './web-browse.ts';
+import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
 import { prepareWorkspace } from './workspace-files.ts';
 
@@ -172,8 +176,14 @@ type Work = {
   stickerCandidates?: InboundAttachment[];
   stopExec?: Promise<void>;
   supplements: Supplements;
-  temporaryAttachments: Set<string>;
+  temporaryFiles: Set<string>;
   transientAgentRetries: number;
+  web?: {
+    browser: TaskBrowserSession;
+    downloads: BrowserDownloads;
+    lifetime: AbortController;
+    signal: AbortSignal;
+  };
 };
 
 type RunSession = {
@@ -229,6 +239,7 @@ const readOnlyTools = new Set([
   'send.progress',
   'web.fetch',
   'web.browse',
+  'web.download',
   webSearchTraceName,
   'Glob',
   'Grep',
@@ -503,7 +514,7 @@ export class Tasks {
           ? receivedAt + contextWindowMs
           : undefined,
       ),
-      temporaryAttachments: new Set(),
+      temporaryFiles: new Set(),
       acceptsSupplements: false,
       progress: { stage: 'preparing', startedAt: createdAt },
       quotedAttachments: new Map(),
@@ -892,7 +903,7 @@ export class Tasks {
         work.rerunRequested = false;
         work.stopExec = undefined;
         work.quotedAttachments.clear();
-        work.temporaryAttachments.clear();
+        work.temporaryFiles.clear();
         work.supplements.restartContext();
         work.progress.stage = 'preparing';
       }
@@ -1231,6 +1242,20 @@ export class Tasks {
     } finally {
       work.deliveredSourceRevision = undefined;
       activity.abort();
+      const cleanupFailed = (error: unknown) =>
+        log({
+          level: 'error',
+          event: 'media.cleanup_failed',
+          taskId: id,
+          error: describeError(error),
+        });
+      const web = work.web;
+      work.web = undefined;
+      if (web) {
+        web.lifetime.abort();
+        await web.browser.close();
+        await web.downloads.close().catch(cleanupFailed);
+      }
       if (!work.rerunRequested) work.supplements.closeContext();
       this.#closeProgress(work);
       if (work.stopExec) await work.stopExec;
@@ -1240,18 +1265,7 @@ export class Tasks {
         new Error('Chat task ended before queued media was delivered'),
       );
       work.queued = undefined;
-      for (const path of work.temporaryAttachments) {
-        try {
-          await rm(path, { force: true });
-        } catch (error) {
-          log({
-            level: 'error',
-            event: 'media.cleanup_failed',
-            taskId: id,
-            error: describeError(error),
-          });
-        }
-      }
+      await removeTemporaryFiles(work.temporaryFiles, cleanupFailed);
       work.acceptsSupplements = false;
     }
     return outcome;
@@ -1540,11 +1554,30 @@ export class Tasks {
       work?: Work;
     } = {},
   ) {
-    const { store, context, toolDetails, auth, memory, canManageMemory } =
-      this.#deps;
+    const {
+      store,
+      context,
+      toolDetails,
+      auth,
+      memory,
+      canManageMemory,
+      log,
+      trace,
+    } = this.#deps;
     const scheduled = work?.input.scheduled;
     const message = work?.input.message;
     const signal = work?.abort.signal;
+    if (webFetch && work && !work.web) {
+      const lifetime = new AbortController();
+      const scope = AbortSignal.any([work.abort.signal, lifetime.signal]);
+      work.web = {
+        browser: new TaskBrowserSession(scope),
+        downloads: new BrowserDownloads(scope),
+        lifetime,
+        signal: scope,
+      };
+    }
+    const web = work?.web;
     const memorySource =
       work &&
       message &&
@@ -1621,7 +1654,45 @@ export class Tasks {
         : []),
       ...(adapter.tools?.() ?? []),
       ...this.#deps.stickers.tools(adapter),
-      ...(webFetch ? [webFetchTool, webBrowseTool] : []),
+      ...(webFetch
+        ? [
+            webFetchTool,
+            webBrowseTool(web),
+            webDownloadTool({
+              workdir: (chat) => context.workdir(store.resolveChat(chat)),
+              task: web &&
+                work && {
+                  page: (url, signal) => web.downloads.get(url, signal),
+                  signal: web.signal,
+                  temporaryFiles: work.temporaryFiles,
+                },
+              observe: ({ durationMs, ok, ...attrs }) => {
+                trace.record(
+                  'web.download',
+                  {
+                    taskId: attrs.taskId,
+                    url: attrs.url,
+                    status: attrs.status ?? null,
+                    size: attrs.size ?? null,
+                    mime: attrs.mime ?? null,
+                  },
+                  durationMs,
+                  ok ? 'ok' : 'error',
+                );
+                log({
+                  level: 'debug',
+                  event: 'web.download',
+                  taskId: attrs.taskId,
+                  target: attrs.url,
+                  code: attrs.status,
+                  bytes: attrs.size,
+                  kind: attrs.mime,
+                  reasonCode: ok ? 'ok' : 'error',
+                });
+              },
+            }),
+          ]
+        : []),
       ...(sendAllowed
         ? sendTools(
             { ...this.#deps, workdir: (chat) => context.workdir(chat) },
@@ -1670,7 +1741,7 @@ export class Tasks {
             attachmentTool(
               { store, workdir: (chat) => context.workdir(chat) },
               adapter,
-              work?.temporaryAttachments,
+              work?.temporaryFiles,
               work?.quotedAttachments,
               work?.input.incognitoThreadId,
             ),
