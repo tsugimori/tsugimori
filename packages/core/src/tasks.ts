@@ -85,6 +85,7 @@ import {
   rulesWriteAction,
 } from './content-write.ts';
 import { describeError } from './errors.ts';
+import { asksForScheduling, promisedFollowUp } from './follow-through.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
@@ -1059,6 +1060,7 @@ export class Tasks {
       work.progressMessage?.stopUpdates();
       const reason = silentReason(result.text, redactor);
       const silent = reason !== undefined;
+      this.#checkFollowThrough(work, silent ? '' : result.text);
       const queued =
         work.queued?.flatMap<OutboundPart>((part) =>
           'text' in part
@@ -1777,6 +1779,47 @@ export class Tasks {
         target: `agent/${agent.id}`,
       });
       return m.compactFailed;
+    }
+  }
+
+  // Log-only: flags promised later work without a schedule, and schedules nobody asked for.
+  #checkFollowThrough(work: Work, reply: string) {
+    const { input, id } = work;
+    const message = input.message;
+    if (input.scheduled || !message) return;
+    const calls = this.#deps.store.taskToolCalls([id]);
+    const scheduled = calls.some(
+      ({ name, status }) =>
+        ['schedule.create', 'schedule.update'].includes(name) &&
+        (status === 'ok' || status === 'pending-approval'),
+    );
+    const hits: { name: string; phrase?: string }[] = [];
+    const phrase = reply ? promisedFollowUp(reply) : undefined;
+    if (phrase && !scheduled) hits.push({ name: 'promise.unbacked', phrase });
+    if (
+      calls.some(
+        ({ name, status }) => name === 'schedule.create' && status === 'ok',
+      ) &&
+      !asksForScheduling(
+        message.text,
+        message.replyTo?.text,
+        message.replyTo?.quote,
+      )
+    )
+      hits.push({ name: 'schedule.unrequested' });
+    for (const hit of hits) {
+      this.#deps.trace.record(hit.name, {
+        ...work.chat,
+        taskId: id,
+        ...(hit.phrase !== undefined && { phrase: hit.phrase }),
+      });
+      this.#deps.log({
+        level: 'info',
+        event: hit.name,
+        taskId: id,
+        ...work.chat,
+        ...(hit.phrase !== undefined && { reason: hit.phrase }),
+      });
     }
   }
 

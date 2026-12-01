@@ -13859,3 +13859,52 @@ test('long native user IDs use the same hashed memory file for tools and context
     })),
   );
 });
+
+test('turns record promised follow-ups without a schedule and unrequested schedules', async (t) => {
+  const at = Date.now() + 3_600_000;
+  const f = await fixture(t, async function* (request) {
+    const text = request.context.findLast(
+      ({ source }) => source === 'message',
+    )?.content;
+    if (text?.includes('tool')) {
+      const tool = request.tools.find(({ name }) => name === 'schedule.create');
+      assert.ok(tool);
+      await tool.run({
+        action: { kind: 'message', text: 'ping' },
+        trigger: { kind: 'once', at },
+      });
+      yield { type: 'text.final', text: '好，我晚點再提醒你。' };
+      return;
+    }
+    yield {
+      type: 'text.final',
+      text: text?.includes('promise') ? '我晚點再幫你查。' : '查好了。',
+    };
+  });
+  await f.platform.emit(inbound('owner-dm', 'Register', { chatId: 'owner' }));
+  await f.gateway.idle();
+  for (const [id, body] of [
+    ['promise', 'promise please'],
+    ['plain', 'plain question'],
+    ['scheduled', 'tool 明天提醒我'],
+    ['unasked', 'tool please'],
+  ])
+    await f.platform.emit(inbound(id!, body!));
+  await f.gateway.idle();
+  await f.trace.flush();
+  const hits = (source: string) => {
+    const task = f.store
+      .listChatTasks(chat)
+      .find(({ sourceMessageId }) => sourceMessageId === source)!;
+    return f.store
+      .taskTrace(task.id)
+      .filter(({ name }) =>
+        ['promise.unbacked', 'schedule.unrequested'].includes(name),
+      )
+      .map(({ name, attrs }) => [name, attrs.phrase]);
+  };
+  assert.deepEqual(hits('promise'), [['promise.unbacked', '我晚點再幫你查']]);
+  assert.deepEqual(hits('plain'), []);
+  assert.deepEqual(hits('scheduled'), []);
+  assert.deepEqual(hits('unasked'), [['schedule.unrequested', undefined]]);
+});
