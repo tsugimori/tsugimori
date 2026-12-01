@@ -16,7 +16,7 @@ Add an entry under `platforms` in `tsugimori.json`.
 }
 ```
 
-`id` is unique among platform instances. `enabled` defaults to `true`. Enabled entries require `tokenEnv`, which names a credential in the instance’s private store, the process environment, or workspace `.env`. `TELEGRAM_BOT_TOKEN` is a manual configuration example. The adapter defines no settings under `options`. Set the owner's numeric Telegram user ID in the top-level `owner` map or pair from a DM. [Owner configuration](../../README.md#workspace-and-conversations)
+`id` is unique among platform instances. `enabled` defaults to `true`. Enabled entries require `tokenEnv`, which names a credential in the instance’s private store and falls back to the process environment. `TELEGRAM_BOT_TOKEN` is a manual configuration example. The adapter defines no settings under `options`. Set the owner's numeric Telegram user ID in the top-level `owner` map or pair from a DM. [Owner configuration](../../README.md#workspace-and-conversations)
 
 `richMessages` defaults to `false`, which shows agent Markdown tables as bullet groups. Set it to `true` to send native tables to clients that support Telegram rich messages. Telegram clients without rich message support may show these replies as unsupported. The gateway applies changes on configuration reload.
 

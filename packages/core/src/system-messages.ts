@@ -155,7 +155,7 @@ const messages = {
       nameQuestion:
         'Instance name (used in paths and credential names where applicable)',
       lineNameQuestion:
-        'Instance name (used in the LINE webhook path and credential variable suffixes)',
+        'Instance name (used in the LINE webhook path and credential names)',
       askName: (suggested: string) =>
         `Enter the instance name, or reply ${c('default')} or ${c('-')} to use ${c(suggested)}.`,
       completeCancelled: (id: string) =>
@@ -395,7 +395,7 @@ const messages = {
       plan: '設定流程',
       nameTitle: '命名實例',
       nameQuestion: '實例名稱（用於相關路徑和憑證名稱）',
-      lineNameQuestion: '實例名稱（用於 LINE Webhook 路徑和憑證環境變數後綴）',
+      lineNameQuestion: '實例名稱（用於 LINE Webhook 路徑和憑證名稱）',
       askName: (suggested: string) =>
         `請輸入實例名稱，或回覆 ${c('default')} 或 ${c('-')} 使用 ${c(suggested)}。`,
       completeCancelled: (id: string) =>

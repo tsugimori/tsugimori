@@ -460,7 +460,7 @@ export class GuidedSetup {
     };
     const snapshot = async (candidate = false) => {
       authorize(signal);
-      const { config, env } = await loadConfig(workspace, registry);
+      const config = await loadSettings(workspace, registry);
       authorize(signal);
       let entry = candidate
         ? { ...run.draft.entry, ...staged?.entry }
@@ -473,7 +473,6 @@ export class GuidedSetup {
         };
       const ctx = await this.#checks.instance(
         entry,
-        env,
         category,
         config,
         webhook ? kind : id,
@@ -950,7 +949,7 @@ export class GuidedSetup {
         } finally {
           await staged?.dispose?.(
             saved,
-            this.#checks.context(entry, new Map()).runCommand,
+            this.#checks.context(entry).runCommand,
           );
         }
       } finally {

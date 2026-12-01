@@ -23,7 +23,6 @@ const schema: Record<string, unknown> = JSON.parse(
 ) as Record<string, unknown>;
 
 export const configFilename = 'tsugimori.json';
-export const envFilename = '.env';
 export const defaultRecordsMaxBytes = 2 * 1024 ** 3;
 
 export class ConfigError extends Error {}
@@ -97,7 +96,6 @@ export interface PluginKinds {
 
 export interface WorkspaceConfig {
   config: Config;
-  env: ReadonlyMap<string, string>;
   warnings?: readonly string[];
 }
 
@@ -208,40 +206,6 @@ function checkEntries(
   }
 }
 
-export function parseEnv(contents: string): ReadonlyMap<string, string> {
-  const values = new Map<string, string>();
-  for (const [index, line] of contents.split(/\r?\n/).entries()) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const assignment =
-      /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
-    const key = assignment?.[1];
-    const raw = assignment?.[2];
-    if (key === undefined || raw === undefined) throw envError(index);
-    const quote = raw[0];
-    if (quote === '"' || quote === "'") {
-      const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$/.exec(raw);
-      if (!quoted) throw envError(index);
-      values.set(
-        key,
-        quoted[2] ??
-          (quoted[1] ?? '').replace(/\\([nrt"\\])/g, (_, char: string) => {
-            return { n: '\n', r: '\r', t: '\t' }[char] ?? char;
-          }),
-      );
-    } else {
-      values.set(key, raw.split('#', 1)[0]?.trimEnd() ?? '');
-    }
-  }
-  return values;
-}
-
-function envError(index: number) {
-  return new ConfigError(
-    `Invalid workspace environment assignment at line ${index + 1}`,
-  );
-}
-
 export async function loadSettings(
   workspace: string,
   kinds: PluginKinds = noPluginKinds,
@@ -260,19 +224,7 @@ export async function loadConfig(
     kinds,
     (warning) => warnings.push(warning),
   );
-  let env: ReadonlyMap<string, string>;
-  try {
-    env = parseEnv(await readFile(join(workspace, envFilename), 'utf8'));
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !('code' in error) ||
-      error.code !== 'ENOENT'
-    )
-      throw error;
-    env = new Map();
-  }
-  return { config, env, warnings };
+  return { config, warnings };
 }
 
 export function configuredOwner(
@@ -316,12 +268,7 @@ export function watch(
   }
 
   const watcher = watchDirectory(workspace, (_event, filename) => {
-    if (
-      filename === null ||
-      filename === configFilename ||
-      filename === envFilename
-    )
-      schedule();
+    if (filename === null || filename === configFilename) schedule();
   });
   watcher.on('error', options.onError);
   schedule();
@@ -334,8 +281,4 @@ export function watch(
   };
 }
 
-export {
-  readWorkspaceCredentials,
-  replaceWorkspaceCredentials,
-  updateSettings,
-} from './workspace-write.ts';
+export { updateSettings } from './workspace-write.ts';

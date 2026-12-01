@@ -86,11 +86,12 @@ export async function telegramChecks(ctx: CheckContext): Promise<CheckItem[]> {
     {
       ...identity,
       status: 'fail',
-      detail: 'Set the environment variable named by tokenEnv.',
+      detail:
+        'Run guided setup or set the process environment variable named by tokenEnv.',
       localized: {
         'zh-TW': {
           title: 'Telegram 機器人權杖',
-          hint: '請設定 tokenEnv 指定的環境變數。',
+          hint: '請執行引導設定或設定 tokenEnv 指定的程序環境變數。',
         },
       },
     },

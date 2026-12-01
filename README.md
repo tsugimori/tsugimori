@@ -21,26 +21,30 @@ Build the [live admin console](plugins/web/README.md) with `corepack pnpm --filt
 
 ## Workspace and conversations
 
-| Path                            | Purpose                                                                                                                                                                      |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsugimori.json`, `.env`        | Validated JSON configuration and optional environment credentials. Plugins read saved credentials from their private home first, then consult supported environment sources. |
-| `data/tsugimori.db`             | Default SQLite database. `init` creates the directory and applies migrations.                                                                                                |
-| `AGENTS.md`                     | Workspace rules and a map of guidelines to read by task.                                                                                                                     |
-| `SOUL.md`                       | Agent identity and persona.                                                                                                                                                  |
-| `WORDING.md`                    | Writing rules for every output.                                                                                                                                              |
-| `MEMORY.md`                     | Long-term facts and preferences.                                                                                                                                             |
-| `rules/global.md`               | Optional legacy workspace rules.                                                                                                                                             |
-| `platforms/<kind>.md`           | Optional rules for the current platform.                                                                                                                                     |
-| `writing/`                      | Task-specific Markdown guidelines read on demand with `guide.read`.                                                                                                          |
-| `chats/<adapter-id>/<chat-id>/` | Per-chat working directory. It can contain `rules/*.md`, `skills/`, `.config/agents.json`, and `.config/permissions.json`. Directory names are encoded when needed.          |
-| `permissions.json`              | Optional deployment workspace file for operator grants that follow a user across chats on their adapter.                                                                     |
-| `agents/<id>/home`, `runtime/`  | Default per-agent login homes and managed runtime files.                                                                                                                     |
+| Path                            | Purpose                                                                                                                                                             |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsugimori.json`                | Validated JSON configuration.                                                                                                                                       |
+| `data/tsugimori.db`             | Default SQLite database. `init` creates the directory and applies migrations.                                                                                       |
+| `AGENTS.md`                     | Workspace rules and a map of guidelines to read by task.                                                                                                            |
+| `SOUL.md`                       | Agent identity and persona.                                                                                                                                         |
+| `WORDING.md`                    | Writing rules for every output.                                                                                                                                     |
+| `MEMORY.md`                     | Long-term facts and preferences.                                                                                                                                    |
+| `rules/global.md`               | Optional legacy workspace rules.                                                                                                                                    |
+| `platforms/<kind>.md`           | Optional rules for the current platform.                                                                                                                            |
+| `writing/`                      | Task-specific Markdown guidelines read on demand with `guide.read`.                                                                                                 |
+| `chats/<adapter-id>/<chat-id>/` | Per-chat working directory. It can contain `rules/*.md`, `skills/`, `.config/agents.json`, and `.config/permissions.json`. Directory names are encoded when needed. |
+| `permissions.json`              | Optional deployment workspace file for operator grants that follow a user across chats on their adapter.                                                            |
+| `agents/<id>/home`, `runtime/`  | Default per-agent login homes and managed runtime files.                                                                                                            |
 
 Keep the deployment workspace separate from the framework checkout. Chat rules take precedence over platform and global rules. Permissions come from the gateway. With Git available, the gateway records chat rule and skill changes under the initiating user's native ID. The `workspace.configure` agent tool can request owner approval for chat defaults for agent, model, and thinking. The gateway records approved settings in `.config/agents.json`, SQLite, and the chat's Git history when recording is enabled.
 
 For an existing workspace, stop the gateway before running `node scripts/migrate-chat-config.mjs ./ws` from the framework checkout. The script moves existing per-chat settings and permissions into each chat's `.config/` and reports any destination conflicts. After resolving a conflict, rerun the script before restarting the gateway.
 
-For workspaces upgraded from setup that wrote credentials into `.env` or used agent login profiles, stop the service and run `node scripts/migrate-credentials.mjs ./ws` as the service user from the framework checkout after installing dependencies. The script moves credentials referenced by configured instances, preserves other `.env` assignments, and promotes the active Codex and Claude profiles to their fixed home paths. It supports private homes configured outside the workspace. For a fixed login without a legacy profile, it sets the credential file to mode `0600` in place. It can be rerun. If a profile stored its credentials only in an operating-system keychain, sign in again with a supported file-backed or token method.
+Guided setup saves credentials to private credential files. Options such as `tokenEnv` name a saved credential and its process environment fallback. The saved value takes precedence when both are set. Container deployments can supply credentials in the service process environment.
+
+For workspaces that used `.env` credentials or agent login profiles, stop the service and run `node scripts/migrate-credentials.mjs ./ws` as the service user from the framework checkout after installing dependencies. The script moves credentials referenced by configured instances and promotes the active Codex and Claude profiles to their fixed home paths. It preserves unrelated assignments and deletes the legacy file if no assignments remain. If any assignments are still needed, move them to the service process environment before restarting. The gateway ignores workspace `.env` files.
+
+The migration supports private homes configured outside the workspace. For a fixed login without a legacy profile, it sets the credential file to mode `0600` in place. It can be rerun. If a profile stored its credentials only in an operating-system keychain, sign in again with a supported file-backed or token method.
 
 The deployment workspace can be a Git checkout. Use its `.gitignore` to whitelist guideline files only. The `memory.propose` tool requests linked owner approval to add, replace, or remove a bullet in `MEMORY.md`. If the workspace checkout has an `origin`, the gateway commits and pushes the approved edit. The approval result reports any Git failure, and the file edit stays in place.
 
@@ -237,7 +241,7 @@ Run `/remove <platform|agent> <id>` and confirm within 10 minutes: press **Delet
 
 Cancel an active setup for that instance before removing it. To remove the default agent, first set `defaultAgent` to another enabled agent in `tsugimori.json`. Without an explicit setting, the first enabled agent is the default. Chats whose agent override is removed fall back to the workspace default.
 
-The gateway detaches the instance without a restart. Removal keeps credentials and runtime directories that other configured instances use. It saves a SQLite snapshot, the removed settings and credential lines, and the moved directories under `data/backups/remove-<category>-<id>-<timestamp>/`. Configured homes must share the backup filesystem so removal can move them. The backup includes credentials and chat data, so keep it private. You can delete it once you are satisfied with the removal. If removal stops partway through, use the completed steps and backup path in its report to check what changed.
+The gateway detaches the instance without a restart. Removal keeps credentials and runtime directories that other configured instances use. It saves a SQLite snapshot and the removed settings under `data/backups/remove-<category>-<id>-<timestamp>/` and moves the removed instance’s directories, including its credential home, into the same backup. Configured homes must share the backup filesystem so removal can move them. The backup includes credentials and chat data, so keep it private. You can delete it once you are satisfied with the removal. If removal stops partway through, use the completed steps and backup path in its report to check what changed.
 
 ## Configuration
 
@@ -258,7 +262,7 @@ See the [JSON Schema](schema/tsugimori.schema.json) and an [example workspace](e
 | `webhooks`            | Shared webhook ingress configuration. [Webhook ingress](#webhook-ingress)                                                                                                                                  |
 | `preview`             | Omit to disable, or use `{}` to enable Quick previews with a 60-minute TTL cap. A named router defaults to `127.0.0.1:8788`. [Cloudflare configuration](plugins/tunnel-cloudflare/README.md#configuration) |
 
-The gateway watches `tsugimori.json` and `.env` and can attach or detach platforms and agents without restart. The database path and admin web server configuration take effect at startup. Give the admin web listener, named preview router, and webhook listener distinct addresses. `doctor` reports address conflicts and the gateway rejects conflicting configuration.
+The gateway watches `tsugimori.json` and can attach or detach platforms and agents without restart. The database path and admin web server configuration take effect at startup. Give the admin web listener, named preview router, and webhook listener distinct addresses. `doctor` reports address conflicts and the gateway rejects conflicting configuration.
 
 ## Webhook ingress
 
@@ -288,7 +292,7 @@ The gateway shares one loopback listener for webhook platforms. The default is `
 - **Service**. Run `corepack pnpm exec tsugimori start /absolute/path/to/workspace` in the foreground from the repository, for example under systemd with the repository as `WorkingDirectory`. Use a service user with access to the workspace and Node.js on its PATH. SIGINT or SIGTERM stops the gateway and flushes traces.
 - **Health checks**. `corepack pnpm exec tsugimori doctor [dir] [--json]` checks Node.js, the database path, Git, configured listener conflicts, and enabled plugin capabilities. It exits with status 1 on failure. Startup logs failed checks and disables affected capabilities where it can. Startup failure notices go to an owner DM when a free-push channel is available.
 - **Logs**. Capture stderr for structured gateway events, and use `/status` or the admin UI for persisted task traces and chat state.
-- **Backups**. For a file copy, stop the service first and back up the workspace, including `data/tsugimori.db` (or your configured path) and any SQLite sidecar files still present. Include configured agent homes outside the workspace. Protect the backup as it can contain chat history, `.env`, and private credential homes.
+- **Backups**. For a file copy, stop the service first and back up the workspace, including `data/tsugimori.db` (or your configured path) and any SQLite sidecar files still present. Include configured agent homes outside the workspace. Protect the backup as it can contain chat history and private credential homes.
 - **Upgrades**. Stop the service and back up the workspace, update the checkout, run `corepack pnpm install`, then run `doctor` and restart. The gateway applies SQLite migrations when it opens the database. `corepack pnpm exec tsugimori setup [dir] [--yes] [--upgrade]` prints commands for missing system packages and runs them with `--yes`. Setup also installs managed Codex releases and records their pins. Use `--upgrade` to update those pins.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development commands, or [LICENSE](LICENSE) for license terms.

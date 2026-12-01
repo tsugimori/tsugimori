@@ -32,7 +32,7 @@ export async function runSetup(
 ) {
   const checks = new EnvironmentChecks(deps, workspace);
   const snapshot = await loadConfig(workspace, registry);
-  const ctx = checks.context({ id: 'core', kind: 'core' }, snapshot.env);
+  const ctx = checks.context({ id: 'core', kind: 'core' });
   const reports = [
     ...(await checks.core(snapshot)),
     ...(await checks.features(snapshot, registry)),
@@ -76,7 +76,7 @@ export async function runSetup(
     if (!plugin?.install) {
       const items = await checks.plugin(
         plugin,
-        checks.context(agent, snapshot.env),
+        checks.context(agent),
         `agent/${agent.id}`,
         'agent',
       );
@@ -84,10 +84,7 @@ export async function runSetup(
       continue;
     }
     try {
-      const version = await plugin.install(
-        checks.context(agent, snapshot.env),
-        { upgrade },
-      );
+      const version = await plugin.install(checks.context(agent), { upgrade });
       if (!version) continue;
       if (agent.version !== version)
         await updateSettings(workspace, registry, (config) => {

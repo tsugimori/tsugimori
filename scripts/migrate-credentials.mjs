@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
   lstat,
@@ -7,17 +8,12 @@ import {
   rename,
   rm,
   unlink,
+  writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { defaultRegistry } from '../packages/cli/src/index.ts';
-import {
-  loadSettings,
-  parseEnv,
-  readWorkspaceCredentials,
-  replaceWorkspaceCredentials,
-} from '../packages/config/src/index.ts';
-import { splitCredentials } from '../packages/core/src/removal-files.ts';
+import { loadSettings } from '../packages/config/src/index.ts';
 import { credentialDirectory } from '../packages/plugin-sdk/src/credential-store.ts';
 import {
   agentHome,
@@ -137,8 +133,48 @@ async function migrateAgent(workspace, entry) {
       await rm(join(home, entry.name), { force: true, recursive: true });
 }
 
+function parseEnv(contents) {
+  const values = new Map();
+  for (const [index, line] of contents.split(/\r?\n/).entries()) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const assignment =
+      /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
+    const key = assignment?.[1];
+    const raw = assignment?.[2];
+    if (key === undefined || raw === undefined) throw envError(index);
+    const quote = raw[0];
+    if (quote === '"' || quote === "'") {
+      const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$/.exec(raw);
+      if (!quoted) throw envError(index);
+      values.set(
+        key,
+        quoted[2] ??
+          (quoted[1] ?? '').replace(/\\([nrt"\\])/g, (_, char) => {
+            return { n: '\n', r: '\r', t: '\t' }[char] ?? char;
+          }),
+      );
+    } else {
+      values.set(key, raw.split('#', 1)[0]?.trimEnd() ?? '');
+    }
+  }
+  return values;
+}
+
+function envError(index) {
+  return new Error(
+    `Invalid workspace environment assignment at line ${index + 1}`,
+  );
+}
+
+async function readLegacyEnv(path) {
+  return legacyFile(path, Infinity, (file) => file.readFile('utf8'));
+}
+
 async function migrateEnv(workspace, config, registry) {
-  const source = await readWorkspaceCredentials(workspace);
+  const path = join(workspace, '.env');
+  const source = await readLegacyEnv(path);
+  if (source === undefined) return;
   const values = parseEnv(source);
   const moved = new Set();
   const retained = new Set();
@@ -189,17 +225,32 @@ async function migrateEnv(workspace, config, registry) {
         [],
     );
   }
-  // A preview that shared a setup-written token gets an independent copy.
-  const previewToken = preview && (preview.tokenEnv ?? 'CLOUDFLARE_API_TOKEN');
-  if (previewToken && moved.has(previewToken))
-    await transfer('preview', 'cloudflare', [previewToken]);
-  const names = [...moved].filter((name) => !retained.has(name));
-  if (names.length)
-    await replaceWorkspaceCredentials(
-      workspace,
-      source,
-      splitCredentials(source, names).kept,
-    );
+  if (preview)
+    await transfer('preview', 'cloudflare', [
+      preview.tokenEnv ?? 'CLOUDFLARE_API_TOKEN',
+    ]);
+
+  const migrated = new Set([...moved].filter((name) => !retained.has(name)));
+  if (values.size && !migrated.size) return;
+  if ((await readLegacyEnv(path)) !== source)
+    throw new Error('Workspace environment file changed during migration');
+  if (values.size === migrated.size) {
+    await unlink(path);
+    return;
+  }
+  const kept = (source.match(/[^\n]*(?:\n|$)/g) ?? [])
+    .filter(
+      (line) =>
+        !migrated.has(/^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=/.exec(line)?.[1]),
+    )
+    .join('');
+  const temporary = path + '.' + randomUUID();
+  try {
+    await writeFile(temporary, kept, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 async function migrate(workspace) {

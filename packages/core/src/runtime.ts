@@ -337,7 +337,6 @@ export class Runtime {
   ) {
     const { workspace, registry } = this.#deps;
     const config = parseConfig(JSON.stringify(snapshot.config), registry);
-    const env = new Map(snapshot.env);
     if (
       this.#snapshot &&
       resolve(workspace, config.storage.path) !==
@@ -356,24 +355,10 @@ export class Runtime {
           ]),
         }
       : undefined;
-    const envChanged = !isDeepStrictEqual(env, this.#snapshot?.env);
-    const credentialsChanged = (
-      category: 'agent' | 'platform',
-      entry: PluginInstanceConfig,
-    ) => {
-      if (!envChanged) return false;
-      const names = registry
-        .forInstance(category, entry.kind)
-        ?.credentialNames?.(entry);
-      return (
-        !names ||
-        names.some((name) => env.get(name) !== this.#snapshot?.env.get(name))
-      );
-    };
     const { checks, trace } = this.#deps;
     const measure = <T>(target: string, run: () => Promise<T>) =>
       trace.span('environment.check', { target }, run);
-    const current = { config, env };
+    const current = { config };
     const reloaded =
       this.#snapshot && !isDeepStrictEqual(current, this.#snapshot);
     const reports = await measure('core', () => checks.core(current));
@@ -410,7 +395,7 @@ export class Runtime {
         checks.plugin(
           registry.forInstance(category, entry.kind),
           checks
-            .instance(entry, env, category, config)
+            .instance(entry, category, config)
             .then((context) => ({ ...context, startup: true })),
           target,
           category,
@@ -472,7 +457,6 @@ export class Runtime {
         if (
           old &&
           !refreshing('agent', entry.id) &&
-          !credentialsChanged('agent', entry) &&
           isDeepStrictEqual(old.config, entry)
         ) {
           nextAgents.set(entry.id, old);
@@ -487,7 +471,7 @@ export class Runtime {
           try {
             agent = await registry.agent(entry.kind)(
               entry,
-              await checks.instance(entry, env, 'agent'),
+              await checks.instance(entry, 'agent'),
             );
             checkIdentity(entry, agent);
             if (startup && refreshing('agent', entry.id))
@@ -509,7 +493,6 @@ export class Runtime {
         if (
           old &&
           !refreshing('platform', entry.id) &&
-          !credentialsChanged('platform', entry) &&
           isDeepStrictEqual(old.config, entry)
         ) {
           nextAdapters.set(entry.id, old);
@@ -521,7 +504,7 @@ export class Runtime {
         } else {
           if (!(await check('platform', entry))) continue;
           try {
-            const context = await checks.instance(entry, env, 'platform');
+            const context = await checks.instance(entry, 'platform');
             const mediaHost = registry.requiresMediaHost(entry.kind)
               ? platformMediaHost(context, entry)
               : undefined;
@@ -607,7 +590,6 @@ export class Runtime {
         if (
           (removal?.category !== 'agent' || removal.id !== id) &&
           (!next ||
-            credentialsChanged('agent', next) ||
             !isDeepStrictEqual(
               { ...old.config, compactAt: next.compactAt },
               next,

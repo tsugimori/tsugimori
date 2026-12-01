@@ -261,8 +261,7 @@ export class Webhooks implements WebhookIngress {
       workspace: this.#deps.workspace,
       credential: (name: string) =>
         (saved && Object.hasOwn(saved, name) ? saved[name] : undefined) ??
-        process.env[name] ??
-        snapshot.env.get(name),
+        process.env[name],
       fetch: this.#deps.fetch ?? globalThis.fetch,
     };
   }

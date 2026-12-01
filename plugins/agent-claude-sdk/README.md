@@ -33,7 +33,7 @@ Add an entry under `agents` in `tsugimori.json`.
 | `options.apiKeyEnv`     | Name of the API key variable. The implicit name is `ANTHROPIC_API_KEY` when neither credential option is set.                                                                                     |
 | `options.tokenEnv`      | Name of a Claude Code OAuth token variable. Set it explicitly for manual token authentication.                                                                                                    |
 
-Choose the credential option for your authentication method and omit the other from the example. Setup writes named credentials to `agents/<id>/home/credentials.json`. Manual credentials may come from the process environment or workspace `.env`. For browser sign-in, both credential options are set to `null` and the CLI uses `.credentials.json` in the configured home. The SDK supplies the CLI version, so a workspace `version` field does not pin Claude.
+Choose the credential option for your authentication method and omit the other from the example. Setup writes named credentials to `agents/<id>/home/credentials.json`. Named credentials fall back to the process environment when the configured name is absent from the credential store. For browser sign-in, both credential options are set to `null` and the CLI uses `.credentials.json` in the configured home. The SDK supplies the CLI version, so a workspace `version` field does not pin Claude.
 
 ## Web capabilities
 

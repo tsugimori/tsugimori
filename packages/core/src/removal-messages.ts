@@ -32,7 +32,6 @@ export function removalMessages(locale: Config['locale']) {
           ? `請先將 defaultAgent 設為其他代理，再執行移除。可選代理（${alternatives.length}）：${list(alternatives)}。`
           : '請先新增並指定另一個預設代理。'),
       detachStage: '已解除掛載並停止相關執行中的工作',
-      envStage: '已移除 .env 變數',
       failed: (step: string, backup: string | undefined, done: string[]) =>
         [
           `移除作業在「${step}」階段停止。`,
@@ -92,7 +91,6 @@ export function removalMessages(locale: Config['locale']) {
         ? `Set defaultAgent to another agent first. Choices (${alternatives.length}) · ${list(alternatives)}.`
         : 'Add another agent and set it as the default first.'),
     detachStage: 'Detached the instance and stopped affected live work',
-    envStage: 'Removed .env variables',
     failed: (step: string, backup: string | undefined, done: string[]) =>
       [
         `Removal stopped at “${step}”.`,
@@ -138,7 +136,6 @@ export function formatRemovalPlan(
     category,
     chatDefaults,
     directories,
-    env,
     id,
     keptDirectories,
     kind,
@@ -155,11 +152,10 @@ export function formatRemovalPlan(
   const lines = [
     zh ? '移除清單' : 'Removal plan',
     `${zh ? '設定項目' : 'Config entry'} (1) · ${category}s[] ${id} (${kind})`,
-    row(zh ? '移除 .env 變數' : 'Remove .env variables', env),
     row(
       zh
-        ? '僅存在程序環境（不受管理，保留原狀）'
-        : 'Process environment only (not managed, left as is)',
+        ? '程序環境變數（保留原狀）'
+        : 'Process environment variables (left as is)',
       processEnv,
     ),
     row(

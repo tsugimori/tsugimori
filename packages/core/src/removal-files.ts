@@ -1,7 +1,7 @@
 import type { Config } from '@tsugimori/config';
 import type { ChatRef } from '@tsugimori/plugin-sdk';
 
-import { configFilename, envFilename } from '@tsugimori/config';
+import { configFilename } from '@tsugimori/config';
 import { agentHome, chatConfigDirectory } from '@tsugimori/plugin-sdk';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -51,16 +51,6 @@ export async function secureDirectory(path: string) {
   if (!stat.isDirectory() || (await realpath(path)) !== path)
     throw new Error('Expected a directory without symbolic links');
   return stat;
-}
-
-export function splitCredentials(text: string, names: readonly string[]) {
-  const removed: string[] = [];
-  const kept: string[] = [];
-  for (const line of text.match(/[^\n]*(?:\n|$)/g) ?? []) {
-    const key = /^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=/.exec(line)?.[1];
-    (key && names.includes(key) ? removed : kept).push(line);
-  }
-  return { kept: kept.join(''), removed: removed.join('') };
 }
 
 function decodePathId(id: string) {
@@ -160,7 +150,6 @@ export async function agentDirectories(
     join(workspace, permissionsFilename),
     resolve(workspace, config.storage.path),
     join(workspace, configFilename),
-    join(workspace, envFilename),
     ...['data', 'chats', 'platforms', 'rules', '.git'].map((name) =>
       join(workspace, name),
     ),

@@ -61,6 +61,15 @@ test('migration transfers each configured plugin credential and retains unrelate
       provider: 'cloudflare',
       cloudflare: { tokenEnv: 'TUNNEL_TOKEN' },
     },
+    preview: {
+      named: {
+        tunnelId: '12345678-1234-1234-1234-123456789012',
+        zoneId: '0'.repeat(32),
+        domain: 'example.test',
+        accessAud: 'aud',
+        accessTeam: 'example',
+      },
+    },
   });
   const owned = new Map([
     ['BOT_TOKEN', 'fixture-telegram'],
@@ -69,6 +78,7 @@ test('migration transfers each configured plugin credential and retains unrelate
     ['ANTHROPIC_API_KEY', 'fixture-api-key'],
     ['CLAUDE_TOKEN', 'fixture-claude'],
     ['TUNNEL_TOKEN', 'fixture-tunnel'],
+    ['CLOUDFLARE_API_TOKEN', 'fixture-preview'],
   ]);
   const env = join(workspace, '.env');
   const untouched =
@@ -104,6 +114,12 @@ test('migration transfers each configured plugin credential and retains unrelate
       'cloudflare',
       'data/webhooks/cloudflare/home',
       ['TUNNEL_TOKEN'],
+    ],
+    [
+      'preview',
+      'cloudflare',
+      'data/previews/cloudflare/home',
+      ['CLOUDFLARE_API_TOKEN'],
     ],
   ];
   for (const [category, id, home, keys] of locations) {
@@ -315,7 +331,7 @@ test('migration copies a shared webhook token to an independent named preview st
     },
   });
   const env = join(workspace, '.env');
-  await writeFile(env, 'SHARED=fixture-shared\n');
+  await writeFile(env, '# Legacy configuration\nSHARED=fixture-shared\n\n');
   assert.equal(migrate(workspace).status, 0);
   const credentials = namedCredentialStore(workspace, 'webhook', 'cloudflare');
   const first = await credentials.readVersion();
@@ -326,5 +342,5 @@ test('migration copies a shared webhook token to an independent named preview st
     (await namedCredentialStore(workspace, 'preview', 'cloudflare').read())
       ?.SHARED === 'fixture-shared',
   );
-  assert.equal(await readFile(env, 'utf8'), '');
+  await assert.rejects(stat(env), { code: 'ENOENT' });
 });

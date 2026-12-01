@@ -104,11 +104,12 @@ export async function lineChecks(ctx: CheckContext): Promise<CheckItem[]> {
       title: 'LINE channel secret',
       capabilities: ['platform'],
       status: 'fail',
-      detail: 'Set the environment variable named by secretEnv.',
+      detail:
+        'Run guided setup or set the process environment variable named by secretEnv.',
       localized: {
         'zh-TW': {
           title: 'LINE 頻道密鑰',
-          hint: '請設定 secretEnv 指定的環境變數。',
+          hint: '請執行引導設定或設定 secretEnv 指定的程序環境變數。',
         },
       },
     });

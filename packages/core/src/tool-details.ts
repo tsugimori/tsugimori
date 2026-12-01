@@ -8,8 +8,6 @@ import type { Logger } from './hooks.ts';
 
 const redacted = '[redacted]';
 const sensitive = /token|secret|password|api[_-]?key|authorization/i;
-const secretEnv =
-  /credential|private[_-]?key|access[_-]?key|auth|(?:^|_)pass(?:wd)?(?:_|$)/i;
 const references = /env$/i;
 const formatOmitted = new Intl.NumberFormat('en-US');
 
@@ -82,20 +80,12 @@ function capBytes(text: string, limit: number) {
 }
 
 function serializer(
-  { config, env }: WorkspaceConfig,
+  { config }: WorkspaceConfig,
   secrets: readonly string[] = [],
 ) {
   const names = new Set<string>();
   envReferences(config, names);
-  const values = new Set([
-    ...secrets,
-    ...[...env]
-      .filter(
-        ([name]) =>
-          sensitive.test(name) || secretEnv.test(name) || names.has(name),
-      )
-      .map(([, value]) => value),
-  ]);
+  const values = new Set(secrets);
   for (const name of names) {
     const value = process.env[name];
     if (value) values.add(value);

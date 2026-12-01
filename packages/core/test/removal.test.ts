@@ -10,7 +10,7 @@ import type {
 import type { TestContext } from 'node:test';
 
 import { loadSettings } from '@tsugimori/config';
-import { credentialKey } from '@tsugimori/plugin-sdk';
+import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import {
@@ -95,7 +95,6 @@ async function workspaceFixture(
         : [],
   } satisfies PluginDefinition;
   const registry = new PluginRegistry([fake]);
-  const setupOnly = credentialKey('TELEGRAM_BOT_TOKEN', 'old');
   await writeFile(
     join(workspace, 'tsugimori.json'),
     JSON.stringify({
@@ -130,10 +129,7 @@ async function workspaceFixture(
       ],
     }),
   );
-  await writeFile(
-    join(workspace, '.env'),
-    `SHARED_TEST_TOKEN=shared-test\nWORKER_TOKEN=worker-test\n${setupOnly}=previous-test\n`,
-  );
+  await writeFile(join(workspace, '.env'), 'legacy fixture');
   const store = new SqliteStore(join(workspace, 'state.db'));
   const gateway = new Gateway({
     registry,
@@ -168,7 +164,6 @@ async function workspaceFixture(
     inbox,
     registry,
     sent,
-    setupOnly,
     stopped,
     store,
     workspace,
@@ -277,13 +272,7 @@ function seedSetup(
       leaseUntil: now + 60_000,
       status: 'pending',
       draft: {
-        entry: {
-          id,
-          kind: 'fake',
-          ...(category === 'platform' && {
-            tokenEnv: credentialKey('TELEGRAM_BOT_TOKEN', id),
-          }),
-        },
+        entry: { id, kind: 'fake' },
       },
     },
     now,
@@ -298,8 +287,14 @@ async function backupPath(workspace: string) {
 }
 
 test('chat platform removal authorizes a linked owner reply and backs up only affected data', async (t) => {
-  const { emit, inbox, registry, sent, setupOnly, stopped, store, workspace } =
+  const { emit, inbox, registry, sent, stopped, store, workspace } =
     await workspaceFixture(t);
+  await namedCredentialStore(workspace, 'platform', 'old').save({
+    SHARED_TEST_TOKEN: 'old-test',
+  });
+  await namedCredentialStore(workspace, 'platform', 'console').save({
+    SHARED_TEST_TOKEN: 'console-test',
+  });
   const old = { adapterId: 'old', chatId: 'removed-dm' };
   const kept = { adapterId: 'console', chatId: 'remaining-dm' };
   for (const ref of [old, kept]) {
@@ -338,9 +333,8 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
     [
       '移除清單',
       '設定項目 (1) · platforms[] old (fake)',
-      `移除 .env 變數 (1) · ${setupOnly}`,
-      '僅存在程序環境（不受管理，保留原狀） (1) · ONLY_PROCESS_TEST',
-      '移入備份的目錄 (1) · chats/old',
+      '程序環境變數（保留原狀） (1) · ONLY_PROCESS_TEST',
+      '移入備份的目錄 (2) · chats/old, data/platforms/old/home',
       '刪除對話 (1) · removed-dm',
       '移除擁有者設定 (1) · owner.old',
       '資料庫筆數 · approvals=0, grants=0, messages=1, chat_summaries=0, agent_sessions=1, tasks=1, schedules=1, previews=0, chat_workspace_settings=0, setup_secrets=1, unavailable_command_scopes=0, users=1, owners=0, adapter_cursors=1, pairing_codes=0, chats=1, schedule_runs=0, setup_runs=1, trace_spans=1, tool_calls=1',
@@ -385,16 +379,27 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
   assert.deepEqual([...process.env.ONLY_PROCESS_TEST!], [...'process-value']);
   assert.equal(
     await readFile(join(workspace, '.env'), 'utf8'),
-    'SHARED_TEST_TOKEN=shared-test\nWORKER_TOKEN=worker-test\n',
+    'legacy fixture',
   );
   await assert.rejects(lstat(oldDir), { code: 'ENOENT' });
 
   const backup = await backupPath(workspace);
   assert.equal((await lstat(backup)).mode & 0o777, 0o700);
-  assert.equal((await lstat(join(backup, 'removed.env'))).mode & 0o777, 0o600);
-  assert.equal(
-    await readFile(join(backup, 'removed.env'), 'utf8'),
-    `${setupOnly}=previous-test\n`,
+  await assert.rejects(lstat(join(backup, 'removed.env')), { code: 'ENOENT' });
+  assert.deepEqual(
+    JSON.parse(
+      await readFile(
+        join(backup, 'directory-2', 'home', 'credentials.json'),
+        'utf8',
+      ),
+    ),
+    { SHARED_TEST_TOKEN: 'old-test' },
+  );
+  assert.deepEqual(
+    await namedCredentialStore(workspace, 'platform', 'console').read(),
+    {
+      SHARED_TEST_TOKEN: 'console-test',
+    },
   );
   const entry = JSON.parse(await readFile(join(backup, 'entry.json'), 'utf8'));
   assert.equal(entry.entry.id, 'old');
@@ -488,8 +493,7 @@ test('agent removal clears only its routes, sessions and agent schedules', async
     [
       '移除清單',
       '設定項目 (1) · agents[] worker (codex)',
-      '移除 .env 變數 (1) · WORKER_TOKEN',
-      '僅存在程序環境（不受管理，保留原狀） (0) · —',
+      '程序環境變數（保留原狀） (0) · —',
       '移入備份的目錄 (1) · agents/custom-home',
       '保留共用目錄 (1) · runtime/codex/1.2.3',
       '工作區預設代理：否',

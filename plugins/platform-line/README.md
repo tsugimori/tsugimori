@@ -17,12 +17,12 @@ Add an entry under `platforms` in `tsugimori.json`.
 }
 ```
 
-The example shows the defaults for the optional fields. `id` must be unique among platform entries. Guided setup provides the named credentials from the instance’s private store. For manual configuration, use the process environment or workspace `.env`. Use separate credential names for multiple instances. `replyTokenTtlMs` accepts 1–60,000 milliseconds.
+The example shows the defaults for the optional fields. `id` must be unique among platform entries. The instance looks up `secretEnv` and `tokenEnv` in its private credential store first, then in the process environment. Use separate credential names for multiple instances. `replyTokenTtlMs` accepts 1–60,000 milliseconds.
 
 ## Guided setup and webhook
 
 1. Set up and verify [gateway webhook ingress](../../README.md#webhook-ingress). Create a LINE Messaging API channel, then run `/add platform line` in an owner chat. Without `--id`, setup suggests a random six-character hex instance ID.
-2. Enter the channel secret and long-lived channel access token at the secret prompts. Confirm the bot name reported by LINE. Setup saves verified credentials to `data/platforms/<id>/home/credentials.json` with the uppercase UTF-8 hex instance ID appended to the variable names.
+2. Enter the channel secret and long-lived channel access token at the secret prompts. Confirm the bot name reported by LINE. Setup saves verified credentials to `data/platforms/<id>/home/credentials.json` with the uppercase UTF-8 hex instance ID appended to the credential names.
 3. Setup gets the URL from the gateway, for example `https://hooks.example.com/line/main/`. It sets an empty LINE endpoint automatically and asks before replacing a different endpoint. Setup runs a LINE webhook test and reports the connection only if that test passes. If the test fails, see the reason and verify the endpoint in the LINE Developers Console.
 4. Enable **Use webhook** in the LINE Developers Console when prompted. To receive group and room messages, also enable **Allow bot to join group chats**. Set the owner's native user ID in `owner` by adapter ID or platform kind, or pair in a DM once the webhook is live. See [owner configuration](../../README.md#workspace-and-conversations).
 

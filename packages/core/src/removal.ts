@@ -1,16 +1,9 @@
 import type { Config } from '@tsugimori/config';
-import type { PluginInstanceConfig } from '@tsugimori/plugin-sdk';
 import type { RemovalRows, RemovalTarget, Store } from '@tsugimori/storage';
 
-import {
-  loadSettings,
-  parseEnv,
-  readWorkspaceCredentials,
-  replaceWorkspaceCredentials,
-  updateSettings,
-} from '@tsugimori/config';
+import { loadSettings, updateSettings } from '@tsugimori/config';
 import { pathId } from '@tsugimori/context';
-import { credentialKey, platformHome, SetupError } from '@tsugimori/plugin-sdk';
+import { platformHome, SetupError } from '@tsugimori/plugin-sdk';
 import { Tracer } from '@tsugimori/trace';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
@@ -24,7 +17,6 @@ import {
   displayPath,
   findChatDefaults,
   secureDirectory,
-  splitCredentials,
   statIfPresent,
 } from './removal-files.ts';
 import { removalMessages } from './removal-messages.ts';
@@ -50,7 +42,6 @@ interface ExecutionOptions extends Options {
 export interface RemovalPlan extends RemovalTarget {
   chatDefaults: string[];
   directories: { exists: boolean; path: string }[];
-  env: string[];
   keptDirectories: string[];
   kind: string;
   locale: Config['locale'];
@@ -58,12 +49,6 @@ export interface RemovalPlan extends RemovalTarget {
   processEnv: string[];
   rows: RemovalRows;
 }
-
-const setupCredentials: Record<string, readonly string[]> = {
-  'claude-sdk': ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'],
-  line: ['LINE_CHANNEL_SECRET', 'LINE_CHANNEL_ACCESS_TOKEN'],
-  telegram: ['TELEGRAM_BOT_TOKEN'],
-};
 
 const leaseMs = 60_000;
 
@@ -137,45 +122,12 @@ export class Removal {
         ),
       );
     }
-    const credentials = (
-      type: RemovalTarget['category'],
-      instance: PluginInstanceConfig,
-    ) => [
-      ...references(instance),
+    const names = new Set([
+      ...references(entry),
       ...(registry
-        .forInstance(type, instance.kind)
-        ?.credentialNames?.(instance) ?? []),
-    ];
-    const shared = new Set([
-      ...config.agents
-        .filter((item) => category !== 'agent' || item.id !== id)
-        .flatMap((item) => credentials('agent', item)),
-      ...config.platforms
-        .filter((item) => category !== 'platform' || item.id !== id)
-        .flatMap((item) => credentials('platform', item)),
-      ...(config.preview?.named
-        ? [config.preview.named.tokenEnv ?? 'CLOUDFLARE_API_TOKEN']
-        : []),
-      ...(config.webhooks
-        ? (registry
-            .webhookProvider(config.webhooks.provider)
-            ?.credentialNames?.(config.webhooks) ?? [])
-        : []),
+        .forInstance(category, entry.kind)
+        ?.credentialNames?.(entry) ?? []),
     ]);
-    const envText = await readWorkspaceCredentials(workspace);
-    const currentEnv = parseEnv(envText);
-    const names = [
-      ...new Set([
-        ...credentials(category, entry),
-        ...runs.flatMap((run) => credentials(category, run.draft.entry)),
-        ...(Object.hasOwn(setupCredentials, entry.kind)
-          ? setupCredentials[entry.kind]!
-          : []
-        ).map((prefix) => credentialKey(prefix, id)),
-      ]),
-    ]
-      .filter((name) => !shared.has(name))
-      .sort();
     const defaults =
       category === 'agent' ? await findChatDefaults(workspace, id) : [];
     const rows = store.inspectInstanceData(
@@ -217,16 +169,15 @@ export class Removal {
         exists: Boolean(stat),
       })),
       keptDirectories: paths.kept.map((path) => displayPath(workspace, path)),
-      env: names.filter((name) => currentEnv.has(name)),
-      processEnv: names.filter(
-        (name) => !currentEnv.has(name) && Object.hasOwn(process.env, name),
-      ),
+      processEnv: [...names]
+        .filter((name) => Object.hasOwn(process.env, name))
+        .sort(),
       ownerMapping:
         category === 'platform' &&
         Object.hasOwn(config.owner, id) &&
         !remainingKindOwner,
     };
-    return { config, defaults, dirs, entry, envText, plan, workspace };
+    return { config, defaults, dirs, entry, plan, workspace };
   }
 
   async execute(confirmed: RemovalPlan, options: ExecutionOptions = {}) {
@@ -285,8 +236,7 @@ export class Removal {
       try {
         await trace.flush();
         const prepared = await this.#prepare(target, { ...options, locale });
-        const { config, defaults, dirs, entry, envText, plan, workspace } =
-          prepared;
+        const { config, defaults, dirs, entry, plan, workspace } = prepared;
         if (!isDeepStrictEqual(plan, confirmed))
           throw new SetupError(m.changed);
         const removeEntry = (settings: Config) => {
@@ -326,12 +276,6 @@ export class Removal {
           backup = path;
           store.backup(join(path, 'tsugimori.db'));
           completed.push(m.saved('tsugimori.db'));
-          await writeFile(
-            join(path, 'removed.env'),
-            splitCredentials(envText, plan.env).removed,
-            { flag: 'wx', mode: 0o600 },
-          );
-          completed.push(m.saved('removed.env'));
           const owner = plan.ownerMapping
             ? { [id]: config.owner[id] }
             : undefined;
@@ -372,18 +316,6 @@ export class Removal {
           if (!isDeepStrictEqual(await loadSettings(workspace, registry), next))
             throw new SetupError(m.changed);
         };
-
-        if (plan.env.length) {
-          await stage('credentials', m.envStage, async () => {
-            await verifySettings();
-            await replaceWorkspaceCredentials(
-              workspace,
-              envText,
-              splitCredentials(envText, plan.env).kept,
-            );
-          });
-          completed.push(`${m.envStage} · ${plan.env.join(', ')}`);
-        }
 
         for (const settings of defaults) {
           const { workdir } = settings;

@@ -38,6 +38,18 @@ async function fixture(t: TestContext, config = {}) {
   return directory;
 }
 
+test('CLI init does not create a workspace environment file', async (t) => {
+  const root = await fixture(t);
+  const workspace = join(root, 'new-workspace');
+  t.mock.method(console, 'log', () => {});
+  await main(['init', workspace]);
+  assert.equal(
+    (await loadSettings(workspace)).storage.path,
+    'data/tsugimori.db',
+  );
+  await assert.rejects(readFile(join(workspace, '.env')), { code: 'ENOENT' });
+});
+
 test('CLI pair issues a 24-hour code and replaces the previous one', async (t) => {
   const workspace = await fixture(t, { storage: { path: 'state.db' } });
   const logs = t.mock.method(console, 'log', () => {});
@@ -354,11 +366,10 @@ test('doctor reports webhook ingress and the LINE endpoint check', async (t) => 
       },
     ],
   });
-  await writeFile(
-    join(workspace, '.env'),
-    'TEST_LINE_SECRET=fake-channel-secret\nTEST_LINE_TOKEN=fake-channel-token\n',
-    { mode: 0o600 },
-  );
+  await namedCredentialStore(workspace, 'platform', 'main').save({
+    TEST_LINE_SECRET: 'fake-channel-secret',
+    TEST_LINE_TOKEN: 'fake-channel-token',
+  });
   const registry = new PluginRegistry([line]);
   const deps: SetupDependencies = {
     runCommand: async () => ok,
@@ -1326,6 +1337,7 @@ for (const method of ['token', 'api-key'] as const) {
     failTest = false;
     await login('yes', true);
     assert.ok((await credentials.read())?.[key] === next);
+    await assert.rejects(readFile(join(workspace, '.env')), { code: 'ENOENT' });
   });
 }
 

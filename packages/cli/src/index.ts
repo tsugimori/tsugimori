@@ -8,7 +8,6 @@ import {
   ConfigError,
   configFilename,
   configuredOwner,
-  envFilename,
   loadConfig,
   loadSettings,
 } from '@tsugimori/config';
@@ -234,7 +233,7 @@ export async function main(
       const liveWebhook = await readGatewayWebhook(workspace);
       const items = await checks.all(snapshot, registry, liveWebhook?.status);
       await systemInstallPlan(
-        checks.context({ id: 'core', kind: 'core' }, snapshot.env),
+        checks.context({ id: 'core', kind: 'core' }),
         items,
       );
       console.log(
@@ -373,11 +372,6 @@ async function initialize(workspace: string, registry: PluginRegistry) {
   await createFile(
     join(workspace, configFilename),
     JSON.stringify(config, null, 2) + '\n',
-    0o600,
-  );
-  await createFile(
-    join(workspace, envFilename),
-    '# Workspace plugin credentials\n# TELEGRAM_BOT_TOKEN=\n',
     0o600,
   );
   const store = await openStore(
@@ -538,10 +532,7 @@ function namedPreviewFactory(
     }
     const config = snapshot?.config.web;
     const tokenName = named.tokenEnv ?? 'CLOUDFLARE_API_TOKEN';
-    const token =
-      credential?.(tokenName) ??
-      process.env[tokenName] ??
-      snapshot?.env.get(tokenName);
+    const token = credential?.(tokenName) ?? process.env[tokenName];
     const team = named.accessTeam ?? config?.accessTeam;
     const ownerEmail = named.ownerEmail ?? config?.ownerEmail;
     const ownerSub = named.ownerSub ?? config?.ownerSub;

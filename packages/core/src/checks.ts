@@ -40,15 +40,11 @@ export class EnvironmentChecks {
     this.#webhooks = webhooks;
   }
 
-  context(
-    entry: PluginInstanceConfig,
-    env: WorkspaceConfig['env'],
-    config?: Config,
-  ): CheckContext {
+  context(entry: PluginInstanceConfig, config?: Config): CheckContext {
     return {
       entry,
       workspace: this.#workspace,
-      credential: (name) => process.env[name] ?? env.get(name),
+      credential: (name) => process.env[name],
       platform: this.#deps.platform ?? process.platform,
       arch: this.#deps.arch ?? process.arch,
       fetch: this.#deps.fetch ?? globalThis.fetch,
@@ -60,12 +56,11 @@ export class EnvironmentChecks {
 
   async instance(
     entry: PluginInstanceConfig,
-    env: WorkspaceConfig['env'],
     category: 'agent' | 'platform' | 'webhook' | 'preview',
     config?: Config,
     id = entry.id,
   ): Promise<CheckContext> {
-    const ctx = this.context(entry, env, config);
+    const ctx = this.context(entry, config);
     const saved = await namedCredentialStore(
       this.#workspace,
       category,
@@ -82,7 +77,7 @@ export class EnvironmentChecks {
 
   async core(snapshot: WorkspaceConfig): Promise<CheckReport[]> {
     const major = Number(process.versions.node.split('.')[0]);
-    const ctx = this.context({ id: 'core', kind: 'core' }, snapshot.env);
+    const ctx = this.context({ id: 'core', kind: 'core' });
     const location = resolve(this.#workspace, snapshot.config.storage.path);
     const [database, git] = await Promise.all([
       databaseWritable(location),
@@ -173,7 +168,7 @@ export class EnvironmentChecks {
   }
 
   features(snapshot: WorkspaceConfig, registry: PluginRegistry) {
-    const { config, env } = snapshot;
+    const { config } = snapshot;
     const exec = config.exec?.kind ?? 'local-sandbox';
     const sandbox = registry.forFeature('exec', exec);
     const preview = registry.forFeature('preview', 'tunnel-cloudflare');
@@ -182,7 +177,7 @@ export class EnvironmentChecks {
       checks.push(
         this.plugin(
           sandbox,
-          this.context({ id: exec, kind: exec }, env),
+          this.context({ id: exec, kind: exec }),
           `exec/${exec}`,
           'exec',
         ),
@@ -197,7 +192,6 @@ export class EnvironmentChecks {
               kind: 'cloudflare',
               options: { named: config.preview.named, web: config.web },
             },
-            env,
             'preview',
           ),
           'preview/cloudflare',
@@ -255,19 +249,16 @@ export class EnvironmentChecks {
           items.push(
             ...(await this.plugin(
               registry.forInstance(category, entry.kind),
-              this.instance(
-                entry,
-                snapshot.env,
-                category,
-                snapshot.config,
-              ).then((context) => ({
-                ...context,
-                webhookIngress: {
-                  status: () => status,
-                  register: ingress.register.bind(ingress),
-                  url: ingress.url.bind(ingress),
-                },
-              })),
+              this.instance(entry, category, snapshot.config).then(
+                (context) => ({
+                  ...context,
+                  webhookIngress: {
+                    status: () => status,
+                    register: ingress.register.bind(ingress),
+                    url: ingress.url.bind(ingress),
+                  },
+                }),
+              ),
               `${category}/${entry.id}`,
               category,
             )),

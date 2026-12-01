@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 
+import { namedCredentialStore } from '../../plugin-sdk/src/index.ts';
 import { main } from '../src/index.ts';
 
 type AdapterContext = Parameters<TelegramAdapter['start']>[0];
@@ -51,6 +52,7 @@ async function fixture(
   const store = new SqliteStore(':memory:');
   const attempts: Parameters<Logger>[0][] = [];
   const sent: string[] = [];
+  const getMePaths: string[] = [];
   const notices: string[] = [];
   const spans: Parameters<SqliteStore['writeTraceSpans']>[0][number][] = [];
   const writeSpans = store.writeTraceSpans.bind(store);
@@ -76,8 +78,10 @@ async function fixture(
     },
   };
   const fetch: typeof globalThis.fetch = async (input, init) => {
-    switch (new URL(String(input)).pathname.split('/').at(-1)) {
+    const path = new URL(String(input)).pathname;
+    switch (path.split('/').at(-1)) {
       case 'getMe':
+        getMePaths.push(path);
         assert.ok(init?.signal);
         return getMe(++requests, init.signal);
       case 'getUpdates':
@@ -142,6 +146,7 @@ async function fixture(
     configure,
     deps,
     gateway,
+    getMePaths,
     notices,
     registry,
     get requests() {
@@ -190,6 +195,16 @@ function schedule(
   return row.id;
 }
 
+test('Telegram uses saved credentials ahead of the process environment', async (t) => {
+  const f = await fixture(t, identity);
+  await namedCredentialStore(f.workspace, 'platform', adapterId).save({
+    [tokenEnv]: '2:saved',
+  });
+  await writeFile(join(f.workspace, '.env'), 'invalid assignment');
+  await f.gateway.start();
+  assert.deepEqual(f.getMePaths, ['/bot2:saved/getMe']);
+});
+
 test('two Telegram startup 502s leave schedules due until the adapter recovers', async (t) => {
   const f = await fixture(t, (attempt) =>
     attempt <= 2 ? failure(502) : identity(),
@@ -213,7 +228,7 @@ test('two Telegram startup 502s leave schedules due until the adapter recovers',
   const skip = schedule(f.store, at, 'skip');
   await f.gateway.start();
 
-  assert.equal(f.requests, 1);
+  assert.deepEqual(f.getMePaths, ['/bot1:fake/getMe']);
   assert.match(
     (await f.status())!,
     /^🟡 tsugimori.*\n[\s\S]*telegram:test retrying \(attempt 1\), next retry /u,

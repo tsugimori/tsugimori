@@ -4,13 +4,7 @@ import { join } from 'node:path';
 
 import type { Config, PluginKinds } from './index.ts';
 
-import {
-  ConfigError,
-  configFilename,
-  envFilename,
-  parseConfig,
-  parseEnv,
-} from './index.ts';
+import { ConfigError, configFilename, parseConfig } from './index.ts';
 
 export async function updateSettings(
   workspace: string,
@@ -25,31 +19,6 @@ export async function updateSettings(
   const text = JSON.stringify(config, null, 2) + '\n';
   parseConfig(text, kinds);
   await replace(path, text);
-}
-
-export async function readWorkspaceCredentials(workspace: string) {
-  const path = join(workspace, envFilename);
-  try {
-    if (!(await lstat(path)).isFile())
-      throw new ConfigError('Expected a regular workspace environment file');
-    const text = await readFile(path, 'utf8');
-    parseEnv(text);
-    return text;
-  } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
-      throw error;
-    return '';
-  }
-}
-
-export async function replaceWorkspaceCredentials(
-  workspace: string,
-  previous: string,
-  next: string,
-) {
-  if ((await readWorkspaceCredentials(workspace)) !== previous)
-    throw new ConfigError('Workspace credentials changed during removal');
-  await replace(join(workspace, envFilename), next);
 }
 
 async function replace(path: string, text: string) {

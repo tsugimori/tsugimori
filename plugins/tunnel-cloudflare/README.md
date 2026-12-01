@@ -29,7 +29,7 @@ Use `"preview": {}` in `tsugimori.json` for Quick Tunnels with the default 60-mi
 - `named.zoneId`, `tunnelId`, `domain`, and `accessAud` identify the DNS zone, named tunnel, preview domain, and Access application. Replace the example values with your own.
 - `named.listen` defaults to `127.0.0.1:8788` and accepts an IPv4 loopback port from 1–65,535. Give it a distinct address from enabled admin web and webhook listeners.
 - Configure `accessTeam` and at least one of `ownerEmail` or `ownerSub`. If both identities are set, both must match. Absent team and identity fields inherit from `web` individually. The preview audience is configured explicitly.
-- `tokenEnv` defaults to `CLOUDFLARE_API_TOKEN`. Put a zone-scoped DNS Edit token in the process environment or workspace `.env`. Quick Tunnels require no configured credentials.
+- `tokenEnv` defaults to `CLOUDFLARE_API_TOKEN`. Provide a zone-scoped DNS Edit token in the named preview credential store at `data/previews/cloudflare/home/credentials.json` or in the process environment. The stored token takes precedence. Quick Tunnels require no configured credentials.
 
 ## Setup, checks, and status
 
@@ -45,7 +45,7 @@ Use `/webhook setup` in an owner chat and choose **Cloudflare Tunnel**. Enter th
 
 The tunnel must be named and remotely managed. To migrate a locally managed tunnel, open the [Cloudflare One dashboard](https://one.dash.cloudflare.com/), go to **Networks → Tunnels**, select the tunnel, and choose **Migrate**.
 
-The token needs **Account → Cloudflare Tunnel → Edit**, **Zone → DNS → Edit**, and **Zone → Zone → Read** permissions for the account and zone that host the route. Setup stores the token in `data/webhooks/cloudflare/home/credentials.json` under the configured name, which defaults to `CLOUDFLARE_API_TOKEN`. A named preview can use its own migrated credential or an environment token.
+The token needs **Account → Cloudflare Tunnel → Edit**, **Zone → DNS → Edit**, and **Zone → Zone → Read** permissions for the account and zone that host the route. Setup stores the token in `data/webhooks/cloudflare/home/credentials.json` under the configured name, which defaults to `CLOUDFLARE_API_TOKEN`. A named preview uses its own credential store and can fall back to the process environment.
 
 Setup adds a hostname rule to the shared webhook listener and creates a proxied CNAME for the tunnel. A conflicting DNS record owned by another service stays in place and blocks setup. Leave the webhook hostname publicly reachable so LINE and the gateway's probe can reach it. The public URL is derived from the hostname and saved after the probe succeeds. `/webhook check` reconciles the route again, and `tsugimori doctor` checks the token, tunnel, rule, and DNS record.
 

@@ -21,6 +21,7 @@ import type { ScheduleRecord } from '@tsugimori/storage';
 import { Auth } from '@tsugimori/auth';
 import {
   isStableInstruction,
+  namedCredentialStore,
   renderContextLine,
   SendFailure,
 } from '@tsugimori/plugin-sdk';
@@ -158,12 +159,12 @@ async function fixture(
     agentSettings?(id: string): AgentConnector['settings'];
     compact?: AgentConnector['compact'];
     context?: Config['context'];
+    credentials?: Record<string, string>;
     describeDefaults?: AgentConnector['describeDefaults'];
     describeQuota?: AgentConnector['describeQuota'];
     describeSession?: AgentConnector['describeSession'];
     downloadAttachment?: PlatformAdapter['downloadAttachment'];
     durable?: boolean;
-    envFixture?: string;
     imageLimits?: ImageLimits;
     listModels?: AgentConnector['listModels'];
     locale?: 'en' | 'zh-TW';
@@ -344,8 +345,10 @@ async function fixture(
     }
   });
   await configure(enableAgent);
-  if (options.envFixture)
-    await writeFile(join(workspace, '.env'), options.envFixture);
+  if (options.credentials)
+    await namedCredentialStore(workspace, 'agent', 'test').save(
+      options.credentials,
+    );
   await gateway.start();
   return {
     gateway,
@@ -7899,7 +7902,7 @@ test('a Telegram owner reply carries repliesToYou without a mention', async (t) 
 });
 
 test('records and redacts framework and external tool details without changing agent history', async (t) => {
-  const envValue = 'fixture workspace phrase';
+  const savedValue = 'fixture saved phrase';
   const processValue = 'fixture process phrase';
   const previous = process.env.FIXTURE_TOOL_ENV;
   process.env.FIXTURE_TOOL_ENV = processValue;
@@ -7908,7 +7911,7 @@ test('records and redacts framework and external tool details without changing a
     else process.env.FIXTURE_TOOL_ENV = previous;
   });
   const secrets = [
-    envValue,
+    savedValue,
     processValue,
     'exampleBearer123',
     'sk-fixture-token',
@@ -7921,7 +7924,7 @@ test('records and redacts framework and external tool details without changing a
     'nested value',
   ];
   const original = {
-    note: `${envValue}; ${processValue}; Bearer exampleBearer123; sk-fixture-token; ghp_fixturetoken; xoxb-fixture; host console.example.test; eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl; key=${secrets[7]}; secret=${secrets[8]}`,
+    note: `${savedValue}; ${processValue}; Bearer exampleBearer123; sk-fixture-token; ghp_fixturetoken; xoxb-fixture; host console.example.test; eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl; key=${secrets[7]}; secret=${secrets[8]}`,
     apiKey: 'named value',
     nested: { PASSWORD: 'nested value' },
   };
@@ -7945,7 +7948,7 @@ test('records and redacts framework and external tool details without changing a
       yield {
         type: 'tool.input',
         callId: 'native-1',
-        args: { authorization: 'named value', data: envValue },
+        args: { authorization: 'named value', data: savedValue },
       };
       yield {
         type: 'tool.finished',
@@ -7962,8 +7965,7 @@ test('records and redacts framework and external tool details without changing a
     },
     true,
     {
-      envFixture: `FIXTURE_PASSWORD="${envValue}"
-`,
+      credentials: { FIXTURE_PASSWORD: savedValue },
       web: { toolDetails: { maxChars: 200 } },
       agentOptions: { customEnv: 'FIXTURE_TOOL_ENV' },
       plugins: [
@@ -8128,7 +8130,7 @@ test('redacts web search results before capping their stored size', async (t) =>
       yield { type: 'text.final', text: 'finished' };
     },
     true,
-    { envFixture: `FIXTURE_PASSWORD="${fixtureSecret}"\n` },
+    { credentials: { FIXTURE_PASSWORD: fixtureSecret } },
   );
   await f.platform.emit(inbound('web-search', 'Search'));
   await f.gateway.idle();

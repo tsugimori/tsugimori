@@ -6,9 +6,9 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import {
+  loadConfig,
   noPluginKinds,
   parseConfig,
-  parseEnv,
   watch,
   webhookListen,
 } from '../src/index.ts';
@@ -194,21 +194,12 @@ test('Codex async compaction is a boolean opt-in', () => {
   assert.throws(() => options({ asyncCompaction: 'true' }), /asyncCompaction/);
 });
 
-test('parses shell-style assignments without evaluating them or leaking errors', () => {
-  const values = parseEnv(
-    '# comment\nexport A="one # two" # comment\nB=plain#comment\nC=\'literal\\n\'\nD="one\\ntwo"\nE=$A\n',
-  );
-  assert.deepEqual(
-    [...values],
-    [
-      ['A', 'one # two'],
-      ['B', 'plain'],
-      ['C', 'literal\\n'],
-      ['D', 'one\ntwo'],
-      ['E', '$A'],
-    ],
-  );
-  assert.throws(() => parseEnv('invalid assignment'), /line 1/);
+test('loads workspace settings even when a stray .env contains invalid assignments', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'tsugimori-config-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'tsugimori.json'), '{"locale":"en"}');
+  await writeFile(join(root, '.env'), 'invalid assignment');
+  assert.equal((await loadConfig(root)).config.locale, 'en');
 });
 
 test(
