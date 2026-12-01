@@ -4286,7 +4286,7 @@ test(
         'Reading',
         'Finishing',
       ])
-        assert.deepEqual(await progress.run({ text }), { messageId: 'bot-1' });
+        assert.deepEqual(await progress.run({ text }), { queued: true });
       await edited.promise;
       await progress.run({ text: 'Finishing' });
       yield { type: 'text.final', text: 'Answer' };
@@ -4542,10 +4542,17 @@ test(
     const respond = Promise.withResolvers<void>();
     const deleted: string[] = [];
     const f = await fixture(t, async function* (request) {
-      await request.tools
-        .find(({ name }) => name === 'send.progress')!
-        .run({ text: 'Working' });
-      assert.fail('the stopped tool should not receive the late receipt');
+      assert.deepEqual(
+        await request.tools
+          .find(({ name }) => name === 'send.progress')!
+          .run({ text: 'Working' }),
+        { queued: true },
+      );
+      await new Promise<void>((resolve) =>
+        request.signal.addEventListener('abort', () => resolve(), {
+          once: true,
+        }),
+      );
     });
     const { platform } = f.platform;
     const send = platform.send.bind(platform);

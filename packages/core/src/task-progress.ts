@@ -49,12 +49,16 @@ export class TaskProgress {
     this.#signal = AbortSignal.any([signal, session, this.#updates.signal]);
   }
 
+  // Returns at once; the send and later edits run in the background so
+  // progress never delays the agent.
   async update(text: string, signal: AbortSignal) {
     signal.throwIfAborted();
     if (this.#signal.aborted) return { skipped: true };
-    const waiting = AbortSignal.any([this.#signal, signal]);
     if (!this.#first) {
-      const deadline = AbortSignal.any([waiting, AbortSignal.timeout(10_000)]);
+      const deadline = AbortSignal.any([
+        this.#signal,
+        AbortSignal.timeout(10_000),
+      ]);
       this.#first = this.#deps.outbound
         .sendProgress(
           this.#adapter,
@@ -66,15 +70,19 @@ export class TaskProgress {
           if (!this.#closed) this.#setText(text, targets[0]!.messageId);
           return targets;
         });
-      void this.#first.catch(() => {});
-      const [target] = await untilAborted(deadline, () => this.#first!);
-      return { messageId: target!.messageId };
+      void this.#first.catch(() => {
+        if (!this.#signal.aborted) this.#warn('outbound.progress_send_failed');
+      });
+      return { queued: true };
     }
-    const [target] = await untilAborted(waiting, () => this.#first!);
-    if (this.#signal.aborted) return { skipped: true };
     this.#pending = text;
-    this.#scheduleEdit(target!);
-    return { messageId: target!.messageId };
+    void this.#first.then(
+      ([target]) => {
+        if (!this.#signal.aborted) this.#scheduleEdit(target!);
+      },
+      () => {},
+    );
+    return { queued: true };
   }
 
   #scheduleEdit(target: MessageTarget) {

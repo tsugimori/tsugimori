@@ -160,7 +160,14 @@ export function sendTools(
     tools.push({
       name: 'send.progress',
       description:
-        'Show or update one status message for long work. It is removed automatically when the task finishes. Do not use it for the answer.',
+        'Show or update one short status line during long work (several tool calls or slow commands). ' +
+        'Each update states what you found so far and what you do next, with concrete names, sites or numbers, ' +
+        'e.g. "Found the hololive Dreams announcement (11/28), reading it now…" or ' +
+        '"The announcement has no time, checking the official X account…". ' +
+        "Write it in the user's language. Update only when you reach a new step, not on every tool call. " +
+        'Never send empty statuses such as "working" or "preparing"; skip it for quick answers. ' +
+        'Call it together with your other tool calls so it does not cost an extra round. ' +
+        'It is removed automatically when the task finishes. Do not use it for the answer.',
       schema: properties({ text: { ...string, maxLength: 160 } }, ['text']),
       run: (args, task) => {
         const text = (args as { text: string }).text
