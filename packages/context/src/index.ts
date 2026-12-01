@@ -119,7 +119,7 @@ export const teamsMentionBlock: ContextBlock = {
   source: 'system',
   trust: 'trusted',
   content:
-    "To mention someone on Teams, write [Name](teams://user?id=ID) with the person's sender id. Plain @Name text does not notify them. Mention people only when they need to see the message.",
+    'To tag (mention) someone on Teams, write a Markdown link to teams://user?id= followed by the sender id from their message, for example [Ann](teams://user?id=8:live:ann). This link is the only way to tag; plain @Name text and <at> tags do not notify anyone. Tag people only when they need to see the message.',
 };
 
 function sanitizeBotName(name = '') {
