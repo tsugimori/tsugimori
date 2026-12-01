@@ -2,7 +2,7 @@ import type { AssembledEntry } from '@tsugimori/context';
 import type { TaskExecution } from '@tsugimori/plugin-sdk';
 import type { TaskRecord } from '@tsugimori/storage';
 
-import { guidelineFileBlock } from '@tsugimori/context';
+import { authorizationBlock, guidelineFileBlock } from '@tsugimori/context';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -94,19 +94,21 @@ test('reconstructs rules from Git and deduplicated dirty snapshots', async (t) =
     ),
     entries.map(({ block }) => block.content),
   );
-  const telegram = await reconstructContext(store, workspace, task, {
+  const system = await reconstructContext(store, workspace, task, {
     ...record,
     refs: {
       ...record.refs,
       order: [
+        { kind: 'system', name: 'authorization' },
         { kind: 'system', name: 'telegram-tables-bullets' },
         { kind: 'system', name: 'telegram-tables-rich' },
       ],
     },
   });
   assert.deepEqual(
-    telegram.map(({ text }) => text),
+    system.map(({ text }) => text),
     [
+      authorizationBlock.content,
       'Telegram shows Markdown tables as bullet lists; prefer short lists or sections over tables.',
       'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.',
     ],

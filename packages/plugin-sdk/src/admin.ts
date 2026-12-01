@@ -203,6 +203,7 @@ export type TaskContextRef =
   | {
       kind: 'system';
       name:
+        | 'authorization'
         | 'guidelines'
         | 'private-guidelines'
         | 'schedule-style'

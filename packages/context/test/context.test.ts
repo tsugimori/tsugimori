@@ -17,8 +17,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
+  authorizationBlock,
   ContextAssembler,
   guidelineBlock,
+  privateGuidelineBlock,
   teamsMentionBlock,
 } from '../src/index.ts';
 
@@ -98,9 +100,19 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
     blocks[0]!.content,
     /answer exactly `NO_REPLY: <short reason>` \(one line, no other text\)\.$/,
   );
+  assert.deepEqual(blocks[1], {
+    scope: 'stable',
+    source: 'system',
+    trust: 'trusted',
+    content: authorizationBlock.content,
+  });
+  assert.match(
+    renderStableInstructions(blocks),
+    /approval is pending, tell the requester it is waiting for the owner’s approval/,
+  );
   assert.deepEqual(
     blocks
-      .slice(1)
+      .slice(2)
       .map(({ trust, source, content }) => [source, trust, content]),
     [
       ['rule', 'trusted', '--- AGENTS.md ---\nworkspace rules'],
@@ -186,6 +198,7 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
     ),
     [
       guidelineBlock.content,
+      authorizationBlock.content,
       '--- SOUL.md ---\npersona',
       '--- MEMORY.md ---\nmemory',
       '--- rules/global.md ---\nglobal',
@@ -213,7 +226,7 @@ test('uses a single quoted platform identity line with bounded names', async (t)
   };
   const displayName = '日太"\\' + '😀'.repeat(60);
   const username = '@' + 'u'.repeat(64);
-  const [, line] = await context.assemble({
+  const [, , line] = await context.assemble({
     ...resumed,
     botIdentity: {
       displayName: ' \n日\x00太\u202E"\\\u2028' + '😀'.repeat(100),
@@ -226,12 +239,19 @@ test('uses a single quoted platform identity line with bounded names', async (t)
     trust: 'trusted',
     content: `On this platform you are ${JSON.stringify(displayName)} (${JSON.stringify(username)}). A mention of this name or a reply to your message refers to you.`,
   });
-  assert.deepEqual(await context.assemble(resumed), [guidelineBlock]);
+  assert.deepEqual(await context.assemble(resumed), [
+    guidelineBlock,
+    authorizationBlock,
+  ]);
   assert.deepEqual(
     await context.assemble({ ...resumed, botIdentity: { username: '\n' } }),
-    [guidelineBlock],
+    [guidelineBlock, authorizationBlock],
   );
-  const [, teamsName, teamsMentions] = await context.assemble({
+  assert.deepEqual(await context.assemble({ ...resumed, incognitoId: 1 }), [
+    privateGuidelineBlock,
+    authorizationBlock,
+  ]);
+  const [, , teamsName, teamsMentions] = await context.assemble({
     ...resumed,
     kind: 'teams-personal',
     botIdentity: { id: '8:live:bot', displayName: '日太 二世' },
@@ -267,15 +287,16 @@ test('includes the current Telegram table capability next to system guidance, in
       ({ content }) => content,
     );
   assert.equal(
-    (await content({}))[1],
+    (await content({}))[2],
     'Telegram shows Markdown tables as bullet lists; prefer short lists or sections over tables.',
   );
   assert.equal(
-    (await content({ richText: true }))[1],
+    (await content({ richText: true }))[2],
     'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.',
   );
   assert.deepEqual(await content({ richText: true, afterSeq: 1 }), [
     guidelineBlock.content,
+    authorizationBlock.content,
     'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.',
   ]);
   assert.ok(

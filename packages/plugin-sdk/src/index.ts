@@ -199,7 +199,7 @@ export type ApprovalReaction = 'pending' | 'approved' | 'denied' | 'expired';
 export const pendingApprovalResult = {
   pending: true,
   instruction:
-    'The framework handles pending approval feedback. Do not mention the pending approval in your reply.',
+    'Tell the requester that approval is pending. Use the approver named in the summary when available.',
 } as const;
 
 export interface ChatMigration {

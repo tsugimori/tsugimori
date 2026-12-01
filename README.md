@@ -25,7 +25,7 @@ Build the [live admin console](plugins/web/README.md) with `corepack pnpm --filt
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tsugimori.json`                | Validated JSON configuration.                                                                                                                                       |
 | `data/tsugimori.db`             | Default SQLite database. `init` creates the directory and applies migrations.                                                                                       |
-| `AGENTS.md`                     | Workspace rules and a map of guidelines to read by task.                                                                                                            |
+| `AGENTS.md`                     | Workspace-specific habits, tone, and a map of guidelines to read by task.                                                                                           |
 | `SOUL.md`                       | Agent identity and persona.                                                                                                                                         |
 | `WORDING.md`                    | Writing rules for every output.                                                                                                                                     |
 | `MEMORY.md`                     | Long-term facts and preferences.                                                                                                                                    |
@@ -87,6 +87,8 @@ Native search runs at OpenAI for Codex and Anthropic for Claude. Codex uses its 
 `web.fetch` makes an HTTP or HTTPS GET from the gateway, rejects URL credentials and non-public IP addresses, and validates DNS at every hop before connecting directly to a vetted address. It allows three redirects and has a 10-second deadline, a 512 KiB body limit, and a 12,000-character text limit. It extracts text from HTML and includes up to 512 characters of the page title when present. It returns plain text, JSON, and XML as text. Other media types and encoded bodies return metadata only. Results include the final URL, HTTP status, content type, and truncation flag. The title and page text are marked as untrusted external content.
 
 ### Context and summaries
+
+The framework adds trusted authorization guidance to each chat task, including scheduled agent tasks. It uses the platform's configured or paired owner and the sender's effective operator grants to explain who can authorize actions. Tools that need gateway approval send the approval card and report when a request is pending. Keep `AGENTS.md` focused on workspace-specific habits and tone.
 
 A fresh session receives rules, any usable rolling summary, and recent raw messages. `context.recentMessages` defaults to 30. With summaries enabled and an applicable summary cursor, a fresh session can receive up to `recentMessages + 40` raw messages after that cursor, including when the summary text is still empty. Without an applicable cursor, the base limit applies. The database keeps raw messages without a retention limit.
 

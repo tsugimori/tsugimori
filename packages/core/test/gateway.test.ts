@@ -5877,7 +5877,7 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
         summary:
           "I'll check whether this can be scheduled; it takes effect once confirmed.",
         instruction:
-          'The framework handles pending approval feedback. Do not mention the pending approval in your reply.',
+          'Tell the requester that approval is pending. Use the approver named in the summary when available.',
       });
       assert.deepEqual(
         f.platform.sent.slice(1).map(({ text }) => text),
@@ -6941,7 +6941,7 @@ test(
     assert.equal(pending.status, 'pending_approval');
     assert.match(
       pending.instruction,
-      /framework handles pending approval feedback.*Do not mention/,
+      /Tell the requester that approval is pending/,
     );
     assert.match(pending.ref, /^[a-f0-9]{6}$/);
     assert.match(pending.summary, /^已送出，等待管理員同意/);
@@ -11170,14 +11170,14 @@ test(
     const at = now + 60_000;
     t.mock.method(Date, 'now', () => now);
     const trigger = { kind: 'interval', at, minutes: 30 } as const;
-    const scheduled: ContextBlock[] = [];
+    const scheduled: (readonly ContextBlock[])[] = [];
     const f = await fixture(t, async function* (request) {
       const message = request.context
         .filter(({ source }) => source === 'message')
         .at(-1);
       if (!message) return;
       if (message.content.startsWith('[Scheduled task]')) {
-        scheduled.push(message);
+        scheduled.push(request.context);
         yield { type: 'text.final', text: 'Scheduled reply' };
       } else if (message.content.startsWith('edit ')) {
         const id = message.content.slice('edit '.length);
@@ -11259,8 +11259,24 @@ test(
     t.mock.timers.tick(1_000);
     await until(t, () => scheduled.length > 0);
     await f.gateway.idle();
+    assert.ok(
+      scheduled[0]?.some(
+        ({ content, scope, source, trust }) =>
+          scope === 'stable' &&
+          source === 'system' &&
+          trust === 'trusted' &&
+          content.includes(
+            'An approved scheduled task may run within its approved scope.',
+          ),
+      ),
+    );
     assert.deepEqual(
-      scheduled.map(({ content, trust }) => ({ content, trust })),
+      scheduled.map((context) => {
+        const { content, trust } = context
+          .filter(({ source }) => source === 'message')
+          .at(-1)!;
+        return { content, trust };
+      }),
       [
         {
           content: `[Scheduled task] Replacement for ${second.id}`,

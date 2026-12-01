@@ -7,6 +7,7 @@ import type {
 import type { Store, TaskRecord } from '@tsugimori/storage';
 
 import {
+  authorizationBlock,
   guidelineBlock,
   guidelineFileBlock,
   messageAlbumLookup,
@@ -117,6 +118,10 @@ export async function reconstructContext(
     switch (entry.kind) {
       case 'system': {
         const system = {
+          authorization: {
+            title: 'Authorization guidelines',
+            text: authorizationBlock.content,
+          },
           guidelines: {
             title: 'System guidelines',
             text: guidelineBlock.content,
