@@ -436,8 +436,8 @@ export class Gateway {
     });
     this.#scheduler = new Scheduler({
       store,
-      approve: (task, request, change, pendingSummary) =>
-        this.#tasks.approveSchedule(task, request, change, pendingSummary),
+      approve: (task, request, change) =>
+        this.#tasks.approveSchedule(task, request, change),
       operatorGrant: (chat, userId, grantId) =>
         this.#operators.grant(chat, userId, 'schedules', grantId),
       supportsApprovalButtons: (chat) =>
@@ -2105,7 +2105,7 @@ export class Gateway {
       await this.#notifyApproval(adapter, source, text, message);
       return;
     }
-    if (result.live && (reacted || !source.sourceChatId)) return;
+    if (approved && result.live && (reacted || !source.sourceChatId)) return;
     const continuation = record.continuation;
     let text = approved ? m.interrupted : m.denied;
     if (continuation?.kind === 'schedule') {
@@ -2140,7 +2140,14 @@ export class Gateway {
         });
       }
     }
-    await this.#notifyApproval(adapter, source, text);
+    await this.#notifyApproval(
+      adapter,
+      source,
+      text,
+      !approved && (adapter.capabilities.outboundPush ?? 'free') !== 'free'
+        ? message
+        : undefined,
+    );
   }
 
   async #notifyApproval(
@@ -2149,11 +2156,18 @@ export class Gateway {
     text: string,
     responseTo?: InboundMessage,
   ) {
+    const { store, log } = this.#deps;
+    const chat = store.resolveChat(source);
+    if (
+      responseTo &&
+      store.resolveChat({ ...chat, chatId: conversationId(responseTo) })
+        .chatId !== chat.chatId
+    )
+      responseTo = undefined;
     if (!responseTo && (adapter.capabilities.outboundPush ?? 'free') !== 'free')
       return;
-    const { store, log } = this.#deps;
     const message = store.getMessage(
-      store.resolveChat(source),
+      chat,
       source.sourceMessageId,
       source.sourceChatId ?? '',
       false,

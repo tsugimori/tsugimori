@@ -16,7 +16,9 @@ import {
   scheduleMentionAudience,
   scheduleTime,
 } from '@tsugimori/scheduler';
+import { basename, isAbsolute, relative, sep } from 'node:path';
 
+import { chatDirectory } from './content-write.ts';
 import { conversationId } from './outbound.ts';
 
 const catalogs = {
@@ -27,9 +29,10 @@ const catalogs = {
       deny: 'Deny',
     },
     outcomes: {
-      denied: "This request won't go ahead this time.",
+      denied:
+        'Not going ahead this time — feel free to adjust it and ask me again.',
       expired:
-        "This request couldn't go ahead this time. You can ask again if needed.",
+        "No confirmation came, so I've cancelled it — just ask again if you still need it.",
       completed: 'The action is complete.',
       continuing: 'The request is moving ahead.',
       failed: 'The action could not be completed.',
@@ -43,9 +46,9 @@ const catalogs = {
       scheduleUpdated: (ref: string, timing?: string) =>
         `Schedule #${ref} was updated.${timing ? ` It runs ${timing}.` : ''}`,
       scheduleDenied: (ref: string) =>
-        `Schedule #${ref} won't be added this time.`,
+        `Schedule #${ref} won't be added this time — feel free to adjust it and ask me again.`,
       scheduleExpired: (ref: string) =>
-        `Schedule #${ref} couldn't be added this time. You can ask again if needed.`,
+        `No confirmation came for schedule #${ref}, so I've cancelled it — just ask again if you still need it.`,
       scheduleFailed: (ref: string) => `Schedule #${ref} could not be saved.`,
     },
     decisions: {
@@ -54,6 +57,8 @@ const catalogs = {
       expired: '⌛ Expired',
     },
     expired: 'Expired',
+    pendingReply:
+      "Got it — this needs a quick confirmation first. I've sent it on and it'll take effect once confirmed; I'll let you know.",
     pending: 'The requested action will go ahead once confirmed.',
     memoryPending: 'The memory will be updated once confirmed.',
     rulesPending: 'The chat rules or skills will be updated once confirmed.',
@@ -118,8 +123,8 @@ const catalogs = {
       expired: '⌛ 已逾時',
     },
     outcomes: {
-      denied: '這次先不處理這項請求。',
-      expired: '這項請求這次沒能處理，需要的話可以再提一次。',
+      denied: '這次先不處理喔，有需要的話可以調整一下再跟我說～',
+      expired: '這個一直沒等到確認，先幫你取消了，需要的話再跟我說一次就好',
       completed: '已完成這項操作。',
       continuing: '會接著處理這項請求。',
       failed: '未能完成這項操作。',
@@ -130,12 +135,15 @@ const catalogs = {
         `已建立排程 #${ref}${timing ? `，${timing}` : ''}。`,
       scheduleUpdated: (ref: string, timing?: string) =>
         `已更新排程 #${ref}${timing ? `，${timing}` : ''}。`,
-      scheduleDenied: (ref: string) => `排程 #${ref} 這次先不排入。`,
+      scheduleDenied: (ref: string) =>
+        `排程 #${ref} 這次先不排入喔，有需要的話可以調整一下再跟我說～`,
       scheduleExpired: (ref: string) =>
-        `排程 #${ref} 這次沒能排入，需要的話可以再提一次。`,
+        `排程 #${ref} 一直沒等到確認，先幫你取消了，需要的話再跟我說一次就好`,
       scheduleFailed: (ref: string) => `未能儲存排程 #${ref}。`,
     },
     expired: '已逾時',
+    pendingReply:
+      '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
     pending: '確認後會處理這項請求。',
     memoryPending: '確認後會更新記憶。',
     rulesPending: '確認後會更新聊天室規則或技能。',
@@ -209,6 +217,17 @@ function withoutPings(text: string) {
     .replace(/[\r\n\u2028\u2029]+/g, ' ');
 }
 
+function approvalPath(path: string, workdir: string, workspace: string) {
+  if (isAbsolute(path)) {
+    for (const root of [workdir, workspace]) {
+      const child = relative(root, path);
+      if (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child))
+        return child || '.';
+    }
+  }
+  return basename(path);
+}
+
 export function approvalPrompt({
   chat,
   hideScheduleDestination = false,
@@ -220,6 +239,7 @@ export function approvalPrompt({
   schedule,
   store,
   useButtons,
+  workspace,
 }: {
   chat: ChatRef;
   hideScheduleDestination?: boolean;
@@ -231,6 +251,7 @@ export function approvalPrompt({
   schedule?: ScheduleApprovalRequest;
   store: Store;
   useButtons: boolean;
+  workspace: string;
 }): { entities: TextEntity[]; pre?: TextRange; text: string } {
   const m = approvalMessages(locale);
   const entities: TextEntity[] = [];
@@ -249,6 +270,9 @@ export function approvalPrompt({
   };
   if (!schedule) {
     const { action, description, resource } = request;
+    const workdir = chatDirectory(workspace, chat);
+    const displayPath = (path: string) =>
+      approvalPath(path, workdir, workspace);
     const target = resource.type === 'chat' ? resource : chat;
     const title = Object.hasOwn(m.actions, action)
       ? m.actions[action as keyof typeof m.actions]
@@ -264,13 +288,15 @@ export function approvalPrompt({
         field(m.title, title),
         field(m.chat, withoutPings(scheduleChatName(store, target, locale))),
         ...(resource.type === 'path'
-          ? [field(m.path, withoutPings(resource.path))]
+          ? [field(m.path, withoutPings(displayPath(resource.path)))]
           : []),
         ...(resource.type === 'global' ? [m.globalScope] : []),
         ...(reference ? [field(m.reference, reference)] : []),
         ...(useButtons ? [] : [m.reply]),
       ],
-      description,
+      typeof description === 'function'
+        ? description(displayPath)
+        : description,
     );
   }
 

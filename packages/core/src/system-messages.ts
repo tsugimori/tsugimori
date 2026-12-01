@@ -199,7 +199,6 @@ const messages = {
         'Submit setup credentials only in the bot’s direct message.',
       ownerStep: 'This setup step requires the owner.',
       setupCannotStage: 'This plugin cannot prepare these settings for saving.',
-      setupPending: 'The setup will be saved once confirmed.',
       approveSetup: (id: string, steps: string) =>
         `Approve saving setup for ${id}?\nSteps: ${steps}`,
       approveAccount: (account: string) => `Account: ${account}`,
@@ -213,9 +212,6 @@ const messages = {
       declineSave: 'Decline',
       setupApproved: 'Setup save approved.',
       setupDeclined: 'The owner declined to save this setup.',
-      setupNotSaved: 'The setup won’t be saved this time.',
-      setupExpired:
-        'The setup could not be saved this time. Run setup again to sign in.',
       changedOwner: 'The platform or its owner changed during setup.',
       alreadyRunning:
         'A guided setup is already running. Finish it or send /cancel in that chat.',
@@ -432,7 +428,6 @@ const messages = {
       useDirectMessage: '請在機器人的私訊中提交設定憑證。',
       ownerStep: '此設定步驟需要由主人執行。',
       setupCannotStage: '此外掛無法準備儲存這項設定。',
-      setupPending: '確認後會儲存設定。',
       approveSetup: (id: string, steps: string) =>
         `要核准儲存 ${id} 的設定嗎？\n步驟：${steps}`,
       approveAccount: (account: string) => `帳號：${account}`,
@@ -445,8 +440,6 @@ const messages = {
       declineSave: '拒絕',
       setupApproved: '已核准儲存設定。',
       setupDeclined: '主人拒絕儲存這項設定。',
-      setupNotSaved: '這次先不儲存這項設定。',
-      setupExpired: '這次沒能儲存設定。請重新執行設定以登入。',
       changedOwner: '設定期間，平台或主人身分已變更。',
       alreadyRunning:
         '已有設定流程進行中。請完成設定，或在原聊天室傳 /cancel。',

@@ -74,7 +74,6 @@ interface SchedulerDependencies {
     task: ToolContext,
     request: ScheduleApprovalRequest,
     change: ScheduleChange,
-    pendingSummary: () => string,
   ): Promise<ScheduleApproval | undefined>;
   attachedAdapters(): readonly string[];
   canFire?(schedule: ScheduleRecord): boolean;
@@ -931,19 +930,11 @@ export class Scheduler {
         operatorApproval,
         ...(ownerReviewDestination && { ownerReviewDestination }),
       };
-      let pending: ReturnType<typeof scheduleResult>['result'] | undefined;
-      const pendingResult = () =>
-        (pending ??= this.#result(task, schedule, change));
-      const approval = await this.#deps.approve(
-        task,
-        request,
-        change,
-        () => pendingResult().summary,
-      );
+      const approval = await this.#deps.approve(task, request, change);
       if (!approval) throw new Error('The schedule could not be saved');
       if ('pending' in approval)
         return {
-          ...pendingResult(),
+          ...this.#result(task, schedule, change),
           ...pendingApprovalResult,
         };
       if ('scheduleApplied' in approval) {

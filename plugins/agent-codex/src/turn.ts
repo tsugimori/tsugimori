@@ -12,6 +12,7 @@ import {
   webSearchTraceName,
 } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
+import { isAbsolute, resolve } from 'node:path';
 
 import type { AppServer, ServerFrame } from './app-server.ts';
 
@@ -436,7 +437,30 @@ export class TurnOutput {
         type: 'project',
         id: createHash('sha256').update(scope).digest('hex'),
       },
-      description: `${scope.slice(0, 3_500)}${scope.length > 3_500 ? '…' : ''}`,
+      description: (displayPath) => {
+        const base = resolve(workdir, cwd);
+        const showPath = (value: unknown) =>
+          typeof value === 'string' ? displayPath(resolve(base, value)) : value;
+        const text = JSON.stringify(
+          { cwd: displayPath(base), details },
+          (key, value: unknown) => {
+            if (key === 'path' || key === 'move_path' || key === 'grantRoot')
+              return showPath(value);
+            if (action === 'codex.permissions') {
+              if ((key === 'read' || key === 'write') && Array.isArray(value))
+                return value.map(showPath);
+              if (
+                key === 'pattern' &&
+                typeof value === 'string' &&
+                isAbsolute(value)
+              )
+                return showPath(value);
+            }
+            return value;
+          },
+        );
+        return text.length > 3_500 ? text.slice(0, 3_500) + '…' : text;
+      },
     };
   }
 }

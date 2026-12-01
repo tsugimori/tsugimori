@@ -13,6 +13,7 @@ import {
 } from '@tsugimori/plugin-sdk/contract-test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1241,6 +1242,124 @@ test('clears the reached quota flag when an update sets it to null', () => {
   assert.equal(recovered?.rateLimitReachedType, undefined);
   assert.equal(recovered?.primary?.usedPercent, 4);
   assert.equal(recovered?.primary?.windowDurationMins, 10_080);
+});
+
+test('Codex approval descriptions format file paths and retain the original scope', () => {
+  const output = new TurnOutput();
+  const cwd = '/host/workspace/chat';
+  const itemId = 'changed-file';
+  const changes = [
+    {
+      path: `${cwd}/docs/draft.md`,
+      kind: { type: 'update', move_path: '/host/workspace/archive/draft.md' },
+      diff: '+new text',
+    },
+    {
+      path: '/host/private/report.md',
+      kind: { type: 'add' },
+      diff: '+report',
+    },
+  ];
+  output.events({
+    method: 'item/started',
+    params: { item: { id: itemId, type: 'fileChange', changes } },
+  });
+  const grantRoot = '/host/workspace/archive';
+  const pattern = `${grantRoot}/**/*.md`;
+  const approval = output.approval(
+    {
+      method: 'item/fileChange/requestApproval',
+      id: 'approval',
+      params: { grantRoot, itemId },
+    },
+    cwd,
+  );
+  assert.ok(approval);
+  assert.equal(approval.action, 'codex.file_change');
+  assert.ok(typeof approval.description === 'function');
+  const paths = new Map([
+    [cwd, '.'],
+    [changes[0]!.path, 'docs/draft.md'],
+    [changes[0]!.kind.move_path!, 'archive/draft.md'],
+    [changes[1]!.path, 'report.md'],
+    [grantRoot, 'archive'],
+    [pattern, 'archive/**/*.md'],
+  ]);
+  const displayPath = (path: string) => {
+    const displayed = paths.get(path);
+    assert.ok(displayed, path);
+    return displayed;
+  };
+  assert.deepEqual(JSON.parse(approval.description(displayPath)), {
+    cwd: '.',
+    details: {
+      grantRoot: 'archive',
+      changes: [
+        {
+          path: 'docs/draft.md',
+          kind: { type: 'update', move_path: 'archive/draft.md' },
+          diff: '+new text',
+        },
+        { path: 'report.md', kind: { type: 'add' }, diff: '+report' },
+      ],
+    },
+  });
+  const scope = JSON.stringify({ cwd, details: { grantRoot, changes } });
+  assert.deepEqual(approval.resource, {
+    type: 'project',
+    id: createHash('sha256').update(scope).digest('hex'),
+  });
+
+  const permissions = output.approval(
+    {
+      method: 'item/permissions/requestApproval',
+      id: 'permissions',
+      params: {
+        permissions: {
+          fileSystem: {
+            read: ['docs/draft.md'],
+            write: [grantRoot],
+            entries: [
+              { path: { type: 'path', path: grantRoot }, access: 'write' },
+              { path: { type: 'glob_pattern', pattern }, access: 'read' },
+            ],
+          },
+        },
+      },
+    },
+    cwd,
+  );
+  assert.ok(typeof permissions?.description === 'function');
+  assert.deepEqual(JSON.parse(permissions.description(displayPath)), {
+    cwd: '.',
+    details: {
+      fileSystem: {
+        read: ['docs/draft.md'],
+        write: ['archive'],
+        entries: [
+          { path: { type: 'path', path: 'archive' }, access: 'write' },
+          {
+            path: { type: 'glob_pattern', pattern: 'archive/**/*.md' },
+            access: 'read',
+          },
+        ],
+      },
+    },
+  });
+
+  const command = output.approval(
+    {
+      method: 'item/commandExecution/requestApproval',
+      id: 'command',
+      params: { command: 'printf example', cwd: grantRoot },
+    },
+    cwd,
+  );
+  assert.ok(typeof command?.description === 'function');
+  assert.deepEqual(JSON.parse(command.description(displayPath)), {
+    cwd: 'archive',
+    details: { command: 'printf example' },
+  });
 });
 
 test('maps visible Codex reasoning summaries once and ignores hidden reasoning', () => {

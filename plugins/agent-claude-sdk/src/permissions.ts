@@ -124,14 +124,20 @@ export function toolPermission(
     }
     if (web && toolName === 'WebFetch' && !web.fetch) return deny();
     const writing = writeTools.has(toolName);
-    const path =
+    const searching = searchTools.has(toolName);
+    const pathKey =
       toolName === 'NotebookEdit'
-        ? input.notebook_path
+        ? 'notebook_path'
         : writing || toolName === 'Read'
-          ? input.file_path
-          : searchTools.has(toolName)
-            ? (input.path ?? workdir)
-            : blockedPath;
+          ? 'file_path'
+          : searching
+            ? 'path'
+            : undefined;
+    const path = searching
+      ? (input.path ?? workdir)
+      : pathKey
+        ? input[pathKey]
+        : blockedPath;
     const target =
       typeof path === 'string' ? resolve(workdir, path) : undefined;
     const resolved = target ? await canonical(target) : undefined;
@@ -167,7 +173,8 @@ export function toolPermission(
       active.aborted
     )
       return deny();
-    const pattern = toolName === 'Glob' ? input.pattern : input.glob;
+    const patternKey = toolName === 'Glob' ? 'pattern' : 'glob';
+    const pattern = input[patternKey];
     const localPattern =
       pattern === undefined ||
       (typeof pattern === 'string' &&
@@ -178,20 +185,14 @@ export function toolPermission(
       resolved &&
       contains(workdir, target) &&
       contains(workdir, resolved) &&
-      (toolName === 'Read' || (searchTools.has(toolName) && localPattern))
+      (toolName === 'Read' || (searching && localPattern))
     ) {
       return { behavior: 'allow', updatedInput: input };
     }
 
     if (denyRead) return deny();
 
-    const description = stable({
-      workdir,
-      target,
-      resolved,
-      blockedPath,
-      input,
-    });
+    const scope = stable({ workdir, target, resolved, blockedPath, input });
     const interrupted = Promise.withResolvers<boolean>();
     const abort = () => interrupted.resolve(false);
     active.addEventListener('abort', abort, { once: true });
@@ -202,9 +203,28 @@ export function toolPermission(
             action: `claude.${toolName}`,
             resource: {
               type: 'project',
-              id: createHash('sha256').update(description).digest('hex'),
+              id: createHash('sha256').update(scope).digest('hex'),
             },
-            description: `${description.slice(0, 3_500)}${description.length > 3_500 ? '…' : ''}`,
+            description: (displayPath) => {
+              const showPath = (path: unknown) =>
+                typeof path === 'string'
+                  ? displayPath(resolve(workdir, path))
+                  : path;
+              const text = stable({
+                workdir: displayPath(workdir),
+                target: showPath(target),
+                resolved: showPath(resolved),
+                blockedPath: showPath(blockedPath),
+                input: {
+                  ...input,
+                  ...(pathKey && { [pathKey]: showPath(input[pathKey]) }),
+                  ...(searching &&
+                    typeof pattern === 'string' &&
+                    isAbsolute(pattern) && { [patternKey]: showPath(pattern) }),
+                },
+              });
+              return text.length > 3_500 ? text.slice(0, 3_500) + '…' : text;
+            },
           },
           toolUseID,
         ),

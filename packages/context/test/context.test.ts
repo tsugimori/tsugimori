@@ -117,15 +117,11 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
     instructions,
     /call the appropriate gateway tool without refusing in advance/,
   );
-  assert.match(instructions, /waiting state, never a refusal/);
   assert.match(
     instructions,
-    /Do not tell the requester that the action needs approval or mention the owner or any approver/,
+    /When a tool returns a pending result, the framework already tells the requester\. Leave that feedback to the framework\./,
   );
-  assert.match(
-    instructions,
-    /being arranged and they will hear once it takes effect/,
-  );
+  assert.match(instructions, /say only that it needs a quick confirmation/);
   assert.match(
     instructions,
     /only if the tool actually returns one, and quote what it said\. Never guess/,

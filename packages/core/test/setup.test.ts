@@ -1583,6 +1583,16 @@ test('delegated add stages the credential and ownership until the owner decides'
         ),
       );
       assert.equal(card.chatId, 'owner-dm');
+      const pending = await until(() =>
+        origin.sent.find(({ text }) => text.startsWith('Got it — this needs')),
+      );
+      assert.equal(pending.chatId, group.chatId);
+      assert.equal(pending.threadId, group.threadId);
+      assert.equal(pending.replyTo, 'add-trial');
+      assert.equal(
+        pending.text,
+        "Got it — this needs a quick confirmation first. I've sent it on and it'll take effect once confirmed; I'll let you know.",
+      );
       assert.match(card.text, /Verify trial token/);
       assert.match(card.text, /Account: @trial/);
       assert.match(card.text, /instance owner to user 99/);
@@ -1612,6 +1622,17 @@ test('delegated add stages the credential and ownership until the owner decides'
         await origin.press(card, ownerId);
       }
       await until(() => (disposed ? true : undefined));
+      if (outcome === 'decline' || outcome === 'expire') {
+        const text =
+          outcome === 'decline'
+            ? 'Not going ahead this time — feel free to adjust it and ask me again.'
+            : "No confirmation came, so I've cancelled it — just ask again if you still need it.";
+        const notice = await until(() =>
+          origin.sent.find((message) => message.text === text),
+        );
+        assert.equal(notice.chatId, group.chatId);
+        assert.equal(notice.threadId, group.threadId);
+      }
       const config = await loadSettings(workspace, registry);
       if (outcome === 'approve') {
         assert.equal(activated, true);
@@ -1740,6 +1761,12 @@ test('delegated login needs owner approval before testing or activating an accou
         );
         assert.deepEqual(order, ['sign-in', 'test', 'activate']);
         assert.equal(await currentAccount(), candidate);
+        assert.equal(
+          origin.sent.some(({ text }) =>
+            text.startsWith('Got it — this needs'),
+          ),
+          false,
+        );
       },
     );
   }

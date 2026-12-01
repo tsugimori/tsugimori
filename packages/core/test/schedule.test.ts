@@ -454,6 +454,7 @@ test('schedule lists and approval cards show mention names only in the viewing c
       schedule: { ...schedule, address: { chatId } },
       store,
       useButtons: true,
+      workspace: '/workspace',
     });
   for (const [locale, placeholder] of [
     ['en', 'a user'],
@@ -675,6 +676,7 @@ test('approval reasons deduplicate program text and retain the generic fallback'
       },
       store,
       useButtons: true,
+      workspace: '/workspace',
     })
       .text.split('\n')
       .filter((line) => line.startsWith('原因：'));
@@ -740,6 +742,7 @@ test('a recurring group approval identifies the delivery and lack of mentions in
         },
         store,
         useButtons: false,
+        workspace: '/workspace',
       });
       const lines = prompt.text.split('\n');
       assert.ok(lines.includes(mentions));

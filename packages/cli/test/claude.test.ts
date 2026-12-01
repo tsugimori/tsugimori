@@ -315,7 +315,7 @@ test(
     const systemPrompt = normal?.systemPrompt;
     assert.ok(typeof systemPrompt === 'string');
     assert.match(systemPrompt, /Fixture persona/);
-    assert.match(systemPrompt, /The framework handles pending feedback/);
+    assert.match(systemPrompt, /say only that it needs a quick confirmation/);
     for (const turn of chatTurns) assert.equal(turn.systemPrompt, systemPrompt);
     assert.deepEqual(
       chatTurns.map(({ resume }) => resume),
@@ -331,7 +331,7 @@ test(
     );
     assert.doesNotMatch(
       resumed!.prompt,
-      /The framework handles pending feedback/,
+      /say only that it needs a quick confirmation/,
     );
 
     const lines = btw!.prompt.split('\n');

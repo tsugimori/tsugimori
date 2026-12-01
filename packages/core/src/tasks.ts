@@ -43,7 +43,7 @@ import {
 } from '@tsugimori/plugin-sdk';
 import { containsMention, scheduleReplyStyle } from '@tsugimori/scheduler';
 import { createHash, randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { realpath, rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -141,7 +141,6 @@ type Work = {
   messageIds: Set<string>;
   outboundCommitted?: boolean;
   outboundInFlight: number;
-  pendingApprovalFallback?: string;
   progress: { stage: TaskStage; startedAt: number };
   progressMessage?: TaskProgress;
   queued?: QueuedSend[];
@@ -816,7 +815,6 @@ export class Tasks {
         recorder.rerun(++work.sourceReruns);
         work.abort = new AbortController();
         work.endForApproval = new AbortController();
-        work.pendingApprovalFallback = undefined;
         work.rerunRequested = false;
         work.stopExec = undefined;
         work.quotedAttachments.clear();
@@ -993,13 +991,11 @@ export class Tasks {
       const hasAnswerText = Boolean(
         queuedText.length || (!silent && result.text),
       );
-      // The approval notice still matters after a sticker or other media.
       const finalText = [
         work.sideQuestionFallback
           ? systemMessages(runtime.config.locale).btwFresh
           : '',
         silent ? '' : result.text,
-        work.pendingApprovalFallback,
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -2330,7 +2326,7 @@ export class Tasks {
         summary = messages.fileChangePending;
       else if (action === 'codex.permissions')
         summary = messages.permissionsPending;
-      this.#markApprovalPending(work, summary);
+      work.endForApproval.abort();
       return {
         ...pendingApprovalResult,
         summary,
@@ -2347,7 +2343,6 @@ export class Tasks {
     task: ToolContext,
     schedule: ScheduleApprovalRequest,
     change: ScheduleChange,
-    pendingSummary: () => string,
   ): Promise<ScheduleApproval | undefined> {
     const work = [...this.#running.values()].find(
       ({ id }) => id === task.taskId,
@@ -2377,7 +2372,7 @@ export class Tasks {
     if ('approvedBy' in approval) return approval;
     const result = await approval.decision;
     if (result === 'pending') {
-      this.#markApprovalPending(work, pendingSummary());
+      work.endForApproval.abort();
       return { pending: true };
     }
     if (result === 'expired') {
@@ -2399,20 +2394,6 @@ export class Tasks {
     detail?.deny();
   }
 
-  #markApprovalPending(work: Work, summary: string) {
-    const push = work.adapter.capabilities.outboundPush ?? 'free';
-    if (!work.endForApproval.signal.aborted) {
-      if (
-        (!work.input.scheduled || push === 'free') &&
-        (!work.adapter.setApprovalReaction ||
-          work.input.scheduled ||
-          this.#deps.store.getTask(work.id)?.sourceChatId)
-      )
-        work.pendingApprovalFallback = summary;
-      work.endForApproval.abort();
-    }
-  }
-
   async #openApproval(
     work: Work,
     request: ApprovalRequest,
@@ -2425,7 +2406,8 @@ export class Tasks {
     | { decision: Promise<ApprovalAnswer | undefined> }
     | undefined
   > {
-    const { auth, store, trace, outbound, runtime } = this.#deps;
+    const { auth, store, trace, outbound, runtime, workspace, log } =
+      this.#deps;
     const { adapter, chat, input, id } = work;
     return trace.span('approval.request', { ...chat, taskId: id }, async () => {
       signal.throwIfAborted();
@@ -2485,7 +2467,7 @@ export class Tasks {
       let linked = false;
       try {
         const { locale } = runtime.config;
-        const { buttons } = approvalMessages(locale);
+        const { buttons, pendingReply } = approvalMessages(locale);
         const useButtons = adapter.capabilities.inlineButtons === true;
         const { text, pre, entities } = approvalPrompt({
           chat,
@@ -2501,12 +2483,20 @@ export class Tasks {
           ),
           store,
           useButtons,
+          workspace: await realpath(workspace),
           requester:
             input.message.userDisplay ??
             store.getUserDisplay({ ...chat, userId: input.message.userId }),
         });
         const format: NonNullable<ApprovalRecord['promptFormat']> = { pre };
-        await outbound.send(
+        const recording = {
+          incognitoId: work.incognitoId,
+          incognitoThreadId: input.incognitoThreadId,
+          signal,
+          sessionCommand: input.sessionCommand?.mode,
+          threadReplyTo: input.message.messageId,
+        };
+        const receipt = await outbound.send(
           adapter,
           {
             ...(schedule
@@ -2529,11 +2519,7 @@ export class Tasks {
               : undefined,
           },
           {
-            incognitoId: work.incognitoId,
-            incognitoThreadId: input.incognitoThreadId,
-            signal,
-            sessionCommand: input.sessionCommand?.mode,
-            threadReplyTo: input.message.messageId,
+            ...recording,
             onDelivery: (ids, error) => this.#recordDelivery(work, ids, error),
             onReceipt: ({ messageId, parts, approvalEntities }) => {
               if (approvalEntities) {
@@ -2576,6 +2562,42 @@ export class Tasks {
             },
           },
         );
+        const deliveredChatId = receipt.parts?.find(
+          ({ messageId }) => messageId === receipt.messageId,
+        )?.chatId;
+        const destination = store.resolveChat({
+          ...approvalChat,
+          chatId: deliveredChatId ?? approvalChat.chatId,
+        });
+        if (
+          !input.scheduled &&
+          destination.chatId !== store.resolveChat(chat).chatId &&
+          store.getApproval(approval.id)?.status === 'pending'
+        ) {
+          await outbound
+            .send(
+              adapter,
+              {
+                ...reply(input.message, pendingReply),
+                parseTextMentions: false,
+              },
+              {
+                ...recording,
+                onDelivery: (ids, error) => {
+                  this.#recordDelivery(work, ids, error);
+                  work.intermediateDelivered ||= ids.length > 0;
+                },
+              },
+            )
+            .catch(() => {
+              if (!signal.aborted)
+                log({
+                  level: 'warn',
+                  event: 'approval.pending_reply_failed',
+                  taskId: id,
+                });
+            });
+        }
         if (deferred) answer.resolve('pending');
         return { decision: answer.promise.finally(cleanup) };
       } catch (error) {

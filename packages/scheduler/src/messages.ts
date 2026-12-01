@@ -82,7 +82,7 @@ const messages = {
 };
 
 export const scheduleReplyStyle =
-  'Confirm completed schedule changes in one sentence with when, where, and what. Use the human-readable summary. The framework handles pending approval feedback. Omit internal IDs, field names, and JSON. Mention a short reference only when the user asks to manage a schedule.';
+  'Confirm completed schedule changes in one sentence with when, where, and what. Use the human-readable summary. Leave pending feedback to the framework. Omit internal IDs, field names, and JSON. Mention a short reference only when the user asks to manage a schedule.';
 
 export function scheduleChatName(
   store: Store,

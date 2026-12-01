@@ -35,6 +35,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -2860,8 +2861,8 @@ for (const [outboundPush, stickerReply] of [
 ] as const) {
   test(
     stickerReply
-      ? 'a sticker reply still sends the pending approval line'
-      : `uses the same pending approval line with ${outboundPush} push`,
+      ? 'a sticker reply adds no pending text when the card is in the same chat'
+      : `a card in the same chat adds no pending text with ${outboundPush} push`,
     { timeout: 5_000 },
     async (t) => {
       const wait = new AbortController();
@@ -2899,10 +2900,8 @@ for (const [outboundPush, stickerReply] of [
 
       const [prompt, ...replies] = f.platform.sent;
       assert.ok(prompt?.approval);
-      assert.deepEqual(
-        replies.map(({ replyTo, text }) => ({ replyTo, text })),
-        [{ replyTo: 'pending', text: '確認後會處理這項請求。' }],
-      );
+      assert.equal(prompt.chatId, chat.chatId);
+      assert.deepEqual(replies, []);
       assert.deepEqual(f.platform.reactions, []);
       const task = f.store
         .listChatTasks(chat)
@@ -2915,7 +2914,7 @@ for (const [outboundPush, stickerReply] of [
       assert.equal(run?.attrs.toolErrors, 1);
       assert.equal(
         f.store.getTaskExecution(task.id)?.outcome.kind,
-        'delivered',
+        stickerReply ? 'delivered' : 'silent',
       );
       assert.equal(
         f.store.getTaskExecution(task.id)?.outcome.silentReason,
@@ -2923,10 +2922,9 @@ for (const [outboundPush, stickerReply] of [
       );
       assert.deepEqual(
         f.store.getTaskExecution(task.id)?.outcome.delivery?.parts,
-        (stickerReply
-          ? ['sticker', prompt!.messageId, replies[0]!.messageId]
-          : [prompt!.messageId, replies[0]!.messageId]
-        ).map((messageId) => ({ messageId, ok: true })),
+        (stickerReply ? ['sticker', prompt.messageId] : [prompt.messageId]).map(
+          (messageId) => ({ messageId, ok: true }),
+        ),
       );
     },
   );
@@ -2989,12 +2987,19 @@ test(
       const prompt = f.platform.sent[before];
       assert.ok(prompt?.approval);
       assert.equal(prompt.chatId, 'owner');
+      await until(t, () => f.platform.sent.length === before + 2);
+      const notice = f.platform.sent[before + 1];
+      assert.equal(notice?.chatId, chat.chatId);
+      assert.equal(notice?.replyTo, request);
+      assert.equal(
+        notice?.text,
+        '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
+      );
       wait.abort();
       await f.gateway.idle();
       const summary = summaries.at(-1);
       assert.match(summary ?? '', /^確認後會排入：.*schedule /);
       assert.doesNotMatch(summary ?? '', /主人|同意|核准/);
-      assert.equal(f.platform.sent.at(-1)?.text, summary);
       if (decision) {
         now++;
         await f.platform.emit(
@@ -5658,7 +5663,7 @@ test(
             action: { kind: 'message', text: 'Reminder' },
             trigger: { kind: 'interval', at: due, minutes: 30 },
           }),
-          /這次沒能排入，需要的話可以再提一次/,
+          /一直沒等到確認，先幫你取消了，需要的話再跟我說一次就好/,
         );
         yield { type: 'text.final', text: '' };
       },
@@ -5694,7 +5699,8 @@ test(
     await until(t, () =>
       f.platform.sent.some(
         ({ text }) =>
-          text === `排程 #${ref} 這次沒能排入，需要的話可以再提一次。`,
+          text ===
+          `排程 #${ref} 一直沒等到確認，先幫你取消了，需要的話再跟我說一次就好`,
       ),
     );
     const notice = f.platform.sent.at(-1);
@@ -5732,6 +5738,70 @@ test(
     assert.deepEqual(f.store.listSchedules({ ...chat, chatId: 'room_8' }), []);
   },
 );
+
+test('declining a schedule in the owner DM sends the outcome to the requesting topic', async (t) => {
+  const f = await fixture(
+    t,
+    async function* (request) {
+      if (request.context.at(-1)?.content !== 'Schedule a reminder') return;
+      await assert.rejects(
+        request.tools
+          .find(({ name }) => name === 'schedule.create')!
+          .run({
+            action: { kind: 'message', text: 'Reminder' },
+            trigger: { kind: 'once', at: Date.now() + 60_000 },
+            needsApproval: true,
+          }),
+        /The schedule could not be saved/,
+      );
+    },
+    true,
+    { locale: 'zh-TW', reactions: true },
+  );
+  await f.platform.emit(inbound('owner-dm', 'Hello', { chatId: 'owner' }));
+  const topic = { chatKind: 'group' as const, threadId: '8' };
+  await f.platform.emit(inbound('allow-topic', '/allow', topic));
+  await f.platform.emit(
+    inbound('request', 'Schedule a reminder', {
+      ...topic,
+      mentionsBot: true,
+      userId: 'member',
+    }),
+  );
+  await until(t, () =>
+    f.platform.sent.some(({ replyTo }) => replyTo === 'request'),
+  );
+  const [approval] = f.store.listApprovals();
+  assert.equal(approval?.resource.type, 'schedule');
+  const ref = approval.resource.id.slice(0, 6);
+  const card = f.platform.sent.find(({ approval }) => approval);
+  assert.equal(card?.chatId, 'owner');
+  await f.platform.emit(
+    inbound('decision', 'deny', {
+      chatId: card.chatId,
+      replyTo: { id: card.messageId },
+    }),
+  );
+  await f.gateway.idle();
+  const replies = f.platform.sent.filter(
+    ({ replyTo }) => replyTo === 'request',
+  );
+  assert.deepEqual(
+    replies.map(({ chatId, text, threadId }) => ({ chatId, text, threadId })),
+    [
+      {
+        chatId: chat.chatId,
+        text: '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
+        threadId: topic.threadId,
+      },
+      {
+        chatId: chat.chatId,
+        text: `排程 #${ref} 這次先不排入喔，有需要的話可以調整一下再跟我說～`,
+        threadId: topic.threadId,
+      },
+    ],
+  );
+});
 
 test(
   'a metered platform without buttons accepts a quoted text approval',
@@ -5909,15 +5979,11 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
         pending: true,
         summary: 'The requested action will go ahead once confirmed.',
         instruction:
-          'The framework handles pending approval feedback. Do not mention the approval, the owner, or any approver in your reply.',
+          'The framework already tells the requester. Do not add your own approval message or name the owner or any approver. If you say anything about the pending action, say only that it needs a quick confirmation.',
       });
       assert.deepEqual(
         f.platform.sent.slice(1).map(({ text }) => text),
-        mode === 'answer'
-          ? ['The independent answer is 42.']
-          : mode === 'fallback'
-            ? ['The requested action will go ahead once confirmed.']
-            : [],
+        mode === 'answer' ? ['The independent answer is 42.'] : [],
       );
       assert.equal(f.store.getApproval(approval.id)?.status, 'pending');
       if (mode === 'reaction') {
@@ -5946,7 +6012,7 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
       );
       assert.equal(
         f.platform.sent.at(-1)?.text,
-        "This request won't go ahead this time.",
+        'Not going ahead this time — feel free to adjust it and ask me again.',
       );
     },
   );
@@ -6133,6 +6199,66 @@ test(
         ['-1001', '8'],
       ],
     );
+  },
+);
+
+test(
+  'approval cards show paths relative to the chat, workspace or basename',
+  { timeout: 5_000 },
+  async (t) => {
+    const f = await fixture(t, async function* (request, io) {
+      const path = request.context.at(-1)!.content;
+      await io.requestApproval({
+        action: 'test.file',
+        description: (displayPath) => `Target: ${displayPath(path)}`,
+        resource: { type: 'path', path },
+      });
+    });
+    const workspace = await realpath(dirname(f.path));
+    const workdir = join(workspace, 'chats', adapterId, chat.chatId);
+    const group = { chatKind: 'group' as const };
+    await f.platform.emit(inbound('allow-paths', '/allow', group));
+    const cases = [
+      [join(workdir, 'rules', 'short-replies.md'), 'rules/short-replies.md'],
+      [join(workspace, 'AGENTS.md'), 'AGENTS.md'],
+      [
+        join(workdir + '-other', 'rules', 'other.md'),
+        `chats/${adapterId}/${chat.chatId}-other/rules/other.md`,
+      ],
+      [join(workspace + '-other', 'private', 'notes.md'), 'notes.md'],
+    ] as const;
+    const cards = () => f.platform.sent.filter(({ approval }) => approval);
+    for (const [index, [path, displayed]] of cases.entries()) {
+      await f.platform.emit(
+        inbound(`path-${index}`, path, { ...group, mentionsBot: true }),
+      );
+      await until(t, () => cards().length === index + 1);
+      const card = cards().at(-1)!;
+      assert.ok(
+        card.text.split('\n').includes(`Path: ${displayed}`),
+        card.text,
+      );
+      assert.ok(card.text.endsWith(`Target: ${displayed}`), card.text);
+      assert.equal(card.text.includes(workspace), false);
+      await until(t, () =>
+        Boolean(f.store.findApprovalByPrompt(chat, card.messageId)),
+      );
+      assert.deepEqual(
+        f.store.findApprovalByPrompt(chat, card.messageId)?.resource,
+        {
+          type: 'path',
+          path,
+        },
+      );
+      await f.platform.emit({
+        type: 'callback',
+        chatId: card.chatId,
+        messageId: card.messageId,
+        callbackId: card.buttons![1]!.id,
+        userId: 'owner',
+      });
+      await f.gateway.idle();
+    }
   },
 );
 
@@ -6818,7 +6944,7 @@ test(
 );
 
 test(
-  'localizes a pending schedule and its approval, then delivers the captured mention ranges without extra text',
+  'tells the source chat when the schedule card goes to the owner DM and preserves mention ranges',
   { timeout: 6000 },
   async (t) => {
     const wait = new AbortController();
@@ -6958,6 +7084,14 @@ test(
     const [approval] = f.store.listApprovals();
     assert.equal(approval?.expiresAt, at);
     assert.ok(Object.is(result, undefined));
+    await until(t, () => f.platform.sent.length === 2);
+    const notice = f.platform.sent[1];
+    assert.equal(notice?.chatId, chat.chatId);
+    assert.equal(notice?.replyTo, 'schedule');
+    assert.equal(
+      notice?.text,
+      '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
+    );
     const sentBeforeTimeout = f.platform.sent.length;
     advance = 120_000;
     wait.abort();
@@ -6974,7 +7108,7 @@ test(
     assert.equal(pending.status, 'pending_approval');
     assert.match(
       pending.instruction,
-      /framework handles pending approval feedback.*Do not mention/,
+      /framework already tells the requester.*say only that it needs a quick confirmation/,
     );
     assert.match(pending.ref, /^[a-f0-9]{6}$/);
     assert.match(pending.summary, /^確認後會排入：/);
@@ -7220,6 +7354,7 @@ test(
 
     await request('add');
     const add = await approval(1);
+    assert.ok(add.text.split('\n').includes('Path: MEMORY.md'));
     assert.match(add.text, /\+ - Uses Taipei time\n\nReason: New preference/);
     await assert.rejects(readFile(path), { code: 'ENOENT' });
     await decide('member-approval', add.messageId, 'member');
@@ -7272,10 +7407,7 @@ test(
       f.store.findApprovalByPrompt(chat, remove.messageId)?.status,
       'pending',
     );
-    assert.equal(
-      f.platform.sent.at(-1)?.text,
-      'The memory will be updated once confirmed.',
-    );
+    assert.equal(f.platform.sent.at(-1)?.messageId, remove.messageId);
     await decide('owner-remove', remove.messageId);
     await f.gateway.idle();
     assert.deepEqual(
@@ -11221,6 +11353,17 @@ test('rules writes use the sender grant in the current chat and record the reque
   await until(t, () => cards().length === 1);
   const card = cards()[0]!;
   await f.gateway.idle();
+  assert.ok(card.text.split('\n').includes(`Path: ${crossChat}`));
+  assert.deepEqual(
+    f.store.findApprovalByPrompt(
+      { adapterId, chatId: another.chatId },
+      card.messageId,
+    )?.resource,
+    {
+      type: 'path',
+      path: join(await realpath(workdir(another.chatId)), crossChat),
+    },
+  );
   assert.equal((results.at(-1) as { pending?: boolean }).pending, true);
   await assert.rejects(readFile(join(workdir(another.chatId), crossChat)), {
     code: 'ENOENT',
@@ -11307,10 +11450,10 @@ test('rules approval buttons require both items and revocation cancels the reque
       pending: true,
       summary: rulesSummary,
       instruction:
-        'The framework handles pending approval feedback. Do not mention the approval, the owner, or any approver in your reply.',
+        'The framework already tells the requester. Do not add your own approval message or name the owner or any approver. If you say anything about the pending action, say only that it needs a quick confirmation.',
     },
   ]);
-  assert.equal(f.platform.sent.at(-1)?.text, rulesSummary);
+  assert.equal(f.platform.sent.at(-1)?.messageId, cards()[0]?.messageId);
   assert.equal(f.platform.sent.at(-1)?.replyTo, 'member-rule');
   await press(cards()[0]!, 'alice');
   assert.equal(f.store.listApprovals().at(0)?.status, 'pending');
@@ -11421,6 +11564,17 @@ test('operator content approval rechecks the symlink and grant as the write runs
         f.platform.sent.filter(({ approval }) => approval).length === number,
     );
     const card = f.platform.sent.filter(({ approval }) => approval).at(-1)!;
+    assert.ok(card.text.split('\n').includes('Path: note.txt'));
+    await until(t, () =>
+      Boolean(f.store.findApprovalByPrompt(chat, card.messageId)),
+    );
+    assert.deepEqual(
+      f.store.findApprovalByPrompt(chat, card.messageId)?.resource,
+      {
+        type: 'path',
+        path: join(await realpath(workdir), 'note.txt'),
+      },
+    );
     await f.platform.emit({
       type: 'callback',
       chatId: chat.chatId,

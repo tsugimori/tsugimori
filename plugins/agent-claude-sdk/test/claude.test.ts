@@ -15,13 +15,22 @@ import {
   checkAgentContract,
 } from '@tsugimori/plugin-sdk/contract-test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { ClaudeAgent } from '../src/index.ts';
+import { toolPermission } from '../src/permissions.ts';
 
 async function collect<T>(iterable: AsyncIterable<T>) {
   const events: T[] = [];
@@ -1211,6 +1220,111 @@ test('Claude denies every built-in rule and skill write before asking for host a
     }),
   );
   assert.deepEqual(denials, ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+});
+
+test('Claude built-in write approval descriptions format paths without changing the approval scope', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'tsugimori-claude-write-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const workspace = await realpath(temp);
+  const workdir = join(workspace, 'chat');
+  await mkdir(workdir);
+  const file = join(workdir, 'note.txt');
+  await writeFile(file, 'Existing content');
+  const link = join(workspace, 'note-link.txt');
+  await symlink(file, link);
+  const displayPaths = new Map([
+    [workdir, '.'],
+    [file, 'note.txt'],
+    [link, 'note-link.txt'],
+  ]);
+  for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
+    const key = tool === 'NotebookEdit' ? 'notebook_path' : 'file_path';
+    const input = { content: 'New content', [key]: link };
+    const permission = toolPermission(
+      workdir,
+      {
+        ...io,
+        async requestApproval({ action, description, resource }) {
+          assert.equal(action, `claude.${tool}`);
+          assert.ok(typeof description === 'function');
+          const cardText = description((path) => {
+            const displayed = displayPaths.get(path);
+            assert.ok(displayed, path);
+            return displayed;
+          });
+          assert.deepEqual(JSON.parse(cardText), {
+            blockedPath: 'note-link.txt',
+            input: { ...input, [key]: 'note-link.txt' },
+            resolved: 'note.txt',
+            target: 'note-link.txt',
+            workdir: '.',
+          });
+          const scope = JSON.stringify({
+            blockedPath: link,
+            input,
+            resolved: file,
+            target: link,
+            workdir,
+          });
+          assert.deepEqual(resource, {
+            type: 'project',
+            id: createHash('sha256').update(scope).digest('hex'),
+          });
+          return true;
+        },
+      },
+      t.signal,
+    );
+    assert.deepEqual(
+      await permission(tool, input, {
+        blockedPath: link,
+        requestId: 'request',
+        signal: t.signal,
+        toolUseID: tool,
+      }),
+      { behavior: 'allow', updatedInput: input },
+    );
+  }
+});
+
+test('Claude search approval descriptions format absolute glob patterns', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'tsugimori-claude-search-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const workdir = await realpath(temp);
+  let requests = 0;
+  const permission = toolPermission(
+    workdir,
+    {
+      ...io,
+      async requestApproval({ description }) {
+        requests++;
+        assert.ok(typeof description === 'function');
+        const cardText = description(
+          (path) => path.slice(workdir.length + 1) || '.',
+        );
+        assert.equal(cardText.includes(workdir), false);
+        assert.match(cardText, /"(?:pattern|glob)":"\*\.md"/);
+        return false;
+      },
+    },
+    t.signal,
+  );
+  for (const [tool, key] of [
+    ['Glob', 'pattern'],
+    ['Grep', 'glob'],
+  ] as const) {
+    const result = await permission(
+      tool,
+      { [key]: join(workdir, '*.md') },
+      {
+        requestId: 'request',
+        signal: t.signal,
+        toolUseID: tool,
+      },
+    );
+    assert.equal(result?.behavior, 'deny');
+  }
+  assert.equal(requests, 2);
 });
 
 test('Claude asks for host approval for unscoped native web tools', async () => {

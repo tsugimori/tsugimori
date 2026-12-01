@@ -199,7 +199,7 @@ export type ApprovalReaction = 'pending' | 'approved' | 'denied' | 'expired';
 export const pendingApprovalResult = {
   pending: true,
   instruction:
-    'The framework handles pending approval feedback. Do not mention the approval, the owner, or any approver in your reply.',
+    'The framework already tells the requester. Do not add your own approval message or name the owner or any approver. If you say anything about the pending action, say only that it needs a quick confirmation.',
 } as const;
 
 export interface ChatMigration {
@@ -577,7 +577,8 @@ export interface Grant {
 
 export interface ApprovalRequest {
   action: string;
-  description?: string;
+  /** Render structured file paths with the card's workspace-relative formatter. */
+  description?: string | ((displayPath: (path: string) => string) => string);
   resource: ResourceRef;
 }
 

@@ -25,6 +25,7 @@ import type { Runtime } from './runtime.ts';
 import type { GuidedSetup, SetupIO, SetupRequest } from './setup.ts';
 
 import { untilAborted } from './abort.ts';
+import { approvalMessages } from './approval-messages.ts';
 import { choiceLabel, choiceReply, supportsChoices } from './chat-choices.ts';
 import { failureText } from './checks.ts';
 import { describeError } from './errors.ts';
@@ -386,6 +387,7 @@ export class ChatSetup {
       const ownerId = auth.owner(adapterId);
       if (!ownerId) throw new SetupError(m.ownerStep);
       const choiceMessages = systemMessages(locale).choices;
+      const { pendingReply, outcomes } = approvalMessages(locale);
       const answer = Promise.withResolvers<boolean>();
       const expiresAt = Date.now() + 10 * 60_000;
       const expiry = new AbortController();
@@ -463,25 +465,50 @@ export class ChatSetup {
           userId: ownerId,
         };
         this.#pending = pending;
+        return pending;
       };
       const timer = setTimeout(() => expiry.abort(), expiresAt - Date.now());
       timer.unref();
       try {
-        await untilAborted(wait, async () => {
+        const posted = await untilAborted(wait, async () => {
           if (ownerDm) {
             try {
-              await deliver({
+              return await deliver({
                 chatId: ownerDm.chatId,
                 threadId: ownerDm.threadId,
               });
-              return;
             } catch {
               wait.throwIfAborted();
             }
           }
-          await deliver(source);
+          return deliver(source);
         });
-        await untilAborted(wait, () => show(m.setupPending));
+        if (posted) {
+          void this.#deps.outbound.reactToApproval(
+            current,
+            {
+              adapterId,
+              chatId: origin,
+              id: JSON.stringify([
+                'setup',
+                adapterId,
+                origin,
+                message.messageId,
+              ]),
+              sourceMessageId: message.messageId,
+            },
+            'pending',
+          );
+          if (posted.chatId !== origin)
+            await untilAborted(wait, () => show(pendingReply)).catch(() => {
+              wait.throwIfAborted();
+              log({
+                level: 'warn',
+                event: 'setup.pending_reply_failed',
+                adapterId,
+              });
+            });
+        }
         const approved = await untilAborted(wait, () => answer.promise);
         if (!canChoose()) throw new SetupError(m.changedOwner);
         trace.record(
@@ -496,11 +523,11 @@ export class ChatSetup {
           0,
         );
         feedback = approved ? m.setupApproved : m.setupDeclined;
-        if (!approved) throw new SetupError(m.setupNotSaved);
+        if (!approved) throw new SetupError(outcomes.denied);
       } catch (error) {
         if (expiry.signal.aborted) {
           feedback = choiceMessages.expired;
-          throw new SetupError(m.setupExpired);
+          throw new SetupError(outcomes.expired);
         }
         throw error;
       } finally {
