@@ -13,6 +13,7 @@ import type {
   InboundAttachment,
   InboundMessage,
   OutboundMessage,
+  OutboundPart,
   PlatformAdapter,
   QueuedMedia,
   ScheduleApproval,
@@ -105,6 +106,9 @@ interface TaskDependencies {
   workspace: string;
 }
 
+type QueuedSend =
+  { text: string } | { detail?: ToolDetail; media?: QueuedMedia };
+
 type Work = {
   abort: AbortController;
   acceptsContext?: boolean;
@@ -122,13 +126,13 @@ type Work = {
   incognitoId?: number;
   input: TaskInput;
   intermediateDelivered?: boolean;
-  mediaQueued?: { detail?: ToolDetail; handle: QueuedMedia }[];
   messageIds: Set<string>;
   outboundCommitted?: boolean;
   outboundInFlight: number;
   pendingApprovalFallback?: string;
   progress: { stage: TaskStage; startedAt: number };
   progressMessage?: TaskProgress;
+  queued?: QueuedSend[];
   quotedAttachments: QuotedAttachmentSources;
   recorder?: TaskRecorder;
   rerunRequested?: boolean;
@@ -145,7 +149,6 @@ type Work = {
   stopExec?: Promise<void>;
   supplements: Supplements;
   temporaryAttachments: Set<string>;
-  textQueued?: string;
   workdir?: string;
 };
 
@@ -990,23 +993,33 @@ export class Tasks {
       work.progressMessage?.stopUpdates();
       const reason = silentReason(result.text, redactor);
       const silent = reason !== undefined;
+      const queued =
+        work.queued?.flatMap<OutboundPart>((part) =>
+          'text' in part
+            ? [{ text: part.text }]
+            : part.media
+              ? [{ media: part.media }]
+              : [],
+        ) ?? [];
+      const queuedText = queued.filter((part) => 'text' in part);
       const hasAnswerText = Boolean(
-        work.textQueued || (!silent && result.text),
+        queuedText.length || (!silent && result.text),
       );
       // The approval notice still matters after a sticker or other media.
-      const fallback = work.pendingApprovalFallback;
-      const text = [
-        work.textQueued,
+      const finalText = [
         work.sideQuestionFallback
           ? systemMessages(runtime.config.locale).btwFresh
           : '',
         silent ? '' : result.text,
-        fallback,
+        work.pendingApprovalFallback,
       ]
         .filter(Boolean)
         .join('\n\n');
+      const text = [...queuedText.map(({ text }) => text), finalText]
+        .filter(Boolean)
+        .join('\n\n');
       if (silent) outcome.silentReason = reason;
-      if (text || work.mediaQueued?.length) {
+      if (text || queued.length) {
         const scheduled = input.scheduled;
         const output = scheduled
           ? {
@@ -1017,6 +1030,17 @@ export class Tasks {
           : reply(message, text);
         if (scheduled && !scheduled.allowTextMentions && containsMention(text))
           throw new Error('Scheduled response contains an unapproved mention');
+        let parts: OutboundPart[] | undefined;
+        if (
+          queued.length &&
+          (work.adapter.capabilities.outboundPush ?? 'free') !== 'free'
+        ) {
+          parts = queued;
+          if (finalText) parts.push({ text: finalText });
+          const firstText = parts.find((part) => 'text' in part);
+          if (scheduled?.delayNote && firstText)
+            firstText.text = scheduled.delayNote + firstText.text;
+        }
         await this.#deliver(
           work,
           {
@@ -1025,6 +1049,7 @@ export class Tasks {
             parseTextMentions: hasAnswerText ? undefined : false,
           },
           hasAnswerText,
+          parts,
         );
         delivered = true;
         outcome.kind = 'delivered';
@@ -1126,7 +1151,6 @@ export class Tasks {
     } finally {
       work.deliveredSourceRevision = undefined;
       activity.abort();
-      work.textQueued = undefined;
       if (!work.rerunRequested) work.supplements.closeContext();
       this.#closeProgress(work);
       if (work.stopExec) await work.stopExec;
@@ -1135,6 +1159,7 @@ export class Tasks {
         [],
         new Error('Chat task ended before queued media was delivered'),
       );
+      work.queued = undefined;
       for (const path of work.temporaryAttachments) {
         try {
           await rm(path, { force: true });
@@ -1162,10 +1187,13 @@ export class Tasks {
   }
 
   #settleMedia(work: Work, parts: readonly SendPart[], error?: unknown) {
-    for (const { detail, handle } of work.mediaQueued ?? []) {
+    for (const item of work.queued ?? []) {
+      if ('text' in item || !item.media) continue;
+      const { detail, media } = item;
+      item.media = undefined;
       const part = parts.find(
         ({ mediaId, mediaIds }) =>
-          mediaId === handle.id || mediaIds?.includes(handle.id),
+          mediaId === media.id || mediaIds?.includes(media.id),
       );
       if (part)
         detail?.finish('ok', {
@@ -1178,7 +1206,6 @@ export class Tasks {
           error ?? new Error('Adapter did not return a media receipt'),
         );
     }
-    work.mediaQueued = undefined;
   }
 
   #recordDelivery(work: Work, ids: readonly string[], error?: unknown) {
@@ -1207,12 +1234,11 @@ export class Tasks {
         'Scheduled response contains an unapproved mention',
       );
     if ((adapter.capabilities.outboundPush ?? 'free') !== 'free') {
-      const queued = work.textQueued ? `${work.textQueued}\n\n${text}` : text;
-      if (queued.length > maxQueuedText)
+      if (text.length > maxQueuedText)
         throw new ToolFailure(
-          `Queued messages can contain up to ${maxQueuedText} characters in total`,
+          `Each queued message can contain up to ${maxQueuedText} characters`,
         );
-      work.textQueued = queued;
+      (work.queued ??= []).push({ text });
       return { queued: true };
     }
     const message: OutboundMessage = {
@@ -1280,7 +1306,12 @@ export class Tasks {
     if (!this.#authorityCurrent(work)) work.abort.signal.throwIfAborted();
   }
 
-  async #deliver(work: Work, message: OutboundMessage, finalReply = false) {
+  async #deliver(
+    work: Work,
+    message: OutboundMessage,
+    finalReply = false,
+    parts?: readonly OutboundPart[],
+  ) {
     work.progress.stage = 'delivery';
     const timed = work.recorder?.timing('deliveryMs');
     let recorded = false;
@@ -1290,8 +1321,11 @@ export class Tasks {
       const { signal } = work.abort;
       return await send.call(outbound, work.adapter, message, {
         ...this.#deliveryOptions(work, signal),
-        singleReply: work.textQueued !== undefined,
-        media: work.mediaQueued?.map(({ handle }) => handle),
+        singleReply: parts !== undefined,
+        media: work.queued?.flatMap((item) =>
+          'media' in item && item.media ? [item.media] : [],
+        ),
+        parts,
         onParts: (parts, error) => {
           work.recorder?.deliveredParts(parts);
           this.#settleMedia(work, parts, error);
@@ -1428,12 +1462,19 @@ export class Tasks {
                     work.explicitProgress = true;
                     return this.#showProgress(work, adapter, text, caller);
                   },
-                  onQueued: (handle, task) => {
-                    if (signal.aborted) return;
-                    (work.mediaQueued ??= []).push({
-                      handle,
-                      detail: toolDetails.invocation(task),
-                    });
+                  onMedia: (task) => {
+                    const item: Extract<QueuedSend, { media?: QueuedMedia }> =
+                      {};
+                    const ordered =
+                      (adapter.capabilities.outboundPush ?? 'free') !== 'free';
+                    // Reserve its position before fetching or preparing the media.
+                    if (ordered) (work.queued ??= []).push(item);
+                    return (handle) => {
+                      if (signal.aborted) return;
+                      item.media = handle;
+                      item.detail = toolDetails.invocation(task);
+                      if (!ordered) (work.queued ??= []).push(item);
+                    };
                   },
                 }
               : undefined,

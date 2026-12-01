@@ -243,6 +243,8 @@ export interface OutboundMessage {
   threadId?: string;
 }
 
+export type OutboundPart = { media: QueuedMedia } | { text: string };
+
 export type ChoiceUpdate = Omit<
   OutboundMessage,
   'approval' | 'buttons' | 'replyTo'
@@ -440,8 +442,10 @@ export interface PlatformAdapter {
       deadline?: number;
       /** A definitively throttled send must leave these handles available for retry. */
       media?: readonly QueuedMedia[];
+      /** Ordered text and media for adapters that support multipart replies. Replaces message.text and options.media. */
+      parts?: readonly OutboundPart[];
       signal?: AbortSignal;
-      /** Prefer one native reply batch for merged task text and media. Report metered overflow in the receipt. */
+      /** Prefer one native reply batch. Report metered overflow in the receipt. */
       singleReply?: boolean;
     },
   ): Promise<SendReceipt>;

@@ -4,7 +4,11 @@ import { renderMarkdown } from '@tsugimori/plugin-sdk';
 
 const maxText = 5000;
 
-export function messageParts(message: OutboundMessage, maxParts?: number) {
+export function messageParts(
+  message: OutboundMessage,
+  maxParts?: number,
+  fallbackToSource = false,
+) {
   let text = message.text;
   if (message.format === 'markdown' && !message.approval) {
     const rendered = renderMarkdown(
@@ -24,6 +28,7 @@ export function messageParts(message: OutboundMessage, maxParts?: number) {
     }
     text = plain + rendered.text.slice(end);
   }
+  if (fallbackToSource && !text.trim()) text = message.text;
   if (!text.trim()) throw new Error('Empty LINE message');
 
   const parts = splitText(text, true);

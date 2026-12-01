@@ -4158,9 +4158,10 @@ test(
 
 for (const [outboundPush, ending, sent] of [
   ['free', 'silent', ['First', 'Second']],
-  ['metered', 'final', ['First\n\nSecond\n\nFinal']],
-  ['metered', 'silent', ['First\n\nSecond']],
-  ['none', 'final', ['First\n\nSecond\n\nFinal']],
+  ['metered', 'final', ['First', 'Second', 'Final']],
+  ['metered', 'silent', ['First', 'Second']],
+  ['metered', 'blank', ['First', 'Second']],
+  ['none', 'final', ['First', 'Second', 'Final']],
   ['metered', 'abort', []],
 ] as const) {
   test(
@@ -4184,27 +4185,40 @@ for (const [outboundPush, ending, sent] of [
           await proceed.promise;
           yield {
             type: 'text.final',
-            text: ending === 'silent' ? 'NO_REPLY: already answered' : 'Final',
+            text:
+              ending === 'silent'
+                ? 'NO_REPLY: already answered'
+                : ending === 'blank'
+                  ? ' '
+                  : 'Final',
           };
         },
         true,
         { outboundPush },
       );
-      if (outboundPush === 'metered' && ending === 'final') {
+      if (outboundPush !== 'free') {
         const { platform } = f.platform;
         const send = platform.send.bind(platform);
         platform.send = async (message, options) => {
-          const receipt = await send(message, options);
-          return {
-            ...receipt,
-            parts: [
-              {
-                messageId: receipt.messageId,
-                metered: true,
-                text: message.text,
-              },
-            ],
-          };
+          if (message.replyTo !== 'source') return send(message, options);
+          assert.equal(options?.singleReply, true);
+          assert.deepEqual(
+            options.parts,
+            sent.map((text) => ({ text })),
+          );
+          assert.equal(message.text, sent.join('\n\n'));
+          const parts = [];
+          for (const part of options.parts!) {
+            assert.ok('text' in part);
+            const { text } = part;
+            const { messageId } = await send({ ...message, text });
+            parts.push({
+              messageId,
+              metered: outboundPush === 'metered' ? (true as const) : undefined,
+              text,
+            });
+          }
+          return { messageId: parts[0]!.messageId, parts };
         };
       }
       await f.platform.emit(inbound('source', 'Question'));
@@ -10278,12 +10292,16 @@ test(
   },
 );
 
-test('final web images use the same outbound batch as text on queued platforms', async (t) => {
+test('final web images use the same outbound batch as queued and final text', async (t) => {
   const requests: string[] = [];
   let round = 0;
   const f = await fixture(
     t,
-    async function* () {
+    async function* (request) {
+      if (round === 0)
+        await request.tools
+          .find(({ name }) => name === 'send.message')!
+          .run({ text: 'Here you go' });
       yield {
         type: 'text.final',
         text:
@@ -10294,7 +10312,7 @@ test('final web images use the same outbound batch as text on queued platforms',
       };
     },
     true,
-    { webImageNetwork: webImages(requests) },
+    { outboundPush: 'metered', webImageNetwork: webImages(requests) },
   );
   const { platform } = f.platform;
   platform.capabilities.images = { maxBytes: webPng.length, queued: true };
@@ -10307,14 +10325,28 @@ test('final web images use the same outbound batch as text on queued platforms',
   platform.send = async (message, options) => {
     const [handle] = options?.media ?? [];
     assert.equal(handle?.id, 'handle-' + message.replyTo);
+    if (message.replyTo === 'with-text')
+      assert.deepEqual(options?.parts, [
+        { text: 'Here you go' },
+        { text: 'An image' },
+        { media: handle },
+      ]);
     const imageId = 'image-' + message.replyTo;
     const parts = [];
-    if (message.text)
-      parts.push({
-        messageId: (await send(message)).messageId,
-        text: message.text,
-      });
-    parts.push({ messageId: imageId, mediaId: handle?.id, text: '[image]' });
+    const content = options?.parts ?? [{ media: handle! }];
+    for (const part of content) {
+      if ('text' in part)
+        parts.push({
+          messageId: (await send({ ...message, text: part.text })).messageId,
+          text: part.text,
+        });
+      else
+        parts.push({
+          messageId: imageId,
+          mediaId: part.media.id,
+          text: '[image]',
+        });
+    }
     batches.push(parts.map(({ text }) => text));
     return { messageId: parts[0]!.messageId, parts };
   };
@@ -10322,7 +10354,10 @@ test('final web images use the same outbound batch as text on queued platforms',
   await f.gateway.idle();
   await f.platform.emit(inbound('image-only', 'Share just the picture'));
   await f.gateway.idle();
-  assert.deepEqual(batches, [['An image', '[image]'], ['[image]']]);
+  assert.deepEqual(batches, [
+    ['Here you go', 'An image', '[image]'],
+    ['[image]'],
+  ]);
   assert.deepEqual(requests, [
     redirectImageUrl,
     webImageUrl,

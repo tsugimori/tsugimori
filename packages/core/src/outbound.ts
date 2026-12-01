@@ -5,6 +5,7 @@ import type {
   MediaReceipt,
   MessageTarget,
   OutboundMessage,
+  OutboundPart,
   PlatformAdapter,
   QueuedMedia,
   SendPart,
@@ -65,6 +66,7 @@ interface SendOptions extends ReplyRecording {
   onDelivery?(messageIds: readonly string[], error?: unknown): void;
   onParts?(parts: readonly SendPart[], error?: unknown): void;
   onReceipt?(receipt: SendReceipt): void;
+  parts?: readonly OutboundPart[];
   scheduled?: boolean;
   sessionBoundary?: boolean;
   signal?: AbortSignal;
@@ -468,15 +470,30 @@ export class Outbound {
     const chat = { adapterId: adapter.id, chatId: conversationId(message) };
     const images = adapter.capabilities.images;
     const upload = adapter.sendImage?.bind(adapter);
+    const replaceText = async (replace: (url: string) => Promise<string>) => {
+      if (!options.parts)
+        return { text: await replaceMarkdownImages(message.text, replace) };
+      const parts: OutboundPart[] = [];
+      const texts: string[] = [];
+      for (const part of options.parts) {
+        if ('media' in part) {
+          parts.push(part);
+          continue;
+        }
+        const text = await replaceMarkdownImages(part.text, replace);
+        if (text.trim()) {
+          parts.push({ text });
+          texts.push(text);
+        }
+      }
+      return { parts, text: texts.join('\n\n') };
+    };
     if (!images || !upload) {
-      const text = await replaceMarkdownImages(
-        message.text,
-        async (url) => url,
-      );
-      return this.send(adapter, { ...message, text }, options);
+      const { parts, text } = await replaceText(async (url) => url);
+      return this.send(adapter, { ...message, text }, { ...options, parts });
     }
     const downloads: WebImage[] = [];
-    const queued = [...(options.media ?? [])];
+    const queued: QueuedMedia[] = [];
     const { chatId, replyTo, threadId } = message;
     const sendImage = (image: WebImage, reply?: 'part' | 'last') =>
       this.sendMedia(
@@ -497,7 +514,7 @@ export class Outbound {
           threadReplyTo: options.threadReplyTo,
         },
       );
-    const text = await replaceMarkdownImages(message.text, async (url) => {
+    const { parts, text } = await replaceText(async (url) => {
       try {
         const image = await this.fetchImage(url, images.maxBytes, {
           chat,
@@ -517,17 +534,18 @@ export class Outbound {
         return url;
       }
     });
+    const delivery = {
+      ...options,
+      media: [...(options.media ?? []), ...queued],
+      parts: parts && [...parts, ...queued.map((media) => ({ media }))],
+    };
     if (!downloads.length)
-      return this.send(
-        adapter,
-        { ...message, text },
-        { ...options, media: queued },
-      );
-    if (text.trim() || queued.length)
+      return this.send(adapter, { ...message, text }, delivery);
+    if (text.trim() || delivery.media.length)
       await this.send(
         adapter,
         { ...message, text },
-        { ...options, media: queued, completeTask: false },
+        { ...delivery, completeTask: false },
       );
     for (const [index, image] of downloads.entries()) {
       const last = index === downloads.length - 1;
@@ -537,7 +555,12 @@ export class Outbound {
         await this.send(
           adapter,
           { ...message, text: '' },
-          { ...options, media: [receipt], completeTask: last },
+          {
+            ...options,
+            media: [receipt],
+            parts: undefined,
+            completeTask: last,
+          },
         );
     }
   }
@@ -606,10 +629,11 @@ export class Outbound {
         return trace.span('outbound.send', attrs, () =>
           adapter.send(
             message,
-            taskId || options.media?.length
+            taskId || options.media?.length || options.parts?.length
               ? {
                   deadline,
                   media: options.media,
+                  parts: options.parts,
                   signal: active,
                   singleReply: options.singleReply,
                 }

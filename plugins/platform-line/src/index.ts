@@ -6,6 +6,7 @@ import type {
   MediaHost,
   MediaUpload,
   OutboundMessage,
+  OutboundPart,
   PlatformAdapter,
   PlatformCapabilities,
   PlatformFactory,
@@ -611,16 +612,26 @@ export class LineAdapter implements PlatformAdapter {
       const prompt = message.buttons?.length
         ? quickReplies(message.buttons)
         : undefined;
-      const chunks =
-        !prompt && media.length && !hasText
+      const content = options?.parts ?? [
+        ...(!prompt && media.length && !hasText
           ? []
-          : messageParts(
-              message,
-              singleReply
-                ? Math.max(1, messagesPerRequest - media.length)
-                : undefined,
-            );
-      const quoteToken =
+          : [{ text: message.text }]),
+        ...media.map((media) => ({ media })),
+      ];
+      const maxParts =
+        !options?.parts && singleReply
+          ? Math.max(1, messagesPerRequest - media.length)
+          : undefined;
+      const chunks = content.flatMap<OutboundPart>((part) =>
+        'text' in part
+          ? messageParts(
+              { ...message, text: part.text },
+              maxParts,
+              options?.parts !== undefined,
+            ).map((text) => ({ text }))
+          : [part],
+      );
+      let quoteToken =
         replyTo === undefined
           ? undefined
           : this.#quotes.get(messageKey(chatId, replyTo));
@@ -628,20 +639,30 @@ export class LineAdapter implements PlatformAdapter {
         mediaId?: string;
         payload: LineMessage | PendingMedia;
         text: string;
-      }[] = chunks.map((text, index) => ({
-        payload: {
-          type: 'text',
-          text,
-          ...(index === 0 && quoteToken ? { quoteToken } : {}),
-          ...(prompt && index === chunks.length - 1
-            ? { quickReply: prompt.quickReply }
-            : {}),
-        },
-        text,
-      }));
+      }[] = [];
       // LINE displays the quick replies of the last object in a send.
-      const promptItem = prompt ? items.pop() : undefined;
-      for (const handle of media) {
+      const promptChunk = prompt && chunks.findLast((part) => 'text' in part);
+      let promptItem: (typeof items)[number] | undefined;
+      for (const part of chunks) {
+        if ('text' in part) {
+          const { text } = part;
+          const item = {
+            payload: {
+              type: 'text' as const,
+              text,
+              ...(quoteToken ? { quoteToken } : {}),
+              ...(prompt && part === promptChunk
+                ? { quickReply: prompt.quickReply }
+                : {}),
+            },
+            text,
+          };
+          quoteToken = undefined;
+          if (part === promptChunk) promptItem = item;
+          else items.push(item);
+          continue;
+        }
+        const handle = part.media;
         const queued = this.#queued.get(handle);
         if (
           !queued ||

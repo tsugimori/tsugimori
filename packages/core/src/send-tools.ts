@@ -80,10 +80,10 @@ interface Round {
   incognitoId?: number;
   incognitoThreadId?: number;
   onDelivery(ids: readonly string[], error?: unknown): void;
+  onMedia(task: ToolContext): (handle: QueuedMedia) => void;
   onMessage(text: string, signal: AbortSignal): Promise<unknown>;
   onParts(parts: readonly SendPart[]): void;
   onProgress(text: string, signal: AbortSignal): Promise<unknown>;
-  onQueued(handle: QueuedMedia, task: ToolContext): void;
   sessionCommand?: 'ask' | 'btw';
   source: string;
 }
@@ -106,6 +106,7 @@ export function sendTools(
     task: ToolContext,
     text: string,
     run: Parameters<Outbound['sendMedia']>[4],
+    onQueued: (handle: QueuedMedia) => void,
   ) => {
     const {
       address,
@@ -114,7 +115,6 @@ export function sendTools(
       incognitoThreadId,
       onDelivery,
       onParts,
-      onQueued,
       sessionCommand,
       source,
     } = current();
@@ -135,7 +135,7 @@ export function sendTools(
       },
     );
     if ('queued' in result) {
-      onQueued(result, task);
+      onQueued(result);
       return { queued: true };
     }
     return result;
@@ -143,7 +143,7 @@ export function sendTools(
   tools.push({
     name: 'send.message',
     description:
-      'Send an intermediate message to this chat. Sends now on platforms with free push and otherwise joins the final reply. The final answer is still delivered at the end. Do not repeat content already sent or queued.' +
+      'Text before tool calls is only a temporary status and is never delivered as a chat message. Use send.message when asked for a separate message first or when text should stay in the chat. Each call sends a separate message, immediately with free push or at the end of the turn otherwise.' +
       completeReply,
     schema: properties({ text: string }, ['text']),
     run: (args, task) => {
@@ -166,7 +166,7 @@ export function sendTools(
         "Write it in the user's language. Do not update on every tool call, and never send empty statuses " +
         'such as "working" or "preparing". It returns at once, so call it alongside other tools. ' +
         'It is removed automatically when the task finishes. Do not use it for the answer. ' +
-        'Text you write right before tool calls is shown as the status automatically; ' +
+        'Text before tool calls is shown only as a temporary status. Use send.message for text that should stay in the chat. ' +
         'once you call this tool, only your own updates are shown.',
       schema: properties({ text: { ...string, maxLength: 160 } }, ['text']),
       run: (args, task) => {
@@ -257,8 +257,12 @@ export function sendTools(
           fileId: string;
           packageId?: string;
         };
-        return send(task, '[sticker]', (address, active) =>
-          sticker({ ...address, fileId, packageId }, active),
+        return send(
+          task,
+          '[sticker]',
+          (address, active) =>
+            sticker({ ...address, fileId, packageId }, active),
+          current().onMedia(task),
         );
       },
     });
@@ -277,7 +281,8 @@ export function sendTools(
         completeReply,
       schema: uploadSchema(true, voice),
       async run(args, task) {
-        const { incognitoThreadId } = current();
+        const { incognitoThreadId, onMedia } = current();
+        const onQueued = onMedia(task);
         const source = args as (Source | { url: string }) & { music?: boolean };
         const file =
           'url' in source
@@ -297,8 +302,12 @@ export function sendTools(
             prepareAudio(file, voice && !source.music, maxBytes, task.signal),
         );
         task.signal.throwIfAborted();
-        return send(task, '[audio]', (address, active) =>
-          upload(mediaUpload(address, media, active), active),
+        return send(
+          task,
+          '[audio]',
+          (address, active) =>
+            upload(mediaUpload(address, media, active), active),
+          onQueued,
         );
       },
     });
@@ -322,7 +331,8 @@ export function sendTools(
             completeReply,
       schema: uploadSchema(kind === 'image'),
       async run(args, task) {
-        const { incognitoThreadId } = current();
+        const { incognitoThreadId, onMedia } = current();
+        const onQueued = onMedia(task);
         const source = args as Source | { url: string };
         const media =
           'url' in source
@@ -342,8 +352,12 @@ export function sendTools(
                 ),
               };
         task.signal.throwIfAborted();
-        return send(task, `[${kind}]`, (address, active) =>
-          upload(mediaUpload(address, media, active), active),
+        return send(
+          task,
+          `[${kind}]`,
+          (address, active) =>
+            upload(mediaUpload(address, media, active), active),
+          onQueued,
         );
       },
     });

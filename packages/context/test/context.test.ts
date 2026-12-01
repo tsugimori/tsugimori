@@ -77,6 +77,10 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   const blocks = await context.assemble(input);
   assert.equal(blocks[0]?.source, 'system');
   assert.match(blocks[0]!.content, /with the guide\.read tool/);
+  assert.match(
+    blocks[0]!.content,
+    /Text before tool calls is only a temporary status and is never delivered as a chat message\. Use `send\.message` when asked for a separate message first/,
+  );
   assert.ok(
     blocks[0]!.content.includes(
       'To share a picture from the web, use `send.image` with its URL, leave Markdown images out of the text, and add a source link only if the user asks for it.',

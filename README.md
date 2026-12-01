@@ -46,6 +46,8 @@ Telegram platform entries can set `richMessages` to `true` for native Markdown t
 
 An agent can stay silent by returning `NO_REPLY: <short reason>` on a single line. A bare `NO_REPLY` also works. The console shows the reason, and any required approval notice still goes out.
 
+Text before tool calls is a temporary status on platforms that support it. Agents use `send.message` to leave a separate message in the chat. On LINE, each call gets its own message bubble when the turn finishes.
+
 ### Execution records
 
 Open a task in the owner console to inspect its trigger decision, resolved model, session, new input, transcript, output, delivery receipts, and stage timings. The context view loads referenced message and summary revisions and guideline files on demand. Git-tracked guidelines are read from their recorded commit. Modified or untracked guidelines in a Git workspace are saved by content hash. Guidelines in a workspace without Git have hash references only.

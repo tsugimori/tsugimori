@@ -812,6 +812,7 @@ for (const fits of [true, false]) {
       { chatId: userId, replyTo: 'source', text: prefix + tail },
       {
         deadline: start + budget,
+        parts: [{ text: prefix }, { text: tail }],
         singleReply: true,
         signal: AbortSignal.timeout(budget),
       },
@@ -880,7 +881,11 @@ for (const expires of [false, true]) {
     const send = () =>
       f.adapter.send(
         { ...target, text: 'Merged reply' },
-        { media: [media], singleReply: true, signal },
+        {
+          parts: [{ media }, { text: 'Separate reply' }],
+          singleReply: true,
+          signal,
+        },
       );
     f.advance(5);
     await assert.rejects(
@@ -896,8 +901,9 @@ for (const expires of [false, true]) {
     const receipt = await send();
     assert.deepEqual(
       receipt.parts?.map(({ text }) => text),
-      ['Merged reply', '[sticker]'],
+      ['[sticker]', 'Separate reply'],
     );
+    assert.equal(receipt.parts?.[0]?.mediaId, media.id);
     await f.adapter.send({
       ...target,
       replyTo: 'follow-up',

@@ -13,7 +13,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import type { WebhookRoute } from '../../plugin-sdk/src/index.ts';
+import type {
+  AgentConnector,
+  WebhookRoute,
+} from '../../plugin-sdk/src/index.ts';
 
 const secret = 'fake-channel-secret';
 const owner = 'U' + '1'.repeat(32);
@@ -29,11 +32,16 @@ interface Delivery {
   text: string;
 }
 
-async function fixture(t: TestContext, locale = 'en') {
+async function fixture(
+  t: TestContext,
+  locale = 'en',
+  run?: AgentConnector['run'],
+) {
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-line-buttons-'));
   const store = new SqliteStore(':memory:');
   const approved = Promise.withResolvers<boolean>();
   const deliveries: Delivery[] = [];
+  const batches: Delivery[][] = [];
   const routes = new Map<string, WebhookRoute>();
   const server = createServer((request, response) => {
     const route = routes.get(request.url ?? '');
@@ -58,22 +66,24 @@ async function fixture(t: TestContext, locale = 'en') {
     assert.match(pathname, /^\/v2\/bot\/message\/(reply|push)$/);
     const { messages, replyToken } = JSON.parse(String(init?.body));
     if (replyToken) assert.equal(pathname, '/v2/bot/message/reply');
-    const sentMessages = messages.map(
-      (message: {
-        quickReply?: { items: Delivery['items'] };
-        text: string;
-      }) => {
-        const id = String(deliveries.length + 1);
-        deliveries.push({
-          id,
-          text: message.text,
-          items: message.quickReply?.items,
-          replyToken,
-        });
-        return { id };
-      },
+    const batch: Delivery[] = messages.map(
+      (
+        message: {
+          quickReply?: { items: Delivery['items'] };
+          text?: string;
+          type: string;
+        },
+        index: number,
+      ): Delivery => ({
+        id: String(deliveries.length + index + 1),
+        text: message.text ?? `[${message.type}]`,
+        items: message.quickReply?.items,
+        replyToken,
+      }),
     );
-    return Response.json({ sentMessages });
+    deliveries.push(...batch);
+    batches.push(batch);
+    return Response.json({ sentMessages: batch.map(({ id }) => ({ id })) });
   };
   const registry = new PluginRegistry([
     {
@@ -111,15 +121,17 @@ async function fixture(t: TestContext, locale = 'en') {
           kind: 'demo',
           loop: 'external',
           listModels: () => models,
-          async *run(_request, io) {
-            approved.resolve(
-              await io.requestApproval({
-                action: 'test.line',
-                resource: { type: 'global' },
-              }),
-            );
-            yield { type: 'text.final', text: 'Finished' };
-          },
+          run:
+            run ??
+            async function* (_request, io) {
+              approved.resolve(
+                await io.requestApproval({
+                  action: 'test.line',
+                  resource: { type: 'global' },
+                }),
+              );
+              yield { type: 'text.final', text: 'Finished' };
+            },
         }),
       },
     },
@@ -177,6 +189,7 @@ async function fixture(t: TestContext, locale = 'en') {
   }
   return {
     approved: approved.promise,
+    batches,
     deliveries,
     gateway,
     store,
@@ -202,6 +215,90 @@ async function wait<T>(read: () => T | undefined, signal: AbortSignal) {
   while ((value = read()) === undefined) await delay(5, undefined, { signal });
   return value;
 }
+
+test(
+  'LINE keeps seven queued messages, a sticker, and the final answer in order',
+  { timeout: 8000 },
+  async (t) => {
+    const moreText = [
+      '>',
+      ...Array.from({ length: 5 }, (_, i) => `${i + 3} ${'x'.repeat(820)}`),
+    ];
+    const f = await fixture(t, 'zh-TW', async function* (request) {
+      const send = request.tools.find(({ name }) => name === 'send.message')!;
+      const sticker = request.tools.find(
+        ({ name }) => name === 'send.sticker',
+      )!;
+      assert.match(
+        send.description,
+        /temporary status.*never delivered as a chat message.*separate message first/,
+      );
+      assert.equal(
+        request.tools.some(({ name }) => name === 'send.progress'),
+        false,
+      );
+      yield { type: 'text.delta', text: '收到' };
+      assert.deepEqual(await send.run({ text: '收到' }), { queued: true });
+      const results = await Promise.all([
+        sticker.run(
+          { fileId: '2', packageId: '446' },
+          undefined,
+          'sticker-call',
+        ),
+        ...moreText.map((text) => send.run({ text })),
+      ]);
+      assert.deepEqual(
+        results,
+        Array.from({ length: 7 }, () => ({ queued: true })),
+      );
+      yield { type: 'text.final', text: '台北今天晴朗。' };
+    });
+    const token = await f.say('先回我「收到」，再查今天台北的天氣告訴我');
+    const chat = { adapterId, chatId: groupId };
+    const task = await wait(() => f.store.listChatTasks(chat)[0], t.signal);
+    await f.gateway.idle();
+    const expected = ['收到', '[sticker]', ...moreText, '台北今天晴朗。'];
+    assert.deepEqual(
+      f.batches.map((batch) => batch.map(({ text }) => text)),
+      [expected.slice(0, 5), expected.slice(5)],
+    );
+    assert.deepEqual(
+      f.batches.map((batch) => [
+        ...new Set(batch.map(({ replyToken }) => replyToken)),
+      ]),
+      [[token], [undefined]],
+    );
+    assert.equal(f.store.getTask(task.id)?.status, 'sent');
+    const ids = f.deliveries.map(({ id }) => id);
+    assert.deepEqual(
+      ids.map((id) => f.store.getMessage(chat, id)?.text),
+      expected,
+    );
+    assert.deepEqual(
+      f.store.getTaskExecution(task.id)?.outcome.delivery?.parts,
+      ids.map((messageId) => ({ messageId, ok: true })),
+    );
+    const execution = await f.gateway.admin.task(task.id);
+    assert.deepEqual(
+      execution?.events
+        .filter((event) => event.kind === 'delivery')
+        .map(({ data }) => [data.messageId, data.text, data.metered]),
+      f.deliveries.map(({ id, text, replyToken }) => [
+        id,
+        text,
+        replyToken ? undefined : true,
+      ]),
+    );
+    const receipt = f.store
+      .taskToolCalls([task.id])
+      .find(({ name }) => name === 'send.sticker');
+    assert.equal(receipt?.status, 'ok');
+    assert.deepEqual(JSON.parse(receipt.result!), {
+      messageId: ids[1],
+      messageIds: [ids[1]],
+    });
+  },
+);
 
 test(
   'LINE approval buttons round-trip through core with group authorization',
