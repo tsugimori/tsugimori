@@ -140,6 +140,13 @@ export class TaskRecorder {
         case 'rule':
           this.#refs.order.push({ kind: 'rule', index: index++ });
           break;
+        case 'skills':
+          this.#refs.order.push({
+            kind: 'skills',
+            scope: entry.scope,
+            text: this.#deps.redact(entry.block.content),
+          });
+          break;
         case 'summary':
           if (entry.revision !== undefined)
             this.#refs.summary = {

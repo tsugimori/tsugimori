@@ -922,7 +922,19 @@ test(
         spawn(command, args, options) {
           spawns++;
           assert.equal(command, 'fake-codex');
-          assert.deepEqual(args, ['app-server', '--listen', 'stdio://']);
+          assert.deepEqual(args, [
+            'app-server',
+            '--listen',
+            'stdio://',
+            '-c',
+            'skills.include_instructions=false',
+            '-c',
+            'skills.bundled.enabled=false',
+            '-c',
+            'cloud.skills.enabled=false',
+            '-c',
+            'features.skill_search=false',
+          ]);
           assert.equal(options.env?.CODEX_HOME, '/tmp/fake-codex-home');
           return spawn(
             process.execPath,

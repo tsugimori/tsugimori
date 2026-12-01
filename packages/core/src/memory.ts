@@ -323,7 +323,10 @@ export class Memory {
   }
 
   #target(turn: Turn | Background | undefined, args: TargetArgs) {
-    if (!turn) throw new ToolFailure('Memory needs an addressed turn');
+    if (!turn)
+      throw new ToolFailure(
+        "Memory requires a person's own message in an addressed turn. Bot, forwarded and scheduled messages cannot change memory.",
+      );
     const owner = 'isOwner' in turn && turn.isOwner();
     const chat = {
       adapterId: args.adapterId ?? turn.chat.adapterId,

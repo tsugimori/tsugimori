@@ -66,7 +66,20 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
     super();
     this.#child = spawnServer(
       command,
-      ['app-server', '--listen', 'stdio://', ...auth],
+      [
+        'app-server',
+        '--listen',
+        'stdio://',
+        ...auth,
+        '-c',
+        'skills.include_instructions=false',
+        '-c',
+        'skills.bundled.enabled=false',
+        '-c',
+        'cloud.skills.enabled=false',
+        '-c',
+        'features.skill_search=false',
+      ],
       {
         env,
         stdio: ['pipe', 'pipe', 'ignore'],

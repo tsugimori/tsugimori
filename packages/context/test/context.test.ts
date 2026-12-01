@@ -82,12 +82,15 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   };
   const blocks = await context.assemble(input);
   assert.equal(blocks[0]?.source, 'system');
-  assert.match(blocks[0]!.content, /with the guide\.read tool/);
+  assert.match(
+    blocks[0]!.content,
+    /call guide\.read on skills\/<name>\/SKILL\.md before doing the task/,
+  );
   assert.equal(blocks[0]!.scope, 'stable');
   assert.equal(blocks[0]!.trust, 'trusted');
   assert.match(
     blocks[0]!.content,
-    /chat-wide instruction.*rules\/<name>\.md.*skills\/<name>\/SKILL\.md.*rules\.write.*next fresh session/,
+    /chat-wide instruction.*rules\/<name>\.md.*skills\/<name>\/SKILL\.md.*rules\.write.*next turn/,
   );
   assert.match(
     blocks[0]!.content,

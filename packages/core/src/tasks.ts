@@ -2031,15 +2031,17 @@ export class Tasks {
           });
         const instructions = instructionComposition(
           guidance.map(({ block }) => block),
-          // Chat rules are session-start context with member trust.
-          tracksSession
-            ? guidance
-                .filter(
-                  ({ kind, block }) =>
-                    kind === 'rule' && block.trust === 'member',
-                )
-                .map(({ block }) => block)
-            : [],
+          // Chat rules and skills are outside the stable prompt with member trust.
+          guidance
+            .filter(
+              ({ kind, block }) =>
+                block.trust === 'member' &&
+                (kind === 'skills' || (tracksSession && kind === 'rule')),
+            )
+            .map(({ block }) => block),
+          guidance.flatMap((entry) =>
+            entry.kind === 'skills' ? entry.versions : [],
+          ),
         );
         const instructionsChanged =
           tracksSession &&

@@ -217,6 +217,7 @@ export type TaskContextRef =
         | 'telegram-tables-rich';
     }
   | { index: number; kind: 'rule' }
+  | { kind: 'skills'; scope: 'chat' | 'workspace'; text: string }
   | { kind: 'summary' }
   | {
       kind: 'history';

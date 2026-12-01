@@ -408,6 +408,7 @@ export class Gateway {
       removal: this.removal,
     });
     const context = (this.#context = new ContextAssembler({
+      log,
       workspace,
       store,
       summary: summary ?? { get: (chat) => this.#summaries.get(chat) },
@@ -570,7 +571,7 @@ export class Gateway {
           store,
           timezone: () => this.#runtime.config.timezone,
         }),
-        ...guideTools({ log, workspace }),
+        ...guideTools({ context, log, workspace }),
         ...(this.#previews?.tools() ?? []),
         contentWriteTool(workspace),
         rulesWriteTool(

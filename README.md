@@ -25,18 +25,17 @@ Build the [live admin console](plugins/web/README.md) with `corepack pnpm --filt
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tsugimori.json`                | Validated JSON configuration.                                                                                                                                  |
 | `data/tsugimori.db`             | Default SQLite database. `init` creates the directory and applies migrations.                                                                                  |
-| `AGENTS.md`                     | Workspace-specific habits, tone, and a map of guidelines to read by task.                                                                                      |
+| `AGENTS.md`                     | Workspace-specific habits and tone.                                                                                                                            |
 | `SOUL.md`                       | Agent identity and persona.                                                                                                                                    |
 | `WORDING.md`                    | Writing rules for every output.                                                                                                                                |
 | `rules/global.md`               | Optional legacy workspace rules.                                                                                                                               |
 | `platforms/<kind>.md`           | Optional rules for the current platform.                                                                                                                       |
-| `skills/search-memes/SKILL.md`  | Example on-demand guide for finding and sending memes. List it in `AGENTS.md` for `guide.read`.                                                                |
-| `writing/`                      | Task-specific Markdown guidelines read on demand with `guide.read`.                                                                                            |
+| `skills/<name>/SKILL.md`        | Workspace skill discovered by the gateway and read on demand with `guide.read`.                                                                                |
 | `chats/<adapter-id>/<chat-id>/` | Per-chat working directory for `memory/`, `rules/`, `skills/`, `.config/agents.json`, and `.config/permissions.json`. Directory names are encoded when needed. |
 | `permissions.json`              | Optional deployment workspace file for operator grants that follow a user across chats on their adapter.                                                       |
 | `agents/<id>/home`, `runtime/`  | Default per-agent login homes and managed runtime files.                                                                                                       |
 
-Keep the deployment workspace separate from the framework checkout. Chat rules take precedence over platform and global rules. Permissions come from the gateway. Save chat-wide instructions in `rules/<name>.md` and repeatable procedures in `skills/<name>/SKILL.md` using `rules.write`. New rules take effect in the next fresh session. With Git available, the gateway records chat rule and skill changes under the requesting user's native ID. The `workspace.configure` agent tool can request owner approval for chat defaults for agent, model, and thinking. The gateway records approved settings in `.config/agents.json`, SQLite, and the chat's Git history when recording is enabled.
+Keep the deployment workspace separate from the framework checkout. Chat rules take precedence over platform and global rules. Permissions come from the gateway. Save chat-wide instructions in `rules/<name>.md` and repeatable procedures in `skills/<name>/SKILL.md` using `rules.write`. Changes take effect on the next turn. With Git available, the gateway records chat rule and skill changes under the requesting user's native ID. The `workspace.configure` agent tool can request owner approval for chat defaults for agent, model, and thinking. The gateway records approved settings in `.config/agents.json`, SQLite, and the chat's Git history when recording is enabled.
 
 For an existing workspace, stop the gateway before running `node scripts/migrate-chat-config.mjs ./ws` from the framework checkout. The script moves existing per-chat settings and permissions into each chat's `.config/` and reports any destination conflicts. After resolving a conflict, rerun the script before restarting the gateway.
 
@@ -46,6 +45,23 @@ For workspaces that used `.env` credentials or agent login profiles, stop the se
 
 The migration supports private homes configured outside the workspace. For a fixed login without a legacy profile, it sets the credential file to mode `0600` in place. It can be rerun. If a profile stored its credentials only in an operating-system keychain, sign in again with a supported file-backed or token method.
 
+### Workspace and chat skills
+
+Put shared skills in `skills/<name>/SKILL.md` and chat skills in `chats/<adapter-id>/<chat-id>/skills/<name>/SKILL.md`. A chat skill with the same name takes precedence in that chat. Start each file with YAML frontmatter. Match the lowercase-hyphenated folder name in `name` and use a one-line `description` that says when to use the skill. Put the procedure below the closing delimiter.
+
+```markdown
+---
+name: search-memes
+description: Find and send a meme image, including SpongeBob frames.
+---
+
+Look for a matching frame in the shared captions before searching the web.
+```
+
+The gateway discovers changes on the next turn and logs invalid skills. It lists up to 50 skills by name, with descriptions capped at 200 characters. Agents use `guide.read` with `skills/<name>/SKILL.md` before a matching task. Other files in the same skill folder can be read by the same tool. Reads are scoped to the workspace skills and the current chat. The example workspace includes the full meme search skill.
+
+After deploying this change, move the existing chat, document, and code writing guides to `skills/writing-chat/SKILL.md`, `skills/writing-document/SKILL.md`, and `skills/writing-code/SKILL.md`. Add frontmatter to each and remove the old guide table from the deployment's `AGENTS.md`.
+
 ### Per-chat memory
 
 Each chat can store shared notes in `memory/chat.md` (2 KiB) and personal notes in `memory/people/<native-user-id>.md` (1 KiB per person) under its working directory. Long encoded user IDs use a SHA-256 filename. Entries are Markdown bullets with the source date and message ID. An addressed turn can save and consolidate durable preferences, chat facts, and open commitments with `memory.save` and `memory.edit`. The gateway includes the chat notes and a capped set of recent participants’ notes in each turn. DMs and groups load their own files. Incognito turns skip memory.
@@ -53,8 +69,6 @@ Each chat can store shared notes in `memory/chat.md` (2 KiB) and personal notes 
 Ask the agent to forget a specific fact or everything about you in this chat. `memory.delete` applies immediately. Use `memory.view` to see your entries. The `memory` grant permits viewing or editing other people’s entries and listing the chat’s files. The owner can access any chat’s memory. Memory changes appear in the web task record and in the chat's Git history with sender and message attribution.
 
 Background consolidation is on by default in allowlisted chats. Use `/memory` to see its status. The owner and operators with the `/memory` command grant can change it with the buttons, `/memory on`, or `/memory off`. With consolidation on, the gateway processes new messages after 50 messages or 30 minutes of quiet, up to 12 passes per chat in 24 hours. Each pass uses an ephemeral session, has access only to memory tools, skips incognito messages and threads, and sends nothing to the chat. It can run with `/trigger off`. Addressed turns can still read, save, and forget memory with background consolidation off.
-
-The example workspace lists the meme search guide in its `AGENTS.md`. Add the guide and table entry to existing deployments to make the guide available with `guide.read`. The guide checks the shared SpongeBob captions before falling back to web search.
 
 Telegram platform entries can set `richMessages` to `true` for native Markdown tables on supported clients. The default shows tables as bullet groups. The setting reloads while the gateway is running. [Telegram configuration](plugins/platform-telegram/README.md#configuration)
 
@@ -82,13 +96,13 @@ Owners are identified by native platform user ID. Set `owner` by adapter ID or p
 
 The gateway resumes an existing agent session when possible, using new chat content since its previous turn. Chat overrides take precedence over approved chat workspace settings, then the agent entry, then provider defaults. Codex and Claude support changing model, thinking, and fast settings on the next turn of an existing session. Switching agents or changing an option that requires a fresh session rebuilds context from that chat's stored history.
 
-When session instructions change, such as a change to `AGENTS.md`, chat rules, or the workspace locale, the next regular turn starts a fresh session. It loads the rolling summary and recent messages as after `/new`. The gateway records the reset without sending a chat notice. Existing sessions without an instruction hash also restart once after upgrading.
+When session instructions change, such as a change to `AGENTS.md`, rules, skills, or the workspace locale, the next regular turn starts a fresh session. It loads the rolling summary and recent messages as after `/new`. The gateway records the reset without sending a chat notice. Existing sessions without an instruction hash also restart once after upgrading.
 
 The workspace `locale` sets the default reply language for fresh agent sessions. Use `zh-TW` for Traditional Chinese with Taiwanese wording or `en` for English. Agents are instructed to reply in the sender's language when it differs from the default. With `zh-TW`, agents are also instructed to avoid switching to Simplified Chinese or Japanese on their own.
 
 In groups, follow-ups from senders who could trigger the bot can reach an active or queued normal Codex or Claude task as reference context. An active task in a group or direct chat can also receive edits to its source message or collected follow-ups. A queued task starts with the edited text. The window lasts up to 60 seconds from the original question and closes when the model writes its final answer or the task sends its first message, whichever comes first. Context reaches the model only while it is waiting on a tool call, so a follow-up never starts another response after the answer is written. If a late response is still silent, the earlier answer is kept. The 20-entry and 4,000-character limits for supplements include edits. The task record marks those entries as context-only supplements.
 
-Claude keeps workspace and platform guidance in the system prompt across chat turns. Both adapters put trusted instructions for a single turn after the conversation input in a delimited section. The recorded instruction hash measures the stable guidance.
+Claude keeps workspace and platform guidance and the workspace skill list in the system prompt across chat turns. Both adapters put trusted instructions for a single turn after the conversation input in a delimited section. The recorded instruction hash covers session guidance, including the contents of listed skills.
 
 ### Failed turns
 
@@ -249,7 +263,7 @@ The workspace-level file accepts user grants only. User keys are `<percent-encod
 
 The designated approver or platform owner can use **Approve** or **Deny** buttons where supported, or reply directly to the approval prompt with its displayed decision word. English replies also accept `allow once` and `always`. The requesting agent usually waits up to two minutes. Rule and skill write requests return pending as soon as the approval card is sent. Pending requests survive restart. When the card appears in the requesting conversation, the gateway adds a reaction where supported. When the card goes to another conversation, the gateway also replies to the requester on every platform to say the action needs a quick confirmation. Schedule approvals expire at the first eligible run or after 24 hours, whichever comes sooner. Other approvals expire after 24 hours. Where supported, expiry edits the prompt and removes its buttons. Outcome replies use the workspace locale and tell the requester what happened. Standalone outcome notices require free push. On metered platforms the owner can see the latest decision in `/status` when available, or check the [admin UI](plugins/web/README.md).
 
-Use `rules.write` to create, replace, or delete Markdown files under the current chat’s `rules/` and `skills/`. Supply a chat-relative `path` and either `text` (up to 1 MB of UTF-8) or `delete: true`. The owner and operators with `rules` can make these changes directly. A `--global` user grant covers every chat on the adapter. Other members’ changes wait for approval. Claude built-in file tools reject these writes, and Codex and the execution sandbox keep both directories read-only. Revoking the sender’s rules grant cancels their pending rule and skill approvals that depended on that grant.
+Use `rules.write` to create, replace, or delete Markdown files under the current chat’s `rules/` and `skills/`. Supply a chat-relative `path` and either `text` (up to 1 MB of UTF-8) or `delete: true`. Include the required YAML frontmatter when writing a `SKILL.md`. The owner and operators with `rules` can make these changes directly. A `--global` user grant covers every chat on the adapter. Other members’ changes wait for approval. Claude built-in file tools reject these writes, and Codex and the execution sandbox keep both directories read-only. Revoking the sender’s rules grant cancels their pending rule and skill approvals that depended on that grant.
 
 An operator with `approvals` can press buttons for plain content writes in the same chat. Approving another member's rule or skill write requires both `rules` and `approvals`. At approval and write time, the gateway checks the requested and resolved paths. Dot-prefixed path segments such as `.config/`, files named `agents.json`, `permissions.json`, `AGENTS.md` or `tsugimori.json`, the chat’s `memory/` directory, and paths outside the chat workdir are excluded from delegated writes. Workspace-level files, settings and shell or exec approvals remain owner-only.
 

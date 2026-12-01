@@ -1,7 +1,3 @@
-# Workspace guides
+# Workspace instructions
 
-Read the guide for a matching task with `guide.read`.
-
-| Task                             | Guide                          |
-| -------------------------------- | ------------------------------ |
-| Finding and sending a meme image | `skills/search-memes/SKILL.md` |
+Use this file for workspace-wide habits and tone. Put procedures for specific tasks in skills.

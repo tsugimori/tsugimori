@@ -5,7 +5,8 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { ApprovalContinuation } from '@tsugimori/storage';
 
-import { pathId } from '@tsugimori/context';
+import { pathId, skillDescription } from '@tsugimori/context';
+import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs, { constants, lstatSync, realpathSync } from 'node:fs';
@@ -147,8 +148,19 @@ function writeTarget(
   const workdir = chatDirectory(realpathSync(workspace), chat);
   const lookup = rules ? rulePath : contentPath;
   const target = lookup(workdir, path);
-  if (target)
-    return { path, target, workdir, lookup, text: text as string | undefined };
+  if (!target) return;
+  const parts = path.split('/');
+  if (
+    rules &&
+    parts[0] === 'skills' &&
+    parts.at(-1) === 'SKILL.md' &&
+    typeof text === 'string' &&
+    (parts.length !== 3 || !skillDescription(text, parts[1]!))
+  )
+    throw new ToolFailure(
+      'Use skills/<name>/SKILL.md with YAML frontmatter containing the lowercase-hyphenated folder name and a one-line description',
+    );
+  return { path, target, workdir, lookup, text: text as string | undefined };
 }
 
 export function contentWriteApproval(
@@ -366,7 +378,7 @@ function writeTool(
   return {
     name: action,
     description: rules
-      ? 'Create or replace a Markdown file in this chat’s rules/ or skills/ with path and text. Use path and delete: true to remove a file. Use a chat-relative path and at most 1 MB of UTF-8 text. Changes may require approval. New rules apply in the next fresh session.'
+      ? 'Create or replace a Markdown file in this chat’s rules/ or skills/ with a chat-relative path and at most 1 MB of UTF-8 text. In skills/<name>/SKILL.md, start text with YAML frontmatter (--- delimiters, name matching the lowercase-hyphenated folder, and a one-line description of when to use it), then write the procedure. Use path and delete: true to remove a file. Changes may require approval. New rules and skills apply on the next turn.'
       : 'Request approval to write a UTF-8 content file in this chat workspace. Its parent directory must already exist. Use rules.write for chat rules and skills.',
     schema: {
       type: 'object',

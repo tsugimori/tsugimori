@@ -7414,16 +7414,31 @@ test(
 );
 
 test(
-  'guide.read confines reads to workspace Markdown and records capped, redacted results',
+  'guide.read loads a discovered skill and confines supporting reads to its folder',
   { timeout: 5_000 },
   async (t) => {
-    const f = await fixture(t, async function* ({ tools }) {
+    const research = 'skills/research/SKILL.md';
+    const procedure =
+      '---\nname: research\ndescription: "Research: Check primary sources."\n---\nRead primary sources. token=fixture-credential';
+    const f = await fixture(t, async function* ({ context, tools }) {
       const guide = tools.find(({ name }) => name === 'guide.read');
       assert.ok(guide);
+      assert.ok(
+        context.some(({ content }) =>
+          content.includes(
+            'call guide.read on skills/<name>/SKILL.md before doing the task',
+          ),
+        ),
+      );
+      assert.ok(
+        context.some(({ content }) =>
+          content.includes('- research: Research: Check primary sources.'),
+        ),
+      );
       const read = (path: string) => guide.run({ path });
-      assert.deepEqual(await read('writing/code.md'), {
-        path: 'writing/code.md',
-        content: 'Review the diff. token=fixture-credential',
+      assert.deepEqual(await read(research), {
+        path: research,
+        content: procedure,
       });
       const memeGuide = await read('skills/search-memes/SKILL.md');
       assert.match(
@@ -7440,21 +7455,23 @@ test(
         'node_modules/x.md',
         '../x.md',
         'a/../AGENTS.md',
-        'writing/./code.md',
-        'writing//code.md',
-        '/writing/code.md',
-        'writing\\code.md',
-        'writing/\0code.md',
-        'writing/code.txt',
-        'writing/escape.md',
+        'skills/research/./reference.txt',
+        'skills/research//reference.txt',
+        '/skills/research/SKILL.md',
+        'skills/research\\SKILL.md',
+        'skills/research/\0reference.txt',
+        'skills/research/.env',
+        'skills/research/escape.md',
         'linked/code.md',
-        'writing/directory.md',
+        'skills/research/directory.md',
       ]) {
         assert.deepEqual(await read(path), { error: 'forbidden' }, path);
       }
-      assert.deepEqual(await read('missing.md'), { error: 'not_found' });
-      assert.deepEqual(await read('writing/large.md'), {
-        path: 'writing/large.md',
+      assert.deepEqual(await read('skills/research/missing.md'), {
+        error: 'not_found',
+      });
+      assert.deepEqual(await read('skills/research/large.txt'), {
+        path: 'skills/research/large.txt',
         content: 'x'.repeat(65_535) + '\n[truncated: 65538 bytes total]',
       });
       yield { type: 'text.final', text: 'Reviewed.' };
@@ -7462,7 +7479,9 @@ test(
     const workspace = dirname(f.path);
     const outside = await mkdtemp(join(tmpdir(), 'tsugimori-guide-outside-'));
     t.after(() => rm(outside, { force: true, recursive: true }));
-    await mkdir(join(workspace, 'writing/directory.md'), { recursive: true });
+    await mkdir(join(workspace, 'skills/research/directory.md'), {
+      recursive: true,
+    });
     const memeGuide = 'skills/search-memes/SKILL.md';
     const path = join(workspace, memeGuide);
     await mkdir(dirname(path), { recursive: true });
@@ -7472,32 +7491,180 @@ test(
         new URL(`../../../examples/workspace/${memeGuide}`, import.meta.url),
       ),
     );
+    await writeFile(join(workspace, research), procedure);
     await writeFile(
-      join(workspace, 'writing/code.md'),
-      'Review the diff. token=fixture-credential',
-    );
-    await writeFile(
-      join(workspace, 'writing/large.md'),
+      join(workspace, 'skills/research/large.txt'),
       'x'.repeat(65_535) + '界',
     );
     await writeFile(join(outside, 'code.md'), 'Outside the workspace');
     await symlink(
       join(outside, 'code.md'),
-      join(workspace, 'writing/escape.md'),
+      join(workspace, 'skills/research/escape.md'),
     );
     await symlink(outside, join(workspace, 'linked'));
-    await f.platform.emit(inbound('guide', 'Read the guidelines'));
+    await f.platform.emit(
+      inbound('guide', 'Research this using primary sources'),
+    );
     await f.gateway.idle();
     assert.equal(f.platform.sent.at(-1)?.text, 'Reviewed.');
     const task = f.gateway.admin.chat(chat)?.tasks[0];
     assert.ok(task);
     const calls = f.store.taskToolCalls([task.id]);
     assert.equal(calls[0]?.name, 'guide.read');
+    assert.deepEqual(JSON.parse(calls[0]!.args!), { path: research });
     assert.match(calls[0]?.result ?? '', /\[redacted\]/);
     assert.doesNotMatch(calls[0]?.result ?? '', /fixture-credential/);
     assert.match(calls.at(-1)?.result ?? '', /truncated \d+ bytes/);
   },
 );
+
+test('skill changes refresh only the sessions that use them', async (t) => {
+  const requests: AgentRequest[] = [];
+  const other = { ...chat, chatId: 'other-skill-room' };
+  const relativePath = 'skills/research/SKILL.md';
+  const chatPath = `chats/${adapterId}/${chat.chatId}/${relativePath}`;
+  const skill = (description: string, body: string) =>
+    `---\nname: research\ndescription: ${description}\n---\n${body}\n`;
+  const global = skill('Use shared sources.', 'Shared procedure');
+  const local = skill('Use room sources.', 'Room procedure');
+  const edited = local.replace('Room procedure', 'Room references');
+  const f = await fixture(t, async function* (request) {
+    requests.push(request);
+    const id = request.context.at(-1)!.message!.id;
+    const read = (path: string) =>
+      request.tools.find(({ name }) => name === 'guide.read')!.run({ path });
+    if (id === 'override') {
+      assert.deepEqual(await read(relativePath), {
+        path: relativePath,
+        content: local,
+      });
+      assert.deepEqual(await read(chatPath), {
+        path: chatPath,
+        content: local,
+      });
+      assert.deepEqual(await read('skills/research/shared.txt'), {
+        error: 'not_found',
+      });
+    }
+    if (id === 'other-chat') {
+      assert.deepEqual(await read(relativePath), {
+        path: relativePath,
+        content: global,
+      });
+      assert.deepEqual(await read(chatPath), { error: 'forbidden' });
+    }
+    if (id === 'body-edit')
+      assert.deepEqual(await read(relativePath), {
+        path: relativePath,
+        content: edited,
+      });
+    yield { type: 'sessionId', sessionId: request.resumeSessionId ?? id };
+    yield { type: 'text.final', text: 'Done.' };
+  });
+  const write = async (path: string, text: string) => {
+    const file = join(dirname(f.path), path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text);
+  };
+  const send = async (id: string, room = chat) => {
+    await f.platform.emit(inbound(id, 'What do the sources say?', room));
+    await f.gateway.idle();
+    assert.equal(f.platform.sent.at(-1)?.text, 'Done.');
+    return requests.at(-1)!;
+  };
+  const skillList = (request: AgentRequest) =>
+    request.context.find(
+      ({ source, content }) =>
+        source === 'rule' && content.includes('- research:'),
+    );
+  const hash = (room = chat) =>
+    f.store.getSession(room, 'test')!.instructionsHash;
+
+  assert.equal(skillList(await send('first')), undefined);
+  const initialHash = hash();
+  await write(relativePath, global);
+  await write('skills/research/shared.txt', 'Shared resource');
+  assert.equal(skillList(await send('shared'))?.scope, 'stable');
+  assert.notEqual(hash(), initialHash);
+  await send('other-shared', other);
+  const sharedHash = hash(other);
+  assert.equal(hash(), sharedHash);
+
+  await write(chatPath, local);
+  const override = skillList(await send('override'));
+  assert.equal(override?.scope, 'inline');
+  assert.equal(override?.content, 'Chat skills\n- research: Use room sources.');
+  const overrideHash = hash();
+  assert.notEqual(overrideHash, sharedHash);
+
+  const otherChat = await send('other-chat', other);
+  assert.equal(otherChat.resumeSessionId, 'other-shared');
+  assert.equal(
+    skillList(otherChat)?.content,
+    'Workspace skills\n- research: Use shared sources.',
+  );
+  assert.equal(hash(other), sharedHash);
+
+  await write(chatPath, edited);
+  assert.deepEqual(skillList(await send('body-edit')), override);
+  assert.notEqual(hash(), overrideHash);
+  await rm(join(dirname(f.path), chatPath));
+  assert.equal(skillList(await send('remove-override'))?.scope, 'stable');
+  assert.equal(hash(), sharedHash);
+});
+
+test('skill discovery skips invalid files and caps sorted descriptions', async (t) => {
+  const f = await fixture(t, async function* ({ context }) {
+    const list = context.find(({ content }) =>
+      content.startsWith('Workspace skills\n'),
+    );
+    assert.deepEqual(
+      list?.content.split('\n').slice(1),
+      Array.from(
+        { length: 50 },
+        (_, i) => `- skill-${String(i).padStart(2, '0')}: ${'界'.repeat(200)}`,
+      ),
+    );
+    yield { type: 'text.final', text: 'Done.' };
+  });
+  const directory = join(dirname(f.path), 'skills');
+  const write = async (name: string, text?: string) => {
+    const folder = join(directory, name);
+    await mkdir(folder, { recursive: true });
+    if (text) await writeFile(join(folder, 'SKILL.md'), text);
+  };
+  for (let i = 50; i >= 0; i--) {
+    const name = `skill-${String(i).padStart(2, '0')}`;
+    await write(
+      name,
+      `---\nname: ${name}\ndescription: ${'界'.repeat(202)}\n---\n`,
+    );
+  }
+  await write('missing');
+  await write(
+    'wrong-name',
+    '---\nname: mismatch\ndescription: Wrong name.\n---\n',
+  );
+  await write(
+    'broken-yaml',
+    '---\nname: broken-yaml\ndescription: [missing brace\n---\n',
+  );
+  await f.platform.emit(inbound('skill-cap', 'List skills'));
+  await f.gateway.idle();
+  assert.equal(f.platform.sent.at(-1)?.text, 'Done.');
+  assert.deepEqual(
+    f.logs
+      .filter(({ event }) => event === 'skills.invalid')
+      .map(({ target }) => target)
+      .sort(),
+    [
+      'skills/broken-yaml/SKILL.md',
+      'skills/missing/SKILL.md',
+      'skills/wrong-name/SKILL.md',
+    ],
+  );
+  assert.ok(f.logs.some(({ event }) => event === 'skills.cap_exceeded'));
+});
 
 test(
   'records single-line NO_REPLY reasons and delivers other replies',
@@ -12043,15 +12210,22 @@ test('operators can set trigger and stop in scope while their messages retain me
 
 test('rules writes use the sender grant in the current chat and record the requester in Git', async (t) => {
   const results: unknown[] = [];
+  const skillText =
+    '---\nname: delegated\ndescription: Use for a delegated task.\n---\nSkill instructions';
   const f = await fixture(t, async function* (request) {
     const path = request.context.at(-1)!.content;
-    const text = path.startsWith('skills/')
-      ? 'Skill instructions'
-      : 'Conversation rule';
+    const write = request.tools.find(({ name }) => name === 'rules.write')!;
+    const isSkill = path.startsWith('skills/');
+    if (isSkill)
+      await assert.rejects(
+        write.run({ path, text: 'Skill instructions' }),
+        /YAML frontmatter/,
+      );
     results.push(
-      await request.tools
-        .find(({ name }) => name === 'rules.write')!
-        .run({ path, text }),
+      await write.run({
+        path,
+        text: isSkill ? skillText : 'Conversation rule',
+      }),
     );
     yield { type: 'text.final', text: 'Saved' };
   });
@@ -12118,7 +12292,7 @@ test('rules writes use the sender grant in the current chat and record the reque
   assert.equal(cards().length, 1);
   assert.equal(
     await readFile(join(workdir(another.chatId), skill), 'utf8'),
-    'Skill instructions',
+    skillText,
   );
   for (const [id, path] of [
     [chat.chatId, local],
@@ -12934,6 +13108,14 @@ test('addressed chat memory has source attribution, forgets entries, and separat
     } else if (message?.id === 'forget') {
       await call('delete', { scope: 'person', match: preference });
       assert.deepEqual(await call('view', {}), { entries: [] });
+    } else if (message?.id === 'bot-memory') {
+      await assert.rejects(
+        call('save', { scope: 'chat', text: 'This came from a bot' }),
+        {
+          message:
+            "Memory requires a person's own message in an addressed turn. Bot, forwarded and scheduled messages cannot change memory.",
+        },
+      );
     }
     yield { type: 'text.final', text: 'NO_REPLY: no response needed' };
   });
@@ -12954,6 +13136,21 @@ test('addressed chat memory has source attribution, forgets entries, and separat
     );
   await say('allow', '/allow', 'owner');
   await say('memory-disabled', '/memory off', 'owner');
+  await f.platform.emit(
+    inbound('bot-memory', 'Remember what I said', {
+      botMessage: true,
+      chatKind: 'group',
+      mentionsBot: true,
+      userId: 'bot-user',
+    }),
+  );
+  await f.gateway.idle();
+  assert.equal(
+    f.store
+      .listChatTasks(chat)
+      .find(({ sourceMessageId }) => sourceMessageId === 'bot-memory')?.status,
+    'completed',
+  );
   await say(preferenceId, 'Please use bullets instead of tables for me.');
   await f.gateway.idle();
   const dir = requests.at(-1)!.workdir;

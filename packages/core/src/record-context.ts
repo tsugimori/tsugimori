@@ -164,6 +164,15 @@ export async function reconstructContext(
         const section = fixed[entry.index];
         return section ? [section] : [];
       }
+      case 'skills':
+        return [
+          {
+            kind: 'fixed',
+            title: entry.scope === 'chat' ? 'Chat skills' : 'Workspace skills',
+            ref: entry.scope,
+            text: entry.text,
+          },
+        ];
       case 'history': {
         const row = store.contextMessage(task, entry.seq, entry.revision);
         return [

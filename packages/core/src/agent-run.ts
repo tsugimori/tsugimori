@@ -77,17 +77,22 @@ function promptHash(value: string) {
 
 export function instructionComposition(
   context: readonly ContextBlock[],
-  chatRules: readonly ContextBlock[] = [],
+  chatInstructions: readonly ContextBlock[] = [],
+  skillVersions: readonly string[] = [],
 ) {
   const instructions = [
     renderStableInstructions(context),
-    ...chatRules.map(renderContextLine),
+    ...chatInstructions.map(renderContextLine),
   ]
     .filter(Boolean)
     .join('\n');
   return {
     instructionsChars: instructions.length,
-    instructionsHash: promptHash(instructions),
+    instructionsHash: promptHash(
+      skillVersions.length
+        ? instructions + '\n' + skillVersions.join('\n')
+        : instructions,
+    ),
   };
 }
 

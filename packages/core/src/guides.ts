@@ -1,5 +1,6 @@
 import type { ToolDefinition } from '@tsugimori/plugin-sdk';
 
+import { chatSkillsDirectory, type ContextAssembler } from '@tsugimori/context';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
@@ -8,18 +9,13 @@ import { StringDecoder } from 'node:string_decoder';
 import type { Logger } from './hooks.ts';
 
 const maxBytes = 64 * 1024;
-const privateRoots = new Set([
-  'data',
-  'agents',
-  'runtime',
-  'chats',
-  'node_modules',
-]);
 
 export function guideTools({
+  context,
   log,
   workspace,
 }: {
+  context: Pick<ContextAssembler, 'skillDirectory'>;
   log: Logger;
   workspace: string;
 }): ToolDefinition[] {
@@ -27,32 +23,37 @@ export function guideTools({
     {
       name: 'guide.read',
       description:
-        'Read a workspace guideline Markdown file listed in AGENTS.md, for example writing/code.md.',
+        'Read a listed skill or a supporting file under skills/<name>/. If the current chat has that skill, read from the chat copy.',
       schema: {
         type: 'object',
         additionalProperties: false,
         required: ['path'],
         properties: { path: { type: 'string' } },
       },
-      run: async (args, { taskId }) => {
+      run: async (args, { chat, taskId }) => {
         const { path } = args as { path: string };
-        const segments = path.split('/');
-        const root = segments[0]!;
+        const local = chatSkillsDirectory(chat);
+        const chatOnly = path.startsWith(local + '/');
+        const prefix = chatOnly ? local : 'skills';
+        const [name, ...files] = path.slice(prefix.length + 1).split('/');
         if (
-          !path.endsWith('.md') ||
+          !path.startsWith(prefix + '/') ||
           isAbsolute(path) ||
           path.includes('\\') ||
           path.includes('\0') ||
-          root.startsWith('.') ||
-          privateRoots.has(root) ||
-          segments.some(
-            (segment) => !segment || segment === '.' || segment === '..',
-          )
+          !name ||
+          name.startsWith('.') ||
+          !files.length ||
+          files.some((segment) => !segment || segment.startsWith('.'))
         )
           return { error: 'forbidden' };
 
         try {
-          let entry = await realpath(workspace);
+          const base = await realpath(workspace);
+          const root = await context.skillDirectory(base, chat, name, chatOnly);
+          if (!root) return { error: 'not_found' };
+          const segments = [...root.split('/'), name, ...files];
+          let entry = base;
           for (const parent of segments.slice(0, -1)) {
             entry = join(entry, parent);
             if (!(await lstat(entry)).isDirectory())
