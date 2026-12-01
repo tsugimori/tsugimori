@@ -8,7 +8,7 @@ import type {
 import type { Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { SetupError } from '@tsugimori/plugin-sdk';
+import { chatSetupText, setupCode, SetupError } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { ChatChoices, ChoiceAddress } from './chat-choices.ts';
@@ -242,12 +242,12 @@ export class ChatSetup {
     };
     const show = async (text: string, options?: { code?: string }) => {
       const current = platform();
-      const outbound = options?.code
-        ? {
-            ...reply(message, `${text}\n\`\`\`\n${options.code}\n\`\`\``),
-            format: 'markdown' as const,
-          }
-        : reply(message, text);
+      const outbound = {
+        ...reply(message, ''),
+        ...chatSetupText(
+          options?.code ? `${text} ${setupCode(options.code)}` : text,
+        ),
+      };
       await current.send(choiceReply(current, outbound, replyChoice));
     };
     if (this.#running) return false;
@@ -386,18 +386,22 @@ export class ChatSetup {
                 current,
                 {
                   ...address,
-                  text: secret
-                    ? `${text} ${m.reply}\n${m.origin(originName)}`
-                    : [
-                        `${text} ${m.reply}`,
-                        ...(!inline && options.length
-                          ? [
-                              messages.values(
-                                options.map(({ value }) => value).join(' / '),
-                              ),
-                            ]
-                          : []),
-                      ].join('\n'),
+                  ...chatSetupText(
+                    secret
+                      ? `${text} ${m.reply}\n${m.origin(originName)}`
+                      : [
+                          `${text} ${m.reply}`,
+                          ...(!inline && options.length
+                            ? [
+                                messages.values(
+                                  options
+                                    .map(({ value }) => setupCode(value))
+                                    .join(' / '),
+                                ),
+                              ]
+                            : []),
+                        ].join('\n'),
+                  ),
                 },
                 replyChoice,
               );
@@ -525,16 +529,19 @@ export class ChatSetup {
           current === target ? link : undefined,
         );
         const direct = message.chatKind === 'dm';
-        const delivered = await outbound.sendSecret(originAdapter, {
-          ...(direct
+        const delivered = await outbound.sendSecret(
+          originAdapter,
+          direct
             ? choiceReply(
                 originAdapter,
-                reply(message, finishText(heading, instructions)),
+                {
+                  ...reply(message, ''),
+                  ...chatSetupText(finishText(heading, instructions)),
+                },
                 replyChoice,
               )
-            : { chatId: message.userId, text: instructions }),
-          format: 'markdown',
-        });
+            : { chatId: message.userId, ...chatSetupText(instructions) },
+        );
         if (!direct || !delivered)
           await show(
             finishText(

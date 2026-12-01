@@ -338,7 +338,9 @@ test('owner webhook setup saves only after a successful probe and gates the LINE
       .some(({ label }) => label === 'line'),
   );
   await receive('/add platform line --id new-line');
-  await find(({ text }) => text.includes('new-line 已接上'));
+  const attached = await find(({ text }) => text.includes('已接上'));
+  assert.equal(attached.format, 'markdown');
+  assert.match(attached.text, /^`new-line` 已接上。/);
   assert.equal(store.getSetupRun(key)?.status, 'complete');
 });
 

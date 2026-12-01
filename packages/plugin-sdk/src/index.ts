@@ -48,9 +48,12 @@ export type {
 } from './setup.ts';
 export {
   agentHome,
+  chatSetupText,
   credentialKey,
+  plainSetupText,
   platformHome,
   platformHomes,
+  setupCode,
   SetupError,
   yesNoChoices,
 } from './setup.ts';

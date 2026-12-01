@@ -1,6 +1,11 @@
 import type { CheckContext, CheckItem, SetupStep } from '@tsugimori/plugin-sdk';
 
-import { platformHome, SetupError, yesNoChoices } from '@tsugimori/plugin-sdk';
+import {
+  platformHome,
+  setupCode,
+  SetupError,
+  yesNoChoices,
+} from '@tsugimori/plugin-sdk';
 
 import { microsoftAuth } from './auth.ts';
 import { credentialName, credentialStore } from './credentials.ts';
@@ -84,13 +89,13 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
       const existing = entry.options?.accountMri;
       const switching =
         typeof existing === 'string' && existing !== signedIn.account;
-      const identity = `${signedIn.displayName} (${signedIn.account})`;
+      const identity = `${signedIn.displayName} (${setupCode(signedIn.account)})`;
       const answer = await ctx.prompt({
         choices: yesNoChoices,
         text: switching
           ? zh
-            ? `已登入 ${identity}。要將 Teams 個人版從 ${existing} 改為此帳號嗎？`
-            : `Signed in as ${identity}. Switch Teams Personal from ${existing} to this account?`
+            ? `已登入 ${identity}。要將 Teams 個人版從 ${setupCode(existing)} 改為此帳號嗎？`
+            : `Signed in as ${identity}. Switch Teams Personal from ${setupCode(existing)} to this account?`
           : zh
             ? `已登入 ${identity}。要確認此 Teams 個人版帳號嗎？`
             : `Signed in as ${identity}. Confirm this Teams Personal account?`,

@@ -102,7 +102,7 @@ export interface SetupContext extends CheckContext {
   runCheck(id: string): Promise<CheckItem>;
   /**
    * Show a status line. Pass a value the user must copy (device codes) as `code`
-   * so chat platforms render it in a code block.
+   * to append it as inline code; use setupCode() to mark values inside `text`.
    */
   show(text: string, options?: { code?: string }): Promise<void>;
   signal: AbortSignal;
@@ -139,6 +139,48 @@ export interface SetupCompletion extends Pick<
 }
 
 export class SetupError extends Error {}
+
+const codeOpen = '\uE000';
+const codeClose = '\uE001';
+const codeMarks = /[\uE000\uE001]/gu;
+const marked = /\uE000([^\uE000\uE001]*)\uE001/gu;
+
+/**
+ * Mark an ID, command or value the user may copy in setup text. Chat setup
+ * shows it as inline code; the terminal shows it as is.
+ */
+export function setupCode(value: string) {
+  return codeOpen + value.replace(codeMarks, '') + codeClose;
+}
+
+/** Setup text for the terminal, without code marks. */
+export function plainSetupText(text: string) {
+  return text.replace(marked, '$1').replace(codeMarks, '');
+}
+
+/**
+ * Setup text for chat. Text with code marks becomes Markdown: marked values
+ * turn into inline code and every other character is escaped.
+ */
+export function chatSetupText(text: string): {
+  format?: 'markdown';
+  text: string;
+} {
+  if (!/\uE000[^\uE000\uE001]*\uE001/u.test(text))
+    return { text: plainSetupText(text) };
+  const escape = (part: string) =>
+    part.replace(codeMarks, '').replace(/[!-/:-@[-`{-~]/gu, '\\$&');
+  let output = '';
+  let end = 0;
+  for (const match of text.matchAll(marked)) {
+    const value = match[1]!;
+    output += escape(text.slice(end, match.index));
+    output +=
+      value.trim() && !value.includes('`') ? `\`${value}\`` : escape(value);
+    end = match.index + match[0].length;
+  }
+  return { format: 'markdown', text: output + escape(text.slice(end)) };
+}
 
 export function agentHome(workspace: string, id: string, override?: string) {
   return resolve(workspace, override ?? join('agents', id, 'home'));

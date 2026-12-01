@@ -1,6 +1,7 @@
 import type { Config } from '@tsugimori/config';
 
 import { pairingCodeHours } from '@tsugimori/auth';
+import { setupCode as c } from '@tsugimori/plugin-sdk';
 
 const messages = {
   en: {
@@ -10,17 +11,17 @@ const messages = {
       invalid: 'Pairing code is invalid or expired.',
       useNew: 'Usage: /pair new <adapterId>',
       directOnly: 'Use /pair new in a direct message.',
-      unknown: (id: string) => `Unknown adapter: ${id}.`,
+      unknown: (id: string) => `Unknown adapter: ${c(id)}.`,
       platformOnly: (id: string) =>
-        `${id} is an agent. Pairing requires a platform adapter.`,
-      owned: (id: string) => `${id} already has an owner.`,
+        `${c(id)} is an agent. Pairing requires a platform adapter.`,
+      owned: (id: string) => `${c(id)} already has an owner.`,
       code: (id: string, code: string, link?: string) =>
-        `Send this exact line in a direct message to the new bot (${id}) within ${pairingCodeHours} hours:\n\`/pair ${code}\`${link ? `\n${link}` : ''}`,
+        `Send this exact line in a direct message to the new bot (${c(id)}) within ${pairingCodeHours} hours:\n${c(`/pair ${code}`)}${link ? `\n${link}` : ''}`,
       sentPrivately: 'I sent the pairing code in a direct message.',
       sendFailed: (id: string) =>
-        `I couldn’t deliver the pairing code privately. Use /pair new ${id} in a direct message to try again.`,
+        `I couldn’t deliver the pairing code privately. Use ${c(`/pair new ${id}`)} in a direct message to try again.`,
       retryWhenRunning: (id: string) =>
-        `Once the platform is running, use /pair new ${id} in a direct message to get a pairing code if it still has no owner.`,
+        `Once the platform is running, use ${c(`/pair new ${id}`)} in a direct message to get a pairing code if it still has no owner.`,
     },
     webhook: {
       states: {
@@ -145,7 +146,7 @@ const messages = {
       lineNameQuestion:
         'Instance name (used in the LINE webhook path and credential variable suffixes)',
       askName: (suggested: string) =>
-        `Enter the instance name, or reply default or - to use ${suggested}.`,
+        `Enter the instance name, or reply ${c('default')} or ${c('-')} to use ${c(suggested)}.`,
       completeCancelled: (id: string) =>
         `Setup for ${id} is saved. The optional final step was cancelled.`,
       completeFailed: (id: string) =>
@@ -198,9 +199,10 @@ const messages = {
       reply: 'Reply directly to this message.',
       expired: 'The setup prompt expired. Rerun the command to continue.',
       disabled: (id: string) =>
-        `${id} signed in. It is disabled in the workspace configuration.`,
-      attached: (id: string) => `${id} is attached.`,
-      saved: (id: string) => `Setup saved for ${id}, but it has not attached.`,
+        `${c(id)} signed in. It is disabled in the workspace configuration.`,
+      attached: (id: string) => `${c(id)} is attached.`,
+      saved: (id: string) =>
+        `Setup saved for ${c(id)}, but it has not attached.`,
       checkStatus: 'Check /status for the latest state.',
       failed:
         'Setup could not complete. Check the workspace and rerun the command to resume.',
@@ -231,17 +233,17 @@ const messages = {
       invalid: '配對碼無效或已過期。',
       useNew: '用法：/pair new <adapterId>',
       directOnly: '請在私訊中使用 /pair new。',
-      unknown: (id: string) => `找不到平台轉接器 ${id}。`,
+      unknown: (id: string) => `找不到平台轉接器 ${c(id)}。`,
       platformOnly: (id: string) =>
-        `${id} 是代理程式。只有平台轉接器可以配對。`,
-      owned: (id: string) => `${id} 已有主人。`,
+        `${c(id)} 是代理程式。只有平台轉接器可以配對。`,
+      owned: (id: string) => `${c(id)} 已有主人。`,
       code: (id: string, code: string, link?: string) =>
-        `請在 ${pairingCodeHours} 小時內私訊新的機器人（${id}），傳送以下這一行：\n\`/pair ${code}\`${link ? `\n${link}` : ''}`,
+        `請在 ${pairingCodeHours} 小時內私訊新的機器人（${c(id)}），傳送以下這一行：\n${c(`/pair ${code}`)}${link ? `\n${link}` : ''}`,
       sentPrivately: '配對碼已透過私訊傳送。',
       sendFailed: (id: string) =>
-        `配對碼無法透過私訊送達。請在私訊中使用 /pair new ${id} 重試。`,
+        `配對碼無法透過私訊送達。請在私訊中使用 ${c(`/pair new ${id}`)} 重試。`,
       retryWhenRunning: (id: string) =>
-        `平台開始運作後，如果還沒有主人，請在私訊中使用 /pair new ${id} 取得配對碼。`,
+        `平台開始運作後，如果還沒有主人，請在私訊中使用 ${c(`/pair new ${id}`)} 取得配對碼。`,
     },
     webhook: {
       states: {
@@ -355,7 +357,7 @@ const messages = {
       nameQuestion: '實例名稱（用於相關路徑和憑證名稱）',
       lineNameQuestion: '實例名稱（用於 LINE Webhook 路徑和憑證環境變數後綴）',
       askName: (suggested: string) =>
-        `請輸入實例名稱，或回覆 default 或 - 使用 ${suggested}。`,
+        `請輸入實例名稱，或回覆 ${c('default')} 或 ${c('-')} 使用 ${c(suggested)}。`,
       completeCancelled: (id: string) =>
         `${id} 的設定已儲存，已取消最後的選用步驟。`,
       completeFailed: (id: string) =>
@@ -401,9 +403,9 @@ const messages = {
       reply: '請直接回覆這則訊息。',
       expired: '設定提示已過期。請重新執行指令繼續。',
       disabled: (id: string) =>
-        `${id} 已登入。此項目在工作區設定中處於停用狀態。`,
-      attached: (id: string) => `${id} 已接上。`,
-      saved: (id: string) => `${id} 的設定已儲存，目前尚未接上。`,
+        `${c(id)} 已登入。此項目在工作區設定中處於停用狀態。`,
+      attached: (id: string) => `${c(id)} 已接上。`,
+      saved: (id: string) => `${c(id)} 的設定已儲存，目前尚未接上。`,
       checkStatus: '請執行 /status 查看最新狀態。',
       failed: '無法完成設定。請檢查工作區後重新執行指令繼續。',
       invalidId: '請使用有效的插件實例識別碼。',

@@ -36,6 +36,7 @@ import {
 } from '@tsugimori/config';
 import { ContextAssembler } from '@tsugimori/context';
 import {
+  chatSetupText,
   defaultCompactAt,
   SendFailure,
   SetupError,
@@ -2169,7 +2170,10 @@ export class Gateway {
     const { config } = this.#runtime;
     const { pairing } = systemMessages(config.locale);
     const send = (text: string) =>
-      this.#outbound.send(adapter, reply(message, text));
+      this.#outbound.send(adapter, {
+        ...reply(message, ''),
+        ...chatSetupText(text),
+      });
     if (message.chatKind !== 'dm') {
       await send(pairing.directOnly);
       return;
@@ -2208,8 +2212,8 @@ export class Gateway {
     );
     if (
       !(await this.#outbound.sendSecret(adapter, {
-        ...reply(message, text),
-        format: 'markdown',
+        ...reply(message, ''),
+        ...chatSetupText(text),
       }))
     )
       await send(pairing.sendFailed(id));
@@ -2920,7 +2924,7 @@ export type { SetupIO, SetupRequest } from './setup.ts';
 
 export { systemInstallPlan } from './system-setup.ts';
 
-export { SetupError } from '@tsugimori/plugin-sdk';
+export { plainSetupText, SetupError } from '@tsugimori/plugin-sdk';
 export type { SetupDependencies } from '@tsugimori/plugin-sdk';
 
 export { Webhooks } from './webhooks.ts';

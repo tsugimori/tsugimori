@@ -1,7 +1,11 @@
 import type { SetupContext } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
-import { platformHome } from '@tsugimori/plugin-sdk';
+import {
+  chatSetupText,
+  plainSetupText,
+  platformHome,
+} from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -151,9 +155,13 @@ test('setup shows only the verification URL and user code and saves a confirmed 
   await step.run(context);
   assert.deepEqual(config.options, { accountMri: account, custom: true });
   assert.match(
-    prompted[0]!,
+    plainSetupText(prompted[0]!),
     /Teams Fixture \(8:live:\.cid\.fixture\).*from 8:old/,
   );
+  const chat = chatSetupText(prompted[0]!);
+  assert.equal(chat.format, 'markdown');
+  assert.ok(chat.text.includes('`8:live:.cid.fixture`'));
+  assert.ok(chat.text.includes('`8:old`'));
   assert.deepEqual(shown, [
     'Open https://login.microsoft.com/device and enter this code: [FIXTURE]',
     'Open https://login.microsoft.com/device and enter this code: [FIXTURE]',

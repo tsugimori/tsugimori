@@ -3,7 +3,7 @@ import type { SetupDependencies } from '@tsugimori/core';
 
 import { loadConfig, updateSettings } from '@tsugimori/config';
 import { EnvironmentChecks, systemInstallPlan } from '@tsugimori/core';
-import { SetupError } from '@tsugimori/core';
+import { plainSetupText, SetupError } from '@tsugimori/core';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 
@@ -139,9 +139,11 @@ export function terminalIO() {
     cancelSignal: cancel.signal,
     secretInput: 'terminal',
     show: async (text, options) => {
+      text = plainSetupText(text);
       console.log(options?.code ? `${text}\n${options.code}` : text);
     },
     async prompt({ secret, text }) {
+      text = plainSetupText(text);
       if (secret && !isTerminal)
         throw new SetupError('Secret entry requires an interactive terminal.');
       hidden = secret === true;

@@ -10,7 +10,14 @@ import type { TestContext } from 'node:test';
 
 import { Auth } from '@tsugimori/auth';
 import { loadSettings } from '@tsugimori/config';
-import { PlatformStartError, SetupError } from '@tsugimori/plugin-sdk';
+import {
+  chatSetupText,
+  plainSetupText,
+  PlatformStartError,
+  renderMarkdown,
+  setupCode,
+  SetupError,
+} from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
@@ -50,7 +57,7 @@ function fixturePlatform({
   setupSteps?: PluginDefinition['setupSteps'];
 } = {}) {
   let callback: AdapterContext | undefined;
-  const sent: (OutboundMessage & { messageId: string })[] = [];
+  const sent: (OutboundMessage & { messageId: string; source: string })[] = [];
   const removed: string[] = [];
   return {
     sent,
@@ -81,7 +88,16 @@ function fixturePlatform({
           async send(message) {
             onSend?.(message);
             const messageId = String(sent.length + 100);
-            sent.push({ ...message, messageId });
+            // Record what the user reads; keep the Markdown source for checks.
+            sent.push({
+              ...message,
+              messageId,
+              source: message.text,
+              text:
+                message.format === 'markdown'
+                  ? renderMarkdown(message.text, new Map(), false).text
+                  : message.text,
+            });
             return { messageId, raw: { text: message.text } };
           },
         }),
@@ -154,7 +170,7 @@ async function until<T>(find: () => T | undefined) {
   }
 }
 
-const codeLine = /^`\/pair ([\w-]{16})`$/m;
+const codeLine = /^`?\/pair ([\w-]{16})`?$/m;
 const contactLink = 'https://example.com/new-bot';
 const configureTrial = {
   id: 'configure',
@@ -207,7 +223,7 @@ test('owner DM setup includes a usable code and contact link without saving the 
     { adapterId, chatId: '-100_7' },
     'forward',
   );
-  assert.match(forwarded?.text ?? '', /^`\/pair \[redacted\]`$/m);
+  assert.match(forwarded?.text ?? '', /^\/pair \[redacted\]$/m);
   assert.equal(forwarded?.raw, null);
 
   const db = new DatabaseSync(join(workspace, 'state.db'), { readOnly: true });
@@ -274,7 +290,9 @@ for (const fail of [false, true]) {
     const dm = attempts[0]!;
     assert.equal(dm.chatId, ownerId);
     assert.equal(dm.threadId, undefined);
-    assert.ok(dm.text.includes(contactLink));
+    assert.ok(
+      renderMarkdown(dm.text, new Map(), false).text.includes(contactLink),
+    );
     const code = codeLine.exec(dm.text)?.[1];
     assert.ok(code);
     assert.ok(!JSON.stringify([finish, logs, trace.recent]).includes(code));
@@ -528,11 +546,11 @@ test('guided add suggests available platform names, retries once, and honors exp
         signal: AbortSignal.timeout(2000),
         secretInput: 'terminal',
         show: async (text) => {
-          shown.push(text);
+          shown.push(plainSetupText(text));
         },
         prompt: async ({ secret, text }) => {
           assert.equal(secret, undefined);
-          prompts.push(text);
+          prompts.push(plainSetupText(text));
           const answer = answers.shift();
           assert.notEqual(answer, undefined);
           return answer!;
@@ -1260,4 +1278,22 @@ test('platform and agent IDs are ambiguous for /login', async (t) => {
   const config = await loadSettings(workspace, registry);
   assert.equal(config.agents[0]?.enabled, true);
   assert.equal(config.platforms[0]?.enabled, true);
+});
+
+test('setup text marks values as inline code and escapes the rest for chat', () => {
+  const text = `${setupCode('a_b')} saved *now* (see ${setupCode('/pair new a_b')})`;
+  assert.deepEqual(chatSetupText(text), {
+    format: 'markdown',
+    text: '`a_b` saved \\*now\\* \\(see `/pair new a_b`\\)',
+  });
+  assert.equal(
+    renderMarkdown(chatSetupText(text).text, new Map(), false).text,
+    plainSetupText(text),
+  );
+  assert.equal(plainSetupText(text), 'a_b saved *now* (see /pair new a_b)');
+  assert.deepEqual(chatSetupText('plain *text*'), { text: 'plain *text*' });
+  assert.deepEqual(chatSetupText(`id ${setupCode('a`b')}`), {
+    format: 'markdown',
+    text: 'id a\\`b',
+  });
 });
