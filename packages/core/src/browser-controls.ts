@@ -6,7 +6,7 @@ import { ToolFailure } from '@tsugimori/plugin-sdk';
 import type { BrowserPoint } from './browser-input.ts';
 
 import { untilAborted } from './abort.ts';
-import { renderWebText } from './web-fetch.ts';
+import { renderWebText } from './web-page-source.ts';
 
 interface AriaNode {
   children?: AriaNode[];

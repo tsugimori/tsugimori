@@ -105,8 +105,14 @@ function fakeBrowser(truncated = false) {
                 async goto(url: string) {
                   page.url = url;
                   cdp.response('img', imageUrl, image);
-                  return { status: () => 200 };
+                  return {
+                    status: () => 200,
+                    text: async () =>
+                      '<title>Page title</title><p>Page body</p>',
+                  };
                 },
+                content: async () =>
+                  '<title>Page title</title><p>Page body</p>',
                 url: () => page.url,
                 waitForLoadState: async () => {},
                 evaluate: async () => ({
@@ -160,8 +166,7 @@ test('two web.browse calls keep their pages open in one browser and close it at 
       { browser, downloads },
       {
         taskId: 'test',
-        workdir: async () =>
-          assert.fail('Anonymous reads cannot save screenshots'),
+        workdir: async () => assert.fail('No screenshot was requested'),
       },
     );
     assert.equal(result.url, url);

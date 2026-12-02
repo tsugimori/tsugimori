@@ -5,8 +5,6 @@ import { ToolFailure, toolResultWithImages } from '@tsugimori/plugin-sdk';
 import { lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { PersistentBrowser } from './persistent-browser.ts';
-
 import { untilAborted } from './abort.ts';
 import { staleBrowserControl } from './browser-controls.ts';
 import { browserViewport } from './browser-input.ts';
@@ -181,12 +179,16 @@ function clearScreenshotFocus(elements: Element[]) {
 
 export async function captureBrowserScreenshot(
   page: Page,
-  browser: PersistentBrowser,
   signal: AbortSignal,
   target: BrowserScreenshotTarget,
   handle?: ElementHandle<Element>,
+  checkOwnerLock?: () => void,
 ): Promise<BrowserScreenshot> {
-  browser.checkOwnerLock(signal);
+  const checkCapture = () => {
+    signal.throwIfAborted();
+    checkOwnerLock?.();
+  };
+  checkCapture();
   for (const frame of page.frames().reverse()) {
     try {
       await untilAborted(signal, () =>
@@ -199,7 +201,7 @@ export async function captureBrowserScreenshot(
   }
   const viewport = await browserViewport(page, signal);
   const clip = await screenshotRegion(target.request, handle, viewport, signal);
-  browser.checkOwnerLock(signal);
+  checkCapture();
   const screenshot = await page.screenshot({
     clip,
     fullPage: false,
@@ -207,7 +209,7 @@ export async function captureBrowserScreenshot(
     signal,
     type: 'png',
   });
-  browser.checkOwnerLock(signal);
+  checkCapture();
   const region = clip ?? { x: 0, y: 0, ...viewport };
   const png =
     typeof target.request === 'object' && target.request.grid
@@ -219,7 +221,7 @@ export async function captureBrowserScreenshot(
     throw new ToolFailure('Invalid task ID for browser screenshot');
   const workspace = await realpath(await untilAborted(signal, target.workdir));
   await withWorkspaceChanges(workspace, async () => {
-    browser.checkOwnerLock(signal);
+    checkCapture();
     let directory = workspace;
     for (const segment of screenshotDirectory) {
       directory = join(directory, segment);
@@ -239,8 +241,11 @@ export async function captureBrowserScreenshot(
       if (stat?.isFile() && stat.mtimeMs < cutoff)
         await rm(path, { force: true });
     }
-    await writeWorkspaceFile(join(directory, filename), png, 0o600, () =>
-      browser.checkOwnerLock(signal),
+    await writeWorkspaceFile(
+      join(directory, filename),
+      png,
+      0o600,
+      checkCapture,
     );
   });
   return {

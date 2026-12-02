@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
 import type { PublicWebNetwork } from '../src/public-web.ts';
+import type { PageSourceResult } from '../src/web-page-source.ts';
 
 import { fetchWebPage, webFetchTool } from '../src/web-fetch.ts';
 import { connectWebSocket } from './fixtures/public-web.ts';
@@ -25,8 +26,12 @@ const loginHint = {
 };
 const incompleteHint = {
   incomplete: true,
-  hint: 'The page looks empty or asks to sign in. Open it with web.browse (anonymous). If the content is still missing because the site requires an account, ask the owner with web.request_site.',
+  hint: 'The page looks empty or asks to sign in. Try sourceFind on this result or open it with web.browse (anonymous). If the content is still missing because the site requires an account, ask the owner with web.request_site.',
 };
+
+function untrusted(content: string) {
+  return JSON.stringify({ source: 'external', trust: 'untrusted', content });
+}
 
 function response(body: string, contentType: string, statusCode = 200) {
   return Object.assign(Readable.from([Buffer.from(body)]), {
@@ -183,6 +188,7 @@ test('web.fetch keeps the existing hint for a configured site behind a login', a
       trust: 'untrusted',
       content: '',
     }),
+    pageData: { meta: {}, jsonLd: [], dataBlocks: [] },
     ...loginHint,
   });
 });
@@ -223,9 +229,145 @@ test('web.fetch renders HTML as untrusted text and returns final response metada
       trust: 'untrusted',
       content: 'Hello & welcome.\n\nNext.',
     }),
+    pageData: {
+      meta: { title: untrusted('Example & Domain') },
+      jsonLd: [],
+      dataBlocks: [],
+    },
     ...incompleteHint,
   });
   assert.equal(page.destroyed, true);
+});
+
+test('web.fetch inspects JSON data blocks and decodes searchable escapes', async () => {
+  const block = '{"desc":"乃木坂 hello"}';
+  const escaped = String.raw`{"desc":"\u4e43\u6728\u5742 HELLO","url":"https:\/\/example.com\/a","quote":"say \"hello\""}`;
+  const html =
+    '<body></body>' +
+    `<script id="__DATA__" type="application/json">${block}</script>` +
+    `<script type="application/json">${escaped}</script>`;
+  const run = async (search: object = {}) =>
+    (await webFetchTool(() => [], network(response(html, 'text/html'))).run(
+      { url, ...search },
+      context,
+    )) as PageSourceResult;
+  const summary = await run();
+  assert.deepEqual(summary.pageData.dataBlocks, [
+    {
+      id: untrusted('__DATA__'),
+      type: untrusted('application/json'),
+      bytes: Buffer.byteLength(block),
+    },
+    {
+      id: untrusted(''),
+      type: untrusted('application/json'),
+      bytes: Buffer.byteLength(escaped),
+    },
+  ]);
+  assert.equal(summary.sourceMatches, undefined);
+  const foundId = await run({ sourceFind: '__DATA__' });
+  assert.equal(foundId.sourceMatches?.[0]?.block, 'html');
+  assert.match(foundId.sourceMatches![0]!.snippet, /乃木坂 hello/);
+  const found = await run({ sourceFind: '乃木坂' });
+  assert.equal(found.sourceMatchCount, 2);
+  assert.deepEqual(found.sourceMatches?.[0], {
+    block: '__DATA__',
+    offset: 9,
+    snippet: untrusted(block),
+  });
+  assert.match(found.sourceMatches![1]!.snippet, /乃木坂 HELLO/);
+  for (const sourceFind of ['HTTPS://example.com/a', 'say "hello"']) {
+    const result = await run({ sourceFind });
+    assert.equal(result.sourceMatchCount, 1);
+    assert.equal(result.sourceMatches?.[0]?.block, 'application/json');
+  }
+  const missing = await run({ sourceFind: 'missing' });
+  assert.deepEqual(missing.sourceMatches, []);
+  assert.equal(missing.sourceMatchCount, 0);
+});
+
+test('web.fetch limits source matches and context without limiting the total', async () => {
+  const html =
+    '<p>' +
+    'a'.repeat(301) +
+    'NeEdLe' +
+    'b'.repeat(301) +
+    ' needle'.repeat(12) +
+    '</p>';
+  const run = async (sourceOffset?: number) =>
+    (await webFetchTool(() => [], network(response(html, 'text/html'))).run(
+      { url, sourceFind: 'needle', sourceOffset },
+      context,
+    )) as PageSourceResult;
+  const first = await run();
+  assert.equal(first.sourceMatchCount, 13);
+  assert.equal(first.sourceMatches?.length, 10);
+  assert.deepEqual(first.sourceMatches?.[0], {
+    block: 'html',
+    offset: 304,
+    snippet: untrusted('a'.repeat(300) + 'NeEdLe' + 'b'.repeat(300)),
+  });
+  assert.deepEqual(first.pageData.meta, {});
+  const last = await run(10);
+  assert.equal(last.sourceMatchCount, 13);
+  assert.deepEqual(
+    last.sourceMatches?.map(({ offset }) => offset),
+    [675, 682, 689],
+  );
+  const afterLast = await run(13);
+  assert.equal(afterLast.sourceMatchCount, 13);
+  assert.deepEqual(afterLast.sourceMatches, []);
+});
+
+test('web.fetch caps meta, JSON-LD, and script summaries', async () => {
+  const state = 'window.__STATE__ = {"value":42};';
+  const html =
+    '<head><title> Test &amp; Page </title>' +
+    '<meta name="description" content="Case &quot;study&quot;">' +
+    `<meta property="OG:title" content="${'a'.repeat(320)}">` +
+    '<meta content="Summary" name=twitter:card>' +
+    '<!-- <meta name=twitter:ignored content=ignored> -->' +
+    '<meta name=keywords content=ignored>' +
+    Array.from(
+      { length: 20 },
+      (_, i) => `<meta property=og:key${i} content="${i} >">`,
+    ).join('') +
+    Array.from(
+      { length: 4 },
+      (_, i) =>
+        `<script type="application/ld+json"> { "index": ${i}, "text": "${'a'.repeat(2_100)}" } </script>`,
+    ).join('') +
+    `<script>${state}</script>` +
+    Array.from(
+      { length: 22 },
+      (_, i) => `<script id=script${i}>[]</script>`,
+    ).join('') +
+    '</head><body></body>';
+  const tool = webFetchTool(() => [], network(response(html, 'text/html')));
+  const { pageData } = (await tool.run({ url }, context)) as PageSourceResult;
+  assert.equal(Object.keys(pageData.meta).length, 15);
+  assert.deepEqual(Object.entries(pageData.meta).slice(0, 5), [
+    ['title', untrusted('Test & Page')],
+    ['description', untrusted('Case "study"')],
+    ['og:title', untrusted('a'.repeat(300))],
+    ['twitter:card', untrusted('Summary')],
+    ['og:key0', untrusted('0 >')],
+  ]);
+  assert.equal(pageData.jsonLd.length, 3);
+  assert.deepEqual(
+    pageData.jsonLd,
+    [0, 1, 2].map((index) =>
+      untrusted(
+        JSON.stringify({ index, text: 'a'.repeat(2_100) }).slice(0, 2_000),
+      ),
+    ),
+  );
+  assert.equal(pageData.dataBlocks.length, 20);
+  assert.deepEqual(pageData.dataBlocks[0], {
+    id: untrusted('__STATE__'),
+    type: untrusted(''),
+    bytes: Buffer.byteLength(state),
+  });
 });
 
 test('web.fetch caps XHTML titles and preserves whole characters', async () => {

@@ -2,6 +2,7 @@ import type { BrowserSite } from '@tsugimori/config';
 import type { BrowserEgressAudit, ToolContext } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 import type {
+  Browser,
   BrowserContext,
   Request,
   Route,
@@ -32,6 +33,8 @@ import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { inflateSync } from 'node:zlib';
 import { chromium, errors } from 'playwright-core';
+
+import type { PageSourceResult } from '../src/web-page-source.ts';
 
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
@@ -127,7 +130,9 @@ async function fakeProfile(
   class Tab extends EventEmitter {
     closed = false;
     address = '';
-    content = 'Page body';
+    bodyText = 'Page body';
+    documentSource = '';
+    domSource = '<title>Page title</title><body>Page body</body>';
     navigations: string[] = [];
     front = false;
     fields = new Set<string>();
@@ -143,6 +148,7 @@ async function fakeProfile(
     #refsValid = false;
 
     context = () => context;
+    content = async () => this.domSource;
     frames = () => [this];
     mainFrame = () => this;
     page = () => this;
@@ -229,7 +235,11 @@ async function fakeProfile(
     async goto(address: string) {
       this.navigations.push(address);
       this.address = address;
-      return { status: () => 200, url: () => address };
+      return {
+        status: () => 200,
+        text: async () => this.documentSource,
+        url: () => address,
+      };
     }
 
     async bringToFront() {
@@ -372,17 +382,20 @@ async function fakeProfile(
             : undefined,
       };
     }
-    evaluate = async () => ({
-      content: this.content,
-      height: 600,
-      replyLoginRequired: false,
-      scripts: [],
-      text: this.content,
-      title: 'Page title',
-      truncated: false,
-      url: this.address,
-      width: 800,
-    });
+    evaluate = async (fn?: unknown, arg?: unknown) =>
+      fn && arg === undefined
+        ? { height: 600, width: 800 }
+        : {
+            content: this.bodyText,
+            height: 600,
+            replyLoginRequired: false,
+            scripts: [],
+            text: this.bodyText,
+            title: 'Page title',
+            truncated: false,
+            url: this.address,
+            width: 800,
+          };
 
     async close() {
       this.closed = true;
@@ -452,6 +465,10 @@ async function fakeProfile(
   });
   return {
     browser,
+    anonymousBrowser: Object.assign(new EventEmitter(), {
+      newContext: async () => context,
+      version: () => '159.0.0.0',
+    }) as unknown as Browser,
     lock: join(directory, 'owner.lock'),
     tabs,
     launches: () => launches,
@@ -947,7 +964,7 @@ test('web.act clicks ARIA navigation and widgets and checks ARIA toggles', async
     ...(toggleRoles.includes(role) && { checked: false }),
     click: async () => {
       clicks.push(name);
-      tabs[0]!.content = name;
+      tabs[0]!.bodyText = name;
     },
     name,
     role,
@@ -1343,7 +1360,7 @@ test('web.act counts six unchanged actions across controls and resets the streak
       role: 'button',
       tagName: 'BUTTON',
       click: async () => {
-        tab.content += ' updated';
+        tab.bodyText += ' updated';
       },
     },
     ...Object.fromEntries(
@@ -1960,6 +1977,165 @@ test('web.browse returns the configured identity and uses the same persistent ta
 });
 
 test(
+  'anonymous web.browse returns the short-page hint and viewport or region images',
+  { timeout: 3_000 },
+  async (t) => {
+    const { anonymousBrowser, tabs } = await fakeProfile(t);
+    const workspace = await mkdtemp(
+      join(tmpdir(), 'tsugimori-anonymous-shot-'),
+    );
+    const signal = new AbortController().signal;
+    const browser = new TaskBrowserSession(signal, async () => ({
+      browser: anonymousBrowser,
+      errors,
+      close: async () => {},
+    }));
+    t.after(async () => {
+      await browser.close();
+      await rm(workspace, { recursive: true, force: true });
+    });
+    const browse = webBrowseTool(async () => workspace, {
+      browser,
+      downloads: new BrowserDownloads(signal),
+    });
+    const ctx = actContext(signal);
+    const url = 'https://1.1.1.1/';
+    await assert.rejects(
+      browse.run({ url, wait: 0, screenshot: { ref: 'a1' } }, ctx),
+      (error: unknown) =>
+        error instanceof ToolFailure &&
+        error.message ===
+          'Anonymous pages have no control refs. Use a viewport or region screenshot.',
+    );
+    assert.equal(tabs.length, 0);
+    const path = '.tsugimori/browser/test.png';
+    const viewport = { width: 800, height: 600 };
+    for (const [screenshot, clip] of [
+      [true, { x: 0, y: 0, ...viewport }],
+      [
+        { clip: { x: 10, y: 20, width: 10, height: 45 } },
+        { x: 10, y: 20, width: 32, height: 45 },
+      ],
+    ] as const) {
+      const result = splitToolResult(
+        await browse.run({ url, wait: 0, screenshot }, ctx),
+      );
+      assert.deepEqual(result.result, {
+        url,
+        status: 200,
+        route: 'direct',
+        identity: 'anonymous',
+        truncated: false,
+        trust: 'untrusted',
+        title: JSON.stringify({
+          source: 'external',
+          trust: 'untrusted',
+          content: 'Page title',
+        }),
+        content: JSON.stringify({
+          source: 'external',
+          trust: 'untrusted',
+          content: 'Page body',
+        }),
+        pageData: {
+          meta: {
+            title: JSON.stringify({
+              source: 'external',
+              trust: 'untrusted',
+              content: 'Page title',
+            }),
+          },
+          jsonLd: [],
+          dataBlocks: [],
+        },
+        incomplete: true,
+        hint: 'The page shows little text. Look at pageData, search the source with sourceFind (for example an id from the URL or a field name), or take a screenshot. Answer from what you find; say what is missing only after trying these.',
+        screenshot: path,
+        viewport,
+        clip,
+      });
+      assert.deepEqual(result.images, [
+        { data: fixturePng.toString('base64'), mime: 'image/png' },
+      ]);
+      assert.deepEqual(await readFile(join(workspace, path)), fixturePng);
+    }
+  },
+);
+
+test('persistent web.browse searches both sources, dedupes matches, and redacts page data', async (t) => {
+  const { browser, tabs } = await fakeProfile(t);
+  const signal = new AbortController().signal;
+  const secret = 'private-token-check-42';
+  const browse = webBrowseTool(async () => assert.fail(), {
+    browser: new TaskBrowserSession(signal),
+    downloads: new BrowserDownloads(signal),
+    persistent: {
+      browser: () => browser,
+      redactions: new Set([secret]),
+      sites: () => [{ match: '1.1.1.1', profile: 'main' }],
+      task: signal,
+    },
+  });
+  const url = 'https://1.1.1.1/';
+  const ctx = actContext(signal);
+  await browse.run({ url, wait: 0 }, ctx);
+  const tab = tabs[0]!;
+  tab.bodyText = 'Spacious '.repeat(50);
+  const script = (id: string, text: string, type = 'application/json') =>
+    `<script type="${type}" id="${id}">${text}</script>`;
+  const shared = script(`shared-${secret}`, JSON.stringify({ needle: secret }));
+  tab.domSource =
+    `<meta property="og:description" content="${secret}">${shared}` +
+    script(
+      'rendered',
+      JSON.stringify({ value: `needle${'a'.repeat(295)}${secret}` }),
+    );
+  tab.documentSource =
+    shared +
+    script(
+      'original',
+      JSON.stringify({ needle: `hydrated away ${secret}` }),
+      'application/ld+json',
+    ) +
+    '界'.repeat(700_000) +
+    '<p>needle beyond the cap</p>';
+  const ordinary = (await browse.run({ url, wait: 0 }, ctx)) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(ordinary.incomplete, undefined);
+  assert.equal(ordinary.pageData, undefined);
+  const result = (await browse.run(
+    { url, wait: 0, sourceFind: 'needle' },
+    ctx,
+  )) as PageSourceResult;
+  assert.equal(result.sourceMatchCount, 3);
+  assert.deepEqual(
+    result.sourceMatches?.map(({ block }) => block),
+    ['shared-[redacted]', 'rendered', 'original'],
+  );
+  assert.match(result.sourceMatches![2]!.snippet, /hydrated away \[redacted\]/);
+  assert.match(
+    JSON.parse(result.sourceMatches![1]!.snippet).content,
+    /a+\[redacted\]/,
+  );
+  assert.equal(result.pageData.dataBlocks.length, 3);
+  assert.equal(
+    JSON.parse(result.pageData.dataBlocks[0]!.id).content,
+    'shared-[redacted]',
+  );
+  assert.equal(
+    JSON.parse(result.pageData.meta['og:description']!).content,
+    '[redacted]',
+  );
+  assert.equal(
+    JSON.parse(result.pageData.jsonLd[0]!).content,
+    '{"needle":"hydrated away [redacted]"}',
+  );
+  assert.doesNotMatch(JSON.stringify(result), /private-token|private/);
+});
+
+test(
   'persistent screenshots wait for the owner, clear focus, and replace the task image',
   { timeout: 3_000 },
   async (t) => {
@@ -2124,7 +2300,7 @@ test(
     await writeFile(f.lock, '');
     assert.equal(f.ownerAccess(), true);
     tab.navigate('https://1.1.1.1/owner');
-    tab.content = 'The owner changed the page';
+    tab.bodyText = 'The owner changed the page';
     await rm(f.lock);
     const result = await pending;
     paused.resolve(await snapshot());
@@ -2215,7 +2391,7 @@ test('credential entry checks the current origin, hides passwords in reads, and 
     { filled: ['password'], submitted: false, url: `${origin}/` },
   );
   assert.equal(tab.pressed.at(-1), 'Backspace');
-  tab.content = `echo ${password} and ${encodeURIComponent(password)}`;
+  tab.bodyText = `echo ${password} and ${encodeURIComponent(password)}`;
   const result = await browseWebPage(origin, signal, 0, task);
   assert.deepEqual(JSON.parse(result.content), {
     content: 'echo [redacted] and [redacted]',
@@ -2310,7 +2486,7 @@ test('signup entry prefers new-password autocomplete and fills same-form confirm
   assert.equal(password.value, newPassword);
   assert.equal(confirm.value, newPassword);
 
-  tab.content = `echo ${newPassword} and ${encodeURIComponent(newPassword)}`;
+  tab.bodyText = `echo ${newPassword} and ${encodeURIComponent(newPassword)}`;
   const result = await browseWebPage(origin, signal, 0, task);
   assert.equal(
     JSON.parse(result.content).content,
@@ -2482,7 +2658,7 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
     new Set([password, steamCode, code]),
   );
 
-  tab.content = `echo ${steamCode} and ${code}`;
+  tab.bodyText = `echo ${steamCode} and ${code}`;
   const result = await browseWebPage(origin, signal, 0, task);
   assert.equal(
     JSON.parse(result.content).content,
@@ -3269,7 +3445,7 @@ test('web.act exempts link targets and fallback display names from approval', as
   const tab = f.tabs[0]!;
   let clicks = 0;
   const click = async () => {
-    tab.content = `Clicked ${++clicks}`;
+    tab.bodyText = `Clicked ${++clicks}`;
   };
   tab.controls = {
     ariaLink: { click, name: 'Post', role: 'link', tagName: 'DIV' },

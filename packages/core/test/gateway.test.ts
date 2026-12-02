@@ -9496,6 +9496,7 @@ test(
         page.emit('close');
       },
       context: () => ({ newCDPSession: async () => session }),
+      content: async () => '<p>Reports</p>',
       evaluate: async () => ({
         content: 'Reports',
         scripts: [],
@@ -9513,7 +9514,11 @@ test(
         });
         if (blocked) throw new Error('net::ERR_BLOCKED_BY_CLIENT');
         address = target;
-        return { status: () => 200 };
+        return {
+          status: () => 200,
+          text: async () => '<p>Reports</p>',
+          url: () => target,
+        };
       },
       routeWebSocket: async () => {},
       url: () => address,
@@ -9807,6 +9812,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
           send: async () => ({ frameTree: { frame: { id: 'main' } } }),
         }),
     }),
+    content: async () => '<p>Account recovery</p>',
     evaluate: async () => ({
       content: 'Account recovery',
       height: staticStickerPng.readUInt32BE(20),
@@ -9831,7 +9837,11 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
     goto: async (url: string) => {
       navigations++;
       address = url;
-      return { status: () => 200 };
+      return {
+        status: () => 200,
+        text: async () => '<p>Account recovery</p>',
+        url: () => url,
+      };
     },
     routeWebSocket: async () => {},
     title: async () => 'Account recovery',
@@ -10023,6 +10033,7 @@ test(
                 send: async () => ({ frameTree: { frame: { id: 'main' } } }),
               }),
           }),
+          content: async () => '<p>Page body</p>',
           evaluate: async () => ({
             content: 'Page body',
             scripts: [],
@@ -10031,7 +10042,11 @@ test(
           }),
           goto: async (url: string) => {
             address = url;
-            return { status: () => 200 };
+            return {
+              status: () => 200,
+              text: async () => '<p>Page body</p>',
+              url: () => url,
+            };
           },
           routeWebSocket: async () => {},
           title: async () => 'Owner page title',

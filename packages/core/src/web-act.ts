@@ -47,7 +47,7 @@ import {
   CurrentBrowserTabUnavailable,
 } from './persistent-browser.ts';
 import { browserRedactor } from './web-browse.ts';
-import { renderWebText } from './web-fetch.ts';
+import { renderWebText } from './web-page-source.ts';
 
 export const browserActionApproval = 'web.act.consequential';
 export const consequentialBrowserControl =
@@ -471,7 +471,6 @@ export function webActTool(
           point || stuck || action.screenshot
             ? await captureBrowserScreenshot(
                 page,
-                browser,
                 active,
                 {
                   request:
@@ -482,6 +481,7 @@ export function webActTool(
                   workdir: () => workdir(chat),
                 },
                 screenshotHandle,
+                () => browser.checkOwnerLock(active),
               )
             : undefined;
         const redact = browserRedactor(persistent.redactions);
