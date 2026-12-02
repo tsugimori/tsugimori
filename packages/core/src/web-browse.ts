@@ -11,6 +11,11 @@ import type {
   BrowserPost,
   BrowserPostResult,
 } from './browser-posts.ts';
+import type {
+  BrowserScreenshot,
+  BrowserScreenshotTarget,
+  ScreenshotWorkdir,
+} from './browser-screenshot.ts';
 import type { PersistentBrowser } from './persistent-browser.ts';
 
 import { untilAborted } from './abort.ts';
@@ -29,6 +34,10 @@ import {
   readSyndicatedXPost,
 } from './browser-posts.ts';
 import { anonymousBrowserProfile } from './browser-profile.ts';
+import {
+  captureBrowserScreenshot,
+  withBrowserScreenshot,
+} from './browser-screenshot.ts';
 import { chromiumUnavailable, TaskBrowserSession } from './browser-session.ts';
 import { BrowserOwnerBusy, browserSiteFor } from './persistent-browser.ts';
 import { parsePublicWebUrl, resolvePublicWebAddress } from './public-web.ts';
@@ -441,12 +450,18 @@ export function browserRedactor(secrets: ReadonlySet<string> | undefined) {
   return (text: string) => text.replace(pattern, '[redacted]');
 }
 
+type BrowseResult = ReturnType<typeof formatBrowseResult> & {
+  capture?: BrowserScreenshot;
+  controls?: Awaited<ReturnType<typeof readBrowserControls>>;
+};
+
 export async function browseWebPage(
   source: string,
   parentSignal: AbortSignal,
   wait = 1_000,
   task?: BrowseTask,
-) {
+  screenshot?: BrowserScreenshotTarget,
+): Promise<BrowseResult> {
   const url = parsePublicWebUrl(source, browserPageKind);
   const signal = AbortSignal.any([
     parentSignal,
@@ -494,7 +509,15 @@ export async function browseWebPage(
                     browserRedactor(persistent.redactions),
                   )
                 : [];
-            return { ...result, controls };
+            const capture =
+              screenshot &&
+              (await captureBrowserScreenshot(
+                page,
+                profile,
+                operation,
+                screenshot,
+              ));
+            return { ...result, controls, ...(capture && { capture }) };
           } catch (error) {
             if (error instanceof errors.TimeoutError)
               throw new ToolFailure('Browser page timed out');
@@ -536,6 +559,7 @@ export async function browseWebPage(
 }
 
 export function webBrowseTool(
+  workdir: ScreenshotWorkdir,
   task?: BrowseTask,
   handoff?: Pick<ToolDefinition, 'available' | 'name'>,
 ): ToolDefinition {
@@ -547,6 +571,11 @@ export function webBrowseTool(
       type: 'object',
       properties: {
         url: { type: 'string', minLength: 1, maxLength: 8192 },
+        screenshot: {
+          type: 'boolean',
+          description:
+            'Capture the tab viewport after a persistent browser read.',
+        },
         wait: {
           type: 'integer',
           minimum: 0,
@@ -558,12 +587,25 @@ export function webBrowseTool(
       required: ['url'],
       additionalProperties: false,
     },
-    run: async (args, { signal }) => {
-      const { url, wait } = args as { url: string; wait?: number };
-      const result = await browseWebPage(url, signal, wait, task);
-      return result.identity !== 'anonymous' && handoff?.available?.()
-        ? { ...result, handoffTool: handoff.name }
-        : result;
+    run: async (args, { chat, signal, taskId }) => {
+      const { url, wait, screenshot } = args as {
+        screenshot?: boolean;
+        url: string;
+        wait?: number;
+      };
+      const { capture, ...result } = await browseWebPage(
+        url,
+        signal,
+        wait,
+        task,
+        screenshot ? { taskId, workdir: () => workdir(chat) } : undefined,
+      );
+      return withBrowserScreenshot(
+        result.identity !== 'anonymous' && handoff?.available?.()
+          ? { ...result, handoffTool: handoff.name }
+          : result,
+        capture,
+      );
     },
   };
 }

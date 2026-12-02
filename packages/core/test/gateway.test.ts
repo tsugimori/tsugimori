@@ -8509,7 +8509,7 @@ test('web.download returns prepared PNGs and records image metadata without the 
   assert.ok(!diagnostics.includes('private-value'));
 });
 
-test('web.act uses the previous turn’s tab and records redacted arguments', async (t) => {
+test('web.act uses the previous turn’s tab and records redacted arguments and screenshot paths', async (t) => {
   const url = 'https://example.test/recovery';
   const secret = 'fixture-browser-value';
   const lookup = t.mock.method(dns, 'lookup', async () => [
@@ -8525,6 +8525,9 @@ test('web.act uses the previous turn’s tab and records redacted arguments', as
   let opens = 0;
   let navigations = 0;
   let ref = '';
+  let browsePath = '';
+  let actPath = '';
+  let uploaded = '';
   const page = Object.assign(new EventEmitter(), {
     ariaSnapshotJSON: async () => [
       { role: 'textbox', name: 'Recovery note', ref: 'e1' },
@@ -8538,6 +8541,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments', as
       title: '',
       truncated: false,
     }),
+    frames: () => [{ locator: () => ({ evaluateAll: async () => {} }) }],
     getByRef: () => ({
       elementHandle: async () => ({
         dispose: async () => {},
@@ -8553,6 +8557,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments', as
       return { status: () => 200 };
     },
     title: async () => 'Account recovery',
+    screenshot: async () => staticStickerPng,
     url: () => address,
     waitForLoadState: async () => {},
   });
@@ -8578,10 +8583,23 @@ test('web.act uses the previous turn’s tab and records redacted arguments', as
         await request.tools
           .find(({ name }) => name === 'fixture.redact')!
           .run({});
-        const result = (await request.tools
-          .find(({ name }) => name === 'web.browse')!
-          .run({ url, wait: 0 })) as { controls: { ref: string }[] };
-        ref = result.controls[0]!.ref;
+        const { images, result } = splitToolResult(
+          await request.tools
+            .find(({ name }) => name === 'web.browse')!
+            .run({ url, wait: 0, screenshot: true }),
+        );
+        const { controls, screenshot } = result as {
+          controls: { ref: string }[];
+          screenshot: string;
+        };
+        ref = controls[0]!.ref;
+        browsePath = screenshot;
+        assert.deepEqual(images, [
+          { data: staticStickerPng.toString('base64'), mime: 'image/png' },
+        ]);
+        await request.tools
+          .find(({ name }) => name === 'send.image')!
+          .run({ path: browsePath });
         assert.equal(act.available?.(), true);
         yield {
           type: 'text.final',
@@ -8592,16 +8610,31 @@ test('web.act uses the previous turn’s tab and records redacted arguments', as
         yield { type: 'text.final', text: 'This is another topic.' };
       } else {
         assert.equal(act.available?.(), true);
-        const result = (await act.run({
-          ref,
-          action: 'fill',
-          value: secret,
-        })) as {
+        const { images, result } = splitToolResult(
+          await act.run({
+            ref,
+            action: 'fill',
+            screenshot: true,
+            value: secret,
+          }),
+        );
+        const action = result as {
           done: boolean;
+          screenshot: string;
           url: string;
         };
-        assert.equal(result.done, true);
-        assert.equal(result.url, url);
+        assert.equal(action.done, true);
+        assert.equal(action.url, url);
+        actPath = action.screenshot;
+        assert.match(actPath, /^\.tsugimori\/browser\/[\da-f]{8}\.png$/u);
+        assert.notEqual(actPath, browsePath);
+        assert.deepEqual(
+          await readFile(join(request.workdir, actPath)),
+          staticStickerPng,
+        );
+        assert.deepEqual(images, [
+          { data: staticStickerPng.toString('base64'), mime: 'image/png' },
+        ]);
         assert.doesNotMatch(JSON.stringify(result), /fixture-browser-value/u);
         yield { type: 'text.final', text: 'I entered the note.' };
       }
@@ -8631,6 +8664,14 @@ test('web.act uses the previous turn’s tab and records redacted arguments', as
       ],
     },
   );
+  const { platform } = f.platform;
+  platform.capabilities.images = { maxBytes: 1024 * 1024 };
+  platform.sendImage = async ({ file }) => {
+    assert.equal(file.mime, 'image/png');
+    assert.deepEqual(Buffer.from(file.bytes), staticStickerPng);
+    uploaded = file.name;
+    return { messageId: 'browser-image' };
+  };
   await f.platform.emit(
     inbound('question', 'Check recovery', { threadId: '7' }),
   );
@@ -8642,6 +8683,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments', as
   assert.equal(opens, 1);
   assert.equal(navigations, 1);
   assert.equal(entered, secret);
+  assert.equal('.tsugimori/browser/' + uploaded, browsePath);
   assert.deepEqual(
     f.platform.sent.map(({ text, threadId }) => [text, threadId]),
     [
@@ -8651,16 +8693,19 @@ test('web.act uses the previous turn’s tab and records redacted arguments', as
     ],
   );
   const tasks = f.store.listChatTasks({ adapterId, chatId: 'room_7' });
-  const call = f.store
-    .taskToolCalls(tasks.map(({ id }) => id))
-    .find(({ name }) => name === 'web.act');
+  const calls = f.store.taskToolCalls(tasks.map(({ id }) => id));
+  const read = calls.find(({ name }) => name === 'web.browse');
+  assert.equal(read?.status, 'ok');
+  assert.deepEqual(JSON.parse(read.result!), { screenshot: browsePath });
+  const call = calls.find(({ name }) => name === 'web.act');
   assert.equal(call?.status, 'ok');
   assert.deepEqual(JSON.parse(call.args!), {
     ref,
     action: 'fill',
+    screenshot: true,
     value: '[redacted]',
   });
-  assert.equal(call.result, null);
+  assert.deepEqual(JSON.parse(call.result!), { screenshot: actPath });
 });
 
 test(

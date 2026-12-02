@@ -430,6 +430,12 @@ export class PersistentBrowser {
     }
   }
 
+  checkOwnerLock(signal: AbortSignal) {
+    this.#refreshOwner();
+    signal.throwIfAborted();
+    this.#owner.signal.throwIfAborted();
+  }
+
   async withSubmissionWindow<T>(
     page: Page,
     site: BrowserSite,
@@ -437,8 +443,7 @@ export class PersistentBrowser {
     signal: AbortSignal,
     run: () => Promise<T>,
   ) {
-    this.#refreshOwner();
-    signal.throwIfAborted();
+    this.checkOwnerLock(signal);
     const window = new AbortController();
     const submission = {
       allows: (url: URL) => browserSiteFor(url, sites)?.match === site.match,

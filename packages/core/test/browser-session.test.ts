@@ -153,13 +153,21 @@ test('two web.browse calls keep their pages open in one browser and close it at 
   });
   for (const suffix of ['one', 'two']) {
     const url = pageUrl + suffix;
-    const result = await browseWebPage(url, lifetime.signal, 0, {
-      browser,
-      downloads,
-    });
+    const result = await browseWebPage(
+      url,
+      lifetime.signal,
+      0,
+      { browser, downloads },
+      {
+        taskId: 'test',
+        workdir: async () =>
+          assert.fail('Anonymous reads cannot save screenshots'),
+      },
+    );
     assert.equal(result.url, url);
     assert.equal(result.identity, 'anonymous');
     assert.equal(result.truncated, true);
+    assert.equal(result.capture, undefined);
   }
   assert.equal(fake.launches, 1);
   assert.deepEqual(

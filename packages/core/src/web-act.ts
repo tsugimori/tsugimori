@@ -3,6 +3,7 @@ import type { ElementHandle, Page, Request } from 'playwright-core';
 
 import { ToolFailure, webActToolName } from '@tsugimori/plugin-sdk';
 
+import type { ScreenshotWorkdir } from './browser-screenshot.ts';
 import type { BrowseTask } from './web-browse.ts';
 
 import { untilAborted } from './abort.ts';
@@ -12,6 +13,10 @@ import {
   staleBrowserControl,
   takeBrowserControl,
 } from './browser-controls.ts';
+import {
+  captureBrowserScreenshot,
+  withBrowserScreenshot,
+} from './browser-screenshot.ts';
 import {
   browserSiteFor,
   browserSubmissionTimeoutMs,
@@ -44,6 +49,7 @@ const totalTimeout = 40_000;
 interface ActArgs {
   action: (typeof actions)[number];
   ref: string;
+  screenshot?: boolean;
   value?: string;
 }
 
@@ -137,6 +143,7 @@ async function actAndSettle(
 
 export function webActTool(
   persistent: NonNullable<BrowseTask['persistent']>,
+  workdir: ScreenshotWorkdir,
 ): ToolDefinition {
   return {
     available: () =>
@@ -146,12 +153,16 @@ export function webActTool(
       ),
     name: webActToolName,
     description:
-      'Operate the current persistent tab using refs from web.browse or web.act. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have.',
+      'Operate the current persistent tab using refs from web.browse or web.act. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Set screenshot=true on web.browse or web.act and pass the returned path to send.image. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have.',
     schema: {
       type: 'object',
       properties: {
         ref: { type: 'string', minLength: 1 },
         action: { type: 'string', enum: [...actions] },
+        screenshot: {
+          type: 'boolean',
+          description: 'Capture the tab viewport after the action settles.',
+        },
         value: {
           type: 'string',
           description:
@@ -161,7 +172,7 @@ export function webActTool(
       required: ['ref', 'action'],
       additionalProperties: false,
     },
-    async run(args, { signal }) {
+    async run(args, { chat, signal, taskId }) {
       const browser = persistent.browser();
       const sites = persistent.sites();
       if (!browser || !sites.length) throw new CurrentBrowserTabUnavailable();
@@ -216,7 +227,16 @@ export function webActTool(
                     redact,
                   )
                 : [];
-            return { done: true, url: redact(url), title, controls };
+            const capture = action.screenshot
+              ? await captureBrowserScreenshot(page, browser, active, {
+                  taskId,
+                  workdir: () => workdir(chat),
+                })
+              : undefined;
+            return withBrowserScreenshot(
+              { done: true, url: redact(url), title, controls },
+              capture,
+            );
           },
           { noRetryOnTakeover: true },
         );

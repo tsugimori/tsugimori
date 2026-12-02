@@ -2,11 +2,20 @@ import type { TestContext } from 'node:test';
 import type { BrowserContext, Request, Route } from 'playwright-core';
 
 import { parseConfig } from '@tsugimori/config';
+import { splitToolResult } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,7 +34,7 @@ import {
 } from '../src/persistent-browser.ts';
 import { ToolDetails } from '../src/tool-details.ts';
 import { webActTool } from '../src/web-act.ts';
-import { browseWebPage } from '../src/web-browse.ts';
+import { browseWebPage, webBrowseTool } from '../src/web-browse.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
@@ -441,7 +450,9 @@ test('persistent controls are redacted, renewed, and act on their original eleme
       task: signal,
     },
   };
-  const act = webActTool(browseTask.persistent);
+  const act = webActTool(browseTask.persistent, async () =>
+    assert.fail('The action did not request a screenshot'),
+  );
   assert.equal(act.available?.(), false);
   await browseWebPage(url, signal, 0, browseTask);
   assert.equal(act.available?.(), true);
@@ -624,8 +635,10 @@ test('owner takeover interrupts an act without replaying it', async (t) => {
   const [control] = resultControls(
     await browseWebPage(url, signal, 0, browseTask),
   );
-  const run = webActTool(browseTask.persistent).run(
-    { ref: control!.ref, action: 'click' },
+  const run = webActTool(browseTask.persistent, async () =>
+    assert.fail('An interrupted action cannot save a screenshot'),
+  ).run(
+    { ref: control!.ref, action: 'click', screenshot: true },
     actContext(signal),
   );
   const failed = assert.rejects(run, {
@@ -758,6 +771,141 @@ test('web.browse returns the configured identity and uses the same persistent ta
   await browser.closeTask(lifetime.signal);
   assert.equal(tabs[0]!.closed, true);
 });
+
+test(
+  'persistent screenshots wait for the owner, clear focus, and replace the task image',
+  { timeout: 3_000 },
+  async (t) => {
+    const { browser, lock, tabs } = await fakeProfile(t);
+    const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-screenshot-'));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const directory = join(workspace, '.tsugimori', 'browser');
+    await mkdir(directory, { recursive: true });
+    const stale = join(directory, 'old-screenshot.png');
+    await writeFile(stale, '');
+    const old = new Date(Date.now() - 61 * 60_000);
+    await utimes(stale, old, old);
+    await writeFile(join(directory, 'recent.png'), '');
+    const signal = new AbortController().signal;
+    const task = {
+      browser: new TaskBrowserSession(signal),
+      downloads: new BrowserDownloads(signal),
+      persistent: {
+        browser: () => browser,
+        redactions: new Set<string>(),
+        sites: () => [{ match: '1.1.1.1', profile: 'main' }],
+        task: signal,
+      },
+    };
+    const url = 'https://1.1.1.1/';
+    const browse = webBrowseTool(async () => workspace, task);
+    const ctx = actContext(signal);
+    await browse.run({ url, wait: 0 }, ctx);
+    const tab = tabs[0]!;
+    const blurred: string[] = [];
+    const prepare = Promise.withResolvers<void>();
+    const prepareRelease = Promise.withResolvers<void>();
+    let evaluations = 0;
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jEL8AAAAASUVORK5CYII=',
+      'base64',
+    );
+    let image = png;
+    let captured = 0;
+    const input = (
+      name: string,
+      type: string,
+      autocomplete: string,
+      value: string,
+      visible = true,
+    ) => ({
+      autocomplete,
+      blur: () => blurred.push(name),
+      checkVisibility: () => visible,
+      getClientRects: () => [{}],
+      type,
+      value,
+    });
+    class HTMLElement {
+      blur() {
+        blurred.push('active element');
+      }
+    }
+    tab.frames = () => [
+      Object.assign(tab, {
+        isDetached: () => false,
+        locator: () => ({
+          async evaluateAll(fn: unknown) {
+            if (++evaluations === 1) {
+              prepare.resolve();
+              await prepareRelease.promise;
+            }
+            runInNewContext(`(${fn})(inputs)`, {
+              document: { activeElement: new HTMLElement() },
+              HTMLElement,
+              SVGElement: class {},
+              inputs: [
+                input('password', 'password', '', 'filled'),
+                input('OTP', 'text', 'section-login one-time-code', 'filled'),
+                input('current password', 'text', 'current-password', 'filled'),
+                input('new password', 'text', 'new-password', 'filled'),
+                input('empty', 'password', '', ''),
+                input('hidden', 'password', '', 'filled', false),
+                input('regular', 'text', '', 'filled'),
+              ],
+            });
+          },
+        }),
+      }),
+    ];
+    Object.assign(tab, {
+      async screenshot(options: {
+        fullPage: boolean;
+        signal: AbortSignal;
+        type: string;
+      }) {
+        assert.deepEqual(blurred.splice(0), [
+          'password',
+          'OTP',
+          'current password',
+          'new password',
+          'active element',
+        ]);
+        assert.equal(options.fullPage, false);
+        assert.equal(options.type, 'png');
+        options.signal.throwIfAborted();
+        captured++;
+        return image;
+      },
+    });
+    const read = () => browse.run({ url, wait: 0, screenshot: true }, ctx);
+    const pending = read();
+    await prepare.promise;
+    await writeFile(lock, '');
+    prepareRelease.resolve();
+    await delay(120);
+    assert.equal(captured, 0);
+    blurred.length = 0;
+    await rm(lock);
+    const first = splitToolResult(await pending);
+    const path = '.tsugimori/browser/test.png';
+    assert.equal((first.result as { screenshot: string }).screenshot, path);
+    assert.deepEqual(first.images, [
+      { data: png.toString('base64'), mime: 'image/png' },
+    ]);
+    assert.deepEqual(await readFile(join(workspace, path)), png);
+    assert.deepEqual((await readdir(directory)).sort(), [
+      'recent.png',
+      'test.png',
+    ]);
+
+    image = Buffer.concat([png, Buffer.from([0])]);
+    const second = splitToolResult(await read());
+    assert.equal((second.result as { screenshot: string }).screenshot, path);
+    assert.deepEqual(await readFile(join(workspace, path)), image);
+    assert.equal(captured, 2);
+  },
+);
 
 test(
   'web.browse resumes an interrupted snapshot at the URL the owner left open',

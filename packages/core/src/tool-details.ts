@@ -64,9 +64,18 @@ function redactToolUrls(args: unknown) {
 }
 
 function recordedResult(name: string, value: unknown, imagesOnly = false) {
-  if (name === webHandoffToolName || name === webActToolName) return;
+  if (name === webHandoffToolName) return;
   const { result, images } = splitToolResult(value);
   if (imagesOnly && !images.length) return;
+  if (
+    (name === webBrowseToolName || name === webActToolName) &&
+    result &&
+    typeof result === 'object' &&
+    'screenshot' in result &&
+    typeof result.screenshot === 'string'
+  )
+    return { screenshot: result.screenshot };
+  if (name === webActToolName) return;
   const browseResult =
     name === webBrowseToolName &&
     result &&
@@ -254,10 +263,14 @@ export class ToolDetails {
       }
       if (name === webActToolName) {
         if (!args || typeof args !== 'object') return null;
-        const { action, ref, value } = args as Record<string, unknown>;
+        const { action, ref, screenshot, value } = args as Record<
+          string,
+          unknown
+        >;
         return format.field({
           ...(typeof ref === 'string' && { ref }),
           ...(typeof action === 'string' && { action }),
+          ...(typeof screenshot === 'boolean' && { screenshot }),
           ...(typeof value === 'string' && {
             value: redactBrowserText?.(value) ?? value,
           }),

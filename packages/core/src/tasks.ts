@@ -1619,6 +1619,8 @@ export class Tasks {
       };
     }
     const web = work?.web;
+    const webWorkdir = (chat: ChatRef) =>
+      context.workdir(store.resolveChat(chat));
     const persistentConfigured =
       webFetch &&
       Boolean(
@@ -1722,14 +1724,14 @@ export class Tasks {
       ...(webFetch
         ? [
             webFetchTool,
-            webBrowseTool(web, handoff || undefined),
+            webBrowseTool(webWorkdir, web, handoff || undefined),
             ...(persistentConfigured && web?.persistent
-              ? [webActTool(web.persistent)]
+              ? [webActTool(web.persistent, webWorkdir)]
               : []),
             ...(handoff ? [handoff] : []),
             webDownloadTool({
               imageLimits,
-              workdir: (chat) => context.workdir(store.resolveChat(chat)),
+              workdir: webWorkdir,
               task: web &&
                 work && {
                   page: (url, signal) => web.downloads.get(url, signal),
