@@ -9648,7 +9648,13 @@ test(
     await until(t, () => Boolean(f.store.listApprovals()[0]?.promptMessageId));
     const [card] = cards();
     assert.match(card!.text, /Allow a site in the logged-in browser/u);
-    for (const value of [hostname, 'tpe', 'shared', reason])
+    for (const value of [
+      hostname,
+      'tpe',
+      'shared',
+      reason,
+      'After approval: this site opens in the logged-in browser from now on. If it is not signed in yet, the agent signs in with a saved Bitwarden login or hands the tab to you. If there is no account, it asks you before signing up.',
+    ])
       assert.ok(card!.text.includes(value));
     const [approval] = f.store.listApprovals();
     assert.equal(approval?.action, 'browser.site_add');
@@ -9725,6 +9731,7 @@ test(
     const f = await fixture(
       t,
       async function* (request) {
+        assert.ok(request.tools.some(({ name }) => name === 'web.remove_site'));
         const tool = request.tools.find(
           ({ name }) => name === 'web.request_site',
         )!;

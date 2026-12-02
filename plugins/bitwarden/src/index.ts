@@ -71,7 +71,7 @@ function loginTool(client: Bitwarden, vault: VaultOptions): ToolDefinition {
   return {
     name: 'web.login',
     description:
-      'Submit a Bitwarden login on the configured HTTPS site in this task’s current persistent browser tab. Open the sign-in page with web.browse first. If multiple usernames are returned, call again with one of them. Call again on the next page if sign-in uses two steps. Call again on the two-factor page to fill the TOTP code when the vault item has one. Pass the same username again if multiple items match.',
+      'Submit a Bitwarden login on the configured HTTPS site in this task’s current persistent browser tab. Open the sign-in page with web.browse first. If the site has no saved login, stop and tell the owner the site is not signed in. Offer sign-up (web.signup), handoff (web.handoff), or removal if not needed (web.remove_site). Use web.signup only if the owner chooses it. Do not retry the site in any task until the owner answers. If multiple usernames are returned, call again with one of them. Call again on the next page if sign-in uses two steps. Call again on the two-factor page to fill the TOTP code when the vault item has one. Pass the same username again if multiple items match.',
     schema: {
       type: 'object',
       properties: { username: { type: 'string' } },

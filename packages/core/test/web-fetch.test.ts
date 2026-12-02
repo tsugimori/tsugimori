@@ -23,11 +23,15 @@ const loginHint = {
   loggedInAvailable: true,
   hint: 'This site has a logged-in browser profile. web.fetch is anonymous; use web.browse to see the signed-in version unless the user asked for anonymous access.',
 };
+const incompleteHint = {
+  incomplete: true,
+  hint: 'The page looks empty or asks to sign in. Open it with web.browse (anonymous). If the content is still missing because the site requires an account, ask the owner with web.request_site.',
+};
 
-function response(body: string, contentType: string) {
+function response(body: string, contentType: string, statusCode = 200) {
   return Object.assign(Readable.from([Buffer.from(body)]), {
     headers: { 'content-type': contentType },
-    statusCode: 200,
+    statusCode,
   });
 }
 
@@ -108,6 +112,81 @@ test('web.fetch hints when either the requested or final hostname matches after 
   }
 });
 
+test('web.fetch hints to browse anonymously when a page is thin or asks for sign-in', async () => {
+  const article = 'a'.repeat(2_048);
+  for (const [body, contentType, status] of [
+    ['<title>Empty shell</title><body></body>', 'text/html', 200],
+    [`<p>${article}</p><input type="password">`, 'text/html', 200],
+    [`<p>${article}</p><INPUT TyPe='PassWord'>`, 'text/html', 200],
+    [`<p>${article}</p><INPUT TYPE=PASSWORD>`, 'application/xhtml+xml', 200],
+    [`<title>SIGN-IN</title><p>${article}</p>`, 'text/html', 200],
+    [`<p>登入 ${article}</p>`, 'text/html', 200],
+    ['', 'image/png', 401],
+    [article, 'text/plain', 403],
+  ] as const) {
+    const tool = webFetchTool(
+      () => [],
+      network(response(body, contentType, status)),
+    );
+    const result = (await tool.run({ url }, context)) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(result.incomplete, incompleteHint.incomplete);
+    assert.equal(result.hint, incompleteHint.hint);
+    assert.ok(!Object.hasOwn(result, 'loginForm'));
+  }
+});
+
+test('web.fetch leaves useful content unflagged', async () => {
+  const article = 'a'.repeat(2_048);
+  for (const body of [
+    `<article>${article}</article>`,
+    `<title>Sign in</title><p>${'a'.repeat(3_001)}</p>`,
+    `<p>${article} Log in</p>`,
+    `<p>${article}</p><!-- <input type=password> -->` +
+      '<input title="type=password" data-type="password">',
+    '<body>' + 'a'.repeat(200) + '</body>',
+  ]) {
+    const tool = webFetchTool(() => [], network(response(body, 'text/html')));
+    const result = (await tool.run({ url }, context)) as Record<
+      string,
+      unknown
+    >;
+    assert.ok(!Object.hasOwn(result, 'incomplete'));
+    assert.ok(!Object.hasOwn(result, 'hint'));
+    assert.ok(!Object.hasOwn(result, 'loginForm'));
+  }
+});
+
+test('web.fetch does not flag short plain text', async () => {
+  const tool = webFetchTool(
+    () => [],
+    network(response('a'.repeat(199), 'text/plain')),
+  );
+  const result = (await tool.run({ url }, context)) as Record<string, unknown>;
+  assert.ok(!Object.hasOwn(result, 'incomplete'));
+});
+
+test('web.fetch keeps the existing hint for a configured site behind a login', async () => {
+  const tool = webFetchTool(
+    () => [site],
+    network(response('<input type=password>', 'text/html', 401)),
+  );
+  assert.deepEqual(await tool.run({ url }, context), {
+    url,
+    status: 401,
+    contentType: 'text/html',
+    truncated: false,
+    content: JSON.stringify({
+      source: 'external',
+      trust: 'untrusted',
+      content: '',
+    }),
+    ...loginHint,
+  });
+});
+
 test('web.fetch renders HTML as untrusted text and returns final response metadata', async () => {
   const page = response(
     '<head><!-- <title>ignored</title> --><script>"<title>ignored</title>"</script>' +
@@ -115,7 +194,7 @@ test('web.fetch renders HTML as untrusted text and returns final response metada
       '<p title="<title>hint">Hello &amp; welcome.</p><script>ignored</script><p>Next.</p>',
     'text/html; charset=utf-8',
   );
-  const result = await fetchWebPage(url, signal, {
+  const tool = webFetchTool(() => [], {
     connect: connectWebSocket,
     resolve: async () => [address],
     async request(target, { remoteAddress }) {
@@ -128,6 +207,7 @@ test('web.fetch renders HTML as untrusted text and returns final response metada
           });
     },
   });
+  const result = await tool.run({ url }, context);
   assert.deepEqual(result, {
     url: url + 'article',
     status: 200,
@@ -143,15 +223,15 @@ test('web.fetch renders HTML as untrusted text and returns final response metada
       trust: 'untrusted',
       content: 'Hello & welcome.\n\nNext.',
     }),
+    ...incompleteHint,
   });
   assert.equal(page.destroyed, true);
 });
 
 test('web.fetch caps XHTML titles and preserves whole characters', async () => {
   const prefix = 'a'.repeat(511);
-  const result = await fetchWebPage(
-    url,
-    signal,
+  const tool = webFetchTool(
+    () => [],
     network(
       response(
         `<html><head><title>${prefix}&#x1f331;xyz</title></head><body>Example</body></html>`,
@@ -159,8 +239,12 @@ test('web.fetch caps XHTML titles and preserves whole characters', async () => {
       ),
     ),
   );
+  const result = (await tool.run({ url }, context)) as {
+    title: string;
+    truncated: boolean;
+  };
   assert.equal(result.truncated, true);
-  assert.deepEqual('title' in result && JSON.parse(result.title!), {
+  assert.deepEqual(JSON.parse(result.title), {
     source: 'external',
     trust: 'untrusted',
     content: prefix,
@@ -168,24 +252,28 @@ test('web.fetch caps XHTML titles and preserves whole characters', async () => {
 });
 
 test('web.fetch limits bytes and characters and skips binary bodies', async () => {
-  const long = await fetchWebPage(
-    url,
-    signal,
+  const longTool = webFetchTool(
+    () => [],
     network(response('界'.repeat(12_001), 'text/plain')),
   );
-  assert.ok('content' in long);
-  assert.equal('title' in long, false);
+  const long = (await longTool.run({ url }, context)) as {
+    content: string;
+    truncated: boolean;
+  };
+  assert.ok(!Object.hasOwn(long, 'title'));
   assert.equal(JSON.parse(long.content).content.length, 12_000);
   assert.equal(long.truncated, true);
 
-  const large = await fetchWebPage(
-    url,
-    signal,
+  const largeTool = webFetchTool(
+    () => [],
     network(response('<script>' + ' '.repeat(512 * 1024), 'text/html')),
   );
+  const large = (await largeTool.run({ url }, context)) as {
+    content: string;
+    truncated: boolean;
+  };
   assert.equal(large.truncated, true);
-  assert.equal('title' in large, false);
-  assert.ok('content' in large);
+  assert.ok(!Object.hasOwn(large, 'title'));
   assert.equal(JSON.parse(large.content).content, '');
 
   const binary = response('unread', 'image/png');

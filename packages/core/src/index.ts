@@ -9,6 +9,7 @@ import type {
   OutboundMessage,
   PlatformAdapter,
   PlatformInboundEvent,
+  PrincipalRef,
   PromptChoice,
   ScheduledInboundEvent,
   SetupDependencies,
@@ -127,7 +128,7 @@ import {
   triggerModes,
 } from './trigger.ts';
 import { browserStartupWarning } from './web-browse.ts';
-import { webRequestSiteTool } from './web-request-site.ts';
+import { webRemoveSiteTool, webRequestSiteTool } from './web-request-site.ts';
 import { Webhooks } from './webhooks.ts';
 
 export { decideTrigger, EnvironmentChecks, PluginRegistry, shouldTrigger };
@@ -606,16 +607,18 @@ export class Gateway {
       },
       outbound: this.#outbound,
       browserRoutes: this.#browserRoutes,
-      browserSiteRequest: () =>
-        this.#runtime.config.browser &&
-        webRequestSiteTool({
+      browserSiteTools: () => {
+        if (!this.#runtime.config.browser) return [];
+        const options = {
           config: () => this.#runtime.config,
-          isOwner: (principal) => this.#auth.isOwner(principal),
+          isOwner: (principal: PrincipalRef) => this.#auth.isOwner(principal),
           kinds: registry,
           log,
           reload: () => this.#reload(),
           workspace,
-        }),
+        };
+        return [webRequestSiteTool(options), webRemoveSiteTool(options)];
+      },
       persistentBrowser: () => this.#persistentBrowser,
       runtime: this.#runtime,
       stickers: this.#stickers,

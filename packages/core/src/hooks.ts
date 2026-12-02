@@ -37,6 +37,7 @@ export type Logger = (entry: {
   target?: string;
   taskId?: string;
   tasks?: number;
+  userId?: string;
 }) => void;
 
 export const logToStderr: Logger = (entry) =>

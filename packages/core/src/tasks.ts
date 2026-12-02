@@ -117,7 +117,7 @@ interface TaskDependencies {
   auth: Auth;
   backend(): ExecBackend | undefined;
   browserRoutes: BrowserRouteTunnels;
-  browserSiteRequest(): ToolDefinition | undefined;
+  browserSiteTools(): ToolDefinition[];
   canCompact(chat: ChatRef, userId: string): boolean;
   canManageMemory(chat: ChatRef, userId: string): boolean;
   context: ContextAssembler;
@@ -1915,7 +1915,6 @@ export class Tasks {
           ),
       });
     const pluginTools = await this.#deps.createTools(persistentConfigured);
-    const siteRequest = webFetch && this.#deps.browserSiteRequest();
     const memorySource =
       work &&
       message &&
@@ -2009,7 +2008,7 @@ export class Tasks {
               handoff || undefined,
               this.#deps.browserRoutes,
             ),
-            ...(siteRequest ? [siteRequest] : []),
+            ...this.#deps.browserSiteTools(),
             ...(persistentConfigured && web?.persistent
               ? [webActTool(web.persistent, webWorkdir)]
               : []),
