@@ -62,9 +62,13 @@ export interface PublicWebNetwork {
   connect(
     url: URL,
     address: string,
-    signal: AbortSignal,
-    accept: string,
-    headers?: Readonly<Record<string, string>>,
+    options: {
+      accept: string;
+      headers?: Readonly<Record<string, string>>;
+      /** Called after TCP connect for HTTP, or after the TLS handshake for HTTPS. */
+      onConnected: () => void;
+      signal: AbortSignal;
+    },
   ): Promise<WebResponse>;
   resolve(hostname: string): Promise<readonly string[]>;
 }
@@ -92,7 +96,7 @@ export function parsePublicWebUrl(
   return url;
 }
 
-export async function resolvePublicWebAddress(
+export async function resolvePublicWebAddresses(
   url: URL,
   kind: string,
   signal: AbortSignal,
@@ -105,17 +109,18 @@ export async function resolvePublicWebAddress(
   signal.throwIfAborted();
   if (addresses.some((address) => !publicAddress(address)))
     throw new ToolFailure(`${kind} URL points to a blocked address`);
-  const address = addresses[0];
-  if (!address) throw new ToolFailure(`${kind} host could not be resolved`);
-  return address;
+  const [first, ...rest] = addresses;
+  if (!first) throw new ToolFailure(`${kind} host could not be resolved`);
+  return [first, ...rest] as const;
 }
 
 const publicWebNetwork: PublicWebNetwork = {
   async resolve(host) {
     return (await lookup(host, { all: true })).map(({ address }) => address);
   },
-  connect(url, address, signal, accept, headers) {
-    const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  connect(url, address, { accept, headers, onConnected, signal }) {
+    const secure = url.protocol === 'https:';
+    const request = secure ? httpsRequest : httpRequest;
     const host = hostname(url);
     return new Promise((resolve, reject) => {
       // The socket uses the checked IP. HTTP Host and TLS identity use the URL.
@@ -138,11 +143,84 @@ const publicWebNetwork: PublicWebNetwork = {
         },
         resolve,
       );
+      outgoing.once('socket', (socket) => {
+        socket.once(secure ? 'secureConnect' : 'connect', onConnected);
+      });
       outgoing.once('error', reject);
       outgoing.end();
     });
   },
 };
+
+function* alternateAddressFamilies([first, ...rest]: readonly [
+  string,
+  ...string[],
+]) {
+  const firstFamily = isIP(first);
+  const preferred = [first];
+  const alternate: string[] = [];
+  for (const address of rest)
+    (isIP(address) === firstFamily ? preferred : alternate).push(address);
+  for (let i = 0; i < Math.max(preferred.length, alternate.length); i++) {
+    const primary = preferred[i];
+    const secondary = alternate[i];
+    if (primary) yield primary;
+    if (secondary) yield secondary;
+  }
+}
+
+const connectionErrors = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+]);
+
+async function connectPublicWeb(
+  url: URL,
+  addresses: readonly [string, ...string[]],
+  io: PublicWebNetwork,
+  {
+    accept,
+    connectTimeoutMs,
+    headers,
+    kind,
+    signal,
+  }: {
+    accept: string;
+    connectTimeoutMs: number;
+    headers?: Readonly<Record<string, string>>;
+    kind: string;
+    signal: AbortSignal;
+  },
+) {
+  let failure: ToolFailure | undefined;
+  for (const address of alternateAddressFamilies(addresses)) {
+    signal.throwIfAborted();
+    const attempt = new AbortController();
+    const timer = setTimeout(() => attempt.abort(), connectTimeoutMs);
+    const onConnected = () => clearTimeout(timer);
+    try {
+      return await io.connect(url, address, {
+        accept,
+        headers,
+        onConnected,
+        signal: AbortSignal.any([signal, attempt.signal]),
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      const code = error instanceof Error && 'code' in error && error.code;
+      if (attempt.signal.aborted || code === 'ETIMEDOUT')
+        failure = new ToolFailure(`${kind} download timed out`);
+      else if (typeof code === 'string' && connectionErrors.has(code))
+        failure = new ToolFailure(`${kind} download failed (${code})`);
+      else throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw failure;
+}
 
 const redirects = new Set([301, 302, 303, 307, 308]);
 
@@ -155,9 +233,11 @@ export async function requestPublicWeb<T>(
     source,
     httpsOnly,
     timeoutMs,
+    connectTimeoutMs = 5_000,
     io = publicWebNetwork,
   }: {
     accept: string;
+    connectTimeoutMs?: number;
     headers?: (url: URL) => Readonly<Record<string, string>>;
     httpsOnly?: boolean;
     io?: PublicWebNetwork;
@@ -176,19 +256,19 @@ export async function requestPublicWeb<T>(
     return await untilAborted(signal, async () => {
       let url = parsePublicWebUrl(source, kind, undefined, httpsOnly);
       for (let hops = 0; ; hops++) {
-        const address = await resolvePublicWebAddress(
+        const addresses = await resolvePublicWebAddresses(
           url,
           kind,
           signal,
           io.resolve.bind(io),
         );
-        const response = await io.connect(
-          url,
-          address,
-          signal,
+        const response = await connectPublicWeb(url, addresses, io, {
           accept,
-          headers?.(url),
-        );
+          connectTimeoutMs,
+          headers: headers?.(url),
+          kind,
+          signal,
+        });
         try {
           signal.throwIfAborted();
           const status = response.statusCode ?? 0;

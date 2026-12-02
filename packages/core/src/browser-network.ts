@@ -5,7 +5,7 @@ import type { Route } from 'playwright-core';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 
-import { parsePublicWebUrl, resolvePublicWebAddress } from './public-web.ts';
+import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
 
 export const browserPageKind = 'Browser page';
 const maxNetworkBytes = 64 * 1024 * 1024;
@@ -41,7 +41,7 @@ export async function routeBrowserRead(
     const requestSignal = post
       ? AbortSignal.any([signal, post.signal])
       : signal;
-    await resolvePublicWebAddress(url, browserPageKind, requestSignal);
+    await resolvePublicWebAddresses(url, browserPageKind, requestSignal);
     requestSignal.throwIfAborted();
   } catch {
     await route.abort().catch(() => {});
@@ -99,7 +99,7 @@ export async function startBrowserProxy(
             Number(incoming.headers['content-length'] ?? 0) !== 0))
       )
         return outgoing.destroy();
-      const address = await resolvePublicWebAddress(
+      const [address] = await resolvePublicWebAddresses(
         url,
         browserPageKind,
         signal,
@@ -140,7 +140,7 @@ export async function startBrowserProxy(
       if (!/^(?:\[[a-f\d:.]+\]|[a-z\d.\-_]+):\d{1,5}$/i.test(authority))
         return socket.destroy();
       const url = parsePublicWebUrl(`https://${authority}`, browserPageKind);
-      const address = await resolvePublicWebAddress(
+      const [address] = await resolvePublicWebAddresses(
         url,
         browserPageKind,
         signal,

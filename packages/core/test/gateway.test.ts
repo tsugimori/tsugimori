@@ -11418,7 +11418,7 @@ test('send.audio validates sources, encodes voice and music, and records deliver
       downloadAttachment: async () => ({ bytes: wav, mime: 'audio/wav' }),
       webImageNetwork: {
         resolve: async () => ['93.184.216.34'],
-        async connect(target, address, _signal, accept) {
+        async connect(target, address, { accept }) {
           assert.equal(address, '93.184.216.34');
           assert.equal(target.href, url);
           assert.match(accept, /audio/);

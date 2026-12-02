@@ -40,7 +40,7 @@ test('web.download follows guarded redirects, sends CDN headers and writes a pri
     task: { signal: context.signal, temporaryFiles },
     io: {
       resolve: async () => [address],
-      async connect(target, checked, _signal, accept, headers) {
+      async connect(target, checked, { accept, headers }) {
         visited.push(target.href);
         assert.equal(checked, address);
         assert.equal(accept, '*/*');

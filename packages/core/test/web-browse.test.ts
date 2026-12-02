@@ -18,7 +18,7 @@ import {
   extractThreadsPost,
 } from '../src/browser-posts.ts';
 import { Gateway } from '../src/index.ts';
-import { resolvePublicWebAddress } from '../src/public-web.ts';
+import { resolvePublicWebAddresses } from '../src/public-web.ts';
 import { browseWebPage, formatBrowseResult } from '../src/web-browse.ts';
 
 const threadsUrl = new URL('https://www.threads.com/@author/post/target');
@@ -339,7 +339,7 @@ test(
     const controller = new AbortController();
     const started = Promise.withResolvers<void>();
     const resolution = Promise.withResolvers<string[]>();
-    const checked = resolvePublicWebAddress(
+    const checked = resolvePublicWebAddresses(
       threadsUrl,
       'Browser page',
       controller.signal,

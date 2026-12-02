@@ -40,7 +40,7 @@ import {
 } from './browser-screenshot.ts';
 import { chromiumUnavailable, TaskBrowserSession } from './browser-session.ts';
 import { BrowserOwnerBusy, browserSiteFor } from './persistent-browser.ts';
-import { parsePublicWebUrl, resolvePublicWebAddress } from './public-web.ts';
+import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
 import { renderWebText } from './web-fetch.ts';
 
 const maxWait = 5_000;
@@ -357,7 +357,7 @@ async function readBrowserPage(
   downloads?: BrowserDownloads,
   secrets?: ReadonlySet<string>,
 ) {
-  await resolvePublicWebAddress(source, browserPageKind, signal);
+  await resolvePublicWebAddresses(source, browserPageKind, signal);
   return browserSession.use(signal, async ({ browser, errors }, lifetime) => {
     const readSignal = AbortSignal.any([signal, lifetime]);
     const controller = new AbortController();
@@ -484,7 +484,7 @@ export async function browseWebPage(
           if (navigation?.page !== page)
             navigation = { adopted, page, url: page.url() };
           if (!adopted && !navigation.response && navigation.url === page.url())
-            await resolvePublicWebAddress(url, browserPageKind, operation);
+            await resolvePublicWebAddresses(url, browserPageKind, operation);
           operation.throwIfAborted();
           try {
             const result = await readPage(
