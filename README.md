@@ -249,6 +249,8 @@ sticker catalog.
 
 ## Chat commands
 
+The permissions in this table apply equally to human and bot senders.
+
 | Command                                               | Who                                             | What it does                                                                                                |
 | ----------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `/help`                                               | Owner or members of an allowlisted chat         | Lists the commands available in this chat.                                                                  |
@@ -266,7 +268,7 @@ sticker catalog.
 | `/btw <message>`                                      | Owner or members of an allowlisted chat         | Answers on an ephemeral fork of the active Codex session, or in a fresh session when a fork is unavailable. |
 | `/ask <message>`                                      | Owner or members of an allowlisted chat         | Answers in a fresh one-off session with history tools available on demand.                                  |
 | `/incognito <message>`                                | Owner or members of an allowlisted chat         | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                 |
-| `/stop`                                               | Owner, granted operator, or requester           | Stops the matching task when sent as a reply. Otherwise stops running tasks and clears the queue.           |
+| `/stop`                                               | Owner, granted operator, or requester           | Stops eligible running and queued tasks. As a reply, targets only the matching task.                        |
 | `/allow`                                              | Owner                                           | Lets members trigger the bot in this chat.                                                                  |
 | `/deny`                                               | Owner                                           | Removes this chat from the allowlist and cancels active approval waits here.                                |
 | `/pair <code>`                                        | Pairing code holder, in a DM to an unowned bot  | Claims ownership using an unexpired code.                                                                   |
@@ -282,7 +284,7 @@ sticker catalog.
 | `/webhook [check\|setup]`                             | Owner or granted operator                       | Shows or verifies ingress. Setup requires the owner.                                                        |
 | `/operator add`, `/operator remove`, `/operator list` | Owner                                           | Manages and lists per-chat and global operator grants.                                                      |
 
-Requesters, including bots, can use `/stop` for tasks they started. Owners and operators with a `/stop` grant can stop any task in the chat, including scheduled and background tasks.
+A requester’s `/stop` permission covers only the tasks they started, whether the requester is human or a bot. Owners and operators with a `/stop` grant can stop any task in the chat, including scheduled and background tasks.
 
 On Telegram, tapping through command menus such as `/model` updates the same message, including when you tap **Previous** or **Next**. On LINE, each page or submenu arrives in a new quick-reply message.
 

@@ -1647,6 +1647,7 @@ test('delegated add stages the credential and ownership until the owner decides'
     'decline',
     'expire',
     'cancel',
+    'bot-cancel',
     'revoke',
   ] as const) {
     await t.test(outcome, async (t) => {
@@ -1709,19 +1710,21 @@ test('delegated add stages the credential and ownership until the owner decides'
       await origin.receive('record-owner-dm', '/help', { chatId: 'owner-dm' });
       if (outcome === 'expire') t.mock.timers.enable({ apis: ['setTimeout'] });
 
-      const operator = { ...group, userId: 'alice' };
-      await origin.receive(
-        'add-trial',
-        '/add platform trial --id trial',
-        operator,
-      );
+      const operator = {
+        userId: 'alice',
+        ...(outcome === 'bot-cancel' && { botMessage: true }),
+      };
+      await origin.receive('add-trial', '/add platform trial --id trial', {
+        ...group,
+        ...operator,
+      });
       const prompt = await until(() =>
         origin.sent.find(({ text }) => text.includes('Enter trial token.')),
       );
       assert.equal(prompt.chatId, 'alice');
       await origin.receive('operator-secret', secret, {
+        ...operator,
         chatId: 'alice',
-        userId: 'alice',
         replyTo: { id: prompt.messageId },
       });
       const card = await until(() =>
@@ -1762,8 +1765,11 @@ test('delegated add stages the credential and ownership until the owner decides'
       if (outcome === 'approve') await origin.press(card, ownerId);
       if (outcome === 'decline') await origin.press(card, ownerId, 1);
       if (outcome === 'expire') t.mock.timers.tick(10 * 60_000);
-      if (outcome === 'cancel')
-        await origin.receive('cancel-add', '/cancel', operator);
+      if (outcome === 'cancel' || outcome === 'bot-cancel')
+        await origin.receive('cancel-add', '/cancel', {
+          ...group,
+          ...operator,
+        });
       if (outcome === 'revoke') {
         await writeFile(grants, '{"grants":[]}');
         await origin.press(card, ownerId);

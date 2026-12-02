@@ -3000,8 +3000,79 @@ test(
   },
 );
 
+test('bot commands use the normal command permissions', async (t) => {
+  const { gateway, path, platform, store, trace } = await fixture(
+    t,
+    async function* () {
+      assert.fail('These commands must not start an agent task');
+    },
+  );
+  const group = { chatKind: 'group' } as const;
+  const member = { ...group, userId: 'member' };
+  const bot = { ...member, botMessage: true };
+  Object.assign(platform.platform, { botIdentity: { username: 'our_bot' } });
+  await platform.emit(inbound('allow', '/allow', group));
+
+  const sent = platform.sent.length;
+  await platform.emit(inbound('human-denied', '/deny', member));
+  await platform.emit(inbound('bot-denied', '/deny', bot));
+  assert.equal(platform.sent.length, sent);
+  assert.equal(store.getChat(chat)?.allowlisted, true);
+  assert.deepEqual(
+    trace.recent
+      .filter(({ name }) => name === 'trigger.decided')
+      .map(({ attrs }) => [attrs.messageId, attrs.reason, attrs.triggered]),
+    [
+      ['allow', 'command', true],
+      ['human-denied', 'command', true],
+      ['bot-denied', 'command', true],
+    ],
+  );
+
+  await platform.emit(inbound('bot-help', '/help', bot));
+  assert.equal(platform.sent.at(-1)?.replyTo, 'bot-help');
+
+  const config = join(
+    dirname(path),
+    'chats',
+    adapterId,
+    chat.chatId,
+    '.config',
+  );
+  await mkdir(config, { recursive: true });
+  await writeFile(
+    join(config, 'permissions.json'),
+    JSON.stringify({
+      grants: [
+        {
+          user: `${encodeURIComponent(adapterId)}:${bot.userId}`,
+          items: ['*'],
+        },
+      ],
+    }),
+  );
+  await platform.emit(inbound('bot-parallel', '/parallel 2', bot));
+  assert.equal(store.getChat(chat)?.parallelLimit, 2);
+  assert.equal(platform.sent.at(-1)?.replyTo, 'bot-parallel');
+  assert.equal(
+    platform.sent.at(-1)?.text,
+    'Parallel task limit: 2. Running now: 0.',
+  );
+
+  await platform.emit(
+    inbound('foreign-parallel', '/parallel@other_bot 1', {
+      ...bot,
+      mentionsBot: true,
+    }),
+  );
+  await gateway.idle();
+  assert.equal(store.getChat(chat)?.parallelLimit, 2);
+  assert.equal(platform.sent.at(-1)?.replyTo, 'bot-parallel');
+  assert.deepEqual(store.listChatTasks(chat), []);
+});
+
 test(
-  'bot messages can /stop their own task and cannot run other commands',
+  'bot requesters without a grant can /stop only their own task',
   { timeout: 5_000 },
   async (t) => {
     const started = Promise.withResolvers<AbortSignal>();
@@ -3020,13 +3091,14 @@ test(
     );
     const signal = await started.promise;
 
-    const sent = platform.sent.length;
-    await platform.emit(inbound('bot-help', '/help', bot));
-    await platform.emit(inbound('bot-ask', '/ask Another question', bot));
     await platform.emit(
-      inbound('bot-status', '/status', { ...bot, userId: 'owner' }),
+      inbound('denied', '/stop', {
+        ...bot,
+        replyTo: { id: 'bot-task' },
+        userId: 'unrelated-bot',
+      }),
     );
-    assert.equal(platform.sent.length, sent);
+    assert.equal(platform.sent.at(-1)?.text, 'This selection is unavailable.');
     assert.equal(store.listChatTasks(chat).length, 1);
     assert.equal(signal.aborted, false);
 

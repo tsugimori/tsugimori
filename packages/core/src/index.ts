@@ -1508,11 +1508,8 @@ export class Gateway {
     };
     const parsed = parseCommand(event.text, adapter.botIdentity?.username);
     const command = parsed === 'other-bot' ? undefined : parsed;
-    const ignoredBotCommand =
-      event.botMessage && command && command.name !== 'stop';
     if (
       inbound.type !== 'chat-migrated' &&
-      !ignoredBotCommand &&
       command?.name === 'cancel' &&
       (await this.#chatRemoval.receive(adapter, chat, event, true))
     ) {
@@ -1534,7 +1531,6 @@ export class Gateway {
     }
     if (
       inbound.type !== 'chat-migrated' &&
-      !ignoredBotCommand &&
       command?.name !== 'stop' &&
       parsed !== 'other-bot' &&
       (await this.#chatRemoval.receive(adapter, chat, event, false))
@@ -1668,7 +1664,7 @@ export class Gateway {
       return;
     }
     const received = this.#hooks.emit('inbound.received', { chat, message });
-    if (reset && !ignoredBotCommand && !this.#isStopping()) {
+    if (reset && !this.#isStopping()) {
       await this.#trace.span(
         'trigger.command',
         { ...chat, command: command.name },
@@ -1703,7 +1699,7 @@ export class Gateway {
       return;
     }
     await received;
-    if (this.#isStopping() || parsed === 'other-bot' || ignoredBotCommand) {
+    if (this.#isStopping() || parsed === 'other-bot') {
       recordDecision(
         parsed === 'other-bot' ? 'addressed-to-other' : 'not-addressed',
         false,

@@ -96,7 +96,7 @@ export class ChatSetup {
     });
     if (command === 'cancel') {
       const operator = !owner && this.#deps.canCancel(chat, message.userId);
-      if ((owner || operator) && !message.edited && !message.botMessage)
+      if ((owner || operator) && !message.edited)
         await trace.span(
           'trigger.command',
           {
@@ -109,7 +109,6 @@ export class ChatSetup {
       return true;
     }
     const eligible =
-      (!message.botMessage || command === undefined) &&
       command !== 'stop' &&
       prompt &&
       !this.#running?.cancel.signal.aborted &&
