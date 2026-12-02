@@ -53,11 +53,13 @@ import type { QuotedAttachmentSources } from './attachments.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { Memory } from './memory.ts';
+import type { PersistentBrowser } from './persistent-browser.ts';
 import type { Runtime } from './runtime.ts';
 import type { StickerIndex } from './stickers.ts';
 import type { BackgroundSummaries } from './summary.ts';
 import type { PendingContext, TaskInput } from './supplements.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
+import type { BrowseTask } from './web-browse.ts';
 
 import { untilAborted } from './abort.ts';
 import {
@@ -115,6 +117,7 @@ interface TaskDependencies {
   now(): number;
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
+  persistentBrowser(): PersistentBrowser | undefined;
   rulesGrant(
     chat: ChatRef,
     userId: string,
@@ -178,9 +181,7 @@ type Work = {
   supplements: Supplements;
   temporaryFiles: Set<string>;
   transientAgentRetries: number;
-  web?: {
-    browser: TaskBrowserSession;
-    downloads: BrowserDownloads;
+  web?: BrowseTask & {
     lifetime: AbortController;
     signal: AbortSignal;
   };
@@ -1254,6 +1255,7 @@ export class Tasks {
       if (web) {
         web.lifetime.abort();
         await web.browser.close();
+        await web.persistent?.browser()?.closeTask(web.signal);
         await web.downloads.close().catch(cleanupFailed);
       }
       if (!work.rerunRequested) work.supplements.closeContext();
@@ -1576,6 +1578,11 @@ export class Tasks {
         browser: new TaskBrowserSession(scope),
         downloads: new BrowserDownloads(scope),
         lifetime,
+        persistent: {
+          browser: () => this.#deps.persistentBrowser(),
+          sites: () => this.#deps.runtime.config.browser?.sites ?? [],
+          task: scope,
+        },
         signal: scope,
       };
     }

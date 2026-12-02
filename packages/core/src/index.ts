@@ -50,6 +50,7 @@ import {
   scheduleRecordTime,
 } from '@tsugimori/scheduler';
 import { Tracer } from '@tsugimori/trace';
+import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type {
@@ -99,6 +100,7 @@ import { operatorCommand } from './operator-command.ts';
 import { Operators } from './operators.ts';
 import { conversationId, Outbound } from './outbound.ts';
 import { pairingContact } from './pairing.ts';
+import { PersistentBrowser } from './persistent-browser.ts';
 import { Previews } from './previews.ts';
 import { buildPromptReport, platformPromptSizes } from './prompt-report.ts';
 import { PluginRegistry } from './registry.ts';
@@ -199,6 +201,7 @@ export class Gateway {
   readonly #runtime: Runtime;
   readonly #webhooks: Webhooks;
   #configWarnings: readonly string[] = [];
+  #persistentBrowser?: PersistentBrowser;
   readonly #hooks: HookRunner;
   readonly #auth: Auth;
   readonly #operators: Operators;
@@ -560,6 +563,7 @@ export class Gateway {
         if (!summary) this.#summaries.enqueue(job);
       },
       outbound: this.#outbound,
+      persistentBrowser: () => this.#persistentBrowser,
       runtime: this.#runtime,
       stickers: this.#stickers,
       stopExec: (chat, taskId) => this.#execution.stopTask(chat, taskId),
@@ -743,6 +747,7 @@ export class Gateway {
         login,
       );
       const { config } = this.#runtime;
+      await this.#configureBrowser(config.browser);
       const owned = new Set(Object.keys(config.owner));
       for (const { id, kind } of config.platforms)
         if (configuredOwner(config, id, kind)) owned.add(id);
@@ -770,6 +775,29 @@ export class Gateway {
       this.#scheduler.tick();
       this.#reportPlatformNotices();
     }
+  }
+
+  async #configureBrowser(config: Config['browser']) {
+    const display = config?.sites.length ? config.display : undefined;
+    if (this.#persistentBrowser?.display === display) return;
+    const previous = this.#persistentBrowser;
+    if (previous) await previous.close();
+    this.#persistentBrowser = undefined;
+    if (!display || this.#isStopping()) return;
+    const { workspace, log } = this.#deps;
+    const browser = new PersistentBrowser(
+      resolve(workspace, '..', 'runtime', 'browser'),
+      display,
+    );
+    this.#persistentBrowser = browser;
+    void browser.start().catch((error: unknown) => {
+      if (this.#persistentBrowser === browser && !this.#isStopping())
+        log({
+          level: 'warn',
+          event: 'web.headed_browser_unavailable',
+          reason: error instanceof Error ? error.message : undefined,
+        });
+    });
   }
 
   webhookInfo(platformId?: string) {
@@ -1023,6 +1051,7 @@ export class Gateway {
         await this.#previews?.stop();
         await this.#execution.stop();
       } finally {
+        await this.#persistentBrowser?.close();
         await this.#hooks.stop();
         await this.#trace.flush();
       }

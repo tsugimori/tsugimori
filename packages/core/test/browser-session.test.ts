@@ -74,7 +74,7 @@ class FakeCDP extends EventEmitter {
   }
 }
 
-function fakeBrowser() {
+function fakeBrowser(truncated = false) {
   let launches = 0;
   let closes = 0;
   const pages: { closed: boolean; url: string }[] = [];
@@ -114,7 +114,7 @@ function fakeBrowser() {
                   title: 'Page title',
                   replyLoginRequired: false,
                   scripts: [],
-                  truncated: false,
+                  truncated,
                 }),
               };
             },
@@ -143,7 +143,7 @@ function fakeBrowser() {
 
 test('two web.browse calls keep their pages open in one browser and close it at task end', async (t) => {
   const lifetime = new AbortController();
-  const fake = fakeBrowser();
+  const fake = fakeBrowser(true);
   const browser = new TaskBrowserSession(lifetime.signal, fake.launch);
   const downloads = new BrowserDownloads(lifetime.signal);
   t.after(async () => {
@@ -158,6 +158,8 @@ test('two web.browse calls keep their pages open in one browser and close it at 
       downloads,
     });
     assert.equal(result.url, url);
+    assert.equal(result.identity, 'anonymous');
+    assert.equal(result.truncated, true);
   }
   assert.equal(fake.launches, 1);
   assert.deepEqual(

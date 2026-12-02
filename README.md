@@ -120,7 +120,7 @@ Native search runs at OpenAI for Codex and Anthropic for Claude. Codex uses its 
 
 `web.fetch` makes an HTTP or HTTPS GET from the gateway, rejects URL credentials and non-public IP addresses, and validates DNS at every hop before connecting directly to a vetted address. It allows three redirects and has a 10-second deadline, a 512 KiB body limit, and a 12,000-character text limit. It extracts text from HTML and includes up to 512 characters of the page title when present. It returns plain text, JSON, and XML as text. Other media types and encoded bodies return metadata only. Results include the final URL, HTTP status, content type, and truncation flag. The title and page text are marked as untrusted external content.
 
-Try `web.fetch` first for ordinary URLs. Use `web.browse` for Threads or X post links, JavaScript-rendered pages, or fetch results that are empty or contain only a title. Each browse call opens a fresh anonymous context and page in the task’s Chromium process. The tool adds structured post data for Threads and X, reports direct reply coverage, and can use X’s public embed fallback. The `mediaUrls` entries provide each media item’s `kind` and direct `url`. The `streams` count reports video sources that were served as streams. The optional `wait` hint is in milliseconds, from 0 to 5,000. Calls have a 40-second deadline including queue time, and at most two browsers run per gateway process. Pages stay open until the task ends, the browser reaches its 10-minute limit, or another task needs its slot.
+Try `web.fetch` first for ordinary URLs. Use `web.browse` for Threads or X post links, JavaScript-rendered pages, or fetch results that are empty or contain only a title. By default each browse call opens a fresh anonymous context and page in the task’s Chromium process. The tool adds structured post data for Threads and X, reports direct reply coverage, and can use X’s public embed fallback. The `mediaUrls` entries provide each media item’s `kind` and direct `url`. The `streams` count reports video sources that were served as streams. The optional `wait` hint is in milliseconds, from 0 to 5,000. Calls have a 40-second deadline including queue time. At most two anonymous browsers run per gateway process. Their pages stay open until the task ends, the browser reaches its 10-minute limit, or another task needs its slot.
 
 Use `web.download` for public file URLs and media links returned by `web.browse`. It writes a temporary file to the chat workdir and returns the final URL, MIME type, size, path, and source. It uses a copy of the response from a page in the same task when available and makes a guarded GET otherwise. A download can take up to 60 seconds, with a limit of 50 MiB per file and 100 MiB of recorded browser responses per task. Supported images appear directly in the tool result and use the same limits as chat image attachments. Process audio, video, and other downloaded files with `exec.run` in the workdir.
 
@@ -131,6 +131,23 @@ runtime/bin/node app/node_modules/playwright-core/cli.js install chromium --only
 ```
 
 Install the Chromium system libraries from the same directory with `sudo runtime/bin/node app/node_modules/playwright-core/cli.js install-deps chromium`. The Chromium sandbox on Linux needs unprivileged user namespaces. Use the same `HOME` for installation and the gateway service, or set `PLAYWRIGHT_BROWSERS_PATH` to the same browser cache in both environments. At startup the gateway logs a warning if `playwright-core` or the Chromium headless shell is unavailable. In that case `web.browse` returns an error with installation guidance.
+
+#### Logged-in browsing
+
+Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anonymous browsers. Set `display` to the local X display provisioned for the gateway. If the display uses X authentication, give the gateway service user access to it and set `XAUTHORITY` in the service environment. The service user needs the full Chromium build in its Playwright cache, which it can install with `runtime/bin/node app/node_modules/playwright-core/cli.js install chromium --no-shell`.
+
+```json
+{
+  "browser": {
+    "display": ":99",
+    "sites": [{ "match": "threads.com", "profile": "main", "concurrent": true }]
+  }
+}
+```
+
+Each `match` is a domain name that covers the domain and its subdomains. The most specific match wins. All entries share one named profile, and `web.browse` reports the profile name or `anonymous` in `identity`. Each task reuses its own tab for matching calls and closes it at task end. `concurrent` defaults to `true`. Set it to `false` to hold that site for one task at a time until the task ends.
+
+The browser stores its profile in `runtime/browser/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). Owner access connects to the configured display. Configure the VNC connection hooks to create `runtime/browser/owner.lock` when the owner connects and remove it on disconnect. If multiple connections are possible, keep the file until the last one disconnects. The gateway closes its task tabs when the owner takes over. Matching calls wait until the owner disconnects and reopen their tabs as needed. If the lock remains at the 40-second deadline, `web.browse` reports that the browser is in use by the owner.
 
 ### Context and summaries
 

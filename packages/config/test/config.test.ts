@@ -56,6 +56,51 @@ test('preserves per-agent compaction thresholds and rejects invalid counts', () 
     assert.throws(() => compactAt(invalid), /\/agents\/0\/compactAt/);
 });
 
+test('validates and normalizes logged-in browser sites', () => {
+  const site = { match: 'Threads.COM.', profile: 'main' };
+  const settings = (sites: unknown[]) =>
+    parseConfig(JSON.stringify({ browser: { display: ':99', sites } })).browser
+      ?.sites;
+  assert.deepEqual(settings([site]), [
+    { match: 'threads.com', profile: 'main', concurrent: true },
+  ]);
+  assert.equal(
+    settings([{ ...site, concurrent: false }])?.[0]?.concurrent,
+    false,
+  );
+  for (const match of [
+    'https://threads.com',
+    '*.threads.com',
+    '127.0.0.1',
+    'threads.com:80',
+  ])
+    assert.throws(
+      () => settings([{ ...site, match }]),
+      /\/browser\/sites\/0\/match/,
+    );
+  for (const profile of ['../main', 'anonymous'])
+    assert.throws(
+      () => settings([{ ...site, profile }]),
+      /\/browser\/sites\/0\/profile/,
+    );
+  assert.throws(
+    () => settings([{ ...site, concurrent: 'false' }]),
+    /\/browser\/sites\/0\/concurrent/,
+  );
+  assert.throws(
+    () => settings([site, { ...site, match: 'threads.com' }]),
+    /\/browser\/sites\/1\/match/,
+  );
+  assert.throws(
+    () => settings([site, { match: 'x.com', profile: 'other' }]),
+    /\/browser\/sites\/1\/profile/,
+  );
+  assert.throws(
+    () => parseConfig('{"browser":{"display":"remote:99"}}'),
+    /\/browser\/display/,
+  );
+});
+
 test('validates public webhook base URLs and maps legacy configurations to manual', () => {
   const workspace = (publicBaseUrl: unknown) =>
     parseConfig(JSON.stringify({ webhooks: { publicBaseUrl } }));

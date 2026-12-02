@@ -1,5 +1,6 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Duplex } from 'node:stream';
+import type { Route } from 'playwright-core';
 
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
@@ -8,6 +9,22 @@ import { parsePublicWebUrl, resolvePublicWebAddress } from './public-web.ts';
 
 export const browserPageKind = 'Browser page';
 const maxNetworkBytes = 64 * 1024 * 1024;
+
+export async function routeBrowserRead(route: Route, signal: AbortSignal) {
+  const request = route.request();
+  try {
+    if (request.method() !== 'GET' && request.method() !== 'HEAD') {
+      await route.abort();
+      return;
+    }
+    const url = parsePublicWebUrl(request.url(), browserPageKind);
+    await resolvePublicWebAddress(url, browserPageKind, signal);
+  } catch {
+    await route.abort().catch(() => {});
+    return;
+  }
+  await route.continue().catch(() => {});
+}
 
 function proxyHeaders(headers: IncomingHttpHeaders) {
   const forwarded = { ...headers };
@@ -30,9 +47,13 @@ function proxyHeaders(headers: IncomingHttpHeaders) {
 // Playwright routes only the first URL of a redirect chain. The browser has
 // no direct network path: its proxy checks every HTTP request and pins each
 // HTTPS tunnel to a vetted IP. Chromium still verifies the TLS identity.
-export async function startBrowserProxy(signal: AbortSignal) {
+export async function startBrowserProxy(
+  signal: AbortSignal,
+  ownerAccess?: () => boolean,
+) {
   const sockets = new Set<Duplex>();
-  let remaining = maxNetworkBytes;
+  // The headed browser shares its proxy across tasks and owner sessions.
+  let remaining = ownerAccess ? Infinity : maxNetworkBytes;
   const countBytes = (chunk: Buffer) => {
     remaining -= chunk.byteLength;
     if (remaining < 0) for (const socket of sockets) socket.destroy();
@@ -48,9 +69,10 @@ export async function startBrowserProxy(signal: AbortSignal) {
       const url = parsePublicWebUrl(incoming.url ?? '', browserPageKind);
       if (
         url.protocol !== 'http:' ||
-        (incoming.method !== 'GET' && incoming.method !== 'HEAD') ||
-        incoming.headers['transfer-encoding'] ||
-        Number(incoming.headers['content-length'] ?? 0) !== 0
+        (!ownerAccess?.() &&
+          ((incoming.method !== 'GET' && incoming.method !== 'HEAD') ||
+            incoming.headers['transfer-encoding'] ||
+            Number(incoming.headers['content-length'] ?? 0) !== 0))
       )
         return outgoing.destroy();
       const address = await resolvePublicWebAddress(
@@ -81,7 +103,8 @@ export async function startBrowserProxy(signal: AbortSignal) {
       );
       upstream.on('error', () => outgoing.destroy());
       outgoing.once('close', () => upstream.destroy());
-      upstream.end();
+      if (ownerAccess) incoming.pipe(upstream);
+      else upstream.end();
     })().catch(() => outgoing.destroy());
   });
   server.on('connection', track);

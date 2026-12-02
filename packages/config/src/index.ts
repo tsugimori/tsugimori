@@ -13,6 +13,7 @@ import {
 import { Ajv } from 'ajv';
 import { readFileSync, watch as watchDirectory } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 
 const schema: Record<string, unknown> = JSON.parse(
@@ -27,10 +28,17 @@ export const defaultRecordsMaxBytes = 2 * 1024 ** 3;
 
 export class ConfigError extends Error {}
 
+export interface BrowserSite {
+  concurrent?: boolean;
+  match: string;
+  profile: string;
+}
+
 export interface Config {
   $schema?: string;
   agents: AgentInstanceConfig[];
   agentWeb?: Partial<AgentWebPolicy>;
+  browser?: { display: string; sites: BrowserSite[] };
   context: {
     recentMessages: number;
     summary?: {
@@ -135,6 +143,7 @@ export function parseConfig(
   }
   checkEntries(value.platforms, kinds.platformKinds, 'platform');
   checkEntries(value.agents, kinds.agentKinds, 'agent');
+  if (value.browser) validateBrowserSites(value.browser.sites);
   if (value.webhooks) {
     value.webhooks.provider ??= 'manual';
     validateWebhookUrl(value.webhooks.publicBaseUrl, '/webhooks/publicBaseUrl');
@@ -159,6 +168,32 @@ export function parseConfig(
   }
   if (legacy && value.webhooks) value.webhooks.listen = legacy.listen;
   return value;
+}
+
+function validateBrowserSites(sites: BrowserSite[]) {
+  const hosts = new Set<string>();
+  for (const [index, site] of sites.entries()) {
+    const host = site.match.toLowerCase().replace(/\.$/u, '');
+    const url = URL.parse(`https://${host}`);
+    const path = `/browser/sites/${index}`;
+    if (url?.hostname !== host || isIP(host))
+      throw new ConfigError(
+        `Invalid tsugimori.json: ${path}/match must be a domain name`,
+      );
+    if (hosts.has(host))
+      throw new ConfigError(
+        `Invalid tsugimori.json: ${path}/match duplicates ${host}`,
+      );
+    if (
+      site.profile.toLowerCase() === 'anonymous' ||
+      site.profile !== sites[0]?.profile
+    )
+      throw new ConfigError(
+        `Invalid tsugimori.json: ${path}/profile must name the shared profile and cannot be anonymous`,
+      );
+    hosts.add(host);
+    site.match = host;
+  }
 }
 
 function legacyWebhookListen(config: Config) {

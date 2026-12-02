@@ -42,7 +42,7 @@ export function desktopIdentity(version = '159') {
   };
 }
 
-const anonymous: BrowserProfile = {
+export const anonymousBrowserProfile: BrowserProfile = {
   async open(browser, proxy) {
     const identity = desktopIdentity(browser.version());
     const context = await browser.newContext({
@@ -67,5 +67,3 @@ const anonymous: BrowserProfile = {
     };
   },
 };
-
-export const browserProfileFor: (url: URL) => BrowserProfile = () => anonymous;
