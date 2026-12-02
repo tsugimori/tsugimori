@@ -275,14 +275,18 @@ export class ToolDetails {
       }
       if (name === webActToolName) {
         if (!args || typeof args !== 'object') return null;
-        const { action, ref, screenshot, value } = args as Record<
+        const { action, humanize, ref, screenshot, value } = args as Record<
           string,
           unknown
         >;
         return format.field({
           ...(typeof ref === 'string' && { ref }),
           ...(typeof action === 'string' && { action }),
-          ...(typeof screenshot === 'boolean' && { screenshot }),
+          ...(typeof humanize === 'boolean' && { humanize }),
+          ...((typeof screenshot === 'boolean' ||
+            (screenshot !== null && typeof screenshot === 'object')) && {
+            screenshot,
+          }),
           ...(typeof value === 'string' && {
             value:
               action === 'fill'

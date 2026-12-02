@@ -8785,6 +8785,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
           await act.run({
             ref,
             action: 'fill',
+            humanize: false,
             screenshot: true,
             value: secret,
           }),
@@ -8873,6 +8874,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
   assert.deepEqual(JSON.parse(call.args!), {
     ref,
     action: 'fill',
+    humanize: false,
     screenshot: true,
     value: '[redacted]',
   });
