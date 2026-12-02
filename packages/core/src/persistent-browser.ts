@@ -9,15 +9,18 @@ import { join } from 'node:path';
 import type { CredentialSubmission } from './browser-network.ts';
 
 import { untilAborted } from './abort.ts';
-import { routeBrowserRead, startBrowserProxy } from './browser-network.ts';
+import {
+  matchesBrowserDomain,
+  routeBrowserRead,
+  startBrowserProxy,
+} from './browser-network.ts';
 
 export function browserSiteFor(url: URL, sites: readonly BrowserSite[]) {
-  const hostname = url.hostname.replace(/\.$/u, '');
   let match: BrowserSite | undefined;
   for (const site of sites) {
     if (
       (!match || site.match.length > match.match.length) &&
-      (hostname === site.match || hostname.endsWith(`.${site.match}`))
+      matchesBrowserDomain(url.hostname, site.match)
     )
       match = site;
   }
@@ -183,14 +186,7 @@ export class PersistentBrowser {
         if (request.method() !== 'POST') return;
         this.#refreshOwner();
         try {
-          const frame = request.frame();
-          const submission = this.#submissions.get(frame.page());
-          if (
-            submission &&
-            !submission.signal.aborted &&
-            URL.parse(frame.url())?.origin === submission.origin
-          )
-            return submission;
+          return this.#submissions.get(request.frame().page());
         } catch {
           // Initial popup and service worker requests have no agent frame.
         }
@@ -379,19 +375,26 @@ export class PersistentBrowser {
     }
   }
 
-  async submitCredentials<T>(
+  async withCredentialSubmission<T>(
     page: Page,
-    origin: string,
+    site: BrowserSite,
     signal: AbortSignal,
-    submit: () => Promise<T>,
+    fill: () => Promise<T>,
   ) {
     this.#refreshOwner();
     signal.throwIfAborted();
-    this.#submissions.set(page, { origin, signal });
+    const window = new AbortController();
+    const submission = {
+      match: site.match,
+      signal: AbortSignal.any([signal, window.signal]),
+    };
+    this.#submissions.set(page, submission);
     try {
-      return await submit();
+      return await fill();
     } finally {
-      this.#submissions.delete(page);
+      window.abort();
+      if (this.#submissions.get(page) === submission)
+        this.#submissions.delete(page);
     }
   }
 

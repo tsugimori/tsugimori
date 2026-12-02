@@ -11,8 +11,13 @@ export const browserPageKind = 'Browser page';
 const maxNetworkBytes = 64 * 1024 * 1024;
 
 export interface CredentialSubmission {
-  origin: string;
+  match: string;
   signal: AbortSignal;
+}
+
+export function matchesBrowserDomain(hostname: string, domain: string) {
+  const host = hostname.replace(/\.$/u, '');
+  return host === domain || host.endsWith(`.${domain}`);
 }
 
 export async function routeBrowserRead(
@@ -23,16 +28,20 @@ export async function routeBrowserRead(
   const request = route.request();
   try {
     const url = parsePublicWebUrl(request.url(), browserPageKind);
+    const method = request.method();
+    const post = method === 'POST' && submission;
     if (
-      request.method() !== 'GET' &&
-      request.method() !== 'HEAD' &&
-      !(request.method() === 'POST' && url.origin === submission?.origin)
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      (!post ||
+        url.protocol !== 'https:' ||
+        !matchesBrowserDomain(url.hostname, post.match))
     ) {
       await route.abort();
       return;
     }
-    const requestSignal = submission
-      ? AbortSignal.any([signal, submission.signal])
+    const requestSignal = post
+      ? AbortSignal.any([signal, post.signal])
       : signal;
     await resolvePublicWebAddress(url, browserPageKind, requestSignal);
   } catch {

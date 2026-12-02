@@ -7,12 +7,81 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { BrowseTask } from './web-browse.ts';
 
+import { untilAborted } from './abort.ts';
 import { CurrentBrowserTabUnavailable } from './persistent-browser.ts';
+import { browserRedactor } from './web-browse.ts';
 
 type FieldName = 'password' | 'totp' | 'username';
 type Input = ElementHandle<HTMLInputElement>;
 type PersistentTask = NonNullable<BrowseTask['persistent']>;
 type FillArguments = Parameters<BrowserCredentialContext['fillCredentials']>;
+
+const settleMs = 2_000;
+
+async function submitLogin(
+  page: Page,
+  signal: AbortSignal,
+  timeoutMs: number,
+  checkFocus: () => Promise<void>,
+) {
+  // Chromium distinguishes a new document (including a reload) from a
+  // history or fragment change, even when both produce a framenavigated event.
+  const session = await page.context().newCDPSession(page);
+  try {
+    const frame = await untilAborted(signal, async () => {
+      await session.send('Page.enable');
+      await session.send('Page.setLifecycleEventsEnabled', { enabled: true });
+      const { frameTree } = await session.send('Page.getFrameTree');
+      return frameTree.frame;
+    });
+    await checkFocus();
+    const url = page.url();
+    const loaded = Promise.withResolvers<void>();
+    const idle = Promise.withResolvers<void>();
+    const changed = Promise.withResolvers<void>();
+    let loaderId: string | undefined;
+    session.on('Page.frameNavigated', ({ frame: next }) => {
+      if (!next.parentId) loaderId = next.loaderId;
+    });
+    session.on('Page.lifecycleEvent', (event) => {
+      if (event.frameId !== frame.id || event.loaderId !== loaderId) return;
+      if (event.name === 'load') loaded.resolve();
+      if (event.name === 'networkIdle') idle.resolve();
+    });
+    session.on('Page.navigatedWithinDocument', (event) => {
+      if (event.frameId === frame.id && event.url !== url) changed.resolve();
+    });
+
+    const stop = new AbortController();
+    const closed = () => stop.abort(new ToolFailure('The browser tab closed'));
+    page.once('close', closed);
+    if (page.isClosed()) closed();
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), timeoutMs);
+    const wait = AbortSignal.any([signal, deadline.signal, stop.signal]);
+    const settle = () => delay(settleMs, undefined, { signal: wait });
+    try {
+      const settled = Promise.race([
+        untilAborted(wait, () => loaded.promise).then(() =>
+          Promise.race([settle(), untilAborted(wait, () => idle.promise)]),
+        ),
+        untilAborted(wait, () => changed.promise).then(settle),
+      ]);
+      const press = untilAborted(wait, () => page.keyboard.press('Enter'));
+      await Promise.race([settled, press.then(() => settled)]);
+    } catch (error) {
+      signal.throwIfAborted();
+      stop.signal.throwIfAborted();
+      if (!deadline.signal.aborted) throw error;
+    } finally {
+      clearTimeout(timer);
+      stop.abort();
+      page.off('close', closed);
+    }
+  } finally {
+    void session.detach().catch(() => {});
+  }
+}
 
 async function findField(
   frame: Frame,
@@ -102,7 +171,7 @@ async function enterLogin(
   signal: AbortSignal,
   redactions: Set<string>,
   getTotp: FillArguments[1]['getTotp'],
-  submit?: (press: () => Promise<void>) => Promise<void>,
+  submitTimeoutMs?: number,
 ) {
   const held: Input[] = [];
   try {
@@ -179,15 +248,12 @@ async function enterLogin(
       throw new ToolFailure(
         'No visible login field for the supplied credentials',
       );
-    await focused(last);
-    await submit?.(async () => {
-      await page.keyboard.press('Enter');
-      // Allow a client-rendered form to dispatch its submit request.
-      await delay(750, undefined, { signal });
-    });
-    return { filled, submitted: Boolean(submit) };
+    const field = last;
+    if (submitTimeoutMs === undefined) await focused(field);
+    else await submitLogin(page, signal, submitTimeoutMs, () => focused(field));
+    return { filled, submitted: submitTimeoutMs !== undefined };
   } finally {
-    await Promise.all(held.map((field) => field.dispose().catch(() => {})));
+    for (const field of held) void field.dispose().catch(() => {});
   }
 }
 
@@ -195,6 +261,7 @@ export function browserCredentials(
   task: PersistentTask | undefined,
   caller: AbortSignal,
   authorize: () => void,
+  submissionTimeoutMs = 15_000,
 ): BrowserCredentialContext | undefined {
   if (!task?.browser() || !task.sites().length) return;
   const operation = (signal?: AbortSignal) =>
@@ -230,24 +297,31 @@ export function browserCredentials(
           task.task,
           task.sites(),
           call,
-          (page, origin, _site, active) => {
+          async (page, origin, site, active) => {
             authorize();
             if (origin !== expected)
               throw new ToolFailure(
                 'The browser tab changed origin before credential entry',
               );
-            return enterLogin(
+            const result = await browser.withCredentialSubmission(
               page,
-              origin,
-              values,
+              site,
               active,
-              task.redactions,
-              getTotp,
-              submit
-                ? (press) =>
-                    browser.submitCredentials(page, origin, active, press)
-                : undefined,
+              () =>
+                enterLogin(
+                  page,
+                  origin,
+                  values,
+                  active,
+                  task.redactions,
+                  getTotp,
+                  submit ? submissionTimeoutMs : undefined,
+                ),
             );
+            return {
+              ...result,
+              url: browserRedactor(task.redactions)(page.url()),
+            };
           },
           { credentialEntry: true },
         );

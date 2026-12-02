@@ -158,6 +158,8 @@ Set `controlUrl` to the control viewer's HTTPS URL to enable `web.handoff` for t
 
 Run `/add bitwarden` as the workspace owner to install the standalone CLI from Bitwarden’s GitHub releases and enter your vault credentials privately. The plugin adds `web.login` for configured HTTPS sites in the task’s persistent tab. For agent-dedicated accounts, store the TOTP secret in the Bitwarden login item and call `web.login` again on the two-factor page. You can also install the Bitwarden browser extension through the owner's remote viewer. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
 
+While `web.login` fills and submits credentials, the login tab and its frames may send HTTPS POST requests to the configured site's `match` domain and its subdomains. The tool waits for the page to settle for up to 15 seconds after pressing Enter and returns the tab's final URL.
+
 ### Context and summaries
 
 The framework adds trusted authorization guidance to each chat task, including scheduled agent tasks. It uses the platform's configured or paired owner and the sender's effective operator grants to determine who can authorize actions. The agent calls the appropriate tool and leaves pending feedback to the gateway. If the agent mentions a pending action, it says only that the action needs a quick confirmation. Keep `AGENTS.md` focused on workspace-specific habits and tone.

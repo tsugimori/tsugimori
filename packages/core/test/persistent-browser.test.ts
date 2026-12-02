@@ -1,19 +1,22 @@
 import type { TestContext } from 'node:test';
-import type { BrowserContext } from 'playwright-core';
+import type { BrowserContext, Request, Route } from 'playwright-core';
 
 import { parseConfig } from '@tsugimori/config';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
+import { routeBrowserRead } from '../src/browser-network.ts';
 import { TaskBrowserSession } from '../src/browser-session.ts';
 import {
   BrowserOwnerBusy,
@@ -68,8 +71,11 @@ async function fakeProfile(t: TestContext) {
     focused?: string;
     typed: string[] = [];
     pressed: string[] = [];
+    devtools?: EventEmitter;
 
+    context = () => context;
     frames = () => [this];
+    isClosed = () => this.closed;
     keyboard = {
       press: async (key: string) => {
         this.pressed.push(key);
@@ -144,6 +150,19 @@ async function fakeProfile(t: TestContext) {
       tabs.push(tab);
       return tab;
     },
+    async newCDPSession(tab: Tab) {
+      const session = new EventEmitter();
+      tab.devtools = session;
+      return Object.assign(session, {
+        async detach() {
+          if (tab.devtools === session) tab.devtools = undefined;
+        },
+        async send(method: string) {
+          if (method === 'Page.getFrameTree')
+            return { frameTree: { frame: { id: 'main' } } };
+        },
+      });
+    },
     async close() {
       await Promise.all(
         tabs.filter((tab) => !tab.closed).map((tab) => tab.close()),
@@ -153,11 +172,16 @@ async function fakeProfile(t: TestContext) {
   });
   let launches = 0;
   let ownerAccess: () => boolean = () => false;
+  let routeRequest: ((route: Route) => Promise<void>) | undefined;
   const browser = new PersistentBrowser(
     directory,
     ':99',
-    async (_directory, _display, _signal, access) => {
+    async (_directory, _display, signal, access, submission) => {
       ownerAccess = access;
+      routeRequest = (route) =>
+        access()
+          ? route.continue()
+          : routeBrowserRead(route, signal, submission(route.request()));
       launches++;
       return {
         context: context as unknown as BrowserContext,
@@ -178,7 +202,41 @@ async function fakeProfile(t: TestContext) {
     launches: () => launches,
     ownerAccess: () => ownerAccess(),
     ownerTab: () => context.newPage(),
+    async request(tab: Tab, url: string, method = 'POST') {
+      const request = {
+        url: () => url,
+        frame: () => ({ page: () => tab, url: () => 'https://iframe.test/' }),
+        method: () => method,
+      } as unknown as Request;
+      let continued = false;
+      let aborted = false;
+      await routeRequest!({
+        request: () => request,
+        continue: async () => {
+          continued = true;
+        },
+        abort: async () => {
+          aborted = true;
+        },
+      } as unknown as Route);
+      assert.notEqual(continued, aborted);
+      return continued;
+    },
   };
+}
+
+function fakeBrowserDns(t: TestContext) {
+  const lookup = t.mock.method(dns, 'lookup', async (hostname: string) => [
+    {
+      address: hostname === 'private.threads.com' ? '127.0.0.1' : '1.1.1.1',
+      family: 4,
+    },
+  ]);
+  syncBuiltinESMExports();
+  t.after(() => {
+    lookup.mock.restore();
+    syncBuiltinESMExports();
+  });
 }
 
 test('browser sites match DNS labels and prefer the most specific domain', () => {
@@ -425,7 +483,7 @@ test('credential entry checks the current origin, hides passwords in reads, and 
       task: signal,
     },
   };
-  const sdk = browserCredentials(task.persistent, signal, () => {});
+  const sdk = browserCredentials(task.persistent, signal, () => {}, 40);
   assert.ok(sdk);
   const origin = 'https://1.1.1.1';
   await browseWebPage(origin, signal, 0, task);
@@ -442,7 +500,7 @@ test('credential entry checks the current origin, hides passwords in reads, and 
   assert.deepEqual(tab.typed, []);
   assert.deepEqual(
     await sdk.fillCredentials({ username: 'alice' }, { origin, submit: true }),
-    { filled: ['username'], submitted: true },
+    { filled: ['username'], submitted: true, url: `${origin}/` },
   );
   assert.equal(tab.typed.join(''), 'alice');
   assert.equal(tab.pressed.at(-1), 'Enter');
@@ -452,7 +510,7 @@ test('credential entry checks the current origin, hides passwords in reads, and 
   tab.fields.add('password');
   assert.deepEqual(
     await sdk.fillCredentials({ password }, { origin, submit: false }),
-    { filled: ['password'], submitted: false },
+    { filled: ['password'], submitted: false, url: `${origin}/` },
   );
   assert.equal(tab.pressed.at(-1), 'Backspace');
   tab.content = `echo ${password} and ${encodeURIComponent(password)}`;
@@ -490,7 +548,7 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
       task: signal,
     },
   };
-  const sdk = browserCredentials(task.persistent, signal, () => {});
+  const sdk = browserCredentials(task.persistent, signal, () => {}, 40);
   assert.ok(sdk);
   await browseWebPage(origin, signal, 0, task);
   const tab = f.tabs[0]!;
@@ -523,7 +581,7 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
         submit: false,
       },
     ),
-    { filled: ['username', 'password'], submitted: false },
+    { filled: ['username', 'password'], submitted: false, url: `${origin}/` },
   );
   assert.deepEqual(tab.typed.splice(0), [...username, ...password]);
 
@@ -534,7 +592,7 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
       { username, password, totp: steamCode },
       { origin, submit: false },
     ),
-    { filled: ['totp'], submitted: false },
+    { filled: ['totp'], submitted: false, url: `${origin}/` },
   );
   assert.equal(tab.focused, explicit.id);
   assert.deepEqual(tab.typed.splice(0), [...steamCode]);
@@ -549,7 +607,11 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
       submit: true,
     },
   );
-  assert.deepEqual(filled, { filled: ['totp'], submitted: true });
+  assert.deepEqual(filled, {
+    filled: ['totp'],
+    submitted: true,
+    url: `${origin}/`,
+  });
   assert.equal(tab.focused, labelled.id);
   assert.deepEqual(tab.typed, [...code]);
   assert.equal(tab.pressed.at(-1), 'Enter');
@@ -632,9 +694,182 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
 });
 
 test(
-  'an owner takeover during credential submission leaves the tab open and never retries',
+  'credential submission permits delayed POSTs from the login tab until the new document settles',
+  { timeout: 10_000 },
+  async (t) => {
+    fakeBrowserDns(t);
+    const f = await fakeProfile(t);
+    const signal = new AbortController().signal;
+    const origin = 'https://accounts.threads.com';
+    const login = `${origin}/login`;
+    const submitTo = `${origin}/submit`;
+    await f.browser.use(signal, serialSite, signal, (page) => page.goto(login));
+    const tab = f.tabs[0]!;
+    const otherTab = await f.ownerTab();
+    tab.fields.add('username');
+    const sdk = browserCredentials(
+      {
+        browser: () => f.browser,
+        redactions: new Set(),
+        sites: () => [serialSite],
+        task: signal,
+      },
+      signal,
+      () => {},
+    );
+    assert.ok(sdk);
+    assert.equal(await f.request(tab, submitTo), false);
+    const type = tab.keyboard.type;
+    tab.keyboard.type = async (...args) => {
+      assert.equal(await f.request(tab, submitTo), true);
+      await type(...args);
+    };
+    const entered = Promise.withResolvers<void>();
+    const press = tab.keyboard.press;
+    tab.keyboard.press = async (key) => {
+      await press(key);
+      if (key === 'Enter') entered.resolve();
+    };
+    const result = sdk.fillCredentials(
+      { username: 'a' },
+      { origin, submit: true },
+    );
+    await entered.promise;
+    await delay(3_000);
+    assert.equal(await f.request(tab, submitTo), true);
+    assert.equal(await f.request(tab, 'https://www.threads.com./submit'), true);
+    assert.equal(
+      await f.request(tab, 'http://accounts.threads.com/submit'),
+      false,
+    );
+    assert.equal(await f.request(tab, 'https://notthreads.com/submit'), false);
+    assert.equal(
+      await f.request(tab, 'https://threads.com.test/submit'),
+      false,
+    );
+    assert.equal(await f.request(tab, submitTo, 'PUT'), false);
+    assert.equal(
+      await f.request(tab, 'https://private.threads.com/submit'),
+      false,
+    );
+    assert.equal(await f.request(otherTab, submitTo), false);
+
+    const final = `${origin}/next`;
+    const lifecycle = { frameId: 'main', loaderId: 'next-document' };
+    tab.navigate(final);
+    tab.devtools!.emit('Page.frameNavigated', {
+      frame: { id: lifecycle.frameId, loaderId: lifecycle.loaderId },
+    });
+    assert.equal(await f.request(tab, submitTo), true);
+    tab.devtools!.emit('Page.lifecycleEvent', { ...lifecycle, name: 'load' });
+    assert.equal(await f.request(tab, submitTo), true);
+    tab.devtools!.emit('Page.lifecycleEvent', {
+      ...lifecycle,
+      name: 'networkIdle',
+    });
+    assert.deepEqual(await result, {
+      filled: ['username'],
+      submitted: true,
+      url: final,
+    });
+    assert.equal(await f.request(tab, submitTo), false);
+    assert.equal(await f.request(tab, submitTo, 'GET'), true);
+  },
+);
+
+test(
+  'credential submission waits two seconds after a client-side URL change',
+  { timeout: 5_000 },
+  async (t) => {
+    fakeBrowserDns(t);
+    const f = await fakeProfile(t);
+    const signal = new AbortController().signal;
+    const origin = 'https://threads.com';
+    await f.browser.use(signal, serialSite, signal, (page) =>
+      page.goto(origin),
+    );
+    const tab = f.tabs[0]!;
+    tab.fields.add('username');
+    const sdk = browserCredentials(
+      {
+        browser: () => f.browser,
+        redactions: new Set(),
+        sites: () => [serialSite],
+        task: signal,
+      },
+      signal,
+      () => {},
+    );
+    assert.ok(sdk);
+    const final = `${origin}/two-factor`;
+    const press = tab.keyboard.press;
+    tab.keyboard.press = async (key) => {
+      await press(key);
+      if (key === 'Enter') {
+        tab.navigate(final);
+        tab.devtools!.emit('Page.navigatedWithinDocument', {
+          frameId: 'main',
+          url: final,
+        });
+      }
+    };
+    const started = performance.now();
+    assert.deepEqual(
+      await sdk.fillCredentials({ username: 'a' }, { origin, submit: true }),
+      {
+        filled: ['username'],
+        submitted: true,
+        url: final,
+      },
+    );
+    assert.ok(performance.now() - started >= 1_990);
+  },
+);
+
+test(
+  'credential submission closes at the deadline without navigation',
+  { timeout: 2_000 },
+  async (t) => {
+    fakeBrowserDns(t);
+    const f = await fakeProfile(t);
+    const signal = new AbortController().signal;
+    const origin = 'https://threads.com';
+    await f.browser.use(signal, serialSite, signal, (page) =>
+      page.goto(origin),
+    );
+    const tab = f.tabs[0]!;
+    tab.fields.add('username');
+    const sdk = browserCredentials(
+      {
+        browser: () => f.browser,
+        redactions: new Set(),
+        sites: () => [serialSite],
+        task: signal,
+      },
+      signal,
+      () => {},
+      100,
+    );
+    assert.ok(sdk);
+    const started = performance.now();
+    assert.deepEqual(
+      await sdk.fillCredentials({ username: 'a' }, { origin, submit: true }),
+      {
+        filled: ['username'],
+        submitted: true,
+        url: origin,
+      },
+    );
+    assert.ok(performance.now() - started >= 95);
+    assert.equal(await f.request(tab, origin), false);
+  },
+);
+
+test(
+  'an owner takeover closes the credential window, leaves the tab open, and never retries',
   { timeout: 3_000 },
   async (t) => {
+    fakeBrowserDns(t);
     const f = await fakeProfile(t);
     const task = new AbortController().signal;
     const origin = 'https://threads.com';
@@ -656,11 +891,7 @@ test(
     const press = tab.keyboard.press;
     tab.keyboard.press = async (key) => {
       await press(key);
-      if (key === 'Enter') {
-        await writeFile(f.lock, '');
-        assert.equal(f.ownerAccess(), true);
-        submitted.resolve();
-      }
+      if (key === 'Enter') submitted.resolve();
     };
     const reading = sdk.fillCredentials(
       { username: 'a' },
@@ -671,9 +902,13 @@ test(
         'The owner took over the browser during sign-in. Check the page and call again.',
     });
     await submitted.promise;
+    assert.equal(await f.request(tab, origin), true);
+    await writeFile(f.lock, '');
+    assert.equal(f.ownerAccess(), true);
     await rejected;
     assert.equal(tab.closed, false);
     await rm(f.lock);
+    assert.equal(await f.request(tab, origin), false);
     assert.deepEqual(await sdk.current(), { origin, site: 'threads.com' });
     assert.deepEqual(tab.typed, ['a']);
     assert.deepEqual(tab.pressed, ['ControlOrMeta+A', 'Backspace', 'Enter']);

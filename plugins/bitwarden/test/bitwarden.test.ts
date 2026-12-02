@@ -166,7 +166,7 @@ test('web.login uses a single queued CLI session and fills only after account se
     current: async () => ({ origin, site: 'example.com' }),
     async fillCredentials(values, options) {
       filled.push({ values, origin: options.origin, submit: options.submit });
-      return { filled: ['username', 'password'], submitted: true };
+      return { filled: ['username', 'password'], submitted: true, url: origin };
     },
     redact(values) {
       for (const value of values) redacted.add(value);
@@ -197,6 +197,7 @@ test('web.login uses a single queued CLI session and fills only after account se
   assert.deepEqual(result, {
     filled: ['username', 'password'],
     submitted: true,
+    url: origin,
   });
   assert.deepEqual(filled, [{ values: selected, origin, submit: true }]);
   await assert.rejects(
@@ -268,7 +269,7 @@ test('web.login fills the selected item’s TOTP and sanitizes failures', async 
         );
         assert.ok(signal && getTotp);
         filled.push(await getTotp(signal));
-        return { filled: ['totp'], submitted: submit };
+        return { filled: ['totp'], submitted: submit, url: origin };
       },
       redact(values) {
         assert.deepEqual(values, [selected.password, other.password]);
@@ -281,7 +282,7 @@ test('web.login fills the selected item’s TOTP and sanitizes failures', async 
   } satisfies ToolContext;
   assert.ok(tool);
   const result = await tool.run({ username: selected.username }, task);
-  assert.deepEqual(result, { filled: ['totp'], submitted: true });
+  assert.deepEqual(result, { filled: ['totp'], submitted: true, url: origin });
   assert.deepEqual(filled, [code]);
   assert.deepEqual((await f.commands()).at(-1), [
     'get',

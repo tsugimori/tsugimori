@@ -66,7 +66,8 @@ function recordedResult(name: string, value: unknown, imagesOnly = false) {
   const { result, images } = splitToolResult(value);
   if (imagesOnly && !images.length) return;
   const normal =
-    isGatewayWebReader(name) && !(result instanceof Error)
+    (isGatewayWebReader(name) || name === 'web.login') &&
+    !(result instanceof Error)
       ? redactToolUrls(result)
       : result;
   return images.length

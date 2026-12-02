@@ -11,6 +11,15 @@ several items match. When the selected vault item has a TOTP secret,
 intended for accounts dedicated to the agent, with their TOTP secrets stored
 alongside their passwords in Bitwarden.
 
+During credential entry and submission, the login tab and its frames can
+send HTTPS POST requests to the configured site's `match` domain and its
+subdomains.
+After pressing Enter, `web.login` waits for a new document to load and gives
+the network up to two seconds to go idle. A client-side URL change gets two
+seconds to settle. The window ends after at most 15 seconds from Enter or
+when the call is canceled or the owner takes over. A successful call returns
+the tab's final URL.
+
 ## Setup
 
 1. Configure the [persistent browser](../../README.md#logged-in-browsing) with

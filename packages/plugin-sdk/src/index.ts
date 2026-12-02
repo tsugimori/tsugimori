@@ -636,6 +636,7 @@ export interface BrowserCredentialContext {
   ): Promise<{
     filled: ('password' | 'totp' | 'username')[];
     submitted: boolean;
+    url: string;
   }>;
   /** Redact secrets from subsequent browser reads in this task. */
   redact(values: readonly string[]): void;
