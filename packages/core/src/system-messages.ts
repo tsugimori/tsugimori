@@ -3,9 +3,19 @@ import type { Config } from '@tsugimori/config';
 import { pairingCodeHours } from '@tsugimori/auth';
 import { setupCode as c } from '@tsugimori/plugin-sdk';
 
+import type { PreviousStop } from './startup-state.ts';
+
 const messages = {
   en: {
     environment: 'Environment checks failed:',
+    startup: (revision: string, previousStop: PreviousStop) =>
+      `Gateway started${revision ? ` (version ${revision})` : ''}.` +
+      {
+        clean: ' The gateway shut down normally last time.',
+        first: '',
+        unexpected:
+          ' The gateway did not shut down normally last time (it may have crashed or been forcibly stopped).',
+      }[previousStop],
     pairing: {
       success: 'Owner paired.',
       invalid: 'Pairing code is invalid or expired.',
@@ -258,6 +268,13 @@ const messages = {
   },
   'zh-TW': {
     environment: '環境檢查有問題：',
+    startup: (revision: string, previousStop: PreviousStop) =>
+      `已啟動${revision ? `（版本 ${revision}）` : ''}。` +
+      {
+        clean: '上次是正常關閉。',
+        first: '',
+        unexpected: '上次沒有正常關閉（可能是當機或被強制結束）。',
+      }[previousStop],
     pairing: {
       success: '已完成主人配對。',
       invalid: '配對碼無效或已過期。',

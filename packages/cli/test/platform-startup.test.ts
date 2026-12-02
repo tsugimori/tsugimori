@@ -255,14 +255,22 @@ test('two Telegram startup 502s leave schedules due until the adapter recovers',
       [2, 1750],
     ],
   );
-  assert.deepEqual(f.sent, []);
+  assert.equal(f.sent.length, 0);
   assert.equal(f.store.getSchedule(latest)?.nextDueAt, at);
   assert.equal(f.store.getSchedule(skip)?.nextDueAt, at);
   await f.advance(1750);
   assert.equal(f.requests, 3);
-  assert.deepEqual(f.sent, [
-    `[Delayed schedule, originally due ${new Date(at).toISOString()}]\n\nReminder latest`,
-  ]);
+  assert.equal(f.sent.length, 2);
+  assert.ok(
+    f.sent.some((text) =>
+      /^Gateway started(?: \(version .+\))?\.$/u.test(text),
+    ),
+  );
+  assert.ok(
+    f.sent.includes(
+      `[Delayed schedule, originally due ${new Date(at).toISOString()}]\n\nReminder latest`,
+    ),
+  );
   assert.equal(f.store.getSchedule(latest)?.status, 'done');
   assert.equal(f.store.getSchedule(skip)?.status, 'done');
   assert.match((await f.status())!, /^telegram:test, fake:owner running$/m);

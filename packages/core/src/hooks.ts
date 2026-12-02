@@ -23,6 +23,7 @@ export type Logger = (entry: {
   migratedToChatId?: string;
   nextDelayMs?: number | null;
   original?: boolean;
+  outcome?: string;
   preview?: boolean;
   profile?: string;
   reason?: string;

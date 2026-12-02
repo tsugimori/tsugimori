@@ -365,23 +365,26 @@ The gateway detaches the instance without a restart. Removal keeps credentials a
 
 See the [JSON Schema](schema/tsugimori.schema.json) and an [example workspace](examples/workspace/tsugimori.json).
 
-| Key                   | Purpose and defaults                                                                                                                                                                                       |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `$schema`             | Optional schema reference for editors.                                                                                                                                                                     |
-| `owner`               | Native owner IDs keyed by adapter ID or kind. Defaults to an empty map.                                                                                                                                    |
-| `timezone`, `locale`  | Time zone for display and new schedules, default `Asia/Taipei`. Locale is `en` (default) or `zh-TW`.                                                                                                       |
-| `storage`             | SQLite storage. Relative paths resolve from the workspace. The default is `data/tsugimori.db`.                                                                                                             |
-| `plugins`             | Options for configured workspace plugins, keyed by plugin name.                                                                                                                                            |
-| `platforms`, `agents` | Plugin instances, both empty by default. Entries have an `id`, `kind`, and optional `enabled` (default `true`). See the plugin guides for additional fields.                                               |
-| `defaultAgent`        | Default agent ID for chats with no selection. When omitted, the gateway normally uses the first available agent.                                                                                           |
-| `context`             | Recent message window and background summary settings. [Context and summaries](#context-and-summaries)                                                                                                     |
-| `scheduler`           | Approval thresholds and limits. `minIntervalMinutes` defaults to 15 (1–1,440), `maxActivePerUser` to 20 (1–1,000), and `highCostModels` to an empty list.                                                  |
-| `exec`                | Omit to disable, or use `{}` to enable Linux local execution with the default read restrictions. [Local sandbox configuration](plugins/exec-local-sandbox/README.md#configuration)                         |
-| `web`                 | Omit to disable, or add a section to enable the loopback admin UI by default at `127.0.0.1:8787`. Direct local access requires explicit opt-in. [Web configuration](plugins/web/README.md#configuration)   |
-| `webhooks`            | Shared webhook ingress configuration. [Webhook ingress](#webhook-ingress)                                                                                                                                  |
-| `preview`             | Omit to disable, or use `{}` to enable Quick previews with a 60-minute TTL cap. A named router defaults to `127.0.0.1:8788`. [Cloudflare configuration](plugins/tunnel-cloudflare/README.md#configuration) |
+| Key                     | Purpose and defaults                                                                                                                                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`               | Optional schema reference for editors.                                                                                                                                                                     |
+| `owner`                 | Native owner IDs keyed by adapter ID or kind. Defaults to an empty map.                                                                                                                                    |
+| `notifications.startup` | Send one startup notice to the owner's direct chat. Defaults to `true` and reloads while the gateway is running.                                                                                           |
+| `timezone`, `locale`    | Time zone for display and new schedules, default `Asia/Taipei`. Locale is `en` (default) or `zh-TW`.                                                                                                       |
+| `storage`               | SQLite storage. Relative paths resolve from the workspace. The default is `data/tsugimori.db`.                                                                                                             |
+| `plugins`               | Options for configured workspace plugins, keyed by plugin name.                                                                                                                                            |
+| `platforms`, `agents`   | Plugin instances, both empty by default. Entries have an `id`, `kind`, and optional `enabled` (default `true`). See the plugin guides for additional fields.                                               |
+| `defaultAgent`          | Default agent ID for chats with no selection. When omitted, the gateway normally uses the first available agent.                                                                                           |
+| `context`               | Recent message window and background summary settings. [Context and summaries](#context-and-summaries)                                                                                                     |
+| `scheduler`             | Approval thresholds and limits. `minIntervalMinutes` defaults to 15 (1–1,440), `maxActivePerUser` to 20 (1–1,000), and `highCostModels` to an empty list.                                                  |
+| `exec`                  | Omit to disable, or use `{}` to enable Linux local execution with the default read restrictions. [Local sandbox configuration](plugins/exec-local-sandbox/README.md#configuration)                         |
+| `web`                   | Omit to disable, or add a section to enable the loopback admin UI by default at `127.0.0.1:8787`. Direct local access requires explicit opt-in. [Web configuration](plugins/web/README.md#configuration)   |
+| `webhooks`              | Shared webhook ingress configuration. [Webhook ingress](#webhook-ingress)                                                                                                                                  |
+| `preview`               | Omit to disable, or use `{}` to enable Quick previews with a 60-minute TTL cap. A named router defaults to `127.0.0.1:8788`. [Cloudflare configuration](plugins/tunnel-cloudflare/README.md#configuration) |
 
 The gateway watches `tsugimori.json` and can attach or detach platforms and agents without restart. The database path and admin web server configuration take effect at startup. Give the admin web listener, named preview router, and webhook listener distinct addresses. `doctor` reports address conflicts and the gateway rejects conflicting configuration.
+
+Startup notices prefer Telegram when the gateway has a recorded owner DM there. The notice includes the short revision when the app directory contains `DEPLOYED_COMMIT` and reports how the previous run stopped when there was one. An undelivered notice can still be sent when a platform attaches or a config reload makes an owner DM reachable.
 
 `web.routes` configures SOCKS5 routes for `web.browse` and works without a headed browser. For example, the endpoint map `{"tpe": {"socks5": "127.0.0.1:18080"}}` needs a `command` for `tpe`, as in this complete `web.routes` example.
 

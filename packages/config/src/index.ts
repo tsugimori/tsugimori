@@ -64,6 +64,7 @@ export interface Config {
   exec?: { denyRead?: string[]; kind?: 'local-sandbox' };
   locale: 'en' | 'zh-TW';
   name?: string;
+  notifications: { startup: boolean };
   owner: Record<string, string>;
   platforms: PlatformInstanceConfig[];
   plugins?: Record<string, Record<string, unknown>>;

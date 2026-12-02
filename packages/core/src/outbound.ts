@@ -37,6 +37,24 @@ export function conversationId({
   return threadId === undefined ? chatId : `${chatId}_${threadId}`;
 }
 
+export function ownerDirectMessage(
+  store: Store,
+  adapterId: string,
+  ownerId: string,
+) {
+  const direct = (chatId: string) => {
+    const address = store.deliveryAddress({ adapterId, chatId });
+    if (address?.kind === 'dm' && address.userId === ownerId) return address;
+  };
+  const native = direct(ownerId);
+  if (native) return native;
+  for (const chat of store.listChats()) {
+    if (chat.adapterId !== adapterId || chat.kind !== 'dm') continue;
+    const address = direct(chat.chatId);
+    if (address) return address;
+  }
+}
+
 interface OutboundDependencies {
   hooks: HookRunner;
   log: Logger;

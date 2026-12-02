@@ -49,6 +49,17 @@
       "minLength": 1,
       "maxLength": 100
     },
+    "notifications": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "startup": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
     "owner": {
       "type": "object",
       "additionalProperties": {

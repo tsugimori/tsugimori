@@ -29,6 +29,7 @@ test('validates workspace JSON and accepts disabled, unregistered plugin kinds',
   assert.equal(config.agents[0]?.compactAt, 250_000);
   assert.equal(config.context.recentMessages, 30);
   assert.equal(config.locale, 'en');
+  assert.equal(config.notifications.startup, true);
   assert.equal(parseConfig('{"locale":"zh-TW"}').locale, 'zh-TW');
   assert.throws(() => parseConfig('{"locale":"zh-CN"}'), /locale/);
   assert.equal(config.storage.path, 'data/tsugimori.db');
@@ -44,6 +45,18 @@ test('validates workspace JSON and accepts disabled, unregistered plugin kinds',
   assert.throws(
     () => parseConfig('{"platforms":[{"id":"..","kind":"test"}]}'),
     /pattern/,
+  );
+});
+
+test('validates the startup notice setting', () => {
+  assert.equal(parseConfig('{"notifications":{}}').notifications.startup, true);
+  assert.equal(
+    parseConfig('{"notifications":{"startup":false}}').notifications.startup,
+    false,
+  );
+  assert.throws(
+    () => parseConfig('{"notifications":{"startup":"false"}}'),
+    /\/notifications\/startup/,
   );
 });
 

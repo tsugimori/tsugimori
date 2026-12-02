@@ -353,6 +353,7 @@ async function fixture(
         exec,
         browser,
         locale,
+        notifications: { startup: false },
         web: fixtureWeb,
         stickers: stickerSettings,
       }),
@@ -476,7 +477,7 @@ test(
     const finishTurn = Promise.withResolvers<void>();
     let reportPostTurn: (() => void) | undefined;
     const order: string[] = [];
-    const { configure, gateway, logs, platform, store, trace } = await fixture(
+    const f = await fixture(
       t,
       async function* (request, io) {
         if (!request.resumeSessionId) {
@@ -516,6 +517,7 @@ test(
         },
       },
     );
+    const { configure, gateway, logs, platform, store, trace } = f;
     t.after(() => finishTurn.resolve());
     await platform.emit(inbound('no-session', '/compact'));
     await gateway.idle();
@@ -573,9 +575,16 @@ test(
       12,
     );
 
+    const reloadCount = () =>
+      logs.filter(({ event }) => event === 'config.reloaded').length;
+    const previousReloads = reloadCount();
+    const previousAgentStops = f.agentStops;
     await configure(true, { compactAt: 150_000 });
-    while (!logs.some(({ event }) => event === 'config.reloaded'))
-      await delay(10, undefined, { signal: t.signal });
+    await until(
+      t,
+      () =>
+        f.agentStops > previousAgentStops && reloadCount() > previousReloads,
+    );
     await platform.emit(inbound('next-turn', 'continue'));
     await gateway.idle();
     assert.deepEqual(order, ['turn', 'compact', 'resume']);

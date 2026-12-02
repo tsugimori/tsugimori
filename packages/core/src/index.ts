@@ -99,7 +99,12 @@ import {
 import { Memory } from './memory.ts';
 import { operatorCommand } from './operator-command.ts';
 import { Operators } from './operators.ts';
-import { conversationId, Outbound } from './outbound.ts';
+import {
+  conversationId,
+  deliveryMayHaveSucceeded,
+  Outbound,
+  ownerDirectMessage,
+} from './outbound.ts';
 import { pairingContact } from './pairing.ts';
 import { PersistentBrowser } from './persistent-browser.ts';
 import { Previews } from './previews.ts';
@@ -109,6 +114,7 @@ import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
 import { Runtime } from './runtime.ts';
 import { GuidedSetup } from './setup.ts';
+import { deployedRevision, readStartupState } from './startup-state.ts';
 import { contextCard, statusCard } from './status.ts';
 import { StickerIndex } from './stickers.ts';
 import { BackgroundSummaries } from './summary.ts';
@@ -196,6 +202,13 @@ function webhookStatusLine(status: WebhookStatus, locale: Config['locale']) {
 
 const defaultChoicesPerPage = 80;
 
+type StartupNoticeOutcome =
+  'delivery_unknown' | 'disabled' | 'failed' | 'no_owner_dm' | 'sent';
+
+type StartupState = Awaited<ReturnType<typeof readStartupState>> & {
+  revision: string;
+};
+
 export class Gateway {
   readonly #deps;
   readonly #registry: PluginRegistry;
@@ -232,11 +245,15 @@ export class Gateway {
   #reloadPending = false;
   #activeRemoval?: { plan: RemovalPlan; work: Promise<string> };
   #applyingConfig = false;
+  #platformAttachedDuringApply = false;
   #recordsTimer?: NodeJS.Timeout;
   #closeWatch?: ReturnType<typeof watch>;
   #environmentNotification?: Promise<void>;
   #expiry?: Promise<void>;
   #initialApply?: Promise<void>;
+  #startup?: StartupState;
+  #startupNotice?: Promise<void>;
+  #startupNoticeOutcome?: StartupNoticeOutcome;
   #stopping?: Promise<void>;
   #startedAt = 0;
   readonly admin: AdminReader;
@@ -302,12 +319,17 @@ export class Gateway {
       store,
       log,
       platformChanged: (ready) => {
-        if (this.#state !== 'running' || this.#applyingConfig) return;
+        if (this.#state !== 'running') return;
+        if (this.#applyingConfig) {
+          this.#platformAttachedDuringApply ||= ready;
+          return;
+        }
         if (ready) {
           this.#commandMenus.refresh();
           this.#restoreApprovalPrompts();
           this.#scheduler.tick();
           void this.#reportFailures();
+          void this.#reportStartupNotice();
         }
         this.#reportPlatformNotices();
       },
@@ -674,6 +696,13 @@ export class Gateway {
     this.#startedAt = Date.now();
     const { store, workspace, log } = this.#deps;
     const snapshot = initial ?? (await loadConfig(workspace, this.#registry));
+    this.#startup = {
+      ...(await readStartupState(workspace)),
+      revision: await deployedRevision().catch(() => {
+        log({ level: 'warn', event: 'gateway.startup_version_unavailable' });
+        return '';
+      }),
+    };
     const browserWarning = await browserStartupWarning();
     if (this.#isStopping()) return;
     if (browserWarning)
@@ -715,6 +744,7 @@ export class Gateway {
     else store.closePreviewsOnRestart(Date.now());
     log({ level: 'info', event: 'gateway.started' });
     this.#reportPlatformNotices();
+    await this.#reportStartupNotice();
     await this.#reportFailures();
   }
 
@@ -804,7 +834,10 @@ export class Gateway {
     removal?: RemovalTarget,
     login?: { signal?: AbortSignal; target: RemovalTarget },
   ) {
+    const previous =
+      this.#state === 'running' ? this.#runtime.config : undefined;
     this.#applyingConfig = true;
+    this.#platformAttachedDuringApply = false;
     try {
       await this.#expiry;
       await this.#runtime.apply(
@@ -844,6 +877,14 @@ export class Gateway {
       this.#notifyAdminReload();
       this.#scheduler.tick();
       this.#reportPlatformNotices();
+      const { config } = this.#runtime;
+      if (
+        this.#platformAttachedDuringApply ||
+        (previous &&
+          (previous.notifications.startup !== config.notifications.startup ||
+            !isDeepStrictEqual(previous.owner, config.owner)))
+      )
+        void this.#reportStartupNotice();
     }
   }
 
@@ -944,6 +985,7 @@ export class Gateway {
               .filter(([, id]) => id === plan.id)
               .map(([job]) => job);
             await Promise.allSettled(deliveries);
+            await this.#startupNotice;
             await this.#platformNotifications.get(plan.id);
             await this.#migratedPrompts.get(plan.id);
           }
@@ -982,6 +1024,97 @@ export class Gateway {
       ) ||
         this.#tasks.route(chat).agentId === agent.id)
     );
+  }
+
+  #reportStartupNotice(): Promise<void> | undefined {
+    const startup = this.#startup;
+    if (
+      !startup ||
+      this.#state !== 'running' ||
+      this.#startupNoticeOutcome === 'sent' ||
+      this.#startupNoticeOutcome === 'delivery_unknown'
+    )
+      return;
+    if (this.#startupNotice)
+      return this.#startupNotice.then(() => this.#reportStartupNotice());
+    this.#startupNotice = this.#deliverStartupNotice(startup)
+      .catch(() => this.#logStartupNotice('failed'))
+      .finally(() => {
+        this.#startupNotice = undefined;
+      });
+    return this.#startupNotice;
+  }
+
+  async #deliverStartupNotice(startup: StartupState) {
+    const attempted = new Set<string>();
+    while (this.#state === 'running') {
+      const { locale, notifications } = this.#runtime.config;
+      if (!notifications.startup) {
+        this.#logStartupNotice('disabled');
+        return;
+      }
+      const route = this.#startupNoticeRoute(attempted);
+      if (!route) {
+        this.#logStartupNotice(attempted.size ? 'failed' : 'no_owner_dm');
+        return;
+      }
+      const {
+        adapter,
+        address: { chatId, threadId },
+      } = route;
+      attempted.add(adapter.id);
+      try {
+        await this.#outbound.send(adapter, {
+          chatId,
+          threadId,
+          text: systemMessages(locale).startup(
+            startup.revision,
+            startup.previousStop,
+          ),
+        });
+        this.#logStartupNotice('sent', adapter.id);
+        return;
+      } catch (error) {
+        if (deliveryMayHaveSucceeded(error)) {
+          this.#logStartupNotice('delivery_unknown', adapter.id);
+          return;
+        }
+      }
+    }
+  }
+
+  #startupNoticeRoute(attempted: ReadonlySet<string>) {
+    const adapters = this.#runtime.adapterIds
+      .flatMap((id) => this.#runtime.getAdapter(id) ?? [])
+      .sort(
+        (a, b) => Number(b.kind === 'telegram') - Number(a.kind === 'telegram'),
+      );
+    for (const adapter of adapters) {
+      if (
+        attempted.has(adapter.id) ||
+        this.#removingPlatform(adapter.id) ||
+        adapter.capabilities.outboundPush === 'none'
+      )
+        continue;
+      const owner = this.#auth.owner(adapter.id);
+      if (!owner) continue;
+      const address = ownerDirectMessage(this.#deps.store, adapter.id, owner);
+      if (address) return { adapter, address };
+    }
+  }
+
+  #logStartupNotice(outcome: StartupNoticeOutcome, adapterId?: string) {
+    if (this.#startupNoticeOutcome === outcome) return;
+    this.#startupNoticeOutcome = outcome;
+    this.#deps.log({
+      level:
+        outcome === 'delivery_unknown' || outcome === 'failed'
+          ? 'warn'
+          : 'info',
+      event: 'gateway.startup_notice',
+      outcome,
+      ...(adapterId && { adapterId }),
+    });
   }
 
   #reportFailures() {
@@ -1090,6 +1223,7 @@ export class Gateway {
     while (this.#migratedPrompts.size)
       await Promise.allSettled(this.#migratedPrompts.values());
     await this.#environmentNotification;
+    await this.#startupNotice;
     while (this.#platformNotifications.size)
       await Promise.allSettled(this.#platformNotifications.values());
     await this.#trace
@@ -1105,6 +1239,7 @@ export class Gateway {
   }
 
   async #stop() {
+    const startup = this.#state === 'running' ? this.#startup : undefined;
     this.#state = 'stopping';
     const routesStopped = this.#browserRoutes.close();
     clearTimeout(this.#recordsTimer);
@@ -1140,6 +1275,12 @@ export class Gateway {
         await this.#trace.flush();
       }
     }
+    await startup?.markCleanShutdown().catch(() =>
+      this.#deps.log({
+        level: 'warn',
+        event: 'gateway.shutdown_marker_failed',
+      }),
+    );
     this.#deps.log({ level: 'info', event: 'gateway.stopped' });
   }
 

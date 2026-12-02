@@ -29,7 +29,7 @@ import { approvalMessages } from './approval-messages.ts';
 import { choiceLabel, choiceReply, supportsChoices } from './chat-choices.ts';
 import { failureText } from './checks.ts';
 import { describeError } from './errors.ts';
-import { conversationId } from './outbound.ts';
+import { conversationId, ownerDirectMessage } from './outbound.ts';
 import { pairingContact } from './pairing.ts';
 import { loginTarget, SetupCancelled } from './setup.ts';
 import { systemMessages } from './system-messages.ts';
@@ -374,17 +374,7 @@ export class ChatSetup {
     const errorText = (error: unknown) =>
       describeError(error, (text) => redact(redactAnswers(text)));
     const ownerAddress = (ownerId: string) =>
-      [
-        ownerId,
-        ...store
-          .listChats()
-          .filter((chat) => chat.adapterId === adapterId && chat.kind === 'dm')
-          .map(({ chatId }) => chatId),
-      ]
-        .map((chatId) => store.deliveryAddress({ adapterId, chatId }))
-        .find(
-          (address) => address?.kind === 'dm' && address.userId === ownerId,
-        );
+      ownerDirectMessage(store, adapterId, ownerId);
     const approveSave: NonNullable<SetupIO['approveSave']> = async (
       approval,
       setupSignal,

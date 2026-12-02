@@ -126,6 +126,7 @@ test(
         path,
         JSON.stringify({
           locale,
+          notifications: { startup: false },
           owner: ownerId === undefined ? {} : { [adapterId]: String(ownerId) },
           platforms: attached
             ? [{ id: adapterId, kind: 'telegram', tokenEnv: 'TEST_TOKEN' }]
