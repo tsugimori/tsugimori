@@ -59,6 +59,7 @@ import { LineApi } from '../../../plugins/platform-line/src/api.ts';
 import { messageParts as lineMessageParts } from '../../../plugins/platform-line/src/message-text.ts';
 import { mapEvent } from '../../../plugins/platform-line/src/updates.ts';
 import { telegramAttachments } from '../../../plugins/platform-telegram/src/inbound-media.ts';
+import { TelegramAdapter } from '../../../plugins/platform-telegram/src/index.ts';
 import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
 import { sessionScope } from '../src/agent-run.ts';
@@ -11603,7 +11604,238 @@ test('send.image provides the redirected URL only for web sources and omits quer
   );
 });
 
-test('final replies send text before web images, retain failed URLs, and preserve code', async (t) => {
+test('Telegram delivers image tool groups and final captions with all album receipts', async (t) => {
+  let nextId = 100;
+  const requests: string[] = [];
+  const calls: { body: Record<string, unknown>; method: string }[] = [];
+  const telegram = new TelegramAdapter(
+    {
+      async fetch(input, init) {
+        const method = String(input).split('/').at(-1)!;
+        const ok = (result: unknown) => Response.json({ ok: true, result });
+        if (method === 'getMe') return ok({ id: 42, username: 'image_bot' });
+        if (method === 'getUpdates')
+          return delay(60_000, ok([]), { signal: init?.signal ?? undefined });
+        const raw = init?.body;
+        if (method === 'sendMessage') {
+          assert.equal(typeof raw, 'string');
+          calls.push({ method, body: JSON.parse(raw as string) });
+        } else {
+          assert.ok(raw instanceof FormData);
+          const body = Object.fromEntries(raw);
+          calls.push({ method, body });
+          if (method === 'sendMediaGroup') {
+            const albumId = `album-${nextId}`;
+            const media = JSON.parse(String(body.media)) as unknown[];
+            return ok(
+              media.map(() => ({
+                message_id: nextId++,
+                media_group_id: albumId,
+              })),
+            );
+          }
+          assert.equal(method, 'sendPhoto');
+        }
+        return ok({ message_id: nextId++ });
+      },
+    },
+    adapterId,
+    '1:fake',
+  );
+  await telegram.start({ emit: async () => {} });
+  t.after(() => telegram.stop());
+
+  const pic = { url: webImageUrl };
+  const long = 'A'.repeat(1025);
+  const turns = [
+    'reject invalid groups',
+    'send explicit caption',
+    'caption a queued photo',
+    'caption Markdown images',
+    'send long final text',
+    'send long tool caption',
+    'send queued photo without text',
+  ];
+  let round = 0;
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const tool = request.tools.find(({ name }) => name === 'send.image')!;
+      let text = 'NO_REPLY: Images handled';
+      switch (turns[round++]) {
+        case 'reject invalid groups':
+          await assert.rejects(
+            tool.run({ images: Array.from({ length: 11 }, () => pic) }),
+            /Invalid tool arguments/,
+          );
+          assert.deepEqual(requests, []);
+          await assert.rejects(
+            tool.run({
+              images: [pic, { path: 'missing.png' }],
+              caption: 'Invalid album',
+            }),
+            /accessible chat workspace/,
+          );
+          assert.deepEqual(calls, []);
+          break;
+        case 'send explicit caption':
+          assert.deepEqual(
+            await tool.run(
+              {
+                images: [pic, pic, pic],
+                caption:
+                  '[Choose one](https://example.com/' + 'a'.repeat(1024) + ')',
+              },
+              undefined,
+              'explicit-album',
+            ),
+            {
+              messageId: '100',
+              messageIds: ['100', '101', '102'],
+            },
+          );
+          break;
+        case 'caption a queued photo':
+          assert.deepEqual(await tool.run(pic, undefined, 'queued-photo'), {
+            queued: true,
+          });
+          assert.equal(calls.length, 1);
+          text = '**Which photo do you prefer?**';
+          break;
+        case 'caption Markdown images':
+          text = `One album\n\n![](${webImageUrl})\n![](${redirectImageUrl})`;
+          break;
+        case 'send long final text':
+          await tool.run({ images: [pic, pic] }, undefined, 'queued-album');
+          text = long;
+          break;
+        case 'send long tool caption':
+          await tool.run({ ...pic, caption: long });
+          break;
+        case 'send queued photo without text':
+          await tool.run(pic);
+          break;
+      }
+      yield { type: 'text.final', text };
+    },
+    true,
+    { webImageNetwork: webImages(requests) },
+  );
+  const { platform } = f.platform;
+  platform.capabilities.images = telegram.capabilities.images;
+  platform.send = telegram.send.bind(telegram);
+  platform.sendImage = telegram.sendImage.bind(telegram);
+  platform.sendImageGroup = telegram.sendImageGroup.bind(telegram);
+  platform.imageCaptionLength = telegram.imageCaptionLength.bind(telegram);
+  for (const [index, text] of turns.entries()) {
+    await f.platform.emit(
+      inbound(String(index + 1), index === 2 ? `/incognito ${text}` : text, {
+        threadId: '17',
+      }),
+    );
+    await f.gateway.idle();
+  }
+
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    [
+      'sendMediaGroup',
+      'sendPhoto',
+      'sendMediaGroup',
+      'sendMediaGroup',
+      'sendMessage',
+      'sendPhoto',
+      'sendMessage',
+      'sendPhoto',
+    ],
+  );
+  const albums = calls
+    .filter(({ method }) => method === 'sendMediaGroup')
+    .map(
+      ({ body }) => JSON.parse(String(body.media)) as { caption?: string }[],
+    );
+  assert.deepEqual(
+    albums.map((album) => album.map(({ caption }) => caption)),
+    [
+      ['Choose one', undefined, undefined],
+      ['One album', undefined],
+      [undefined, undefined],
+    ],
+  );
+  assert.equal(calls[1]?.body.caption, 'Which photo do you prefer?');
+  assert.equal(calls[1]?.body.message_thread_id, '17');
+  assert.equal(
+    JSON.parse(String(calls[1]?.body.reply_parameters)).message_id,
+    3,
+  );
+  assert.equal(calls[4]?.body.text, long);
+  assert.equal(calls[5]?.body.caption, undefined);
+  assert.equal(calls[6]?.body.text, long);
+  assert.equal(calls[7]?.body.caption, undefined);
+
+  const thread = { ...chat, chatId: `${chat.chatId}_17` };
+  const tasks = f.store.listChatTasks(thread);
+  assert.equal(tasks.length, turns.length);
+  for (const task of tasks)
+    assert.equal(
+      task.status,
+      task.sourceMessageId === '1' ? 'completed' : 'sent',
+    );
+  assert.deepEqual(
+    f.store
+      .messageAlbum(thread, 'album-100', '')
+      .map(({ messageId, text, replyTo, threadId }) => [
+        messageId,
+        text,
+        replyTo,
+        threadId,
+      ]),
+    [
+      ['100', 'Choose one', '2', '17'],
+      ['101', '[image]', '2', '17'],
+      ['102', '[image]', '2', '17'],
+    ],
+  );
+  assert.equal(
+    f.store.getMessage(thread, '103')?.text,
+    'Which photo do you prefer?',
+  );
+  assert.equal(
+    f.store.getMessage(thread, '103')?.incognitoId,
+    f.store.getMessage(thread, '3')?.seq,
+  );
+  assert.equal(f.store.getMessage(thread, '104')?.text, 'One album');
+  for (const [sourceId, ids] of [
+    ['2', ['100', '101', '102']],
+    ['3', ['103']],
+    ['4', ['104', '105']],
+    ['5', ['106', '107', '108']],
+  ] as const) {
+    const task = tasks.find(
+      ({ sourceMessageId }) => sourceMessageId === sourceId,
+    )!;
+    assert.deepEqual(
+      f.store
+        .getTaskExecution(task.id)
+        ?.outcome.delivery?.parts.map(({ messageId }) => messageId),
+      ids,
+    );
+  }
+  for (const [callId, ids] of [
+    ['explicit-album', ['100', '101', '102']],
+    ['queued-photo', ['103']],
+    ['queued-album', ['106', '107']],
+  ] as const) {
+    const call = f.store
+      .taskToolCalls(tasks.map(({ id }) => id))
+      .find((call) => call.callId === callId);
+    assert.equal(call?.status, 'ok');
+    assert.deepEqual(JSON.parse(call.result!).messageIds, ids);
+    assert.doesNotMatch(call.args!, /private-value/);
+  }
+});
+
+test('final replies send web images before separate text, retain failed URLs, and preserve code', async (t) => {
   const missing = 'http://images.example.test/missing.png?signature=keep';
   const second = 'http://images.example.test/second.png';
   const fenced = '```markdown\n![example](' + webImageUrl + ')\n\n\n```';
@@ -11647,13 +11879,13 @@ test('final replies send text before web images, retain failed URLs, and preserv
   }
   await f.trace.flush();
   assert.deepEqual(events, [
+    'a_picture.png',
+    'second.png',
     'First\n\nLast',
     'a_picture.png',
-    'second.png',
-    'a_picture.png',
     missing,
-    code,
     'second.png',
+    code,
   ]);
   assert.deepEqual(requests, [
     webImageUrl,
@@ -11671,7 +11903,7 @@ test('final replies send text before web images, retain failed URLs, and preserv
     f.store
       .getTaskExecution(firstTask.id)
       ?.outcome.delivery?.parts.map(({ messageId }) => messageId),
-    ['bot-1', 'image-1', 'image-2'],
+    ['image-1', 'image-2', 'bot-1'],
   );
   assert.equal(f.store.getMessage(chat, 'image-3')?.text, '[image]');
   assert.equal(
@@ -11819,6 +12051,77 @@ test('final web images use the same outbound batch as queued and final text', as
   assert.ok(
     f.store.listChatTasks(chat).every(({ status }) => status === 'sent'),
   );
+});
+
+test('LINE batches send.image uploads followed by the caption bubble', async (t) => {
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const tool = request.tools.find(({ name }) => name === 'send.image')!;
+      assert.deepEqual(
+        await tool.run(
+          {
+            images: [{ url: webImageUrl }, { url: redirectImageUrl }],
+            caption: 'Which picture?',
+          },
+          undefined,
+          'line-album',
+        ),
+        { queued: true },
+      );
+      yield { type: 'text.final', text: 'NO_REPLY: Caption queued' };
+    },
+    true,
+    { outboundPush: 'metered', webImageNetwork: webImages([]) },
+  );
+  const { platform } = f.platform;
+  platform.capabilities.images = {
+    maxBytes: webPng.length,
+    maxGroup: 4,
+    queued: true,
+  };
+  let nextId = 0;
+  platform.sendImage = async ({ caption }) => {
+    assert.equal(caption, undefined);
+    return { id: `line-${++nextId}`, queued: true };
+  };
+  let batches = 0;
+  platform.send = async (message, options) => {
+    batches++;
+    assert.equal(message.text, 'Which picture?');
+    assert.equal(options?.singleReply, true);
+    const media = options?.media;
+    assert.deepEqual(
+      media?.map(({ id }) => id),
+      ['line-1', 'line-2'],
+    );
+    assert.deepEqual(options?.parts, [
+      { media: media?.[0] },
+      { media: media?.[1] },
+      { text: 'Which picture?' },
+    ]);
+    return {
+      messageId: 'image-1',
+      parts: [
+        { messageId: 'image-1', mediaId: 'line-1', text: '[image]' },
+        { messageId: 'image-2', mediaId: 'line-2', text: '[image]' },
+        { messageId: 'caption', text: message.text },
+      ],
+    };
+  };
+  await f.platform.emit(inbound('source', 'Show me the pictures'));
+  await f.gateway.idle();
+  assert.equal(batches, 1);
+  assert.equal(f.store.getMessage(chat, 'caption')?.text, 'Which picture?');
+  const [task] = f.store.listChatTasks(chat);
+  assert.equal(task?.status, 'sent');
+  const call = f.store
+    .taskToolCalls([task!.id])
+    .find(({ callId }) => callId === 'line-album');
+  assert.deepEqual(JSON.parse(call?.result ?? ''), {
+    messageId: 'image-1',
+    messageIds: ['image-1', 'image-2'],
+  });
 });
 
 test('media-only rounds record queued IDs with their tool call and complete immediate sends without text', async (t) => {

@@ -201,13 +201,17 @@ Agents can send media in the current conversation using the tools supported by
 its platform. `send.image`, `send.file`, and `send.audio` accept a chat workspace
 path or `{ "attachment": { "messageId": "...", "index": 0 } }`. `send.image`
 also accepts a public HTTP(S) URL, and `send.audio` accepts a public HTTPS URL,
-in `url`. Specify one source per call. `send.audio` needs `ffmpeg` on PATH to
+in `url`. To send several images together, pass `images` with one source per
+item, up to the platform's group limit. Put a short explanation or question
+about the images in `caption`. `send.audio` needs `ffmpeg` on PATH to
 decode and convert the audio. Telegram sends a voice message by default and an
 audio track with `music: true`. LINE sends an AAC/M4A audio message. When a final
-reply contains a Markdown image, the gateway sends it after the text or leaves
-its URL in the text if the download fails. Telegram sends media tools' uploads
-immediately. LINE includes queued media with the final reply, even when it has
-no text. [LINE delivery](plugins/platform-line/README.md#delivery-and-limits)
+reply contains Markdown images, a failed download leaves the image's URL in
+the text. On Telegram, the final reply can become the caption of an uncaptioned
+`send.image` upload or the reply's Markdown images. Telegram sends up to ten
+images in one album. Text over its 1,024-character caption limit goes in a
+message after the images. LINE includes queued media with the final reply and
+places an explicit `caption` in a text bubble after the images. [LINE delivery](plugins/platform-line/README.md#delivery-and-limits)
 
 Telegram sticker sets are indexed in the background for `sticker.search`. The
 index stores file IDs and descriptions without retaining image grids. The

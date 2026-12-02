@@ -31,6 +31,9 @@ platform ID and its existing framework configuration.
 | Typing    | Sends a Teams typing control every four seconds during a reply.                                                                                                                                                               |
 | Presence  | Publishes Available while connected, refreshes activity every 60 seconds, and republishes on reconnect. Graceful shutdown removes this instance's endpoint. Other signed-in clients can affect the account's combined status. |
 
+`send.image` accepts up to ten images per call. Teams includes the images,
+any tool `caption`, and the final reply text in the same message.
+
 OneDrive and SharePoint downloads use a separate Microsoft Graph token with the
 `Files.ReadWrite` scope. A Graph permission error is reported on the attachment
 download. The adapter restricts download hosts and rejects redirects.

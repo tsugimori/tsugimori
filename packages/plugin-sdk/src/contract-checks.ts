@@ -248,6 +248,21 @@ function checkCapabilities(adapter: PlatformAdapter) {
         name + ' must have a positive integer maxBytes',
       );
   }
+  const { maxCaption, maxGroup, queued } = capabilities.images ?? {};
+  if (maxCaption !== undefined)
+    assert.ok(Number.isSafeInteger(maxCaption) && maxCaption > 0);
+  if (maxGroup !== undefined) {
+    assert.ok(Number.isSafeInteger(maxGroup) && maxGroup >= 2);
+    assert.ok(queued || typeof adapter.sendImageGroup === 'function');
+  }
+  if (adapter.sendImageGroup !== undefined) {
+    assert.equal(typeof adapter.sendImageGroup, 'function');
+    assert.ok(maxGroup !== undefined);
+  }
+  if (adapter.imageCaptionLength !== undefined) {
+    assert.equal(typeof adapter.imageCaptionLength, 'function');
+    assert.ok(maxCaption !== undefined);
+  }
   assert.equal(
     !!capabilities.reactions,
     typeof adapter.sendReaction === 'function',
@@ -360,6 +375,8 @@ function checkReceipt(receipt: SendReceipt) {
     );
     for (const part of receipt.parts) {
       nonempty(part.messageId, 'Sent part message ID');
+      if (part.albumId !== undefined)
+        nonempty(part.albumId, 'Sent part album ID');
       assert.equal(typeof part.text, 'string');
       if (part.chatId !== undefined) nonempty(part.chatId, 'Sent part chat ID');
       if (part.mediaId !== undefined)
@@ -383,7 +400,14 @@ async function checkUploads(
     const sample = media?.[name];
     assert.ok(sample, `Provide a valid ${name} upload fixture`);
     const send = adapter[method]!.bind(adapter);
-    const receipt = await send(sample, signal);
+    const caption =
+      name === 'images' && adapter.capabilities.images?.maxCaption !== undefined
+        ? 'a'
+        : undefined;
+    const receipt = await send(
+      caption ? { ...sample, caption } : sample,
+      signal,
+    );
     if (name === 'images') {
       assert.equal(
         'queued' in receipt,
@@ -405,6 +429,7 @@ async function checkUploads(
       );
     } else {
       checkReceipt(receipt);
+      if (caption) assert.equal(receipt.parts?.[0]?.text, caption);
     }
     const calls = deliveryCount();
     const bytes = new Uint8Array(limit + 1);
@@ -417,6 +442,29 @@ async function checkUploads(
       calls,
       'Rejected upload reached the platform',
     );
+  }
+  const { maxCaption, maxGroup } = adapter.capabilities.images ?? {};
+  if (adapter.sendImageGroup) {
+    const sample = media!.images!;
+    const caption = maxCaption === undefined ? undefined : 'a';
+    const group = { chatId: sample.chatId, caption, images: [sample, sample] };
+    const receipt = await adapter.sendImageGroup(group, signal);
+    checkReceipt(receipt);
+    assert.equal(receipt.parts?.length, group.images.length);
+    assert.equal(
+      new Set(receipt.parts?.map(({ messageId }) => messageId)).size,
+      group.images.length,
+    );
+    if (caption) assert.equal(receipt.parts?.[0]?.text, caption);
+    const calls = deliveryCount();
+    for (const count of [1, maxGroup! + 1])
+      await assert.rejects(async () => {
+        await adapter.sendImageGroup!(
+          { ...group, images: Array.from({ length: count }, () => sample) },
+          signal,
+        );
+      });
+    assert.equal(deliveryCount(), calls, 'Rejected album reached the platform');
   }
 }
 

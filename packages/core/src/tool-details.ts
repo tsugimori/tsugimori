@@ -44,7 +44,7 @@ function redactText(text: string) {
     );
 }
 
-function redactToolUrls(args: unknown) {
+function redactSourceUrl(args: unknown) {
   if (!args || typeof args !== 'object') return args;
   const clean = { ...args } as Record<string, unknown>;
   for (const key of ['url', 'path']) {
@@ -60,6 +60,18 @@ function redactToolUrls(args: unknown) {
         ? url.origin + url.pathname
         : redacted;
   }
+  return clean;
+}
+
+function redactToolUrls(args: unknown) {
+  const clean = redactSourceUrl(args);
+  if (
+    clean &&
+    typeof clean === 'object' &&
+    'images' in clean &&
+    Array.isArray(clean.images)
+  )
+    clean.images = clean.images.map(redactSourceUrl);
   return clean;
 }
 

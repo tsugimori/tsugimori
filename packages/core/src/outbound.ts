@@ -1,7 +1,9 @@
 import type {
   ApprovalReaction,
   ChatRef,
+  ImageCaption,
   MediaDestination,
+  MediaFile,
   MediaReceipt,
   MessageTarget,
   OutboundMessage,
@@ -17,7 +19,7 @@ import type { Tracer } from '@tsugimori/trace';
 import { retryableSend, SendFailure, ToolFailure } from '@tsugimori/plugin-sdk';
 
 import type { HookRunner, Logger } from './hooks.ts';
-import type { WebImage, WebImageNetwork } from './web-image.ts';
+import type { WebImageNetwork } from './web-image.ts';
 
 import { untilAborted } from './abort.ts';
 import { replaceMarkdownImages } from './markdown-images.ts';
@@ -50,6 +52,12 @@ interface ReplyRecording {
   threadReplyTo?: string;
 }
 
+export interface OutboundImage {
+  file: MediaFile;
+  id?: string;
+  sourceUrl?: string;
+}
+
 export type BeforeDelivery = () => (committed: boolean) => void;
 
 export function deliveryMayHaveSucceeded(error: unknown) {
@@ -61,6 +69,7 @@ export function deliveryMayHaveSucceeded(error: unknown) {
 interface SendOptions extends ReplyRecording {
   beforeDelivery?: BeforeDelivery;
   completeTask?: boolean;
+  images?: readonly OutboundImage[];
   intermediate?: boolean;
   media?: readonly QueuedMedia[];
   onDelivery?(messageIds: readonly string[], error?: unknown): void;
@@ -254,6 +263,7 @@ export class Outbound {
         store.recordOutbound(
           {
             adapterId,
+            albumId: part.albumId,
             chatId: conversationId(address),
             incognitoId,
             messageId: part.messageId,
@@ -322,11 +332,13 @@ export class Outbound {
       signal: AbortSignal,
     ) => Promise<MediaReceipt>,
     onDelivery?: (ids: readonly string[], error?: unknown) => void,
-    options: ReplyRecording & {
-      beforeDelivery?: BeforeDelivery;
-      onParts?: SendOptions['onParts'];
-      reply?: 'part' | 'last';
-    } = {},
+    options: ReplyRecording &
+      Pick<
+        SendOptions,
+        'beforeDelivery' | 'onParts' | 'onReceipt' | 'sessionBoundary'
+      > & {
+        reply?: 'part' | 'last';
+      } = {},
   ) {
     const { hooks, store, trace } = this.#deps;
     const threadReplyTo =
@@ -344,6 +356,7 @@ export class Outbound {
       incognitoId,
       incognitoThreadId: options.incognitoThreadId,
       sessionCommand: options.sessionCommand,
+      sessionBoundary: options.sessionBoundary,
       threadReplyTo,
     };
     const attrs = { ...chat, taskId };
@@ -408,6 +421,7 @@ export class Outbound {
       ...recording,
       completedTaskId: options.reply === 'last' ? taskId : undefined,
     });
+    options.onReceipt?.(receipt);
     const delivered = parts[0]!.chatId;
     if (delivered !== undefined)
       message = {
@@ -457,17 +471,93 @@ export class Outbound {
     );
   }
 
+  canCaption(adapter: PlatformAdapter, message: OutboundMessage) {
+    const max = adapter.capabilities.images?.maxCaption;
+    return (
+      max !== undefined &&
+      Boolean(message.text.trim()) &&
+      (adapter.imageCaptionLength?.(message) ?? [...message.text].length) <= max
+    );
+  }
+
+  sendImages(
+    adapter: PlatformAdapter,
+    message: OutboundMessage,
+    images: readonly OutboundImage[],
+    options: SendOptions & {
+      reply?: 'part' | 'last';
+      signal: AbortSignal;
+      taskId: string;
+    },
+  ) {
+    const { signal, taskId, onDelivery, onParts } = options;
+    const {
+      text,
+      allowTextMentions,
+      entities,
+      format,
+      mentions,
+      parseTextMentions,
+    } = message;
+    const caption: ImageCaption = text
+      ? {
+          caption: text,
+          allowTextMentions,
+          entities,
+          format,
+          mentions,
+          parseTextMentions,
+        }
+      : {};
+    return this.sendMedia(
+      adapter,
+      { ...message, text: text || '[image]' },
+      signal,
+      taskId,
+      (address, active) =>
+        images.length === 1
+          ? adapter.sendImage!(
+              { ...mediaUpload(address, images[0]!, active), ...caption },
+              active,
+            )
+          : adapter.sendImageGroup!(
+              {
+                ...address,
+                ...caption,
+                images: images.map((image) =>
+                  mediaUpload(address, image, active),
+                ),
+              },
+              active,
+            ),
+      onDelivery,
+      {
+        ...options,
+        onParts:
+          onParts &&
+          ((parts, error) =>
+            onParts(
+              parts.map((part, index) => {
+                const mediaId = images[index]?.id;
+                return mediaId === undefined ? part : { ...part, mediaId };
+              }),
+              error,
+            )),
+      },
+    );
+  }
+
   async sendFinal(
     adapter: PlatformAdapter,
     message: OutboundMessage,
     options: SendOptions & { signal: AbortSignal; taskId: string },
   ) {
-    if (!message.text.includes('!['))
+    const hasMarkdownImages = message.text.includes('![');
+    if (!hasMarkdownImages && !options.images?.length)
       return this.send(adapter, message, options);
-    const { signal, taskId, onDelivery } = options;
+    const { signal, taskId } = options;
     const chat = { adapterId: adapter.id, chatId: conversationId(message) };
     const images = adapter.capabilities.images;
-    const upload = adapter.sendImage?.bind(adapter);
     const replaceText = async (replace: (url: string) => Promise<string>) => {
       if (!options.parts)
         return { text: await replaceMarkdownImages(message.text, replace) };
@@ -486,52 +576,45 @@ export class Outbound {
       }
       return { parts, text: texts.join('\n\n') };
     };
-    if (!images || !upload) {
+    if (!images || !adapter.sendImage) {
       const { parts, text } = await replaceText(async (url) => url);
       return this.send(adapter, { ...message, text }, { ...options, parts });
     }
-    const downloads: WebImage[] = [];
+    const downloads = [...(options.images ?? [])];
     const queued: QueuedMedia[] = [];
-    const { chatId, replyTo, threadId } = message;
-    const sendImage = (image: WebImage, reply?: 'part' | 'last') =>
-      this.sendMedia(
-        adapter,
-        { chatId, replyTo, threadId, text: '[image]' },
-        signal,
-        taskId,
-        (address, active) =>
-          upload(mediaUpload(address, image, active), active),
-        onDelivery,
-        {
-          beforeDelivery: options.beforeDelivery,
-          incognitoId: options.incognitoId,
-          incognitoThreadId: options.incognitoThreadId,
-          onParts: options.onParts,
-          reply,
-          sessionCommand: options.sessionCommand,
-          threadReplyTo: options.threadReplyTo,
-        },
-      );
-    const { parts, text } = await replaceText(async (url) => {
-      try {
-        const image = await this.fetchImage(url, images.maxBytes, {
-          chat,
-          signal,
-          taskId,
-        });
-        if (images.queued) {
-          const receipt = await sendImage(image);
-          if ('queued' in receipt) queued.push(receipt);
-        } else {
-          downloads.push(image);
-        }
-        return '';
-      } catch (error) {
-        signal.throwIfAborted();
-        if (!(error instanceof ToolFailure)) throw error;
-        return url;
-      }
-    });
+    const sendImages = (
+      images: readonly OutboundImage[],
+      text: string,
+      reply?: 'part' | 'last',
+    ) =>
+      this.sendImages(adapter, { ...message, text }, images, {
+        ...options,
+        reply,
+      });
+    const { parts, text } = hasMarkdownImages
+      ? await replaceText(async (url) => {
+          try {
+            const image = await this.fetchImage(url, images.maxBytes, {
+              chat,
+              signal,
+              taskId,
+            });
+            if (images.queued) {
+              const receipt = await sendImages([image], '');
+              if (!('queued' in receipt))
+                throw new Error('Expected a queued image receipt');
+              queued.push(receipt);
+            } else {
+              downloads.push(image);
+            }
+            return '';
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!(error instanceof ToolFailure)) throw error;
+            return url;
+          }
+        })
+      : { parts: options.parts, text: message.text };
     const delivery = {
       ...options,
       media: [...(options.media ?? []), ...queued],
@@ -539,28 +622,30 @@ export class Outbound {
     };
     if (!downloads.length)
       return this.send(adapter, { ...message, text }, delivery);
-    if (text.trim() || delivery.media.length)
-      await this.send(
-        adapter,
-        { ...message, text },
-        { ...delivery, completeTask: false },
-      );
-    for (const [index, image] of downloads.entries()) {
-      const last = index === downloads.length - 1;
+    const groupLimit = adapter.sendImageGroup ? (images.maxGroup ?? 1) : 1;
+    const caption =
+      !message.buttons?.length &&
+      !parts?.length &&
+      !delivery.media.length &&
+      downloads.length <= groupLimit &&
+      this.canCaption(adapter, { ...message, text })
+        ? text
+        : '';
+    const sendText = !caption && Boolean(text.trim() || delivery.media.length);
+    for (let index = 0; index < downloads.length; index += groupLimit) {
+      const last = index + groupLimit >= downloads.length && !sendText;
+      const completeTask =
+        last && !options.intermediate && options.completeTask !== false;
       signal.throwIfAborted();
-      const receipt = await sendImage(image, last ? 'last' : 'part');
+      const receipt = await sendImages(
+        downloads.slice(index, index + groupLimit),
+        caption,
+        completeTask ? 'last' : 'part',
+      );
       if ('queued' in receipt)
-        await this.send(
-          adapter,
-          { ...message, text: '' },
-          {
-            ...options,
-            media: [receipt],
-            parts: undefined,
-            completeTask: last,
-          },
-        );
+        throw new Error('Expected a delivered image receipt');
     }
+    if (sendText) await this.send(adapter, { ...message, text }, delivery);
   }
 
   #failDelivery(taskId: string | undefined, error: unknown): never {

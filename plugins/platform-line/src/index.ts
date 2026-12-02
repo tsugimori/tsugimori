@@ -2,6 +2,7 @@ import type {
   AdapterContext,
   ApprovalFeedback,
   AttachmentContent,
+  ImageUpload,
   MediaDestination,
   MediaHost,
   MediaUpload,
@@ -55,10 +56,15 @@ import { lineStickers, searchLineStickers } from './stickers.ts';
 import { mapEvent, mapPostback } from './updates.ts';
 import { webhook, webhookPath } from './webhook.ts';
 
+const messagesPerRequest = 5;
 const uploadLimits = {
   audio: { maxBytes: 20 * 1024 * 1024 },
   files: { maxBytes: 200 * 1024 * 1024 },
-  images: { maxBytes: 10 * 1024 * 1024, queued: true },
+  images: {
+    maxBytes: 10 * 1024 * 1024,
+    maxGroup: messagesPerRequest - 1,
+    queued: true,
+  },
 };
 const maxPreview = 1024 * 1024;
 const maxMediaUrlLength = 2000;
@@ -73,7 +79,6 @@ type PendingMedia =
     };
 type QueuedLineMedia = PendingMedia & { destination: MediaDestination };
 
-const messagesPerRequest = 5;
 const profileTtlMs = 5 * 60_000;
 
 interface ReplyToken {
@@ -489,7 +494,7 @@ export class LineAdapter implements PlatformAdapter {
     });
   }
 
-  sendImage(message: MediaUpload, signal: AbortSignal) {
+  sendImage(message: ImageUpload, signal: AbortSignal) {
     return this.#queueUpload(
       message,
       'image',

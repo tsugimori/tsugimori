@@ -19,7 +19,9 @@ import type {
   AgentImage,
   AttachmentContent,
   ContextMessage,
+  ImageGroupUpload,
   ImageLimits,
+  ImageUpload,
   InboundAttachment,
   MediaDestination,
   MediaHost,
@@ -111,7 +113,10 @@ export type {
   AttachmentMetadata,
   ContextMessage,
   HostedMediaReceipt,
+  ImageCaption,
+  ImageGroupUpload,
   ImageLimits,
+  ImageUpload,
   InboundAttachment,
   MediaDestination,
   MediaFile,
@@ -148,6 +153,10 @@ export interface PlatformCapabilities {
   files?: { maxBytes: number };
   images?: {
     maxBytes: number;
+    /** Maximum caption length after formatting. Omit if image captions are unsupported. */
+    maxCaption?: number;
+    /** Maximum images per group, whether sent natively or through a queued reply. */
+    maxGroup?: number;
     /** Prepare image handles for delivery together with the text reply. */
     queued?: boolean;
   };
@@ -279,6 +288,8 @@ export interface SendReceipt {
 }
 
 export interface SendPart {
+  /** Native album identifier shared by the parts of an image group. */
+  albumId?: string;
   /** Native destination if delivery moved to another chat. */
   chatId?: string;
   /** Identifier returned by an adapter when it queued this media. */
@@ -441,6 +452,8 @@ export interface PlatformAdapter {
   ): Promise<void>;
   getStickerSet?(name: string, signal: AbortSignal): Promise<PlatformSticker[]>;
   id: string;
+  /** Measure the rendered caption when formatting changes its length. */
+  imageCaptionLength?(message: OutboundMessage): number;
   kind: string;
   readonly login?: 'signed-in' | 'required';
   respondToApproval?(feedback: ApprovalFeedback): Promise<void>;
@@ -462,7 +475,12 @@ export interface PlatformAdapter {
   /** Send prepared AAC/M4A audio or, with the voice capability, Ogg/Opus. */
   sendAudio?(message: MediaUpload, signal: AbortSignal): Promise<MediaReceipt>;
   sendFile?(message: MediaUpload, signal: AbortSignal): Promise<MediaReceipt>;
-  sendImage?(message: MediaUpload, signal: AbortSignal): Promise<MediaReceipt>;
+  sendImage?(message: ImageUpload, signal: AbortSignal): Promise<MediaReceipt>;
+  /** Send a native album and report all of its message IDs in parts. */
+  sendImageGroup?(
+    message: ImageGroupUpload,
+    signal: AbortSignal,
+  ): Promise<SendReceipt>;
   sendReaction?(
     message: MediaDestination & { emoji: string; messageId: string },
     signal: AbortSignal,

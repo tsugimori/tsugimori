@@ -3,6 +3,9 @@ import type {
   ApprovalFeedback,
   ApprovalReaction,
   ChoiceUpdate,
+  ImageCaption,
+  ImageGroupUpload,
+  ImageUpload,
   InboundMessage,
   MediaDestination,
   MediaUpload,
@@ -49,12 +52,13 @@ import { mapUpdate } from './updates.ts';
 const telegramUploadLimits = {
   audio: { maxBytes: 50 * 1024 * 1024, voice: true },
   files: { maxBytes: 50 * 1024 * 1024 },
-  images: { maxBytes: 10 * 1024 * 1024 },
+  images: { maxBytes: 10 * 1024 * 1024, maxCaption: 1024, maxGroup: 10 },
 };
 type SendMethod =
   | 'sendMessage'
   | 'sendRichMessage'
   | 'sendSticker'
+  | 'sendMediaGroup'
   | 'sendPhoto'
   | 'sendDocument'
   | 'sendVideo'
@@ -68,6 +72,40 @@ const mediaLabels = {
   video: '[video]',
   voice: '[audio]',
 };
+
+function uploadFile(
+  { file }: Pick<MediaUpload, 'file'>,
+  field: string,
+  limit: number,
+) {
+  if (file.bytes.byteLength > limit)
+    throw new ToolFailure(
+      `Telegram ${field} upload exceeds the ${limit / 1024 ** 2} MB size limit`,
+    );
+  return new File([new Uint8Array(file.bytes)], file.name, { type: file.mime });
+}
+
+function sentPart(
+  value: unknown,
+  chatId: string | undefined,
+  text: string,
+): SendPart | undefined {
+  const sent = record(value);
+  const messageId = nativeId(sent?.message_id);
+  if (!messageId) return;
+  const albumId =
+    typeof sent?.media_group_id === 'string' ? sent.media_group_id : undefined;
+  return {
+    ...(albumId && { albumId }),
+    ...(chatId !== undefined && { chatId }),
+    messageId,
+    raw: {
+      message_id: sent?.message_id,
+      ...(albumId && { media_group_id: albumId }),
+    },
+    text,
+  };
+}
 
 const cursorLifetimeMs = 6 * 24 * 60 * 60 * 1_000;
 const unavailableScopeReasons = [
@@ -359,17 +397,31 @@ export class TelegramAdapter implements PlatformAdapter {
     });
     if (parts.length !== 1)
       throw new ToolFailure('Telegram edit must fit in one message');
+    const address = {
+      chat_id: target.chatId,
+      message_id: Number(target.messageId),
+    };
+    const active = AbortSignal.any([this.#signal(), signal]);
+    const content = parts[0]!.text;
     try {
-      await this.#api.call(
-        'editMessageText',
-        {
-          chat_id: target.chatId,
-          message_id: Number(target.messageId),
-          text: parts[0]!.text,
-        },
-        AbortSignal.any([this.#signal(), signal]),
-        0,
-      );
+      await this.#api
+        .call('editMessageText', { ...address, text: content }, active, 0)
+        .catch((error: unknown) => {
+          if (
+            !(error instanceof BotApiError) ||
+            error.code !== 400 ||
+            !/there is no text in the message to edit/iu.test(
+              error.description ?? '',
+            )
+          )
+            throw error;
+          return this.#api.call(
+            'editMessageCaption',
+            { ...address, caption: content },
+            active,
+            0,
+          );
+        });
     } catch (error) {
       if (
         !(error instanceof BotApiError) ||
@@ -413,13 +465,9 @@ export class TelegramAdapter implements PlatformAdapter {
         migrated = true;
         result = await post(deadline === undefined ? 0 : retries);
       }
-      const sent = record(result);
-      const messageId = nativeId(sent?.message_id);
-      if (!messageId) throw new BotApiError(method, undefined);
       return {
-        ...(chatId === message.chatId ? {} : { chatId }),
-        messageId,
-        raw: { message_id: sent?.message_id },
+        chatId: chatId === message.chatId ? undefined : chatId,
+        result,
       };
     };
   }
@@ -456,10 +504,12 @@ export class TelegramAdapter implements PlatformAdapter {
       let reason: string | undefined = rich.reason;
       if (rich.reason === undefined) {
         try {
-          const part = await send('sendRichMessage', {
+          const { result, chatId } = await send('sendRichMessage', {
             rich_message: { blocks: rich.blocks },
           });
-          parts.push({ ...part, text: rich.text });
+          const part = sentPart(result, chatId, rich.text);
+          if (!part) throw new BotApiError('sendRichMessage', undefined);
+          parts.push(part);
           return { messageId: part.messageId, parts };
         } catch (error) {
           if (!(error instanceof BotApiError) || error.code !== 400)
@@ -493,25 +543,20 @@ export class TelegramAdapter implements PlatformAdapter {
               ? { inline_keyboard: keyboard }
               : undefined,
         };
-        const sent = await send('sendMessage', { ...body, entities }).catch(
-          (error: unknown) => {
-            if (
-              message.format !== 'markdown' ||
-              message.approval ||
-              !entities?.length ||
-              !(error instanceof BotApiError) ||
-              !error.invalidEntities
-            )
-              throw error;
-            this.#ctx?.logWarning?.('telegram.entities_rejected');
-            return send(
+        const { result, chatId } = await this.#withEntitiesFallback(
+          (formatted, retry) =>
+            send(
               'sendMessage',
-              body,
-              deadline === undefined ? 0 : undefined,
-            );
-          },
+              { ...body, entities: formatted ? entities : undefined },
+              retry && deadline === undefined ? 0 : undefined,
+            ),
+          message.format === 'markdown' &&
+            !message.approval &&
+            !!entities?.length,
         );
-        parts.push({ ...sent, text });
+        const sent = sentPart(result, chatId, text);
+        if (!sent) throw new BotApiError('sendMessage', undefined);
+        parts.push(sent);
       }
     } catch (error) {
       throw new SendFailure(
@@ -614,13 +659,67 @@ export class TelegramAdapter implements PlatformAdapter {
     throw new ToolFailure('Telegram requires Ogg/Opus voice or AAC/M4A audio');
   }
 
-  sendImage(message: MediaUpload, signal: AbortSignal) {
-    return this.#upload(
+  imageCaptionLength(message: OutboundMessage) {
+    return telegramMessageParts(message, this.#ctx?.getUser).reduce(
+      (length, { text }) => length + [...text].length,
+      0,
+    );
+  }
+
+  #caption(message: MediaDestination & ImageCaption) {
+    if (!message.caption?.trim()) return;
+    const parts = telegramMessageParts(
+      { ...message, text: message.caption },
+      this.#ctx?.getUser,
+    );
+    const first = parts[0];
+    if (
+      parts.length !== 1 ||
+      !first ||
+      [...first.text].length > telegramUploadLimits.images.maxCaption
+    )
+      throw new ToolFailure(
+        'Telegram image caption exceeds the 1024 character limit',
+      );
+    return first;
+  }
+
+  sendImage(message: ImageUpload, signal: AbortSignal) {
+    const photo = uploadFile(
       message,
-      'sendPhoto',
       'photo',
       telegramUploadLimits.images.maxBytes,
+    );
+    return this.#sendMedia(
+      message,
+      'sendPhoto',
+      { photo },
+      mediaLabels.photo,
       signal,
+      this.#caption(message),
+    );
+  }
+
+  sendImageGroup(message: ImageGroupUpload, signal: AbortSignal) {
+    const { maxBytes, maxGroup } = telegramUploadLimits.images;
+    if (message.images.length < 2 || message.images.length > maxGroup)
+      throw new ToolFailure(
+        `Telegram image groups need 2 to ${maxGroup} images`,
+      );
+    const files = Object.fromEntries(
+      message.images.map((image, index) => [
+        `photo${index}`,
+        uploadFile(image, 'photo', maxBytes),
+      ]),
+    );
+    return this.#sendMedia(
+      message,
+      'sendMediaGroup',
+      files,
+      mediaLabels.photo,
+      signal,
+      this.#caption(message),
+      Object.keys(files),
     );
   }
 
@@ -649,19 +748,25 @@ export class TelegramAdapter implements PlatformAdapter {
     limit: number,
     signal: AbortSignal,
   ) {
-    if (message.file.bytes.byteLength > limit)
-      throw new ToolFailure(
-        `Telegram ${field} upload exceeds the ${limit / 1024 ** 2} MB size limit`,
-      );
-    const { bytes, mime, name } = message.file;
-    const file = new File([new Uint8Array(bytes)], name, { type: mime });
     return this.#sendMedia(
       message,
       method,
-      { [field]: file },
+      { [field]: uploadFile(message, field, limit) },
       mediaLabels[field],
       signal,
     );
+  }
+
+  #withEntitiesFallback<T>(
+    run: (formatted: boolean, retry?: boolean) => Promise<T>,
+    enabled: boolean,
+  ) {
+    return run(true).catch((error: unknown) => {
+      if (!enabled || !(error instanceof BotApiError) || !error.invalidEntities)
+        throw error;
+      this.#ctx?.logWarning?.('telegram.entities_rejected');
+      return run(false, true);
+    });
   }
 
   async #sendMedia(
@@ -670,18 +775,56 @@ export class TelegramAdapter implements PlatformAdapter {
     body: Record<string, unknown>,
     text: string,
     signal: AbortSignal,
+    caption?: ReturnType<typeof telegramMessageParts>[number],
+    group?: readonly string[],
   ) {
     const send = this.#sender(
       message,
       AbortSignal.any([this.#signal(), signal]),
     );
+    const parts: SendPart[] = [];
     try {
-      const part = await send(method, body);
-      return { messageId: part.messageId, parts: [{ ...part, text }] };
+      const { result, chatId } = await this.#withEntitiesFallback(
+        (formatted, retry) => {
+          const fields = caption && {
+            caption: caption.text,
+            caption_entities: formatted ? caption.entities : undefined,
+          };
+          const media = group?.map((key, index) => ({
+            type: 'photo',
+            media: `attach://${key}`,
+            ...(index === 0 && fields),
+          }));
+          return send(
+            method,
+            { ...body, ...(media ? { media } : fields) },
+            retry ? 0 : undefined,
+          );
+        },
+        !!caption?.entities?.length,
+      );
+      const sent = group ? (Array.isArray(result) ? result : []) : [result];
+      for (const [index, value] of sent.entries()) {
+        const part = sentPart(
+          value,
+          chatId,
+          index === 0 ? (caption?.text ?? text) : text,
+        );
+        if (part) parts.push(part);
+      }
+      if (parts.length !== (group?.length ?? 1))
+        throw new BotApiError(method, undefined);
+      if (
+        group &&
+        (!parts[0]?.albumId ||
+          parts.some(({ albumId }) => albumId !== parts[0]?.albumId))
+      )
+        throw new BotApiError(method, undefined);
+      return { messageId: parts[0]!.messageId, parts };
     } catch (error) {
       throw new SendFailure(
         {
-          parts: [],
+          parts,
           deliveryUnknown:
             !(error instanceof BotApiError) || error.unknownDelivery,
         },

@@ -1,5 +1,6 @@
 import type {
   AdapterContext,
+  ImageUpload,
   MediaUpload,
   PlatformAdapter,
   PlatformFactory,
@@ -205,7 +206,7 @@ export function createTeamsPersonalAdapter(
     capabilities: {
       deleteEvents: true,
       files: { maxBytes: fileMaxBytes },
-      images: { maxBytes: imageMaxBytes, queued: true },
+      images: { maxBytes: imageMaxBytes, maxGroup: 10, queued: true },
       outboundPush: 'free',
       presence: { states: ['online', 'offline'], text: false },
       reactions: true,
@@ -307,7 +308,7 @@ export function createTeamsPersonalAdapter(
         };
       return receipt;
     },
-    async sendImage(message, signal) {
+    async sendImage(message: ImageUpload, signal) {
       const { session } = operation(signal);
       if (!chatKind(message.chatId))
         throw new ToolFailure('Invalid Teams conversation ID');

@@ -53,6 +53,7 @@ import type { QuotedAttachmentSources } from './attachments.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { Memory } from './memory.ts';
+import type { OutboundImage } from './outbound.ts';
 import type { PersistentBrowser } from './persistent-browser.ts';
 import type { Runtime } from './runtime.ts';
 import type { StickerIndex } from './stickers.ts';
@@ -140,7 +141,12 @@ interface TaskDependencies {
 }
 
 type QueuedSend =
-  { text: string } | { detail?: ToolDetail; media?: QueuedMedia };
+  | { text: string }
+  | {
+      detail?: ToolDetail;
+      images?: readonly OutboundImage[];
+      media?: readonly QueuedMedia[];
+    };
 
 type Work = {
   abort: AbortController;
@@ -1082,7 +1088,7 @@ export class Tasks {
           'text' in part
             ? [{ text: part.text }]
             : part.media
-              ? [{ media: part.media }]
+              ? part.media.map((media) => ({ media }))
               : [],
         ) ?? [];
       const queuedText = queued.filter((part) => 'text' in part);
@@ -1101,7 +1107,8 @@ export class Tasks {
         .filter(Boolean)
         .join('\n\n');
       if (silent) outcome.silentReason = reason;
-      if (text || queued.length) {
+      const hasPendingImages = work.queued?.some((part) => 'images' in part);
+      if (text || queued.length || hasPendingImages) {
         const scheduled = input.scheduled;
         const output = scheduled
           ? {
@@ -1130,7 +1137,7 @@ export class Tasks {
             format: hasAnswerText ? 'markdown' : undefined,
             parseTextMentions: hasAnswerText ? undefined : false,
           },
-          hasAnswerText,
+          hasAnswerText || hasPendingImages,
           parts,
         );
         delivered = true;
@@ -1317,17 +1324,22 @@ export class Tasks {
 
   #settleMedia(work: Work, parts: readonly SendPart[], error?: unknown) {
     for (const item of work.queued ?? []) {
-      if ('text' in item || !item.media) continue;
-      const { detail, media } = item;
+      if ('text' in item || (!item.media && !item.images)) continue;
+      const { detail, media, images } = item;
       item.media = undefined;
-      const part = parts.find(
-        ({ mediaId, mediaIds }) =>
-          mediaId === media.id || mediaIds?.includes(media.id),
-      );
-      if (part)
+      item.images = undefined;
+      const pending = new Set((media ?? images)?.map(({ id }) => id));
+      const messageIds: string[] = [];
+      for (const { mediaId, mediaIds, messageId } of parts) {
+        let delivered = mediaId !== undefined && pending.delete(mediaId);
+        for (const id of mediaIds ?? [])
+          delivered = pending.delete(id) || delivered;
+        if (delivered) messageIds.push(messageId);
+      }
+      if (!pending.size && messageIds.length)
         detail?.finish('ok', {
-          messageId: part.messageId,
-          messageIds: [part.messageId],
+          messageId: messageIds[0],
+          messageIds,
         });
       else
         detail?.finish(
@@ -1468,6 +1480,8 @@ export class Tasks {
     work.progress.stage = 'delivery';
     const timed = work.recorder?.timing('deliveryMs');
     let recorded = false;
+    const sent: SendPart[] = [];
+    let deliveryError: unknown;
     try {
       const { outbound } = this.#deps;
       const send = finalReply ? outbound.sendFinal : outbound.send;
@@ -1475,13 +1489,17 @@ export class Tasks {
       return await send.call(outbound, work.adapter, message, {
         ...this.#deliveryOptions(work, signal),
         singleReply: parts !== undefined,
+        images: work.queued?.flatMap((item) =>
+          'images' in item ? (item.images ?? []) : [],
+        ),
         media: work.queued?.flatMap((item) =>
-          'media' in item && item.media ? [item.media] : [],
+          'media' in item ? (item.media ?? []) : [],
         ),
         parts,
         onParts: (parts, error) => {
           work.recorder?.deliveredParts(parts);
-          this.#settleMedia(work, parts, error);
+          sent.push(...parts);
+          deliveryError ??= error;
         },
         onDelivery: (ids, error) => {
           recorded = true;
@@ -1490,10 +1508,12 @@ export class Tasks {
         },
       });
     } catch (error) {
+      deliveryError ??= error;
       if (!recorded && !work.rerunRequested)
         work.recorder?.delivery(work.adapter.id, [], error);
       throw error;
     } finally {
+      this.#settleMedia(work, sent, deliveryError);
       timed?.();
     }
   }
@@ -1771,7 +1791,12 @@ export class Tasks {
             adapter,
             work && message && signal
               ? {
-                  address: scheduled?.target ?? reply(message, ''),
+                  address: scheduled
+                    ? {
+                        ...scheduled.target,
+                        allowTextMentions: scheduled.allowTextMentions,
+                      }
+                    : reply(message, ''),
                   beforeDelivery: () => this.#beforeDelivery(work, signal),
                   source: message.messageId,
                   incognitoId: work.incognitoId,
@@ -1791,17 +1816,24 @@ export class Tasks {
                     return this.#showProgress(work, adapter, text, caller);
                   },
                   onMedia: (task) => {
-                    const item: Extract<QueuedSend, { media?: QueuedMedia }> =
-                      {};
+                    const item: Exclude<QueuedSend, { text: string }> = {};
                     const ordered =
                       (adapter.capabilities.outboundPush ?? 'free') !== 'free';
                     // Reserve its position before fetching or preparing the media.
                     if (ordered) (work.queued ??= []).push(item);
-                    return (handle) => {
+                    return (upload) => {
                       if (signal.aborted) return;
-                      item.media = handle;
                       item.detail = toolDetails.invocation(task);
-                      if (!ordered) (work.queued ??= []).push(item);
+                      const queued = (work.queued ??= []);
+                      if (!ordered) queued.push(item);
+                      if ('images' in upload) item.images = upload.images;
+                      else {
+                        item.media = upload.media;
+                        if (upload.caption)
+                          queued.splice(queued.indexOf(item) + 1, 0, {
+                            text: upload.caption,
+                          });
+                      }
                     };
                   },
                 }

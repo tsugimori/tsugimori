@@ -4,6 +4,7 @@ import type {
   ExecScope,
   MediaDestination,
   MediaFile,
+  OutboundMessage,
   PlatformAdapter,
   QueuedMedia,
   SendPart,
@@ -15,6 +16,8 @@ import type { Tracer } from '@tsugimori/trace';
 import type { FileHandle } from 'node:fs/promises';
 
 import { chatConfigDirectory, ToolFailure } from '@tsugimori/plugin-sdk';
+import { containsMention } from '@tsugimori/scheduler';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import {
@@ -27,7 +30,7 @@ import {
   sep,
 } from 'node:path';
 
-import type { BeforeDelivery, Outbound } from './outbound.ts';
+import type { BeforeDelivery, Outbound, OutboundImage } from './outbound.ts';
 
 import { findAttachments } from './attachments.ts';
 import { mediaUpload, prepareAudio } from './media.ts';
@@ -64,6 +67,11 @@ const uploadSchema = (web: boolean, music = false) => {
 };
 type Source =
   { attachment: { index: number; messageId: string } } | { path: string };
+type ImageSource = Source | { url: string };
+
+type QueuedUpload =
+  | { caption?: string; media: readonly QueuedMedia[] }
+  | { images: readonly OutboundImage[] };
 
 interface Dependencies {
   backend(): ExecBackend | undefined;
@@ -75,12 +83,12 @@ interface Dependencies {
 }
 
 interface Round {
-  address: MediaDestination;
+  address: MediaDestination & Pick<OutboundMessage, 'allowTextMentions'>;
   beforeDelivery: BeforeDelivery;
   incognitoId?: number;
   incognitoThreadId?: number;
   onDelivery(ids: readonly string[], error?: unknown): void;
-  onMedia(task: ToolContext): (handle: QueuedMedia) => void;
+  onMedia(task: ToolContext): (upload: QueuedUpload) => void;
   onMessage(text: string, signal: AbortSignal): Promise<unknown>;
   onParts(parts: readonly SendPart[]): void;
   onProgress(text: string, signal: AbortSignal): Promise<unknown>;
@@ -106,7 +114,7 @@ export function sendTools(
     task: ToolContext,
     text: string,
     run: Parameters<Outbound['sendMedia']>[4],
-    onQueued: (handle: QueuedMedia) => void,
+    onQueued: (upload: QueuedUpload) => void,
   ) => {
     const {
       address,
@@ -135,7 +143,7 @@ export function sendTools(
       },
     );
     if ('queued' in result) {
-      onQueued(result);
+      onQueued({ media: [result] });
       return { queued: true };
     }
     return result;
@@ -312,51 +320,154 @@ export function sendTools(
       },
     });
   }
-  for (const kind of ['image', 'file'] as const) {
-    const upload =
-      kind === 'image'
-        ? adapter.sendImage?.bind(adapter)
-        : adapter.sendFile?.bind(adapter);
-    const capability =
-      kind === 'image'
-        ? adapter.capabilities.images
-        : adapter.capabilities.files;
-    if (!capability || !upload) continue;
+  if (adapter.capabilities.images && adapter.sendImage) {
+    const { maxBytes, maxGroup, maxCaption, queued } =
+      adapter.capabilities.images;
+    const sourceSchema = uploadSchema(true);
     tools.push({
-      name: `send.${kind}`,
+      name: 'send.image',
       description:
-        kind === 'image'
-          ? `Send an image to this chat from one source. Use ${workspaceSource}, a chat attachment, or an HTTP(S) URL.`
-          : `Send ${adapter.kind === 'line' ? 'an MP4 video' : 'a file or MP4 video'} to this chat from one source. Use ${workspaceSource} or an attachment reference from this chat.` +
-            completeReply,
-      schema: uploadSchema(kind === 'image'),
+        `Send ${maxGroup ? `one image or several images in one message (up to ${maxGroup} per call)` : 'one image'} to this chat. Use ${workspaceSource}, a chat attachment, or an HTTP(S) URL.` +
+        ' Put a short question or explanation about the images in caption instead of sending a separate message.' +
+        completeReply,
+      schema: {
+        ...sourceSchema,
+        properties: {
+          ...sourceSchema.properties,
+          caption: { type: 'string' },
+          ...(maxGroup && {
+            images: {
+              type: 'array',
+              items: sourceSchema,
+              minItems: 1,
+              maxItems: maxGroup,
+            },
+          }),
+        },
+        oneOf: [
+          ...sourceSchema.oneOf,
+          ...(maxGroup ? [{ required: ['images'] }] : []),
+        ],
+      },
+      async run(args, task) {
+        const {
+          address,
+          beforeDelivery,
+          incognitoId,
+          incognitoThreadId,
+          onDelivery,
+          onMedia,
+          onMessage,
+          onParts,
+          sessionCommand,
+          source,
+        } = current();
+        const input = args as (ImageSource | { images: ImageSource[] }) & {
+          caption?: string;
+        };
+        const sources = 'images' in input ? input.images : [input];
+        if (!sources.length || sources.length > (maxGroup ?? 1))
+          throw new ToolFailure(`Send up to ${maxGroup ?? 1} images per call`);
+        const caption = input.caption?.trim() ?? '';
+        if (address.allowTextMentions === false && containsMention(caption))
+          throw new ToolFailure(
+            'Scheduled response contains an unapproved mention',
+          );
+        const onQueued = onMedia(task);
+        const images: OutboundImage[] = [];
+        for (const source of sources) {
+          images.push(
+            'url' in source
+              ? await deps.outbound.fetchImage(source.url, maxBytes, task)
+              : {
+                  file: await loadMedia(
+                    deps,
+                    adapter,
+                    source,
+                    task,
+                    maxBytes,
+                    incognitoThreadId,
+                  ),
+                },
+          );
+        }
+        task.signal.throwIfAborted();
+        const delivery = {
+          beforeDelivery,
+          incognitoId,
+          incognitoThreadId,
+          onDelivery,
+          onParts,
+          sessionCommand,
+          signal: task.signal,
+          taskId: task.taskId,
+          threadReplyTo: source,
+        };
+        if (queued) {
+          const media: QueuedMedia[] = [];
+          for (const image of images) {
+            const result = await deps.outbound.sendImages(
+              adapter,
+              { ...address, text: '' },
+              [image],
+              delivery,
+            );
+            if (!('queued' in result))
+              throw new Error('Expected a queued image receipt');
+            media.push(result);
+          }
+          onQueued({ media, caption });
+          return { queued: true };
+        }
+        if (!caption && maxCaption !== undefined) {
+          onQueued({
+            images: images.map((image) => ({ ...image, id: randomUUID() })),
+          });
+          return { queued: true };
+        }
+        const message = {
+          ...address,
+          text: caption,
+          format: 'markdown' as const,
+        };
+        const fits = deps.outbound.canCaption(adapter, message);
+        const result = await deps.outbound.sendImages(
+          adapter,
+          { ...message, text: fits ? caption : '' },
+          images,
+          delivery,
+        );
+        if (caption && !fits) await onMessage(caption, task.signal);
+        return result;
+      },
+    });
+  }
+  const fileUpload = adapter.sendFile?.bind(adapter);
+  if (adapter.capabilities.files && fileUpload) {
+    const { maxBytes } = adapter.capabilities.files;
+    tools.push({
+      name: 'send.file',
+      description:
+        `Send ${adapter.kind === 'line' ? 'an MP4 video' : 'a file or MP4 video'} to this chat from one source. Use ${workspaceSource} or an attachment reference from this chat.` +
+        completeReply,
+      schema: uploadSchema(false),
       async run(args, task) {
         const { incognitoThreadId, onMedia } = current();
         const onQueued = onMedia(task);
-        const source = args as Source | { url: string };
-        const media =
-          'url' in source
-            ? await deps.outbound.fetchImage(
-                source.url,
-                capability.maxBytes,
-                task,
-              )
-            : {
-                file: await loadMedia(
-                  deps,
-                  adapter,
-                  source,
-                  task,
-                  capability.maxBytes,
-                  incognitoThreadId,
-                ),
-              };
+        const file = await loadMedia(
+          deps,
+          adapter,
+          args as Source,
+          task,
+          maxBytes,
+          incognitoThreadId,
+        );
         task.signal.throwIfAborted();
         return send(
           task,
-          `[${kind}]`,
+          '[file]',
           (address, active) =>
-            upload(mediaUpload(address, media, active), active),
+            fileUpload(mediaUpload(address, { file }, active), active),
           onQueued,
         );
       },

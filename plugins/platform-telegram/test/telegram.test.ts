@@ -1484,7 +1484,12 @@ test('sends reactions, stickers and media to the current Telegram topic', async 
   assert.equal(
     (
       await adapter.sendImage(
-        { ...upload, sourceUrl: 'https://images.example.test/test.png' },
+        {
+          ...upload,
+          caption: '**Photo** & reply',
+          format: 'markdown',
+          sourceUrl: 'https://images.example.test/test.png',
+        },
         signal,
       )
     ).messageId,
@@ -1561,7 +1566,148 @@ test('sends reactions, stickers and media to the current Telegram topic', async 
     assert.equal(file.name, name);
     assert.equal(file.type, mime);
     assert.equal(await file.text(), 'file bytes');
+    if (field === 'photo') {
+      assert.equal(form.get('caption'), 'Photo & reply');
+      assert.deepEqual(JSON.parse(String(form.get('caption_entities'))), [
+        { type: 'bold', offset: 0, length: 5 },
+      ]);
+    }
   }
+});
+
+test('Telegram sends an album with a caption and retries rejected entities as plain text', async (t) => {
+  const forms: FormData[] = [];
+  const warnings: string[] = [];
+  const updates: string[] = [];
+  const adapter = new TelegramAdapter(
+    {
+      async fetch(input, init) {
+        const method = String(input).split('/').at(-1);
+        if (method === 'getMe') return ok(me);
+        if (method === 'getUpdates') return longPoll(init);
+        if (
+          method === 'editMessageText' ||
+          method === 'editMessageCaption' ||
+          method === 'deleteMessage'
+        ) {
+          const body = JSON.parse(String(init?.body));
+          assert.equal(body.chat_id, '-1001');
+          updates.push(method);
+          if (method === 'editMessageText')
+            return Response.json(
+              {
+                ok: false,
+                error_code: 400,
+                description:
+                  'Bad Request: there is no text in the message to edit',
+              },
+              { status: 400 },
+            );
+          if (method === 'editMessageCaption') {
+            assert.equal(body.message_id, 41);
+            assert.equal(body.caption, 'Updated caption');
+          } else assert.equal(body.message_id, 43);
+          return ok(true);
+        }
+        assert.equal(method, 'sendMediaGroup');
+        assert.ok(init?.body instanceof FormData);
+        forms.push(init.body);
+        if (forms.length === 1)
+          return Response.json(
+            {
+              ok: false,
+              error_code: 400,
+              description: "Bad Request: can't parse entities",
+            },
+            { status: 400 },
+          );
+        return ok(
+          [41, 42, 43].map((message_id) => ({
+            message_id,
+            media_group_id: 'album-7',
+          })),
+        );
+      },
+    },
+    'tg',
+    '1:fake',
+  );
+  await adapter.start({
+    emit: async () => {},
+    logWarning: (event) => warnings.push(event),
+  });
+  t.after(() => adapter.stop());
+  const names = ['first.png', 'second.png', 'third.png'];
+  const receipt = await adapter.sendImageGroup(
+    {
+      chatId: '-1001',
+      threadId: '17',
+      replyTo: '23',
+      caption: '**Which one?**',
+      format: 'markdown',
+      images: names.map((name) => ({
+        file: { bytes: Buffer.from(name), name, mime: 'image/png' },
+        preview: () => assert.fail('Unexpected preview'),
+      })),
+    },
+    AbortSignal.timeout(3_000),
+  );
+  assert.equal(receipt.messageId, '41');
+  assert.deepEqual(
+    receipt.parts.map(({ messageId, albumId, text }) => [
+      messageId,
+      albumId,
+      text,
+    ]),
+    [
+      ['41', 'album-7', 'Which one?'],
+      ['42', 'album-7', '[image]'],
+      ['43', 'album-7', '[image]'],
+    ],
+  );
+  assert.deepEqual(warnings, ['telegram.entities_rejected']);
+  assert.equal(forms.length, 2);
+  for (const [attempt, form] of forms.entries()) {
+    assert.equal(form.get('message_thread_id'), '17');
+    assert.deepEqual(JSON.parse(String(form.get('reply_parameters'))), {
+      message_id: 23,
+      allow_sending_without_reply: true,
+    });
+    assert.deepEqual(
+      JSON.parse(String(form.get('media'))),
+      names.map((_, index) => ({
+        type: 'photo',
+        media: `attach://photo${index}`,
+        ...(index === 0 && {
+          caption: 'Which one?',
+          ...(attempt === 0 && {
+            caption_entities: [{ type: 'bold', offset: 0, length: 10 }],
+          }),
+        }),
+      })),
+    );
+    for (const [index, name] of names.entries()) {
+      const file = form.get(`photo${index}`);
+      assert.ok(file instanceof File);
+      assert.equal(file.name, name);
+      assert.equal(await file.text(), name);
+    }
+  }
+  const signal = AbortSignal.timeout(3_000);
+  await adapter.editMessage(
+    { chatId: '-1001', messageId: receipt.messageId },
+    'Updated caption',
+    signal,
+  );
+  await adapter.deleteMessage(
+    { chatId: '-1001', messageId: receipt.parts[2]!.messageId },
+    signal,
+  );
+  assert.deepEqual(updates, [
+    'editMessageText',
+    'editMessageCaption',
+    'deleteMessage',
+  ]);
 });
 
 test('Telegram media retries a group migration and returns the new native destination', async (t) => {
@@ -1737,6 +1883,18 @@ test(
                 case 'sendPhoto':
                 case 'sendAudio':
                   return ok({ message_id: ++deliveryCount });
+                case 'sendMediaGroup': {
+                  assert.ok(init?.body instanceof FormData);
+                  const images = JSON.parse(
+                    String(init.body.get('media')),
+                  ) as unknown[];
+                  return ok(
+                    images.map(() => ({
+                      message_id: ++deliveryCount,
+                      media_group_id: 'contract-album',
+                    })),
+                  );
+                }
                 default:
                   assert.fail('Unexpected Telegram method: ' + method);
               }

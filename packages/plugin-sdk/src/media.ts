@@ -25,6 +25,18 @@ export interface MediaUpload extends MediaDestination {
   sourceUrl?: string;
 }
 
+export type ImageCaption = Pick<
+  OutboundMessage,
+  'allowTextMentions' | 'entities' | 'format' | 'mentions' | 'parseTextMentions'
+> & { caption?: string };
+
+export type ImageUpload = MediaUpload & ImageCaption;
+
+export type ImageGroupUpload = MediaDestination &
+  ImageCaption & {
+    images: readonly Omit<MediaUpload, keyof MediaDestination>[];
+  };
+
 export interface StickerChoice {
   description: string;
   emoji?: string;

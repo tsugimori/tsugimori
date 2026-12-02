@@ -22,12 +22,20 @@ refresh, and reapplying the requested state on reconnect. During graceful
 shutdown the adapter's start-context signal may already be aborted when the
 offline request runs.
 
-## Queued images
+## Images
+
+Declare `images.maxCaption` to accept the `caption` and formatting options in
+`ImageUpload`. An adapter can expose `imageCaptionLength` to measure the text
+after rendering. Declare `images.maxGroup` for grouped images. Implement
+`sendImageGroup` for native albums. Include every native message ID in the
+receipt's `parts`, the shared `albumId` on each part when available, and the
+caption text on the part that displays it.
 
 Declare `images.queued` when `sendImage` prepares a handle for the next reply.
 Resolve the handle when `send` receives it in `options.media`. Report its ID in
 the delivered `SendPart.mediaId`, or report all the handle IDs in
 `SendPart.mediaIds` when a single native message delivers several queued images.
+Queued adapters can declare `images.maxGroup` to batch uploads through `send`.
 
 ## Adding a platform
 
