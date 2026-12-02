@@ -1172,6 +1172,7 @@ function describeTools(tools: readonly AgentTool[]) {
     name: toolWireName(tool.name),
     description: tool.description,
     inputSchema: tool.schema,
+    ...(tool.available && { deferLoading: true }),
   }));
   if (new Set(specs.map(({ name }) => name)).size !== specs.length)
     throw new Error('Conflicting Codex tool names');

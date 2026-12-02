@@ -39,7 +39,7 @@ export interface Config {
   $schema?: string;
   agents: AgentInstanceConfig[];
   agentWeb?: Partial<AgentWebPolicy>;
-  browser?: { display: string; sites: BrowserSite[] };
+  browser?: { controlUrl?: string; display: string; sites: BrowserSite[] };
   context: {
     recentMessages: number;
     summary?: {

@@ -599,6 +599,7 @@ export function protectTools(
     onInvoke,
     onResult,
     recorder,
+    redactBrowserText,
     toolDetails,
     task,
     requestApproval,
@@ -608,6 +609,7 @@ export function protectTools(
     onInvoke?(name: string): void;
     onResult?(result: unknown): void;
     recorder?: TaskRecorder;
+    redactBrowserText?(text: string): string;
     requestApproval(
       request: Parameters<AgentIO['requestApproval']>[0],
       tool: Extract<ApprovalContinuation, { kind: 'tool' }>,
@@ -630,13 +632,20 @@ export function protectTools(
     names.add(tool.name);
     const validate = validator.compile(tool.schema);
     return {
+      ...(tool.available && { available: tool.available }),
       name: tool.name,
       description: tool.description,
       schema: tool.schema,
       async run(args, _context, callId) {
         const { signal, taskId } = task;
         const { name } = tool;
-        const detail = toolDetails?.begin(taskId, name, args, callId);
+        const detail = toolDetails?.begin(
+          taskId,
+          name,
+          args,
+          callId,
+          redactBrowserText,
+        );
         recorder?.toolStarted(detail?.seq);
         const timed = recorder?.timing('toolsMs');
         const attrs: TraceSpan['attrs'] = {

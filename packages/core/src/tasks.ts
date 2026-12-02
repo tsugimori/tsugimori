@@ -101,9 +101,10 @@ import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
 import { canTrigger } from './trigger.ts';
-import { webBrowseTool } from './web-browse.ts';
+import { browserRedactor, webBrowseTool } from './web-browse.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
+import { webHandoffTool } from './web-handoff.ts';
 import { prepareWorkspace } from './workspace-files.ts';
 
 interface TaskDependencies {
@@ -1351,15 +1352,25 @@ export class Tasks {
     };
   }
 
-  async #sendMessage(work: Work, text: string, signal: AbortSignal) {
+  async #sendMessage(
+    work: Work,
+    text: string,
+    signal: AbortSignal,
+    handoff = false,
+  ) {
     signal.throwIfAborted();
     const { input, adapter } = work;
     const scheduled = input.scheduled;
-    if (scheduled && !scheduled.allowTextMentions && containsMention(text))
+    if (
+      !handoff &&
+      scheduled &&
+      !scheduled.allowTextMentions &&
+      containsMention(text)
+    )
       throw new ToolFailure(
         'Scheduled response contains an unapproved mention',
       );
-    if ((adapter.capabilities.outboundPush ?? 'free') !== 'free') {
+    if (!handoff && (adapter.capabilities.outboundPush ?? 'free') !== 'free') {
       if (text.length > maxQueuedText)
         throw new ToolFailure(
           `Each queued message can contain up to ${maxQueuedText} characters`,
@@ -1375,7 +1386,9 @@ export class Tasks {
             text,
           }
         : reply(input.message, text)),
-      format: 'markdown',
+      ...(handoff
+        ? { allowTextMentions: false, parseTextMentions: false }
+        : { format: 'markdown' }),
     };
     const deadline = AbortSignal.any([
       signal,
@@ -1593,6 +1606,23 @@ export class Tasks {
       };
     }
     const web = work?.web;
+    const handoff =
+      webFetch &&
+      sendAllowed &&
+      work &&
+      web?.persistent &&
+      webHandoffTool({
+        controlUrl: () => this.#deps.runtime.config.browser?.controlUrl,
+        locale: () => this.#deps.runtime.config.locale,
+        notify: async (text, caller) => {
+          await this.#sendMessage(work, text, caller, true);
+        },
+        persistent: web.persistent,
+        redact: (text) =>
+          toolDetails.redactor()(
+            browserRedactor(web.persistent?.redactions)(text),
+          ),
+      });
     const pluginTools = await this.#deps.createTools(
       webFetch &&
         Boolean(
@@ -1679,7 +1709,8 @@ export class Tasks {
       ...(webFetch
         ? [
             webFetchTool,
-            webBrowseTool(web),
+            webBrowseTool(web, handoff || undefined),
+            ...(handoff ? [handoff] : []),
             webDownloadTool({
               imageLimits,
               workdir: (chat) => context.workdir(store.resolveChat(chat)),
@@ -2575,6 +2606,8 @@ export class Tasks {
           trace,
           hooks,
           toolDetails: this.#deps.toolDetails,
+          redactBrowserText: (text) =>
+            browserRedactor(work.web?.persistent?.redactions)(text),
           recorder,
           onInvoke: onSideEffect,
           onResult(result) {

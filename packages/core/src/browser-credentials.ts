@@ -208,6 +208,7 @@ export function browserCredentials(
                 : undefined,
             );
           },
+          { credentialEntry: true },
         );
       } catch (error) {
         caller.throwIfAborted();

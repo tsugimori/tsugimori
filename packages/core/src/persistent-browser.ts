@@ -1,7 +1,7 @@
 import type { BrowserSite } from '@tsugimori/config';
 import type { BrowserContext, Page, Request } from 'playwright-core';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { ToolFailure, webHandoffTimeoutMs } from '@tsugimori/plugin-sdk';
 import { lstatSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -42,6 +42,12 @@ export class BrowserOwnerBusy extends ToolFailure {
   }
 }
 
+/** The X display size the browser fills. Run Xvfb and the viewers at this size. */
+const displaySize = { width: 1920, height: 1080 };
+
+const signInInterrupted =
+  'The owner took over the browser during sign-in. Check the page and call again.';
+
 interface HeadedBrowser {
   context: BrowserContext;
   errors: typeof import('playwright-core').errors;
@@ -69,6 +75,9 @@ async function launchHeadedBrowser(
         '--disable-quic',
         '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+        // Without a window manager Chromium opens a small window; fill the display.
+        '--window-position=0,0',
+        `--window-size=${displaySize.width},${displaySize.height}`,
       ],
       chromiumSandbox: true,
       env: {
@@ -140,10 +149,10 @@ export class PersistentBrowser {
   readonly #lockFile: string;
   readonly #lockWatcher: NodeJS.Timeout;
   readonly #submissions = new WeakMap<Page, CredentialSubmission>();
-  readonly #pages = new Set<Promise<Page>>();
   readonly #tasks = new Map<AbortSignal, TaskTab>();
   readonly #leases = new Map<string, AbortSignal>();
   #changed = Promise.withResolvers<void>();
+  #handoffActive = false;
   #owner = new AbortController();
   #ready?: Promise<HeadedBrowser>;
 
@@ -169,7 +178,7 @@ export class PersistentBrowser {
       this.#directory,
       this.display,
       signal,
-      () => this.#owner.signal.aborted && !this.#pages.size,
+      this.#ownerAccess,
       (request) => {
         if (request.method() !== 'POST') return;
         this.#refreshOwner();
@@ -205,6 +214,11 @@ export class PersistentBrowser {
     this.#changed = Promise.withResolvers<void>();
   }
 
+  readonly #ownerAccess = () => {
+    this.#refreshOwner();
+    return this.#owner.signal.aborted;
+  };
+
   readonly #refreshOwner = () => {
     let locked = true;
     try {
@@ -213,10 +227,8 @@ export class PersistentBrowser {
       // A lock we cannot inspect is also unavailable for agent use.
     }
     if (locked === this.#owner.signal.aborted) return;
-    if (locked) {
-      this.#owner.abort(new BrowserOwnerBusy());
-      for (const tab of this.#tasks.values()) void this.#closePage(tab);
-    } else this.#owner = new AbortController();
+    if (locked) this.#owner.abort(new BrowserOwnerBusy());
+    else this.#owner = new AbortController();
     this.#notify();
   };
 
@@ -226,20 +238,21 @@ export class PersistentBrowser {
         tab.page = undefined;
         tab.current = undefined;
       }
-      this.#pages.delete(opening);
     };
     const opening = context.newPage().then((page) => {
       if (tab.page === opening) tab.current = page;
       page.once('close', forget);
-      page.on('popup', (popup) => void popup.close().catch(() => {}));
+      page.on('popup', (popup) => {
+        if (!this.#ownerAccess()) void popup.close().catch(() => {});
+      });
       const closeInternal = (url: string) => {
-        if (isInternalBrowserUrl(url)) void page.close().catch(() => {});
+        if (isInternalBrowserUrl(url) && !this.#ownerAccess())
+          void page.close().catch(() => {});
       };
       page.on('framenavigated', (frame) => closeInternal(frame.url()));
       closeInternal(page.url());
       return page;
     });
-    this.#pages.add(opening);
     void opening.catch(forget);
     return opening;
   }
@@ -277,6 +290,7 @@ export class PersistentBrowser {
       site: BrowserSite,
       operation: AbortSignal,
     ) => Promise<T>,
+    options?: { credentialEntry: boolean },
   ) {
     const findSite = (page: Page | undefined) => {
       if (!page) throw new CurrentBrowserTabUnavailable();
@@ -288,10 +302,81 @@ export class PersistentBrowser {
         );
       return site;
     };
-    return this.#use(task, findSite, signal, (page, _errors, operation) => {
-      const site = findSite(page);
-      return read(page, new URL(page.url()).origin, site, operation);
-    });
+    return this.#use(
+      task,
+      findSite,
+      signal,
+      (page, _errors, operation) => {
+        const site = findSite(page);
+        return read(page, new URL(page.url()).origin, site, operation);
+      },
+      options?.credentialEntry,
+    );
+  }
+
+  hasTab(task: AbortSignal) {
+    return Boolean(this.#tasks.get(task)?.current && !task.aborted);
+  }
+
+  async handoff(
+    task: AbortSignal,
+    signal: AbortSignal,
+    notify: (signal: AbortSignal) => Promise<void>,
+    timeoutMs = webHandoffTimeoutMs,
+  ) {
+    const call = AbortSignal.any([task, signal, this.#controller.signal]);
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const wait = AbortSignal.any([call, deadline]);
+    const tab = this.#tasks.get(task);
+    let owner: AbortSignal | undefined;
+    try {
+      while (this.#handoffActive || tab?.active) {
+        const changed = this.#changed.promise;
+        await untilAborted(wait, () => changed);
+      }
+      wait.throwIfAborted();
+      const page = tab?.current;
+      if (!tab || !page) throw new CurrentBrowserTabUnavailable();
+      this.#handoffActive = true;
+      tab.active = true;
+      try {
+        this.#refreshOwner();
+        owner = this.#owner.signal;
+        await untilAborted(wait, () => page.bringToFront());
+        await untilAborted(wait, () => notify(wait));
+        for (;;) {
+          wait.throwIfAborted();
+          this.#refreshOwner();
+          if (owner.aborted && !this.#owner.signal.aborted) break;
+          const changed = this.#changed.promise;
+          await untilAborted(wait, () => changed);
+        }
+        try {
+          if (tab.current === page) {
+            const title = await untilAborted(wait, () => page.title());
+            if (tab.current === page)
+              return { returned: true, url: page.url(), title };
+          }
+        } catch (error) {
+          wait.throwIfAborted();
+          if (tab.current === page) throw error;
+        }
+        return { returned: true, tabClosed: true };
+      } finally {
+        this.#handoffActive = false;
+        tab.active = false;
+        this.#notify();
+      }
+    } catch (error) {
+      call.throwIfAborted();
+      if (deadline.aborted)
+        throw new ToolFailure(
+          owner?.aborted
+            ? 'The owner still has the browser after 15 minutes'
+            : 'The owner did not take over within 15 minutes',
+        );
+      throw error;
+    }
   }
 
   async submitCredentials<T>(
@@ -319,6 +404,7 @@ export class PersistentBrowser {
       errors: HeadedBrowser['errors'],
       signal: AbortSignal,
     ) => Promise<T>,
+    credentialEntry = false,
   ): Promise<T> {
     const call = AbortSignal.any([task, signal, this.#controller.signal]);
     call.throwIfAborted();
@@ -333,6 +419,7 @@ export class PersistentBrowser {
     for (;;) {
       this.#refreshOwner();
       const owner = this.#owner.signal;
+      let reading = false;
       try {
         call.throwIfAborted();
         if (owner.aborted || tab.active) {
@@ -369,15 +456,23 @@ export class PersistentBrowser {
             return (tab.page ??= this.#openPage(tab, context));
           });
           this.#refreshOwner();
-          return await untilAborted(operation, () =>
-            read(page, errors, operation),
-          );
+          const result = await untilAborted(operation, () => {
+            reading = true;
+            return read(page, errors, operation);
+          });
+          this.#refreshOwner();
+          operation.throwIfAborted();
+          return result;
         } finally {
-          if (operation.aborted) void this.#closePage(tab);
+          this.#refreshOwner();
+          if (call.aborted && !owner.aborted) void this.#closePage(tab);
           tab.active = false;
           this.#notify();
         }
       } catch (error) {
+        this.#refreshOwner();
+        if (owner.aborted && reading && credentialEntry && !task.aborted)
+          throw new ToolFailure(signInInterrupted);
         if (owner.aborted && !call.aborted) continue;
         if (
           this.#owner.signal.aborted &&

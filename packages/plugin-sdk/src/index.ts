@@ -685,6 +685,8 @@ export function toolResultText(result: ToolResult, imagesOmitted = false) {
 }
 
 export interface ToolDefinition<A = unknown> {
+  /** Whether a tool with task-specific prerequisites can currently be used. */
+  available?(): boolean;
   description: string;
   name: string;
   permission?: {
@@ -752,7 +754,7 @@ export interface ExecBackend {
 
 export type AgentTool = Pick<
   ToolDefinition,
-  'description' | 'name' | 'schema'
+  'available' | 'description' | 'name' | 'schema'
 > & {
   run(
     args: unknown,
@@ -771,12 +773,15 @@ export interface AgentWebPolicy {
 export const webFetchToolName = 'web.fetch';
 export const webBrowseToolName = 'web.browse';
 export const webDownloadToolName = 'web.download';
+export const webHandoffToolName = 'web.handoff';
+export const webHandoffTimeoutMs = 15 * 60_000;
 
 export function isGatewayWebReader(name: string) {
   return (
     name === webFetchToolName ||
     name === webBrowseToolName ||
-    name === webDownloadToolName
+    name === webDownloadToolName ||
+    name === webHandoffToolName
   );
 }
 

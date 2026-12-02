@@ -2,7 +2,11 @@ import type { WorkspaceConfig } from '@tsugimori/config';
 import type { ToolCallStatus, ToolContext } from '@tsugimori/plugin-sdk';
 import type { Store, ToolCallRecord } from '@tsugimori/storage';
 
-import { isGatewayWebReader, splitToolResult } from '@tsugimori/plugin-sdk';
+import {
+  isGatewayWebReader,
+  splitToolResult,
+  webHandoffToolName,
+} from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
@@ -58,6 +62,7 @@ function redactToolUrls(args: unknown) {
 }
 
 function recordedResult(name: string, value: unknown, imagesOnly = false) {
+  if (name === webHandoffToolName) return;
   const { result, images } = splitToolResult(value);
   if (imagesOnly && !images.length) return;
   const normal =
@@ -213,6 +218,7 @@ export class ToolDetails {
     name: string,
     args?: unknown,
     callId?: string,
+    redactBrowserText?: (text: string) => string,
   ): ToolDetail | undefined {
     const { log, snapshot, store } = this.#deps;
     const current = snapshot();
@@ -227,14 +233,21 @@ export class ToolDetails {
     };
     const format = save(() => serializer(current, this.#deps.secrets?.()));
     if (!format) return;
-    const input = (args: unknown) =>
-      format.field(
+    const input = (args: unknown) => {
+      if (name === webHandoffToolName) {
+        const reason = (args as { reason?: unknown } | null)?.reason;
+        if (typeof reason !== 'string') return null;
+        const text = reason.trim();
+        return format.field({ reason: redactBrowserText?.(text) ?? text });
+      }
+      return format.field(
         name === 'send.image' ||
           name === 'send.audio' ||
           isGatewayWebReader(name)
           ? redactToolUrls(args)
           : args,
       );
+    };
     const resultLimit = name === 'web_search' ? 4 * 1024 : undefined;
     const seq = save(() =>
       store.createToolCall({

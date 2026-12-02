@@ -18,6 +18,7 @@ import {
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
 import { browseWebPage } from '../src/web-browse.ts';
+import { webHandoffTool } from '../src/web-handoff.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
 const otherSite = { match: 'x.com', profile: 'main' };
@@ -28,6 +29,8 @@ async function fakeProfile(t: TestContext) {
     closed = false;
     address = '';
     content = 'Page body';
+    navigations: string[] = [];
+    front = false;
     fields = new Set<string>();
     focused?: string;
     typed: string[] = [];
@@ -63,10 +66,16 @@ async function fakeProfile(t: TestContext) {
     }
 
     async goto(address: string) {
+      this.navigations.push(address);
       this.address = address;
-      return { status: () => 200 };
+      return { status: () => 200, url: () => address };
     }
 
+    async bringToFront() {
+      this.front = true;
+    }
+
+    title = async () => 'Page title';
     url = () => this.address;
     waitForLoadState = async () => {};
     evaluate = async () => ({
@@ -97,15 +106,21 @@ async function fakeProfile(t: TestContext) {
     },
   });
   let launches = 0;
-  const browser = new PersistentBrowser(directory, ':99', async () => {
-    launches++;
-    return {
-      context: context as unknown as BrowserContext,
-      errors: {
-        TimeoutError: class extends Error {},
-      } as typeof import('playwright-core').errors,
-    };
-  });
+  let ownerAccess: () => boolean = () => false;
+  const browser = new PersistentBrowser(
+    directory,
+    ':99',
+    async (_directory, _display, _signal, access) => {
+      ownerAccess = access;
+      launches++;
+      return {
+        context: context as unknown as BrowserContext,
+        errors: {
+          TimeoutError: class extends Error {},
+        } as typeof import('playwright-core').errors,
+      };
+    },
+  );
   t.after(async () => {
     await browser.close();
     await rm(directory, { recursive: true, force: true });
@@ -115,6 +130,7 @@ async function fakeProfile(t: TestContext) {
     lock: join(directory, 'owner.lock'),
     tabs,
     launches: () => launches,
+    ownerAccess: () => ownerAccess(),
     ownerTab: () => context.newPage(),
   };
 }
@@ -176,50 +192,70 @@ test('a headed browser shares one process and keeps a separate tab and site leas
   assert.equal(tabs.length, 2);
 });
 
-test('the owner lock stops an active read, reports a busy deadline, and allows reads after disconnect', async (t) => {
-  const { browser, lock, tabs } = await fakeProfile(t);
-  const active = new AbortController();
-  const timer = setTimeout(
-    () => active.abort(new Error('Owner lock did not clear')),
-    3_000,
-  );
-  t.after(() => clearTimeout(timer));
-  const started = Promise.withResolvers<void>();
-  const interrupted = Promise.withResolvers<unknown>();
-  const reading = browser.use(
-    active.signal,
-    otherSite,
-    active.signal,
-    async (page, _errors, signal) => {
-      if (tabs.length > 1) return page;
+test(
+  'the owner lock pauses an active read and retries on the same tab',
+  { timeout: 3_000 },
+  async (t) => {
+    const { browser, lock, ownerAccess, tabs } = await fakeProfile(t);
+    const active = new AbortController();
+    const started = Promise.withResolvers<unknown>();
+    const interrupted = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const reading = browser.use(
+      active.signal,
+      otherSite,
+      active.signal,
+      async (page, _errors, signal) => {
+        if (++reads > 1) return page;
+        started.resolve(page);
+        signal.addEventListener(
+          'abort',
+          () => interrupted.resolve(signal.reason),
+          { once: true },
+        );
+        return new Promise<never>(() => {});
+      },
+    );
+    const page = await started.promise;
+    await writeFile(lock, '');
+    assert.equal(ownerAccess(), true);
+    assert.match(String(await interrupted.promise), /in use by the owner/);
+    assert.equal(tabs[0]!.closed, false);
+    assert.equal(reads, 1);
+    await rm(lock);
+    assert.equal(await reading, page);
+    assert.equal(reads, 2);
+    assert.equal(tabs.length, 1);
+    assert.equal(tabs[0]!.closed, false);
+    assert.equal(ownerAccess(), false);
+  },
+);
+
+test(
+  'a read deadline under the owner lock leaves the task tab available for the next call',
+  { timeout: 3_000 },
+  async (t) => {
+    const { browser, lock, tabs } = await fakeProfile(t);
+    const task = new AbortController().signal;
+    const read = async (page: unknown) => page;
+    const page = await browser.use(task, otherSite, task, read);
+    const started = Promise.withResolvers<void>();
+    const deadline = new AbortController();
+    const pending = browser.use(task, otherSite, deadline.signal, async () => {
       started.resolve();
-      signal.addEventListener(
-        'abort',
-        () => interrupted.resolve(signal.reason),
-        { once: true },
-      );
       return new Promise<never>(() => {});
-    },
-  );
-  await started.promise;
-  await writeFile(lock, '');
-  assert.match(String(await interrupted.promise), /in use by the owner/);
-  const deadline = new AbortController();
-  const queued = browser.use(
-    new AbortController().signal,
-    otherSite,
-    deadline.signal,
-    async () => assert.fail('opened a page while the owner held the lock'),
-  );
-  const rejected = assert.rejects(queued, /in use by the owner/);
-  deadline.abort();
-  await rejected;
-  assert.equal(tabs[0]!.closed, true);
-  await rm(lock);
-  await reading;
-  assert.equal(tabs.length, 2);
-  assert.equal(tabs[1]!.closed, false);
-});
+    });
+    const rejected = assert.rejects(pending, BrowserOwnerBusy);
+    await started.promise;
+    await writeFile(lock, '');
+    deadline.abort();
+    await rejected;
+    assert.equal(tabs[0]!.closed, false);
+    await rm(lock);
+    assert.equal(await browser.use(task, otherSite, task, read), page);
+    assert.equal(tabs.length, 1);
+  },
+);
 
 test('web.browse returns the configured identity and uses the same persistent tab on repeat calls', async (t) => {
   const { browser, tabs } = await fakeProfile(t);
@@ -248,6 +284,51 @@ test('web.browse returns the configured identity and uses the same persistent ta
   await browser.closeTask(lifetime.signal);
   assert.equal(tabs[0]!.closed, true);
 });
+
+test(
+  'web.browse resumes an interrupted snapshot at the URL the owner left open',
+  { timeout: 3_000 },
+  async (t) => {
+    const f = await fakeProfile(t);
+    const signal = new AbortController().signal;
+    const task = {
+      browser: new TaskBrowserSession(signal),
+      downloads: new BrowserDownloads(signal),
+      persistent: {
+        browser: () => f.browser,
+        redactions: new Set<string>(),
+        sites: () => [{ match: '1.1.1.1', profile: 'main' }],
+        task: signal,
+      },
+    };
+    await browseWebPage('https://1.1.1.1/initial', signal, 0, task);
+    const tab = f.tabs[0]!;
+    const snapshot = tab.evaluate;
+    const reading = Promise.withResolvers<void>();
+    const paused =
+      Promise.withResolvers<Awaited<ReturnType<typeof snapshot>>>();
+    tab.evaluate = () => {
+      tab.evaluate = snapshot;
+      reading.resolve();
+      return paused.promise;
+    };
+    const url = 'https://1.1.1.1/requested';
+    const pending = browseWebPage(url, signal, 0, task);
+    await reading.promise;
+    await writeFile(f.lock, '');
+    assert.equal(f.ownerAccess(), true);
+    tab.navigate('https://1.1.1.1/owner');
+    tab.content = 'The owner changed the page';
+    await rm(f.lock);
+    const result = await pending;
+    paused.resolve(await snapshot());
+    assert.equal(result.url, 'https://1.1.1.1/owner');
+    assert.equal(result.status, null);
+    assert.match(result.content, /The owner changed the page/);
+    assert.deepEqual(tab.navigations, ['https://1.1.1.1/initial', url]);
+    assert.equal(f.tabs.length, 1);
+  },
+);
 
 test('task pages reject internal URLs and keep owner extension pages out of task lookup', async (t) => {
   const f = await fakeProfile(t);
@@ -344,7 +425,156 @@ test('credential entry checks the current origin, hides passwords in reads, and 
     ),
     BrowserOwnerBusy,
   );
-  assert.equal(tab.closed, true);
+  assert.equal(tab.closed, false);
   await rm(f.lock);
-  assert.equal(await sdk.current(), undefined);
+  assert.deepEqual(await sdk.current(), { origin, site: '1.1.1.1' });
 });
+
+test(
+  'an owner takeover during credential submission leaves the tab open and never retries',
+  { timeout: 3_000 },
+  async (t) => {
+    const f = await fakeProfile(t);
+    const task = new AbortController().signal;
+    const origin = 'https://threads.com';
+    await f.browser.use(task, serialSite, task, (page) => page.goto(origin));
+    const tab = f.tabs[0]!;
+    tab.fields.add('username');
+    const sdk = browserCredentials(
+      {
+        browser: () => f.browser,
+        redactions: new Set(),
+        sites: () => [serialSite],
+        task,
+      },
+      task,
+      () => {},
+    );
+    assert.ok(sdk);
+    const submitted = Promise.withResolvers<void>();
+    const press = tab.keyboard.press;
+    tab.keyboard.press = async (key) => {
+      await press(key);
+      if (key === 'Enter') {
+        await writeFile(f.lock, '');
+        assert.equal(f.ownerAccess(), true);
+        submitted.resolve();
+      }
+    };
+    const reading = sdk.fillCredentials(
+      { username: 'a' },
+      { origin, submit: true },
+    );
+    const rejected = assert.rejects(reading, {
+      message:
+        'The owner took over the browser during sign-in. Check the page and call again.',
+    });
+    await submitted.promise;
+    await rejected;
+    assert.equal(tab.closed, false);
+    await rm(f.lock);
+    assert.deepEqual(await sdk.current(), { origin, site: 'threads.com' });
+    assert.deepEqual(tab.typed, ['a']);
+    assert.deepEqual(tab.pressed, ['ControlOrMeta+A', 'Backspace', 'Enter']);
+    assert.equal(f.tabs.length, 1);
+  },
+);
+
+test('web.handoff enforces its prerequisites and reason length', async (t) => {
+  const f = await fakeProfile(t);
+  const task = new AbortController().signal;
+  const options = {
+    locale: () => 'en' as const,
+    notify: async () => assert.fail('sent a handoff message'),
+    persistent: {
+      browser: () => f.browser,
+      redactions: new Set<string>(),
+      sites: () => [serialSite],
+      task,
+    },
+    redact: (text: string) => text,
+  };
+  assert.equal(
+    webHandoffTool({ ...options, controlUrl: () => undefined }),
+    undefined,
+  );
+  const tool = webHandoffTool({
+    ...options,
+    controlUrl: () => 'https://browser.example.com',
+  });
+  assert.ok(tool);
+  const context = {
+    chat: { adapterId: 'fake', chatId: 'room' },
+    principal: { adapterId: 'fake', userId: 'owner' },
+    signal: task,
+    taskId: 'test',
+  };
+  assert.throws(
+    () => tool.run({ reason: 'CAPTCHA' }, context),
+    /Open a persistent browser tab/,
+  );
+  for (const reason of ['   ', 'a'.repeat(201)])
+    assert.throws(() => tool.run({ reason }, context), /1–200 characters/);
+  assert.equal(f.tabs.length, 0);
+});
+
+test(
+  'browser handoff waits for release, including when the owner closes the tab',
+  { timeout: 3_000 },
+  async (t) => {
+    const f = await fakeProfile(t);
+    const task = new AbortController().signal;
+    await f.browser.use(task, serialSite, task, (page) =>
+      page.goto('https://threads.com'),
+    );
+    const tab = f.tabs[0]!;
+    const returned = await f.browser.handoff(task, task, async () => {
+      assert.equal(tab.front, true);
+      await writeFile(f.lock, '');
+      assert.equal(f.ownerAccess(), true);
+      await tab.close();
+      await rm(f.lock);
+    });
+    assert.deepEqual(returned, { returned: true, tabClosed: true });
+    assert.equal(f.browser.hasTab(task), false);
+    await f.browser.use(task, serialSite, task, (page) =>
+      page.goto('https://threads.com'),
+    );
+    assert.equal(f.tabs.length, 2);
+  },
+);
+
+test(
+  'browser handoff has distinct takeover and release timeouts and honors task cancellation',
+  { timeout: 3_000 },
+  async (t) => {
+    const f = await fakeProfile(t);
+    const task = new AbortController();
+    await f.browser.use(task.signal, serialSite, task.signal, (page) =>
+      page.goto('https://threads.com'),
+    );
+    await assert.rejects(
+      f.browser.handoff(task.signal, task.signal, async () => {}, 30),
+      { message: 'The owner did not take over within 15 minutes' },
+    );
+    await assert.rejects(
+      f.browser.handoff(
+        task.signal,
+        task.signal,
+        () => writeFile(f.lock, ''),
+        40,
+      ),
+      { message: 'The owner still has the browser after 15 minutes' },
+    );
+    await rm(f.lock);
+    const abort = new Error('task cancelled');
+    await assert.rejects(
+      f.browser.handoff(task.signal, new AbortController().signal, async () =>
+        task.abort(abort),
+      ),
+      abort,
+    );
+    await f.browser.closeTask(task.signal);
+    assert.equal(f.tabs[0]!.closed, true);
+  },
+);

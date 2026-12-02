@@ -101,6 +101,24 @@ test('validates and normalizes logged-in browser sites', () => {
   );
 });
 
+test('validates the browser control viewer URL', () => {
+  const settings = (controlUrl: unknown) =>
+    parseConfig(JSON.stringify({ browser: { display: ':99', controlUrl } }))
+      .browser;
+  assert.equal(
+    settings('https://browser.example.com/control')?.controlUrl,
+    'https://browser.example.com/control',
+  );
+  for (const url of [
+    'http://browser.example.com',
+    'https://user:password@browser.example.com',
+    'https://browser.example.com/?token=secret',
+    'https://browser.example.com/#fragment',
+    null,
+  ])
+    assert.throws(() => settings(url), /\/browser\/controlUrl/);
+});
+
 test('validates public webhook base URLs and maps legacy configurations to manual', () => {
   const workspace = (publicBaseUrl: unknown) =>
     parseConfig(JSON.stringify({ webhooks: { publicBaseUrl } }));

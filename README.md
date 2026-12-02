@@ -134,11 +134,12 @@ Install the Chromium system libraries from the same directory with `sudo runtime
 
 #### Logged-in browsing
 
-Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anonymous browsers. Set `display` to the local X display provisioned for the gateway. If the display uses X authentication, give the gateway service user access to it and set `XAUTHORITY` in the service environment. The service user needs the full Chromium build in its Playwright cache, which it can install with `runtime/bin/node app/node_modules/playwright-core/cli.js install chromium --no-shell`.
+Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anonymous browsers. Set `display` to the local X display provisioned for the gateway. If the display uses X authentication, give the gateway service user access to it and set `XAUTHORITY` in the service environment. The browser window fills a 1920×1080 display, so run the display at that size (for example `Xvfb :99 -screen 0 1920x1080x24`) and lock the viewers to it (Selkies `--manual-width 1920 --manual-height 1080`) so they keep the aspect ratio. The service user needs the full Chromium build in its Playwright cache, which it can install with `runtime/bin/node app/node_modules/playwright-core/cli.js install chromium --no-shell`.
 
 ```json
 {
   "browser": {
+    "controlUrl": "https://browser.example.com",
     "display": ":99",
     "sites": [{ "match": "threads.com", "profile": "main", "concurrent": true }]
   }
@@ -147,7 +148,11 @@ Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anony
 
 Each `match` is a domain name that covers the domain and its subdomains. The most specific match wins. All entries share one named profile, and `web.browse` reports the profile name or `anonymous` in `identity`. Each task reuses its own tab for matching calls and closes it at task end. `concurrent` defaults to `true`. Set it to `false` to hold that site for one task at a time until the task ends.
 
-The browser stores its profile in `runtime/browser/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). Owner access connects to the configured display. Configure the remote viewer's connect and disconnect hooks (for example Selkies `--run-after-connect` and `--run-after-disconnect`) to create `runtime/browser/owner.lock` when the owner connects and remove it on disconnect. If multiple connections are possible, keep the file until the last one disconnects. While the owner is connected, the browser accepts downloads, so Chrome Web Store extensions install. The gateway cancels downloads that start while the lock is absent. The gateway closes its task tabs when the owner takes over. Matching calls wait until the owner disconnects and reopen their tabs as needed. If the lock remains at the 40-second deadline, `web.browse` reports that the browser is in use by the owner.
+The browser stores its profile in `runtime/browser/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). The read-only viewer shows the display without creating `runtime/browser/owner.lock`. Configure the control viewer's connect and disconnect hooks (for example Selkies `--run-after-connect` and `--run-after-disconnect`) to create that file when the owner connects and remove it on disconnect. If multiple connections are possible, keep the file until the last one disconnects. While the owner holds the lock, the browser accepts downloads, so Chrome Web Store extensions install. The gateway cancels downloads that start while the lock is absent.
+
+The gateway keeps task tabs open while the owner has control. Interrupted reads wait for release and resume on the same tab within their original deadline. If the owner keeps control past the 40-second deadline, `web.browse` reports that the browser is in use and the next call can reuse the tab. An interrupted sign-in stops so the agent can check the page before trying again.
+
+Set `controlUrl` to the control viewer's HTTPS URL to enable `web.handoff` for tasks with an open persistent tab. The tool brings the tab to the front and sends the reason and viewer link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA, a 2FA code, or consent that requires the owner. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
 
 #### Bitwarden
 

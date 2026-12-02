@@ -1,6 +1,6 @@
 import type { BrowserSite } from '@tsugimori/config';
 import type { ToolDefinition } from '@tsugimori/plugin-sdk';
-import type { BrowserContext, Page } from 'playwright-core';
+import type { BrowserContext, Page, Response } from 'playwright-core';
 
 import { ToolFailure, webBrowseToolName } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -89,6 +89,12 @@ async function pageSnapshot(page: Page, site?: BrowserPostResult['site']) {
 }
 
 type PageSnapshot = Awaited<ReturnType<typeof pageSnapshot>>;
+
+interface BrowseNavigation {
+  page: Page;
+  response?: Promise<Response | null>;
+  url: string;
+}
 
 function replyVisibility(posts: BrowserPostResult, loginRequired: boolean) {
   if (!posts.post) return 'unknown';
@@ -191,23 +197,38 @@ async function readPage(
   readSignal: AbortSignal,
   identity: string,
   options?: {
+    navigation?: BrowseNavigation;
     onSnapshot?: (snapshot: PageSnapshot) => void;
     secrets?: ReadonlySet<string>;
   },
 ) {
-  const initialTarget = browserPostTarget(source);
+  const navigation = options?.navigation;
+  const resuming =
+    navigation &&
+    (navigation.response !== undefined || navigation.url !== page.url());
+  const initialTarget = resuming ? undefined : browserPostTarget(source);
   let status: number | null = null;
+  let responseUrl: string | undefined;
   try {
-    const response = await page.goto(source.href, {
-      timeout: navigationTimeout,
-      waitUntil: 'commit',
-    });
+    let pending = navigation?.response;
+    if (!resuming) {
+      readSignal.throwIfAborted();
+      pending = page.goto(source.href, {
+        timeout: navigationTimeout,
+        waitUntil: 'commit',
+      });
+      if (navigation) navigation.response = pending;
+    }
+    const response = await pending;
+    readSignal.throwIfAborted();
     status = response?.status() ?? null;
+    if (resuming) responseUrl = response?.url();
     await page
       .waitForLoadState('domcontentloaded', { timeout: 6_000 })
       .catch((error) => {
         if (!(error instanceof errors.TimeoutError)) throw error;
       });
+    readSignal.throwIfAborted();
     // Post pages load replies after the document, so give them time to settle.
     if (initialTarget)
       await page
@@ -216,13 +237,16 @@ async function readPage(
           if (!(error instanceof errors.TimeoutError)) throw error;
         });
   } catch (error) {
+    readSignal.throwIfAborted();
     // A public X embed can still be available when the status page fails.
-    if (initialTarget?.site !== 'x') throw error;
+    if (!resuming && initialTarget?.site !== 'x') throw error;
   }
+  readSignal.throwIfAborted();
   if (status !== null) await delay(wait, undefined, { signal: readSignal });
-  const url =
-    status === null ? source : parsePublicWebUrl(page.url(), browserPageKind);
-  const loadedTarget = status === null ? undefined : browserPostTarget(url);
+  const loaded = resuming || status !== null;
+  const url = loaded ? parsePublicWebUrl(page.url(), browserPageKind) : source;
+  if (resuming && responseUrl !== url.href) status = null;
+  const loadedTarget = loaded ? browserPostTarget(url) : undefined;
   const target =
     initialTarget?.site === 'threads'
       ? initialTarget
@@ -231,16 +255,16 @@ async function readPage(
     loadedTarget &&
     loadedTarget.site === target?.site &&
     loadedTarget.id === target.id;
-  const snapshot =
-    status === null
-      ? {
-          content: '',
-          replyLoginRequired: false,
-          scripts: [],
-          title: '',
-          truncated: false,
-        }
-      : await pageSnapshot(page, postPage ? target?.site : undefined);
+  const snapshot = loaded
+    ? await pageSnapshot(page, postPage ? target?.site : undefined)
+    : {
+        content: '',
+        replyLoginRequired: false,
+        scripts: [],
+        title: '',
+        truncated: false,
+      };
+  readSignal.throwIfAborted();
   options?.onSnapshot?.(snapshot);
   if (target?.site === 'threads') {
     return formatBrowseResult(
@@ -256,6 +280,7 @@ async function readPage(
     const rendered = postPage
       ? await extractRenderedXPost(page, target.id)
       : undefined;
+    readSignal.throwIfAborted();
     const embedded = extractEmbeddedXPosts(snapshot.scripts, target.id);
     const pagePost = rendered ?? embedded.post;
     const post = pagePost ?? (await readSyndicatedXPost(target.id, readSignal));
@@ -391,7 +416,7 @@ export interface BrowseTask {
   };
 }
 
-function browserRedactor(secrets: ReadonlySet<string> | undefined) {
+export function browserRedactor(secrets: ReadonlySet<string> | undefined) {
   if (!secrets?.size) return (text: string) => text;
   const variants = new Set<string>();
   for (const value of secrets) {
@@ -430,12 +455,15 @@ export async function browseWebPage(
     if (persistent && site) {
       const profile = persistent.browser();
       if (!profile) throw new ToolFailure('Headed Chromium is unavailable');
+      let navigation: BrowseNavigation | undefined;
       return await profile.use(
         persistent.task,
         site,
         signal,
         async (page, errors, operation) => {
-          await resolvePublicWebAddress(url, browserPageKind, operation);
+          if (navigation?.page !== page) navigation = { page, url: page.url() };
+          if (!navigation.response && navigation.url === page.url())
+            await resolvePublicWebAddress(url, browserPageKind, operation);
           operation.throwIfAborted();
           try {
             return await readPage(
@@ -446,6 +474,7 @@ export async function browseWebPage(
               operation,
               site.profile,
               {
+                navigation,
                 secrets: persistent.redactions,
               },
             );
@@ -483,7 +512,10 @@ export async function browseWebPage(
   }
 }
 
-export function webBrowseTool(task?: BrowseTask): ToolDefinition {
+export function webBrowseTool(
+  task?: BrowseTask,
+  handoff?: Pick<ToolDefinition, 'available' | 'name'>,
+): ToolDefinition {
   return {
     name: webBrowseToolName,
     description:
@@ -503,9 +535,12 @@ export function webBrowseTool(task?: BrowseTask): ToolDefinition {
       required: ['url'],
       additionalProperties: false,
     },
-    run: (args, { signal }) => {
+    run: async (args, { signal }) => {
       const { url, wait } = args as { url: string; wait?: number };
-      return browseWebPage(url, signal, wait, task);
+      const result = await browseWebPage(url, signal, wait, task);
+      return result.identity !== 'anonymous' && handoff?.available?.()
+        ? { ...result, handoffTool: handoff.name }
+        : result;
     },
   };
 }

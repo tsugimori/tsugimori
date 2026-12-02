@@ -33,6 +33,8 @@ import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import dns from 'node:dns/promises';
+import { EventEmitter } from 'node:events';
 import {
   mkdir,
   mkdtemp,
@@ -42,6 +44,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -67,6 +70,10 @@ import {
   shouldTrigger,
 } from '../src/index.ts';
 import { OutboundRate } from '../src/outbound-rate.ts';
+import {
+  BrowserOwnerBusy,
+  PersistentBrowser,
+} from '../src/persistent-browser.ts';
 
 const adapterId = 'fake:main';
 const chat = { adapterId, chatId: 'room' };
@@ -165,6 +172,7 @@ async function fixture(
     agentOptions?: Config['agents'][number]['options'];
     agentSettings?(id: string): AgentConnector['settings'];
     beforeStart?(store: SqliteStore): void;
+    browser?: Config['browser'];
     compact?: AgentConnector['compact'];
     context?: Config['context'];
     credentials?: Record<string, string>;
@@ -194,7 +202,9 @@ async function fixture(
     webImageNetwork?: WebImageNetwork;
   } = {},
 ) {
-  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-gateway-'));
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-gateway-'));
+  const workspace = options.browser ? join(directory, 'ws') : directory;
+  if (options.browser) await mkdir(workspace);
   const path = join(workspace, 'tsugimori.json');
   const dbPath = options.durable ? join(workspace, 'gateway.db') : ':memory:';
   const store = new SqliteStore(dbPath);
@@ -291,6 +301,7 @@ async function fixture(
     locale,
     web: fixtureWeb,
     agentOptions,
+    browser,
     stickers: stickerSettings,
   } = options;
   const exec = options.plugins?.some((plugin) => plugin.execBackends?.length)
@@ -337,6 +348,7 @@ async function fixture(
         defaultAgent: 'test',
         context: options.context ?? contextSettings,
         exec,
+        browser,
         locale,
         web: fixtureWeb,
         stickers: stickerSettings,
@@ -349,7 +361,7 @@ async function fixture(
       await gateway.stop();
     } finally {
       store.close();
-      await rm(workspace, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
   await configure(enableAgent);
@@ -8496,6 +8508,146 @@ test('web.download returns prepared PNGs and records image metadata without the 
   assert.ok(!diagnostics.includes(imageData));
   assert.ok(!diagnostics.includes('private-value'));
 });
+
+test(
+  'web.handoff sends one localized plain reply and records only the redacted reason',
+  { timeout: 5_000 },
+  async (t) => {
+    const controlUrl = 'https://browser.example.com/control_path';
+    const site = { match: 'example.test', profile: 'main' };
+    const initial = 'https://example.test/captcha';
+    const returned = 'https://example.test/account';
+    const lookup = t.mock.method(dns, 'lookup', async () => [
+      { address: '1.1.1.1', family: 4 },
+    ]);
+    syncBuiltinESMExports();
+    t.after(() => {
+      lookup.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const browserConfig = { controlUrl, display: ':99', sites: [site] };
+    for (const locale of ['en', 'zh-TW'] as const) {
+      await t.test(locale, async (t) => {
+        let address = '';
+        let front = false;
+        const page = Object.assign(new EventEmitter(), {
+          bringToFront: async () => {
+            front = true;
+          },
+          close: async () => {
+            page.emit('close');
+          },
+          evaluate: async () => ({
+            content: 'Page body',
+            scripts: [],
+            title: '',
+            truncated: false,
+          }),
+          goto: async (url: string) => {
+            address = url;
+            return { status: () => 200 };
+          },
+          title: async () => 'Owner page title',
+          url: () => address,
+          waitForLoadState: async () => {},
+        });
+        const browsers: PersistentBrowser[] = [];
+        t.mock.method(
+          PersistentBrowser.prototype,
+          'start',
+          async function (this: PersistentBrowser) {
+            browsers.push(this);
+            return { context: { newPage: async () => page } };
+          },
+        );
+        const f = await fixture(
+          t,
+          async function* (request) {
+            const handoff = request.tools.find(
+              ({ name }) => name === 'web.handoff',
+            );
+            assert.equal(handoff?.available?.(), false);
+            const result = await request.tools
+              .find(({ name }) => name === 'web.browse')!
+              .run({ url: initial, wait: 0 });
+            assert.equal(
+              (result as { handoffTool?: string }).handoffTool,
+              'web.handoff',
+            );
+            assert.equal(handoff?.available?.(), true);
+            assert.deepEqual(
+              await handoff!.run({
+                reason: '  CAPTCHA token=fixture-secret  ',
+              }),
+              {
+                returned: true,
+                title: 'Owner page title',
+                url: returned,
+              },
+            );
+            yield { type: 'text.final', text: 'Done' };
+          },
+          true,
+          { browser: browserConfig, locale, outboundPush: 'metered' },
+        );
+        const notices = Promise.withResolvers<OutboundMessage>();
+        const send = f.platform.platform.send;
+        f.platform.platform.send = async (message, options) => {
+          const result = await send(message, options);
+          if (message.text.includes(controlUrl)) notices.resolve(message);
+          return result;
+        };
+        await f.platform.emit(
+          inbound('source', 'Check the page', { threadId: '7' }),
+        );
+        const notice = await notices.promise;
+        assert.equal(front, true);
+        assert.equal(notice.format, undefined);
+        assert.equal(notice.chatId, 'room');
+        assert.equal(notice.threadId, '7');
+        assert.equal(notice.replyTo, 'source');
+        const prefix =
+          locale === 'en'
+            ? 'I need you to take over the browser: '
+            : '需要你接手瀏覽器：';
+        assert.equal(
+          notice.text,
+          `${prefix}CAPTCHA token=[redacted]\n${controlUrl}`,
+        );
+
+        const directory = join(dirname(f.path), '..', 'runtime', 'browser');
+        const lock = join(directory, 'owner.lock');
+        await mkdir(directory, { recursive: true });
+        await writeFile(lock, '');
+        await assert.rejects(
+          browsers[0]!.use(
+            new AbortController().signal,
+            site,
+            AbortSignal.timeout(20),
+            async () => assert.fail('opened a tab under the owner lock'),
+          ),
+          BrowserOwnerBusy,
+        );
+        address = returned;
+        await rm(lock);
+        await f.gateway.idle();
+        assert.deepEqual(
+          f.platform.sent.map(({ text }) => text),
+          [notice.text, 'Done'],
+        );
+        const [task] = f.store.listChatTasks({ adapterId, chatId: 'room_7' });
+        const call = f.store
+          .taskToolCalls([task!.id])
+          .find(({ name }) => name === 'web.handoff');
+        assert.equal(call?.status, 'ok');
+        assert.deepEqual(JSON.parse(call.args!), {
+          reason: 'CAPTCHA token=[redacted]',
+        });
+        assert.equal(call.result, null);
+      });
+    }
+  },
+);
 
 test('disabled tool details keep names in trace and skip argument and result storage', async (t) => {
   const f = await fixture(
