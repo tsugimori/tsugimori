@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import type { PublicWebNetwork } from '../src/public-web.ts';
 
 import { fetchWebPage } from '../src/web-fetch.ts';
+import { connectWebSocket } from './fixtures/public-web.ts';
 
 const url = 'https://public.example.test/';
 const signal = new AbortController().signal;
@@ -18,7 +19,11 @@ function response(body: string, contentType: string) {
 }
 
 function network(reply: ReturnType<typeof response>): PublicWebNetwork {
-  return { resolve: async () => [address], connect: async () => reply };
+  return {
+    connect: connectWebSocket,
+    resolve: async () => [address],
+    request: async () => reply,
+  };
 }
 
 test('web.fetch renders HTML as untrusted text and returns final response metadata', async () => {
@@ -29,9 +34,10 @@ test('web.fetch renders HTML as untrusted text and returns final response metada
     'text/html; charset=utf-8',
   );
   const result = await fetchWebPage(url, signal, {
+    connect: connectWebSocket,
     resolve: async () => [address],
-    async connect(target, checked) {
-      assert.equal(checked, address);
+    async request(target, { remoteAddress }) {
+      assert.equal(remoteAddress, address);
       return target.pathname === '/article'
         ? page
         : Object.assign(Readable.from([]), {
@@ -116,9 +122,10 @@ test('web.fetch rejects a redirect whose DNS includes a private address', async 
   let connections = 0;
   await assert.rejects(
     fetchWebPage(url, signal, {
+      connect: connectWebSocket,
       resolve: async (host) =>
         host === 'internal.example.test' ? [address, '100.64.1.1'] : [address],
-      async connect() {
+      async request() {
         connections++;
         return Object.assign(Readable.from([]), {
           statusCode: 302,

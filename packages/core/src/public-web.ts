@@ -1,10 +1,11 @@
 import type { IncomingMessage } from 'node:http';
+import type { Socket } from 'node:net';
 
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { lookup } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import { BlockList, isIP } from 'node:net';
+import { BlockList, connect, isIP } from 'node:net';
+import { connect as connectTls } from 'node:tls';
 
 import { untilAborted } from './abort.ts';
 
@@ -59,14 +60,13 @@ export interface WebResponse extends AsyncIterable<Uint8Array> {
 }
 
 export interface PublicWebNetwork {
-  connect(
+  connect: (options: { host: string; port: number }) => Socket;
+  request(
     url: URL,
-    address: string,
+    socket: Socket,
     options: {
       accept: string;
       headers?: Readonly<Record<string, string>>;
-      /** Called after TCP connect for HTTP, or after the TLS handshake for HTTPS. */
-      onConnected: () => void;
       signal: AbortSignal;
     },
   ): Promise<WebResponse>;
@@ -114,24 +114,49 @@ export async function resolvePublicWebAddresses(
   return [first, ...rest] as const;
 }
 
+const tlsHandshakeTimeoutMs = 10_000;
+
+function connectionTimeout() {
+  return Object.assign(new Error('Connection timed out'), {
+    code: 'ETIMEDOUT',
+  });
+}
+
+function webPort(url: URL) {
+  return Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+}
+
 const publicWebNetwork: PublicWebNetwork = {
+  connect: (options) => connect(options),
   async resolve(host) {
     return (await lookup(host, { all: true })).map(({ address }) => address);
   },
-  connect(url, address, { accept, headers, onConnected, signal }) {
-    const secure = url.protocol === 'https:';
-    const request = secure ? httpsRequest : httpRequest;
+  request(url, socket, { accept, headers, signal }) {
     const host = hostname(url);
     return new Promise((resolve, reject) => {
-      // The socket uses the checked IP. HTTP Host and TLS identity use the URL.
-      const outgoing = request(
+      const outgoing = httpRequest(
         {
-          agent: false,
-          hostname: address,
-          port: url.port || undefined,
+          // The connected socket pins the IP. HTTP Host and TLS identity use the URL.
+          createConnection: () => {
+            if (url.protocol === 'http:') return socket;
+            const tls = connectTls({
+              socket,
+              host,
+              servername: isIP(host) ? undefined : host,
+              rejectUnauthorized: true,
+            });
+            const timer = setTimeout(
+              () => tls.destroy(connectionTimeout()),
+              tlsHandshakeTimeoutMs,
+            );
+            const clear = () => clearTimeout(timer);
+            tls.once('secureConnect', clear);
+            tls.once('close', clear);
+            return tls;
+          },
+          hostname: host,
+          port: webPort(url),
           path: url.pathname + url.search,
-          servername: isIP(host) ? '' : host,
-          rejectUnauthorized: true,
           signal,
           headers: {
             Host: url.host,
@@ -143,9 +168,6 @@ const publicWebNetwork: PublicWebNetwork = {
         },
         resolve,
       );
-      outgoing.once('socket', (socket) => {
-        socket.once(secure ? 'secureConnect' : 'connect', onConnected);
-      });
       outgoing.once('error', reject);
       outgoing.end();
     });
@@ -172,12 +194,101 @@ function* alternateAddressFamilies([first, ...rest]: readonly [
 // Some network paths drop individual flows, so a later attempt to the same
 // address can succeed on a new source port.
 const connectRounds = 3;
+const minConnectAttempts = 6;
+const connectAttemptDelayMs = 250;
+const connectBudgetMs = 10_000;
 
 export function* connectAttemptOrder(
   addresses: readonly [string, ...string[]],
 ) {
-  for (let round = 0; round < connectRounds; round++)
-    yield* alternateAddressFamilies(addresses);
+  const order = [...alternateAddressFamilies(addresses)];
+  const count = Math.max(minConnectAttempts, order.length * connectRounds);
+  for (let i = 0; i < count; i++) yield order[i % order.length]!;
+}
+
+export function connectPublicSocket(
+  addresses: readonly [string, ...string[]],
+  port: number,
+  signal: AbortSignal,
+  dial: PublicWebNetwork['connect'],
+) {
+  const attempts = connectAttemptOrder(addresses);
+  return new Promise<Socket>((resolve, reject) => {
+    signal.throwIfAborted();
+    const pending = new Set<Socket>();
+    let stagger: ReturnType<typeof setTimeout> | undefined;
+    let lastError: unknown;
+    let timedOut = false;
+    let next = attempts.next();
+
+    const finish = () => {
+      clearTimeout(budget);
+      clearTimeout(stagger);
+      signal.removeEventListener('abort', abort);
+      for (const socket of pending) socket.destroy();
+      pending.clear();
+    };
+    const fail = (error: unknown) => {
+      finish();
+      reject(error);
+    };
+    const abort = () => fail(signal.reason);
+    const budget = setTimeout(() => fail(connectionTimeout()), connectBudgetMs);
+
+    const recordFailure = (error: unknown) => {
+      lastError = error;
+      timedOut ||= errorCode(error) === 'ETIMEDOUT';
+    };
+    const startNext = () => {
+      clearTimeout(stagger);
+      while (!next.done && !signal.aborted) {
+        const host = next.value;
+        next = attempts.next();
+        let socket: Socket;
+        try {
+          socket = dial({ host, port });
+        } catch (error) {
+          recordFailure(error);
+          continue;
+        }
+        const onConnect = () => {
+          if (!pending.delete(socket)) return;
+          finish();
+          resolve(socket);
+        };
+        const onFailure = (error?: Error) => {
+          if (!pending.delete(socket)) return;
+          recordFailure(
+            error ??
+              Object.assign(new Error('Connection closed'), {
+                code: 'ECONNRESET',
+              }),
+          );
+          socket.destroy();
+          startNext();
+        };
+        // Keep the error listener through close, including on discarded sockets.
+        socket.on('error', onFailure);
+        socket.once('close', () => {
+          socket.off('connect', onConnect);
+          socket.off('error', onFailure);
+          onFailure();
+        });
+        if (signal.aborted) {
+          socket.destroy();
+          return;
+        }
+        pending.add(socket);
+        socket.once('connect', onConnect);
+        if (!next.done) stagger = setTimeout(startNext, connectAttemptDelayMs);
+        return;
+      }
+      if (!signal.aborted && pending.size === 0)
+        fail(timedOut ? connectionTimeout() : lastError);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    startNext();
+  });
 }
 
 const connectionErrors = new Set([
@@ -187,50 +298,51 @@ const connectionErrors = new Set([
   'ENETUNREACH',
 ]);
 
+function errorCode(error: unknown) {
+  return error instanceof Error && 'code' in error ? error.code : undefined;
+}
+
 async function connectPublicWeb(
   url: URL,
   addresses: readonly [string, ...string[]],
   io: PublicWebNetwork,
   {
     accept,
-    connectTimeoutMs,
     headers,
     kind,
     signal,
   }: {
     accept: string;
-    connectTimeoutMs: number;
     headers?: Readonly<Record<string, string>>;
     kind: string;
     signal: AbortSignal;
   },
 ) {
-  let failure: ToolFailure | undefined;
-  for (const address of connectAttemptOrder(addresses)) {
+  let socket: Socket | undefined;
+  try {
+    socket = await connectPublicSocket(
+      addresses,
+      webPort(url),
+      signal,
+      io.connect.bind(io),
+    );
     signal.throwIfAborted();
-    const attempt = new AbortController();
-    const timer = setTimeout(() => attempt.abort(), connectTimeoutMs);
-    const onConnected = () => clearTimeout(timer);
-    try {
-      return await io.connect(url, address, {
-        accept,
-        headers,
-        onConnected,
-        signal: AbortSignal.any([signal, attempt.signal]),
-      });
-    } catch (error) {
-      signal.throwIfAborted();
-      const code = error instanceof Error && 'code' in error && error.code;
-      if (attempt.signal.aborted || code === 'ETIMEDOUT')
-        failure = new ToolFailure(`${kind} download timed out`);
-      else if (typeof code === 'string' && connectionErrors.has(code))
-        failure = new ToolFailure(`${kind} download failed (${code})`);
-      else throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    if (socket.destroyed) throw new Error('Connection closed');
+    const response = await io.request(url, socket, { accept, headers, signal });
+    return { response, socket };
+  } catch (error) {
+    socket?.destroy();
+    throw publicWebConnectionFailure(error, kind);
   }
-  throw failure;
+}
+
+function publicWebConnectionFailure(error: unknown, kind: string) {
+  const code = errorCode(error);
+  if (code === 'ETIMEDOUT')
+    return new ToolFailure(`${kind} download timed out`);
+  if (typeof code === 'string' && connectionErrors.has(code))
+    return new ToolFailure(`${kind} download failed (${code})`);
+  return error;
 }
 
 const redirects = new Set([301, 302, 303, 307, 308]);
@@ -244,11 +356,9 @@ export async function requestPublicWeb<T>(
     source,
     httpsOnly,
     timeoutMs,
-    connectTimeoutMs = 5_000,
     io = publicWebNetwork,
   }: {
     accept: string;
-    connectTimeoutMs?: number;
     headers?: (url: URL) => Readonly<Record<string, string>>;
     httpsOnly?: boolean;
     io?: PublicWebNetwork;
@@ -273,13 +383,17 @@ export async function requestPublicWeb<T>(
           signal,
           io.resolve.bind(io),
         );
-        const response = await connectPublicWeb(url, addresses, io, {
-          accept,
-          connectTimeoutMs,
-          headers: headers?.(url),
-          kind,
-          signal,
-        });
+        const { response, socket } = await connectPublicWeb(
+          url,
+          addresses,
+          io,
+          {
+            accept,
+            headers: headers?.(url),
+            kind,
+            signal,
+          },
+        );
         try {
           signal.throwIfAborted();
           const status = response.statusCode ?? 0;
@@ -297,6 +411,7 @@ export async function requestPublicWeb<T>(
           return await consume(response, url, status);
         } finally {
           response.destroy();
+          socket.destroy();
         }
       }
     });

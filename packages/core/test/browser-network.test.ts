@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import { startBrowserProxy } from '../src/browser-network.ts';
 
@@ -41,7 +42,7 @@ async function listen(t: TestContext, server: net.Server) {
   return address.port;
 }
 
-async function proxyRequest(t: TestContext, request: string, owner = false) {
+async function proxyClient(t: TestContext, request: string, owner = false) {
   const proxy = await startBrowserProxy(
     new AbortController().signal,
     owner ? () => true : undefined,
@@ -54,7 +55,11 @@ async function proxyRequest(t: TestContext, request: string, owner = false) {
   });
   t.after(() => void client.destroy());
   client.once('connect', () => client.write(request));
-  return text(client);
+  return client;
+}
+
+async function proxyRequest(t: TestContext, request: string, owner = false) {
+  return text(await proxyClient(t, request, owner));
 }
 
 function refuse(socket: net.Socket) {
@@ -66,12 +71,12 @@ function refuse(socket: net.Socket) {
   return socket;
 }
 
-for (const outcome of ['timeout', 'refusal', 'all fail'] as const) {
+for (const outcome of ['stagger', 'refusal', 'all fail'] as const) {
   test(
-    `browser proxy CONNECT address fallback after ${outcome}`,
+    `browser proxy CONNECT races TCP attempts on ${outcome}`,
     { timeout: 3_000 },
     async (t) => {
-      if (outcome === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+      t.mock.timers.enable({ apis: ['setTimeout'] });
       const port = await listen(
         t,
         net.createServer((socket) =>
@@ -81,28 +86,37 @@ for (const outcome of ['timeout', 'refusal', 'all fail'] as const) {
       const attempted: (string | undefined)[] = [];
       const started = Promise.withResolvers<void>();
       const first = new net.Socket();
+      const second = new net.Socket();
       mockUpstream(t, ({ host, port }) => {
         attempted.push(host);
         if (attempted.length === 1) {
           started.resolve();
-          return outcome === 'timeout' ? first : refuse(first);
+          return outcome === 'stagger' ? first : refuse(first);
         }
-        if (attempted.length === 2) assert.ok(first.destroyed);
+        if (host === ipv4 && outcome === 'stagger') return second;
         if (host === ipv4 && outcome !== 'all fail')
           return new net.Socket().connect({ host: '127.0.0.1', port });
         return refuse(new net.Socket());
       });
       const authority = `${host}:${port}`;
-      const response = proxyRequest(
+      const client = await proxyClient(
         t,
         `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\nping`,
       );
-      if (outcome === 'timeout') {
+      const response = text(client);
+      if (outcome === 'stagger') {
+        let received = '';
+        client.on('data', (chunk) => (received += chunk.toString()));
         await started.promise;
-        t.mock.timers.tick(4_999);
+        t.mock.timers.tick(249);
         assert.deepEqual(attempted, [ipv6]);
         assert.equal(first.destroyed, false);
         t.mock.timers.tick(1);
+        assert.deepEqual(attempted, [ipv6, ipv4]);
+        await setImmediate();
+        assert.equal(received, '');
+        assert.equal(first.destroyed, false);
+        second.connect({ host: '127.0.0.1', port });
       }
       if (outcome === 'all fail') {
         assert.equal(await response, '');
@@ -117,6 +131,7 @@ for (const outcome of ['timeout', 'refusal', 'all fail'] as const) {
           'HTTP/1.1 200 Connection Established\r\n\r\nping',
         );
         assert.deepEqual(attempted, [ipv6, ipv4]);
+        assert.ok(first.destroyed);
       }
     },
   );

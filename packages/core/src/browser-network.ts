@@ -6,13 +6,12 @@ import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 
 import {
-  connectAttemptOrder,
+  connectPublicSocket,
   parsePublicWebUrl,
   resolvePublicWebAddresses,
 } from './public-web.ts';
 
 export const browserPageKind = 'Browser page';
-const connectTimeoutMs = 5_000;
 const maxNetworkBytes = 64 * 1024 * 1024;
 
 export interface BrowserSubmission {
@@ -97,22 +96,31 @@ export async function startBrowserProxy(
     port: number,
     client: Duplex,
   ) => {
-    for (const host of connectAttemptOrder(addresses)) {
-      if (client.destroyed || signal.aborted) return;
-      const upstream = connect({ host, port });
-      track(upstream);
-      const cancel = () => upstream.destroy();
-      client.once('close', cancel);
-      const timer = setTimeout(cancel, connectTimeoutMs);
-      const connected = await new Promise<boolean>((resolve) => {
-        upstream.once('connect', () => resolve(true));
-        upstream.once('close', () => {
-          client.off('close', cancel);
-          resolve(false);
-        });
-      });
-      clearTimeout(timer);
-      if (connected) return upstream;
+    if (client.destroyed || signal.aborted) return;
+    const clientClosed = new AbortController();
+    const cancel = () => clientClosed.abort();
+    client.once('close', cancel);
+    try {
+      const upstream = await connectPublicSocket(
+        addresses,
+        port,
+        AbortSignal.any([signal, clientClosed.signal]),
+        (options) => {
+          const socket = connect(options);
+          track(socket);
+          return socket;
+        },
+      );
+      if (client.destroyed || signal.aborted) {
+        upstream.destroy();
+        return;
+      }
+      const destroy = () => upstream.destroy();
+      client.once('close', destroy);
+      upstream.once('close', () => client.off('close', destroy));
+      return upstream;
+    } finally {
+      client.off('close', cancel);
     }
   };
   const server = createServer((incoming, outgoing) => {
@@ -137,8 +145,10 @@ export async function startBrowserProxy(
         Number(url.port || 80),
         incoming.socket,
       );
-      if (!socket || socket.destroyed || outgoing.destroyed)
+      if (!socket || socket.destroyed || outgoing.destroyed) {
+        socket?.destroy();
         return outgoing.destroy();
+      }
       const upstream = request(
         {
           createConnection: () => socket,

@@ -74,6 +74,7 @@ import {
   BrowserOwnerBusy,
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
+import { connectWebSocket } from './fixtures/public-web.ts';
 
 const adapterId = 'fake:main';
 const chat = { adapterId, chatId: 'room' };
@@ -11417,9 +11418,10 @@ test('send.audio validates sources, encodes voice and music, and records deliver
     {
       downloadAttachment: async () => ({ bytes: wav, mime: 'audio/wav' }),
       webImageNetwork: {
+        connect: connectWebSocket,
         resolve: async () => ['93.184.216.34'],
-        async connect(target, address, { accept }) {
-          assert.equal(address, '93.184.216.34');
+        async request(target, { remoteAddress }, { accept }) {
+          assert.equal(remoteAddress, '93.184.216.34');
           assert.equal(target.href, url);
           assert.match(accept, /audio/);
           return Object.assign(Readable.from([wav]), {
@@ -11496,12 +11498,13 @@ const redirectImageUrl =
 
 function webImages(requests: string[]): WebImageNetwork {
   return {
+    connect: connectWebSocket,
     async resolve(host) {
       assert.equal(host, 'images.example.test');
       return ['93.184.216.34'];
     },
-    async connect(url, address) {
-      assert.equal(address, '93.184.216.34');
+    async request(url, { remoteAddress }) {
+      assert.equal(remoteAddress, '93.184.216.34');
       requests.push(url.href);
       if (url.pathname === '/redirect')
         return Object.assign(Readable.from([]), {

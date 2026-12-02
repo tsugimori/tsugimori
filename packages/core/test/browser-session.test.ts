@@ -256,11 +256,12 @@ test('web.download uses a recorded redirected image without a new network reques
       page: (url, signal) => downloads.get(url, signal),
     },
     io: {
+      connect: () => assert.fail('DNS must reject the uncached host'),
+      request: async () => assert.fail('DNS must reject the uncached host'),
       resolve: async () => {
         requests++;
         return [];
       },
-      connect: async () => assert.fail('DNS must reject the uncached host'),
     },
   });
   const context = {

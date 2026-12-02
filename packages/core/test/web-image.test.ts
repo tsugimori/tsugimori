@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import type { WebImageNetwork } from '../src/web-image.ts';
 
 import { fetchWebAudio, fetchWebImage } from '../src/web-image.ts';
+import { connectWebSocket } from './fixtures/public-web.ts';
 
 const url = 'https://images.example.test/example';
 const signal = new AbortController().signal;
@@ -22,8 +23,9 @@ test('web audio requires HTTPS and public addresses across redirects', async () 
     });
     await assert.rejects(
       fetchWebAudio(url, 100, signal, {
+        connect: connectWebSocket,
         resolve: async () => [publicAddress],
-        async connect(target) {
+        async request(target) {
           assert.equal(target.href, url);
           return response;
         },
@@ -52,8 +54,10 @@ test('web image downloads reject non-public DNS answers before connecting', asyn
   ]) {
     await assert.rejects(
       fetchWebImage(url, 100, signal, {
+        connect: () =>
+          assert.fail('blocked DNS answer must not reach transport'),
         resolve: async () => [publicAddress, address],
-        connect: async () =>
+        request: async () =>
           assert.fail('blocked DNS answer must not reach transport'),
       }),
       /blocked address/,
@@ -80,16 +84,17 @@ test('web image redirects resolve each destination and refuse private addresses 
     let connections = 0;
     await assert.rejects(
       fetchWebImage(url, 100, signal, {
+        connect: connectWebSocket,
         async resolve(host) {
           hosts.push(host);
           return [
             host === 'internal.example.test' ? '10.0.0.1' : publicAddress,
           ];
         },
-        async connect(target, address) {
+        async request(target, { remoteAddress }) {
           connections++;
           assert.equal(target.href, url);
-          assert.equal(address, publicAddress);
+          assert.equal(remoteAddress, publicAddress);
           return response;
         },
       }),
@@ -109,9 +114,10 @@ test('web image redirects resolve each destination and refuse private addresses 
 test('web image fetch allows three redirects and returns the final URL and filename', async () => {
   let connections = 0;
   const io: WebImageNetwork = {
+    connect: connectWebSocket,
     resolve: async () => [publicAddress],
-    async connect(_target, address) {
-      assert.equal(address, publicAddress);
+    async request(_target, { remoteAddress }) {
+      assert.equal(remoteAddress, publicAddress);
       const statusCode = ++connections <= 3 ? 302 : 200;
       return Object.assign(Readable.from([png]), {
         statusCode,
@@ -126,7 +132,7 @@ test('web image fetch allows three redirects and returns the final URL and filen
   await assert.rejects(
     fetchWebImage(url, 100, signal, {
       ...io,
-      connect: async () =>
+      request: async () =>
         Object.assign(Readable.from([]), {
           statusCode: 302,
           headers: { location: '/next' },
@@ -148,8 +154,9 @@ test('web image fetch aborts a body over the byte cap and checks magic bytes', a
     });
     await assert.rejects(
       fetchWebImage(url, png.length, signal, {
+        connect: connectWebSocket,
         resolve: async () => [publicAddress],
-        connect: async () => response,
+        request: async () => response,
       }),
       error,
     );
@@ -166,11 +173,13 @@ test('the web image timeout includes DNS resolution', async (t) => {
   const resolving = Promise.withResolvers<void>();
   const addresses = Promise.withResolvers<string[]>();
   const download = fetchWebImage(url, png.length, signal, {
+    connect: () =>
+      assert.fail('the request must not connect after the deadline'),
     resolve() {
       resolving.resolve();
       return addresses.promise;
     },
-    connect: async () =>
+    request: async () =>
       assert.fail('the request must not connect after the deadline'),
   });
   await resolving.promise;

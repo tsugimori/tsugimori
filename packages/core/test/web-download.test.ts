@@ -9,6 +9,7 @@ import type { PublicWebNetwork } from '../src/public-web.ts';
 
 import { removeTemporaryFiles } from '../src/download-file.ts';
 import { maxDownloadBytes, webDownloadTool } from '../src/web-download.ts';
+import { connectWebSocket } from './fixtures/public-web.ts';
 
 const context = {
   chat: { adapterId: 'fake', chatId: 'one' },
@@ -39,10 +40,11 @@ test('web.download follows guarded redirects, sends CDN headers and writes a pri
     workdir: async () => directory,
     task: { signal: context.signal, temporaryFiles },
     io: {
+      connect: connectWebSocket,
       resolve: async () => [address],
-      async connect(target, checked, { accept, headers }) {
+      async request(target, { remoteAddress }, { accept, headers }) {
         visited.push(target.href);
-        assert.equal(checked, address);
+        assert.equal(remoteAddress, address);
         assert.equal(accept, '*/*');
         assert.match(headers!['User-Agent']!, /Chrome\/[1-9]\d*/);
         assert.equal(headers!['Accept-Language'], 'zh-TW,zh;q=0.9,en;q=0.8');
@@ -83,8 +85,9 @@ test('web.download requires an active task before requesting a file', async () =
   const tool = webDownloadTool({
     workdir: async () => assert.fail('No chat workdir should be opened'),
     io: {
+      connect: () => assert.fail('No network request should be made'),
       resolve: async () => assert.fail('No network request should be made'),
-      connect: async () => assert.fail('No network request should be made'),
+      request: async () => assert.fail('No network request should be made'),
     },
   });
   await assert.rejects(tool.run({ url }, context), {
@@ -95,9 +98,10 @@ test('web.download requires an active task before requesting a file', async () =
 test('web.download rejects non-HTTP schemes, private IPs and redirects to private addresses', async () => {
   let requests = 0;
   const io: PublicWebNetwork = {
+    connect: connectWebSocket,
     resolve: async (host) =>
       host === 'private.example.test' ? [address, '192.168.0.1'] : [address],
-    async connect() {
+    async request() {
       requests++;
       return response([], { location: 'https://private.example.test/' }, 302);
     },
@@ -129,7 +133,11 @@ test('web.download stops oversized responses with or without Content-Length', as
   const temporaryFiles = new Set<string>();
   for (const reply of [declared, body]) {
     const tool = webDownloadTool({
-      io: { resolve: async () => [address], connect: async () => reply },
+      io: {
+        connect: connectWebSocket,
+        resolve: async () => [address],
+        request: async () => reply,
+      },
       task: { signal: context.signal, temporaryFiles },
       workdir: async () =>
         assert.fail('Oversized responses must not be written'),
@@ -164,8 +172,9 @@ test('web.download uses magic numbers, response MIME and safe URL extensions', a
   for (const [bytes, header, mime, extension] of examples) {
     const tool = webDownloadTool({
       io: {
+        connect: connectWebSocket,
         resolve: async () => [address],
-        connect: async () => response([bytes], { 'content-type': header }),
+        request: async () => response([bytes], { 'content-type': header }),
       },
       task: { signal: context.signal, temporaryFiles: new Set() },
       workdir: async () => directory,
