@@ -273,7 +273,11 @@ async function fakeProfile(
         getBoundingClientRect: () => ({ width: 10, height: 10 }),
         getRootNode: () => ({ nodeType: 9 }),
         innerText: control.text,
-        matches: () => control.disabled === true,
+        matches: (selector: string) =>
+          selector === 'a[href], area[href]'
+            ? (control.tagName === 'A' || control.tagName === 'AREA') &&
+              control.href !== undefined
+            : control.disabled === true,
         options: control.options?.map((option) => ({
           ...option,
           matches: () => false,
@@ -1609,7 +1613,7 @@ test(
     await browser.start();
     await context.route(url, (route) =>
       route.fulfill({
-        contentType: 'text/html',
+        contentType: 'text/html; charset=utf-8',
         body: `<!doctype html>
       <style>
         button, iframe, a { position: absolute; box-sizing: border-box; }
@@ -1618,13 +1622,14 @@ test(
         #hover { left: 15px; top: 125px; width: 85px; height: 40px; }
         iframe { left: 140px; top: 20px; width: 130px; height: 75px; }
         a { left: 140px; top: 125px; }
+        #item { width: 160px; height: 24px; }
         #status { position: absolute; left: 20px; top: 175px; }
       </style>
       <button id="go"><span>Preview</span></button>
       <button id="stall">Refresh</button>
       <button id="hover">Open menu</button>
       <iframe></iframe>
-      <a href="/item?secret=private#details" role="link">Item</a>
+      <a id="item" href="/item?secret=private#details" role="link"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Item post 置頂貼文圖示" width="30" height="17"></a>
       <a href="/photo" style="top:155px"><span aria-hidden="true">Decorative text</span><img alt="Photo fallback" hidden></a>
       <p id="status">Ready</p>
       <script>
@@ -1636,15 +1641,18 @@ test(
         go.onclick = () => { status.textContent = 'Clicked at ' + document.body.dataset.pointer; };
         go.oncontextmenu = (event) => { event.preventDefault(); status.textContent = 'Right-clicked'; };
         go.ondblclick = () => { status.textContent = 'Double-clicked'; };
-        document.querySelector('a').onclick = (event) => { event.preventDefault(); status.textContent = 'Item opened'; };
+        const item = document.querySelector('#item');
+        let opened = 0;
+        item.addEventListener('mouseenter', () => { item.append(' 3 likes'); }, { once: true });
+        item.onclick = (event) => { event.preventDefault(); status.textContent = 'Item opened ' + ++opened; };
         const hover = document.querySelector('#hover');
-        hover.onmouseenter = () => { hover.textContent = 'Publish'; };
+        hover.onmouseenter = () => { hover.textContent = hover.textContent === 'Open menu' ? 'Publish' : 'Delete'; };
         hover.onclick = () => { status.textContent = 'Unexpected click'; };
         const frame = document.querySelector('iframe');
         frame.srcdoc = '<div id="host"></div>';
         frame.addEventListener('load', () => {
           const shadow = frame.contentDocument.querySelector('#host').attachShadow({ mode: 'open' });
-          shadow.innerHTML = '<button>Publish</button>';
+          shadow.innerHTML = '<button>Post</button>';
           shadow.querySelector('button').onclick = () => { status.textContent = 'Published'; };
         });
       </script>`,
@@ -1722,17 +1730,28 @@ test(
     assert.equal(await status(), 'Right-clicked');
     await click(55, 40, { double: true });
     assert.equal(await status(), 'Double-clicked');
-    assert.deepEqual((await click(150, 131)).target, {
-      name: 'Item',
+    const item = await click(150, 131);
+    assert.deepEqual(item.target, {
+      name: 'Item post 置頂貼文圖示',
       role: 'link',
       href: '/item?secret=[redacted]',
     });
+    assert.equal(await status(), 'Item opened 1');
+    const itemControl = resultControls(item).find(
+      ({ href }) => href === '/item?secret=[redacted]',
+    );
+    assert.equal(
+      JSON.parse(itemControl!.name).content,
+      'Item post 置頂貼文圖示 3 likes',
+    );
+    await act.run({ action: 'click', ref: itemControl!.ref }, ctx);
+    assert.equal(await status(), 'Item opened 2');
     assert.deepEqual((await click(300, 200)).target, {
       name: '',
       role: 'document',
     });
     await assert.rejects(click(55, 145), /no longer on the page/);
-    assert.equal(await status(), 'Item opened');
+    assert.equal(await status(), 'Item opened 2');
 
     let approvalCalls = 0;
     const guarded = (approved: boolean) =>
@@ -1746,7 +1765,7 @@ test(
             approvalCalls++;
             assert.equal(request.action, 'web.act.consequential');
             assert.ok(typeof request.description === 'string');
-            assert.match(request.description, /Publish/);
+            assert.match(request.description, /Post/);
             assert.equal(
               await page.locator('body').getAttribute('data-pointer'),
               '55,145',
@@ -1756,13 +1775,29 @@ test(
         },
       );
     await assert.rejects(guarded(false), /approval was denied/);
-    assert.equal(await status(), 'Item opened');
+    assert.equal(await status(), 'Item opened 2');
     assert.deepEqual((await guarded(true)).target, {
-      name: 'Publish',
+      name: 'Post',
       role: 'button',
     });
     assert.equal(await status(), 'Published');
     assert.equal(approvalCalls, 2);
+    await assert.rejects(
+      click(
+        55,
+        145,
+        {},
+        {
+          ...ctx,
+          requestApproval: async ({ description }) => {
+            assert.match(String(description), /Publish/);
+            return true;
+          },
+        },
+      ),
+      /no longer on the page/,
+    );
+    assert.equal(await status(), 'Published');
 
     const first = await click(54, 94);
     assert.equal(first.stuck, undefined);
@@ -3157,7 +3192,7 @@ test('web.act gates consequential clicks and Enter, and owner takeover needs no 
       click: async () => {
         clicks++;
       },
-      name: '發佈',
+      name: '發文',
       role: 'button',
       tagName: 'BUTTON',
     },
@@ -3194,9 +3229,9 @@ test('web.act gates consequential clicks and Enter, and owner takeover needs no 
   const [retry] = resultControls(await read());
   await act.run({ action: 'click', ref: retry!.ref }, context);
   assert.deepEqual(approved, [
-    origin + ' · Click · 發佈',
+    origin + ' · Click · 發文',
     origin + ' · Enter · Post',
-    origin + ' · Click · 發佈',
+    origin + ' · Click · 發文',
   ]);
   assert.equal(clicks, 1);
 
@@ -3222,6 +3257,45 @@ test('web.act gates consequential clicks and Enter, and owner takeover needs no 
   await rm(f.lock);
   assert.equal(clicks, 2);
   assert.equal(approved.length, 3);
+});
+
+test('web.act exempts link targets and fallback display names from approval', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const task = conversationBrowseTask(f.browser, 'link-approval', [serialSite]);
+  const signal = task.lifetime.signal;
+  const read = () => browseWebPage('https://threads.com', signal, 0, task);
+  await read();
+  const tab = f.tabs[0]!;
+  let clicks = 0;
+  const click = async () => {
+    tab.content = `Clicked ${++clicks}`;
+  };
+  tab.controls = {
+    ariaLink: { click, name: 'Post', role: 'link', tagName: 'DIV' },
+    nativeLink: {
+      click,
+      href: '/post',
+      name: 'Post',
+      role: 'button',
+      tagName: 'A',
+    },
+    imageButton: { alt: 'Post', click, role: 'button', tagName: 'BUTTON' },
+  };
+  const act = webActTool(task.persistent, async () => assert.fail());
+  const ctx = actContext(signal);
+  for (const [index, key] of Object.keys(tab.controls).entries()) {
+    const control = async () => resultControls(await read())[index]!;
+    const { name, ref } = await control();
+    assert.equal(JSON.parse(name).content, 'Post');
+    await act.run({ action: 'click', ref }, ctx);
+    await act.run(
+      { action: 'press', ref: (await control()).ref, value: 'Enter' },
+      ctx,
+    );
+    assert.equal(tab.controls[key]?.pressed, 'Enter');
+  }
+  assert.equal(clicks, 3);
 });
 
 test(

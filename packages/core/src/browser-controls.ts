@@ -395,6 +395,7 @@ export function inspectBrowserControl(
             .trim()
             .replace(/\s+/gu, ' ')
         : undefined,
+    nativeLink: element.matches('a[href], area[href]'),
     options:
       read && select
         ? Array.from(select.options, (option) => ({

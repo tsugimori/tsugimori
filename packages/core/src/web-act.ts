@@ -221,9 +221,16 @@ async function inspectActionControl(
     ? (await browserControlIdentity(handle, control.submitSelector, signal))
         .name
     : click || enter
-      ? identity?.name
+      ? accessible?.name
       : undefined;
-  return { control, identity, label, origin };
+  const approvalLabel =
+    label &&
+    accessible?.role !== 'link' &&
+    !control.nativeLink &&
+    consequentialBrowserControl.test(label)
+      ? label
+      : undefined;
+  return { approvalLabel, control, identity, origin };
 }
 
 async function clickAtPoint(
@@ -231,7 +238,7 @@ async function clickAtPoint(
   handle: ElementHandle<Element>,
   point: BrowserPoint,
   action: ActArgs,
-  { label, origin }: Awaited<ReturnType<typeof inspectActionControl>>,
+  { approvalLabel, origin }: Awaited<ReturnType<typeof inspectActionControl>>,
   signal: AbortSignal,
   checkOwnerLock: () => void,
 ) {
@@ -253,7 +260,7 @@ async function clickAtPoint(
         action,
         signal,
       );
-      if (updated.label !== label) throw staleBrowserControl();
+      if (updated.approvalLabel !== approvalLabel) throw staleBrowserControl();
       checkOwnerLock();
       await clickBrowserMouse(
         page,
@@ -547,12 +554,12 @@ export function webActTool(
               action,
               active,
             );
-            const { label } = inspected;
-            if (label !== undefined && consequentialBrowserControl.test(label))
+            const { approvalLabel } = inspected;
+            if (approvalLabel !== undefined)
               return {
                 approval: {
                   handle,
-                  label,
+                  label: approvalLabel,
                   origin,
                   owner: browser.ownerTakeoverSignal(),
                   page,
@@ -614,7 +621,7 @@ export function webActTool(
               action,
               active,
             );
-            if (inspected.label !== label) throw staleBrowserControl();
+            if (inspected.approvalLabel !== label) throw staleBrowserControl();
             return complete(
               current,
               site.match,
