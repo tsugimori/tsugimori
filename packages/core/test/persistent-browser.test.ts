@@ -1,3 +1,4 @@
+import type { BrowserSite } from '@tsugimori/config';
 import type { TestContext } from 'node:test';
 import type { BrowserContext, Request, Route } from 'playwright-core';
 
@@ -824,29 +825,36 @@ test('owner takeover interrupts an act without replaying it', async (t) => {
   assert.equal(clicks, 1);
 });
 
+function conversationBrowseTask(
+  browser: PersistentBrowser,
+  conversation: string,
+  sites: readonly BrowserSite[],
+) {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const redactions = new Set<string>();
+  browser.registerTask(signal, conversation, redactions);
+  return {
+    browser: new TaskBrowserSession(signal),
+    downloads: new BrowserDownloads(signal),
+    lifetime,
+    persistent: {
+      browser: () => browser,
+      redactions,
+      sites: () => sites,
+      task: signal,
+    },
+  };
+}
+
 test('a parked tab resumes in the same conversation without navigating and expires', async (t) => {
   const f = await fakeProfile(t);
   fakeBrowserDns(t);
-  const task = (conversation: string) => {
-    const lifetime = new AbortController();
-    const { signal } = lifetime;
-    const redactions = new Set<string>();
-    f.browser.registerTask(signal, conversation, redactions);
-    return {
-      browser: new TaskBrowserSession(signal),
-      downloads: new BrowserDownloads(signal),
-      lifetime,
-      persistent: {
-        browser: () => f.browser,
-        redactions,
-        sites: () => [otherSite],
-        task: signal,
-      },
-    };
-  };
+  const task = (conversation: string) =>
+    conversationBrowseTask(f.browser, conversation, [otherSite]);
   const initial = task('room/topic');
   initial.persistent.redactions.add('a-secret');
-  const url = 'https://x.com/settings';
+  const url = 'https://x.com/settings?tab=account';
   await browseWebPage(url, initial.lifetime.signal, 0, initial);
   initial.lifetime.abort();
   await f.browser.closeTask(initial.lifetime.signal);
@@ -861,20 +869,33 @@ test('a parked tab resumes in the same conversation without navigating and expir
     different,
   );
   assert.equal(f.tabs.length, 2);
-  const next = task('room/topic');
-  assert.equal(f.browser.hasTab(next.lifetime.signal), true);
-  const resumed = await browseWebPage(
-    'https://x.com/requested',
-    next.lifetime.signal,
-    0,
-    next,
-  );
-  assert.equal(resumed.url, url);
-  assert.deepEqual(parked!.navigations, [url]);
-  assert.deepEqual([...next.persistent.redactions], ['a-secret']);
+  const resume = async (requested: string) => {
+    const next = task('room/topic');
+    assert.equal(f.browser.hasTab(next.lifetime.signal), true);
+    const resumed = await browseWebPage(
+      requested,
+      next.lifetime.signal,
+      0,
+      next,
+    );
+    assert.equal(resumed.url, url);
+    assert.equal(resumed.status, null);
+    assert.deepEqual(parked!.navigations, [url]);
+    assert.deepEqual([...next.persistent.redactions], ['a-secret']);
+    return next.lifetime;
+  };
+  for (const requested of [
+    `${url}#privacy`,
+    'https://x.com/settings/?tab=account',
+  ]) {
+    const lifetime = await resume(requested);
+    lifetime.abort();
+    await f.browser.closeTask(lifetime.signal);
+  }
+  const lifetime = await resume(url);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  next.lifetime.abort();
-  await f.browser.closeTask(next.lifetime.signal);
+  lifetime.abort();
+  await f.browser.closeTask(lifetime.signal);
   t.mock.timers.tick(30 * 60_000 - 1);
   assert.equal(parked!.closed, false);
   t.mock.timers.tick(1);
@@ -883,6 +904,40 @@ test('a parked tab resumes in the same conversation without navigating and expir
   syncBuiltinESMExports();
   assert.equal(parked!.closed, true);
   assert.equal(f.browser.hasTab(task('room/topic').lifetime.signal), false);
+});
+
+test('web.browse checks the requested address and navigates an adopted tab to a different configured site', async (t) => {
+  const { browser, tabs } = await fakeProfile(t);
+  fakeBrowserDns(t);
+  const task = () =>
+    conversationBrowseTask(browser, 'room/topic', [otherSite, serialSite]);
+  const initial = task();
+  const url = 'https://x.com/settings';
+  await browseWebPage(url, initial.lifetime.signal, 0, initial);
+  initial.lifetime.abort();
+  await browser.closeTask(initial.lifetime.signal);
+
+  const blocked = task();
+  await assert.rejects(
+    browseWebPage(
+      'https://private.threads.com/',
+      blocked.lifetime.signal,
+      0,
+      blocked,
+    ),
+    /Browser page URL points to a blocked address/,
+  );
+  assert.deepEqual(tabs[0]!.navigations, [url]);
+  blocked.lifetime.abort();
+  await browser.closeTask(blocked.lifetime.signal);
+
+  const next = task();
+  const requested = 'https://threads.com/settings';
+  const result = await browseWebPage(requested, next.lifetime.signal, 0, next);
+  assert.equal(result.url, requested);
+  assert.equal(result.status, 200);
+  assert.equal(tabs.length, 1);
+  assert.deepEqual(tabs[0]!.navigations, [url, requested]);
 });
 
 test(
