@@ -55,13 +55,17 @@ export function staleBrowserControl() {
   );
 }
 
-export function takeBrowserControl(page: Page, ref?: string) {
+export function takeBrowserControls(
+  page: Page,
+  ...requested: (string | undefined)[]
+) {
   const refs = refsByPage.get(page);
   refsByPage.delete(page);
-  const selected = ref === undefined ? undefined : refs?.get(ref);
-  for (const handle of refs?.values() ?? [])
-    if (handle !== selected) void handle.dispose().catch(() => {});
-  return selected;
+  for (const [ref, handle] of refs ?? [])
+    if (!requested.includes(ref)) void handle.dispose().catch(() => {});
+  return requested.map((ref) =>
+    ref === undefined ? undefined : refs?.get(ref),
+  );
 }
 
 export function inspectBrowserControl(
@@ -224,7 +228,11 @@ export function inspectBrowserControl(
     order,
     selection: selected && { label: selected.label, value: selected.value },
     select: Boolean(select),
-    nameSelector: nameTarget ? selectorFor(nameControl) : undefined,
+    nameSelector: nameTarget ? selectorFor(element) : undefined,
+    submitSelector:
+      nameTarget && nameControl !== element
+        ? selectorFor(nameControl)
+        : undefined,
     text: Boolean(text && !text.readOnly),
     totp,
     textarea: Boolean(textarea),
@@ -234,7 +242,7 @@ export function inspectBrowserControl(
   };
 }
 
-export async function browserControlName(
+export async function browserControlIdentity(
   handle: ElementHandle<Element>,
   selector: string,
   signal: AbortSignal,
@@ -246,7 +254,7 @@ export async function browserControlName(
     timeout: 500,
     signal,
   })) as AriaNode[];
-  return snapshot[0]?.name ?? '';
+  return { name: snapshot[0]?.name ?? '', role: snapshot[0]?.role ?? '' };
 }
 
 function* candidates(

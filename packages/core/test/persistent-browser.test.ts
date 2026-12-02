@@ -9,7 +9,7 @@ import type {
 } from 'playwright-core';
 
 import { parseConfig } from '@tsugimori/config';
-import { splitToolResult } from '@tsugimori/plugin-sdk';
+import { splitToolResult, ToolFailure } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
@@ -29,11 +29,15 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
+import { chromium, errors } from 'playwright-core';
 
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import { browserSiteFor } from '../src/browser-network.ts';
-import { TaskBrowserSession } from '../src/browser-session.ts';
+import {
+  browserStartupWarning,
+  TaskBrowserSession,
+} from '../src/browser-session.ts';
 import {
   BrowserOwnerBusy,
   PersistentBrowser,
@@ -46,6 +50,10 @@ import { webHandoffTool } from '../src/web-handoff.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
 const otherSite = { match: 'x.com', profile: 'main' };
+const fixturePng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jEL8AAAAASUVORK5CYII=',
+  'base64',
+);
 
 interface FixtureControl {
   autocomplete?: string;
@@ -133,6 +141,8 @@ async function fakeProfile(t: TestContext) {
       this.socketHandler = handler;
     };
     isClosed = () => this.closed;
+    locator = () => ({ evaluateAll: async () => {} });
+    screenshot = async () => fixturePng;
     keyboard = {
       press: async (key: string) => {
         this.pressed.push(key);
@@ -235,7 +245,9 @@ async function fakeProfile(t: TestContext) {
           return control.connected !== false;
         },
         autocomplete: control.autocomplete ?? '',
-        checked: control.checked,
+        get checked() {
+          return control.checked;
+        },
         checkVisibility: () => control.visible !== false,
         closest: () => null,
         getAttribute: (attribute: string) =>
@@ -273,7 +285,9 @@ async function fakeProfile(t: TestContext) {
           : undefined,
         tagName: control.tagName,
         type: control.type,
-        value: control.value,
+        get value() {
+          return control.value;
+        },
       };
       Object.assign(element.ownerDocument.defaultView, {
         top: element.ownerDocument.defaultView,
@@ -286,6 +300,10 @@ async function fakeProfile(t: TestContext) {
         elementHandle: async () =>
           this.#refsValid
             ? {
+                boundingBox: async () =>
+                  control.connected === false
+                    ? null
+                    : { x: 4, y: 6, width: 10, height: 10 },
                 click: async () => control.click?.(),
                 dispose: async () => {},
                 evaluate: async (
@@ -299,6 +317,7 @@ async function fakeProfile(t: TestContext) {
                         name: selector.includes(':nth-child(0)')
                           ? control.submitName
                           : (control.name ?? control.text),
+                        role: control.role,
                       },
                     ],
                   }),
@@ -321,10 +340,14 @@ async function fakeProfile(t: TestContext) {
     }
     evaluate = async () => ({
       content: this.content,
+      height: 600,
       replyLoginRequired: false,
       scripts: [],
+      text: this.content,
       title: 'Page title',
       truncated: false,
+      url: this.address,
+      width: 800,
     });
 
     async close() {
@@ -660,6 +683,7 @@ test('web.act clicks ARIA navigation and widgets and checks ARIA toggles', async
     ...(toggleRoles.includes(role) && { checked: false }),
     click: async () => {
       clicks.push(name);
+      tabs[0]!.content = name;
     },
     name,
     role,
@@ -947,6 +971,360 @@ function conversationBrowseTask(
   };
 }
 
+test('web.act stops repeating a control and resumes after navigation, takeover, or a new task', async (t) => {
+  const { browser, lock, ownerAccess, tabs } = await fakeProfile(t);
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-stuck-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const site = { match: '1.1.1.1', profile: 'main' };
+  const url = 'https://1.1.1.1/form';
+  const task = conversationBrowseTask(browser, 'stuck', [site]);
+  const signal = task.lifetime.signal;
+  const ctx = actContext(signal);
+  const act = webActTool(task.persistent, async () => workspace);
+  await browseWebPage(url, signal, 0, task);
+  const tab = tabs[0]!;
+  let clicks = 0;
+  tab.controls = {
+    retry: {
+      click: async () => {
+        clicks++;
+      },
+      name: 'Retry',
+      role: 'button',
+      tagName: 'BUTTON',
+    },
+  };
+  let result: unknown = await browseWebPage(url, signal, 0, task);
+  const run = async (action: 'click' | 'press' = 'click', value?: string) => {
+    const reply = splitToolResult(
+      await act.run(
+        {
+          action,
+          ref: resultControls(result)[0]!.ref,
+          ...(value !== undefined && { value }),
+        },
+        ctx,
+      ),
+    );
+    result = reply.result;
+    return reply;
+  };
+  const expectedMessage =
+    'This step made no visible progress twice. Stop trying other ways. Send a screenshot of the page to the user, describe what you tried, and ask how to proceed.';
+  const blocked = (error: unknown) =>
+    error instanceof ToolFailure && error.message === expectedMessage;
+  assert.equal((await run()).images.length, 0);
+  const stuck = await run();
+  assert.equal(clicks, 2);
+  assert.deepEqual(stuck.images, [
+    { data: fixturePng.toString('base64'), mime: 'image/png' },
+  ]);
+  assert.equal((stuck.result as { stuck: boolean }).stuck, true);
+  assert.equal((stuck.result as { message: string }).message, expectedMessage);
+  assert.deepEqual(
+    await readFile(join(workspace, '.tsugimori/browser/test.png')),
+    fixturePng,
+  );
+  await assert.rejects(run(), blocked);
+  assert.equal(clicks, 2);
+  tab.navigate(url + '#fragment');
+  await assert.rejects(run(), blocked);
+  tab.navigate(url + '?changed=1');
+  assert.equal((await run()).images.length, 0);
+
+  assert.equal((await run('press', 'Tab')).images.length, 0);
+  assert.equal((await run('press', 'Escape')).images.length, 0);
+  assert.equal((await run('press', 'Escape')).images.length, 1);
+  await assert.rejects(run(), blocked);
+  await writeFile(lock, '');
+  assert.equal(ownerAccess(), true);
+  await rm(lock);
+  assert.equal((await run()).images.length, 0);
+  assert.equal((await run()).images.length, 1);
+
+  task.lifetime.abort();
+  await browser.closeTask(signal);
+  const next = conversationBrowseTask(browser, 'stuck', [site]);
+  const nextSignal = next.lifetime.signal;
+  const resumed = await browseWebPage(tab.url(), nextSignal, 0, next);
+  assert.equal(tabs.length, 1);
+  const after = await webActTool(next.persistent, async () => workspace).run(
+    { action: 'click', ref: resultControls(resumed)[0]!.ref },
+    actContext(nextSignal),
+  );
+  assert.equal(splitToolResult(after).images.length, 0);
+});
+
+test('web.act counts six unchanged actions across controls and resets the streak on progress', async (t) => {
+  const { browser, tabs } = await fakeProfile(t);
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-streak-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const task = conversationBrowseTask(browser, 'streak', [
+    { match: '1.1.1.1', profile: 'main' },
+  ]);
+  const signal = task.lifetime.signal;
+  const url = 'https://1.1.1.1/';
+  await browseWebPage(url, signal, 0, task);
+  const tab = tabs[0]!;
+  tab.controls = {
+    text: {
+      name: 'Text field',
+      role: 'textbox',
+      tagName: 'INPUT',
+      type: 'text',
+      value: '',
+    },
+    working: {
+      name: 'Update',
+      role: 'button',
+      tagName: 'BUTTON',
+      click: async () => {
+        tab.content += ' updated';
+      },
+    },
+    ...Object.fromEntries(
+      Array.from({ length: 6 }, (_, index) => [
+        `button${index}`,
+        { name: `Button ${index}`, role: 'button', tagName: 'BUTTON' },
+      ]),
+    ),
+  };
+  const act = webActTool(task.persistent, async () => workspace);
+  let result: unknown = await browseWebPage(url, signal, 0, task);
+  const run = async (
+    index: number,
+    action: 'click' | 'fill' = 'click',
+    value?: string,
+  ) => {
+    const { result: next, images } = splitToolResult(
+      await act.run(
+        {
+          action,
+          ref: resultControls(result)[index]!.ref,
+          ...(value !== undefined && { value }),
+        },
+        actContext(signal),
+      ),
+    );
+    result = next;
+    return images.length;
+  };
+  assert.equal(await run(1), 0);
+  assert.equal(await run(1), 0);
+  assert.equal(await run(2), 0);
+  assert.equal(await run(3), 0);
+  assert.equal(await run(0, 'fill', 'New value'), 0);
+  assert.equal(await run(0, 'fill', 'New value'), 0);
+  for (let index = 2; index < 6; index++) assert.equal(await run(index), 0);
+  assert.equal(await run(6), 1);
+  assert.equal((result as { stuck: boolean }).stuck, true);
+});
+
+test(
+  'Chromium captures clamped regions and humanizes clicks and fills after approval',
+  { timeout: 15_000 },
+  async (t) => {
+    const warning = await browserStartupWarning();
+    if (warning) return t.skip(warning);
+    const runtime = await chromium.launch({ timeout: 5_000 });
+    t.after(() => runtime.close());
+    const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-regions-'));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const viewport = { width: 320, height: 240 };
+    const context = await runtime.newContext({
+      deviceScaleFactor: 2,
+      viewport,
+    });
+    const browser = new PersistentBrowser(workspace, ':99', async () => ({
+      context,
+      errors,
+    }));
+    t.after(() => browser.close());
+    const url = 'https://1.1.1.1/form';
+    await browser.start();
+    await context.route(url, (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html>
+      <style>
+        button, input { position: absolute; box-sizing: border-box; }
+        #publish { left: 4px; top: 6px; width: 100px; height: 40px; }
+        #note { left: 80px; top: 80px; width: 140px; height: 30px; }
+        #code { left: 260px; top: 195px; width: 60px; height: 35px; }
+      </style>
+      <button id="publish">Publish</button>
+      <input id="note" aria-label="Note" value="Old note">
+      <input id="code" aria-label="Code" autocomplete="one-time-code" value="123456">
+      <p id="status" style="position:absolute;top:125px">Draft</p>
+      <script>
+        const pointer = [];
+        for (const type of ['mousemove', 'mousedown', 'mouseup']) {
+          document.addEventListener(type, (event) => {
+            pointer.push({ type, x: event.clientX, y: event.clientY });
+            document.body.dataset.pointer = JSON.stringify(pointer);
+          });
+        }
+        const keys = [];
+        document.querySelector('#note').addEventListener('keydown', (event) => {
+          if (event.key.length !== 1 || event.ctrlKey || event.metaKey) return;
+          keys.push(event.key);
+          document.body.dataset.keys = JSON.stringify(keys);
+        });
+        document.querySelector('#publish').onclick = () => {
+          document.querySelector('#status').textContent = 'Published';
+        };
+        document.querySelector('#code').onblur = () => {
+          document.body.dataset.blurred = 'true';
+        };
+      </script>`,
+      }),
+    );
+    const task = conversationBrowseTask(browser, 'regions', [
+      { match: '1.1.1.1', profile: 'main' },
+    ]);
+    const ctx = actContext(task.lifetime.signal);
+    const browse = webBrowseTool(async () => workspace, task);
+    const act = webActTool(task.persistent, async () => workspace);
+    const read = await browse.run({ url, wait: 0 }, ctx);
+    const [page] = context.pages();
+    assert.ok(page);
+    const pointerEvents = async () =>
+      JSON.parse(
+        (await page.locator('body').getAttribute('data-pointer')) ?? '[]',
+      ) as { type: string; x: number; y: number }[];
+    const assertCapture = (
+      value: unknown,
+      clip: { height: number; width: number; x: number; y: number },
+    ) => {
+      const capture = splitToolResult(value);
+      const result = capture.result as {
+        clip: typeof clip;
+        viewport: typeof viewport;
+      };
+      assert.deepEqual(result.clip, clip);
+      assert.deepEqual(result.viewport, viewport);
+      const png = Buffer.from(capture.images[0]!.data, 'base64');
+      assert.equal(png.readUInt32BE(16), clip.width);
+      assert.equal(png.readUInt32BE(20), clip.height);
+      return result;
+    };
+
+    const [publish] = resultControls(read);
+    const requested = Promise.withResolvers<void>();
+    const approve = Promise.withResolvers<boolean>();
+    const clicking = act.run(
+      {
+        action: 'click',
+        humanize: true,
+        ref: publish!.ref,
+        screenshot: { ref: publish!.ref },
+      },
+      {
+        ...ctx,
+        requestApproval: async () => {
+          requested.resolve();
+          return approve.promise;
+        },
+      },
+    );
+    await Promise.race([requested.promise, clicking]);
+    assert.deepEqual(await pointerEvents(), []);
+    approve.resolve(true);
+    const clicked = assertCapture(await clicking, {
+      x: 0,
+      y: 0,
+      width: 120,
+      height: 62,
+    });
+    assert.equal(await page.locator('#status').textContent(), 'Published');
+    const events = await pointerEvents();
+    assert.ok(events.length >= 20 && events.length <= 37);
+    assert.ok(events.slice(0, -2).every(({ type }) => type === 'mousemove'));
+    assert.deepEqual(
+      events.slice(-2).map(({ type }) => type),
+      ['mousedown', 'mouseup'],
+    );
+    const down = events.at(-2)!;
+    assert.ok(down.x >= 34 && down.x <= 74);
+    assert.ok(down.y >= 20 && down.y <= 32);
+
+    const [, note] = resultControls(clicked);
+    const filled = await act.run(
+      { action: 'fill', humanize: true, ref: note!.ref, value: 'Cat9' },
+      ctx,
+    );
+    assert.equal(await page.locator('#note').inputValue(), 'Cat9');
+    assert.equal(
+      await page.locator('body').getAttribute('data-keys'),
+      '["C","a","t","9"]',
+    );
+    const [, currentNote] = resultControls(filled);
+    assertCapture(
+      await browse.run(
+        { url, wait: 0, screenshot: { ref: currentNote!.ref } },
+        ctx,
+      ),
+      { x: 64, y: 64, width: 172, height: 62 },
+    );
+    assert.equal(await page.locator('#note').inputValue(), 'Cat9');
+
+    const currentRegion = assertCapture(
+      await browse.run(
+        {
+          url,
+          wait: 0,
+          screenshot: { clip: { x: -8, y: 6, width: 40, height: 35 } },
+        },
+        ctx,
+      ),
+      { x: 0, y: 6, width: 32, height: 35 },
+    );
+    assert.equal(await page.locator('#note').inputValue(), 'Cat9');
+    const [, , code] = resultControls(currentRegion);
+    const rightBottom = assertCapture(
+      await act.run(
+        {
+          action: 'press',
+          ref: code!.ref,
+          value: 'Escape',
+          screenshot: { clip: { x: 315, y: 225, width: 20, height: 20 } },
+        },
+        ctx,
+      ),
+      { x: 288, y: 208, width: 32, height: 32 },
+    );
+    assert.equal(
+      await page.locator('body').getAttribute('data-blurred'),
+      'true',
+    );
+    const [, lastNote] = resultControls(rightBottom);
+    await assert.rejects(
+      act.run(
+        {
+          action: 'fill',
+          humanize: true,
+          ref: lastNote!.ref,
+          value: 'x'.repeat(301),
+        },
+        ctx,
+      ),
+      /up to 300 characters/,
+    );
+    assert.equal(await page.locator('#note').inputValue(), 'Cat9');
+    await assert.rejects(
+      browse.run(
+        {
+          url,
+          wait: 0,
+          screenshot: { clip: { x: 400, y: 250, width: 40, height: 40 } },
+        },
+        ctx,
+      ),
+      /must overlap the viewport/,
+    );
+  },
+);
+
 test('a parked tab resumes in the same conversation without navigating and expires', async (t) => {
   const f = await fakeProfile(t);
   fakeBrowserDns(t);
@@ -1128,10 +1506,7 @@ test(
     const prepare = Promise.withResolvers<void>();
     const prepareRelease = Promise.withResolvers<void>();
     let evaluations = 0;
-    const png = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jEL8AAAAASUVORK5CYII=',
-      'base64',
-    );
+    const png = fixturePng;
     let image = png;
     let captured = 0;
     const input = (

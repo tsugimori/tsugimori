@@ -8702,15 +8702,20 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
     }),
     evaluate: async () => ({
       content: 'Account recovery',
+      height: staticStickerPng.readUInt32BE(20),
       scripts: [],
+      text: 'Account recovery',
       title: '',
       truncated: false,
+      url: address,
+      width: staticStickerPng.readUInt32BE(16),
     }),
     frames: () => [{ locator: () => ({ evaluateAll: async () => {} }) }],
     getByRef: () => ({
       elementHandle: async () => ({
         dispose: async () => {},
-        evaluate: async () => ({ order: [], text: true, value: entered }),
+        evaluate: async (_fn: unknown, args: { action?: string }) =>
+          args.action ? entered : { order: [], text: true, value: entered },
         fill: async (value: string) => {
           entered = value;
         },

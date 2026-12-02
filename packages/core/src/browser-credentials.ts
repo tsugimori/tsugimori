@@ -2,12 +2,12 @@ import type { BrowserCredentialContext } from '@tsugimori/plugin-sdk';
 import type { ElementHandle, Frame, Page } from 'playwright-core';
 
 import { ToolFailure } from '@tsugimori/plugin-sdk';
-import { randomInt } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { BrowseTask } from './web-browse.ts';
 
 import { untilAborted } from './abort.ts';
+import { typeBrowserCharacters } from './browser-input.ts';
 import {
   browserSubmissionTimeoutMs,
   CurrentBrowserTabUnavailable,
@@ -338,10 +338,7 @@ async function enterCredentials(
         await page.keyboard.press('Backspace');
       }
       if (name !== 'username') trackSecret(value, name === 'totp');
-      for (const key of value) {
-        await focused(field);
-        await page.keyboard.type(key, { delay: randomInt(40, 141) });
-      }
+      await typeBrowserCharacters(page, value, () => focused(field));
       filled.add(name);
       last = field;
     }

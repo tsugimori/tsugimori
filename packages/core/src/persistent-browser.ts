@@ -113,6 +113,7 @@ interface BrowserTab {
   current?: Page;
   egress: BrowserEgressTab;
   page?: Promise<Page>;
+  popups?: Set<Page>;
 }
 
 interface TaskTab {
@@ -221,11 +222,20 @@ export class PersistentBrowser {
         tab.page = undefined;
         tab.current = undefined;
         tab.egress.secrets.length = 0;
+        tab.popups = undefined;
       }
     };
     const opening = context.newPage().then(async (page) => {
+      const popups = new Set<Page>();
+      const trackPopup = (popup: Page) => {
+        if (popup.isClosed()) return;
+        popups.add(popup);
+        popup.on('popup', trackPopup);
+        popup.once('close', () => popups.delete(popup));
+      };
       page.once('close', forget);
       page.on('popup', (popup) => {
+        trackPopup(popup);
         if (!this.#ownerAccess()) void popup.close().catch(() => {});
       });
       const closeInternal = (url: string) => {
@@ -240,7 +250,10 @@ export class PersistentBrowser {
         await page.close().catch(() => {});
         throw error;
       }
-      if (tab.page === opening) tab.current = page;
+      if (tab.page === opening) {
+        tab.current = page;
+        tab.popups = popups;
+      }
       return page;
     });
     void opening.catch(forget);
@@ -252,6 +265,7 @@ export class PersistentBrowser {
       const page = tab.page;
       tab.page = undefined;
       tab.current = undefined;
+      tab.popups = undefined;
       tab.closing = page
         .then((page) => page.close())
         .catch(() => {})
@@ -362,6 +376,11 @@ export class PersistentBrowser {
       (tab?.conversation !== undefined &&
         this.#parked.get(tab.conversation)?.browserTab.current),
     );
+  }
+
+  openTabCount(task: AbortSignal) {
+    const tab = this.#tasks.get(task)?.browserTab;
+    return tab?.current ? 1 + (tab.popups?.size ?? 0) : 0;
   }
 
   async handoff(
