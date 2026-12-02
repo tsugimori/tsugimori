@@ -374,7 +374,12 @@ export async function requestPublicWeb<T>(
     io = publicWebNetwork,
   }: {
     accept: string;
-    headers?: (url: URL) => Readonly<Record<string, string>>;
+    headers?: (
+      url: URL,
+      signal: AbortSignal,
+    ) =>
+      | Readonly<Record<string, string>>
+      | Promise<Readonly<Record<string, string>>>;
     httpsOnly?: boolean;
     io?: PublicWebNetwork;
     kind: string;
@@ -405,7 +410,7 @@ export async function requestPublicWeb<T>(
           io,
           {
             accept,
-            headers: headers?.(url),
+            headers: await headers?.(url, signal),
             kind,
             openSocket,
             signal,

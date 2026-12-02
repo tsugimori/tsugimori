@@ -1,3 +1,5 @@
+import type { MediaExtractor } from './web-media.ts';
+
 export type {
   MarkdownBlock,
   MarkdownEntity,
@@ -815,6 +817,7 @@ export interface AgentWebPolicy {
 export const webFetchToolName = 'web.fetch';
 export const webBrowseToolName = 'web.browse';
 export const webActToolName = 'web.act';
+export const webMediaToolName = 'web.media';
 export const webDownloadToolName = 'web.download';
 export const webHandoffToolName = 'web.handoff';
 export const webHandoffTimeoutMs = 15 * 60_000;
@@ -825,6 +828,7 @@ export function isGatewayWebReader(name: string) {
     name === webBrowseToolName ||
     name === webActToolName ||
     name === webDownloadToolName ||
+    name === webMediaToolName ||
     name === webHandoffToolName
   );
 }
@@ -1266,11 +1270,16 @@ export interface PluginDefinition {
     workspace: string,
     entry: PluginInstanceConfig,
   ): readonly string[];
+  mediaExtractors?(
+    ctx: Pick<WorkspaceToolContext, 'options' | 'workspace'>,
+  ): readonly MediaExtractor[];
   name: string;
   setupComplete?: SetupCompletion;
   setupSteps?: readonly SetupStep[];
   supportsStagedInstall?: true;
   tools?: readonly ToolDefinition[];
+  /** Run the managed installer once in the background at gateway startup. */
+  updateOnStartup?: true;
   webhookProviders?: readonly WebhookProvider[];
   workspaceSetup?: { label: string };
 }
@@ -1349,3 +1358,5 @@ export interface TunnelProvider {
   reconcile(open: readonly Preview[]): Promise<void>;
   stop?(): Promise<void>;
 }
+
+export * from './web-media.ts';

@@ -319,6 +319,17 @@ export type TaskEvent = { at: number; seq: number } & (
       };
       kind: 'compaction';
     }
+  | {
+      data: {
+        durationMs: number;
+        extractor: string | null;
+        incompleteReason: string | null;
+        mediaDuration: number | null;
+        size: number | null;
+        url: string;
+      };
+      kind: 'web-media';
+    }
   | { data: BrowserEgressAudit; kind: 'browser-egress' }
   | { data: { omitted: number }; kind: 'browser-egress-overflow' }
   | { data: NonNullable<TaskOutcome['error']>; kind: 'error' }

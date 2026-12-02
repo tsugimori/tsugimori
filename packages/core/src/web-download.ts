@@ -35,7 +35,7 @@ const timeoutMs = 60_000;
 const kind = 'Web file';
 const userAgent = desktopIdentity().userAgent;
 
-function downloadMime(bytes: Buffer, header?: string) {
+export function downloadMime(bytes: Buffer, header?: string) {
   const type = header?.split(';', 1)[0]?.trim().toLowerCase();
   const image = sniffImageMime(bytes);
   if (image) return image;
@@ -79,26 +79,49 @@ export interface DownloadResponse {
   url: URL;
 }
 
+export type DownloadHeaders = (
+  url: URL,
+  signal: AbortSignal,
+) => Promise<Readonly<Record<string, string>> | undefined>;
+
+export function requestWebDownload<T>(
+  url: URL,
+  parentSignal: AbortSignal,
+  consume: Parameters<typeof requestPublicWeb<T>>[1],
+  options: {
+    headers?: DownloadHeaders;
+    io?: PublicWebNetwork;
+    timeoutMs?: number;
+  } = {},
+) {
+  return requestPublicWeb(
+    {
+      accept: '*/*',
+      headers: async (target, signal) => ({
+        'User-Agent': userAgent,
+        'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
+        Referer: target.origin,
+        ...(await options.headers?.(target, signal)),
+      }),
+      kind,
+      parentSignal,
+      source: url.href,
+      timeoutMs: options.timeoutMs ?? timeoutMs,
+      io: options.io,
+    },
+    consume,
+  );
+}
+
 function fetchWebDownload(
   url: URL,
   parentSignal: AbortSignal,
   io?: PublicWebNetwork,
   onStatus?: (url: URL, status: number) => void,
 ): Promise<DownloadResponse> {
-  return requestPublicWeb(
-    {
-      accept: '*/*',
-      headers: (target) => ({
-        'User-Agent': userAgent,
-        'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
-        Referer: target.origin,
-      }),
-      kind,
-      parentSignal,
-      source: url.href,
-      timeoutMs,
-      io,
-    },
+  return requestWebDownload(
+    url,
+    parentSignal,
     async (response, final, status) => {
       onStatus?.(final, status);
       if (status < 200 || status >= 300)
@@ -119,6 +142,7 @@ function fetchWebDownload(
         url: final,
       };
     },
+    { io },
   );
 }
 
@@ -155,7 +179,7 @@ export function webDownloadTool({
   return {
     name: webDownloadToolName,
     description:
-      'Download a public file linked from a page or listed in web.browse into the chat workdir for this task. Supported images appear directly in the tool result. Process audio, video, and other downloaded files with exec.run in the workdir. The exec sandbox has no network.',
+      'Download a public file linked from a page or listed in web.browse into the chat workdir for this task. Use web.media first for video or audio page URLs. Supported images appear directly in the tool result. Process audio, video, and other downloaded files with exec.run in the workdir. The exec sandbox has no network.',
     schema: {
       type: 'object',
       properties: { url: { type: 'string', minLength: 1, maxLength: 8192 } },

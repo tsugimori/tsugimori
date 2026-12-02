@@ -275,6 +275,9 @@ importers:
       '@tsugimori/web':
         specifier: workspace:*
         version: link:../../plugins/web
+      '@tsugimori/yt-dlp':
+        specifier: workspace:*
+        version: link:../../plugins/yt-dlp
 
   packages/config:
     dependencies:
@@ -479,6 +482,12 @@ importers:
       vue-tsc:
         specifier: 3.3.11
         version: 3.3.11(typescript@5.9.3)
+
+  plugins/yt-dlp:
+    dependencies:
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
 
 packages:
 

@@ -12,6 +12,7 @@ import type {
   ExecScope,
   InboundAttachment,
   InboundMessage,
+  MediaExtractor,
   OutboundMessage,
   OutboundPart,
   PlatformAdapter,
@@ -110,6 +111,11 @@ import { browserRedactor, webBrowseTool } from './web-browse.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
 import { webHandoffTool } from './web-handoff.ts';
+import {
+  defaultMediaCleanupDelayMs,
+  finishMediaDirectories,
+} from './web-media-storage.ts';
+import { webMediaTool } from './web-media.ts';
 import { browserSiteAddAction } from './web-request-site.ts';
 import { prepareWorkspace } from './workspace-files.ts';
 
@@ -124,6 +130,7 @@ interface TaskDependencies {
   createTools(browser: boolean): Promise<readonly ToolDefinition[]>;
   hooks: HookRunner;
   log: Logger;
+  mediaExtractors(): readonly MediaExtractor[];
   memory: Memory;
   notifyOwner(adapter: PlatformAdapter, text: string): Promise<void>;
   now(): number;
@@ -177,6 +184,7 @@ type Work = {
   incognitoId?: number;
   input: TaskInput;
   intermediateDelivered?: boolean;
+  mediaDirectories: Set<string>;
   messageIds: Set<string>;
   outboundCommitted?: boolean;
   outboundInFlight: number;
@@ -267,6 +275,7 @@ const readOnlyTools = new Set([
   'web.fetch',
   'web.browse',
   'web.download',
+  'web.media',
   webSearchTraceName,
   'Glob',
   'Grep',
@@ -580,6 +589,7 @@ export class Tasks {
           : undefined,
       ),
       temporaryFiles: new Set(),
+      mediaDirectories: new Set(),
       acceptsSupplements: false,
       progress: { stage: 'preparing', startedAt: createdAt },
       quotedAttachments: new Map(),
@@ -1148,6 +1158,14 @@ export class Tasks {
       recorder.finish(outcome);
     } finally {
       clearTimeout(work.sourceTimer);
+      await finishMediaDirectories(
+        work.mediaDirectories,
+        id,
+        this.#deps.runtime.config.web?.media?.cleanupDelayMs ??
+          defaultMediaCleanupDelayMs,
+        () =>
+          log({ level: 'warn', event: 'web.media_cleanup_failed', taskId: id }),
+      );
     }
   }
 
@@ -2044,6 +2062,35 @@ export class Tasks {
                   bytes: attrs.size,
                   kind: attrs.mime,
                   reasonCode: ok ? 'ok' : 'error',
+                });
+              },
+            }),
+            webMediaTool({
+              config: this.#deps.runtime.config.web?.media,
+              extractors: this.#deps.mediaExtractors(),
+              imageLimits,
+              workdir: webWorkdir,
+              task: web &&
+                work && { ...web, mediaDirectories: work.mediaDirectories },
+              observe: ({ durationMs, ...attrs }) => {
+                trace.record(
+                  'web.media',
+                  { ...attrs },
+                  durationMs,
+                  attrs.extractor ? 'ok' : 'error',
+                );
+                work?.recorder?.event({
+                  kind: 'web-media',
+                  data: { ...attrs, durationMs },
+                });
+                log({
+                  level: 'debug',
+                  event: 'web.media',
+                  taskId: attrs.taskId,
+                  target: attrs.url,
+                  kind: attrs.extractor ?? undefined,
+                  bytes: attrs.size ?? undefined,
+                  reasonCode: attrs.incompleteReason ?? 'ok',
                 });
               },
             }),

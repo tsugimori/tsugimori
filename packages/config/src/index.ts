@@ -41,6 +41,14 @@ export interface BrowserRouteConfig {
   socks5: string;
 }
 
+export interface WebMediaConfig {
+  cleanupDelayMs?: number;
+  domains?: Record<string, string[]>;
+  extractors?: string[];
+  maxBytes?: number;
+  timeoutMs?: number;
+}
+
 export interface Config {
   $schema?: string;
   agents: AgentInstanceConfig[];
@@ -97,6 +105,7 @@ export interface Config {
     allowLocalWithoutAccess?: boolean;
     enabled?: boolean;
     listen?: string;
+    media?: WebMediaConfig;
     ownerEmail?: string;
     ownerSub?: string;
     routes?: Record<string, BrowserRouteConfig>;

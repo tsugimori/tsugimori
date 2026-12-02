@@ -167,6 +167,34 @@ export class EnvironmentChecks {
     }
   }
 
+  async updateAtStartup(
+    snapshot: WorkspaceConfig,
+    registry: PluginRegistry,
+    signal: AbortSignal,
+    warn: (kind: string) => void,
+  ) {
+    await Promise.all(
+      registry.workspacePlugins.map(async (plugin) => {
+        const options = snapshot.config.plugins?.[plugin.name];
+        if (
+          !options ||
+          options.enabled === false ||
+          !plugin.updateOnStartup ||
+          !plugin.install
+        )
+          return;
+        try {
+          await plugin.install(
+            this.context({ id: plugin.name, kind: plugin.name, options }),
+            { upgrade: true, signal },
+          );
+        } catch {
+          if (!signal.aborted) warn(plugin.name);
+        }
+      }),
+    );
+  }
+
   features(snapshot: WorkspaceConfig, registry: PluginRegistry) {
     const { config } = snapshot;
     const exec = config.exec?.kind ?? 'local-sandbox';
@@ -198,6 +226,22 @@ export class EnvironmentChecks {
           'preview.quick',
         ),
       );
+    for (const plugin of registry.workspacePlugins) {
+      const options = config.plugins?.[plugin.name];
+      if (!options || options.enabled === false || !plugin.checks) continue;
+      checks.push(
+        this.plugin(
+          plugin,
+          this.instance(
+            { id: plugin.name, kind: plugin.name, options },
+            'plugin',
+            config,
+          ),
+          `plugin/${plugin.name}`,
+          plugin.name,
+        ),
+      );
+    }
     return Promise.all(checks).then((items) => items.flat());
   }
 

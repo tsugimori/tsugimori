@@ -31,6 +31,7 @@ import telegram from '@tsugimori/platform-telegram';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import tunnel, { NamedTunnel, QuickTunnel } from '@tsugimori/tunnel-cloudflare';
 import { AdminServer, createAccessVerifier } from '@tsugimori/web';
+import ytDlp from '@tsugimori/yt-dlp';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -61,6 +62,7 @@ export function defaultRegistry() {
     sandbox,
     tunnel,
     bitwarden,
+    ytDlp,
   ]);
 }
 

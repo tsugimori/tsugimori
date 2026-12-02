@@ -128,6 +128,10 @@ import {
   triggerModes,
 } from './trigger.ts';
 import { browserStartupWarning } from './web-browse.ts';
+import {
+  cleanupStaleMedia,
+  defaultMediaCleanupDelayMs,
+} from './web-media-storage.ts';
 import { webRemoveSiteTool, webRequestSiteTool } from './web-request-site.ts';
 import { Webhooks } from './webhooks.ts';
 
@@ -252,6 +256,7 @@ export class Gateway {
   #environmentNotification?: Promise<void>;
   #expiry?: Promise<void>;
   #initialApply?: Promise<void>;
+  readonly #startupUpdates = new AbortController();
   #startup?: StartupState;
   #startupNotice?: Promise<void>;
   #startupNoticeOutcome?: StartupNoticeOutcome;
@@ -274,7 +279,7 @@ export class Gateway {
     setup = {},
     log = logToStderr,
   }: GatewayDependencies) {
-    this.#deps = { store, workspace, log, namedPreview };
+    this.#deps = { store, workspace, log, namedPreview, setup };
     this.#browserRoutes = new BrowserRouteTunnels(log);
     this.#now = now;
     this.#memory = new Memory({
@@ -661,6 +666,22 @@ export class Gateway {
         );
         return results.flat();
       },
+      mediaExtractors: () =>
+        registry.plugins.flatMap((plugin) => {
+          const options = this.#runtime.config.plugins?.[plugin.name];
+          if (!options || options.enabled === false || !plugin.mediaExtractors)
+            return [];
+          try {
+            return [...plugin.mediaExtractors({ options, workspace })];
+          } catch {
+            log({
+              level: 'warn',
+              event: 'plugin.media_extractors_unavailable',
+              kind: plugin.name,
+            });
+            return [];
+          }
+        }),
       tools: [
         ...registry.plugins.flatMap((plugin) => [...(plugin.tools ?? [])]),
         ...this.#scheduler.tools(),
@@ -717,6 +738,26 @@ export class Gateway {
       });
     this.#operators.migratePermissions(snapshot.config.platforms);
     store.interruptTasks(Date.now());
+    const cleanupWarning = () =>
+      log({ level: 'warn', event: 'web.media_cleanup_failed' });
+    void cleanupStaleMedia(
+      workspace,
+      snapshot.config.web?.media?.cleanupDelayMs ?? defaultMediaCleanupDelayMs,
+      (id) => {
+        const status = store.getTask(id)?.status;
+        return (
+          status === 'running' || status === 'queued' || status === 'sending'
+        );
+      },
+      cleanupWarning,
+    ).catch(cleanupWarning);
+    void new EnvironmentChecks(this.#deps.setup, workspace).updateAtStartup(
+      snapshot,
+      this.#registry,
+      this.#startupUpdates.signal,
+      (kind) =>
+        log({ level: 'warn', event: 'plugin.startup_update_failed', kind }),
+    );
     this.#initialApply = this.#apply(snapshot);
     try {
       await this.#initialApply;
@@ -1245,6 +1286,7 @@ export class Gateway {
   async #stop() {
     const startup = this.#state === 'running' ? this.#startup : undefined;
     this.#state = 'stopping';
+    this.#startupUpdates.abort();
     const routesStopped = this.#browserRoutes.close();
     clearTimeout(this.#recordsTimer);
     await Promise.allSettled(
