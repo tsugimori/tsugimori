@@ -37,6 +37,7 @@
                 "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.?$"
               },
               "profile": { "$ref": "#/definitions/id" },
+              "route": { "$ref": "#/definitions/browserRouteName" },
               "concurrent": { "type": "boolean", "default": true }
             }
           }
@@ -415,6 +416,27 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "routes": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/browserRouteName" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["socks5", "command"],
+            "properties": {
+              "socks5": {
+                "type": "string",
+                "pattern": "^(127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$"
+              },
+              "command": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string" },
+                "description": "Argument array starting with an absolute executable path."
+              }
+            }
+          }
+        },
         "enabled": {
           "type": "boolean",
           "default": true
@@ -599,6 +621,10 @@
     }
   },
   "definitions": {
+    "browserRouteName": {
+      "type": "string",
+      "pattern": "^(?!direct$)[a-z][a-z0-9-]{0,31}$"
+    },
     "agentWeb": {
       "type": "object",
       "additionalProperties": false,

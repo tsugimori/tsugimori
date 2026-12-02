@@ -15,7 +15,7 @@ import { Ajv } from 'ajv';
 import { readFileSync, watch as watchDirectory } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 const schema: Record<string, unknown> = JSON.parse(
   readFileSync(
@@ -33,6 +33,12 @@ export interface BrowserSite {
   concurrent?: boolean;
   match: string;
   profile: string;
+  route?: string;
+}
+
+export interface BrowserRouteConfig {
+  command: [string, ...string[]];
+  socks5: string;
 }
 
 export interface Config {
@@ -92,6 +98,7 @@ export interface Config {
     listen?: string;
     ownerEmail?: string;
     ownerSub?: string;
+    routes?: Record<string, BrowserRouteConfig>;
     toolDetails?: { enabled?: boolean; maxChars?: number };
     viewerEmails?: string[];
     viewerServiceTokens?: string[];
@@ -170,7 +177,22 @@ export function parseConfig(
       throw new ConfigError(`Invalid tsugimori.json: ${details?.join(', ')}`);
     }
   }
-  if (value.browser) validateBrowserSites(value.browser.sites);
+  const routes = value.web?.routes ?? {};
+  for (const [name, route] of Object.entries(routes)) {
+    const path = `/web/routes/${name}`;
+    if (!parseWebhookListen(route.socks5))
+      throw new ConfigError(
+        `Invalid tsugimori.json: ${path}/socks5 must use 127.0.0.1 or [::1] and a valid port`,
+      );
+    if (
+      !isAbsolute(route.command[0]) ||
+      route.command.some((arg) => arg.includes('\0'))
+    )
+      throw new ConfigError(
+        `Invalid tsugimori.json: ${path}/command must start with an absolute executable path and contain valid arguments`,
+      );
+  }
+  if (value.browser) validateBrowserSites(value.browser.sites, routes);
   if (value.webhooks) {
     value.webhooks.provider ??= 'manual';
     validateWebhookUrl(value.webhooks.publicBaseUrl, '/webhooks/publicBaseUrl');
@@ -197,7 +219,10 @@ export function parseConfig(
   return value;
 }
 
-function validateBrowserSites(sites: BrowserSite[]) {
+function validateBrowserSites(
+  sites: BrowserSite[],
+  routes: Readonly<Record<string, BrowserRouteConfig>>,
+) {
   const hosts = new Set<string>();
   for (const [index, site] of sites.entries()) {
     const host = site.match.toLowerCase().replace(/\.$/u, '');
@@ -210,6 +235,10 @@ function validateBrowserSites(sites: BrowserSite[]) {
     if (hosts.has(host))
       throw new ConfigError(
         `Invalid tsugimori.json: ${path}/match duplicates ${host}`,
+      );
+    if (site.route !== undefined && !Object.hasOwn(routes, site.route))
+      throw new ConfigError(
+        `Invalid tsugimori.json: ${path}/route must name a configured web route`,
       );
     if (
       site.profile.toLowerCase() === 'anonymous' ||

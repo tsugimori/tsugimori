@@ -17,6 +17,11 @@ import type {
   BrowserPostResult,
 } from './browser-posts.ts';
 import type {
+  BrowserRoute,
+  BrowserRouteResolver,
+  BrowserRouteTunnels,
+} from './browser-route-tunnel.ts';
+import type {
   BrowserScreenshot,
   BrowserScreenshotTarget,
   ScreenshotRequest,
@@ -37,6 +42,7 @@ import {
   routeBrowserRead,
   routeBrowserSocket,
   startBrowserProxy,
+  withBrowserRouteFailures,
 } from './browser-network.ts';
 import {
   browserPostTarget,
@@ -47,6 +53,7 @@ import {
   readSyndicatedXPost,
 } from './browser-posts.ts';
 import { anonymousBrowserProfile } from './browser-profile.ts';
+import { BrowserRouteUnavailable } from './browser-route-tunnel.ts';
 import {
   browserScreenshotSchema,
   captureBrowserScreenshot,
@@ -60,6 +67,7 @@ import { renderWebText } from './web-fetch.ts';
 
 const maxWait = 5_000;
 const navigationTimeout = 20_000;
+const routedNavigationTimeout = 30_000;
 const postSettleTimeout = 6_000;
 const totalTimeout = 40_000;
 const maxTitle = 512;
@@ -152,6 +160,7 @@ export function formatBrowseResult(
   posts?: BrowserPostResult,
   identity = 'anonymous',
   secrets?: ReadonlySet<string>,
+  route = 'direct',
 ) {
   const redact = browserRedactor(secrets);
   let remaining = maxContent;
@@ -208,6 +217,7 @@ export function formatBrowseResult(
     url: redact(url.href),
     status,
     identity,
+    route,
     ...(snapshot.title
       ? { title: renderWebText(redact(snapshot.title), maxTitle) }
       : {}),
@@ -239,8 +249,11 @@ async function readPage(
   readSignal: AbortSignal,
   identity: string,
   options?: {
+    checkRoute?: () => void;
     navigation?: BrowseNavigation;
+    navigationTimeout?: number;
     onSnapshot?: (snapshot: PageSnapshot) => void;
+    resolveRoute?: BrowserRouteResolver;
     secrets?: ReadonlySet<string>;
   },
 ) {
@@ -254,7 +267,7 @@ async function readPage(
     if (!resuming) {
       readSignal.throwIfAborted();
       pending = page.goto(source.href, {
-        timeout: navigationTimeout,
+        timeout: options?.navigationTimeout ?? navigationTimeout,
         waitUntil: 'commit',
       });
       if (navigation) navigation.response = pending;
@@ -278,13 +291,16 @@ async function readPage(
         });
   } catch (error) {
     readSignal.throwIfAborted();
+    options?.checkRoute?.();
     // A public X embed can still be available when the status page fails.
     if (!resuming && initialTarget?.site !== 'x') throw error;
   }
   readSignal.throwIfAborted();
   if (status !== null) await delay(wait, undefined, { signal: readSignal });
+  options?.checkRoute?.();
   const loaded = resuming || status !== null;
   const url = loaded ? parsePublicWebUrl(page.url(), browserPageKind) : source;
+  const route = options?.resolveRoute?.(url.hostname)?.name ?? 'direct';
   if (resuming && responseUrl !== url.href) status = null;
   const loadedTarget = loaded ? browserPostTarget(url) : undefined;
   const target =
@@ -314,6 +330,7 @@ async function readPage(
       extractThreadsPost(snapshot.scripts, target.id),
       identity,
       options?.secrets,
+      route,
     );
   }
   if (target?.site === 'x') {
@@ -323,7 +340,9 @@ async function readPage(
     readSignal.throwIfAborted();
     const embedded = extractEmbeddedXPosts(snapshot.scripts, target.id);
     const pagePost = rendered ?? embedded.post;
-    const post = pagePost ?? (await readSyndicatedXPost(target.id, readSignal));
+    const readSyndication = () =>
+      readSyndicatedXPost(target.id, readSignal, options?.resolveRoute);
+    const post = pagePost ?? (await readSyndication());
     if (post) {
       const media = new Map(
         [...post.mediaUrls, ...embedded.mediaUrls].map((item) => [
@@ -337,7 +356,7 @@ async function readPage(
         post.streams &&
         ![...media.values()].some(({ kind }) => kind === 'video')
       ) {
-        const syndicated = await readSyndicatedXPost(target.id, readSignal);
+        const syndicated = await readSyndication();
         for (const item of syndicated?.mediaUrls ?? [])
           media.set(item.url, item);
         post.streams = Math.max(post.streams, syndicated?.streams ?? 0);
@@ -364,6 +383,7 @@ async function readPage(
       },
       identity,
       options?.secrets,
+      route,
     );
   }
   return formatBrowseResult(
@@ -373,6 +393,7 @@ async function readPage(
     undefined,
     identity,
     options?.secrets,
+    route,
   );
 }
 
@@ -383,13 +404,14 @@ async function readBrowserPage(
   browserSession: TaskBrowserSession,
   downloads?: BrowserDownloads,
   secrets?: ReadonlySet<string>,
+  route?: BrowserRoute,
 ) {
   await resolvePublicWebAddresses(source, browserPageKind, signal);
   return browserSession.use(signal, async ({ browser, errors }, lifetime) => {
     const readSignal = AbortSignal.any([signal, lifetime]);
     const controller = new AbortController();
     const pageSignal = AbortSignal.any([lifetime, controller.signal]);
-    const proxy = await startBrowserProxy(pageSignal);
+    const proxy = await startBrowserProxy(pageSignal, false, () => route);
     let context: BrowserContext | undefined;
     let closing: Promise<void> | undefined;
     let retained = false;
@@ -417,22 +439,22 @@ async function readBrowserPage(
           ? (session) => downloads.record(session, pageSignal)
           : undefined,
       );
-      return await readPage(
-        page,
-        source,
-        wait,
-        errors,
-        readSignal,
-        'anonymous',
-        {
+      const read = (checkRoute?: () => void) =>
+        readPage(page, source, wait, errors, readSignal, 'anonymous', {
+          checkRoute,
+          navigationTimeout: route && routedNavigationTimeout,
+          resolveRoute: route && (() => route),
           secrets,
           onSnapshot: (snapshot) => {
             snapshot.truncated ||= proxy.exhausted;
             retained = true;
           },
-        },
-      );
+        });
+      return await (route
+        ? withBrowserRouteFailures(page, () => route.name, read)
+        : read());
     } catch (error) {
+      retained = false;
       if (error instanceof errors.TimeoutError)
         throw new ToolFailure('Browser page timed out');
       throw error;
@@ -478,14 +500,24 @@ type BrowseResult = ReturnType<typeof formatBrowseResult> & {
   controls?: Awaited<ReturnType<typeof readBrowserControls>>;
 };
 
+interface BrowseRouteOptions {
+  route?: string;
+  routes?: BrowserRouteTunnels;
+  taskId?: string;
+}
+
 export async function browseWebPage(
   source: string,
   parentSignal: AbortSignal,
   wait = 1_000,
   task?: BrowseTask,
   screenshot?: BrowserScreenshotTarget,
+  routeOptions?: BrowseRouteOptions,
 ): Promise<BrowseResult> {
   const url = parsePublicWebUrl(source, browserPageKind);
+  const { route, routes, taskId } = routeOptions ?? {};
+  if (route !== undefined && route !== 'direct' && !routes?.has(route))
+    throw new ToolFailure('Unknown browser route');
   const signal = AbortSignal.any([
     parentSignal,
     AbortSignal.timeout(totalTimeout),
@@ -498,6 +530,7 @@ export async function browseWebPage(
     if (persistent && site) {
       const profile = persistent.browser();
       if (!profile) throw new ToolFailure('Headed Chromium is unavailable');
+      let routeChanged: boolean | undefined;
       let navigation: BrowseNavigation | undefined;
       const ref = screenshotRef(screenshot?.request);
       const region = typeof screenshot?.request === 'object';
@@ -505,13 +538,15 @@ export async function browseWebPage(
         persistent.task,
         site,
         signal,
-        async (page, errors, operation, adopted) => {
+        async (page, errors, operation, adopted, checkRoute) => {
+          if (route !== undefined)
+            routeChanged ??= profile.setRoute(site, route, taskId);
           if (navigation?.page !== page) {
             void screenshotHandle?.dispose().catch(() => {});
             [screenshotHandle] = takeBrowserControls(page, ref);
             navigation = {
               page,
-              reuseCurrent: adopted || region,
+              reuseCurrent: region || (adopted && !routeChanged),
               url: page.url(),
             };
           } else takeBrowserControls(page);
@@ -529,7 +564,14 @@ export async function browseWebPage(
               operation,
               site.profile,
               {
+                checkRoute,
                 navigation,
+                navigationTimeout: persistent
+                  .sites()
+                  .some(({ match }) => profile.routeName(match) !== 'direct')
+                  ? routedNavigationTimeout
+                  : undefined,
+                resolveRoute: profile.resolveRoute,
                 secrets: persistent.redactions,
               },
             );
@@ -581,11 +623,13 @@ export async function browseWebPage(
         browser,
         task?.downloads,
         persistent?.redactions,
+        route === undefined ? undefined : routes?.route(route),
       ),
     );
   } catch (error) {
     parentSignal.throwIfAborted();
     if (error instanceof BrowserOwnerBusy) throw error;
+    if (error instanceof BrowserRouteUnavailable) throw error;
     if (signal.aborted) throw new ToolFailure('Browser page timed out');
     if (error instanceof ToolFailure) throw error;
     if (
@@ -604,7 +648,9 @@ export function webBrowseTool(
   workdir: ScreenshotWorkdir,
   task?: BrowseTask,
   handoff?: Pick<ToolDefinition, 'available' | 'name'>,
+  routes?: BrowserRouteTunnels,
 ): ToolDefinition {
+  const routeNames = routes?.names() ?? [];
   return {
     name: webBrowseToolName,
     description:
@@ -612,6 +658,14 @@ export function webBrowseTool(
     schema: {
       type: 'object',
       properties: {
+        ...(routeNames.length && {
+          route: {
+            type: 'string',
+            enum: [...routeNames, 'direct'],
+            description:
+              'Use route only when the user asks to connect through it or a site blocks or geo-restricts the default connection. Routes change the visible IP address and region.',
+          },
+        }),
         url: { type: 'string', minLength: 1, maxLength: 8192 },
         screenshot: browserScreenshotSchema,
         wait: {
@@ -626,7 +680,8 @@ export function webBrowseTool(
       additionalProperties: false,
     },
     run: async (args, { chat, signal, taskId }) => {
-      const { url, wait, screenshot } = args as {
+      const { route, url, wait, screenshot } = args as {
+        route?: string;
         screenshot?: ScreenshotRequest;
         url: string;
         wait?: number;
@@ -639,6 +694,7 @@ export function webBrowseTool(
         screenshot
           ? { request: screenshot, taskId, workdir: () => workdir(chat) }
           : undefined,
+        { route, routes, taskId },
       );
       return withBrowserScreenshot(
         result.identity !== 'anonymous' && handoff?.available?.()

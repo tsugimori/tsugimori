@@ -282,6 +282,7 @@ export interface BrowserEgressAudit {
   method: string;
   origin: string | null;
   responseBytes: number | null;
+  route?: string;
   status: number | null;
 }
 

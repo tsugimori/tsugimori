@@ -8,18 +8,30 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { chromium, errors } from 'playwright-core';
 
 import type { Logger } from '../src/index.ts';
 
+import { BrowserDownloads } from '../src/browser-downloads.ts';
 import { startBrowserProxy } from '../src/browser-network.ts';
 import {
   browserPostTarget,
   extractEmbeddedXPosts,
   extractThreadsPost,
 } from '../src/browser-posts.ts';
+import { BrowserRouteTunnels } from '../src/browser-route-tunnel.ts';
+import {
+  browserStartupWarning,
+  TaskBrowserSession,
+} from '../src/browser-session.ts';
 import { Gateway } from '../src/index.ts';
 import { resolvePublicWebAddresses } from '../src/public-web.ts';
-import { browseWebPage, formatBrowseResult } from '../src/web-browse.ts';
+import {
+  browseWebPage,
+  formatBrowseResult,
+  webBrowseTool,
+} from '../src/web-browse.ts';
+import { fakeBrowserRoute } from './fixtures/browser-route.ts';
 
 const threadsUrl = new URL('https://www.threads.com/@author/post/target');
 const snapshot = {
@@ -399,3 +411,79 @@ test('the browser proxy refuses unchecked HTTP requests and HTTPS tunnels', asyn
     assert.equal(response, '', line);
   }
 });
+
+test(
+  'anonymous Chromium uses its route for the page and cross-host subresources and reports route failures',
+  { timeout: 15_000 },
+  async (t) => {
+    const warning = await browserStartupWarning();
+    if (warning) return t.skip(warning);
+    const fake = await fakeBrowserRoute(t);
+    const routes = new BrowserRouteTunnels(() => {});
+    t.after(() => routes.close());
+    const { schema } = webBrowseTool(
+      async () => assert.fail(),
+      undefined,
+      undefined,
+      routes,
+    );
+    assert.ok(schema && typeof schema === 'object');
+    assert.ok(schema.properties && typeof schema.properties === 'object');
+    assert.equal(Object.hasOwn(schema.properties, 'route'), false);
+    const browser = await chromium.launch({
+      proxy: { server: 'http://127.0.0.1:9' },
+      timeout: 5_000,
+    });
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    const session = new TaskBrowserSession(signal, async () => ({
+      browser,
+      errors,
+      close: () => browser.close(),
+    }));
+    t.after(async () => {
+      lifetime.abort();
+      await session.close();
+      await browser.close();
+    });
+    const task = { browser: session, downloads: new BrowserDownloads(signal) };
+    await routes.configure({ tpe: fake.config() });
+    const result = await browseWebPage(
+      'http://1.1.1.1/with-subresource',
+      signal,
+      0,
+      task,
+      undefined,
+      { route: 'tpe', routes },
+    );
+    assert.equal(result.route, 'tpe');
+    assert.equal(result.identity, 'anonymous');
+    assert.equal(result.status, 200);
+    const records = await fake.records();
+    assert.ok(records.includes('connect 05010001010101010050'));
+    assert.ok(
+      records.includes('connect 050100010100000101bb'),
+      records.join('\n'),
+    );
+
+    await routes.configure({ tpe: fake.config('refuse') });
+    for (const scheme of ['http', 'https']) {
+      await assert.rejects(
+        browseWebPage(`${scheme}://1.1.1.1/`, signal, 0, task, undefined, {
+          route: 'tpe',
+          routes,
+        }),
+        { message: 'Browser route "tpe" is unavailable' },
+      );
+    }
+    await routes.configure({ tpe: fake.config('startup-failure') });
+    await assert.rejects(
+      browseWebPage('https://1.1.1.1/', signal, 0, task, undefined, {
+        route: 'tpe',
+        routes,
+      }),
+      { message: 'Browser route "tpe" is unavailable' },
+    );
+    await routes.close();
+  },
+);

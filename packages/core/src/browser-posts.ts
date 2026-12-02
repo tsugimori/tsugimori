@@ -2,6 +2,9 @@ import type { Page } from 'playwright-core';
 
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 
+import type { BrowserRouteResolver } from './browser-route-tunnel.ts';
+
+import { BrowserRouteUnavailable } from './browser-route-tunnel.ts';
 import { readWebBody, requestPublicWeb } from './public-web.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -407,7 +410,11 @@ export function extractEmbeddedXPosts(scripts: string[], id: string) {
   return { mediaUrls, streams, post, replies: [...replies.values()] };
 }
 
-export async function readSyndicatedXPost(id: string, signal: AbortSignal) {
+export async function readSyndicatedXPost(
+  id: string,
+  signal: AbortSignal,
+  resolveRoute?: BrowserRouteResolver,
+) {
   const url = new URL('https://cdn.syndication.twimg.com/tweet-result');
   // Public embed requests use a parameter derived from the status ID.
   const token = ((Number(id) / 1e15) * Math.PI)
@@ -420,9 +427,15 @@ export async function readSyndicatedXPost(id: string, signal: AbortSignal) {
         accept: 'application/json',
         httpsOnly: true,
         kind: 'X embed',
+        openSocket: (url, addresses, signal) =>
+          resolveRoute?.(url.hostname)?.connect(
+            addresses,
+            Number(url.port || 443),
+            signal,
+          ),
         parentSignal: signal,
         source: url.href,
-        timeoutMs: 8_000,
+        timeoutMs: resolveRoute?.(url.hostname) ? 30_000 : 8_000,
       },
       async (response, _url, status): Promise<BrowserPost | undefined> => {
         if (status !== 200) return;
@@ -445,6 +458,10 @@ export async function readSyndicatedXPost(id: string, signal: AbortSignal) {
     );
   } catch (error) {
     signal.throwIfAborted();
-    if (!(error instanceof ToolFailure)) throw error;
+    if (
+      !(error instanceof ToolFailure) ||
+      error instanceof BrowserRouteUnavailable
+    )
+      throw error;
   }
 }

@@ -71,6 +71,7 @@ import { adminReader } from './admin.ts';
 import { acceptsServiceTier, formatServiceTier } from './agent-settings.ts';
 import { approvalDecisionText, approvalMessages } from './approval-messages.ts';
 import { BackgroundMemory } from './background-memory.ts';
+import { BrowserRouteTunnels } from './browser-route-tunnel.ts';
 import { ChatChoices, supportsChoices } from './chat-choices.ts';
 import { canRunCommand, chatCommands, parseCommand } from './chat-commands.ts';
 import { ChatRemoval } from './chat-removal.ts';
@@ -201,6 +202,7 @@ export class Gateway {
   readonly #runtime: Runtime;
   readonly #webhooks: Webhooks;
   #configWarnings: readonly string[] = [];
+  readonly #browserRoutes: BrowserRouteTunnels;
   #persistentBrowser?: PersistentBrowser;
   readonly #hooks: HookRunner;
   readonly #auth: Auth;
@@ -254,6 +256,7 @@ export class Gateway {
     log = logToStderr,
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, namedPreview };
+    this.#browserRoutes = new BrowserRouteTunnels(log);
     this.#now = now;
     this.#memory = new Memory({
       log,
@@ -579,6 +582,7 @@ export class Gateway {
           : Promise.resolve();
       },
       outbound: this.#outbound,
+      browserRoutes: this.#browserRoutes,
       persistentBrowser: () => this.#persistentBrowser,
       runtime: this.#runtime,
       stickers: this.#stickers,
@@ -799,6 +803,9 @@ export class Gateway {
         login,
       );
       const { config } = this.#runtime;
+      const routeReload = this.#browserRoutes.configure(config.web?.routes);
+      this.#persistentBrowser?.refreshRoutes();
+      await routeReload;
       await this.#configureBrowser(config.browser);
       const owned = new Set(Object.keys(config.owner));
       for (const { id, kind } of config.platforms)
@@ -840,6 +847,11 @@ export class Gateway {
     const browser = new PersistentBrowser(
       resolve(workspace, '..', 'runtime', 'browser'),
       display,
+      undefined,
+      {
+        routes: this.#browserRoutes,
+        sites: () => this.#runtime.config.browser?.sites ?? [],
+      },
     );
     this.#persistentBrowser = browser;
     void browser.start().catch((error: unknown) => {
@@ -1083,6 +1095,7 @@ export class Gateway {
 
   async #stop() {
     this.#state = 'stopping';
+    const routesStopped = this.#browserRoutes.close();
     clearTimeout(this.#recordsTimer);
     await Promise.allSettled(
       this.#activeRemoval ? [this.#activeRemoval.work] : [],
@@ -1111,6 +1124,7 @@ export class Gateway {
         await this.#execution.stop();
       } finally {
         await this.#persistentBrowser?.close();
+        await routesStopped;
         await this.#hooks.stop();
         await this.#trace.flush();
       }

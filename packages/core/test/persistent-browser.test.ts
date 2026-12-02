@@ -24,6 +24,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -33,7 +34,8 @@ import { chromium, errors } from 'playwright-core';
 
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
-import { browserSiteFor } from '../src/browser-network.ts';
+import { browserSiteFor, startBrowserProxy } from '../src/browser-network.ts';
+import { BrowserRouteTunnels } from '../src/browser-route-tunnel.ts';
 import {
   browserStartupWarning,
   TaskBrowserSession,
@@ -47,6 +49,10 @@ import { ToolDetails } from '../src/tool-details.ts';
 import { consequentialBrowserControl, webActTool } from '../src/web-act.ts';
 import { browseWebPage, webBrowseTool } from '../src/web-browse.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
+import {
+  browserProxyRequest,
+  fakeBrowserRoute,
+} from './fixtures/browser-route.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
 const otherSite = { match: 'x.com', profile: 'main' };
@@ -109,7 +115,10 @@ function loginInput(
   };
 }
 
-async function fakeProfile(t: TestContext) {
+async function fakeProfile(
+  t: TestContext,
+  routing?: ConstructorParameters<typeof PersistentBrowser>[3],
+) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-profile-'));
   class Tab extends EventEmitter {
     closed = false;
@@ -394,19 +403,23 @@ async function fakeProfile(t: TestContext) {
   });
   let launches = 0;
   let ownerAccess: () => boolean = () => false;
+  let proxy: Awaited<ReturnType<typeof startBrowserProxy>> | undefined;
   const browser = new PersistentBrowser(
     directory,
     ':99',
-    async (_directory, _display, _signal, access) => {
+    async (_directory, _display, signal, access, resolveRoute) => {
       ownerAccess = access;
       launches++;
+      if (routing) proxy = await startBrowserProxy(signal, true, resolveRoute);
       return {
         context: context as unknown as BrowserContext,
+        proxy,
         errors: {
           TimeoutError: class extends Error {},
         } as typeof import('playwright-core').errors,
       };
     },
+    routing,
   );
   t.after(async () => {
     await browser.close();
@@ -418,6 +431,7 @@ async function fakeProfile(t: TestContext) {
     tabs,
     launches: () => launches,
     ownerAccess: () => ownerAccess(),
+    proxy: () => proxy!.url,
     ownerTab: () => context.newPage(),
     async request(
       tab: Tab | undefined,
@@ -521,6 +535,141 @@ test('browser sites match DNS labels and prefer the most specific domain', () =>
   for (const host of ['notthreads.com', 'threads.com.example.org'])
     assert.equal(browserSiteFor(new URL(`https://${host}/`), sites), undefined);
 });
+
+test(
+  'persistent browsing routes only matching sites, supports defaults and direct overrides, and audits the selected route',
+  { timeout: 6_000 },
+  async (t) => {
+    fakeBrowserDns(t);
+    const fake = await fakeBrowserRoute(t);
+    const events: {
+      event: string;
+      route?: string;
+      site?: string;
+      taskId?: string;
+    }[] = [];
+    const routes = new BrowserRouteTunnels(({ event, route, site, taskId }) =>
+      events.push({ event, route, site, taskId }),
+    );
+    t.after(() => routes.close());
+    await routes.configure({ tpe: fake.config() });
+    const sites = [otherSite, { ...serialSite, route: 'tpe' }];
+    const f = await fakeProfile(t, { routes, sites: () => sites });
+    await f.browser.start();
+    assert.equal(f.browser.routeName('api.threads.com'), 'tpe');
+    assert.deepEqual(await fake.records(), []);
+
+    const directConnect = net.connect;
+    const directServer = net.createServer((socket) =>
+      socket.once('data', () =>
+        socket.end(
+          'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 11\r\n\r\ndirect page',
+        ),
+      ),
+    );
+    directServer.listen(0, '127.0.0.1');
+    t.after(() => void directServer.close());
+    await EventEmitter.once(directServer, 'listening');
+    const address = directServer.address();
+    assert.ok(address && typeof address !== 'string');
+    const dial = t.mock.method(
+      net,
+      'connect',
+      (options: net.TcpNetConnectOpts) =>
+        options.host === '1.1.1.1'
+          ? new net.Socket().connect({ host: '127.0.0.1', port: address.port })
+          : directConnect(options),
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      dial.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const get = (host: string) =>
+      browserProxyRequest(f.proxy(), `GET http://${host}/ HTTP/1.1`, host);
+    assert.match(await get('api.threads.com'), /routed page$/);
+    assert.match(await get('x.com'), /direct page$/);
+
+    const task = conversationBrowseTask(f.browser, 'route-test', sites);
+    const { signal } = task.lifetime;
+    t.after(() => task.lifetime.abort());
+    const tool = webBrowseTool(
+      async () => assert.fail(),
+      task,
+      undefined,
+      routes,
+    );
+    assert.ok(tool.schema && typeof tool.schema === 'object');
+    const { properties } = tool.schema;
+    assert.ok(
+      properties && typeof properties === 'object' && 'route' in properties,
+    );
+    const routeSchema = properties.route;
+    assert.ok(
+      routeSchema && typeof routeSchema === 'object' && 'enum' in routeSchema,
+    );
+    assert.deepEqual(routeSchema.enum, ['tpe', 'direct']);
+    const browse = (route?: string) =>
+      tool.run(
+        { url: 'https://x.com/', wait: 0, ...(route && { route }) },
+        actContext(signal),
+      );
+    const audit: BrowserEgressAudit[] = [];
+    f.browser.registerTask(signal, 'route-test', task.persistent.redactions, {
+      audit(row) {
+        audit.push(row);
+        return undefined;
+      },
+      notify() {
+        assert.fail();
+      },
+    });
+    assert.equal(((await browse('tpe')) as { route: string }).route, 'tpe');
+    assert.equal(((await browse()) as { route: string }).route, 'tpe');
+    assert.match(await get('x.com'), /routed page$/);
+    assert.match(await get('api.x.com'), /routed page$/);
+    assert.match(await get('elsewhere.test'), /direct page$/);
+    await f.request(f.tabs[0], 'https://api.x.com/write');
+    assert.equal(audit[0]?.route, 'tpe');
+    const proxy = new URL(f.proxy());
+    const existing = net.connect({
+      host: proxy.hostname,
+      port: Number(proxy.port),
+    });
+    t.after(() => void existing.destroy());
+    existing.write(
+      'CONNECT api.x.com:443 HTTP/1.1\r\nHost: api.x.com:443\r\n\r\n',
+    );
+    const [response] = await EventEmitter.once(existing, 'data');
+    assert.match(String(response), /^HTTP\/1\.1 200 /);
+    const closed = EventEmitter.once(existing, 'close');
+    assert.equal(
+      ((await browse('direct')) as { route: string }).route,
+      'direct',
+    );
+    await closed;
+    assert.match(await get('api.x.com'), /direct page$/);
+    assert.match(await get('threads.com'), /routed page$/);
+    assert.deepEqual(
+      events.filter(({ event }) => event === 'browser.route_set'),
+      [
+        {
+          event: 'browser.route_set',
+          route: 'tpe',
+          site: 'x.com',
+          taskId: 'test',
+        },
+        {
+          event: 'browser.route_set',
+          route: 'direct',
+          site: 'x.com',
+          taskId: 'test',
+        },
+      ],
+    );
+    await routes.close();
+  },
+);
 
 test('a headed browser shares one process and keeps a separate tab and site lease per task', async (t) => {
   const { browser, tabs, launches } = await fakeProfile(t);
@@ -2450,6 +2599,7 @@ test('persistent browser audits background POSTs and refuses unconfigured naviga
       method: 'POST',
       origin,
       responseBytes: 8,
+      route: 'direct',
       status: 201,
     },
     {
@@ -2458,6 +2608,7 @@ test('persistent browser audits background POSTs and refuses unconfigured naviga
       method: 'POST',
       origin,
       responseBytes: 8,
+      route: 'direct',
       status: 201,
     },
     {
@@ -2466,6 +2617,7 @@ test('persistent browser audits background POSTs and refuses unconfigured naviga
       method: 'PUT',
       origin,
       responseBytes: 8,
+      route: 'direct',
       status: 201,
     },
     {
@@ -2474,6 +2626,7 @@ test('persistent browser audits background POSTs and refuses unconfigured naviga
       method: 'WS',
       origin,
       responseBytes: 0,
+      route: 'direct',
       status: 101,
     },
   ]);

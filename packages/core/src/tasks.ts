@@ -51,6 +51,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { QuotedAttachmentSources } from './attachments.ts';
+import type { BrowserRouteTunnels } from './browser-route-tunnel.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { Memory } from './memory.ts';
@@ -113,6 +114,7 @@ import { prepareWorkspace } from './workspace-files.ts';
 interface TaskDependencies {
   auth: Auth;
   backend(): ExecBackend | undefined;
+  browserRoutes: BrowserRouteTunnels;
   canCompact(chat: ChatRef, userId: string): boolean;
   canManageMemory(chat: ChatRef, userId: string): boolean;
   context: ContextAssembler;
@@ -1773,7 +1775,12 @@ export class Tasks {
       ...(webFetch
         ? [
             webFetchTool,
-            webBrowseTool(webWorkdir, web, handoff || undefined),
+            webBrowseTool(
+              webWorkdir,
+              web,
+              handoff || undefined,
+              this.#deps.browserRoutes,
+            ),
             ...(persistentConfigured && web?.persistent
               ? [webActTool(web.persistent, webWorkdir)]
               : []),

@@ -7,10 +7,19 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { BrowserEgressTab, BrowserEgressTask } from './browser-egress.ts';
+import type {
+  BrowserRouteResolver,
+  BrowserRouteTunnels,
+} from './browser-route-tunnel.ts';
 
 import { untilAborted } from './abort.ts';
 import { BrowserEgress, trackBrowserSecret } from './browser-egress.ts';
-import { browserSiteFor, startBrowserProxy } from './browser-network.ts';
+import {
+  browserSiteFor,
+  browserSiteForHostname,
+  startBrowserProxy,
+  withBrowserRouteFailures,
+} from './browser-network.ts';
 
 export function isInternalBrowserUrl(url: string) {
   return /^(?:chrome-extension|chrome|devtools):/iu.test(url);
@@ -41,6 +50,12 @@ export const browserSubmissionTimeoutMs = 15_000;
 interface HeadedBrowser {
   context: BrowserContext;
   errors: typeof import('playwright-core').errors;
+  proxy?: Awaited<ReturnType<typeof startBrowserProxy>>;
+}
+
+interface PersistentBrowserRouting {
+  routes: BrowserRouteTunnels;
+  sites(): readonly BrowserSite[];
 }
 
 async function launchHeadedBrowser(
@@ -48,11 +63,12 @@ async function launchHeadedBrowser(
   display: string,
   signal: AbortSignal,
   ownerAccess: () => boolean,
+  resolveRoute: BrowserRouteResolver,
 ): Promise<HeadedBrowser> {
   const profile = join(directory, 'profile');
   await mkdir(profile, { recursive: true, mode: 0o700 });
   const { chromium, errors } = await import('playwright-core');
-  const proxy = await startBrowserProxy(signal, true);
+  const proxy = await startBrowserProxy(signal, true, resolveRoute);
   let context: BrowserContext | undefined;
   try {
     signal.throwIfAborted();
@@ -97,7 +113,7 @@ async function launchHeadedBrowser(
     context.pages().forEach(guardDownloads);
     context.on('page', guardDownloads);
     signal.throwIfAborted();
-    return { context, errors };
+    return { context, errors, proxy };
   } catch {
     await context?.close().catch(() => {});
     proxy.close();
@@ -142,22 +158,27 @@ export class PersistentBrowser {
   readonly #tasks = new Map<AbortSignal, TaskTab>();
   readonly #parked = new Map<string, ParkedTab>();
   readonly #leases = new Map<string, AbortSignal>();
+  readonly #routing?: PersistentBrowserRouting;
   #changed = Promise.withResolvers<void>();
   #handoffActive = false;
   #owner = new AbortController();
+  #proxy?: HeadedBrowser['proxy'];
   #ready?: Promise<HeadedBrowser>;
 
   constructor(
     directory: string,
     display: string,
     launch = launchHeadedBrowser,
+    routing?: PersistentBrowserRouting,
   ) {
     this.display = display;
     this.#directory = directory;
     this.#launch = launch;
+    this.#routing = routing;
     this.#egress = new BrowserEgress(
       this.#controller.signal,
       this.#ownerAccess,
+      this.routeName,
     );
     this.#lockFile = join(directory, 'owner.lock');
     // Read the current lock state even if the file was created and removed
@@ -174,6 +195,7 @@ export class PersistentBrowser {
       this.display,
       signal,
       this.#ownerAccess,
+      this.resolveRoute,
     )
       .then(async (browser) => {
         try {
@@ -182,7 +204,10 @@ export class PersistentBrowser {
           await browser.context.close().catch(() => {});
           throw error;
         }
+        this.#proxy = browser.proxy;
+        this.refreshRoutes();
         browser.context.once('close', () => {
+          this.#proxy = undefined;
           this.#ready = undefined;
         });
         return browser;
@@ -191,6 +216,26 @@ export class PersistentBrowser {
         this.#ready = undefined;
         throw error;
       }));
+  }
+
+  readonly routeName = (hostname: string) => {
+    if (!this.#routing) return 'direct';
+    const site = browserSiteForHostname(hostname, this.#routing.sites());
+    return this.#routing.routes.siteRoute(site);
+  };
+
+  readonly resolveRoute: BrowserRouteResolver = (hostname) =>
+    this.#routing?.routes.route(this.routeName(hostname));
+
+  setRoute(site: BrowserSite, route: string, taskId?: string) {
+    const changed =
+      this.#routing?.routes.setSiteRoute(site, route, taskId) ?? false;
+    if (changed) this.refreshRoutes();
+    return changed;
+  }
+
+  refreshRoutes() {
+    this.#proxy?.refreshRoutes();
   }
 
   #notify() {
@@ -327,6 +372,7 @@ export class PersistentBrowser {
       errors: HeadedBrowser['errors'],
       signal: AbortSignal,
       adopted: boolean,
+      checkRoute: () => void,
     ) => Promise<T>,
     resumeSite?: (page: Page) => BrowserSite | undefined,
     sites = () => [site] as readonly BrowserSite[],
@@ -473,6 +519,7 @@ export class PersistentBrowser {
       errors: HeadedBrowser['errors'],
       signal: AbortSignal,
       adopted: boolean,
+      checkRoute: () => void,
     ) => Promise<T>,
     options: {
       noRetryOnTakeover?: boolean;
@@ -541,7 +588,11 @@ export class PersistentBrowser {
           this.#refreshOwner();
           const result = await untilAborted(operation, () => {
             reading = true;
-            return read(page, errors, operation, adopted);
+            return this.#routing
+              ? withBrowserRouteFailures(page, this.routeName, (checkRoute) =>
+                  read(page, errors, operation, adopted, checkRoute),
+                )
+              : read(page, errors, operation, adopted, () => {});
           });
           this.#refreshOwner();
           operation.throwIfAborted();

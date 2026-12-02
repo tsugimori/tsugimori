@@ -582,6 +582,7 @@ useHead({
                   <th scope="col">{{ t('Status', '狀態') }}</th>
                   <th scope="col">{{ t('Response bytes', '回應位元組') }}</th>
                   <th scope="col">{{ t('Page origin', '頁面來源') }}</th>
+                  <th scope="col">{{ t('Route', '路由') }}</th>
                   <th scope="col">{{ t('Flag', '標記') }}</th>
                 </tr>
               </thead>
@@ -603,6 +604,7 @@ useHead({
                   <td>
                     <code>{{ row.origin ?? '—' }}</code>
                   </td>
+                  <td>{{ row.route ?? '—' }}</td>
                   <td>
                     <Tag
                       v-if="row.flag === 'red'"

@@ -211,6 +211,7 @@ export function connectPublicSocket(
   port: number,
   signal: AbortSignal,
   dial: PublicWebNetwork['connect'],
+  negotiate?: (socket: Socket, host: string) => Promise<void>,
 ) {
   const attempts = connectAttemptOrder(addresses);
   return new Promise<Socket>((resolve, reject) => {
@@ -251,7 +252,7 @@ export function connectPublicSocket(
           recordFailure(error);
           continue;
         }
-        const onConnect = () => {
+        const onReady = () => {
           if (!pending.delete(socket)) return;
           finish();
           resolve(socket);
@@ -266,6 +267,10 @@ export function connectPublicSocket(
           );
           socket.destroy();
           startNext();
+        };
+        const onConnect = () => {
+          if (negotiate) void negotiate(socket, host).then(onReady, onFailure);
+          else onReady();
         };
         // Keep the error listener through close, including on discarded sockets.
         socket.on('error', onFailure);
@@ -302,6 +307,12 @@ function errorCode(error: unknown) {
   return error instanceof Error && 'code' in error ? error.code : undefined;
 }
 
+export type PublicWebSocketOpener = (
+  url: URL,
+  addresses: readonly [string, ...string[]],
+  signal: AbortSignal,
+) => Promise<Socket> | undefined;
+
 async function connectPublicWeb(
   url: URL,
   addresses: readonly [string, ...string[]],
@@ -310,22 +321,25 @@ async function connectPublicWeb(
     accept,
     headers,
     kind,
+    openSocket,
     signal,
   }: {
     accept: string;
     headers?: Readonly<Record<string, string>>;
     kind: string;
+    openSocket?: PublicWebSocketOpener;
     signal: AbortSignal;
   },
 ) {
   let socket: Socket | undefined;
   try {
-    socket = await connectPublicSocket(
-      addresses,
-      webPort(url),
-      signal,
-      io.connect.bind(io),
-    );
+    socket = await (openSocket?.(url, addresses, signal) ??
+      connectPublicSocket(
+        addresses,
+        webPort(url),
+        signal,
+        io.connect.bind(io),
+      ));
     signal.throwIfAborted();
     if (socket.destroyed) throw new Error('Connection closed');
     const response = await io.request(url, socket, { accept, headers, signal });
@@ -352,6 +366,7 @@ export async function requestPublicWeb<T>(
     accept,
     headers,
     kind,
+    openSocket,
     parentSignal,
     source,
     httpsOnly,
@@ -363,6 +378,7 @@ export async function requestPublicWeb<T>(
     httpsOnly?: boolean;
     io?: PublicWebNetwork;
     kind: string;
+    openSocket?: PublicWebSocketOpener;
     parentSignal: AbortSignal;
     source: string;
     timeoutMs: number;
@@ -391,6 +407,7 @@ export async function requestPublicWeb<T>(
             accept,
             headers: headers?.(url),
             kind,
+            openSocket,
             signal,
           },
         );

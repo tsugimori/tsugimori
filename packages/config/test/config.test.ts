@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import {
+  ConfigError,
   loadConfig,
   noPluginKinds,
   parseConfig,
@@ -117,6 +118,52 @@ test('validates the browser control viewer URL', () => {
     null,
   ])
     assert.throws(() => settings(url), /\/browser\/controlUrl/);
+});
+
+test('validates SOCKS5 routes and references from browser sites', () => {
+  const route = {
+    socks5: '127.0.0.1:18080',
+    command: ['/usr/bin/ssh', '-N', ''],
+  };
+  const parse = (routes: unknown, siteRoute?: string) =>
+    parseConfig(
+      JSON.stringify({
+        web: { routes },
+        ...(siteRoute && {
+          browser: {
+            display: ':99',
+            sites: [{ match: 'x.com', profile: 'main', route: siteRoute }],
+          },
+        }),
+      }),
+    );
+  assert.deepEqual(parse({ tpe: route }).web?.routes, { tpe: route });
+  assert.equal(
+    parse({ tpe: { ...route, socks5: '[::1]:65535' } }, 'tpe').browser?.sites[0]
+      ?.route,
+    'tpe',
+  );
+  for (const name of ['direct', 'TPE', '1tpe', 'tpe_', 'a'.repeat(33)])
+    assert.throws(() => parse({ [name]: route }), ConfigError);
+  for (const socks5 of [
+    '0.0.0.0:80',
+    '127.0.0.2:80',
+    'localhost:80',
+    '::1:80',
+    '127.0.0.1:0',
+    '[::1]:65536',
+  ])
+    assert.throws(() => parse({ tpe: { ...route, socks5 } }), ConfigError);
+  for (const command of [
+    undefined,
+    [],
+    ['ssh'],
+    ['/usr/bin/ssh', 1],
+    ['/usr/bin/ssh', '\0'],
+  ])
+    assert.throws(() => parse({ tpe: { ...route, command } }), ConfigError);
+  for (const name of ['unknown', 'direct', 'constructor'])
+    assert.throws(() => parse({ tpe: route }, name), ConfigError);
 });
 
 test('validates public webhook base URLs and maps legacy configurations to manual', () => {

@@ -153,6 +153,8 @@ Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anony
 
 Each `match` is a domain name that covers the domain and its subdomains. The most specific match wins. All entries share one named profile, and `web.browse` reports the profile name or `anonymous` in `identity`. An unconfigured URL opened with `web.browse` uses the anonymous browser. Agent tabs in the logged-in profile refuse top-level navigation to unconfigured sites. When a task ends, its persistent tab stays open for 30 minutes. The next task to use the persistent browser from the same chat and thread adopts that tab at its current page. A newer parked tab replaces the previous one for that conversation. `concurrent` defaults to `true`. Set it to `false` to hold that site for one task at a time until the task ends.
 
+Set `browser.sites[].route` to a name from `web.routes` to use a SOCKS5 tunnel by default for that site's domain and subdomains. For example, set `"route": "tpe"` on the site and configure the `tpe` route below. The gateway resolves DNS, checks that the addresses are public, and connects through the tunnel to a pinned IP address. `web.browse` reports the page's `route`. Pass `route: "tpe"` when the user asks for it or the default connection is blocked or geo-restricted. The route changes the visible IP address and region. The shared profile remembers the selection for the site until gateway restart or another explicit selection. Use `route: "direct"` to connect directly. `web.act` uses the site's current route. In an anonymous browse, the selection applies to the entire page session.
+
 On a configured site, `web.browse` returns up to 60 visible, enabled `controls` in page order, including controls in same-origin frames. Each control has a short `ref`, an accessible name, and relevant state such as its value, whether it is checked, or its select options. Control text is wrapped as untrusted page content, and password and one-time-code values are omitted.
 
 Use `web.act` on the current configured HTTPS page to click, fill, select, check, uncheck, or press a key using a control ref from `web.browse` or `web.act`. The next read or action replaces the refs. When a page asks for a decision the user has not made, describe the options in chat and ask the user first. This applies to consent, account recovery and security prompts, purchases, sending messages, deleting items, and changing settings. Act after the user replies. Clicks and Enter presses on consequential controls such as Publish, Delete, Pay, Send, or Allow also require gateway approval, which names the page origin, control, and action. The approval requirement applies to agent actions. Use `web.login` to enter sign-in credentials and `web.signup` to enter a new account password.
@@ -177,7 +179,7 @@ Run `/add bitwarden` as the workspace owner to install the standalone CLI from B
 
 Browser pages can use any HTTP method and open WebSockets through the public-address proxy. Service workers are blocked, and the gateway closes agent popups. While the agent has control, the persistent browser guards passwords and one-time codes filled by `web.login`, `web.signup`, or `web.act`. It keeps those values in memory with the tab and blocks matching requests and page WebSocket messages to other sites. WebSockets opened directly by workers use Chromium’s native connection and bypass Playwright’s frame routing. Blocked attempts notify the owner with the task and destination. Sign-in waits up to 15 seconds after pressing Enter for the page to settle.
 
-The console task page shows up to 500 persistent-browser non-GET/HEAD requests and page WebSocket connections, then counts additional entries. The audit shows the destination host and path, page origin, status, and response size. Yellow flags mark destinations outside configured sites and the page's site. Red flags mark blocked secrets. The audit omits queries, headers, and bodies.
+The console task page shows up to 500 persistent-browser non-GET/HEAD requests and page WebSocket connections, then counts additional entries. The audit shows the destination host and path, page origin, route, status, and response size. Yellow flags mark destinations outside configured sites and the page's site. Red flags mark blocked secrets. The audit omits queries, headers, and bodies.
 
 ### Context and summaries
 
@@ -376,6 +378,35 @@ See the [JSON Schema](schema/tsugimori.schema.json) and an [example workspace](e
 | `preview`             | Omit to disable, or use `{}` to enable Quick previews with a 60-minute TTL cap. A named router defaults to `127.0.0.1:8788`. [Cloudflare configuration](plugins/tunnel-cloudflare/README.md#configuration) |
 
 The gateway watches `tsugimori.json` and can attach or detach platforms and agents without restart. The database path and admin web server configuration take effect at startup. Give the admin web listener, named preview router, and webhook listener distinct addresses. `doctor` reports address conflicts and the gateway rejects conflicting configuration.
+
+`web.routes` configures SOCKS5 routes for `web.browse` and works without a headed browser. For example, the endpoint map `{"tpe": {"socks5": "127.0.0.1:18080"}}` needs a `command` for `tpe`, as in this complete `web.routes` example.
+
+```json
+{
+  "web": {
+    "routes": {
+      "tpe": {
+        "socks5": "127.0.0.1:18080",
+        "command": [
+          "/usr/bin/ssh",
+          "-N",
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          "ExitOnForwardFailure=yes",
+          "-o",
+          "ServerAliveInterval=30",
+          "-D",
+          "127.0.0.1:18080",
+          "browser@taipei.example.com"
+        ]
+      }
+    }
+  }
+}
+```
+
+Route names use 1–32 lowercase letters, digits, or hyphens, start with a letter, and reserve `direct` for direct connections. Use a loopback SOCKS5 endpoint on `127.0.0.1` or `[::1]`. The command is an argument array that starts with an absolute executable path. The gateway starts it on first use and stops it after 10 minutes without connections, on shutdown, or when its route configuration changes. Reloads apply to new connections. DNS is resolved by the gateway, and route failures are reported by the browser tools.
 
 ## Webhook ingress
 

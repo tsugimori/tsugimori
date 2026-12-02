@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
 import { startBrowserProxy } from '../src/browser-network.ts';
+import { connectBrowserSocks5 } from '../src/browser-socks5.ts';
 
 const host = 'public.example.test';
 const ipv6 = '2606:4700::1111';
@@ -42,8 +43,16 @@ async function listen(t: TestContext, server: net.Server) {
   return address.port;
 }
 
-async function proxyClient(t: TestContext, request: string) {
-  const proxy = await startBrowserProxy(new AbortController().signal);
+async function proxyClient(
+  t: TestContext,
+  request: string,
+  route?: Parameters<typeof startBrowserProxy>[2],
+) {
+  const proxy = await startBrowserProxy(
+    new AbortController().signal,
+    false,
+    route,
+  );
   t.after(proxy.close);
   const { hostname, port } = new URL(proxy.url);
   const client = new net.Socket().connect({
@@ -200,4 +209,96 @@ test('browser proxy rejects a plain HTTP POST to a private address', async (t) =
     'POST http://127.0.0.1:80/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 4\r\n\r\nping',
   );
   assert.equal(response, '');
+});
+
+for (const outcome of ['fallback', 'refused', 'closed'] as const) {
+  test(
+    `routed browser CONNECT sends pinned IP literals to SOCKS5 on ${outcome}`,
+    { timeout: 4_000 },
+    async (t) => {
+      const greetings: string[] = [];
+      const requests: string[] = [];
+      const endpoint = {
+        host: '127.0.0.1',
+        port: await listen(
+          t,
+          net.createServer((socket) => {
+            if (outcome === 'closed') return socket.end();
+            socket.once('data', (greeting) => {
+              greetings.push(greeting.toString('hex'));
+              socket.write(Buffer.from([5]));
+              void setImmediate().then(() => socket.write(Buffer.from([0])));
+              socket.once('data', (request) => {
+                requests.push(request.toString('hex'));
+                if (outcome === 'refused' || request[3] === 4)
+                  return socket.end(
+                    Buffer.from([5, 5, 0, 1, 0, 0, 0, 0, 0, 0]),
+                  );
+                // A server may send application data with its CONNECT reply.
+                socket.end(
+                  Buffer.concat([
+                    Buffer.from([5, 0, 0, 3, 3, 97, 98, 99, 0, 80]),
+                    Buffer.from('hello'),
+                  ]),
+                );
+              });
+            });
+          }),
+        ),
+      };
+      const dialed: net.TcpNetConnectOpts[] = [];
+      mockUpstream(t, (options) => {
+        dialed.push(options);
+        assert.deepEqual(options, endpoint);
+        return new net.Socket().connect(options);
+      });
+      const response = await text(
+        await proxyClient(
+          t,
+          `CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}\r\n\r\n`,
+          () => ({
+            name: 'tpe',
+            connect: (addresses, port, signal) =>
+              connectBrowserSocks5(endpoint, addresses, port, signal),
+          }),
+        ),
+      );
+      if (outcome === 'fallback') {
+        assert.equal(
+          response,
+          'HTTP/1.1 200 Connection Established\r\n\r\nhello',
+        );
+        assert.deepEqual(requests, [
+          '050100042606470000000000000000000000111101bb',
+          '050100015db8d82201bb',
+        ]);
+      } else {
+        assert.match(response, /^HTTP\/1\.1 502 Bad Gateway\r\n/);
+        assert.equal(dialed.length, 9);
+      }
+      assert.ok(dialed.length > 0);
+      assert.deepEqual(
+        greetings,
+        Array(outcome === 'closed' ? 0 : dialed.length).fill('050100'),
+      );
+    },
+  );
+}
+
+test('routed browser proxy blocks private targets before using the route', async (t) => {
+  const route = () => ({
+    name: 'tpe',
+    connect: async () => assert.fail('Private target reached the route'),
+  });
+  for (const line of [
+    'CONNECT 127.0.0.1:443 HTTP/1.1',
+    'GET http://[::1]/ HTTP/1.1',
+    'GET http://169.254.169.254/ HTTP/1.1',
+  ])
+    assert.equal(
+      await text(
+        await proxyClient(t, `${line}\r\nHost: blocked\r\n\r\n`, route),
+      ),
+      '',
+    );
 });

@@ -115,10 +115,16 @@ export class BrowserEgress {
   readonly #requests = new WeakMap<Request, UpdateAudit>();
   readonly #signal: AbortSignal;
   readonly #ownerAccess: () => boolean;
+  readonly #routeName: (hostname: string) => string;
 
-  constructor(signal: AbortSignal, ownerAccess: () => boolean) {
+  constructor(
+    signal: AbortSignal,
+    ownerAccess: () => boolean,
+    routeName: (hostname: string) => string = () => 'direct',
+  ) {
     this.#signal = signal;
     this.#ownerAccess = ownerAccess;
+    this.#routeName = routeName;
   }
 
   async install(context: BrowserContext) {
@@ -326,6 +332,7 @@ export class BrowserEgress {
       method,
       origin: origin ? this.#redact(origin.origin) : null,
       responseBytes: blocked ? 0 : null,
+      route: this.#routeName(url.hostname),
       status: null,
     });
     if (blocked) this.#notify(audit, url, blocked);

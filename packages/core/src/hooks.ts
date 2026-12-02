@@ -12,7 +12,7 @@ export type Logger = (entry: {
   category?: string;
   chatId?: string;
   check?: string;
-  code?: number;
+  code?: number | null;
   error?: string;
   event: string;
   kind?: string;
@@ -25,8 +25,10 @@ export type Logger = (entry: {
   reason?: string;
   reasonCode?: string;
   retryAfterMs?: number;
+  route?: string;
   scheduleId?: string;
   scope?: string;
+  site?: string;
   step?: string;
   target?: string;
   taskId?: string;
