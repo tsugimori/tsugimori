@@ -46,12 +46,13 @@ interface FixtureControl {
   click?(): Promise<void>;
   connected?: boolean;
   disabled?: boolean;
-  name: string;
+  name?: string;
   options?: { label: string; value: string }[];
   origin?: string;
   pressed?: string;
   role: string;
   tagName: string;
+  text?: string;
   type?: string;
   value?: string;
   visible?: boolean;
@@ -100,6 +101,7 @@ async function fakeProfile(t: TestContext) {
     pressed: string[] = [];
     controls: Record<string, FixtureControl> = {};
     devtools?: EventEmitter;
+    #refsValid = false;
 
     context = () => context;
     frames = () => [this];
@@ -158,13 +160,17 @@ async function fakeProfile(t: TestContext) {
     title = async () => 'Page title';
     url = () => this.address;
     waitForLoadState = async () => {};
-    ariaSnapshotJSON = async () =>
-      Object.entries(this.controls).map(([ref, { disabled, name, role }]) => ({
-        disabled,
-        name,
-        ref,
-        role,
-      }));
+    ariaSnapshotJSON = async () => {
+      this.#refsValid = true;
+      return Object.entries(this.controls).map(
+        ([ref, { disabled, name, role }]) => ({
+          disabled,
+          name,
+          ref,
+          role,
+        }),
+      );
+    };
     getByRef(ref: string) {
       const control = this.controls[ref]!;
       const view = { origin: control.origin ?? new URL(this.address).origin };
@@ -176,9 +182,13 @@ async function fakeProfile(t: TestContext) {
         checked: control.checked,
         checkVisibility: () => control.visible !== false,
         closest: () => null,
-        getAttribute: () => null,
+        getAttribute: (attribute: string) =>
+          attribute === 'aria-checked' && control.checked !== undefined
+            ? String(control.checked)
+            : null,
         getBoundingClientRect: () => ({ width: 10, height: 10 }),
         getRootNode: () => ({ nodeType: 9 }),
+        innerText: control.text,
         matches: () => control.disabled === true,
         options: control.options?.map((option) => ({
           ...option,
@@ -193,26 +203,33 @@ async function fakeProfile(t: TestContext) {
         top: element.ownerDocument.defaultView,
       });
       return {
-        elementHandle: async () => ({
-          click: async () => control.click?.(),
-          dispose: async () => {},
-          evaluate: async (
-            fn: (node: Element, options: { origin: string }) => unknown,
-            options: { origin: string },
-          ) => fn(element as unknown as Element, options),
-          fill: async (value: string) => {
-            control.value = value;
-          },
-          press: async (key: string) => {
-            control.pressed = key;
-          },
-          selectOption: async ({ value }: { value: string }) => {
-            control.value = value;
-          },
-          setChecked: async (checked: boolean) => {
-            control.checked = checked;
-          },
-        }),
+        ariaSnapshotJSON: async () => {
+          this.#refsValid = false;
+          return [{ name: control.name ?? control.text, role: control.role }];
+        },
+        elementHandle: async () =>
+          this.#refsValid
+            ? {
+                click: async () => control.click?.(),
+                dispose: async () => {},
+                evaluate: async (
+                  fn: (node: Element, options: { origin: string }) => unknown,
+                  options: { origin: string },
+                ) => fn(element as unknown as Element, options),
+                fill: async (value: string) => {
+                  control.value = value;
+                },
+                press: async (key: string) => {
+                  control.pressed = key;
+                },
+                selectOption: async ({ value }: { value: string }) => {
+                  control.value = value;
+                },
+                setChecked: async (checked: boolean) => {
+                  control.checked = checked;
+                },
+              }
+            : undefined,
       };
     }
     evaluate = async () => ({
@@ -422,7 +439,15 @@ test(
 
 function resultControls(result: unknown) {
   return (
-    result as { controls: { name: string; ref: string; value?: string }[] }
+    result as {
+      controls: {
+        checked?: boolean;
+        name: string;
+        ref: string;
+        role: string;
+        value?: string;
+      }[];
+    }
   ).controls;
 }
 
@@ -434,6 +459,112 @@ function actContext(signal: AbortSignal) {
     taskId: 'test',
   };
 }
+
+test('an elided button name preserves the following links up to the control limit', async (t) => {
+  const { browser, tabs } = await fakeProfile(t);
+  fakeBrowserDns(t);
+  const signal = new AbortController().signal;
+  const url = 'https://threads.com/';
+  const browseTask = {
+    browser: new TaskBrowserSession(signal),
+    downloads: new BrowserDownloads(signal),
+    persistent: {
+      browser: () => browser,
+      redactions: new Set(['private']),
+      sites: () => [serialSite],
+      task: signal,
+    },
+  };
+  const read = () => browseWebPage(url, signal, 0, browseTask);
+  await read();
+  const links = Array.from({ length: 65 }, (_, index) => `Link ${index + 1}`);
+  tabs[0]!.controls = {
+    button: {
+      role: 'button',
+      tagName: 'BUTTON',
+      text: ' Open   private menu ',
+    },
+    ...Object.fromEntries(
+      links.map((name) => [name, { name, role: 'link', tagName: 'A' }]),
+    ),
+  };
+  assert.deepEqual(
+    resultControls(await read()).map(({ name }) => JSON.parse(name).content),
+    ['Open [redacted] menu', ...links.slice(0, 59)],
+  );
+});
+
+test('web.act clicks ARIA navigation and widgets and checks ARIA toggles', async (t) => {
+  const { browser, tabs } = await fakeProfile(t);
+  fakeBrowserDns(t);
+  const signal = new AbortController().signal;
+  const url = 'https://threads.com/';
+  const browseTask = {
+    browser: new TaskBrowserSession(signal),
+    downloads: new BrowserDownloads(signal),
+    persistent: {
+      browser: () => browser,
+      redactions: new Set<string>(),
+      sites: () => [serialSite],
+      task: signal,
+    },
+  };
+  const read = () => browseWebPage(url, signal, 0, browseTask);
+  await read();
+  const toggleRoles = ['switch', 'menuitemcheckbox', 'menuitemradio'];
+  const widgetRoles = ['option', 'tab', 'treeitem', 'slider'];
+  const clicks: string[] = [];
+  const makeControl = (role: string, name: string): FixtureControl => ({
+    ...(toggleRoles.includes(role) && { checked: false }),
+    click: async () => {
+      clicks.push(name);
+    },
+    name,
+    role,
+    tagName: role === 'menuitem' ? 'A' : 'DIV',
+  });
+  const fixture = [
+    makeControl('menuitem', 'Account'),
+    makeControl('menuitem', 'Security'),
+    ...[...toggleRoles, ...widgetRoles].map((role) => makeControl(role, role)),
+  ];
+  tabs[0]!.controls = Object.fromEntries(
+    fixture.map((control, index) => [String(index), control]),
+  );
+  let result: unknown = await read();
+  assert.deepEqual(
+    resultControls(result).map(({ checked, name, role }) => ({
+      checked,
+      name: JSON.parse(name).content,
+      role,
+    })),
+    fixture.map(({ checked, name, role }) => ({ checked, name, role })),
+  );
+  const act = webActTool(browseTask.persistent, async () =>
+    assert.fail('The action did not request a screenshot'),
+  );
+  const control = (name: string) =>
+    resultControls(result).find(
+      ({ name: wrapped }) => JSON.parse(wrapped).content === name,
+    )!;
+  const invoke = async (name: string, action: string) => {
+    result = await act.run(
+      { action, ref: control(name).ref },
+      actContext(signal),
+    );
+  };
+  for (const { name } of fixture) await invoke(name!, 'click');
+  assert.deepEqual(
+    clicks,
+    fixture.map(({ name }) => name),
+  );
+  for (const role of toggleRoles) {
+    await invoke(role, 'check');
+    assert.equal(control(role).checked, true);
+    await invoke(role, 'uncheck');
+    assert.equal(control(role).checked, false);
+  }
+});
 
 test('persistent controls are redacted, renewed, and act on their original elements', async (t) => {
   const f = await fakeProfile(t);

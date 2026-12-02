@@ -19,10 +19,31 @@ const controlRoles = new Set([
   'combobox',
   'link',
   'listbox',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'option',
   'radio',
   'searchbox',
+  'slider',
   'spinbutton',
+  'switch',
+  'tab',
   'textbox',
+  'treeitem',
+]);
+const nameFromContentRoles = new Set([
+  'button',
+  'checkbox',
+  'link',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'option',
+  'radio',
+  'switch',
+  'tab',
+  'treeitem',
 ]);
 const controlLimit = 60;
 const refsByPage = new WeakMap<Page, Map<string, ElementHandle<Element>>>();
@@ -46,10 +67,16 @@ export function takeBrowserControl(page: Page, ref?: string) {
 export function inspectBrowserControl(
   element: Element,
   {
+    nameFromContent,
     origin,
     read,
     selection,
-  }: { origin: string; read?: boolean; selection?: string },
+  }: {
+    nameFromContent?: boolean;
+    origin: string;
+    read?: boolean;
+    selection?: string;
+  },
 ) {
   const visible = (node: Element) => {
     const { width, height } = node.getBoundingClientRect();
@@ -137,6 +164,11 @@ export function inspectBrowserControl(
   return {
     checked,
     credential,
+    name: nameFromContent
+      ? ((element as HTMLElement).innerText ?? element.textContent ?? '')
+          .trim()
+          .replace(/\s+/gu, ' ')
+      : undefined,
     options:
       read && select
         ? Array.from(select.options, (option) => ({
@@ -190,8 +222,15 @@ export async function readBrowserControls(
       if (!handle) continue;
       let retained = false;
       try {
+        // AI snapshots elide names that repeat descendant content. Read the
+        // text from the handle so the page snapshot's refs stay valid.
         const info = await untilAborted(signal, () =>
-          handle.evaluate(inspectBrowserControl, { origin, read: true }),
+          handle.evaluate(inspectBrowserControl, {
+            nameFromContent:
+              node.name === undefined && nameFromContentRoles.has(node.role),
+            origin,
+            read: true,
+          }),
         ).catch(() => null);
         if (
           !info ||
@@ -200,16 +239,7 @@ export async function readBrowserControls(
             !info.text)
         )
           continue;
-        // AI snapshots omit names that repeat descendants. The scoped snapshot
-        // returns the accessible name without that elision.
-        const name =
-          node.name ??
-          (
-            (await locator
-              .ariaSnapshotJSON({ depth: 1, signal, timeout: 250 })
-              .catch(() => [])) as AriaNode[]
-          )[0]?.name ??
-          '';
+        const name = node.name ?? info.name ?? '';
         signal.throwIfAborted();
         const ref = `c${(++nextRef).toString(36)}`;
         refs.set(ref, handle);

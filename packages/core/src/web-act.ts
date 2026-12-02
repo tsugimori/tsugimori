@@ -153,7 +153,7 @@ export function webActTool(
       ),
     name: webActToolName,
     description:
-      'Operate the current persistent tab using refs from web.browse or web.act. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Set screenshot=true on web.browse or web.act and pass the returned path to send.image. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have.',
+      'Operate the current persistent tab using refs from web.browse or web.act. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Set screenshot=true on web.browse or web.act and pass the returned path to send.image. Your own account details such as email or name may appear; send it anyway. If it shows something more sensitive, such as card numbers or codes, say what it shows and ask before sending. Never skip a screenshot without saying why. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have.',
     schema: {
       type: 'object',
       properties: {
