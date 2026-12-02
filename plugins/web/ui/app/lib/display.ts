@@ -2,7 +2,7 @@ import type { AdminChat, ChatRef } from '@tsugimori/plugin-sdk';
 
 import type { Locale } from './i18n.ts';
 
-import { number } from './format.ts';
+import { compactNumber, number } from './format.ts';
 import { i18n } from './i18n.ts';
 
 export function chatHref({
@@ -128,12 +128,8 @@ export function taskDuration(
 
 export function tokenPair(input?: number | null, output?: number | null) {
   if (input == null && output == null) return '—';
-  const abbreviated = new Intl.NumberFormat('en', {
-    notation: 'compact',
-    maximumFractionDigits: 1,
-  });
   return [input, output]
-    .map((value) => (value == null ? '—' : abbreviated.format(value)))
+    .map((value) => (value == null ? '—' : compactNumber(value)))
     .join(' / ');
 }
 

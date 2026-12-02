@@ -482,7 +482,7 @@ export async function runAgent(
                 ? tokens
                 : null;
             const contextWindow = event.contextWindow;
-            usage = {
+            const frameUsage = {
               contextTokens,
               inputTokens: event.inputTokens ?? null,
               outputTokens: event.outputTokens ?? null,
@@ -493,6 +493,11 @@ export async function runAgent(
                 cacheWriteTokens: event.cacheWriteTokens,
               }),
             };
+            usage =
+              event.inputTokens === undefined &&
+              event.outputTokens === undefined
+                ? { ...usage, contextTokens }
+                : frameUsage;
             trace.record('agent.usage', {
               ...attrs,
               sessionScope:
@@ -502,7 +507,7 @@ export async function runAgent(
                   contextWindow === undefined)
                   ? null
                   : activeScope,
-              ...usage,
+              ...frameUsage,
               ...(contextWindow === undefined ? {} : { contextWindow }),
               ...(request.purpose === 'sticker-index' && {
                 costUsd: event.costUsd ?? null,

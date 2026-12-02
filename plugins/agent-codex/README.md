@@ -55,7 +55,7 @@ For an existing agent, use `/login <id>` or `corepack pnpm exec tsugimori setup 
 
 For a chat routed to Codex, `/status` shows the implementation, effective model, effort and speed, context usage, session age, and cached provider quota and compaction details when available. The gateway uses reported session information and the configured or native defaults it knows about. **System** lists the agent's attachment state.
 
-Usage events include `cachedInputTokens` when reported by the app server in `tokenUsage.last`. Codex's `inputTokens` already includes these tokens. The task console uses the last reported input breakdown for the cache hit ratio.
+Usage events include `cachedInputTokens` when reported by the app server in `tokenUsage.last`. Codex's `inputTokens` already includes these tokens. The task console calculates the cache hit ratio from task totals and shows the final context size separately on the task detail page.
 
 ## Execution records
 

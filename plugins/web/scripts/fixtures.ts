@@ -425,6 +425,7 @@ const complete: AdminTask = {
   inputTokens: 48_200,
   cachedInputTokens: 36_150,
   cacheWriteTokens: 400,
+  contextTokens: 42_800,
   outputTokens: 1900,
   agentRuns: [
     {
@@ -689,6 +690,7 @@ const summaries = allTasks.map((current, index): AdminTaskSummary => {
     error: current.error ?? null,
     cachedInputTokens: current.cachedInputTokens ?? null,
     cacheWriteTokens: current.cacheWriteTokens ?? null,
+    contextTokens: current.contextTokens ?? null,
     inputTokens: current.inputTokens ?? null,
     outputTokens: current.outputTokens ?? null,
     silent: current.silent ?? false,

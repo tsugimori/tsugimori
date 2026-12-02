@@ -121,6 +121,14 @@ export function lastUsage(params: ServerFrame['params']) {
   return asRecord(asRecord(params.tokenUsage).last);
 }
 
+function isCompactionUsage({
+  inputTokens,
+  outputTokens,
+}: Record<string, unknown>) {
+  // Codex publishes a replacement context estimate with zero billable input/output.
+  return inputTokens === 0 && outputTokens === 0;
+}
+
 export class TurnCompactions {
   readonly #items = new Map<
     string,
@@ -135,13 +143,12 @@ export class TurnCompactions {
 
   observe({ method, params }: ServerFrame) {
     if (method === 'thread/tokenUsage/updated') {
-      const { totalTokens, inputTokens, outputTokens } = lastUsage(params);
+      const usage = lastUsage(params);
+      const { totalTokens } = usage;
       if (typeof totalTokens === 'number') {
-        // Codex publishes a replacement context estimate with zero billable input/output.
-        this.#replacement =
-          inputTokens === 0 && outputTokens === 0
-            ? { tokensBefore: this.#latest, tokensAfter: totalTokens }
-            : undefined;
+        this.#replacement = isCompactionUsage(usage)
+          ? { tokensBefore: this.#latest, tokensAfter: totalTokens }
+          : undefined;
         if (this.#items.size === 1 && this.#replacement)
           this.#items.values().next().value!.tokensAfter = totalTokens;
         this.#latest = totalTokens;
@@ -251,17 +258,20 @@ export class TurnOutput {
     }
     if (method === 'thread/tokenUsage/updated') {
       const usage = lastUsage(params);
-      const costUsd = usage.costUsd;
+      const { costUsd, totalTokens } = usage;
       const window =
         contextWindow(asRecord(params.tokenUsage).modelContextWindow) ??
         knownWindow;
+      const context = {
+        ...(window !== undefined && { contextWindow: window }),
+        contextTokens: typeof totalTokens === 'number' ? totalTokens : null,
+      };
+      if (isCompactionUsage(usage)) return [{ type: 'usage', ...context }];
       return [
         {
           type: 'usage',
           ...(typeof costUsd === 'number' && { costUsd }),
-          ...(window !== undefined && { contextWindow: window }),
-          contextTokens:
-            typeof usage.totalTokens === 'number' ? usage.totalTokens : null,
+          ...context,
           ...(typeof usage.cachedInputTokens === 'number' && {
             cachedInputTokens: usage.cachedInputTokens,
           }),

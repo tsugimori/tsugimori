@@ -155,6 +155,7 @@ export interface AdminTask extends ChatRef {
   agentTiming?: AdminAgentTiming;
   cachedInputTokens?: number;
   cacheWriteTokens?: number;
+  contextTokens?: number;
   createdAt: number;
   error?: string;
   finishedAt: number | null;
@@ -466,6 +467,7 @@ export interface AdminTaskSummary extends ChatRef {
   cacheWriteTokens: number | null;
   chatKey: string;
   chatTitle: string;
+  contextTokens: number | null;
   createdAt: number;
   durationMs: number | null;
   error: string | null;

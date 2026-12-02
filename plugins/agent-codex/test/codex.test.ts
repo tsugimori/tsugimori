@@ -323,15 +323,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       const item = { type: 'contextCompaction', id: 'compact-' + turnId };
       notify('thread/tokenUsage/updated', { tokenUsage: { last: { totalTokens, inputTokens: totalTokens - 100, outputTokens: 100 } } });
       notify('item/started', { item, startedAtMs: 100 });
-      notify('thread/tokenUsage/updated', { tokenUsage: { last: { totalTokens: 100, inputTokens: 0, outputTokens: 0 } } });
+      notify('thread/tokenUsage/updated', { tokenUsage: { modelContextWindow: 500000, last: { totalTokens: 100, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 } } });
       notify('item/completed', { item, completedAtMs: 110 });
     };
     const finish = () => {
       notify('item/agentMessage/delta', { delta: 'po', itemId: item.id });
       notify('item/agentMessage/delta', { delta: 'ng', itemId: item.id });
       notify('item/completed', { item });
-      if (input === 'post compact') compact(260000);
       notify('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 200, cachedInputTokens: 90 }, last: { inputTokens: 7, cachedInputTokens: 3, outputTokens: 2 } } });
+      if (input === 'post compact') compact(260000);
       notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [item] } });
     };
     if (input === 'crash') {
@@ -932,6 +932,12 @@ for (const scenario of compactionCases) {
         ),
         [mode === 'unsupported' ? 'native' : mode],
       );
+      const usage = events.filter((event) => event.type === 'usage');
+      assert.deepEqual(
+        usage.find((event) => event.contextTokens === 100),
+        { type: 'usage', contextTokens: 100, contextWindow: 500_000 },
+      );
+      if (mode === 'post-turn') assert.equal(usage.at(-1)?.contextTokens, 100);
       if (mode === 'async') {
         const events = await collect(agent.run(request('native compact'), io));
         assert.ok(
@@ -1108,6 +1114,7 @@ test(
         (event) =>
           event.type === 'usage' &&
           event.inputTokens === 7 &&
+          event.outputTokens === 2 &&
           event.cachedInputTokens === 3 &&
           event.cacheWriteTokens === undefined,
       ),

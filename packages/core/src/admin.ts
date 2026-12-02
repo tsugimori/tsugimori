@@ -21,6 +21,7 @@ import type {
 } from '@tsugimori/storage';
 
 import { defaultRecordsMaxBytes } from '@tsugimori/config';
+import { taskTraceLimit } from '@tsugimori/storage';
 
 import type { Tasks } from './tasks.ts';
 
@@ -64,11 +65,30 @@ function startOfDay(now: number, timezone: string) {
   return low;
 }
 
+const usageKeys = [
+  'inputTokens',
+  'outputTokens',
+  'cachedInputTokens',
+  'cacheWriteTokens',
+] as const;
+
+function tokenTotals(spans: readonly TraceSpan[]) {
+  const totals: Pick<AdminTask, (typeof usageKeys)[number]> = {};
+  for (const { attrs } of spans) {
+    for (const key of usageKeys) {
+      const value = attrs[key];
+      if (typeof value === 'number') totals[key] = (totals[key] ?? 0) + value;
+    }
+  }
+  return totals;
+}
+
 function taskDetails(
+  store: Store,
   task: TaskRecord,
   calls: readonly AdminToolCall[],
-  spans: readonly TraceSpan[],
   includeRuns = false,
+  spans = store.taskTrace(task.id),
 ): AdminTask {
   const known = new Set(calls.map(({ seq }) => seq));
   const tools = [...calls];
@@ -94,33 +114,26 @@ function taskDetails(
       result: null,
     });
   }
-  const usages = spans.filter(
-    ({ attrs, name }) => name === 'agent.usage' && attrs.purpose !== 'summary',
+  const agentSpans =
+    spans.length === taskTraceLimit ? store.taskAgentSpans(task.id) : spans;
+  const usages = agentSpans.filter(
+    ({ attrs, name }) => name === 'agent.usage' && attrs.purpose == null,
   );
-  const usage = (
-    key:
-      'cachedInputTokens' | 'cacheWriteTokens' | 'inputTokens' | 'outputTokens',
-    pairedWithInput = false,
-  ) => {
-    const value = usages.findLast(
-      ({ attrs }) =>
-        typeof attrs[key] === 'number' ||
-        (pairedWithInput && typeof attrs.inputTokens === 'number'),
-    )?.attrs[key];
-    return typeof value === 'number' ? value : undefined;
-  };
+  const contextTokens = usages.findLast(
+    ({ attrs }) => typeof attrs.contextTokens === 'number',
+  )?.attrs.contextTokens;
   const error = spans.findLast(({ name }) => name === 'task.failed')?.attrs
     .error;
   return {
     ...task,
     ...(includeRuns && {
-      agentRuns: spans
+      agentRuns: agentSpans
         .filter(
           ({ attrs, name }) =>
             name === 'agent.run' &&
             (!attrs.purpose || attrs.purpose === 'memory'),
         )
-        .map(agentRunDetails),
+        .map((run) => agentRunDetails(run, usages)),
     }),
     agentTiming: agentTiming(spans, toolSeqs),
     silent:
@@ -136,26 +149,23 @@ function taskDetails(
         a.startedAt - b.startedAt ||
         (a.seq < 0 && b.seq < 0 ? b.seq - a.seq : a.seq - b.seq),
     ),
-    inputTokens: usage('inputTokens'),
-    outputTokens: usage('outputTokens'),
-    cachedInputTokens: usage('cachedInputTokens', true),
-    cacheWriteTokens: usage('cacheWriteTokens', true),
+    ...tokenTotals(usages),
+    ...(typeof contextTokens === 'number' && { contextTokens }),
     error: typeof error === 'string' ? error : undefined,
   };
 }
 
-function agentRunDetails({ attrs, startedAt }: TraceSpan): AdminAgentRun {
+function agentRunDetails(
+  { attrs, startedAt, endedAt }: TraceSpan,
+  usages: readonly TraceSpan[],
+): AdminAgentRun {
   const {
-    cachedInputTokens,
-    cacheWriteTokens,
     historyChars,
     imageCount,
-    inputTokens,
     instructionsChanged,
     instructionsChars,
     instructionsHash,
     newChars,
-    outputTokens,
     resumed,
     summaryChars,
     toolCount,
@@ -165,10 +175,11 @@ function agentRunDetails({ attrs, startedAt }: TraceSpan): AdminAgentRun {
   } = attrs;
   return {
     startedAt,
-    ...(typeof inputTokens === 'number' && { inputTokens }),
-    ...(typeof outputTokens === 'number' && { outputTokens }),
-    ...(typeof cachedInputTokens === 'number' && { cachedInputTokens }),
-    ...(typeof cacheWriteTokens === 'number' && { cacheWriteTokens }),
+    ...tokenTotals(
+      usages.filter(
+        (usage) => usage.startedAt >= startedAt && usage.startedAt <= endedAt,
+      ),
+    ),
     ...(typeof historyChars === 'number' &&
       typeof imageCount === 'number' &&
       typeof instructionsChars === 'number' &&
@@ -484,9 +495,9 @@ export function adminReader({
         schedules: store.adminChatSchedules(ref).map(scheduleDetails),
         tasks: page.map((task) => ({
           ...taskDetails(
+            store,
             task,
             (calls.get(task.id) ?? []).map(summarizeCall),
-            store.taskTrace(task.id),
           ),
           sourceSeq: task.sourceSeq,
         })),
@@ -563,9 +574,9 @@ export function adminReader({
       if (!task) return;
       const execution = store.getTaskExecution(taskId);
       const detailedTask = taskDetails(
+        store,
         task,
         store.taskToolCalls([taskId]).map(showTool),
-        store.taskTrace(taskId),
         true,
       );
       const bySeq = new Map(detailedTask.tools.map((call) => [call.seq, call]));
@@ -608,10 +619,11 @@ export function adminReader({
       return {
         chat,
         task: taskDetails(
+          store,
           task,
           store.taskToolCalls([taskId]).map(showTool),
-          spans,
           true,
+          spans,
         ),
         spans,
       };

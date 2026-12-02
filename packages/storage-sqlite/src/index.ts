@@ -48,6 +48,7 @@ import type {
   WorkspaceSettings,
 } from '@tsugimori/storage';
 
+import { taskTraceLimit } from '@tsugimori/storage';
 import {
   and,
   asc,
@@ -1925,16 +1926,15 @@ export class SqliteStore implements Store {
       : undefined;
     const order = sort === 'oldest' ? asc : desc;
     const traceTask = sql`json_extract(${traceSpans.attrs}, '$.taskId') = ${tasks.id}`;
-    const usage = (path: string, pairedWithInput = false) =>
+    const usageSpans = sql`${traceTask} and ${traceSpans.name} = 'agent.usage'
+      and json_extract(${traceSpans.attrs}, '$.purpose') is null`;
+    const numericUsage = (path: string) =>
+      sql`json_type(${traceSpans.attrs}, ${path}) in ('integer', 'real')`;
+    const usage = (path: string) =>
       sql<number | null>`(
-      select case when json_type(${traceSpans.attrs}, ${path}) in ('integer', 'real')
-        then json_extract(${traceSpans.attrs}, ${path}) end from ${traceSpans}
-      where ${traceTask} and ${traceSpans.name} = 'agent.usage'
-        and json_extract(${traceSpans.attrs}, '$.purpose') is not 'summary'
-        and (json_type(${traceSpans.attrs}, ${path}) in ('integer', 'real')
-          ${pairedWithInput ? sql`or json_type(${traceSpans.attrs}, '$.inputTokens') in ('integer', 'real')` : sql.empty()})
-      order by ${traceSpans.startedAt} desc, ${traceSpans.id} desc limit 1
-    )`.mapWith(Number);
+        select sum(json_extract(${traceSpans.attrs}, ${path}))
+        from ${traceSpans} where ${usageSpans} and ${numericUsage(path)}
+      )`.mapWith(Number);
     const rows = this.#db
       .select({
         id: tasks.id,
@@ -1972,8 +1972,13 @@ export class SqliteStore implements Store {
         )`.mapWith(Number),
         inputTokens: usage('$.inputTokens'),
         outputTokens: usage('$.outputTokens'),
-        cachedInputTokens: usage('$.cachedInputTokens', true),
-        cacheWriteTokens: usage('$.cacheWriteTokens', true),
+        cachedInputTokens: usage('$.cachedInputTokens'),
+        cacheWriteTokens: usage('$.cacheWriteTokens'),
+        contextTokens: sql<number | null>`(
+          select json_extract(${traceSpans.attrs}, '$.contextTokens')
+          from ${traceSpans} where ${usageSpans} and ${numericUsage('$.contextTokens')}
+          order by ${traceSpans.startedAt} desc, ${traceSpans.id} desc limit 1
+        )`.mapWith(Number),
         error: sql<string | null>`(
           select substr(json_extract(${traceSpans.attrs}, '$.error'), 1, 241)
           from ${traceSpans} where ${traceTask} and ${traceSpans.name} = 'task.failed'
@@ -2271,7 +2276,21 @@ export class SqliteStore implements Store {
       .from(traceSpans)
       .where(sql`json_extract(${traceSpans.attrs}, '$.taskId') = ${taskId}`)
       .orderBy(traceSpans.startedAt, traceSpans.id)
-      .limit(2000)
+      .limit(taskTraceLimit)
+      .all();
+  }
+
+  taskAgentSpans(taskId: string) {
+    return this.#db
+      .select()
+      .from(traceSpans)
+      .where(
+        and(
+          sql`json_extract(${traceSpans.attrs}, '$.taskId') = ${taskId}`,
+          inArray(traceSpans.name, ['agent.run', 'agent.usage']),
+        ),
+      )
+      .orderBy(traceSpans.startedAt, traceSpans.id)
       .all();
   }
 

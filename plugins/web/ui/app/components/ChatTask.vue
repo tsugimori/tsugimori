@@ -3,7 +3,12 @@ import type { AdminConversation, AdminTask } from '@tsugimori/plugin-sdk';
 
 import { ChevronRight } from '@lucide/vue';
 
-import { statusStyle, tokenPair, taskHref } from '../lib/display.ts';
+import {
+  cacheHitRatio,
+  statusStyle,
+  tokenPair,
+  taskHref,
+} from '../lib/display.ts';
 import { duration } from '../lib/format.ts';
 import { taskLanes } from '../lib/timeline.ts';
 
@@ -20,6 +25,13 @@ const props = defineProps<{
   replies: readonly AdminConversation['messages'][number][];
 }>();
 const { locale, m, now, t } = useConsole();
+const cacheHit = computed(() =>
+  cacheHitRatio(
+    props.task.inputTokens,
+    props.task.cachedInputTokens,
+    locale.value,
+  ),
+);
 const start = computed(() => props.task.startedAt ?? props.task.createdAt);
 const end = computed(() => props.task.finishedAt ?? now.value);
 const active = computed(() => statusStyle(props.task.status)[0] === 'run');
@@ -95,8 +107,10 @@ function toggle() {
               .join(' · ')
           }}
           <small v-if="task.inputTokens != null || task.outputTokens != null"
-            >{{ tokenPair(task.inputTokens, task.outputTokens) }}
-            {{ m.tokens }}</small
+            >{{ tokenPair(task.inputTokens, task.outputTokens) }} {{ m.tokens
+            }}<template v-if="cacheHit">
+              · {{ m.cacheHit }} {{ cacheHit }}</template
+            ></small
           >
         </span>
         <span v-if="!expanded && task.tools.length" class="chat-task-hint">

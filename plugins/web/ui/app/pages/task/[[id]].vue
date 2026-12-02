@@ -27,7 +27,12 @@ import {
   taskDuration,
   tokenPair,
 } from '../../lib/display.ts';
-import { duration, formatTime, number } from '../../lib/format.ts';
+import {
+  compactNumber,
+  duration,
+  formatTime,
+  number,
+} from '../../lib/format.ts';
 import { renderMarkdown } from '../../lib/markdown.ts';
 import {
   callAnchor,
@@ -74,6 +79,13 @@ const transcript = computed(
 );
 const trace = tracing.data;
 const task = computed(() => data.value?.task ?? trace.value?.task);
+const cacheHit = computed(() =>
+  cacheHitRatio(
+    task.value?.inputTokens,
+    task.value?.cachedInputTokens,
+    locale.value,
+  ),
+);
 const agentRuns = computed<readonly AdminAgentRun[]>(() => {
   const current = task.value;
   if (!current) return [];
@@ -235,6 +247,10 @@ useHead({
         <span v-if="task.inputTokens != null || task.outputTokens != null"
           >{{ tokenPair(task.inputTokens, task.outputTokens) }}
           {{ m.tokens }}</span
+        >
+        <span v-if="cacheHit">{{ m.cacheHit }} {{ cacheHit }}</span>
+        <span v-if="task.contextTokens != null"
+          >{{ m.contextSize }} {{ compactNumber(task.contextTokens) }}</span
         >
       </p>
       <p v-if="sentIds.length" class="muted delivery-ids">

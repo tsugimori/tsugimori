@@ -272,6 +272,8 @@ export interface TraceSpan {
   status: 'ok' | 'error';
 }
 
+export const taskTraceLimit = 2000;
+
 export type NewMessage = Omit<
   MessageRecord,
   'seq' | 'deleted' | 'migratedFromChatId' | 'recordedAt'
@@ -802,6 +804,7 @@ export interface Store {
     limit: number,
     offset?: number,
   ): MessageRecord[];
+  taskAgentSpans(taskId: string): TraceSpan[];
   taskToolCalls(
     taskIds: readonly string[],
     details?: boolean | 'args',

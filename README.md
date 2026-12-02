@@ -85,7 +85,7 @@ Text before tool calls is a temporary status on platforms that support it. Agent
 
 Open a task in the owner console to inspect its trigger decision, resolved model, session, new input, transcript, output, delivery receipts, and stage timings. The context view loads referenced message and summary revisions and guideline files on demand. Git-tracked guidelines are read from their recorded commit. Modified or untracked guidelines in a Git workspace are saved by content hash. Guidelines in a workspace without Git have hash references only.
 
-The task list shows the prompt cache hit ratio when the provider reports it. Task details show token counts and prompt composition per agent run, including tool and instruction hashes that help identify changes across a resumed session.
+The console shows task token totals and the prompt cache hit ratio when the provider reports cached input. Task details show the final context size separately, along with token totals and prompt composition per agent run. Tool and instruction hashes help identify changes across a resumed session.
 
 Run `corepack pnpm exec tsugimori prompt-report ./ws [--json]` under the running gateway's OS account. The command reads the local gateway socket and reports sizes, IDs, hashes, and usage counts. It lists each attached platform's framework tools by description and serialized input schema size, including the existing incognito and cross-target schedule variants. Provider-supplied tools are outside the framework inventory.
 

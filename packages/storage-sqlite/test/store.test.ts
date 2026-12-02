@@ -738,7 +738,7 @@ test('lists task summaries with indexed filters and stable pagination on timesta
   const metric = (
     name: string,
     startedAt: number,
-    attrs: Record<string, string | number>,
+    attrs: Record<string, string | number | null>,
   ) => ({
     name,
     startedAt,
@@ -749,22 +749,31 @@ test('lists task summaries with indexed filters and stable pagination on timesta
   });
   store.writeTraceSpans([
     metric('agent.usage', 2012, {
-      inputTokens: 3,
-      cachedInputTokens: 2,
+      inputTokens: 100,
+      cachedInputTokens: 80,
       cacheWriteTokens: 1,
-      outputTokens: 4,
+      outputTokens: 5,
+      contextTokens: 105,
     }),
     metric('agent.usage', 2013, {
-      inputTokens: 7,
-      cachedInputTokens: 0,
+      inputTokens: 200,
+      cachedInputTokens: 150,
       cacheWriteTokens: 3,
+      outputTokens: 7,
     }),
-    metric('agent.usage', 2014, {
-      inputTokens: 1000,
-      cachedInputTokens: 500,
-      cacheWriteTokens: 50,
-      outputTokens: 900,
+    metric('agent.usage', 2014, { inputTokens: 0, outputTokens: 0 }),
+    metric('agent.usage', 2014, { contextTokens: 41 }),
+    metric('agent.usage', 2014, { contextTokens: 42 }),
+    metric('agent.usage', 2015, { contextTokens: null, inputTokens: '1000' }),
+    metric('agent.usage', 2016, {
+      inputTokens: 999,
+      contextTokens: 999,
       purpose: 'summary',
+    }),
+    metric('agent.usage', 2017, {
+      inputTokens: 999,
+      contextTokens: 999,
+      purpose: 'memory',
     }),
     metric('tool.run', 2015, { name: 'fixture', toolCallSeq: call }),
     metric('agent.tool', 2016, { name: 'legacy' }),
@@ -809,15 +818,19 @@ test('lists task summaries with indexed filters and stable pagination on timesta
   assert.ok(failed.triggerText?.endsWith('…'));
   assert.ok(!failed.triggerText?.includes('tail marker'));
   assert.equal(failed.durationMs, 30);
-  assert.equal(failed.inputTokens, 7);
-  assert.equal(failed.cachedInputTokens, 0);
-  assert.equal(failed.cacheWriteTokens, 3);
-  assert.equal(failed.outputTokens, 4);
+  assert.equal(failed.inputTokens, 300);
+  assert.equal(failed.cachedInputTokens, 230);
+  assert.equal(failed.cacheWriteTokens, 4);
+  assert.equal(failed.outputTokens, 12);
+  assert.equal(failed.contextTokens, 42);
   assert.equal(failed.toolCount, 2);
   assert.equal(failed.error, 'fixture error');
   assert.equal(first[0]?.durationMs, null);
   assert.equal(first[0]?.cachedInputTokens, null);
   assert.equal(first[0]?.cacheWriteTokens, null);
+  assert.equal(first[0]?.inputTokens, null);
+  assert.equal(first[0]?.outputTokens, null);
+  assert.equal(first[0]?.contextTokens, null);
   assert.equal(first[2]?.triggerText, null);
   assert.equal(first[2]?.triggerReason, null);
 });

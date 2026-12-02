@@ -6,9 +6,17 @@ import { i18n } from './i18n.ts';
 
 const clocks = new Map<string, Intl.DateTimeFormat>();
 const numbers = new Intl.NumberFormat('en-US');
+const compactNumbers = new Intl.NumberFormat('en', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
 
 export function number(value: number) {
   return numbers.format(value);
+}
+
+export function compactNumber(value: number) {
+  return compactNumbers.format(value);
 }
 
 export function formatTime(ms: number, tz: string) {

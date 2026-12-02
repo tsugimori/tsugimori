@@ -17,7 +17,7 @@ import type {
   SetupDependencies,
   TunnelProvider,
 } from '@tsugimori/plugin-sdk';
-import type { ScheduleRecord } from '@tsugimori/storage';
+import type { ScheduleRecord, TraceSpan } from '@tsugimori/storage';
 
 import { Auth } from '@tsugimori/auth';
 import { parseConfig } from '@tsugimori/config';
@@ -30,6 +30,7 @@ import {
   SendFailure,
   splitToolResult,
 } from '@tsugimori/plugin-sdk';
+import { taskTraceLimit } from '@tsugimori/storage';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
@@ -10695,7 +10696,7 @@ test(
   },
 );
 
-test('agent run spans summarize the last usage, native and framework tools, and returned text', async (t) => {
+test('agent run spans preserve the last model usage across context updates and summarize tools and text', async (t) => {
   let observed: AgentRequest | undefined;
   const f = await fixture(t, async function* (request) {
     observed = request;
@@ -10740,6 +10741,7 @@ test('agent run spans summarize the last usage, native and framework tools, and 
       outputTokens: 5,
       contextTokens: 40,
     };
+    yield { type: 'usage', contextTokens: 41, contextWindow: 100 };
     yield { type: 'text.final', text: 'Final reply' };
   });
   f.platform.platform.capabilities.reactions = true;
@@ -10829,7 +10831,7 @@ test('agent run spans summarize the last usage, native and framework tools, and 
     cachedInputTokens: 30,
     cacheWriteTokens: 0,
     outputTokens: 5,
-    contextTokens: 40,
+    contextTokens: 41,
     outputChars: 'Final reply'.length,
     outcome: 'ok',
   });
@@ -10848,30 +10850,36 @@ test('agent run spans summarize the last usage, native and framework tools, and 
       name: 'native',
       toolCallSeq: child.attrs.toolCallSeq,
     });
-  assert.equal(
-    f.trace.latestSessionSpan(scope, 'context')?.name,
-    'agent.usage',
-  );
+  assert.deepEqual(f.trace.latestSessionSpan(scope, 'context')?.attrs, {
+    ...attrs,
+    sessionScope: scope,
+    inputTokens: null,
+    outputTokens: null,
+    contextTokens: 41,
+    contextWindow: 100,
+  });
   assert.doesNotMatch(
     JSON.stringify(spans.map(({ attrs }) => attrs)),
     /private (?:draft|args|result|prompt|summary)|Earlier message|private-session|Final reply/,
   );
   const detail = (await f.gateway.admin.task(task.id))?.task;
-  assert.equal(detail?.cachedInputTokens, 30);
+  assert.equal(detail?.cachedInputTokens, 33);
   assert.equal(detail?.cacheWriteTokens, 0);
+  assert.equal(detail?.contextTokens, 41);
   assert.deepEqual(detail?.agentRuns, [
     {
       startedAt: run!.startedAt,
-      inputTokens: 42,
-      outputTokens: 5,
-      cachedInputTokens: 30,
+      inputTokens: 51,
+      outputTokens: 8,
+      cachedInputTokens: 33,
       cacheWriteTokens: 0,
       prompt,
     },
   ]);
   const [listed] = f.gateway.admin.tasks({ limit: 1 });
-  assert.equal(listed?.cachedInputTokens, 30);
+  assert.equal(listed?.cachedInputTokens, 33);
   assert.equal(listed?.cacheWriteTokens, 0);
+  assert.equal(listed?.contextTokens, 41);
 
   await f.platform.emit(
     inbound('usage-next', 'Follow-up', {
@@ -10884,14 +10892,96 @@ test('agent run spans summarize the last usage, native and framework tools, and 
   const [followUp] = f.store.listChatTasks(chat);
   const nextDetail = (await f.gateway.admin.task(followUp!.id))!.task;
   const [nextRun] = nextDetail.agentRuns!;
-  assert.equal(nextDetail.cachedInputTokens, undefined);
-  assert.equal(nextRun?.cachedInputTokens, undefined);
-  assert.equal(f.gateway.admin.tasks({ limit: 1 })[0]?.cachedInputTokens, null);
+  assert.equal(nextDetail.cachedInputTokens, 3);
+  assert.equal(nextRun?.cachedInputTokens, 3);
+  assert.equal(f.gateway.admin.tasks({ limit: 1 })[0]?.cachedInputTokens, 3);
+  assert.equal(
+    f.store.taskTrace(followUp!.id).find(({ name }) => name === 'agent.run')
+      ?.attrs.cachedInputTokens,
+    undefined,
+  );
   assert.equal(nextRun?.prompt?.resumed, true);
   assert.equal(nextRun?.prompt?.newChars, 'Follow-up'.length);
   assert.equal(nextRun?.prompt?.summaryChars, 0);
   assert.equal(nextRun?.prompt?.instructionsChanged, false);
   assert.equal(nextRun?.prompt?.toolsChanged, false);
+});
+
+test('task detail sums usage across runs beyond the trace display limit', async (t) => {
+  const f = await fixture(t, async function* () {
+    yield { type: 'text.final', text: 'fixture' };
+  });
+  const taskId = 'task-totals';
+  f.store.createTask({
+    ...chat,
+    id: taskId,
+    sourceMessageId: 'fixture',
+    agentId: 'test',
+    model: 'default',
+    status: 'sent',
+    createdAt: 900,
+    startedAt: 1000,
+    finishedAt: 1600,
+  });
+  const span = (
+    name: string,
+    startedAt: number,
+    attrs: TraceSpan['attrs'] = {},
+    endedAt = startedAt,
+  ): TraceSpan => ({
+    name,
+    startedAt,
+    endedAt,
+    durationMs: endedAt - startedAt,
+    status: 'ok',
+    attrs: { ...attrs, taskId },
+  });
+  f.store.writeTraceSpans([
+    span('agent.run', 1000, { inputTokens: 1 }, 1200),
+    span('agent.usage', 1000, {
+      inputTokens: 100,
+      outputTokens: 5,
+      cachedInputTokens: 80,
+      cacheWriteTokens: 1,
+      contextTokens: 105,
+    }),
+    span('agent.usage', 1200, { inputTokens: 0, outputTokens: 0 }),
+    ...Array.from({ length: taskTraceLimit }, () => span('fixture', 1250)),
+    span('agent.run', 1300, { inputTokens: 2 }, 1500),
+    span('agent.usage', 1350, { purpose: 'summary', inputTokens: 999 }),
+    span('agent.usage', 1400, { purpose: 'memory', outputTokens: 999 }),
+    span('agent.usage', 1500, {
+      inputTokens: 200,
+      outputTokens: 7,
+      cachedInputTokens: 150,
+      cacheWriteTokens: 3,
+    }),
+    span('agent.usage', 1550, { contextTokens: 42 }),
+    span('agent.usage', 1560, { contextTokens: null }),
+  ]);
+
+  const task = (await f.gateway.admin.task(taskId))?.task;
+  assert.equal(task?.inputTokens, 300);
+  assert.equal(task?.outputTokens, 12);
+  assert.equal(task?.cachedInputTokens, 230);
+  assert.equal(task?.cacheWriteTokens, 4);
+  assert.equal(task?.contextTokens, 42);
+  assert.deepEqual(task?.agentRuns, [
+    {
+      startedAt: 1000,
+      inputTokens: 100,
+      outputTokens: 5,
+      cachedInputTokens: 80,
+      cacheWriteTokens: 1,
+    },
+    {
+      startedAt: 1300,
+      inputTokens: 200,
+      outputTokens: 7,
+      cachedInputTokens: 150,
+      cacheWriteTokens: 3,
+    },
+  ]);
 });
 
 test('failed agent run records the same short redacted error as the task outcome', async (t) => {
@@ -10921,6 +11011,13 @@ test('failed agent run records the same short redacted error as the task outcome
   assert.equal(run.attrs.inputTokens, null);
   assert.equal(run.attrs.outputTokens, null);
   assert.equal(run.attrs.contextTokens, null);
+  const detail = (await f.gateway.admin.task(task.id))?.task;
+  assert.ok(detail);
+  assert.equal(detail.inputTokens, undefined);
+  assert.equal(detail.outputTokens, undefined);
+  assert.equal(detail.cachedInputTokens, undefined);
+  assert.equal(detail.cacheWriteTokens, undefined);
+  assert.equal(detail.contextTokens, undefined);
   assert.equal(run.attrs.outputChars, 0);
   const error = run.attrs.error;
   assert.ok(typeof error === 'string');
