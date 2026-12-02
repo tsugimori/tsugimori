@@ -152,7 +152,7 @@ const publicWebNetwork: PublicWebNetwork = {
   },
 };
 
-function* alternateAddressFamilies([first, ...rest]: readonly [
+export function* alternateAddressFamilies([first, ...rest]: readonly [
   string,
   ...string[],
 ]) {

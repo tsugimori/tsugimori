@@ -5,9 +5,14 @@ import type { Route } from 'playwright-core';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 
-import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
+import {
+  alternateAddressFamilies,
+  parsePublicWebUrl,
+  resolvePublicWebAddresses,
+} from './public-web.ts';
 
 export const browserPageKind = 'Browser page';
+const connectTimeoutMs = 5_000;
 const maxNetworkBytes = 64 * 1024 * 1024;
 
 export interface BrowserSubmission {
@@ -87,6 +92,29 @@ export async function startBrowserProxy(
     socket.on('error', () => socket.destroy());
     socket.once('close', () => sockets.delete(socket));
   };
+  const connectUpstream = async (
+    addresses: readonly [string, ...string[]],
+    port: number,
+    client: Duplex,
+  ) => {
+    for (const host of alternateAddressFamilies(addresses)) {
+      if (client.destroyed || signal.aborted) return;
+      const upstream = connect({ host, port });
+      track(upstream);
+      const cancel = () => upstream.destroy();
+      client.once('close', cancel);
+      const timer = setTimeout(cancel, connectTimeoutMs);
+      const connected = await new Promise<boolean>((resolve) => {
+        upstream.once('connect', () => resolve(true));
+        upstream.once('close', () => {
+          client.off('close', cancel);
+          resolve(false);
+        });
+      });
+      clearTimeout(timer);
+      if (connected) return upstream;
+    }
+  };
   const server = createServer((incoming, outgoing) => {
     void (async () => {
       if (remaining < 0) return outgoing.destroy();
@@ -99,17 +127,23 @@ export async function startBrowserProxy(
             Number(incoming.headers['content-length'] ?? 0) !== 0))
       )
         return outgoing.destroy();
-      const [address] = await resolvePublicWebAddresses(
+      const addresses = await resolvePublicWebAddresses(
         url,
         browserPageKind,
         signal,
       );
-      if (outgoing.destroyed) return;
+      const socket = await connectUpstream(
+        addresses,
+        Number(url.port || 80),
+        incoming.socket,
+      );
+      if (!socket || socket.destroyed || outgoing.destroyed)
+        return outgoing.destroy();
       const upstream = request(
         {
-          agent: false,
+          createConnection: () => socket,
           headers: { ...proxyHeaders(incoming.headers), host: url.host },
-          hostname: address,
+          hostname: url.hostname,
           method: incoming.method,
           path: url.pathname + url.search,
           port: url.port || 80,
@@ -140,25 +174,23 @@ export async function startBrowserProxy(
       if (!/^(?:\[[a-f\d:.]+\]|[a-z\d.\-_]+):\d{1,5}$/i.test(authority))
         return socket.destroy();
       const url = parsePublicWebUrl(`https://${authority}`, browserPageKind);
-      const [address] = await resolvePublicWebAddresses(
+      const addresses = await resolvePublicWebAddresses(
         url,
         browserPageKind,
         signal,
       );
-      if (socket.destroyed) return;
-      const upstream = connect({
-        host: address,
-        port: Number(url.port || 443),
-      });
-      track(upstream);
-      socket.once('close', () => upstream.destroy());
+      const upstream = await connectUpstream(
+        addresses,
+        Number(url.port || 443),
+        socket,
+      );
+      if (!upstream || upstream.destroyed || socket.destroyed)
+        return socket.destroy();
       upstream.once('close', () => socket.destroy());
-      upstream.once('connect', () => {
-        upstream.on('data', countBytes);
-        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-        if (head.length) upstream.write(head);
-        socket.pipe(upstream).pipe(socket);
-      });
+      upstream.on('data', countBytes);
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
     })().catch(() => socket.destroy());
   });
 
