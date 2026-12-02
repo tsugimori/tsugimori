@@ -6,7 +6,7 @@ import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 
 import {
-  alternateAddressFamilies,
+  connectAttemptOrder,
   parsePublicWebUrl,
   resolvePublicWebAddresses,
 } from './public-web.ts';
@@ -97,7 +97,7 @@ export async function startBrowserProxy(
     port: number,
     client: Duplex,
   ) => {
-    for (const host of alternateAddressFamilies(addresses)) {
+    for (const host of connectAttemptOrder(addresses)) {
       if (client.destroyed || signal.aborted) return;
       const upstream = connect({ host, port });
       track(upstream);

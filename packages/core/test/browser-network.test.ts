@@ -83,11 +83,11 @@ for (const outcome of ['timeout', 'refusal', 'all fail'] as const) {
       const first = new net.Socket();
       mockUpstream(t, ({ host, port }) => {
         attempted.push(host);
-        if (host === ipv6) {
+        if (attempted.length === 1) {
           started.resolve();
           return outcome === 'timeout' ? first : refuse(first);
         }
-        assert.ok(first.destroyed);
+        if (attempted.length === 2) assert.ok(first.destroyed);
         if (host === ipv4 && outcome !== 'all fail')
           return new net.Socket().connect({ host: '127.0.0.1', port });
         return refuse(new net.Socket());
@@ -106,7 +106,11 @@ for (const outcome of ['timeout', 'refusal', 'all fail'] as const) {
       }
       if (outcome === 'all fail') {
         assert.equal(await response, '');
-        assert.deepEqual(attempted, [ipv6, ipv4, otherIpv6]);
+        assert.deepEqual(attempted, [
+          ...[ipv6, ipv4, otherIpv6],
+          ...[ipv6, ipv4, otherIpv6],
+          ...[ipv6, ipv4, otherIpv6],
+        ]);
       } else {
         assert.equal(
           await response,

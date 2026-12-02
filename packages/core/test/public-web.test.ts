@@ -239,3 +239,34 @@ test('public web stops fallback at the overall request deadline', async () => {
     [ipv4, ipv6],
   );
 });
+
+test('public web retries every address in later rounds after all fail', async () => {
+  const attempted: string[] = [];
+  const io: PublicWebNetwork = {
+    resolve: async () => [ipv6, ipv4],
+    async connect(_url, address) {
+      attempted.push(address);
+      if (attempted.length <= 3) throw connectionError('ETIMEDOUT');
+      return response();
+    },
+  };
+  assert.equal(
+    await requestPublicWeb({ ...options, io }, async (_, __, status) => status),
+    200,
+  );
+  assert.deepEqual(attempted, [ipv6, ipv4, ipv6, ipv4]);
+});
+
+test('public web gives up after three rounds of failed connections', async () => {
+  const connect = test.mock.fn<PublicWebNetwork['connect']>(async () => {
+    throw connectionError('ECONNREFUSED');
+  });
+  const io: PublicWebNetwork = { connect, resolve: async () => [ipv4, ipv6] };
+  await assert.rejects(
+    requestPublicWeb({ ...options, io }, async () => {}),
+    {
+      message: 'Web file download failed (ECONNREFUSED)',
+    },
+  );
+  assert.equal(connect.mock.callCount(), 6);
+});

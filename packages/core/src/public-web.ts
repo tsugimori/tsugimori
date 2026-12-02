@@ -152,7 +152,7 @@ const publicWebNetwork: PublicWebNetwork = {
   },
 };
 
-export function* alternateAddressFamilies([first, ...rest]: readonly [
+function* alternateAddressFamilies([first, ...rest]: readonly [
   string,
   ...string[],
 ]) {
@@ -167,6 +167,17 @@ export function* alternateAddressFamilies([first, ...rest]: readonly [
     if (primary) yield primary;
     if (secondary) yield secondary;
   }
+}
+
+// Some network paths drop individual flows, so a later attempt to the same
+// address can succeed on a new source port.
+const connectRounds = 3;
+
+export function* connectAttemptOrder(
+  addresses: readonly [string, ...string[]],
+) {
+  for (let round = 0; round < connectRounds; round++)
+    yield* alternateAddressFamilies(addresses);
 }
 
 const connectionErrors = new Set([
@@ -195,7 +206,7 @@ async function connectPublicWeb(
   },
 ) {
   let failure: ToolFailure | undefined;
-  for (const address of alternateAddressFamilies(addresses)) {
+  for (const address of connectAttemptOrder(addresses)) {
     signal.throwIfAborted();
     const attempt = new AbortController();
     const timer = setTimeout(() => attempt.abort(), connectTimeoutMs);
