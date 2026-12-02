@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 
+import { Bitwarden } from '../src/client.ts';
 import bitwarden from '../src/index.ts';
 import { managedBinary, runtimePath } from '../src/install.ts';
 
@@ -32,6 +33,10 @@ const selected = {
   password: 'fixture-vault-password',
 };
 const other = { username: 'bob@example.com', password: 'other-vault-password' };
+const itemId = 'selected-item';
+const totp = 'otpauth://totp/fixture?secret=FIXTURETOTPSECRET&period=60';
+const code = 'A2BC3';
+const nextCode = '123456';
 const origin = 'https://example.com';
 const version = '2026.11.0';
 
@@ -69,7 +74,7 @@ setTimeout(() => {
       assert.equal(process.env.BW_PASSWORD, ${JSON.stringify(saved.password)});
       console.log(${JSON.stringify(session)});
     }
-    if (command === 'sync' || command === 'list') {
+    if (command === 'sync' || command === 'list' || command === 'get') {
       assert.equal(process.env.BW_SESSION, ${JSON.stringify(session)});
     }
     if (command === 'list') {
@@ -82,7 +87,27 @@ setTimeout(() => {
         console.error('Vault is locked');
         process.exitCode = 1;
       } else {
-        console.log(${JSON.stringify(JSON.stringify([{ login: selected }, { login: other }]))});
+        const items = ${JSON.stringify([
+          { id: itemId, login: { ...selected, totp } },
+          { id: 'other-item', login: other },
+        ])};
+        if (fs.existsSync(at('secret-username'))) {
+          items[1].login.username = items[0].login.totp;
+        }
+        console.log(JSON.stringify(items));
+      }
+    }
+    if (command === 'get') {
+      assert.deepEqual(args.slice(1, -1), ['totp', ${JSON.stringify(itemId)}]);
+      if (fs.existsSync(at('totp-fail'))) {
+        console.log(${JSON.stringify(code)});
+        console.error(${JSON.stringify(totp)});
+        process.exitCode = 1;
+      } else if (fs.existsSync(at('totp-invalid'))) {
+        console.log(${JSON.stringify(totp)});
+      } else {
+        console.log(fs.existsSync(at('totp-read')) ? ${JSON.stringify(nextCode)} : '  ' + ${JSON.stringify(code)} + '  ');
+        fs.writeFileSync(at('totp-read'), '');
       }
     }
   } finally {
@@ -95,9 +120,14 @@ setTimeout(() => {
   const credentials = namedCredentialStore(workspace, 'plugin', 'bitwarden');
   const warnings: string[] = [];
   const data = join(runtimePath(workspace), 'data');
+  const options = { server: 'https://vault.example.com', version };
+  const warn = (step: string, reason: string) =>
+    warnings.push(step + ' ' + reason);
   return {
     credentials,
+    options: { ...options, warn },
     warnings,
+    workspace,
     async moveBinaryToPath() {
       const path = join(directory, 'bin');
       await mkdir(path);
@@ -114,8 +144,8 @@ setTimeout(() => {
     tools(browser = true) {
       return bitwarden.createTools!({
         browser,
-        options: { server: 'https://vault.example.com', version },
-        warn: (step, reason) => warnings.push(step + ' ' + reason),
+        options,
+        warn,
         workspace,
       });
     },
@@ -217,8 +247,127 @@ test('web.login uses a single queued CLI session and fills only after account se
     session,
     selected.password,
     other.password,
+    totp,
   ])
     assert.equal(publicOutput.includes(secret), false);
+});
+
+test('web.login fills the selected item’s TOTP and sanitizes failures', async (t) => {
+  t.mock.method(Date, 'now', () => 0);
+  const f = await fixture(t);
+  await f.credentials.save(saved);
+  const [tool] = await f.tools();
+  const filled: string[] = [];
+  const task = {
+    browser: {
+      current: async () => ({ origin, site: 'example.com' }),
+      async fillCredentials(values, { getTotp, signal, submit }) {
+        assert.deepEqual(
+          values,
+          values.username === selected.username ? selected : other,
+        );
+        assert.ok(signal && getTotp);
+        filled.push(await getTotp(signal));
+        return { filled: ['totp'], submitted: submit };
+      },
+      redact(values) {
+        assert.deepEqual(values, [selected.password, other.password]);
+      },
+    },
+    chat: { adapterId: 'test', chatId: 'chat' },
+    principal: { adapterId: 'test', userId: 'owner' },
+    signal: AbortSignal.timeout(10_000),
+    taskId: 'task',
+  } satisfies ToolContext;
+  assert.ok(tool);
+  const result = await tool.run({ username: selected.username }, task);
+  assert.deepEqual(result, { filled: ['totp'], submitted: true });
+  assert.deepEqual(filled, [code]);
+  assert.deepEqual((await f.commands()).at(-1), [
+    'get',
+    'totp',
+    itemId,
+    '--nointeraction',
+  ]);
+  await assert.rejects(tool.run({ username: other.username }, task), {
+    message: 'The vault item has no TOTP secret',
+  });
+  assert.equal((await f.commands()).at(-1)?.[0], 'list');
+
+  await f.set('totp-invalid');
+  await assert.rejects(tool.run({ username: selected.username }, task), {
+    message: 'Bitwarden did not return a valid TOTP code',
+  });
+  await f.set('totp-fail');
+  await assert.rejects(tool.run({ username: selected.username }, task), {
+    message: 'Bitwarden could not provide a TOTP code',
+  });
+  await f.set('secret-username');
+  const candidates = await tool.run({}, task);
+  assert.deepEqual(candidates, { usernames: [selected.username] });
+  assert.deepEqual(filled, [code]);
+  assert.deepEqual(f.warnings, ['get CLI command failed']);
+  const publicOutput = JSON.stringify([
+    await f.commands(),
+    f.warnings,
+    result,
+    candidates,
+  ]);
+  for (const secret of [totp, code, nextCode])
+    assert.equal(publicOutput.includes(secret), false);
+});
+
+test('Bitwarden waits for the next TOTP period and honors cancellation', async (t) => {
+  for (const [name, secret, started, cancel] of [
+    ['custom period', totp, 58_000, false],
+    ['default period', 'steam://fixture', 28_000, false],
+    ['cancelled wait', totp, 58_000, true],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const f = await fixture(t);
+      await f.credentials.save(saved);
+      const controller = new AbortController();
+      const { signal } = controller;
+      let now = started;
+      const waits: number[] = [];
+      const client = new Bitwarden(f.workspace, {
+        now: () => now,
+        async wait(ms, active) {
+          assert.equal(active, signal);
+          waits.push(ms);
+          assert.equal(
+            (await f.commands()).filter(([command]) => command === 'get')
+              .length,
+            1,
+          );
+          if (cancel) controller.abort();
+          now += ms;
+        },
+      });
+      const [login] = await client.list(origin, f.options, signal);
+      assert.ok(login);
+      const result = client.getTotp(
+        { ...login, totp: secret },
+        f.options,
+        signal,
+      );
+      if (cancel) await assert.rejects(result, { name: 'AbortError' });
+      else assert.equal(await result, nextCode);
+      assert.deepEqual(waits, [2_000]);
+      const gets = (await f.commands()).filter(
+        ([command]) => command === 'get',
+      );
+      assert.deepEqual(
+        gets,
+        Array.from({ length: cancel ? 1 : 2 }, () => [
+          'get',
+          'totp',
+          itemId,
+          '--nointeraction',
+        ]),
+      );
+    });
+  }
 });
 
 test('web.login falls back to bw on PATH when the pinned binary is missing', async (t) => {

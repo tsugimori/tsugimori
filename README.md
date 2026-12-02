@@ -156,7 +156,7 @@ Set `controlUrl` to the control viewer's HTTPS URL to enable `web.handoff` for t
 
 #### Bitwarden
 
-Run `/add bitwarden` as the workspace owner to install the standalone CLI from Bitwarden’s GitHub releases and enter your vault credentials privately. The plugin adds `web.login` for configured HTTPS sites in the task’s persistent tab. You can also install the Bitwarden browser extension through the owner's remote viewer. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
+Run `/add bitwarden` as the workspace owner to install the standalone CLI from Bitwarden’s GitHub releases and enter your vault credentials privately. The plugin adds `web.login` for configured HTTPS sites in the task’s persistent tab. For agent-dedicated accounts, store the TOTP secret in the Bitwarden login item and call `web.login` again on the two-factor page. You can also install the Bitwarden browser extension through the owner's remote viewer. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
 
 ### Context and summaries
 

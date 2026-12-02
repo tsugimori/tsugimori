@@ -71,10 +71,11 @@ function loginTool(
   version: string | undefined,
   warn: (step: string, reason: string) => void,
 ): ToolDefinition {
+  const vault = { server, version, warn };
   return {
     name: 'web.login',
     description:
-      'Submit a Bitwarden login on the configured HTTPS site in this task’s current persistent browser tab. Open the sign-in page with web.browse first. If multiple usernames are returned, call again with one of them. Call again on the next page if sign-in uses two steps.',
+      'Submit a Bitwarden login on the configured HTTPS site in this task’s current persistent browser tab. Open the sign-in page with web.browse first. If multiple usernames are returned, call again with one of them. Call again on the next page if sign-in uses two steps. Call again on the two-factor page to fill the TOTP code when the vault item has one. Pass the same username again if multiple items match.',
     schema: {
       type: 'object',
       properties: { username: { type: 'string' } },
@@ -94,17 +95,19 @@ function loginTool(
             'Open a configured HTTPS site with web.browse first',
           );
         const { origin } = tab;
-        const logins = await client.list(origin, server, version, signal, warn);
+        const logins = await client.list(origin, vault, signal);
         const passwords = logins.flatMap(({ password }) =>
           password ? [password] : [],
         );
         browser.redact(passwords);
         if (username === undefined && logins.length > 1) {
+          const secrets = [
+            ...passwords,
+            ...logins.flatMap(({ totp }) => (totp ? [totp] : [])),
+          ];
           const usernames = logins
             .map(({ username }) => username ?? '')
-            .filter(
-              (name) => !passwords.some((password) => name.includes(password)),
-            );
+            .filter((name) => !secrets.some((secret) => name.includes(secret)));
           return { usernames: [...new Set(usernames)] };
         }
         const selected =
@@ -112,11 +115,15 @@ function loginTool(
             ? logins[0]
             : logins.find((login) => (login.username ?? '') === username);
         if (!selected) throw new ToolFailure(`No vault item for ${origin}`);
-        return await browser.fillCredentials(selected, {
-          origin,
-          signal,
-          submit: true,
-        });
+        return await browser.fillCredentials(
+          { password: selected.password, username: selected.username },
+          {
+            getTotp: (active) => client.getTotp(selected, vault, active),
+            origin,
+            signal,
+            submit: true,
+          },
+        );
       } catch (error) {
         parent.throwIfAborted();
         if (error instanceof ToolFailure) throw error;

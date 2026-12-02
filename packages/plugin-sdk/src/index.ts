@@ -625,9 +625,18 @@ export interface BrowserCredentialContext {
     signal?: AbortSignal,
   ): Promise<{ origin: string; site: string } | undefined>;
   fillCredentials(
-    values: { password?: string; username?: string },
-    options: { origin: string; signal?: AbortSignal; submit: boolean },
-  ): Promise<{ filled: ('password' | 'username')[]; submitted: boolean }>;
+    values: { password?: string; totp?: string; username?: string },
+    options: {
+      /** Resolve a fresh code only when a one-time-code field is selected. */
+      getTotp?: (signal: AbortSignal) => Promise<string>;
+      origin: string;
+      signal?: AbortSignal;
+      submit: boolean;
+    },
+  ): Promise<{
+    filled: ('password' | 'totp' | 'username')[];
+    submitted: boolean;
+  }>;
   /** Redact secrets from subsequent browser reads in this task. */
   redact(values: readonly string[]): void;
 }

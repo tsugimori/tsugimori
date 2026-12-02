@@ -6,6 +6,7 @@ import {
 import { execFile } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { installedBinary, managedBinary, runtimePath } from './install.ts';
 
@@ -19,9 +20,34 @@ export function validCredential(value: string | undefined): value is string {
   return Boolean(value?.trim() && !value.includes('\0'));
 }
 
-export interface VaultLogin {
+interface VaultLogin {
+  id?: string;
   password?: string;
+  totp?: string;
   username?: string;
+}
+
+interface VaultOptions {
+  server?: string;
+  version?: string;
+  warn(step: string, reason: string): void;
+}
+
+interface TotpClock {
+  now(): number;
+  wait(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+const systemClock: TotpClock = {
+  now: () => Date.now(),
+  wait: (ms, signal) => delay(ms, undefined, { signal }),
+};
+
+function totpPeriod(secret: string) {
+  const uri = /^otpauth:\/\//iu.test(secret) ? URL.parse(secret) : null;
+  const seconds = Number(uri?.searchParams.get('period'));
+  const ms = seconds * 1_000;
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : 30_000;
 }
 
 class BitwardenCommandError extends Error {
@@ -50,6 +76,8 @@ function vaultLogins(value: unknown): VaultLogin[] {
     )
       return [];
     const { login } = item;
+    const id =
+      'id' in item && typeof item.id === 'string' ? item.id : undefined;
     const username =
       'username' in login && typeof login.username === 'string'
         ? login.username
@@ -58,21 +86,29 @@ function vaultLogins(value: unknown): VaultLogin[] {
       'password' in login && typeof login.password === 'string'
         ? login.password
         : undefined;
-    return username || password ? [{ username, password }] : [];
+    const totp =
+      'totp' in login && typeof login.totp === 'string'
+        ? login.totp
+        : undefined;
+    return username || password || totp
+      ? [{ id, username, password, totp }]
+      : [];
   });
 }
 
 export class Bitwarden {
   readonly #workspace: string;
   readonly #store;
+  readonly #clock: TotpClock;
   #queue = Promise.resolve();
   #account?: { server?: string; version: string };
   #session?: string;
   #lastSync = -Infinity;
 
-  constructor(workspace: string) {
+  constructor(workspace: string, clock = systemClock) {
     this.#workspace = workspace;
     this.#store = namedCredentialStore(workspace, 'plugin', 'bitwarden');
+    this.#clock = clock;
   }
 
   async configured() {
@@ -140,12 +176,12 @@ export class Bitwarden {
     });
   }
 
-  list(
-    origin: string,
-    server: string | undefined,
-    cliVersion: string | undefined,
+  #read<T>(
+    args: string[],
+    { server, version: cliVersion, warn }: VaultOptions,
     signal: AbortSignal,
-    warn: (step: string, reason: string) => void,
+    parse: (output: string) => T,
+    failure: string,
   ) {
     return this.#serialize(async () => {
       try {
@@ -212,7 +248,7 @@ export class Bitwarden {
           run(args, { BW_SESSION: this.#session });
         try {
           const now = performance.now();
-          if (now - this.#lastSync >= 60_000) {
+          if (args[0] === 'list' && now - this.#lastSync >= 60_000) {
             this.#lastSync = now;
             try {
               await withSession(['sync']);
@@ -222,17 +258,16 @@ export class Bitwarden {
               await unlock();
             }
           }
-          const list = () => withSession(['list', 'items', '--url', origin]);
           let output: string;
           try {
-            output = await list();
+            output = await withSession(args);
           } catch (error) {
             if (!(error instanceof BitwardenCommandError) || !error.locked)
               throw error;
             await unlock();
-            output = await list();
+            output = await withSession(args);
           }
-          return vaultLogins(JSON.parse(output));
+          return parse(output);
         } catch (error) {
           if (error instanceof BitwardenCommandError) {
             if (error.locked) this.#session = undefined;
@@ -243,8 +278,56 @@ export class Bitwarden {
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof ToolFailure) throw error;
-        throw new ToolFailure('Bitwarden unavailable');
+        throw new ToolFailure(failure);
       }
     });
+  }
+
+  list(origin: string, options: VaultOptions, signal: AbortSignal) {
+    return this.#read(
+      ['list', 'items', '--url', origin],
+      options,
+      signal,
+      (output) => vaultLogins(JSON.parse(output)),
+      'Bitwarden unavailable',
+    );
+  }
+
+  async getTotp(
+    { id, totp }: VaultLogin,
+    options: VaultOptions,
+    signal: AbortSignal,
+  ) {
+    signal.throwIfAborted();
+    if (!totp) throw new ToolFailure('The vault item has no TOTP secret');
+    if (!id) throw new ToolFailure('The vault item has no Bitwarden item ID');
+
+    const get = () =>
+      this.#read(
+        ['get', 'totp', id],
+        options,
+        signal,
+        (output) => {
+          const code = output.trim();
+          if (!/^[A-Za-z0-9]{5,10}$/u.test(code))
+            throw new ToolFailure('Bitwarden did not return a valid TOTP code');
+          return code;
+        },
+        'Bitwarden could not provide a TOTP code',
+      );
+    const period = totpPeriod(totp);
+    const started = this.#clock.now();
+    const code = await get();
+    const now = this.#clock.now();
+    const remaining = period - (now % period);
+    if (remaining < 5_000) {
+      await this.#clock.wait(remaining, signal);
+      signal.throwIfAborted();
+      return get();
+    }
+    // If the command straddled a boundary, its output may be from the last period.
+    return Math.floor(started / period) === Math.floor(now / period)
+      ? code
+      : get();
   }
 }

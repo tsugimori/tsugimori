@@ -9,15 +9,16 @@ import type { BrowseTask } from './web-browse.ts';
 
 import { CurrentBrowserTabUnavailable } from './persistent-browser.ts';
 
-type FieldName = 'password' | 'username';
+type FieldName = 'password' | 'totp' | 'username';
 type Input = ElementHandle<HTMLInputElement>;
-type Fields = Partial<Record<FieldName, Input>>;
 type PersistentTask = NonNullable<BrowseTask['persistent']>;
-type CredentialValues = Parameters<
-  BrowserCredentialContext['fillCredentials']
->[0];
+type FillArguments = Parameters<BrowserCredentialContext['fillCredentials']>;
 
-async function findField(frame: Frame, origin: string, name: FieldName) {
+async function findField(
+  frame: Frame,
+  origin: string,
+  name: FieldName | 'totp-autocomplete',
+) {
   const handle = await frame.evaluateHandle(
     ({ name, origin }) => {
       if (location.origin !== origin) return null;
@@ -30,6 +31,33 @@ async function findField(frame: Frame, origin: string, name: FieldName) {
           return false;
         return !input.form || URL.parse(input.form.action)?.origin === origin;
       });
+      const description = (input: HTMLInputElement) =>
+        [
+          input.name,
+          input.id,
+          input.placeholder,
+          input.getAttribute('aria-label'),
+          ...Array.from(input.labels ?? [], (label) => label.textContent),
+        ].join(' ');
+      if (name === 'totp-autocomplete')
+        return (
+          inputs.find((input) =>
+            input.autocomplete
+              .toLowerCase()
+              .split(/\s+/u)
+              .includes('one-time-code'),
+          ) ?? null
+        );
+      if (name === 'totp')
+        return (
+          inputs.find(
+            (input) =>
+              ['text', 'number', 'tel'].includes(input.type) &&
+              (!input.hasAttribute('maxlength') ||
+                (input.maxLength >= 6 && input.maxLength <= 8)) &&
+              /otp|2fa|mfa|code|verification|驗證碼/iu.test(description(input)),
+          ) ?? null
+        );
       const password = inputs.find(
         (input) =>
           input.type === 'password' &&
@@ -55,15 +83,7 @@ async function findField(frame: Frame, origin: string, name: FieldName) {
         labelled ??
         text.find((input) => input.type === 'email') ??
         text.find((input) =>
-          /user|email|e-mail|login|identifier/iu.test(
-            [
-              input.name,
-              input.id,
-              input.placeholder,
-              input.getAttribute('aria-label'),
-              ...Array.from(input.labels ?? [], (label) => label.textContent),
-            ].join(' '),
-          ),
+          /user|email|e-mail|login|identifier/iu.test(description(input)),
         ) ??
         (password?.form && text.length === 1 ? text[0]! : null)
       );
@@ -78,25 +98,37 @@ async function findField(frame: Frame, origin: string, name: FieldName) {
 async function enterLogin(
   page: Page,
   origin: string,
-  values: CredentialValues,
+  values: FillArguments[0],
   signal: AbortSignal,
+  redactions: Set<string>,
+  getTotp: FillArguments[1]['getTotp'],
   submit?: (press: () => Promise<void>) => Promise<void>,
 ) {
   const held: Input[] = [];
-  const fields: Fields = {};
   try {
-    for (const frame of page.frames()) {
-      if (URL.parse(frame.url())?.origin !== origin) continue;
-      for (const name of ['username', 'password'] as const) {
-        if (fields[name] || !values[name]) continue;
+    const frames = page
+      .frames()
+      .filter((frame) => URL.parse(frame.url())?.origin === origin);
+    const find = async (name: Parameters<typeof findField>[2]) => {
+      for (const frame of frames) {
+        signal.throwIfAborted();
         const field = await findField(frame, origin, name);
         if (field) {
           held.push(field);
-          fields[name] = field;
+          return field;
         }
       }
-      if (fields.username && fields.password) break;
-    }
+    };
+    const useTotp = Boolean(values.totp || getTotp);
+    const password =
+      values.password || useTotp ? await find('password') : undefined;
+    const totp =
+      !password && useTotp
+        ? ((await find('totp-autocomplete')) ?? (await find('totp')))
+        : undefined;
+    const username =
+      !totp && values.username ? await find('username') : undefined;
+    const fields = { password, totp, username };
 
     const focused = async (field: Input) => {
       signal.throwIfAborted();
@@ -118,10 +150,14 @@ async function enterLogin(
 
     const filled: FieldName[] = [];
     let last: Input | undefined;
-    for (const name of ['username', 'password'] as const) {
+    for (const name of ['username', 'password', 'totp'] as const) {
       const field = fields[name];
-      const value = values[name];
-      if (!field || !value) continue;
+      if (!field) continue;
+      signal.throwIfAborted();
+      const value =
+        values[name] || (name === 'totp' ? await getTotp?.(signal) : undefined);
+      if (!value) continue;
+      if (name === 'totp') redactions.add(value);
       if (/[\r\n]/u.test(value))
         throw new ToolFailure(
           'The credential cannot be typed into a single-line field',
@@ -180,7 +216,10 @@ export function browserCredentials(
         if (!(error instanceof CurrentBrowserTabUnavailable)) throw error;
       }
     },
-    async fillCredentials(values, { origin: expected, signal, submit }) {
+    async fillCredentials(
+      values,
+      { getTotp, origin: expected, signal, submit },
+    ) {
       authorize();
       const browser = task.browser();
       if (!browser) throw new CurrentBrowserTabUnavailable();
@@ -202,6 +241,8 @@ export function browserCredentials(
               origin,
               values,
               active,
+              task.redactions,
+              getTotp,
               submit
                 ? (press) =>
                     browser.submitCredentials(page, origin, active, press)

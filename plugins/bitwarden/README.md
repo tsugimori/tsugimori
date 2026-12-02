@@ -5,6 +5,11 @@ browser. The tool looks up vault items for the current tab’s HTTPS origin and
 fills the visible login fields in that tab. When several items match, the
 agent receives the candidate usernames and can call again with the intended
 username. For two-step sign-ins, it can call again after the page advances.
+On the two-factor page, call `web.login` again with the same username if
+several items match. When the selected vault item has a TOTP secret,
+`web.login` gets the code from the Bitwarden CLI and submits it. This is
+intended for accounts dedicated to the agent, with their TOTP secrets stored
+alongside their passwords in Bitwarden.
 
 ## Setup
 

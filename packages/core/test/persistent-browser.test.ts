@@ -1,6 +1,8 @@
 import type { TestContext } from 'node:test';
 import type { BrowserContext } from 'playwright-core';
 
+import { parseConfig } from '@tsugimori/config';
+import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -8,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
@@ -17,11 +20,40 @@ import {
   browserSiteFor,
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
+import { ToolDetails } from '../src/tool-details.ts';
 import { browseWebPage } from '../src/web-browse.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
 const otherSite = { match: 'x.com', profile: 'main' };
+
+function loginInput(
+  id: string,
+  options: {
+    autocomplete?: string;
+    label?: string;
+    maxLength?: number;
+    type?: string;
+  } = {},
+) {
+  const {
+    autocomplete = '',
+    label = '',
+    maxLength = -1,
+    type = 'text',
+  } = options;
+  return {
+    autocomplete,
+    id,
+    labels: [{ textContent: label }],
+    maxLength,
+    type,
+    getAttribute: () => null,
+    getClientRects: () => [{}],
+    hasAttribute: (attr: string) => attr === 'maxlength' && maxLength !== -1,
+    matches: () => false,
+  };
+}
 
 async function fakeProfile(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-profile-'));
@@ -32,6 +64,7 @@ async function fakeProfile(t: TestContext) {
     navigations: string[] = [];
     front = false;
     fields = new Set<string>();
+    inputs?: ReturnType<typeof loginInput>[];
     focused?: string;
     typed: string[] = [];
     pressed: string[] = [];
@@ -47,13 +80,26 @@ async function fakeProfile(t: TestContext) {
       },
     };
 
-    async evaluateHandle(_find: unknown, { name }: { name: string }) {
-      const input = this.fields.has(name)
+    async evaluateHandle(find: unknown, args: { name: string }) {
+      const match = this.inputs
+        ? (
+            runInNewContext(`(${find})(args)`, {
+              args,
+              document: { querySelectorAll: () => this.inputs },
+              getComputedStyle: () => ({ visibility: 'visible' }),
+              location: new URL(this.address),
+              URL,
+            }) as ReturnType<typeof loginInput> | null
+          )?.id
+        : this.fields.has(args.name)
+          ? args.name
+          : undefined;
+      const input = match
         ? {
             dispose: async () => {},
-            evaluate: async () => this.focused === name,
+            evaluate: async () => this.focused === match,
             focus: async () => {
-              this.focused = name;
+              this.focused = match;
             },
           }
         : null;
@@ -428,6 +474,161 @@ test('credential entry checks the current origin, hides passwords in reads, and 
   assert.equal(tab.closed, false);
   await rm(f.lock);
   assert.deepEqual(await sdk.current(), { origin, site: '1.1.1.1' });
+});
+
+test('credential entry prioritizes one-time-code autocomplete, finds labeled inputs, and redacts results and records', async (t) => {
+  const f = await fakeProfile(t);
+  const signal = new AbortController().signal;
+  const origin = 'https://1.1.1.1';
+  const task = {
+    browser: new TaskBrowserSession(signal),
+    downloads: new BrowserDownloads(signal),
+    persistent: {
+      browser: () => f.browser,
+      redactions: new Set<string>(),
+      sites: () => [{ match: '1.1.1.1', profile: 'main' }],
+      task: signal,
+    },
+  };
+  const sdk = browserCredentials(task.persistent, signal, () => {});
+  assert.ok(sdk);
+  await browseWebPage(origin, signal, 0, task);
+  const tab = f.tabs[0]!;
+  const decoy = loginInput('decoy', { label: 'Postal code', maxLength: 4 });
+  const labelled = loginInput('second', {
+    label: '驗證碼',
+    maxLength: 6,
+    type: 'tel',
+  });
+  const explicit = loginInput('preferred', {
+    autocomplete: 'section-login one-time-code',
+    maxLength: 5,
+  });
+
+  tab.inputs = [
+    decoy,
+    labelled,
+    explicit,
+    loginInput('password', { type: 'password' }),
+    loginInput('username', { autocomplete: 'username' }),
+  ];
+  const username = 'alice';
+  const password = 'pw';
+  assert.deepEqual(
+    await sdk.fillCredentials(
+      { username, password },
+      {
+        getTotp: async () => assert.fail('Requested TOTP on password page'),
+        origin,
+        submit: false,
+      },
+    ),
+    { filled: ['username', 'password'], submitted: false },
+  );
+  assert.deepEqual(tab.typed.splice(0), [...username, ...password]);
+
+  tab.inputs.length = 3;
+  const steamCode = 'A2BC3';
+  assert.deepEqual(
+    await sdk.fillCredentials(
+      { username, password, totp: steamCode },
+      { origin, submit: false },
+    ),
+    { filled: ['totp'], submitted: false },
+  );
+  assert.equal(tab.focused, explicit.id);
+  assert.deepEqual(tab.typed.splice(0), [...steamCode]);
+
+  tab.inputs.pop();
+  const code = '912345';
+  const filled = await sdk.fillCredentials(
+    { username, password },
+    {
+      getTotp: async () => code,
+      origin,
+      submit: true,
+    },
+  );
+  assert.deepEqual(filled, { filled: ['totp'], submitted: true });
+  assert.equal(tab.focused, labelled.id);
+  assert.deepEqual(tab.typed, [...code]);
+  assert.equal(tab.pressed.at(-1), 'Enter');
+  assert.deepEqual(
+    task.persistent.redactions,
+    new Set([password, steamCode, code]),
+  );
+
+  tab.content = `echo ${steamCode} and ${code}`;
+  const result = await browseWebPage(origin, signal, 0, task);
+  assert.equal(
+    JSON.parse(result.content).content,
+    'echo [redacted] and [redacted]',
+  );
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const taskId = 'task';
+  store.createTask({
+    adapterId: 'test',
+    agentId: null,
+    chatId: 'chat',
+    createdAt: 0,
+    finishedAt: null,
+    id: taskId,
+    model: null,
+    sourceMessageId: 'source',
+    startedAt: 0,
+    status: 'running',
+  });
+  const details = new ToolDetails({
+    log: (entry) => assert.fail(JSON.stringify(entry)),
+    snapshot: () => ({ config: parseConfig('{"platforms":[],"agents":[]}') }),
+    store,
+  });
+  details.begin(taskId, 'web.login')?.finish('ok', filled);
+  details.begin(taskId, 'web.browse')?.finish('ok', result);
+  const calls = store.taskToolCalls([taskId]);
+  assert.equal(calls.length, 2);
+  assert.match(
+    calls.find(({ name }) => name === 'web.browse')!.result!,
+    /echo \[redacted\] and \[redacted\]/u,
+  );
+  for (const secret of [steamCode, code])
+    assert.equal(JSON.stringify(calls).includes(secret), false);
+
+  tab.inputs.pop();
+  await assert.rejects(
+    sdk.fillCredentials({ totp: code }, { origin, submit: false }),
+    { message: 'No visible login field for the supplied credentials' },
+  );
+
+  tab.inputs = [labelled];
+  const loading = Promise.withResolvers<AbortSignal>();
+  const reading = sdk.fillCredentials(
+    {},
+    {
+      async getTotp(active) {
+        loading.resolve(active);
+        await new Promise<void>((resolve) =>
+          active.addEventListener('abort', () => resolve(), { once: true }),
+        );
+        return code;
+      },
+      origin,
+      submit: true,
+    },
+  );
+  const interrupted = assert.rejects(reading, {
+    message:
+      'The owner took over the browser during sign-in. Check the page and call again.',
+  });
+  const active = await loading.promise;
+  await writeFile(f.lock, '');
+  assert.equal(f.ownerAccess(), true);
+  await interrupted;
+  assert.equal(active.aborted, true);
+  assert.deepEqual(tab.typed, [...code]);
+  assert.equal(tab.closed, false);
+  await rm(f.lock);
 });
 
 test(
