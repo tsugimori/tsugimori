@@ -109,10 +109,21 @@ export async function runSetup(
     const options = snapshot.config.plugins?.[plugin.name];
     if (!options || !plugin.install) continue;
     try {
-      await plugin.install(
+      const version = await plugin.install(
         checks.context({ id: plugin.name, kind: plugin.name, options }),
         { upgrade },
       );
+      if (!version) continue;
+      if (options.version !== version)
+        await updateSettings(workspace, registry, (config) => {
+          const current = config.plugins?.[plugin.name];
+          if (!current || current.version !== options.version)
+            throw new SetupError(
+              'The plugin configuration changed during installation.',
+            );
+          current.version = version;
+        });
+      print(`${plugin.name} CLI ready at version ${version}.`);
     } catch (error) {
       failed = true;
       print(

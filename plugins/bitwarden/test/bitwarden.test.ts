@@ -6,13 +6,20 @@ import type { TestContext } from 'node:test';
 
 import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-import { managedBinary, runtimePath } from '../src/client.ts';
 import bitwarden from '../src/index.ts';
+import { managedBinary, runtimePath } from '../src/install.ts';
 
 const saved = {
   client_id: 'fixture-client',
@@ -26,13 +33,14 @@ const selected = {
 };
 const other = { username: 'bob@example.com', password: 'other-vault-password' };
 const origin = 'https://example.com';
+const version = '2026.11.0';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-bitwarden-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const workspace = join(directory, 'ws');
   await mkdir(workspace);
-  const binary = managedBinary(workspace);
+  const binary = managedBinary(workspace, version);
   await mkdir(dirname(binary), { recursive: true, mode: 0o700 });
   await writeFile(
     binary,
@@ -90,6 +98,12 @@ setTimeout(() => {
   return {
     credentials,
     warnings,
+    async moveBinaryToPath() {
+      const path = join(directory, 'bin');
+      await mkdir(path);
+      await rename(binary, join(path, 'bw'));
+      return path;
+    },
     async commands() {
       const input = (await readFile(join(data, 'commands'), 'utf8')).trim();
       return input.split('\n').map((line) => JSON.parse(line) as string[]);
@@ -100,7 +114,7 @@ setTimeout(() => {
     tools(browser = true) {
       return bitwarden.createTools!({
         browser,
-        options: { server: 'https://vault.example.com' },
+        options: { server: 'https://vault.example.com', version },
         warn: (step, reason) => warnings.push(step + ' ' + reason),
         workspace,
       });
@@ -207,45 +221,32 @@ test('web.login uses a single queued CLI session and fills only after account se
     assert.equal(publicOutput.includes(secret), false);
 });
 
-test('installer uses the managed runtime and skips an existing binary unless upgrading', async (t) => {
-  const directory = await mkdtemp(
-    join(tmpdir(), 'tsugimori-bitwarden-install-'),
-  );
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const workspace = join(directory, 'ws');
-  await mkdir(workspace);
-  const commands: unknown[] = [];
-  const install = (upgrade: boolean) =>
-    bitwarden.install!(
+test('web.login falls back to bw on PATH when the pinned binary is missing', async (t) => {
+  const f = await fixture(t);
+  await f.credentials.save(saved);
+  const priorPath = process.env.PATH;
+  const bin = await f.moveBinaryToPath();
+  t.after(() => {
+    if (priorPath === undefined) delete process.env.PATH;
+    else process.env.PATH = priorPath;
+  });
+  process.env.PATH = priorPath ? `${bin}${delimiter}${priorPath}` : bin;
+  const [tool] = await f.tools();
+  assert.deepEqual(
+    await tool!.run(
+      {},
       {
-        arch: process.arch,
-        credential: () => undefined,
-        entry: { id: 'bitwarden', kind: 'bitwarden' },
-        fetch,
-        platform: process.platform,
-        async runCommand(args) {
-          commands.push(args);
-          const binary = managedBinary(workspace);
-          await mkdir(dirname(binary), { recursive: true });
-          await writeFile(binary, '#!/bin/sh\n', { mode: 0o700 });
-          return { exitCode: 0, stderr: '', stdout: '' };
+        browser: {
+          current: async () => ({ origin, site: 'example.com' }),
+          fillCredentials: async () => assert.fail('Unexpected fill'),
+          redact() {},
         },
-        workspace,
+        chat: { adapterId: 'test', chatId: 'chat' },
+        principal: { adapterId: 'test', userId: 'owner' },
+        signal: AbortSignal.timeout(10_000),
+        taskId: 'task',
       },
-      { upgrade },
-    );
-  await install(false);
-  await install(false);
-  await install(true);
-  const expected = [
-    'npm',
-    'install',
-    '--prefix',
-    runtimePath(workspace),
-    '--no-audit',
-    '--no-fund',
-    '--workspaces=false',
-    '@bitwarden/cli',
-  ];
-  assert.deepEqual(commands, [expected, expected]);
+    ),
+    { usernames: [selected.username, other.username] },
+  );
 });

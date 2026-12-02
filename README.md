@@ -147,11 +147,11 @@ Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anony
 
 Each `match` is a domain name that covers the domain and its subdomains. The most specific match wins. All entries share one named profile, and `web.browse` reports the profile name or `anonymous` in `identity`. Each task reuses its own tab for matching calls and closes it at task end. `concurrent` defaults to `true`. Set it to `false` to hold that site for one task at a time until the task ends.
 
-The browser stores its profile in `runtime/browser/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). Owner access connects to the configured display. Configure the VNC connection hooks to create `runtime/browser/owner.lock` when the owner connects and remove it on disconnect. If multiple connections are possible, keep the file until the last one disconnects. The gateway closes its task tabs when the owner takes over. Matching calls wait until the owner disconnects and reopen their tabs as needed. If the lock remains at the 40-second deadline, `web.browse` reports that the browser is in use by the owner.
+The browser stores its profile in `runtime/browser/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). Owner access connects to the configured display. Configure the remote viewer's connect and disconnect hooks (for example Selkies `--run-after-connect` and `--run-after-disconnect`) to create `runtime/browser/owner.lock` when the owner connects and remove it on disconnect. If multiple connections are possible, keep the file until the last one disconnects. The gateway closes its task tabs when the owner takes over. Matching calls wait until the owner disconnects and reopen their tabs as needed. If the lock remains at the 40-second deadline, `web.browse` reports that the browser is in use by the owner.
 
 #### Bitwarden
 
-Run `/add bitwarden` as the workspace owner to install the managed CLI and enter your vault credentials privately. The plugin adds `web.login` for configured HTTPS sites in the task’s persistent tab. You can also install the Bitwarden browser extension through noVNC for owner use. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
+Run `/add bitwarden` as the workspace owner to install the standalone CLI from Bitwarden’s GitHub releases and enter your vault credentials privately. The plugin adds `web.login` for configured HTTPS sites in the task’s persistent tab. You can also install the Bitwarden browser extension through the owner's remote viewer. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
 
 ### Context and summaries
 

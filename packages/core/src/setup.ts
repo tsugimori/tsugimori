@@ -633,7 +633,12 @@ export class GuidedSetup {
               upgrade: false,
               signal,
             });
-            if (version) ctx.writeConfig({ entry: { version } });
+            if (version)
+              ctx.writeConfig({
+                entry: singleton
+                  ? { options: { ...run.draft.entry.options, version } }
+                  : { version },
+              });
           },
           testTurn: async () => {
             const test = async () => {

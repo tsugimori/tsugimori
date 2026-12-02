@@ -4,9 +4,10 @@ import {
   ToolFailure,
 } from '@tsugimori/plugin-sdk';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+
+import { installedBinary, managedBinary, runtimePath } from './install.ts';
 
 export const credentialNames = [
   'client_id',
@@ -16,14 +17,6 @@ export const credentialNames = [
 
 export function validCredential(value: string | undefined): value is string {
   return Boolean(value?.trim() && !value.includes('\0'));
-}
-
-export function runtimePath(workspace: string) {
-  return resolve(workspace, '..', 'runtime', 'bitwarden');
-}
-
-export function managedBinary(workspace: string) {
-  return join(runtimePath(workspace), 'node_modules', '.bin', 'bw');
 }
 
 export interface VaultLogin {
@@ -97,6 +90,7 @@ export class Bitwarden {
   }
 
   #run(
+    binary: string,
     data: string,
     args: string[],
     env: Record<string, string | undefined>,
@@ -104,10 +98,9 @@ export class Bitwarden {
     signal: AbortSignal,
   ) {
     signal.throwIfAborted();
-    const local = managedBinary(this.#workspace);
     return new Promise<string>((resolve, reject) => {
       const child = execFile(
-        existsSync(local) ? local : 'bw',
+        binary,
         [...args, '--nointeraction'],
         {
           env: {
@@ -150,6 +143,7 @@ export class Bitwarden {
   list(
     origin: string,
     server: string | undefined,
+    cliVersion: string | undefined,
     signal: AbortSignal,
     warn: (step: string, reason: string) => void,
   ) {
@@ -180,8 +174,10 @@ export class Bitwarden {
           this.#workspace,
           join(home, 'data'),
         )(true);
+        const local = cliVersion && managedBinary(this.#workspace, cliVersion);
+        const binary = local && (await installedBinary(local)) ? local : 'bw';
         const run = (args: string[], env = {}) =>
-          this.#run(data, args, env, warn, signal);
+          this.#run(binary, data, args, env, warn, signal);
         const unlock = async () => {
           this.#session = undefined;
           const session = (

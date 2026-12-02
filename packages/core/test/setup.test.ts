@@ -706,7 +706,7 @@ test('workspace plugin setup saves credentials from the owner DM without recordi
   const platform = fixturePlatform();
   const registry = new PluginRegistry([
     platform.plugin,
-    { ...bitwarden, install: async () => undefined },
+    { ...bitwarden, install: async () => '2026.11.0' },
   ]);
   const options = { server: 'https://vault.example.com' };
   const f = await fixture(
@@ -758,7 +758,7 @@ test('workspace plugin setup saves credentials from the owner DM without recordi
     values,
   );
   assert.deepEqual((await loadSettings(f.workspace, registry)).plugins, {
-    bitwarden: options,
+    bitwarden: { ...options, version: '2026.11.0' },
   });
   for (const name of Object.keys(values))
     assert.equal(

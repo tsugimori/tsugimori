@@ -3,6 +3,7 @@ import type { SetupDependencies } from '@tsugimori/core';
 import claude from '@tsugimori/agent-claude-sdk';
 import codex from '@tsugimori/agent-codex';
 import { Auth } from '@tsugimori/auth';
+import bitwarden from '@tsugimori/bitwarden';
 import { loadSettings } from '@tsugimori/config';
 import { GuidedSetup, plainSetupText, PluginRegistry } from '@tsugimori/core';
 import line from '@tsugimori/platform-line';
@@ -394,6 +395,22 @@ test('doctor reports webhook ingress and the LINE endpoint check', async (t) => 
     'fail',
   );
 });
+test('terminal setup saves the Bitwarden CLI version and preserves plugin options', async (t) => {
+  const options = { server: 'https://vault.bitwarden.eu' };
+  const workspace = await fixture(t, { plugins: { bitwarden: options } });
+  const install = t.mock.fn(async () => '2026.11.0');
+  const registry = new PluginRegistry([{ ...bitwarden, install }]);
+  t.mock.method(console, 'log', () => {});
+  assert.equal(
+    await main(['setup', workspace], registry, { runCommand: async () => ok }),
+    0,
+  );
+  assert.deepEqual((await loadSettings(workspace, registry)).plugins, {
+    bitwarden: { ...options, version: '2026.11.0' },
+  });
+  assert.equal(install.mock.callCount(), 1);
+});
+
 test('setup prints package installs, verifies Codex archives and bumps pins only on upgrade', async (t) => {
   const workspace = await fixture(t, {
     exec: {},

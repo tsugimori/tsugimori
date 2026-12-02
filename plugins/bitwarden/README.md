@@ -19,11 +19,14 @@ username. For two-step sign-ins, it can call again after the page advances.
    task. If the owner takes over the browser, reopen the page with
    `web.browse` after the owner disconnects.
 
-The setup installs the CLI in `runtime/bitwarden`, next to the workspace.
-You can install it manually with
-`npm i --prefix runtime/bitwarden @bitwarden/cli` from the directory that
-contains `runtime` and the workspace. The gateway uses the managed binary
-first and can fall back to `bw` on its PATH. The CLI uses
+Setup downloads the standalone open-source CLI from Bitwarden’s GitHub
+releases and verifies its SHA-256 checksum before extraction. The managed
+installer supports Linux and macOS on x64 and arm64, and Windows on x64.
+It saves the binary as `runtime/bitwarden/<version>/bw` (`bw.exe` on Windows),
+next to the workspace, and records the version in `plugins.bitwarden.version`.
+Run `tsugimori setup` to install the managed CLI in an existing workspace or
+`tsugimori setup --upgrade` to update the managed version. The gateway falls
+back to `bw` on its PATH when the managed binary is unavailable. The CLI uses
 `runtime/bitwarden/data` for app data. The gateway keeps the unlocked session
 key in memory and passes credentials to the CLI through its environment.
 
@@ -44,8 +47,8 @@ Bitwarden’s default US server. Use an HTTPS URL for an EU or self-hosted serve
 
 ## Browser extension
 
-Connect to the headed browser through noVNC and install the Bitwarden
+Connect to the headed browser through the owner's remote viewer and install the Bitwarden
 extension from the Chrome Web Store. Chromium saves it in the persistent
 profile. Set the extension to lock on idle, and keep the owner lock in place
-while you use the extension or enter secrets through noVNC. Agent tabs
+while you use the extension or enter secrets through the viewer. Agent tabs
 cannot navigate to Chromium’s internal or extension pages.

@@ -1,26 +1,14 @@
-import type {
-  CheckContext,
-  SetupStep,
-  ToolDefinition,
-} from '@tsugimori/plugin-sdk';
+import type { SetupStep, ToolDefinition } from '@tsugimori/plugin-sdk';
 
-import {
-  credentialDirectory,
-  definePlugin,
-  SetupError,
-  ToolFailure,
-} from '@tsugimori/plugin-sdk';
-import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { definePlugin, SetupError, ToolFailure } from '@tsugimori/plugin-sdk';
 
+import { Bitwarden, credentialNames, validCredential } from './client.ts';
 import {
-  Bitwarden,
-  credentialNames,
-  managedBinary,
+  installBitwarden,
+  pinnedVersion,
   runtimePath,
-  validCredential,
-} from './client.ts';
+  versionPattern,
+} from './install.ts';
 
 const clients = new Map<string, Bitwarden>();
 const setupQuestions = {
@@ -37,36 +25,6 @@ const setupQuestions = {
     localized: { 'zh-TW': '請輸入 Bitwarden 主密碼。' },
   },
 };
-
-async function install(
-  ctx: CheckContext,
-  { signal, upgrade }: { signal?: AbortSignal; upgrade: boolean },
-): Promise<undefined> {
-  if (!upgrade && existsSync(managedBinary(ctx.workspace))) return;
-  try {
-    const location = runtimePath(ctx.workspace);
-    await mkdir(resolve(location, '..'), { recursive: true, mode: 0o700 });
-    const directory = await credentialDirectory(ctx.workspace, location)(true);
-    const result = await ctx.runCommand(
-      [
-        'npm',
-        'install',
-        '--prefix',
-        directory,
-        '--no-audit',
-        '--no-fund',
-        '--workspaces=false',
-        '@bitwarden/cli',
-      ],
-      { signal, timeoutMs: 240_000 },
-    );
-    if (result.exitCode === 0 && existsSync(managedBinary(ctx.workspace)))
-      return;
-  } catch {
-    signal?.throwIfAborted();
-  }
-  throw new SetupError('Could not install the Bitwarden CLI.');
-}
 
 const setupSteps: SetupStep[] = [
   {
@@ -110,6 +68,7 @@ const setupSteps: SetupStep[] = [
 function loginTool(
   client: Bitwarden,
   server: string | undefined,
+  version: string | undefined,
   warn: (step: string, reason: string) => void,
 ): ToolDefinition {
   return {
@@ -135,7 +94,7 @@ function loginTool(
             'Open a configured HTTPS site with web.browse first',
           );
         const { origin } = tab;
-        const logins = await client.list(origin, server, signal, warn);
+        const logins = await client.list(origin, server, version, signal, warn);
         const passwords = logins.flatMap(({ password }) =>
           password ? [password] : [],
         );
@@ -174,10 +133,13 @@ export default definePlugin({
   configSchema: {
     type: 'object',
     additionalProperties: false,
-    properties: { server: { type: 'string', format: 'https-server-url' } },
+    properties: {
+      server: { type: 'string', format: 'https-server-url' },
+      version: { type: 'string', pattern: versionPattern.source },
+    },
   },
   credentialNames: () => credentialNames,
-  install,
+  install: installBitwarden,
   managedRuntimePaths: (workspace) => [runtimePath(workspace)],
   setupSteps,
   setupComplete: {
@@ -201,6 +163,7 @@ export default definePlugin({
       loginTool(
         client,
         typeof options.server === 'string' ? options.server : undefined,
+        pinnedVersion(options.version),
         warn,
       ),
     ];
