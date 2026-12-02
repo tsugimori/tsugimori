@@ -79,15 +79,44 @@ import {
 } from './web-page-source.ts';
 
 const maxWait = 5_000;
+const minRenderedText = 200;
+const settlePoll = 500;
+const settleLimit = 8_000;
 const navigationTimeout = 20_000;
 const routedNavigationTimeout = 30_000;
 const postSettleTimeout = 6_000;
-const totalTimeout = 40_000;
+// Keep the existing browse budget and allow time for rendered text to settle.
+const totalTimeout = 40_000 + settleLimit;
 const maxTitle = 512;
 const maxContent = 12_000;
 const maxEmbeddedJson = 8 * 1024 * 1024;
 const maxDocumentBytes = 2 * 1024 * 1024;
 export { browserStartupWarning } from './browser-session.ts';
+
+async function settleRenderedText(page: Page, signal: AbortSignal) {
+  const deadline = new AbortController();
+  const pollSignal = AbortSignal.any([signal, deadline.signal]);
+  const timer = setTimeout(() => deadline.abort(), settleLimit);
+  let previousLength = 0;
+  let unchanged = 0;
+  try {
+    for (;;) {
+      const length = await untilAborted(pollSignal, () =>
+        page.evaluate(() => (document.body?.innerText ?? '').trim().length),
+      );
+      unchanged = length === previousLength ? unchanged + 1 : 0;
+      if (length > 0 && unchanged >= (length >= minRenderedText ? 1 : 3))
+        return;
+      previousLength = length;
+      await delay(settlePoll, undefined, { signal: pollSignal });
+    }
+  } catch {
+    // A navigation can destroy the evaluation context. Continue to the snapshot.
+    signal.throwIfAborted();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function pageSnapshot(page: Page, site?: BrowserPostResult['site']) {
   return page.evaluate(
@@ -264,7 +293,7 @@ export function formatBrowseResult(
     content,
     ...(pageSource &&
       inspectPageSource(pageSource.sources, pageSource.search, redact)),
-    ...(snapshot.content.length < 200 &&
+    ...(snapshot.content.length < minRenderedText &&
       !posts?.post &&
       !posts?.replies.length && {
         incomplete: true,
@@ -290,7 +319,7 @@ export function formatBrowseResult(
 async function readPage(
   page: Page,
   source: URL,
-  wait: number,
+  wait: number | undefined,
   errors: typeof import('playwright-core').errors,
   readSignal: AbortSignal,
   identity: string,
@@ -327,14 +356,6 @@ async function readPage(
       .catch((error) => {
         if (!(error instanceof errors.TimeoutError)) throw error;
       });
-    readSignal.throwIfAborted();
-    // Post pages load replies after the document, so give them time to settle.
-    if (initialTarget)
-      await page
-        .waitForLoadState('networkidle', { timeout: postSettleTimeout })
-        .catch((error) => {
-          if (!(error instanceof errors.TimeoutError)) throw error;
-        });
   } catch (error) {
     readSignal.throwIfAborted();
     options?.checkNavigation?.();
@@ -342,9 +363,26 @@ async function readPage(
     if (!resuming && initialTarget?.site !== 'x') throw error;
   }
   readSignal.throwIfAborted();
-  if (status !== null) await delay(wait, undefined, { signal: readSignal });
-  options?.checkNavigation?.();
   const loaded = resuming || status !== null;
+  if (loaded) {
+    if (wait) await delay(wait, undefined, { signal: readSignal });
+    await settleRenderedText(page, readSignal);
+  }
+  options?.checkNavigation?.();
+  // Post pages load replies after the document, so give them time to settle.
+  if (loaded && initialTarget) {
+    await page
+      .waitForLoadState('networkidle', { timeout: postSettleTimeout })
+      .catch((error) => {
+        if (
+          !(error instanceof errors.TimeoutError) &&
+          initialTarget.site !== 'x'
+        )
+          throw error;
+      });
+    readSignal.throwIfAborted();
+    options?.checkNavigation?.();
+  }
   const url = loaded ? parsePublicWebUrl(page.url(), browserPageKind) : source;
   const route = options?.resolveRoute?.(url.hostname)?.name ?? 'direct';
   if (resuming && response?.url() !== url.href) {
@@ -373,7 +411,7 @@ async function readPage(
   options?.onSnapshot?.(snapshot);
   const search = options?.search ?? {};
   const pageSource =
-    snapshot.content.length < 200 || search.sourceFind
+    snapshot.content.length < minRenderedText || search.sourceFind
       ? {
           search,
           sources: loaded
@@ -446,7 +484,7 @@ async function readPage(
 
 async function readBrowserPage(
   source: URL,
-  wait: number,
+  wait: number | undefined,
   signal: AbortSignal,
   browserSession: TaskBrowserSession,
   {
@@ -595,7 +633,7 @@ interface BrowseRouteOptions {
 export async function browseWebPage(
   source: string,
   parentSignal: AbortSignal,
-  wait = 1_000,
+  wait?: number,
   task?: BrowseTask,
   screenshot?: BrowserScreenshotTarget,
   routeOptions?: BrowseRouteOptions,
@@ -816,7 +854,7 @@ export function webBrowseTool(
           minimum: 0,
           maximum: maxWait,
           description:
-            'Milliseconds to wait after the page loads for client rendering (default 1000).',
+            'Optional minimum delay in milliseconds after the page loads. The tool already waits for page text to stop changing (up to 8 seconds), so this is rarely needed.',
         },
       },
       required: ['url'],

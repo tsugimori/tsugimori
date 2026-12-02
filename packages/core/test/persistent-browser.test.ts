@@ -125,12 +125,13 @@ function loginInput(
 async function fakeProfile(
   t: TestContext,
   routing?: ConstructorParameters<typeof PersistentBrowser>[3],
+  initialBodyText = 'Page body '.repeat(25).trimEnd(),
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-profile-'));
   class Tab extends EventEmitter {
     closed = false;
     address = '';
-    bodyText = 'Page body';
+    bodyText = initialBodyText;
     documentSource = '';
     domSource = '<title>Page title</title><body>Page body</body>';
     navigations: string[] = [];
@@ -384,7 +385,13 @@ async function fakeProfile(
     }
     evaluate = async (fn?: unknown, arg?: unknown) =>
       fn && arg === undefined
-        ? { height: 600, width: 800 }
+        ? structuredClone(
+            runInNewContext(`(${fn})()`, {
+              document: { body: { innerText: this.bodyText } },
+              innerHeight: 600,
+              innerWidth: 800,
+            }),
+          )
         : {
             content: this.bodyText,
             height: 600,
@@ -1978,9 +1985,13 @@ test('web.browse returns the configured identity and uses the same persistent ta
 
 test(
   'anonymous web.browse returns the short-page hint and viewport or region images',
-  { timeout: 3_000 },
+  { timeout: 5_000 },
   async (t) => {
-    const { anonymousBrowser, tabs } = await fakeProfile(t);
+    const { anonymousBrowser, tabs } = await fakeProfile(
+      t,
+      undefined,
+      'Page body',
+    );
     const workspace = await mkdtemp(
       join(tmpdir(), 'tsugimori-anonymous-shot-'),
     );
@@ -2289,7 +2300,8 @@ test(
     const reading = Promise.withResolvers<void>();
     const paused =
       Promise.withResolvers<Awaited<ReturnType<typeof snapshot>>>();
-    tab.evaluate = () => {
+    tab.evaluate = (fn, arg) => {
+      if (arg === undefined) return snapshot(fn, arg);
       tab.evaluate = snapshot;
       reading.resolve();
       return paused.promise;

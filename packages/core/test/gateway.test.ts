@@ -52,6 +52,7 @@ import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 
 import type { Logger } from '../src/index.ts';
 import type { WebImageNetwork } from '../src/web-image.ts';
@@ -9480,6 +9481,7 @@ test(
     const hostname = 'accounts.example.com';
     const reason = 'Read the reports that require sign-in';
     const destination = `https://${hostname}/reports`;
+    const bodyText = 'Reports '.repeat(30).trimEnd();
     let address = '';
     let blocked = false;
     let launches = 0;
@@ -9497,12 +9499,10 @@ test(
       },
       context: () => ({ newCDPSession: async () => session }),
       content: async () => '<p>Reports</p>',
-      evaluate: async () => ({
-        content: 'Reports',
-        scripts: [],
-        title: '',
-        truncated: false,
-      }),
+      evaluate: async (_fn: unknown, arg?: unknown) =>
+        arg === undefined
+          ? bodyText.length
+          : { content: bodyText, scripts: [], title: '', truncated: false },
       frames: () => [],
       goto: async (url: string) => {
         navigations.push(url);
@@ -9799,6 +9799,9 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
   let browsePath = '';
   let actPath = '';
   let uploaded = '';
+  const bodyText = 'Account recovery '.repeat(15).trimEnd();
+  const height = staticStickerPng.readUInt32BE(20);
+  const width = staticStickerPng.readUInt32BE(16);
   const page = Object.assign(new EventEmitter(), {
     ariaSnapshotJSON: async () => [
       { role: 'textbox', name: 'Recovery note', ref: 'e1' },
@@ -9813,16 +9816,25 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
         }),
     }),
     content: async () => '<p>Account recovery</p>',
-    evaluate: async () => ({
-      content: 'Account recovery',
-      height: staticStickerPng.readUInt32BE(20),
-      scripts: [],
-      text: 'Account recovery',
-      title: '',
-      truncated: false,
-      url: address,
-      width: staticStickerPng.readUInt32BE(16),
-    }),
+    evaluate: async (fn: unknown, arg?: unknown) =>
+      arg === undefined
+        ? structuredClone(
+            runInNewContext(`(${fn})()`, {
+              document: { body: { innerText: bodyText } },
+              innerHeight: height,
+              innerWidth: width,
+            }),
+          )
+        : {
+            content: bodyText,
+            height,
+            scripts: [],
+            text: bodyText,
+            title: '',
+            truncated: false,
+            url: address,
+            width,
+          },
     frames: () => [{ locator: () => ({ evaluateAll: async () => {} }) }],
     getByRef: () => ({
       elementHandle: async () => ({
@@ -10006,6 +10018,7 @@ test(
     const site = { match: 'example.test', profile: 'main' };
     const initial = 'https://example.test/captcha';
     const returned = 'https://example.test/account';
+    const bodyText = 'Page body '.repeat(25).trimEnd();
     const lookup = t.mock.method(dns, 'lookup', async () => [
       { address: '1.1.1.1', family: 4 },
     ]);
@@ -10034,12 +10047,10 @@ test(
               }),
           }),
           content: async () => '<p>Page body</p>',
-          evaluate: async () => ({
-            content: 'Page body',
-            scripts: [],
-            title: '',
-            truncated: false,
-          }),
+          evaluate: async (_fn: unknown, arg?: unknown) =>
+            arg === undefined
+              ? bodyText.length
+              : { content: bodyText, scripts: [], title: '', truncated: false },
           goto: async (url: string) => {
             address = url;
             return {

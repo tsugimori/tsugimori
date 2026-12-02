@@ -3,9 +3,12 @@ import type { Browser, CDPSession } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import { TaskBrowserSession } from '../src/browser-session.ts';
@@ -74,7 +77,7 @@ class FakeCDP extends EventEmitter {
   }
 }
 
-function fakeBrowser(truncated = false) {
+function fakeBrowser(truncated = false, readText?: () => string) {
   let launches = 0;
   let closes = 0;
   const pages: { closed: boolean; url: string }[] = [];
@@ -101,6 +104,7 @@ function fakeBrowser(truncated = false) {
             newCDPSession: async () => cdp,
             async newPage() {
               pages.push(page);
+              let bodyText = 'Page body';
               return {
                 async goto(url: string) {
                   page.url = url;
@@ -115,13 +119,21 @@ function fakeBrowser(truncated = false) {
                   '<title>Page title</title><p>Page body</p>',
                 url: () => page.url,
                 waitForLoadState: async () => {},
-                evaluate: async () => ({
-                  content: 'Page body',
-                  title: 'Page title',
-                  replyLoginRequired: false,
-                  scripts: [],
-                  truncated,
-                }),
+                async evaluate(fn: unknown, arg?: unknown) {
+                  if (arg === undefined) {
+                    bodyText = readText?.() ?? bodyText;
+                    return runInNewContext(`(${fn})()`, {
+                      document: { body: { innerText: bodyText } },
+                    });
+                  }
+                  return {
+                    content: bodyText.trim(),
+                    title: 'Page title',
+                    replyLoginRequired: false,
+                    scripts: [],
+                    truncated,
+                  };
+                },
               };
             },
             async close() {
@@ -146,6 +158,132 @@ function fakeBrowser(truncated = false) {
     },
   };
 }
+
+for (const { name, lengths, elapsed, polls, wait, failAt } of [
+  {
+    name: 'waits for late text',
+    lengths: [0, 0, 0, 1024, 1024],
+    elapsed: 2_000,
+    polls: 5,
+  },
+  {
+    name: 'stops after two checks for stable long text',
+    lengths: [200],
+    elapsed: 500,
+    polls: 2,
+  },
+  {
+    name: 'honors the explicit minimum delay',
+    lengths: [200],
+    elapsed: 2_500,
+    polls: 2,
+    wait: 2_000,
+  },
+  {
+    name: 'stops at the cap for empty text',
+    lengths: [0],
+    elapsed: 8_000,
+    polls: 16,
+  },
+  {
+    name: 'stops after four checks for stable short text',
+    lengths: [50],
+    elapsed: 1_500,
+    polls: 4,
+  },
+  {
+    name: 'takes a snapshot if a poll loses its evaluation context',
+    lengths: [200],
+    elapsed: 500,
+    polls: 2,
+    failAt: 500,
+  },
+]) {
+  test(`web.browse ${name}`, { timeout: 2_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    syncBuiltinESMExports();
+    const lifetime = new AbortController();
+    const times: number[] = [];
+    const finalLength = lengths.at(-1)!;
+    const browser = new TaskBrowserSession(
+      lifetime.signal,
+      fakeBrowser(false, () => {
+        const length = lengths[times.length] ?? finalLength;
+        times.push(Date.now());
+        if (Date.now() === failAt)
+          throw new Error('Execution context was destroyed');
+        return `  ${'x'.repeat(length)}  `;
+      }).launch,
+    );
+    const downloads = new BrowserDownloads(lifetime.signal);
+    t.after(async () => {
+      t.mock.timers.reset();
+      syncBuiltinESMExports();
+      lifetime.abort();
+      await browser.close();
+      await downloads.close();
+    });
+
+    const pending = browseWebPage(pageUrl, lifetime.signal, wait, {
+      browser,
+      downloads,
+    }).then((result) => ({ result, finished: Date.now() }));
+    await setImmediate();
+    if (wait) {
+      t.mock.timers.tick(wait - 1);
+      await setImmediate();
+      assert.deepEqual(times, []);
+      t.mock.timers.tick(1);
+      await setImmediate();
+    }
+    for (let time = wait ?? 0; time < elapsed; time += 500) {
+      t.mock.timers.tick(500);
+      await setImmediate();
+    }
+    const { result, finished } = await pending;
+    assert.equal(finished, elapsed);
+    assert.deepEqual(
+      times,
+      Array.from({ length: polls }, (_, i) => (wait ?? 0) + i * 500),
+    );
+    assert.equal(JSON.parse(result.content).content, 'x'.repeat(finalLength));
+    assert.equal(result.incomplete, finalLength < 200 ? true : undefined);
+    assert.equal(result.pageData !== undefined, finalLength < 200);
+  });
+}
+
+test(
+  'web.browse aborts during text settling',
+  { timeout: 2_000 },
+  async (t) => {
+    const lifetime = new AbortController();
+    const read = new AbortController();
+    const polling = Promise.withResolvers<void>();
+    const fake = fakeBrowser(false, () => {
+      polling.resolve();
+      return '';
+    });
+    const browser = new TaskBrowserSession(lifetime.signal, fake.launch);
+    const downloads = new BrowserDownloads(lifetime.signal);
+    t.after(async () => {
+      lifetime.abort();
+      await browser.close();
+      await downloads.close();
+    });
+    const reason = new Error('Cancelled while settling text');
+    const pending = browseWebPage(pageUrl, read.signal, undefined, {
+      browser,
+      downloads,
+    });
+    const rejected = assert.rejects(pending, (error) => error === reason);
+    await polling.promise;
+    await setImmediate();
+    read.abort(reason);
+    await rejected;
+    await setImmediate();
+    assert.equal(fake.pages[0]!.closed, true);
+  },
+);
 
 test('two web.browse calls keep their pages open in one browser and close it at task end', async (t) => {
   const lifetime = new AbortController();
