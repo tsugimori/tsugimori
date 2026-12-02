@@ -1341,8 +1341,11 @@ export class Gateway {
     };
     const parsed = parseCommand(event.text, adapter.botIdentity?.username);
     const command = parsed === 'other-bot' ? undefined : parsed;
+    const ignoredBotCommand =
+      event.botMessage && command && command.name !== 'stop';
     if (
       inbound.type !== 'chat-migrated' &&
+      !ignoredBotCommand &&
       command?.name === 'cancel' &&
       (await this.#chatRemoval.receive(adapter, chat, event, true))
     ) {
@@ -1364,6 +1367,8 @@ export class Gateway {
     }
     if (
       inbound.type !== 'chat-migrated' &&
+      !ignoredBotCommand &&
+      command?.name !== 'stop' &&
       parsed !== 'other-bot' &&
       (await this.#chatRemoval.receive(adapter, chat, event, false))
     ) {
@@ -1496,7 +1501,7 @@ export class Gateway {
       return;
     }
     const received = this.#hooks.emit('inbound.received', { chat, message });
-    if (reset && !this.#isStopping()) {
+    if (reset && !ignoredBotCommand && !this.#isStopping()) {
       await this.#trace.span(
         'trigger.command',
         { ...chat, command: command.name },
@@ -1531,7 +1536,7 @@ export class Gateway {
       return;
     }
     await received;
-    if (this.#isStopping() || parsed === 'other-bot') {
+    if (this.#isStopping() || parsed === 'other-bot' || ignoredBotCommand) {
       recordDecision(
         parsed === 'other-bot' ? 'addressed-to-other' : 'not-addressed',
         false,
@@ -1540,7 +1545,7 @@ export class Gateway {
       return;
     }
 
-    if (replyId) {
+    if (replyId && command?.name !== 'stop') {
       const result = this.#resolveApproval(adapter, {
         ...chat,
         userId: event.userId,
@@ -2896,6 +2901,7 @@ export class Gateway {
     }
     const allowlisted = this.#auth.isAllowlisted(chat);
     if (
+      !(name === 'stop' && allowlisted) &&
       !canRunCommand(name, owner, allowlisted) &&
       !holdsGrant(name, operatorGrant) &&
       !(name === 'memory' && !args && allowlisted)
@@ -3378,8 +3384,21 @@ export class Gateway {
         if (name === 'stop') {
           if (args) await send(m.stopUsage);
           else {
-            const queued = this.#tasks.stop(chat, message.userId);
-            await send(queued === undefined ? m.stopIdle : m.stopped(queued));
+            const canStopAny = isCurrentAuthorized();
+            let result = this.#tasks.stop(chat, principal, canStopAny);
+            if (
+              result === undefined &&
+              (this.#backgroundMemory.stopActive(chat, canStopAny) ||
+                this.#summaries.stopActive(chat, canStopAny))
+            )
+              result = canStopAny ? 0 : 'denied';
+            await send(
+              result === 'denied'
+                ? m.choices.unavailable
+                : result === undefined
+                  ? m.stopIdle
+                  : m.stopped(result),
+            );
           }
         } else if (args) await send(m.contextUsage);
         else {

@@ -2195,7 +2195,7 @@ test('ordinary replies cap their threads at 20 messages and 12,000 characters', 
 });
 
 test(
-  '/stop cancels the active agent and its exec work and lets queued tasks run',
+  'a requester can /stop their active agent and its exec work while queued tasks continue',
   { timeout: 5_000 },
   async (t) => {
     const started = Promise.withResolvers<void>();
@@ -2271,8 +2271,9 @@ test(
     );
     await gateway.idle();
     await platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
+    const requester = { chatKind: 'group', userId: 'requester' } as const;
     await platform.emit(
-      inbound('block', 'Block here', { chatKind: 'group', mentionsBot: true }),
+      inbound('block', 'Block here', { ...requester, mentionsBot: true }),
     );
     await started.promise;
     await platform.emit(
@@ -2282,11 +2283,11 @@ test(
       inbound('denied', '/stop', {
         chatKind: 'group',
         userId: 'member',
-        mentionsBot: true,
       }),
     );
+    assert.equal(platform.sent.at(-1)?.text, 'This selection is unavailable.');
     assert.equal(agentSignal?.aborted, false);
-    await platform.emit(inbound('stop', '/stop', { chatKind: 'group' }));
+    await platform.emit(inbound('stop', '/stop', requester));
     await gateway.idle();
     assert.equal(agentSignal?.aborted, true);
     const task = store
@@ -2314,13 +2315,155 @@ test(
       trace.recent.find(({ name }) => name === 'task.stopped')?.attrs,
       {
         taskId: task.id,
-        userIdHash: createHash('sha256').update('owner').digest('hex'),
+        userIdHash: createHash('sha256').update('requester').digest('hex'),
       },
     );
-    await platform.emit(inbound('idle', '/stop'));
+    await platform.emit(inbound('idle', '/stop', requester));
     assert.equal(
       platform.sent.at(-1)?.text,
       'No task is running in this chat.',
+    );
+  },
+);
+
+test(
+  'bot messages can /stop their own task and cannot run other commands',
+  { timeout: 5_000 },
+  async (t) => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* (request) {
+        started.resolve(request.signal);
+        await delay(60_000, undefined, { signal: request.signal });
+      },
+    );
+    const group = { chatKind: 'group' } as const;
+    const bot = { ...group, botMessage: true, userId: 'other-bot' };
+    await platform.emit(inbound('allow', '/allow', group));
+    await platform.emit(
+      inbound('bot-task', 'Please help', { ...bot, mentionsBot: true }),
+    );
+    const signal = await started.promise;
+
+    const sent = platform.sent.length;
+    await platform.emit(inbound('bot-help', '/help', bot));
+    await platform.emit(inbound('bot-ask', '/ask Another question', bot));
+    await platform.emit(
+      inbound('bot-status', '/status', { ...bot, userId: 'owner' }),
+    );
+    assert.equal(platform.sent.length, sent);
+    assert.equal(store.listChatTasks(chat).length, 1);
+    assert.equal(signal.aborted, false);
+
+    await platform.emit(inbound('bot-stop', '/stop', bot));
+    await gateway.idle();
+    assert.equal(signal.aborted, true);
+    assert.equal(store.listChatTasks(chat)[0]?.status, 'cancelled');
+    assert.equal(
+      platform.sent.at(-1)?.text,
+      'Stopped the running task. 0 queued.',
+    );
+  },
+);
+
+test(
+  'a /stop grant can stop a scheduled task and its creator cannot',
+  { timeout: 5_000 },
+  async (t) => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* (request) {
+        started.resolve(request.signal);
+        await delay(60_000, undefined, { signal: request.signal });
+      },
+    );
+    const group = { chatKind: 'group' } as const;
+    await platform.emit(inbound('allow', '/allow', group));
+    await platform.emit(
+      inbound('grant', '/operator add operator /stop', group),
+    );
+    const at = Date.now() + 10;
+    assert.ok(
+      store.createSchedule(
+        {
+          ...chat,
+          id: 'scheduled-task',
+          action: { kind: 'agent', prompt: 'Run a task' },
+          address: { chatId: chat.chatId },
+          target: { chatId: chat.chatId },
+          trigger: { kind: 'once', at },
+          nextDueAt: at,
+          status: 'active',
+          timezone: 'UTC',
+          missed: 'latest',
+          createdBy: 'member',
+          deliveryApprovedBy: null,
+          mentions: [],
+        },
+        Infinity,
+      ),
+    );
+    const signal = await started.promise;
+
+    await platform.emit(
+      inbound('creator-stop', '/stop', { ...group, userId: 'member' }),
+    );
+    assert.equal(platform.sent.at(-1)?.text, 'This selection is unavailable.');
+    assert.equal(signal.aborted, false);
+
+    await platform.emit(
+      inbound('operator-stop', '/stop', { ...group, userId: 'operator' }),
+    );
+    await gateway.idle();
+    assert.equal(signal.aborted, true);
+    assert.equal(store.listChatTasks(chat)[0]?.status, 'cancelled');
+    assert.equal(
+      platform.sent.at(-1)?.text,
+      'Stopped the running task. 0 queued.',
+    );
+  },
+);
+
+test(
+  'the owner can /stop background memory and its source sender cannot',
+  { timeout: 5_000 },
+  async (t) => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* (request) {
+        assert.equal(request.purpose, 'memory');
+        started.resolve(request.signal);
+        await delay(60_000, undefined, { signal: request.signal });
+      },
+      true,
+      {
+        now: () => Date.now() + 31 * 60_000,
+        beforeStart(store) {
+          seedMemoryMessage(store, chat, 'baseline');
+          store.initializeMemoryCursor(chat);
+          seedMemoryMessage(store, chat, 'memory-source', humanMemoryMetadata);
+          store.setAllowlisted(chat, true);
+        },
+      },
+    );
+    const signal = await started.promise;
+    const group = { chatKind: 'group' } as const;
+    await platform.emit(
+      inbound('member-stop', '/stop', { ...group, userId: 'alice' }),
+    );
+    assert.equal(platform.sent.at(-1)?.text, 'This selection is unavailable.');
+    assert.equal(signal.aborted, false);
+
+    await platform.emit(inbound('owner-stop', '/stop', group));
+    await gateway.idle();
+    assert.equal(signal.aborted, true);
+    assert.equal(store.listChatTasks(chat)[0]?.status, 'cancelled');
+    assert.equal(
+      platform.sent.at(-1)?.text,
+      'Stopped the running task. 0 queued.',
     );
   },
 );
@@ -4963,6 +5106,7 @@ test(
           .run({ text: 'Working' }),
         { queued: true },
       );
+      request.signal.throwIfAborted();
       await new Promise<void>((resolve) =>
         request.signal.addEventListener('abort', () => resolve(), {
           once: true,

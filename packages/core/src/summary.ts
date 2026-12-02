@@ -113,12 +113,21 @@ export class BackgroundSummaries implements SummaryProvider {
     clearTimeout(this.#delayed.get(key));
     this.#delayed.delete(key);
     this.#pending.delete(key);
+    this.stopActive(chat, true);
+  }
+
+  stopActive(chat: ChatRef, authorized: boolean) {
+    const { store } = this.#deps;
     const active = this.#active;
     if (
-      active &&
-      chatKey(this.#deps.store.resolveChat(active.job.chat)) === key
+      !active ||
+      active.abort.signal.aborted ||
+      chatKey(store.resolveChat(active.job.chat)) !==
+        chatKey(store.resolveChat(chat))
     )
-      active.abort.abort();
+      return false;
+    if (authorized) active.abort.abort();
+    return true;
   }
 
   async interrupt({ category, id }: RemovalTarget) {

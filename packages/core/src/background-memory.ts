@@ -104,6 +104,19 @@ export class BackgroundMemory {
     if (active && key(active.chat) === key(chat)) active.abort.abort();
   }
 
+  stopActive(chat: ChatRef, authorized: boolean) {
+    const { store } = this.#deps;
+    const active = this.#active;
+    if (
+      !active ||
+      active.abort.signal.aborted ||
+      key(store.resolveChat(active.chat)) !== key(store.resolveChat(chat))
+    )
+      return false;
+    if (authorized) active.abort.abort();
+    return true;
+  }
+
   async interrupt(adapters: ReadonlySet<string>, agents: ReadonlySet<string>) {
     const active = this.#active;
     if (

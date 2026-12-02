@@ -247,7 +247,7 @@ sticker catalog.
 | `/btw <message>`                                      | Owner or members of an allowlisted chat         | Answers on an ephemeral fork of the active Codex session, or in a fresh session when a fork is unavailable. |
 | `/ask <message>`                                      | Owner or members of an allowlisted chat         | Answers in a fresh one-off session with history tools available on demand.                                  |
 | `/incognito <message>`                                | Owner or members of an allowlisted chat         | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                 |
-| `/stop`                                               | Owner or granted operator                       | Stops the active task and its execution processes. Queued tasks continue.                                   |
+| `/stop`                                               | Owner, granted operator, or requester           | Stops the active task and its execution processes. Queued tasks continue.                                   |
 | `/allow`                                              | Owner                                           | Lets members trigger the bot in this chat.                                                                  |
 | `/deny`                                               | Owner                                           | Removes this chat from the allowlist and cancels active approval waits here.                                |
 | `/pair <code>`                                        | Pairing code holder, in a DM to an unowned bot  | Claims ownership using an unexpired code.                                                                   |
@@ -262,6 +262,8 @@ sticker catalog.
 | `/memory` [on\|off]                                   | Allowlisted members, owner or granted operator  | Shows background consolidation status. The owner or a granted operator can change it.                       |
 | `/webhook [check\|setup]`                             | Owner or granted operator                       | Shows or verifies ingress. Setup requires the owner.                                                        |
 | `/operator add`, `/operator remove`, `/operator list` | Owner                                           | Manages and lists per-chat and global operator grants.                                                      |
+
+Bot requesters can use `/stop` for tasks they started. Stopping a scheduled or background task requires ownership or a `/stop` grant.
 
 On Telegram, tapping through command menus such as `/model` updates the same message, including when you tap **Previous** or **Next**. On LINE, each page or submenu arrives in a new quick-reply message.
 

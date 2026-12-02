@@ -15,6 +15,7 @@ import type {
   OutboundMessage,
   OutboundPart,
   PlatformAdapter,
+  PrincipalRef,
   QueuedMedia,
   ScheduleApproval,
   ScheduleApprovalRequest,
@@ -734,7 +735,11 @@ export class Tasks {
     this.#queues.set(key, tail);
   }
 
-  stop(chat: ChatRef, userId: string) {
+  stop(
+    chat: ChatRef,
+    requester: PrincipalRef,
+    canStopAny: boolean,
+  ): number | 'denied' | undefined {
     const { store, trace } = this.#deps;
     const key = chatKey(store.resolveChat(chat));
     const running =
@@ -751,6 +756,13 @@ export class Tasks {
     const status = store.getTask(running.id)?.status;
     if (status !== 'queued' && status !== 'running' && !running.rerunRequested)
       return;
+    if (
+      !canStopAny &&
+      (running.input.scheduled ||
+        running.adapter.id !== requester.adapterId ||
+        running.input.message.userId !== requester.userId)
+    )
+      return 'denied';
     if (!running.rerunRequested) this.#abortAttempt(running);
     this.#cancel(running);
     store.updateTask(running.id, {
@@ -759,7 +771,7 @@ export class Tasks {
     });
     trace.record('task.stopped', {
       taskId: running.id,
-      userIdHash: createHash('sha256').update(userId).digest('hex'),
+      userIdHash: createHash('sha256').update(requester.userId).digest('hex'),
     });
     return [...this.#work].filter(
       (work) =>
