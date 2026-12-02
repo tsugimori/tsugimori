@@ -90,7 +90,8 @@ test('guided setup sends localized plans before any prompts', async (t) => {
         '隨時可以傳 /cancel 取消',
       ],
       header: '（1/2）驗證 LINE 頻道憑證',
-      prompt: '（1/2） · 第 1 題，共 3 題：請輸入 LINE 頻道密鑰。',
+      prompt:
+        '（1/2）驗證 LINE 頻道憑證 · 第 1 題，共 3 題：請輸入 LINE 頻道密鑰。',
     },
     {
       category: 'agent',
@@ -105,7 +106,7 @@ test('guided setup sends localized plans before any prompts', async (t) => {
       ],
       header: '（1/2）登入 Claude',
       prompt:
-        '（1/2） · 第 1 題，最多 3 題：請回覆 login 登入 Claude、token 使用 claude setup-token 產生的權杖，或 api-key 使用 Anthropic API 金鑰。',
+        '（1/2）登入 Claude · 第 1 題，最多 3 題：請回覆 login 登入 Claude、token 使用 claude setup-token 產生的權杖，或 api-key 使用 Anthropic API 金鑰。',
     },
     {
       category: 'platform',
@@ -1007,10 +1008,10 @@ test('Claude browser login relays the vendor URL, handles a partial code prompt 
   );
   assert.equal(tested, 2);
   assert.equal(written, (code + '\n').repeat(4));
-  assert.match(prompts[1]?.text ?? '', /^\(1\/2\) · Question 2 of 3:/);
+  assert.match(prompts[1]?.text ?? '', /^\(1\/2\) [^·]* · Question 2 of 3:/);
   assert.match(
     prompts[2]?.text ?? '',
-    /^\(1\/2\) · Question 3 of 3: .*owner@example\.test/,
+    /^\(1\/2\) [^·]* · Question 3 of 3: .*owner@example\.test/,
   );
   assert.ok(progress.some((text) => text.includes(signIn)));
   assert.ok(!progress.join('\n').includes(code));

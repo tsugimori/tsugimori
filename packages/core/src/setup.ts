@@ -567,7 +567,8 @@ export class GuidedSetup {
             const message =
               total > 1
                 ? m.question(
-                    progress,
+                    // Name the step so its number is not read as the question's.
+                    m.stepMessage(progress, title),
                     questionNumber,
                     total,
                     text,

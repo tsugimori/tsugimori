@@ -702,79 +702,105 @@ test('workspace plugin options are validated using the registered plugin schema'
   );
 });
 
-test('workspace plugin setup saves credentials from the owner DM without recording their values', async (t) => {
-  const platform = fixturePlatform();
-  const registry = new PluginRegistry([
-    platform.plugin,
-    { ...bitwarden, install: async () => '2026.11.0' },
-  ]);
-  const options = { server: 'https://vault.example.com' };
-  const f = await fixture(
-    t,
-    registry,
-    { plugins: { bitwarden: options } },
-    true,
-  );
-  await platform.receive('dm', '/status', { chatId: 'owner-dm' });
-  await platform.receive('add', '/add bitwarden', group);
-  const values = {
-    client_id: 'example-client-id',
-    client_secret: 'example-client-secret',
-    password: ' example-master-password ',
-  };
-  for (const [name, value] of Object.entries(values)) {
-    const target = name === 'password' ? 'master password' : name;
-    const question = await until(() =>
-      platform.sent.find(
-        ({ text }) =>
-          text.includes(' · Question ') &&
-          text.includes(
-            `Enter the Bitwarden ${name === 'password' ? '' : 'API '}${target}.`,
-          ),
-      ),
+for (const editable of [false, true])
+  test(`workspace plugin setup saves credentials from the owner DM without recording their values (editable: ${editable})`, async (t) => {
+    const platform = fixturePlatform({ editable });
+    const registry = new PluginRegistry([
+      platform.plugin,
+      { ...bitwarden, install: async () => '2026.11.0' },
+    ]);
+    const options = { server: 'https://vault.example.com' };
+    const f = await fixture(
+      t,
+      registry,
+      { plugins: { bitwarden: options } },
+      true,
     );
-    assert.equal(question.chatId, 'owner-dm');
-    await platform.receive(name, value, {
-      chatId: 'owner-dm',
-      replyTo: { id: question.messageId },
-      raw: { value },
+    await platform.receive('dm', '/status', { chatId: 'owner-dm' });
+    await platform.receive('add', '/add bitwarden', group);
+    const values = {
+      client_id: 'example-client-id',
+      client_secret: 'example-client-secret',
+      password: ' example-master-password ',
+    };
+    for (const [name, value] of Object.entries(values)) {
+      const target = name === 'password' ? 'master password' : name;
+      const question = await until(() =>
+        platform.sent.find(
+          ({ text }) =>
+            text.includes(' · Question ') &&
+            text.includes(
+              `Enter the Bitwarden ${name === 'password' ? '' : 'API '}${target}.`,
+            ),
+        ),
+      );
+      assert.equal(question.chatId, 'owner-dm');
+      assert.ok(
+        question.text.startsWith(
+          `(2/3) Set up Bitwarden credentials · Question ${Object.keys(values).indexOf(name) + 1} of 3: `,
+        ),
+      );
+      await platform.receive(name, value, {
+        chatId: 'owner-dm',
+        replyTo: { id: question.messageId },
+        raw: { value },
+      });
+    }
+    await until(() =>
+      platform.sent.find(({ text }) => text === 'Bitwarden credentials saved.'),
+    );
+    const notice = /Continue there for that step\./;
+    const groupSent = platform.sent.filter(
+      ({ chatId }) => chatId === group.chatId,
+    );
+    // The private-prompt notice appears once for the step, not once per question.
+    if (editable) {
+      assert.equal(groupSent.filter(({ text }) => notice.test(text)).length, 0);
+      assert.equal(
+        platform.edited.filter(({ text }) => notice.test(text)).length,
+        1,
+      );
+      assert.deepEqual(
+        groupSent.map(({ text }) => text.split('\n')[0]),
+        ['Setup plan', 'Bitwarden credentials saved.'],
+      );
+    } else
+      assert.equal(groupSent.filter(({ text }) => notice.test(text)).length, 1);
+    assert.deepEqual(
+      platform.removed.filter((id) => id in values),
+      Object.keys(values),
+    );
+    assert.deepEqual(
+      await namedCredentialStore(f.workspace, 'plugin', 'bitwarden').read(),
+      values,
+    );
+    assert.deepEqual(
+      JSON.parse(
+        await readFile(
+          join(f.workspace, '..', 'runtime', 'plugins', 'bitwarden.json'),
+          'utf8',
+        ),
+      ),
+      values,
+    );
+    assert.deepEqual((await loadSettings(f.workspace, registry)).plugins, {
+      bitwarden: { ...options, version: '2026.11.0' },
     });
-  }
-  await until(() =>
-    platform.sent.find(({ text }) => text === 'Bitwarden credentials saved.'),
-  );
-  assert.deepEqual(platform.removed, Object.keys(values));
-  assert.deepEqual(
-    await namedCredentialStore(f.workspace, 'plugin', 'bitwarden').read(),
-    values,
-  );
-  assert.deepEqual(
-    JSON.parse(
-      await readFile(
-        join(f.workspace, '..', 'runtime', 'plugins', 'bitwarden.json'),
-        'utf8',
-      ),
-    ),
-    values,
-  );
-  assert.deepEqual((await loadSettings(f.workspace, registry)).plugins, {
-    bitwarden: { ...options, version: '2026.11.0' },
+    for (const name of Object.keys(values))
+      assert.equal(
+        f.store.getMessage({ adapterId, chatId: 'owner-dm' }, name),
+        undefined,
+      );
+    const publicData = JSON.stringify([
+      platform.sent,
+      f.logs,
+      f.trace.recent,
+      f.store.getSetupRun('["add","plugin","bitwarden"]'),
+      await readFile(join(f.workspace, 'tsugimori.json'), 'utf8'),
+    ]);
+    for (const value of Object.values(values))
+      assert.equal(publicData.includes(value.trim()), false);
   });
-  for (const name of Object.keys(values))
-    assert.equal(
-      f.store.getMessage({ adapterId, chatId: 'owner-dm' }, name),
-      undefined,
-    );
-  const publicData = JSON.stringify([
-    platform.sent,
-    f.logs,
-    f.trace.recent,
-    f.store.getSetupRun('["add","plugin","bitwarden"]'),
-    await readFile(join(f.workspace, 'tsugimori.json'), 'utf8'),
-  ]);
-  for (const value of Object.values(values))
-    assert.equal(publicData.includes(value.trim()), false);
-});
 
 test('guided chat setup uses the original topic for progress and consumes secrets only in owner DM', async (t) => {
   const platform = fixturePlatform();

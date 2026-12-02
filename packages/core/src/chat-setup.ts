@@ -301,15 +301,18 @@ export class ChatSetup {
     // current step in one status message, removed once the result is sent.
     let statusPlan: string | undefined;
     let statusStep: string | undefined;
+    let statusNote: string | undefined;
     let statusMessage:
       { adapter: PlatformAdapter; target: MessageTarget } | undefined;
-    const status = async (text: string, kind: 'plan' | 'step') => {
+    const status = async (text: string, kind: 'plan' | 'step' | 'note') => {
       const current = platform();
       if (!current.editMessage || !current.deleteMessage) return show(text);
       if (kind === 'plan') [statusPlan, statusStep] = [text, undefined];
-      else statusStep = redactAnswers(text);
+      if (kind === 'note') statusNote = redactAnswers(text);
+      else statusNote = undefined;
+      if (kind === 'step') statusStep = redactAnswers(text);
       const body = plainSetupText(
-        [statusPlan, statusStep].filter(Boolean).join('\n\n'),
+        [statusPlan, statusStep, statusNote].filter(Boolean).join('\n\n'),
       );
       if (statusMessage?.adapter === current)
         try {
@@ -361,6 +364,7 @@ export class ChatSetup {
       (message.chatKind === 'dm' ? m.directMessage : origin)
     ).replace(/\s+/gu, ' ');
     let promptClosed: Promise<void> | undefined;
+    let privateNotice: string | undefined;
     let setupTarget: { category: string; kind: string } = {
       category: 'unknown',
       kind: 'unknown',
@@ -646,8 +650,14 @@ export class ChatSetup {
             if (secret && this.#running?.cancel === cancel)
               this.#running.secretChatId = pending.chatId;
             try {
-              if (privatePrompt)
-                await show(m.stepMessage(progress, m.sendingPrivately));
+              // One notice per step, not one per secret question.
+              if (privatePrompt && privateNotice !== progress) {
+                privateNotice = progress;
+                await status(
+                  m.stepMessage(progress, m.sendingPrivately),
+                  'note',
+                );
+              }
               signal.throwIfAborted();
               const current = platform();
               const inline =
