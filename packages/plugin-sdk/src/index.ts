@@ -621,11 +621,18 @@ export type ScheduleApproval =
   | { failureReason?: string; scheduleApplied: boolean };
 
 export interface BrowserCredentialContext {
+  /** Check for a sign-up password field without changing the page. */
+  checkNewPassword(origin: string, signal?: AbortSignal): Promise<void>;
   current(
     signal?: AbortSignal,
   ): Promise<{ origin: string; site: string } | undefined>;
   fillCredentials(
-    values: { password?: string; totp?: string; username?: string },
+    values: {
+      newPassword?: string;
+      password?: string;
+      totp?: string;
+      username?: string;
+    },
     options: {
       /** Resolve a fresh code only when a one-time-code field is selected. */
       getTotp?: (signal: AbortSignal) => Promise<string>;
@@ -634,7 +641,7 @@ export interface BrowserCredentialContext {
       submit: boolean;
     },
   ): Promise<{
-    filled: ('password' | 'totp' | 'username')[];
+    filled: ('newPassword' | 'password' | 'totp' | 'username')[];
     submitted: boolean;
     url: string;
   }>;

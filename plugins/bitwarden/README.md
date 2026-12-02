@@ -1,6 +1,6 @@
 # Bitwarden
 
-The Bitwarden plugin adds `web.login` to chats that can use the persistent
+The Bitwarden plugin adds `web.login` and `web.signup` to chats that can use the persistent
 browser. The tool looks up vault items for the current tab’s HTTPS origin and
 fills the visible login fields in that tab. When several items match, the
 agent receives the candidate usernames and can call again with the intended
@@ -19,6 +19,14 @@ the network up to two seconds to go idle. A client-side URL change gets two
 seconds to settle. The window ends after at most 15 seconds from Enter or
 when the call is canceled or the owner takes over. A successful call returns
 the tab's final URL.
+
+For a new agent-dedicated account, open the sign-up page with `web.browse` and
+call `web.signup` with the username or email you are registering. The plugin
+generates a password and creates a Bitwarden login item before filling the
+new-password field, the confirmation field if present, and an empty username
+field if present. Use `web.act` to finish and submit the form, then use
+`web.login` for future sign-ins. The plugin can create vault items only and
+never edits or deletes existing items.
 
 ## Setup
 

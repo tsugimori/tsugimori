@@ -27,11 +27,13 @@ interface VaultLogin {
   username?: string;
 }
 
-interface VaultOptions {
+export interface VaultOptions {
   server?: string;
   version?: string;
   warn(step: string, reason: string): void;
 }
+
+type VaultCommand = (args: string[], input?: string) => Promise<string>;
 
 interface TotpClock {
   now(): number;
@@ -48,6 +50,18 @@ function totpPeriod(secret: string) {
   const seconds = Number(uri?.searchParams.get('period'));
   const ms = seconds * 1_000;
   return Number.isSafeInteger(ms) && ms > 0 ? ms : 30_000;
+}
+
+function serialized() {
+  let queue = Promise.resolve();
+  return <T>(run: () => Promise<T>) => {
+    const result = queue.then(run);
+    queue = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  };
 }
 
 class BitwardenCommandError extends Error {
@@ -100,7 +114,8 @@ export class Bitwarden {
   readonly #workspace: string;
   readonly #store;
   readonly #clock: TotpClock;
-  #queue = Promise.resolve();
+  readonly #serialize = serialized();
+  readonly #serializeSignup = serialized();
   #account?: { server?: string; version: string };
   #session?: string;
   #lastSync = -Infinity;
@@ -116,15 +131,6 @@ export class Bitwarden {
     return credentialNames.every((name) => validCredential(saved?.[name]));
   }
 
-  #serialize<T>(run: () => Promise<T>): Promise<T> {
-    const result = this.#queue.then(run);
-    this.#queue = result.then(
-      () => {},
-      () => {},
-    );
-    return result;
-  }
-
   #run(
     binary: string,
     data: string,
@@ -132,6 +138,7 @@ export class Bitwarden {
     env: Record<string, string | undefined>,
     warn: (step: string, reason: string) => void,
     signal: AbortSignal,
+    input?: string,
   ) {
     signal.throwIfAborted();
     return new Promise<string>((resolve, reject) => {
@@ -171,16 +178,17 @@ export class Bitwarden {
         },
       );
       const stop = () => child.kill('SIGKILL');
-      child.stdin?.end();
+      // The execFile callback reports command failures if the CLI exits early.
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(input);
       signal.addEventListener('abort', stop, { once: true });
     });
   }
 
-  #read<T>(
-    args: string[],
+  #withSession<T>(
     { server, version: cliVersion, warn }: VaultOptions,
     signal: AbortSignal,
-    parse: (output: string) => T,
+    execute: (command: VaultCommand, unlock: () => Promise<void>) => Promise<T>,
     failure: string,
   ) {
     return this.#serialize(async () => {
@@ -212,8 +220,8 @@ export class Bitwarden {
         )(true);
         const local = cliVersion && managedBinary(this.#workspace, cliVersion);
         const binary = local && (await installedBinary(local)) ? local : 'bw';
-        const run = (args: string[], env = {}) =>
-          this.#run(binary, data, args, env, warn, signal);
+        const run = (args: string[], env = {}, input?: string) =>
+          this.#run(binary, data, args, env, warn, signal, input);
         const unlock = async () => {
           this.#session = undefined;
           const session = (
@@ -244,30 +252,10 @@ export class Bitwarden {
           this.#account = { server, version };
         }
         if (!this.#session) await unlock();
-        const withSession = (args: string[]) =>
-          run(args, { BW_SESSION: this.#session });
+        const withSession: VaultCommand = (args, input) =>
+          run(args, { BW_SESSION: this.#session }, input);
         try {
-          const now = performance.now();
-          if (args[0] === 'list' && now - this.#lastSync >= 60_000) {
-            this.#lastSync = now;
-            try {
-              await withSession(['sync']);
-            } catch (error) {
-              if (!(error instanceof BitwardenCommandError) || !error.locked)
-                throw error;
-              await unlock();
-            }
-          }
-          let output: string;
-          try {
-            output = await withSession(args);
-          } catch (error) {
-            if (!(error instanceof BitwardenCommandError) || !error.locked)
-              throw error;
-            await unlock();
-            output = await withSession(args);
-          }
-          return parse(output);
+          return await execute(withSession, unlock);
         } catch (error) {
           if (error instanceof BitwardenCommandError) {
             if (error.locked) this.#session = undefined;
@@ -283,6 +271,43 @@ export class Bitwarden {
     });
   }
 
+  #read<T>(
+    args: string[],
+    options: VaultOptions,
+    signal: AbortSignal,
+    parse: (output: string) => T,
+    failure: string,
+  ) {
+    return this.#withSession(
+      options,
+      signal,
+      async (run, unlock) => {
+        const now = performance.now();
+        if (args[0] === 'list' && now - this.#lastSync >= 60_000) {
+          this.#lastSync = now;
+          try {
+            await run(['sync']);
+          } catch (error) {
+            if (!(error instanceof BitwardenCommandError) || !error.locked)
+              throw error;
+            await unlock();
+          }
+        }
+        let output: string;
+        try {
+          output = await run(args);
+        } catch (error) {
+          if (!(error instanceof BitwardenCommandError) || !error.locked)
+            throw error;
+          await unlock();
+          output = await run(args);
+        }
+        return parse(output);
+      },
+      failure,
+    );
+  }
+
   list(origin: string, options: VaultOptions, signal: AbortSignal) {
     return this.#read(
       ['list', 'items', '--url', origin],
@@ -291,6 +316,67 @@ export class Bitwarden {
       (output) => vaultLogins(JSON.parse(output)),
       'Bitwarden unavailable',
     );
+  }
+
+  signup(
+    origin: string,
+    username: string,
+    options: VaultOptions,
+    signal: AbortSignal,
+    checkPage: () => Promise<void>,
+    redact: (password: string) => void,
+  ) {
+    // Serialize signups through creation so concurrent calls see the new item.
+    return this.#serializeSignup(async () => {
+      const logins = await this.list(origin, options, signal);
+      if (logins.some((login) => login.username === username))
+        throw new ToolFailure(
+          `A vault item for ${origin} and this username already exists. Use web.login.`,
+        );
+      await checkPage();
+      const password = await this.#read(
+        ['generate', '-ulns', '--length', '24'],
+        options,
+        signal,
+        (output) => {
+          const value = output.trim();
+          if (!value || /[\r\n]/u.test(value))
+            throw new Error('Invalid generated password');
+          redact(value);
+          return value;
+        },
+        'Could not generate a new password',
+      );
+      await this.#withSession(
+        options,
+        signal,
+        async (run) => {
+          const item = {
+            type: 1,
+            name: new URL(origin).hostname,
+            login: { username, password, uris: [{ uri: origin }] },
+          };
+          const encoded = (await run(['encode'], JSON.stringify(item))).trim();
+          if (!encoded) throw new Error('Missing encoded item');
+          await run(['create', 'item', encoded]);
+        },
+        'Could not save the new password in the vault',
+      );
+      // Create writes to the vault before sync. A sync failure cannot undo it.
+      try {
+        await this.#read(
+          ['sync'],
+          options,
+          signal,
+          () => {},
+          'Bitwarden unavailable',
+        );
+        this.#lastSync = performance.now();
+      } catch {
+        this.#lastSync = -Infinity;
+      }
+      return password;
+    });
   }
 
   async getTotp(

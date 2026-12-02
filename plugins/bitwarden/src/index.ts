@@ -2,6 +2,8 @@ import type { SetupStep, ToolDefinition } from '@tsugimori/plugin-sdk';
 
 import { definePlugin, SetupError, ToolFailure } from '@tsugimori/plugin-sdk';
 
+import type { VaultOptions } from './client.ts';
+
 import { Bitwarden, credentialNames, validCredential } from './client.ts';
 import {
   installBitwarden,
@@ -65,13 +67,7 @@ const setupSteps: SetupStep[] = [
   },
 ];
 
-function loginTool(
-  client: Bitwarden,
-  server: string | undefined,
-  version: string | undefined,
-  warn: (step: string, reason: string) => void,
-): ToolDefinition {
-  const vault = { server, version, warn };
+function loginTool(client: Bitwarden, vault: VaultOptions): ToolDefinition {
   return {
     name: 'web.login',
     description:
@@ -134,6 +130,67 @@ function loginTool(
   };
 }
 
+function signupTool(client: Bitwarden, vault: VaultOptions): ToolDefinition {
+  return {
+    name: 'web.signup',
+    description:
+      'Create an account password on a sign-up page. Generates a strong password, saves it in Bitwarden with the username, and fills the new-password and any confirmation field without submitting. Use web.act to finish the form and web.login afterwards to sign in. Never ask the user for a password.',
+    schema: {
+      type: 'object',
+      properties: {
+        username: { type: 'string', minLength: 1, maxLength: 200 },
+      },
+      required: ['username'],
+      additionalProperties: false,
+    },
+    async run(args, { browser, signal: parent }) {
+      const { username } = args as { username: string };
+      if (!browser)
+        throw new ToolFailure(
+          'Open a persistent browser tab with web.browse first',
+        );
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(40_000)]);
+      let saved = false;
+      try {
+        const tab = await browser.current(signal);
+        if (!tab)
+          throw new ToolFailure(
+            'Open a configured HTTPS site with web.browse first',
+          );
+        const { origin } = tab;
+        const newPassword = await client.signup(
+          origin,
+          username,
+          vault,
+          signal,
+          () => browser.checkNewPassword(origin, signal),
+          (password) => browser.redact([password]),
+        );
+        saved = true;
+        const { filled } = await browser.fillCredentials(
+          { newPassword, username },
+          { origin, signal, submit: false },
+        );
+        return { filled, saved: true };
+      } catch (error) {
+        parent.throwIfAborted();
+        const message =
+          error instanceof ToolFailure
+            ? error.message
+            : signal.aborted
+              ? 'Browser signup timed out'
+              : 'Browser signup could not be completed';
+        if (saved)
+          throw new ToolFailure(
+            `${message} The vault item is saved (saved: true). Use web.login next time.`,
+          );
+        if (error instanceof ToolFailure) throw error;
+        throw new ToolFailure(message);
+      }
+    },
+  };
+}
+
 export default definePlugin({
   name: 'bitwarden',
   workspaceSetup: { label: 'Bitwarden' },
@@ -166,13 +223,11 @@ export default definePlugin({
       clients.set(workspace, client);
     }
     if (!(await client.configured())) return [];
-    return [
-      loginTool(
-        client,
-        typeof options.server === 'string' ? options.server : undefined,
-        pinnedVersion(options.version),
-        warn,
-      ),
-    ];
+    const vault = {
+      server: typeof options.server === 'string' ? options.server : undefined,
+      version: pinnedVersion(options.version),
+      warn,
+    };
+    return [loginTool(client, vault), signupTool(client, vault)];
   },
 });

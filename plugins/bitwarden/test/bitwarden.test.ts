@@ -4,7 +4,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
-import { namedCredentialStore } from '@tsugimori/plugin-sdk';
+import { namedCredentialStore, ToolFailure } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import {
   mkdir,
@@ -39,6 +39,8 @@ const code = 'A2BC3';
 const nextCode = '123456';
 const origin = 'https://example.com';
 const version = '2026.11.0';
+const newPassword = 'Fixture-Generated-Pw9!+_';
+const newUsername = 'new@example.com';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-bitwarden-'));
@@ -59,7 +61,8 @@ const data = process.env.BITWARDENCLI_APPDATA_DIR;
 const at = (name) => path.join(data, name);
 const lock = at('guard');
 fs.closeSync(fs.openSync(lock, 'wx'));
-fs.appendFileSync(at('commands'), JSON.stringify(args) + '\\n');
+const recorded = command === 'create' ? [command, args[1], '[encoded]', args[3]] : args;
+fs.appendFileSync(at('commands'), JSON.stringify(recorded) + '\\n');
 setTimeout(() => {
   try {
     assert.equal(args.at(-1), '--nointeraction');
@@ -74,7 +77,7 @@ setTimeout(() => {
       assert.equal(process.env.BW_PASSWORD, ${JSON.stringify(saved.password)});
       console.log(${JSON.stringify(session)});
     }
-    if (command === 'sync' || command === 'list' || command === 'get') {
+    if (['sync', 'list', 'get', 'generate', 'encode', 'create'].includes(command)) {
       assert.equal(process.env.BW_SESSION, ${JSON.stringify(session)});
     }
     if (command === 'list') {
@@ -94,6 +97,7 @@ setTimeout(() => {
         if (fs.existsSync(at('secret-username'))) {
           items[1].login.username = items[0].login.totp;
         }
+        if (fs.existsSync(at('created'))) items.push(JSON.parse(fs.readFileSync(at('created'), 'utf8')));
         console.log(JSON.stringify(items));
       }
     }
@@ -108,6 +112,29 @@ setTimeout(() => {
       } else {
         console.log(fs.existsSync(at('totp-read')) ? ${JSON.stringify(nextCode)} : '  ' + ${JSON.stringify(code)} + '  ');
         fs.writeFileSync(at('totp-read'), '');
+      }
+    }
+    if (command === 'generate') {
+      assert.deepEqual(args.slice(1, -1), ['-ulns', '--length', '24']);
+      console.log(${JSON.stringify(newPassword)});
+    }
+    if (command === 'encode') {
+      assert.equal(args.length, 2);
+      const input = fs.readFileSync(0, 'utf8');
+      assert.equal(JSON.parse(input).login.password, ${JSON.stringify(newPassword)});
+      console.log(Buffer.from(input).toString('base64'));
+    }
+    if (command === 'create') {
+      assert.equal(args.length, 4);
+      assert.equal(args[1], 'item');
+      const input = Buffer.from(args[2], 'base64').toString('utf8');
+      if (fs.existsSync(at('create-fail'))) {
+        console.error(args[2]);
+        console.log(input);
+        process.exitCode = 1;
+      } else {
+        fs.writeFileSync(at('created'), input, { flag: 'wx' });
+        console.log(input);
       }
     }
   } finally {
@@ -138,6 +165,11 @@ setTimeout(() => {
       const input = (await readFile(join(data, 'commands'), 'utf8')).trim();
       return input.split('\n').map((line) => JSON.parse(line) as string[]);
     },
+    async created() {
+      return JSON.parse(
+        await readFile(join(data, 'created'), 'utf8'),
+      ) as unknown;
+    },
     async set(name: string) {
       await writeFile(join(data, name), '');
     },
@@ -163,6 +195,7 @@ test('web.login uses a single queued CLI session and fills only after account se
   const filled: unknown[] = [];
   const redacted = new Set<string>();
   const browser: BrowserCredentialContext = {
+    checkNewPassword: async () => assert.fail('Unexpected signup check'),
     current: async () => ({ origin, site: 'example.com' }),
     async fillCredentials(values, options) {
       filled.push({ values, origin: options.origin, submit: options.submit });
@@ -261,6 +294,7 @@ test('web.login fills the selected item’s TOTP and sanitizes failures', async 
   const filled: string[] = [];
   const task = {
     browser: {
+      checkNewPassword: async () => assert.fail('Unexpected signup check'),
       current: async () => ({ origin, site: 'example.com' }),
       async fillCredentials(values, { getTotp, signal, submit }) {
         assert.deepEqual(
@@ -316,6 +350,147 @@ test('web.login fills the selected item’s TOTP and sanitizes failures', async 
   ]);
   for (const secret of [totp, code, nextCode])
     assert.equal(publicOutput.includes(secret), false);
+});
+
+async function signupFixture(
+  t: TestContext,
+  overrides: Partial<BrowserCredentialContext> = {},
+) {
+  const f = await fixture(t);
+  await f.credentials.save(saved);
+  const tool = (await f.tools()).find(({ name }) => name === 'web.signup');
+  assert.ok(tool);
+  const task: ToolContext = {
+    browser: {
+      checkNewPassword: async () => {},
+      current: async () => ({ origin, site: 'example.com' }),
+      fillCredentials: async () => assert.fail('Unexpected fill'),
+      redact: () => {},
+      ...overrides,
+    },
+    chat: { adapterId: 'test', chatId: 'chat' },
+    principal: { adapterId: 'test', userId: 'owner' },
+    signal: AbortSignal.timeout(10_000),
+    taskId: 'task',
+  };
+  return {
+    ...f,
+    run: (username = newUsername) => tool.run({ username }, task),
+  };
+}
+
+test('web.signup redacts the generated password and creates and syncs the item before filling', async (t) => {
+  const redactions: string[] = [];
+  const f = await signupFixture(t, {
+    async checkNewPassword(expected) {
+      assert.equal(expected, origin);
+      assert.equal((await f.commands()).at(-1)?.[0], 'list');
+    },
+    async fillCredentials(values, options) {
+      assert.deepEqual(values, { newPassword, username: newUsername });
+      assert.equal(options.origin, origin);
+      assert.equal(options.submit, false);
+      assert.deepEqual(redactions, [newPassword]);
+      assert.deepEqual(await f.created(), {
+        type: 1,
+        name: 'example.com',
+        login: {
+          username: newUsername,
+          password: newPassword,
+          uris: [{ uri: origin }],
+        },
+      });
+      assert.deepEqual(
+        (await f.commands()).slice(-5).map(([command]) => command),
+        ['list', 'generate', 'encode', 'create', 'sync'],
+      );
+      return {
+        filled: ['username', 'newPassword'],
+        submitted: false,
+        url: origin,
+      };
+    },
+    redact(values) {
+      redactions.push(...values);
+    },
+  });
+  const result = await f.run();
+  assert.deepEqual(result, {
+    filled: ['username', 'newPassword'],
+    saved: true,
+  });
+  assert.deepEqual(f.warnings, []);
+  assert.equal(
+    JSON.stringify([result, f.warnings, await f.commands()]).includes(
+      newPassword,
+    ),
+    false,
+  );
+  await assert.rejects(f.run(), {
+    message:
+      'A vault item for https://example.com and this username already exists. Use web.login.',
+  });
+  assert.equal((await f.commands()).at(-1)?.[0], 'list');
+});
+
+test('web.signup stops before generation for an existing item or missing new-password field', async (t) => {
+  for (const [username, message, expectedChecks] of [
+    [
+      selected.username,
+      'A vault item for https://example.com and this username already exists. Use web.login.',
+      0,
+    ],
+    [newUsername, 'No new-password field on this page', 1],
+  ] as const) {
+    let checks = 0;
+    const f = await signupFixture(t, {
+      async checkNewPassword() {
+        checks++;
+        throw new ToolFailure('No new-password field on this page');
+      },
+    });
+    await assert.rejects(f.run(username), { message });
+    assert.equal(checks, expectedChecks);
+    assert.deepEqual(
+      (await f.commands()).map(([command]) => command),
+      ['status', 'config', 'login', 'unlock', 'sync', 'list'],
+    );
+  }
+});
+
+test('web.signup hides CLI output on create failure and skips the fill', async (t) => {
+  const f = await signupFixture(t);
+  // Initialize the fixture's CLI data directory before injecting the failure.
+  await f.run(selected.username).then(
+    () => assert.fail('Duplicate signup succeeded'),
+    (error) => assert.match(error.message, /already exists/),
+  );
+  await f.set('create-fail');
+  await assert.rejects(f.run(), {
+    message: 'Could not save the new password in the vault',
+  });
+  assert.deepEqual(f.warnings, ['create CLI command failed']);
+  assert.deepEqual(
+    (await f.commands()).slice(-4).map(([command]) => command),
+    ['list', 'generate', 'encode', 'create'],
+  );
+});
+
+test('web.signup reports the saved item when the owner takes over during the fill', async (t) => {
+  const message =
+    'The owner took over the browser during sign-in. Check the page and call again.';
+  let fills = 0;
+  const f = await signupFixture(t, {
+    async fillCredentials() {
+      fills++;
+      throw new ToolFailure(message);
+    },
+  });
+  await assert.rejects(f.run(), {
+    message: `${message} The vault item is saved (saved: true). Use web.login next time.`,
+  });
+  assert.equal(fills, 1);
+  await assert.rejects(f.run(), /already exists/);
 });
 
 test('Bitwarden waits for the next TOTP period and honors cancellation', async (t) => {
@@ -387,6 +562,7 @@ test('web.login falls back to bw on PATH when the pinned binary is missing', asy
       {},
       {
         browser: {
+          checkNewPassword: async () => assert.fail('Unexpected signup check'),
           current: async () => ({ origin, site: 'example.com' }),
           fillCredentials: async () => assert.fail('Unexpected fill'),
           redact() {},

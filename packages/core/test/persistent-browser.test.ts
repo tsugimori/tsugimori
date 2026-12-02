@@ -62,23 +62,30 @@ function loginInput(
   id: string,
   options: {
     autocomplete?: string;
+    form?: { action: string };
     label?: string;
     maxLength?: number;
     type?: string;
+    value?: string;
   } = {},
 ) {
   const {
     autocomplete = '',
+    form,
     label = '',
     maxLength = -1,
     type = 'text',
+    value = '',
   } = options;
   return {
     autocomplete,
+    form,
     id,
+    isConnected: true,
     labels: [{ textContent: label }],
     maxLength,
     type,
+    value,
     getAttribute: () => null,
     getClientRects: () => [{}],
     hasAttribute: (attr: string) => attr === 'maxlength' && maxLength !== -1,
@@ -109,34 +116,63 @@ async function fakeProfile(t: TestContext) {
     keyboard = {
       press: async (key: string) => {
         this.pressed.push(key);
+        const input = this.inputs?.find(({ id }) => id === this.focused);
+        if (input && key === 'Backspace') input.value = '';
       },
       type: async (key: string, { delay }: { delay: number }) => {
         assert.ok(delay >= 40 && delay <= 140);
         this.typed.push(key);
+        const input = this.inputs?.find(({ id }) => id === this.focused);
+        if (input) input.value += key;
       },
     };
 
-    async evaluateHandle(find: unknown, args: { name: string }) {
+    async evaluateHandle(
+      find: unknown,
+      {
+        anchor,
+        ...args
+      }: {
+        anchor?: { node?: ReturnType<typeof loginInput> };
+        name: string;
+      },
+    ) {
+      const location = new URL(this.address);
+      const node = this.inputs
+        ? (runInNewContext(`(${find})(args)`, {
+            args: { ...args, anchor: anchor?.node },
+            document: { querySelectorAll: () => this.inputs },
+            getComputedStyle: () => ({ visibility: 'visible' }),
+            location,
+            URL,
+          }) as ReturnType<typeof loginInput> | null)
+        : undefined;
       const match = this.inputs
-        ? (
-            runInNewContext(`(${find})(args)`, {
-              args,
-              document: { querySelectorAll: () => this.inputs },
-              getComputedStyle: () => ({ visibility: 'visible' }),
-              location: new URL(this.address),
-              URL,
-            }) as ReturnType<typeof loginInput> | null
-          )?.id
+        ? node?.id
         : this.fields.has(args.name)
           ? args.name
           : undefined;
       const input = match
         ? {
             dispose: async () => {},
-            evaluate: async () => this.focused === match,
+            evaluate: async (evaluate: unknown, arg: unknown) =>
+              node
+                ? runInNewContext(`(${evaluate})(node, arg)`, {
+                    arg,
+                    document: {
+                      activeElement: this.inputs?.find(
+                        ({ id }) => id === this.focused,
+                      ),
+                    },
+                    location: new URL(this.address),
+                    node,
+                    URL,
+                  })
+                : this.focused === match,
             focus: async () => {
               this.focused = match;
             },
+            node,
           }
         : null;
       return { asElement: () => input, dispose: async () => {} };
@@ -1181,6 +1217,166 @@ test('credential entry checks the current origin, hides passwords in reads, and 
   assert.equal(tab.closed, false);
   await rm(f.lock);
   assert.deepEqual(await sdk.current(), { origin, site: '1.1.1.1' });
+});
+
+test('signup entry prefers new-password autocomplete and fills same-form confirmation and empty username without submitting', async (t) => {
+  const f = await fakeProfile(t);
+  const signal = AbortSignal.timeout(5_000);
+  const origin = 'https://1.1.1.1';
+  const task = {
+    browser: new TaskBrowserSession(signal),
+    downloads: new BrowserDownloads(signal),
+    persistent: {
+      browser: () => f.browser,
+      redactions: new Set<string>(),
+      sites: () => [{ match: '1.1.1.1', profile: 'main' }],
+      task: signal,
+    },
+  };
+  const sdk = browserCredentials(task.persistent, signal, () => {});
+  assert.ok(sdk);
+  await browseWebPage(origin, signal, 0, task);
+  const tab = f.tabs[0]!;
+  const form = { action: `${origin}/register` };
+  const otherForm = { action: `${origin}/other` };
+  const username = loginInput('email', { form, type: 'email' });
+  const password = loginInput('new', {
+    autocomplete: 'section-register new-password',
+    form,
+    type: 'password',
+  });
+  const confirm = loginInput('confirm', {
+    autocomplete: 'new-password',
+    form,
+    type: 'password',
+  });
+  const decoys = [
+    loginInput('other-password', { form: otherForm, type: 'password' }),
+    loginInput('other-confirm', { form: otherForm, type: 'password' }),
+  ];
+  tab.inputs = [...decoys, username, password, confirm];
+  await sdk.checkNewPassword(origin);
+  assert.deepEqual(tab.typed, []);
+  const newPassword = 'Fixture-Generated-Pw9!+_';
+  const filled = await sdk.fillCredentials(
+    { newPassword, username: 'signup@example.com' },
+    { origin, submit: false },
+  );
+  assert.deepEqual(filled, {
+    filled: ['username', 'newPassword'],
+    submitted: false,
+    url: `${origin}/`,
+  });
+  assert.equal(password.value, newPassword);
+  assert.equal(confirm.value, newPassword);
+  assert.equal(username.value, 'signup@example.com');
+  assert.ok(decoys.every(({ value }) => value === ''));
+
+  assert.deepEqual(
+    await sdk.fillCredentials(
+      { newPassword, username: 'other@example.com' },
+      { origin, submit: false },
+    ),
+    { ...filled, filled: ['newPassword'] },
+  );
+  assert.equal(username.value, 'signup@example.com');
+  assert.ok(!tab.pressed.includes('Enter'));
+
+  tab.inputs = [username, password, confirm];
+  await assert.rejects(
+    sdk.fillCredentials(
+      { password: 'login-secret' },
+      { origin, submit: false },
+    ),
+    { message: 'No visible login field for the supplied credentials' },
+  );
+  assert.equal(password.value, newPassword);
+  assert.equal(confirm.value, newPassword);
+
+  tab.content = `echo ${newPassword} and ${encodeURIComponent(newPassword)}`;
+  const result = await browseWebPage(origin, signal, 0, task);
+  assert.equal(
+    JSON.parse(result.content).content,
+    'echo [redacted] and [redacted]',
+  );
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const taskId = 'task';
+  store.createTask({
+    adapterId: 'test',
+    agentId: null,
+    chatId: 'chat',
+    createdAt: 0,
+    finishedAt: null,
+    id: taskId,
+    model: null,
+    sourceMessageId: 'source',
+    startedAt: 0,
+    status: 'running',
+  });
+  const details = new ToolDetails({
+    log: (entry) => assert.fail(JSON.stringify(entry)),
+    snapshot: () => ({ config: parseConfig('{"platforms":[],"agents":[]}') }),
+    store,
+  });
+  details
+    .begin(taskId, 'web.signup')
+    ?.finish('ok', { filled: filled.filled, saved: true });
+  details.begin(taskId, 'web.browse')?.finish('ok', result);
+  const calls = store.taskToolCalls([taskId]);
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.stringify(calls).includes(newPassword), false);
+});
+
+test('signup entry recognizes password pairs and a lone password with a same-form username', async (t) => {
+  const f = await fakeProfile(t);
+  const signal = AbortSignal.timeout(5_000);
+  const origin = 'https://1.1.1.1';
+  const sdk = browserCredentials(
+    {
+      browser: () => f.browser,
+      redactions: new Set(),
+      sites: () => [{ match: '1.1.1.1', profile: 'main' }],
+      task: signal,
+    },
+    signal,
+    () => {},
+  );
+  assert.ok(sdk);
+  await f.browser.use(
+    signal,
+    { match: '1.1.1.1', profile: 'main' },
+    signal,
+    (page) => page.goto(origin),
+  );
+  const tab = f.tabs[0]!;
+  const form = { action: `${origin}/register` };
+  const password = loginInput('password', { form, type: 'password' });
+  const confirm = loginInput('confirm', { form, type: 'password' });
+  const username = loginInput('username', { form, label: 'Username' });
+  const newPassword = 'signup-password';
+  const options = { origin, submit: false };
+
+  tab.inputs = [
+    password,
+    loginInput('email', { form: { ...form }, type: 'email' }),
+  ];
+  await assert.rejects(sdk.checkNewPassword(origin), {
+    message: 'No new-password field on this page',
+  });
+  assert.deepEqual(tab.typed, []);
+
+  tab.inputs = [password, confirm];
+  await sdk.checkNewPassword(origin);
+  await sdk.fillCredentials({ newPassword }, options);
+  assert.equal(password.value, newPassword);
+  assert.equal(confirm.value, newPassword);
+
+  tab.inputs = [username, password];
+  await sdk.checkNewPassword(origin);
+  await sdk.fillCredentials({ newPassword, username: 'new-user' }, options);
+  assert.equal(password.value, newPassword);
+  assert.equal(username.value, 'new-user');
 });
 
 test('credential entry prioritizes one-time-code autocomplete, finds labeled inputs, and redacts results and records', async (t) => {

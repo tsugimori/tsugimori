@@ -14,12 +14,13 @@ import {
 } from './persistent-browser.ts';
 import { browserRedactor } from './web-browse.ts';
 
-type FieldName = 'password' | 'totp' | 'username';
 type Input = ElementHandle<HTMLInputElement>;
 type PersistentTask = NonNullable<BrowseTask['persistent']>;
 type FillArguments = Parameters<BrowserCredentialContext['fillCredentials']>;
+type FieldName = keyof FillArguments[0];
 
 const settleMs = 2_000;
+const noNewPassword = 'No new-password field on this page';
 
 async function submitLogin(
   page: Page,
@@ -89,10 +90,17 @@ async function submitLogin(
 async function findField(
   frame: Frame,
   origin: string,
-  name: FieldName | 'totp-autocomplete',
+  name:
+    | FieldName
+    | 'confirm-password'
+    | 'new-password-autocomplete'
+    | 'password-pair'
+    | 'signup-username'
+    | 'totp-autocomplete',
+  anchor?: Input,
 ) {
   const handle = await frame.evaluateHandle(
-    ({ name, origin }) => {
+    ({ anchor, name, origin }) => {
       if (location.origin !== origin) return null;
       const inputs = [...document.querySelectorAll('input')].filter((input) => {
         if (
@@ -111,13 +119,78 @@ async function findField(
           input.getAttribute('aria-label'),
           ...Array.from(input.labels ?? [], (label) => label.textContent),
         ].join(' ');
+      const autocomplete = (input: HTMLInputElement) =>
+        input.autocomplete.toLowerCase().split(/\s+/u);
+      const usernameField = (
+        candidates: HTMLInputElement[],
+        allowOnlyText = false,
+      ) => {
+        const text = candidates.filter((input) =>
+          ['text', 'email', 'tel'].includes(input.type),
+        );
+        return (
+          text.find((input) =>
+            autocomplete(input).some(
+              (part) => part === 'username' || part === 'email',
+            ),
+          ) ??
+          text.find((input) => input.type === 'email') ??
+          text.find((input) =>
+            /user|email|e-mail|login|identifier/iu.test(description(input)),
+          ) ??
+          (allowOnlyText && text.length === 1 ? text[0]! : null)
+        );
+      };
+      const passwords = inputs.filter((input) => input.type === 'password');
+      if (name === 'new-password-autocomplete')
+        return (
+          inputs.find((input) =>
+            autocomplete(input).includes('new-password'),
+          ) ?? null
+        );
+      if (name === 'password-pair')
+        return (
+          passwords.find(
+            (input) =>
+              input.form &&
+              passwords.some(
+                (next) => next !== input && next.form === input.form,
+              ),
+          ) ?? null
+        );
+      if (name === 'newPassword') {
+        const only = passwords[0];
+        return passwords.length === 1 &&
+          only?.form &&
+          usernameField(inputs.filter((input) => input.form === only.form))
+          ? only
+          : null;
+      }
+      if (anchor && inputs.includes(anchor)) {
+        if (name === 'signup-username') {
+          const username = usernameField(
+            inputs.filter(
+              (input) => input !== anchor && input.form === anchor.form,
+            ),
+          );
+          return username?.value === '' ? username : null;
+        }
+        if (name === 'confirm-password' && anchor.form)
+          return (
+            inputs
+              .slice(inputs.indexOf(anchor) + 1)
+              .find(
+                (input) =>
+                  input.type === 'password' &&
+                  input.form === anchor.form &&
+                  !autocomplete(input).includes('current-password'),
+              ) ?? null
+          );
+      }
       if (name === 'totp-autocomplete')
         return (
           inputs.find((input) =>
-            input.autocomplete
-              .toLowerCase()
-              .split(/\s+/u)
-              .includes('one-time-code'),
+            autocomplete(input).includes('one-time-code'),
           ) ?? null
         );
       if (name === 'totp')
@@ -130,44 +203,51 @@ async function findField(
               /otp|2fa|mfa|code|verification|驗證碼/iu.test(description(input)),
           ) ?? null
         );
-      const password = inputs.find(
-        (input) =>
-          input.type === 'password' &&
-          !input.autocomplete
-            .toLowerCase()
-            .split(/\s+/u)
-            .includes('new-password'),
+      const password = passwords.find(
+        (input) => !autocomplete(input).includes('new-password'),
       );
       if (name === 'password') return password ?? null;
-
-      const text = inputs.filter(
-        (input) =>
-          ['text', 'email', 'tel'].includes(input.type) &&
-          (!password || input.form === password.form),
-      );
-      const labelled = text.find((input) =>
-        input.autocomplete
-          .toLowerCase()
-          .split(/\s+/u)
-          .some((part) => part === 'username' || part === 'email'),
-      );
-      return (
-        labelled ??
-        text.find((input) => input.type === 'email') ??
-        text.find((input) =>
-          /user|email|e-mail|login|identifier/iu.test(description(input)),
-        ) ??
-        (password?.form && text.length === 1 ? text[0]! : null)
-      );
+      if (name === 'username')
+        return usernameField(
+          inputs.filter((input) => !password || input.form === password.form),
+          Boolean(password?.form),
+        );
+      return null;
     },
-    { name, origin },
+    { anchor, name, origin },
   );
   const element = handle.asElement();
   if (element) return element;
   await handle.dispose();
 }
 
-async function enterLogin(
+function credentialFrames(page: Page, origin: string) {
+  return page
+    .frames()
+    .filter((frame) => URL.parse(frame.url())?.origin === origin);
+}
+
+async function findNewPassword(
+  page: Page,
+  origin: string,
+  signal: AbortSignal,
+) {
+  const frames = credentialFrames(page, origin);
+  for (const name of [
+    'new-password-autocomplete',
+    'password-pair',
+    'newPassword',
+  ] as const) {
+    for (const frame of frames) {
+      signal.throwIfAborted();
+      const field = await findField(frame, origin, name);
+      if (field) return { field, frame };
+    }
+  }
+  throw new ToolFailure(noNewPassword);
+}
+
+async function enterCredentials(
   page: Page,
   origin: string,
   values: FillArguments[0],
@@ -178,30 +258,46 @@ async function enterLogin(
 ) {
   const held: Input[] = [];
   try {
-    const frames = page
-      .frames()
-      .filter((frame) => URL.parse(frame.url())?.origin === origin);
-    const find = async (name: Parameters<typeof findField>[2]) => {
-      for (const frame of frames) {
-        signal.throwIfAborted();
-        const field = await findField(frame, origin, name);
-        if (field) {
-          held.push(field);
-          return field;
-        }
-      }
+    const fields: { field: Input; name: FieldName }[] = [];
+    const add = (name: FieldName, field: Input | undefined) => {
+      if (!field) return;
+      held.push(field);
+      // Keep username first so that password or TOTP receives Enter.
+      if (name === 'username') fields.unshift({ field, name });
+      else fields.push({ field, name });
     };
-    const useTotp = Boolean(values.totp || getTotp);
-    const password =
-      values.password || useTotp ? await find('password') : undefined;
-    const totp =
-      !password && useTotp
-        ? ((await find('totp-autocomplete')) ?? (await find('totp')))
-        : undefined;
-    const username =
-      !totp && values.username ? await find('username') : undefined;
-    const fields = { password, totp, username };
-
+    if (values.newPassword) {
+      const { field, frame } = await findNewPassword(page, origin, signal);
+      add('newPassword', field);
+      add(
+        'newPassword',
+        await findField(frame, origin, 'confirm-password', field),
+      );
+      if (values.username)
+        add(
+          'username',
+          await findField(frame, origin, 'signup-username', field),
+        );
+    } else {
+      const frames = credentialFrames(page, origin);
+      const find = async (name: Parameters<typeof findField>[2]) => {
+        for (const frame of frames) {
+          signal.throwIfAborted();
+          const field = await findField(frame, origin, name);
+          if (field) return field;
+        }
+      };
+      const useTotp = Boolean(values.totp || getTotp);
+      const password =
+        values.password || useTotp ? await find('password') : undefined;
+      const totp =
+        !password && useTotp
+          ? ((await find('totp-autocomplete')) ?? (await find('totp')))
+          : undefined;
+      add('password', password);
+      add('totp', totp);
+      if (!totp && values.username) add('username', await find('username'));
+    }
     const focused = async (field: Input) => {
       signal.throwIfAborted();
       if (
@@ -220,11 +316,9 @@ async function enterLogin(
       signal.throwIfAborted();
     };
 
-    const filled: FieldName[] = [];
+    const filled = new Set<FieldName>();
     let last: Input | undefined;
-    for (const name of ['username', 'password', 'totp'] as const) {
-      const field = fields[name];
-      if (!field) continue;
+    for (const { field, name } of fields) {
       signal.throwIfAborted();
       const value =
         values[name] || (name === 'totp' ? await getTotp?.(signal) : undefined);
@@ -237,14 +331,18 @@ async function enterLogin(
       signal.throwIfAborted();
       await field.focus();
       await focused(field);
-      await page.keyboard.press('ControlOrMeta+A');
-      await focused(field);
-      await page.keyboard.press('Backspace');
+      if (values.newPassword && name === 'username') {
+        if (!(await field.evaluate((input) => input.value === ''))) continue;
+      } else {
+        await page.keyboard.press('ControlOrMeta+A');
+        await focused(field);
+        await page.keyboard.press('Backspace');
+      }
       for (const key of value) {
         await focused(field);
         await page.keyboard.type(key, { delay: randomInt(40, 141) });
       }
-      filled.push(name);
+      filled.add(name);
       last = field;
     }
     if (!last)
@@ -254,7 +352,7 @@ async function enterLogin(
     const field = last;
     if (submitTimeoutMs === undefined) await focused(field);
     else await submitLogin(page, signal, submitTimeoutMs, () => focused(field));
-    return { filled, submitted: submitTimeoutMs !== undefined };
+    return { filled: [...filled], submitted: submitTimeoutMs !== undefined };
   } finally {
     for (const field of held) void field.dispose().catch(() => {});
   }
@@ -269,8 +367,30 @@ export function browserCredentials(
   if (!task?.browser() || !task.sites().length) return;
   const operation = (signal?: AbortSignal) =>
     AbortSignal.any([caller, signal ?? AbortSignal.timeout(40_000)]);
+  const requireOrigin = (origin: string, expected: string) => {
+    authorize();
+    if (origin !== expected)
+      throw new ToolFailure(
+        'The browser tab changed origin before credential entry',
+      );
+  };
 
   return {
+    async checkNewPassword(expected, signal) {
+      authorize();
+      const browser = task.browser();
+      if (!browser) throw new CurrentBrowserTabUnavailable();
+      await browser.useCurrent(
+        task.task,
+        task.sites(),
+        operation(signal),
+        async (page, origin, _site, active) => {
+          requireOrigin(origin, expected);
+          const { field } = await findNewPassword(page, origin, active);
+          await field.dispose();
+        },
+      );
+    },
     async current(signal) {
       authorize();
       const browser = task.browser();
@@ -295,6 +415,7 @@ export function browserCredentials(
       if (!browser) throw new CurrentBrowserTabUnavailable();
       const call = operation(signal);
       if (values.password) task.redactions.add(values.password);
+      if (values.newPassword) task.redactions.add(values.newPassword);
       const sites = task.sites();
       try {
         return await browser.useCurrent(
@@ -302,18 +423,14 @@ export function browserCredentials(
           sites,
           call,
           async (page, origin, site, active) => {
-            authorize();
-            if (origin !== expected)
-              throw new ToolFailure(
-                'The browser tab changed origin before credential entry',
-              );
+            requireOrigin(origin, expected);
             const result = await browser.withSubmissionWindow(
               page,
               site,
               sites,
               active,
               () =>
-                enterLogin(
+                enterCredentials(
                   page,
                   origin,
                   values,
