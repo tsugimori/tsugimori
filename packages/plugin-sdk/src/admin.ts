@@ -88,9 +88,8 @@ export interface AdminAgent {
 }
 
 export interface AdminChat extends ChatRef {
-  activeTask: string | null;
+  activeTasks: readonly { currentTool: string | null; id: string }[];
   allowlisted: boolean;
-  currentTool?: string | null;
   kind: string;
   lastActivity: number | null;
   lastTaskStatus: string | null;

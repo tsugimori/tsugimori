@@ -1,5 +1,6 @@
 import type {
   AdapterCursor,
+  AdminChat,
   AdminEvent,
   AdminTaskFilter,
   AdminTaskSummary,
@@ -31,6 +32,7 @@ export interface ChatRecord extends ChatRef {
   memoryThroughSeq?: number | null;
   migratedToChatId: string | null;
   model: string | null;
+  parallelLimit: number | null;
   serviceTier: string | null;
   sessionAgentId?: string | null;
   thinking: string | null;
@@ -67,6 +69,7 @@ export type MessageMetadata = Pick<
   | 'userDisplay'
   | 'userUsername'
 > & {
+  agentReply?: boolean;
   askReply?: boolean;
   incognitoPrompt?: boolean;
   incognitoThread?: boolean;
@@ -436,8 +439,7 @@ export interface Store {
     ref: ChatRef,
     now: number,
   ): {
-    activeTask: TaskRecord | undefined;
-    currentTool: string | null;
+    activeTasks: AdminChat['activeTasks'];
     lastTask: TaskRecord | undefined;
     latestSeq: number;
     messageCount: number;
@@ -648,6 +650,7 @@ export interface Store {
     promptMessageId: string,
     format?: ApprovalPromptFormat,
   ): void;
+  listAdminOverviewChats(): ChatRecord[];
   listAdminSchedules(): ScheduleRecord[];
   listApprovals(now?: number, recentLimit?: number): ApprovalRecord[];
   listChatMessages(
@@ -732,7 +735,7 @@ export interface Store {
     message: InboundRecord,
     edited?: boolean,
   ): MessageRecord | undefined;
-  recordOutbound(message: NewMessage, taskId?: string): void;
+  recordOutbound(message: NewMessage, taskId?: string): number | undefined;
   recordUsage(): { bytes: number; oldestFullTaskAt?: number };
   recordUser(
     user: Omit<UserRecord, 'username'> & Partial<Pick<UserRecord, 'username'>>,
@@ -786,6 +789,7 @@ export interface Store {
   setMemoryCursor(ref: ChatRef, throughSeq: number): void;
   setMemoryEnabled(ref: ChatRef, enabled: boolean): void;
   setMemoryForget(ref: ChatRef, key: string, throughSeq: number): void;
+  setParallelLimit(ref: ChatRef, limit: number | null): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;
   setTriggerMode(ref: ChatRef, mode: TriggerMode | null): void;

@@ -689,7 +689,7 @@ export class CodexAgent implements AgentConnector {
         ? await server.request('thread/fork', {
             ...threadOptions,
             threadId: forkThreadId,
-            ephemeral: true,
+            ephemeral: request.ephemeral,
             excludeTurns: true,
           })
         : resumeSessionId
@@ -720,7 +720,7 @@ export class CodexAgent implements AgentConnector {
       asRecord(result.activePermissionProfile).id !== chatPermissions
     )
       throw new Error('Codex did not activate the chat permission profile');
-    if (!request.ephemeral && !forkThreadId) signal.throwIfAborted();
+    if (!request.ephemeral) signal.throwIfAborted();
     const reportedTier = result.serviceTier;
     const resolvedModel =
       typeof result.model === 'string' ? result.model : model;
@@ -1148,7 +1148,7 @@ export class CodexAgent implements AgentConnector {
       listeners.delete(threadId);
       await interruption;
       await steer;
-      if (!sessionSignal && (request.ephemeral || request.forkSessionId))
+      if (!sessionSignal && request.ephemeral)
         await this.#unloadEphemeral(server, threadId);
     }
   }

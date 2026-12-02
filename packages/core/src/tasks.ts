@@ -26,6 +26,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type {
   ActiveTaskRefs,
+  AgentSession,
   ApprovalContinuation,
   ApprovalRecord,
   ChatRecord,
@@ -137,7 +138,7 @@ interface TaskDependencies {
   runtime: Runtime;
   scope(workdir: string): ExecScope;
   stickers: StickerIndex;
-  stopExec(chat: ChatRef, taskId: string): Promise<void>;
+  stopExec(chat: ChatRef, taskId: string, taskOnly: boolean): Promise<void>;
   store: Store;
   summarize: BackgroundSummaries['enqueue'];
   toolDetails: ToolDetails;
@@ -162,8 +163,11 @@ type Work = {
   agentAttempts: number;
   cancel: AbortController;
   chat: ChatRef;
+  concurrent?: { earliestSourceSeq: number };
   createdAt: number;
   deliveredSourceRevision?: number;
+  dequeue: ReturnType<Tracer['begin']>;
+  done: Promise<void>;
   endForApproval: AbortController;
   execution?: Promise<void>;
   // The model called send.progress, so commentary stops replacing it.
@@ -181,12 +185,15 @@ type Work = {
   queued?: QueuedSend[];
   quotedAttachments: QuotedAttachmentSources;
   recorder?: TaskRecorder;
+  replySequences: number[];
   rerunRequested?: boolean;
+  resolve(): void;
   route?: { agentId: string; model: string };
   sessionId?: string;
   sessionInstructionsHash?: string;
   sessionScopeChatId?: string | null;
   sessionScopeModel?: string;
+  sessionSuperseded?: boolean;
   sessionValid: boolean;
   sideQuestionFallback?: boolean;
   sourceEdit?: { retryAt: number; revision: number };
@@ -194,6 +201,7 @@ type Work = {
   sourceTimer?: NodeJS.Timeout;
   stickerCandidates?: InboundAttachment[];
   stopExec?: Promise<void>;
+  storedSession?: AgentSession;
   supplements: Supplements;
   temporaryFiles: Set<string>;
   transientAgentRetries: number;
@@ -241,6 +249,7 @@ const sourceRerunLimit = 2;
 const maxQueuedText = 4_000;
 const intermediateSendTimeoutMs = 10_000;
 const agentAttemptLimit = 3;
+const defaultParallelLimit = 3;
 const transientRetryDelays = [3_000, 10_000];
 const transientFailures = new Set([
   'network',
@@ -279,9 +288,12 @@ function chatKey({ adapterId, chatId }: ChatRef) {
 
 export class Tasks {
   readonly #deps: TaskDependencies;
-  readonly #queues = new Map<string, Promise<void>>();
-  readonly #running = new Map<string, Work>();
-  readonly #work = new Set<Work>();
+  readonly #chats = new Map<string, { queued: Work[]; running: Set<Work> }>();
+  readonly #work = new Map<string, Work>();
+  readonly #typing = new WeakMap<
+    PlatformAdapter,
+    Map<string, { controller: AbortController; count: number }>
+  >();
   readonly #progressCleanups = new Set<Promise<void>>();
   readonly #approvals = new Map<
     string,
@@ -297,46 +309,61 @@ export class Tasks {
     this.#deps = deps;
   }
 
+  parallel(chat: ChatRef, limit?: number | null) {
+    const { store } = this.#deps;
+    chat = store.resolveChat(chat);
+    if (limit !== undefined) {
+      store.setParallelLimit(chat, limit);
+      this.#startAvailable(chat);
+    }
+    const running = this.#chats.get(chatKey(chat))?.running ?? [];
+    return {
+      limit: store.getChat(chat)?.parallelLimit ?? defaultParallelLimit,
+      running: [...running].filter(({ cancel }) => !cancel.signal.aborted)
+        .length,
+    };
+  }
+
   status(chat: ChatRef) {
     const { store } = this.#deps;
-    const key = chatKey(chat);
-    const running = this.#running.get(key);
+    chat = store.resolveChat(chat);
+    const activity = this.#chats.get(chatKey(chat));
+    const running = [...(activity?.running ?? [])].filter(
+      ({ cancel }) => !cancel.signal.aborted,
+    );
     const route = this.route(chat);
     const { agentId, selected } = route;
     const model = route.model.value ?? 'default';
     const perTurnModel = selected?.agent.settings?.perTurn?.includes('model');
-    const activeSession =
-      running?.sessionValid &&
-      running.route?.agentId === agentId &&
-      (perTurnModel || running.route?.model === model)
-        ? running.sessionId
-        : undefined;
+    const sessionWork = running.find(
+      (work) =>
+        work.sessionValid &&
+        !work.sessionSuperseded &&
+        work.sessionId &&
+        work.route?.agentId === agentId &&
+        (perTurnModel || work.route?.model === model),
+    );
+    const activeSession = sessionWork?.sessionId;
     const storedSession =
       selected && agentId
         ? store.getSession(chat, agentId, perTurnModel ? undefined : model)
         : undefined;
     const sessionId = activeSession ?? storedSession?.sessionId;
     const scopeChatId = activeSession
-      ? running?.sessionScopeChatId
+      ? sessionWork?.sessionScopeChatId
       : storedSession?.scopeChatId;
     const scopeModel = activeSession
-      ? running?.sessionScopeModel
+      ? sessionWork?.sessionScopeModel
       : storedSession?.model;
-    let queued = running?.supplements.pendingCount ?? 0;
-    for (const work of this.#work) {
-      if (
-        work !== running &&
-        work.chat.adapterId === chat.adapterId &&
-        work.chat.chatId === chat.chatId
-      )
-        queued++;
-    }
-    const progress = running?.progress;
-    const waiting =
-      running &&
-      [...this.#approvals.values()].some(
-        (approval) => approval.work === running && !approval.signal.aborted,
-      );
+    const queued = running.reduce(
+      (count, work) => count + work.supplements.pendingCount,
+      activity?.queued.length ?? 0,
+    );
+    const waiting = new Set(
+      [...this.#approvals.values()]
+        .filter(({ signal }) => !signal.aborted)
+        .map(({ work }) => work),
+    );
     const sessionInfo = sessionId
       ? selected?.agent.describeSession?.(sessionId, {
           model,
@@ -367,10 +394,11 @@ export class Tasks {
               sessionId,
             )
           : undefined,
-      running:
-        waiting && progress
-          ? { ...progress, stage: 'approval' as const }
-          : progress,
+      running: running.map((work) => ({
+        ...work.progress,
+        stage: waiting.has(work) ? ('approval' as const) : work.progress.stage,
+        taskId: work.id,
+      })),
       queued,
     };
   }
@@ -414,6 +442,7 @@ export class Tasks {
     };
     return {
       agentId: selected?.agent.id ?? agentId ?? bound?.id,
+      isDefault: agentId == null,
       model: resolveAgentSetting(current?.model, settings?.model, bound?.model),
       thinking: resolveThinking(),
       resolveThinking,
@@ -445,7 +474,7 @@ export class Tasks {
   resetSession(chat: ChatRef, incognitoId: number | null) {
     chat = this.#deps.store.resolveChat(chat);
     const key = chatKey(chat);
-    if (this.#queues.has(key)) return false;
+    if (this.#chats.has(key)) return false;
     this.#clearSession(chat, incognitoId);
     return true;
   }
@@ -480,10 +509,13 @@ export class Tasks {
     input: TaskInput,
     onTask?: (id: string) => void,
   ) {
-    const { store, trace, log } = this.#deps;
+    const { store, trace } = this.#deps;
     chat = store.resolveChat(chat);
     const key = chatKey(chat);
-    const running = this.#running.get(key);
+    const activity = this.#chats.get(key) ?? {
+      queued: [],
+      running: new Set<Work>(),
+    };
     const { replyTo, messageId } = input.message;
     if (
       !input.compact &&
@@ -492,17 +524,22 @@ export class Tasks {
       input.incognitoPrompt === undefined &&
       input.incognitoThreadId === undefined &&
       !input.message.migratedFromChatId &&
-      running?.acceptsSupplements &&
       store.messageVisible(chat, messageId, '') &&
-      !running.input.message.migratedFromChatId &&
-      !running.abort.signal.aborted &&
-      replyTo &&
-      running.messageIds.has(replyTo.id)
+      replyTo
     ) {
-      running.messageIds.add(messageId);
-      running.supplements.push(input);
-      onTask?.(running.id);
-      return;
+      const work = [...activity.running].findLast(
+        (work) =>
+          work.acceptsSupplements &&
+          !work.input.message.migratedFromChatId &&
+          !work.abort.signal.aborted &&
+          work.messageIds.has(replyTo.id),
+      );
+      if (work) {
+        work.messageIds.add(messageId);
+        work.supplements.push(input);
+        onTask?.(work.id);
+        return;
+      }
     }
     const createdAt = Date.now();
     const { receivedAt } = input;
@@ -513,12 +550,17 @@ export class Tasks {
       !input.sessionCommand &&
       input.incognitoPrompt === undefined &&
       input.incognitoThreadId === undefined;
+    const id = randomUUID();
+    const { promise: done, resolve } = Promise.withResolvers<void>();
     const work: Work = {
       adapter,
       chat,
       input,
       createdAt,
-      id: randomUUID(),
+      id,
+      dequeue: trace.begin('task.queue', { ...chat, taskId: id }),
+      done,
+      resolve,
       abort: new AbortController(),
       agentAttempts: 0,
       cancel: new AbortController(),
@@ -536,6 +578,7 @@ export class Tasks {
       acceptsSupplements: false,
       progress: { stage: 'preparing', startedAt: createdAt },
       quotedAttachments: new Map(),
+      replySequences: [],
       sessionValid: true,
     };
     store.createTask({
@@ -550,40 +593,79 @@ export class Tasks {
       startedAt: null,
       finishedAt: null,
     });
-    this.#work.add(work);
+    this.#work.set(work.id, work);
+    this.#chats.set(key, activity);
+    activity.queued.push(work);
     onTask?.(work.id);
-    const dequeued = trace.begin('task.queue', { ...chat, taskId: work.id });
-    const previous = this.#queues.get(key) ?? Promise.resolve();
-    const tail = previous
-      .then(async () => {
-        dequeued();
-        work.progress.startedAt = Date.now();
-        this.#running.set(key, work);
-        work.execution = this.#execute(work);
-        await work.execution;
-      })
-      .catch((error: unknown) => {
+    this.#startAvailable(chat);
+    if (input.scheduled) return done.then(() => store.getTask(work.id)?.status);
+  }
+
+  #startAvailable(chat: ChatRef) {
+    const { store, log } = this.#deps;
+    const key = chatKey(chat);
+    const activity = this.#chats.get(key);
+    if (!activity) return;
+    const { queued, running } = activity;
+    const limit = store.getChat(chat)?.parallelLimit ?? defaultParallelLimit;
+    while (queued.length && running.size < limit) {
+      // Manual compaction mutates a native session and needs exclusive access.
+      if (
+        running.size &&
+        (queued[0]!.input.compact ||
+          [...running].some(({ input }) => input.compact))
+      )
+        break;
+      const work = queued.shift()!;
+      work.progress.startedAt = Date.now();
+      work.dequeue();
+      const agentId = store.getChat(chat)?.sessionAgentId;
+      work.storedSession = agentId
+        ? store.getSession(chat, agentId)
+        : undefined;
+      if (running.size) {
+        let earliestSourceSeq = work.input.seq;
+        for (const active of running)
+          earliestSourceSeq = Math.min(earliestSourceSeq, active.input.seq);
+        work.concurrent = { earliestSourceSeq };
         log({
-          level: 'error',
-          event: 'task.dispatch_failed',
+          level: 'info',
+          event: 'task.concurrent_start',
+          ...chat,
           taskId: work.id,
-          error: describeError(error),
+          tasks: running.size + 1,
         });
-      })
-      .finally(() => {
-        this.#running.delete(key);
-        this.#work.delete(work);
-        if (this.#queues.get(key) === tail) this.#queues.delete(key);
-        if (!work.abort.signal.aborted && work.stickerCandidates?.length)
-          this.#deps.stickers.observeSingles(adapter, work.stickerCandidates);
-      });
-    this.#queues.set(key, tail);
-    if (input.scheduled) return tail.then(() => store.getTask(work.id)?.status);
+      }
+      running.add(work);
+      work.execution = Promise.resolve()
+        .then(() => this.#execute(work))
+        .catch((error: unknown) => {
+          log({
+            level: 'error',
+            event: 'task.dispatch_failed',
+            taskId: work.id,
+            error: describeError(error),
+          });
+        })
+        .finally(() => {
+          const destination = store.resolveChat(work.chat);
+          this.#chats.get(chatKey(destination))?.running.delete(work);
+          this.#work.delete(work.id);
+          work.resolve();
+          this.#startAvailable(destination);
+          if (!work.abort.signal.aborted && work.stickerCandidates?.length)
+            this.#deps.stickers.observeSingles(
+              work.adapter,
+              work.stickerCandidates,
+            );
+        });
+    }
+    if (!running.size && !queued.length) this.#chats.delete(key);
   }
 
   /**
    * Adds a message to the context of a task in this chat and returns the task ID.
-   * `queuedOnly` skips the running task, so a message that may need its own
+   * `queuedOnly` skips running tasks, so a message that may need its own
    * reply joins the next queued task instead.
    */
   collectContext(
@@ -591,23 +673,32 @@ export class Tasks {
     input: TaskInput & { receivedAt: number },
     queuedOnly = false,
   ): string | undefined {
-    const running = this.#running.get(chatKey(chat));
-    const queued = (work: Work) =>
-      !work.execution &&
-      !work.abort.signal.aborted &&
-      work.chat.adapterId === chat.adapterId &&
-      work.chat.chatId === chat.chatId &&
-      work.supplements.contextDeadline !== undefined;
-    const work =
-      !queuedOnly && running?.supplements.contextDeadline !== undefined
-        ? running
-        : queuedOnly
-          ? [...this.#work].findLast(queued)
-          : [...this.#work].find(queued);
-    if (!work || work.cancel.signal.aborted) return;
-    const { messageIds, supplements } = work;
-    const { contextDeadline } = supplements;
+    chat = this.#deps.store.resolveChat(chat);
+    const activity = this.#chats.get(chatKey(chat));
+    if (!activity) return;
     const { edited, replyTo, migratedFromChatId } = input.message;
+    const matches = (work: Work) =>
+      !work.cancel.signal.aborted &&
+      (!work.abort.signal.aborted || work.rerunRequested) &&
+      work.supplements.contextDeadline !== undefined &&
+      (edited
+        ? input.seq === work.input.seq ||
+          work.supplements.hasContextMessage(input.seq)
+        : input.seq > work.input.seq &&
+          (!replyTo ||
+            (work.messageIds.has(replyTo.id) &&
+              migratedFromChatId === work.input.message.migratedFromChatId)));
+    const running = queuedOnly ? [] : [...activity.running];
+    const work =
+      (edited &&
+        running.find(({ input: source }) => source.seq === input.seq)) ||
+      running.findLast(matches) ||
+      (queuedOnly
+        ? activity.queued.findLast(matches)
+        : activity.queued.find(matches));
+    if (!work || (!work.execution && work.abort.signal.aborted)) return;
+    const { supplements } = work;
+    const { contextDeadline } = supplements;
     const isSourceEdit = edited && input.seq === work.input.seq;
     if (isSourceEdit) {
       // A queued task reads the latest question from storage during assembly.
@@ -634,15 +725,6 @@ export class Tasks {
         work.acceptsContext ??
         this.route(chat).selected?.agent.acceptsSupplements
       )
-    )
-      return;
-    if (edited) {
-      if (!isSourceEdit && !supplements.hasContextMessage(input.seq)) return;
-    } else if (
-      input.seq <= work.input.seq ||
-      (replyTo &&
-        (!messageIds.has(replyTo.id) ||
-          migratedFromChatId !== work.input.message.migratedFromChatId))
     )
       return;
     if (isSourceEdit) supplements.pushSourceEdit(input);
@@ -684,7 +766,7 @@ export class Tasks {
     this.#abortAttempt(work);
   }
 
-  #abortAttempt(work: Work) {
+  #abortAttempt(work: Work, taskOnly = false) {
     const { store, log } = this.#deps;
     for (const approval of store.listPendingApprovals(
       store.resolveChat(work.chat),
@@ -692,13 +774,15 @@ export class Tasks {
       if (approval.taskId === work.id)
         store.cancelApproval(approval.id, Date.now());
     work.abort.abort();
-    work.stopExec = this.#deps.stopExec(work.chat, work.id).catch(() =>
-      log({
-        level: 'error',
-        event: 'task.exec_stop_failed',
-        taskId: work.id,
-      }),
-    );
+    work.stopExec = this.#deps
+      .stopExec(work.chat, work.id, taskOnly)
+      .catch(() =>
+        log({
+          level: 'error',
+          event: 'task.exec_stop_failed',
+          taskId: work.id,
+        }),
+      );
   }
 
   #cancel(work: Work) {
@@ -708,15 +792,18 @@ export class Tasks {
 
   activeRecordRefs(): readonly ActiveTaskRefs[] {
     const active: ActiveTaskRefs[] = [];
-    for (const { chat, id, recorder } of this.#work)
+    for (const { chat, id, recorder } of this.#work.values())
       if (recorder)
         active.push({ ...chat, taskId: id, refs: recorder.references });
     return active;
   }
 
   async idle() {
-    while (this.#queues.size || this.#progressCleanups.size)
-      await Promise.all([...this.#queues.values(), ...this.#progressCleanups]);
+    while (this.#work.size || this.#progressCleanups.size)
+      await Promise.all([
+        ...[...this.#work.values()].map(({ done }) => done),
+        ...this.#progressCleanups,
+      ]);
   }
 
   migrateChat(adapterId: string, chatId: string, newChatId: string) {
@@ -725,70 +812,109 @@ export class Tasks {
     const key = chatKey(destination);
     const incognitoId =
       this.#deps.store.getChat(destination)?.incognitoId ?? undefined;
-    for (const running of [this.#running.get(oldKey), this.#running.get(key)])
+    const previous = this.#chats.get(oldKey);
+    const current = this.#chats.get(key);
+    const running = new Set(
+      [...(previous?.running ?? []), ...(current?.running ?? [])].sort(
+        (a, b) => a.progress.startedAt - b.progress.startedAt,
+      ),
+    );
+    for (const work of running)
       if (
-        running &&
-        running.input.incognitoThreadId === undefined &&
-        running.incognitoId !== incognitoId
+        work.input.incognitoThreadId === undefined &&
+        work.incognitoId !== incognitoId
       )
-        this.#cancel(running);
-    const previous = this.#queues.get(oldKey);
+        this.#cancel(work);
     if (!previous) return;
-    const tail = Promise.all([previous, this.#queues.get(key)]).then(() => {
-      if (this.#queues.get(key) === tail) this.#queues.delete(key);
-    });
-    this.#queues.set(key, tail);
+    const pending = new Set([...previous.queued, ...(current?.queued ?? [])]);
+    const queued = [...this.#work.values()].filter((work) => pending.has(work));
+    this.#chats.delete(oldKey);
+    this.#chats.set(key, { queued, running });
+    this.#startAvailable(destination);
   }
 
   stop(
     chat: ChatRef,
     requester: PrincipalRef,
     canStopAny: boolean,
-  ): number | 'denied' | undefined {
+    targetSeq?: number,
+  ): { cleared: number; stopped: number } | 'denied' | undefined {
     const { store, trace } = this.#deps;
-    const key = chatKey(store.resolveChat(chat));
-    const running =
-      this.#running.get(key) ??
-      [...this.#running.values()].find(
-        (work) => chatKey(store.resolveChat(work.chat)) === key,
-      );
-    if (
-      !running ||
-      running.cancel.signal.aborted ||
-      (running.abort.signal.aborted && !running.rerunRequested)
-    )
-      return;
-    const status = store.getTask(running.id)?.status;
-    if (status !== 'queued' && status !== 'running' && !running.rerunRequested)
-      return;
-    if (
-      !canStopAny &&
-      (running.input.scheduled ||
-        running.adapter.id !== requester.adapterId ||
-        running.input.message.userId !== requester.userId)
-    )
-      return 'denied';
-    if (!running.rerunRequested) this.#abortAttempt(running);
-    this.#cancel(running);
-    store.updateTask(running.id, {
-      status: 'cancelled',
-      finishedAt: Date.now(),
+    chat = store.resolveChat(chat);
+    const activity = this.#chats.get(chatKey(chat));
+    if (!activity) return;
+    const matches = (work: Work) =>
+      targetSeq === undefined ||
+      work.input.seq === targetSeq ||
+      work.supplements.hasMessage(targetSeq);
+    const allowed = ({ input, adapter }: Work) =>
+      canStopAny ||
+      (!input.scheduled &&
+        adapter.id === requester.adapterId &&
+        input.message.userId === requester.userId);
+    const markCancelled = (work: Work) => {
+      this.#cancel(work);
+      store.updateTask(work.id, {
+        status: 'cancelled',
+        finishedAt: Date.now(),
+      });
+    };
+    let cleared = 0;
+    let denied = false;
+    activity.queued = activity.queued.filter((work) => {
+      if (!matches(work)) return true;
+      if (!allowed(work)) {
+        denied = true;
+        return true;
+      }
+      markCancelled(work);
+      work.dequeue('error');
+      this.#work.delete(work.id);
+      work.resolve();
+      cleared++;
+      return false;
     });
-    trace.record('task.stopped', {
-      taskId: running.id,
-      userIdHash: createHash('sha256').update(requester.userId).digest('hex'),
-    });
-    return [...this.#work].filter(
-      (work) =>
-        work !== running && chatKey(store.resolveChat(work.chat)) === key,
-    ).length;
+    let stopped = 0;
+    for (const work of activity.running) {
+      if (
+        !matches(work) ||
+        work.cancel.signal.aborted ||
+        (work.abort.signal.aborted && !work.rerunRequested)
+      )
+        continue;
+      const status = store.getTask(work.id)?.status;
+      if (
+        status !== 'queued' &&
+        status !== 'running' &&
+        status !== 'sending' &&
+        !work.rerunRequested
+      )
+        continue;
+      if (!allowed(work)) {
+        denied = true;
+        continue;
+      }
+      if (!work.rerunRequested)
+        this.#abortAttempt(work, targetSeq !== undefined);
+      markCancelled(work);
+      trace.record('task.stopped', {
+        taskId: work.id,
+        userIdHash: createHash('sha256').update(requester.userId).digest('hex'),
+      });
+      stopped++;
+    }
+    if (stopped || cleared) {
+      this.#startAvailable(chat);
+      return { stopped, cleared };
+    }
+    return denied ? 'denied' : undefined;
   }
 
   cancelSource(chat: ChatRef, messageId: string, sourceChatId?: string) {
     const { store } = this.#deps;
     this.cancelApprovals(chat, messageId, sourceChatId);
     const key = chatKey(chat);
-    for (const work of this.#work) {
+    for (const work of this.#work.values()) {
       if (
         chatKey(store.resolveChat(work.chat)) === key &&
         store.getTask(work.id)?.sourceChatId === (sourceChatId ?? null) &&
@@ -820,7 +946,7 @@ export class Tasks {
     removeAgent?: string,
   ) {
     const active: Promise<void>[] = [];
-    for (const work of this.#work) {
+    for (const work of this.#work.values()) {
       if (
         adapters.has(work.chat.adapterId) ||
         (work.route && agents.has(work.route.agentId)) ||
@@ -836,8 +962,52 @@ export class Tasks {
   }
 
   invalidateSession(chat: ChatRef) {
-    const running = this.#running.get(chatKey(chat));
-    if (running) running.sessionValid = false;
+    const { store } = this.#deps;
+    for (const work of this.#chats.get(chatKey(store.resolveChat(chat)))
+      ?.running ?? [])
+      work.sessionValid = false;
+  }
+
+  #canWriteSession(work: Work) {
+    return work.sessionValid && !work.sessionSuperseded;
+  }
+
+  #supersedeSessions(work: Work) {
+    const chat = this.#deps.store.resolveChat(work.chat);
+    for (const other of this.#chats.get(chatKey(chat))?.running ?? [])
+      if (other !== work) other.sessionSuperseded = true;
+  }
+
+  #startTyping(work: Work, chat: ChatRef, signal: AbortSignal) {
+    const { adapter, input, id } = work;
+    if (!adapter.typing || signal.aborted) return;
+    let destinations = this.#typing.get(adapter);
+    if (!destinations) {
+      destinations = new Map();
+      this.#typing.set(adapter, destinations);
+    }
+    const key = conversationId(input.message);
+    let typing = destinations.get(key);
+    const start = !typing;
+    if (!typing) {
+      typing = { controller: new AbortController(), count: 0 };
+      destinations.set(key, typing);
+    }
+    const activity = typing;
+    activity.count++;
+    signal.addEventListener(
+      'abort',
+      () => {
+        if (--activity.count) return;
+        destinations.delete(key);
+        activity.controller.abort();
+      },
+      { once: true },
+    );
+    if (start)
+      this.#deps.trace.span('outbound.typing', { ...chat, taskId: id }, () =>
+        adapter.typing?.(input.message, activity.controller.signal),
+      );
   }
 
   resolveApproval(id: string, result: ApprovalAnswer) {
@@ -1029,14 +1199,11 @@ export class Tasks {
         status: 'running',
         ...(!work.sourceReruns && { startedAt: Date.now() }),
       });
-      if (adapter.typing) {
-        this.#deps.trace.span('outbound.typing', { ...chat, taskId: id }, () =>
-          adapter.typing?.(
-            message,
-            AbortSignal.any([abort.signal, activity.signal]),
-          ),
-        );
-      }
+      this.#startTyping(
+        work,
+        chat,
+        AbortSignal.any([abort.signal, activity.signal]),
+      );
       if (!selected || model === null) {
         outcome = { kind: 'no-agent' };
         if (input.scheduled) finish('failed');
@@ -1087,6 +1254,7 @@ export class Tasks {
         }
         abort.signal.throwIfAborted();
         await this.#deliver(work, reply(message, text));
+        abort.signal.throwIfAborted();
         outcome = { kind: 'delivered' };
         return outcome;
       }
@@ -1165,6 +1333,7 @@ export class Tasks {
           parts,
         );
         delivered = true;
+        abort.signal.throwIfAborted();
         outcome.kind = 'delivered';
       } else if (work.intermediateDelivered) {
         finish('sent');
@@ -1188,8 +1357,13 @@ export class Tasks {
 
       recorder.output(result.text);
 
-      if (!ephemeral && !input.scheduled && sameIncognitoWindow()) {
-        if (!abort.signal.aborted && work.sessionValid && result.sessionId) {
+      if (
+        !ephemeral &&
+        !input.scheduled &&
+        sameIncognitoWindow() &&
+        this.#canWriteSession(work)
+      ) {
+        if (!abort.signal.aborted && result.sessionId) {
           store.setSession({
             ...chat,
             agentId: selected.agent.id,
@@ -1197,10 +1371,13 @@ export class Tasks {
             model: result.scopeModel ?? model,
             sessionId: result.sessionId,
             scopeChatId: result.scopeChatId,
-            throughSeq: input.seq,
-            seenAfter: result.seenAfter,
+            throughSeq: result.throughSeq,
+            seenAfter: [
+              ...new Set([...result.seenAfter, ...work.replySequences]),
+            ],
           });
-        } else {
+          this.#supersedeSessions(work);
+        } else if (!work.concurrent) {
           store.clearSession(chat);
         }
       }
@@ -1236,6 +1413,8 @@ export class Tasks {
         ranAgent &&
         !ephemeral &&
         !input.scheduled &&
+        !work.concurrent &&
+        this.#canWriteSession(work) &&
         !work.stopExec &&
         sameIncognitoWindow()
       ) {
@@ -1377,11 +1556,21 @@ export class Tasks {
     work.recorder?.delivery(work.adapter.id, ids, error);
   }
 
+  #recordReply(work: Work, chat: ChatRef, seq: number) {
+    const { store } = this.#deps;
+    if (
+      chatKey(store.resolveChat(chat)) === chatKey(store.resolveChat(work.chat))
+    )
+      work.replySequences.push(seq);
+  }
+
   #deliveryOptions(work: Work, signal: AbortSignal) {
     return {
       beforeDelivery: () => this.#beforeDelivery(work, signal),
       incognitoId: work.incognitoId,
       incognitoThreadId: work.input.incognitoThreadId,
+      onReplyRecorded: (chat: ChatRef, seq: number) =>
+        this.#recordReply(work, chat, seq),
       taskId: work.id,
       scheduled: work.input.scheduled !== undefined,
       sessionCommand: work.input.sessionCommand?.mode,
@@ -1464,7 +1653,7 @@ export class Tasks {
   }
 
   revokeAuthority() {
-    for (const work of this.#work) this.#authorityCurrent(work);
+    for (const work of this.#work.values()) this.#authorityCurrent(work);
     const { store, rulesGrant } = this.#deps;
     const now = Date.now();
     const next = new Map<string, string>();
@@ -1860,6 +2049,8 @@ export class Tasks {
                   },
                   onParts: (parts) =>
                     work.recorder?.deliveredParts(parts, true),
+                  onReplyRecorded: (chat, seq) =>
+                    this.#recordReply(work, chat, seq),
                   onMessage: (text, caller) =>
                     this.#sendMessage(work, text, caller),
                   onProgress: (text, caller) => {
@@ -2127,6 +2318,8 @@ export class Tasks {
             !scheduled &&
             !sessionCommand &&
             incognitoThreadId === undefined &&
+            !work.concurrent &&
+            this.#canWriteSession(work) &&
             sameIncognitoWindow()
           )
             this.#clearSession(work.chat, undefined, {
@@ -2225,11 +2418,8 @@ export class Tasks {
       },
     );
     const previousSession =
-      incognitoThreadId === undefined
-        ? store.getSession(
-            chat,
-            store.getChat(chat)?.sessionAgentId ?? agent.id,
-          )
+      incognitoThreadId === undefined && work.sessionValid
+        ? work.storedSession
         : undefined;
     const committedSession =
       !input.scheduled &&
@@ -2248,7 +2438,10 @@ export class Tasks {
               instructionsHash: work.sessionInstructionsHash,
               scopeChatId: work.sessionScopeChatId,
               model: work.sessionScopeModel ?? model,
-              throughSeq: committedSession?.throughSeq ?? input.seq - 1,
+              throughSeq: Math.min(
+                committedSession?.throughSeq ?? input.seq - 1,
+                (work.concurrent?.earliestSourceSeq ?? input.seq) - 1,
+              ),
               seenAfter: committedSession?.seenAfter ?? [],
             }
           : committedSession));
@@ -2335,15 +2528,21 @@ export class Tasks {
             false
             ? storedSession
             : undefined;
+        const useBranch =
+          (btw || (work.concurrent && tracksSession)) &&
+          !attempt.session &&
+          !(work.sourceReruns && work.sessionId);
         const forkSessionId =
-          btw && agent.supportsSessionFork && !attempt.session
+          useBranch && agent.supportsSessionFork
             ? compatibleSession?.sessionId
             : undefined;
         const session =
-          ephemeral &&
-          (!attempt.session || agent.supportsEphemeralResume === false)
+          useBranch ||
+          (ephemeral &&
+            (!attempt.session || agent.supportsEphemeralResume === false))
             ? undefined
             : compatibleSession;
+        const contextSession = forkSessionId ? compatibleSession : session;
         if (ephemeral) {
           if (!session) work.sideQuestionFallback = btw && !forkSessionId;
           recorder.session(
@@ -2352,30 +2551,40 @@ export class Tasks {
           );
         } else
           recorder.session(
-            session
-              ? {
-                  mode: 'resumed',
-                  sessionId: session.sessionId,
-                  previousSessionId: session.sessionId,
-                }
-              : {
-                  mode: 'new',
-                  previousSessionId:
-                    storedSession?.sessionId ?? previousSession?.sessionId,
-                  reason: attempt.fresh
-                    ? 'agent-failed'
-                    : input.scheduled
-                      ? 'scheduled'
-                      : instructionsChanged
-                        ? 'instructions-changed'
-                        : storedSession
-                          ? 'connector-rejected-session'
-                          : previousSession
-                            ? 'agent-or-model-changed'
-                            : 'no-session',
-                },
+            forkSessionId
+              ? { mode: 'fork', previousSessionId: forkSessionId }
+              : session
+                ? {
+                    mode: 'resumed',
+                    sessionId: session.sessionId,
+                    previousSessionId: session.sessionId,
+                  }
+                : {
+                    mode: 'new',
+                    previousSessionId:
+                      storedSession?.sessionId ?? previousSession?.sessionId,
+                    reason: attempt.fresh
+                      ? 'agent-failed'
+                      : input.scheduled
+                        ? 'scheduled'
+                        : instructionsChanged
+                          ? 'instructions-changed'
+                          : useBranch && compatibleSession
+                            ? 'session-fork-unsupported'
+                            : storedSession
+                              ? 'connector-rejected-session'
+                              : previousSession
+                                ? 'agent-or-model-changed'
+                                : 'no-session',
+                  },
           );
-        if (!session && tracksSession && !attempt.fresh)
+        if (
+          !session &&
+          tracksSession &&
+          !attempt.fresh &&
+          !work.concurrent &&
+          this.#canWriteSession(work)
+        )
           store.clearSession(chat);
         work.sessionId = session?.sessionId;
         work.sessionInstructionsHash = instructions.instructionsHash;
@@ -2385,12 +2594,11 @@ export class Tasks {
           {
             ...contextRequest,
             afterSeq:
-              work.sourceReruns && session
-                ? Math.min(session.throughSeq, input.seq - 1)
-                : (forkSessionId ? compatibleSession : session)?.throughSeq,
-            skipSeq: work.sourceReruns
-              ? session?.seenAfter.filter((seq) => seq !== input.seq)
-              : session?.seenAfter,
+              contextSession &&
+              Math.min(contextSession.throughSeq, input.seq - 1),
+            skipSeq: contextSession?.seenAfter.filter(
+              (seq) => seq !== input.seq,
+            ),
           },
           guidance,
         );
@@ -2506,8 +2714,15 @@ export class Tasks {
         await recorder.context(entries, incognitoId !== undefined);
         const workdir = await context.workdir(chat);
         await prepareWorkspace(workdir, !runtime.disabled('workspace.record'));
+        // A fresh branch's history window can omit an earlier task's source.
+        // Keep the cursor before the overlap and remember the messages we did load.
+        const throughSeq =
+          !contextSession && work.concurrent
+            ? work.concurrent.earliestSourceSeq - 1
+            : Math.max(input.seq, contextSession?.throughSeq ?? input.seq);
         return {
           blocks: entries.map(({ block }) => block),
+          contextSession,
           forkSessionId,
           instructions,
           instructionsChanged,
@@ -2522,17 +2737,24 @@ export class Tasks {
           media: entries
             .filter(
               (entry) =>
-                entry.kind === 'new' || (session && entry.kind === 'history'),
+                entry.kind === 'new' ||
+                (contextSession && entry.kind === 'history'),
             )
             .map(({ block }) => block),
           session,
+          seenAfter: entries.flatMap((entry) =>
+            'seq' in entry && entry.seq !== undefined && entry.seq > throughSeq
+              ? [entry.seq]
+              : [],
+          ),
           sourceRevision: source?.kind === 'new' ? (source.revision ?? 0) : 0,
+          throughSeq,
           workdir,
         };
       })
       .finally(endContext);
 
-    const { forkSessionId, instructions, session } = assembled;
+    const { contextSession, forkSessionId, instructions, session } = assembled;
     let blocks = assembled.blocks;
     let newMessages = assembled.newMessages;
     let sessionId = session?.sessionId;
@@ -2753,8 +2975,8 @@ export class Tasks {
         work,
         agent,
         media,
-        session?.throughSeq,
-        sessionId === undefined,
+        contextSession?.throughSeq,
+        contextSession === undefined,
         seenImages,
       );
       const endAgent = recorder.timing('agentMs');
@@ -2798,8 +3020,10 @@ export class Tasks {
                     ? session.scopeChatId
                     : undefined,
                 sessionId,
-                seenAfter: session?.seenAfter ?? [],
-                throughSeq: session?.throughSeq ?? input.seq - 1,
+                seenAfter: contextSession?.seenAfter ?? [],
+                throughSeq:
+                  contextSession?.throughSeq ??
+                  Math.min(input.seq - 1, assembled.throughSeq),
               };
               if (tracksSession) {
                 work.sessionId = sessionId;
@@ -2817,7 +3041,7 @@ export class Tasks {
             sandbox: this.#deps.scope(assembled.workdir),
             context: blocks,
             ...(ephemeral && { ephemeral }),
-            ...(forkSessionId && { forkSessionId }),
+            ...(forkSessionId && !sessionId && { forkSessionId }),
             ...(images.length && { images }),
             resumeSessionId: sessionId,
             signal: passSignal,
@@ -2903,8 +3127,12 @@ export class Tasks {
       ];
     }
     const seenAfter = [
-      ...new Set([...(session?.seenAfter ?? []), ...supplements.delivered]),
-    ].filter((seq) => seq > input.seq);
+      ...new Set([
+        ...(contextSession?.seenAfter ?? []),
+        ...assembled.seenAfter,
+        ...supplements.delivered,
+      ]),
+    ].filter((seq) => seq > assembled.throughSeq);
     return {
       text: answers.join('\n\n'),
       instructionsHash: instructions.instructionsHash,
@@ -2913,6 +3141,7 @@ export class Tasks {
         sessionId === session?.sessionId ? session?.scopeChatId : undefined,
       scopeModel: sessionId === session?.sessionId ? session?.model : undefined,
       seenAfter,
+      throughSeq: assembled.throughSeq,
       workdir: assembled.workdir,
     };
   }
@@ -3063,10 +3292,8 @@ export class Tasks {
     schedule: ScheduleApprovalRequest,
     change: ScheduleChange,
   ): Promise<ScheduleApproval | undefined> {
-    const work = [...this.#running.values()].find(
-      ({ id }) => id === task.taskId,
-    );
-    if (work?.id !== task.taskId) return;
+    const work = this.#work.get(task.taskId);
+    if (!work?.execution) return;
     const request: ApprovalRequest = {
       action: 'schedule.' + schedule.operation,
       resource: {

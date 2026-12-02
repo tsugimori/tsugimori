@@ -442,7 +442,7 @@ function bytes(value: number) {
             <td :data-label="t('Platform', '平台')">
               <span
                 class="activity-dot"
-                :class="'dot-' + statusStyle(chat.lastTaskStatus)[0]"
+                :class="`dot-${chat.activeTasks.length ? 'run' : statusStyle(chat.lastTaskStatus)[0]}`"
               ></span>
               <PlatformTag :platform="chat.platform" />
             </td>
@@ -464,9 +464,21 @@ function bytes(value: number) {
                       .filter(Boolean)
                       .join(' · ')
                   : '—'
-              }}<small v-if="chat.currentTool"
-                ><code>{{ chat.currentTool }}…</code></small
+              }}
+              <small v-if="chat.activeTasks.length > 1">
+                {{ number(chat.activeTasks.length) }}
+                {{ t('active tasks', '個進行中的任務') }}
+              </small>
+              <template
+                v-for="{ id, currentTool } in chat.activeTasks"
+                :key="id"
               >
+                <small v-if="currentTool">
+                  <NuxtLink :to="taskHref(id)"
+                    ><code>{{ currentTool }}…</code></NuxtLink
+                  >
+                </small>
+              </template>
             </td>
             <td :data-label="m.agent">{{ routeLabel(chat.route, locale) }}</td>
             <td :data-label="m.messages">{{ number(chat.messageCount) }}</td>

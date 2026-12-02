@@ -101,6 +101,12 @@ Owners are identified by native platform user ID. Set `owner` by adapter ID or p
 
 The gateway resumes an existing agent session when possible, using new chat content since its previous turn. Chat overrides take precedence over approved chat workspace settings, then the agent entry, then provider defaults. Codex and Claude support changing model, thinking, and fast settings on the next turn of an existing session. Switching agents or changing an option that requires a fresh session rebuilds context from that chat's stored history.
 
+Each chat can run up to three tasks at once by default, including scheduled agent tasks. Tasks above the limit wait in arrival order. Use `/parallel` to see the chat’s limit and how many tasks are running, `/parallel 1` to run one at a time, or `/parallel default` to restore the default. Lowering the limit lets running tasks finish and applies to the next start. A regular task that starts alongside another uses a fork of the stored session when the connector supports it, or assembles context for a fresh session. A task saves its session only if no overlapping task has saved a newer one since it started. Later turns pick up chat replies that session has yet to see. A reply that qualifies as a supplement joins the newest running task it can supplement. Each task replies to its own source message.
+
+Reply with `/stop` to a task’s source message or a supplement it absorbed to stop the matching work, including any queued task for that message. Send `/stop` on its own to stop all running tasks and clear the queue, subject to the sender’s permissions.
+
+Manual `/compact` waits for the chat's running tasks to finish so it can update the stored session.
+
 When session instructions change, such as a change to `AGENTS.md`, rules, skills, or the workspace locale, the next regular turn starts a fresh session. It loads the rolling summary and recent messages as after `/new`. The gateway records the reset without sending a chat notice. Existing sessions without an instruction hash also restart once after upgrading.
 
 The workspace `locale` sets the default reply language for fresh agent sessions. Use `zh-TW` for Traditional Chinese with Taiwanese wording or `en` for English. Agents are instructed to reply in the sender's language when it differs from the default. With `zh-TW`, agents are also instructed to avoid switching to Simplified Chinese or Japanese on their own.
@@ -250,6 +256,7 @@ sticker catalog.
 | `/model [provider] [model]`                           | Owner or granted operator                       | Shows the current provider and model, then offers provider and model choices.                               |
 | `/thinking [level]`                                   | Owner or granted operator                       | Shows or sets reasoning effort for this chat. Use `default` to clear the override.                          |
 | `/fast [on\|off\|default]`                            | Owner or granted operator                       | Shows or sets speed on a supported agent. `off` selects standard speed and `default` clears the override.   |
+| `/parallel [1-10\|default]`                           | Owner or granted operator                       | Shows the task limit and running count, or sets the limit for this chat.                                    |
 | `/sticker`                                            | Owner                                           | Lists Telegram sets and block status, plus the number of cached single stickers.                            |
 | `/sticker block <set>`, `/sticker unblock <set>`      | Owner                                           | Blocks or unblocks a set for indexing and search across the workspace.                                      |
 | `/compact`                                            | Owner or granted operator                       | Requests compaction of this chat's current agent session.                                                   |
@@ -259,7 +266,7 @@ sticker catalog.
 | `/btw <message>`                                      | Owner or members of an allowlisted chat         | Answers on an ephemeral fork of the active Codex session, or in a fresh session when a fork is unavailable. |
 | `/ask <message>`                                      | Owner or members of an allowlisted chat         | Answers in a fresh one-off session with history tools available on demand.                                  |
 | `/incognito <message>`                                | Owner or members of an allowlisted chat         | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                 |
-| `/stop`                                               | Owner, granted operator, or requester           | Stops the active task and its execution processes. Queued tasks continue.                                   |
+| `/stop`                                               | Owner, granted operator, or requester           | Stops the matching task when sent as a reply. Otherwise stops running tasks and clears the queue.           |
 | `/allow`                                              | Owner                                           | Lets members trigger the bot in this chat.                                                                  |
 | `/deny`                                               | Owner                                           | Removes this chat from the allowlist and cancels active approval waits here.                                |
 | `/pair <code>`                                        | Pairing code holder, in a DM to an unowned bot  | Claims ownership using an unexpired code.                                                                   |
@@ -275,7 +282,7 @@ sticker catalog.
 | `/webhook [check\|setup]`                             | Owner or granted operator                       | Shows or verifies ingress. Setup requires the owner.                                                        |
 | `/operator add`, `/operator remove`, `/operator list` | Owner                                           | Manages and lists per-chat and global operator grants.                                                      |
 
-Bot requesters can use `/stop` for tasks they started. Stopping a scheduled or background task requires ownership or a `/stop` grant.
+Requesters, including bots, can use `/stop` for tasks they started. Owners and operators with a `/stop` grant can stop any task in the chat, including scheduled and background tasks.
 
 On Telegram, tapping through command menus such as `/model` updates the same message, including when you tap **Previous** or **Next**. On LINE, each page or submenu arrives in a new quick-reply message.
 
@@ -303,7 +310,7 @@ A user target can also be a numeric ID with an `@` prefix or a platform mention 
 
 Operator messages retain member trust and ordinary messages follow the chat's usual trigger policy. The agent receives the sender's effective grants for that turn and treats them as already authorized by the owner. Separate tool approvals still apply.
 
-Chat commands that can be granted are `/stop`, `/compact`, `/trigger`, `/memory`, `/model`, `/thinking`, and `/fast`. The following commands require confirmation because they provide access to adapter or gateway functions. They are `/status`, `/preview`, `/previews`, `/add`, `/login`, `/webhook`, and `/cancel`. The operator view of previews and chat details is confined to the conversation. The operator's `/status` shows cached account quota and rate-limit state. Counts are scoped to the originating chat. A grant to `all` also requires confirmation for `approvals`, `memory`, `rules`, or `schedules`. The owner must press **Confirm access** (**確認開放**) within ten minutes. A platform without choice buttons cannot confirm these changes in chat.
+Chat commands that can be granted are `/stop`, `/compact`, `/trigger`, `/memory`, `/model`, `/thinking`, `/fast`, and `/parallel`. The following commands require confirmation because they provide access to adapter or gateway functions. They are `/status`, `/preview`, `/previews`, `/add`, `/login`, `/webhook`, and `/cancel`. The operator view of previews and chat details is confined to the conversation. The operator's `/status` shows cached account quota and rate-limit state. Counts are scoped to the originating chat. A grant to `all` also requires confirmation for `approvals`, `memory`, `rules`, or `schedules`. The owner must press **Confirm access** (**確認開放**) within ten minutes. A platform without choice buttons cannot confirm these changes in chat.
 
 Operators can run permitted guided setup, including signing in and entering credentials in a direct message. They can resume or cancel their own attempts. The owner approves the staged credentials and instance settings before setup applies them. Global webhook setup, pairing, instance removal, allowlist changes, operator grant management, and sticker controls are owner-only.
 

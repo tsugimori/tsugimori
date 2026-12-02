@@ -126,6 +126,11 @@ const messages = {
     compactSuccess: 'Agent session compacted.',
     contextUsage: `Usage: ${c('/context')}`,
     stopUsage: `Usage: ${c('/stop')}`,
+    parallel: {
+      current: (limit: number, running: number) =>
+        `Parallel task limit: ${limit}. Running now: ${running}.`,
+      usage: `Usage: ${c('/parallel')} <1-10|default>`,
+    },
     memory: {
       default: 'Background memory consolidation is on in this chat (default).',
       off: 'Background memory consolidation is off in this chat.',
@@ -145,7 +150,11 @@ const messages = {
       usage: `Usage: ${c('/trigger')} [always|mention|off]`,
     },
     stopIdle: 'No task is running in this chat.',
-    stopped: (queued: number) => `Stopped the running task. ${queued} queued.`,
+    stopNoMatch: 'No running or queued task matches the replied-to message.',
+    stopped: (running: number, queued: number) =>
+      `Stopped ${running} running ${running === 1 ? 'task' : 'tasks'}. Cleared ${queued} queued ${queued === 1 ? 'task' : 'tasks'}.`,
+    stoppedTarget: (running: number, queued: number) =>
+      `Stopped ${running} running ${running === 1 ? 'task' : 'tasks'} and cleared ${queued} queued ${queued === 1 ? 'task' : 'tasks'} for the replied-to message only.`,
     newBusy: (command: string) =>
       `This chat has pending work. Try /${command} when it finishes.`,
     incognitoOn: `Incognito on. Reply to an earlier message to bring its thread into this conversation. After ${c('/incognito off')} or ${c('/new')}, messages from this window are available by explicit reply.`,
@@ -376,6 +385,11 @@ const messages = {
     compactSuccess: '已壓縮代理程式的工作階段。',
     contextUsage: `用法：${c('/context')}`,
     stopUsage: `用法：${c('/stop')}`,
+    parallel: {
+      current: (limit: number, running: number) =>
+        `同時執行任務上限：${limit}。目前執行中：${running} 個。`,
+      usage: `用法：${c('/parallel')} <1-10|default>`,
+    },
     memory: {
       default: '這個對話的背景記憶整理為開啟（預設）。',
       off: '這個對話的背景記憶整理已關閉。',
@@ -395,8 +409,11 @@ const messages = {
       usage: `用法：${c('/trigger')} [always|mention|off]`,
     },
     stopIdle: '此聊天室目前沒有執行中的任務。',
-    stopped: (queued: number) =>
-      `已停止目前的任務。還有 ${queued} 個任務在佇列中。`,
+    stopNoMatch: '找不到與這則回覆目標訊息相符的執行中或排隊任務。',
+    stopped: (running: number, queued: number) =>
+      `已停止 ${running} 個執行中的任務，並清除佇列中的 ${queued} 個任務。`,
+    stoppedTarget: (running: number, queued: number) =>
+      `僅針對回覆的訊息停止 ${running} 個執行中的任務，並清除 ${queued} 個排隊任務。`,
     newBusy: (command: string) =>
       `此聊天室還有任務未完成，請等任務結束後再使用 /${command}。`,
     incognitoOn: `無痕模式已開啟。回覆先前的訊息，即可將該回覆串帶入這次對話。使用 ${c('/incognito off')} 或 ${c('/new')} 後，仍可透過明確回覆帶入這段無痕對話中的訊息。`,

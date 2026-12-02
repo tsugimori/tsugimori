@@ -65,6 +65,7 @@ export const chats = sqliteTable(
     sessionModel: text('session_model'),
     incognitoId: integer('incognito_id'),
     triggerMode: text('trigger_mode').$type<TriggerMode>(),
+    parallelLimit: integer('parallel_limit'),
     memoryEnabled: integer('memory_enabled', { mode: 'boolean' }),
     memoryThroughSeq: integer('memory_through_seq'),
     memoryForgetThrough: text('memory_forget_through', { mode: 'json' }).$type<

@@ -50,11 +50,13 @@ test('upgrades old chat rows and carries settings through group migration', asyn
     assert.equal(store.getChat(chat)?.incognitoId, null);
     assert.equal(store.getChat(chat)?.serviceTier, null);
     assert.equal(store.getChat(chat)?.thinking, null);
+    assert.equal(store.getChat(chat)?.parallelLimit, null);
     assert.equal(
       store.getChat(chat)?.memoryThroughSeq,
       store.getMessage(chat, 'original')?.seq,
     );
     store.setChatRoute(chat, { serviceTier: 'fast', thinking: 'xhigh' });
+    store.setParallelLimit(chat, 7);
     assert.equal(store.migrateChat(chat, 'new'), true);
   } finally {
     store.close();
@@ -66,6 +68,7 @@ test('upgrades old chat rows and carries settings through group migration', asyn
     assert.equal(migrated?.model, 'chosen');
     assert.equal(migrated?.serviceTier, 'fast');
     assert.equal(migrated?.thinking, 'xhigh');
+    assert.equal(migrated?.parallelLimit, 7);
     const history = reopened.historyMessages(chat, {
       query: 'Legacy',
       limit: 1,

@@ -55,7 +55,9 @@ const filtered = computed(() => {
         class="activity-dot"
         :class="
           'dot-' +
-          (chat.activeTask ? 'run' : statusStyle(chat.lastTaskStatus)[0])
+          (chat.activeTasks.length
+            ? 'run'
+            : statusStyle(chat.lastTaskStatus)[0])
         "
       ></span>
       <strong>{{ chatTitle(chat) }}</strong><small v-if="chat.threadId"

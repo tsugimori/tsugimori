@@ -80,6 +80,13 @@ export class Supplements {
     return this.#contextSeqs.has(seq);
   }
 
+  hasMessage(seq: number) {
+    return (
+      this.hasContextMessage(seq) ||
+      this.#replies.some((input) => input.seq === seq)
+    );
+  }
+
   /** Returns whether the message was kept rather than counted as omitted. */
   pushContext(input: TaskInput, replacePending: boolean) {
     if (this.#contextClosed) return false;

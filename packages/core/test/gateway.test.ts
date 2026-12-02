@@ -14,6 +14,7 @@ import type {
   PlatformAdapter,
   PlatformCapabilities,
   PluginDefinition,
+  SetupDependencies,
   TunnelProvider,
 } from '@tsugimori/plugin-sdk';
 import type { ScheduleRecord } from '@tsugimori/storage';
@@ -198,6 +199,7 @@ async function fixture(
     };
     previews?: { named?: TunnelProvider; quick: TunnelProvider };
     reactions?: true | PlatformAdapter['setApprovalReaction'];
+    setup?: SetupDependencies;
     stickers?: Config['stickers'];
     supportsSessionFork?: boolean;
     thinkingLevels?: AgentConnector['thinkingLevels'];
@@ -295,6 +297,7 @@ async function fixture(
     workspace,
     registry,
     trace,
+    setup: options.setup,
     previews: options.previews,
     webImageNetwork: options.webImageNetwork,
     log: (entry) => logs.push(entry),
@@ -2205,7 +2208,504 @@ test('ordinary replies cap their threads at 20 messages and 12,000 characters', 
 });
 
 test(
-  'a requester can /stop their active agent and its exec work while queued tasks continue',
+  '/parallel sets and resets each chat’s limit while running tasks finish normally',
+  { timeout: 5_000 },
+  async (t) => {
+    const messages = [
+      'first',
+      'second',
+      'queued',
+      'other-first',
+      'other-queued',
+    ];
+    const gates = new Map(
+      messages.map((id) => [id, Promise.withResolvers<void>()]),
+    );
+    t.after(() => {
+      for (const gate of gates.values()) gate.resolve();
+    });
+    const started = new Map<string, AbortSignal>();
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* (request) {
+        const id = request.context.at(-1)!.content;
+        started.set(id, request.signal);
+        await gates.get(id)!.promise;
+        yield { type: 'text.final', text: `Reply ${id}` };
+      },
+    );
+    const other = { chatId: 'other-room' };
+    let counter = 0;
+    const parallel = async (args = '', overrides?: Partial<InboundMessage>) => {
+      const id = `parallel-${++counter}`;
+      await platform.emit(
+        inbound(id, `/parallel ${args}`.trimEnd(), overrides),
+      );
+      const response = platform.sent.find(({ replyTo }) => replyTo === id);
+      return response && renderMarkdown(response.text, new Map(), false).text;
+    };
+    assert.equal(await parallel(), 'Parallel task limit: 3. Running now: 0.');
+    assert.equal(
+      await parallel('2'),
+      'Parallel task limit: 2. Running now: 0.',
+    );
+    assert.equal(
+      await parallel('', other),
+      'Parallel task limit: 3. Running now: 0.',
+    );
+    assert.equal(
+      await parallel('1', other),
+      'Parallel task limit: 1. Running now: 0.',
+    );
+    for (const invalid of ['0', '11', '-1', '1.5', '2 3'])
+      assert.equal(await parallel(invalid), 'Usage: /parallel <1-10|default>');
+    for (const id of messages)
+      await platform.emit(
+        inbound(id, id, id.startsWith('other-') ? other : undefined),
+      );
+    await until(t, () => started.size >= 3);
+    assert.deepEqual([...started.keys()].toSorted(), [
+      'first',
+      'other-first',
+      'second',
+    ]);
+    assert.equal(
+      await parallel('1'),
+      'Parallel task limit: 1. Running now: 2.',
+    );
+    assert.ok([...started.values()].every(({ aborted }) => !aborted));
+    gates.get('first')!.resolve();
+    await until(t, () =>
+      store
+        .listChatTasks(chat)
+        .some(
+          ({ sourceMessageId, status }) =>
+            sourceMessageId === 'first' && status === 'sent',
+        ),
+    );
+    assert.equal(await parallel(), 'Parallel task limit: 1. Running now: 1.');
+    assert.equal(started.has('queued'), false);
+    assert.equal(
+      await parallel('default'),
+      'Parallel task limit: 3. Running now: 2.',
+    );
+    assert.equal(store.getChat(chat)?.parallelLimit, null);
+    await until(t, () => started.has('queued'));
+    assert.equal(
+      await parallel('', other),
+      'Parallel task limit: 1. Running now: 1.',
+    );
+    assert.equal(started.has('other-queued'), false);
+    gates.get('other-first')!.resolve();
+    await until(t, () => started.has('other-queued'));
+    for (const gate of gates.values()) gate.resolve();
+    await gateway.idle();
+    for (const id of messages)
+      assert.equal(
+        platform.sent.find(({ replyTo }) => replyTo === id)?.text,
+        `Reply ${id}`,
+      );
+  },
+);
+
+for (const limit of [1, 2, undefined]) {
+  test(
+    `same-chat tasks respect the concurrency limit of ${limit ?? 3} and reply to their sources`,
+    { timeout: 5_000 },
+    async (t) => {
+      const messages = ['first', 'second', 'third', 'fourth'];
+      const gates = new Map(
+        messages.map((id) => [id, Promise.withResolvers<void>()]),
+      );
+      t.after(() => {
+        for (const gate of gates.values()) gate.resolve();
+      });
+      const started: string[] = [];
+      const typing: AbortSignal[] = [];
+      const { gateway, platform, logs, store } = await fixture(
+        t,
+        async function* (request) {
+          const id = request.context.at(-1)!.content;
+          started.push(id);
+          await gates.get(id)!.promise;
+          yield { type: 'text.final', text: `Reply ${id}` };
+        },
+      );
+      if (limit) await platform.emit(inbound('limit', `/parallel ${limit}`));
+      platform.platform.typing = (_address, signal) => {
+        typing.push(signal);
+      };
+      const count = limit ?? 3;
+      for (const id of messages) await platform.emit(inbound(id, id));
+      await until(t, () => started.length >= count);
+      assert.deepEqual(started.toSorted(), messages.slice(0, count).toSorted());
+      assert.equal(typing.length, 1);
+      await platform.emit(inbound('live', '/status'));
+      if (count > 1)
+        assert.match(
+          platform.sent.at(-1)!.text,
+          new RegExp(`Work: ${count} running`),
+        );
+      assert.match(
+        platform.sent.at(-1)!.text,
+        new RegExp(`${messages.length - count} queued`),
+      );
+      const active = store.listChatTasks(chat);
+      for (const { id, sourceMessageId } of active.filter(
+        ({ status }) => status === 'running',
+      )) {
+        store.createToolCall({
+          taskId: id,
+          name: `tool-${sourceMessageId}`,
+          callId: null,
+          startedAt: Date.now(),
+          endedAt: null,
+          args: null,
+          result: null,
+          status: null,
+          approvalId: null,
+        });
+      }
+      const overview = gateway.admin.overview(Date.now()).chats[0]!;
+      assert.deepEqual(
+        new Map(
+          overview.activeTasks.map(({ id, currentTool }) => [id, currentTool]),
+        ),
+        new Map(
+          active.map(({ id, sourceMessageId, status }) => [
+            id,
+            status === 'running' ? `tool-${sourceMessageId}` : null,
+          ]),
+        ),
+      );
+
+      const concurrent = logs.filter(
+        ({ event }) => event === 'task.concurrent_start',
+      );
+      assert.deepEqual(
+        concurrent.map(({ tasks }) => tasks),
+        messages.slice(1, count).map((_, i) => i + 2),
+      );
+      assert.ok(
+        concurrent.every(
+          ({ adapterId, chatId, taskId }) =>
+            adapterId === chat.adapterId && chatId === chat.chatId && taskId,
+        ),
+      );
+
+      gates.get(messages[0]!)!.resolve();
+      await until(t, () => started.length > count);
+      assert.equal(started.at(-1), messages[count]);
+      if (count > 1) {
+        assert.equal(typing.length, 1);
+        assert.equal(typing[0]?.aborted, false);
+      }
+      for (const gate of gates.values()) gate.resolve();
+      await gateway.idle();
+      assert.deepEqual(started.toSorted(), messages.toSorted());
+      for (const id of messages)
+        assert.equal(
+          platform.sent.find(({ replyTo }) => replyTo === id)?.text,
+          `Reply ${id}`,
+        );
+      assert.ok(typing.every(({ aborted }) => aborted));
+    },
+  );
+}
+
+for (const [supportsSessionFork, firstToFinish] of [
+  [true, 'first'],
+  [true, 'second'],
+  [false, 'second'],
+] as const) {
+  test(
+    `preserves the session saved by the ${firstToFinish} task with ${supportsSessionFork ? 'a fork' : 'a fresh concurrent session'}`,
+    { timeout: 5_000 },
+    async (t) => {
+      const gates = {
+        first: Promise.withResolvers<void>(),
+        second: Promise.withResolvers<void>(),
+      };
+      t.after(() => {
+        gates.first.resolve();
+        gates.second.resolve();
+      });
+      const requests = new Map<string, AgentRequest>();
+      const nativeReplies = new Map<string, string[]>();
+      const { gateway, platform, store } = await fixture(
+        t,
+        async function* (request) {
+          const id = request.context.at(-1)!.content;
+          requests.set(id, request);
+          const sessionId = request.resumeSessionId ?? id + '-session';
+          const parent = request.resumeSessionId ?? request.forkSessionId;
+          const previous = parent ? (nativeReplies.get(parent) ?? []) : [];
+          yield { type: 'sessionId', sessionId };
+          if (id === 'first' || id === 'second') await gates[id].promise;
+          const answer = `Reply ${id}`;
+          nativeReplies.set(sessionId, [...previous, answer]);
+          yield { type: 'usage', inputTokens: 50 };
+          yield { type: 'text.final', text: answer };
+        },
+        true,
+        {
+          supportsSessionFork,
+          ...(!supportsSessionFork && {
+            context: { recentMessages: 1, summary: { enabled: false } },
+          }),
+        },
+      );
+      await platform.emit(inbound('seed', 'seed'));
+      await gateway.idle();
+      await platform.emit(inbound('first', 'first'));
+      await until(t, () => requests.has('first'));
+      await platform.emit(inbound('second', 'second'));
+      await until(t, () => requests.has('second'));
+      const main = requests.get('first')!;
+      const concurrent = requests.get('second')!;
+      assert.equal(main.resumeSessionId, 'seed-session');
+      assert.equal(concurrent.resumeSessionId, undefined);
+      assert.equal(
+        concurrent.forkSessionId,
+        supportsSessionFork ? 'seed-session' : undefined,
+      );
+      assert.equal(
+        concurrent.context.some(({ content }) => content === 'first'),
+        supportsSessionFork,
+      );
+      assert.ok(
+        !concurrent.context.some(({ content }) => content === 'Reply seed'),
+      );
+
+      const winner =
+        firstToFinish === 'first' ? 'seed-session' : 'second-session';
+      const other = firstToFinish === 'first' ? 'second' : 'first';
+      gates[firstToFinish].resolve();
+      await until(t, () => {
+        const session = store.getSession(chat, 'test');
+        return (
+          session?.sessionId === winner &&
+          (firstToFinish === 'second' ||
+            session.throughSeq === store.getMessage(chat, 'first')?.seq)
+        );
+      });
+      gates[other].resolve();
+      await gateway.idle();
+      assert.equal(store.getSession(chat, 'test')?.sessionId, winner);
+
+      const report = await gateway.promptReport();
+      const runs =
+        report.chats.find(({ chatId }) => chatId === chat.chatId)?.recentRuns ??
+        [];
+      const tasks = store.listChatTasks(chat);
+      for (const id of ['first', 'second']) {
+        const task = tasks.find(
+          ({ sourceMessageId }) => sourceMessageId === id,
+        );
+        assert.ok(
+          runs.some(
+            ({ taskId, sessionScope }) => taskId === task?.id && sessionScope,
+          ),
+        );
+      }
+
+      await platform.emit(inbound('next', 'next'));
+      await gateway.idle();
+      const next = requests.get('next')!;
+      assert.equal(next.resumeSessionId, winner);
+      const context = next.context.map(({ content }) => content);
+      assert.ok(context.includes(`Reply ${other}`));
+      assert.ok(!context.includes(`Reply ${firstToFinish}`));
+      if (!supportsSessionFork) {
+        assert.ok(context.includes('first'));
+        assert.ok(!context.includes('second'));
+      }
+      assert.ok(nativeReplies.get(winner)?.includes(`Reply ${firstToFinish}`));
+    },
+  );
+}
+
+test(
+  'a reply supplement reaches its running task while another task runs',
+  { timeout: 5_000 },
+  async (t) => {
+    const firstReady = Promise.withResolvers<void>();
+    const secondReady = Promise.withResolvers<void>();
+    const secondDone = Promise.withResolvers<void>();
+    t.after(() => secondDone.resolve());
+    const calls: string[] = [];
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* (request, io) {
+        const id = request.context.at(-1)!.content;
+        calls.push(id);
+        if (id === 'first') {
+          const supplements = io.supplements![Symbol.asyncIterator]();
+          firstReady.resolve();
+          const supplement = await supplements.next();
+          assert.equal(supplement.value?.text, 'extra details');
+          await supplements.return?.();
+        } else {
+          secondReady.resolve();
+          await secondDone.promise;
+        }
+        yield { type: 'text.final', text: `Reply ${id}` };
+      },
+      true,
+      { acceptsSupplements: true },
+    );
+    await platform.emit(inbound('first', 'first'));
+    await firstReady.promise;
+    await platform.emit(inbound('second', 'second'));
+    await secondReady.promise;
+    await platform.emit(
+      inbound('extra', 'extra details', { replyTo: { id: 'first' } }),
+    );
+    secondDone.resolve();
+    await gateway.idle();
+    assert.deepEqual(calls, ['first', 'second']);
+    assert.equal(store.listChatTasks(chat).length, 2);
+    assert.equal(
+      platform.sent.find(({ replyTo }) => replyTo === 'first')?.text,
+      'Reply first',
+    );
+  },
+);
+
+for (const target of ['source', 'supplement', 'context'] as const) {
+  test(
+    `reply /stop to a task’s ${target} leaves other work running`,
+    { timeout: 5_000 },
+    async (t) => {
+      const finish = Promise.withResolvers<void>();
+      t.after(() => finish.resolve());
+      const signals = new Map<string, AbortSignal>();
+      const { gateway, platform, store } = await fixture(
+        t,
+        async function* (request) {
+          const id = request.context.at(-1)!.content;
+          signals.set(id, request.signal);
+          if (id === 'first')
+            await delay(60_000, undefined, { signal: request.signal });
+          else await finish.promise;
+          yield { type: 'text.final', text: `Reply ${id}` };
+        },
+        true,
+        {
+          acceptsSupplements: true,
+          locale: target === 'context' ? 'zh-TW' : 'en',
+        },
+      );
+      const group = { chatKind: 'group' } as const;
+      await platform.emit(inbound('limit', '/parallel 2', group));
+      await platform.emit(
+        inbound('first', 'first', { ...group, mentionsBot: true }),
+      );
+      await until(t, () => signals.has('first'));
+      if (target !== 'source')
+        await platform.emit(
+          inbound('supplement', 'extra context', {
+            ...group,
+            mentionsBot: target === 'supplement',
+            replyTo: { id: 'first' },
+          }),
+        );
+      for (const id of ['second', 'queued'])
+        await platform.emit(inbound(id, id, { ...group, mentionsBot: true }));
+      await until(t, () => signals.has('second'));
+
+      const stop = async (id: string, messageId: string) => {
+        await platform.emit(
+          inbound(id, '/stop', { ...group, replyTo: { id: messageId } }),
+        );
+        return platform.sent.find(({ replyTo }) => replyTo === id)?.text;
+      };
+      await platform.emit(
+        inbound('unrelated', 'ordinary message', { ...group, userId: 'guest' }),
+      );
+      assert.equal(
+        await stop('no-match', 'unrelated'),
+        target === 'context'
+          ? '找不到與這則回覆目標訊息相符的執行中或排隊任務。'
+          : 'No running or queued task matches the replied-to message.',
+      );
+      assert.ok([...signals.values()].every(({ aborted }) => !aborted));
+      assert.equal(
+        await stop('stop-queued', 'queued'),
+        target === 'context'
+          ? '僅針對回覆的訊息停止 0 個執行中的任務，並清除 1 個排隊任務。'
+          : 'Stopped 0 running tasks and cleared 1 queued task for the replied-to message only.',
+      );
+      assert.ok([...signals.values()].every(({ aborted }) => !aborted));
+      assert.equal(
+        await stop('stop-target', target === 'source' ? 'first' : 'supplement'),
+        target === 'context'
+          ? '僅針對回覆的訊息停止 1 個執行中的任務，並清除 0 個排隊任務。'
+          : 'Stopped 1 running task and cleared 0 queued tasks for the replied-to message only.',
+      );
+      assert.equal(signals.get('first')?.aborted, true);
+      assert.equal(signals.get('second')?.aborted, false);
+      finish.resolve();
+      await gateway.idle();
+      assert.deepEqual(
+        new Map(
+          store
+            .listChatTasks(chat)
+            .map(({ sourceMessageId, status }) => [sourceMessageId, status]),
+        ),
+        new Map([
+          ['first', 'cancelled'],
+          ['second', 'sent'],
+          ['queued', 'cancelled'],
+        ]),
+      );
+      assert.equal(
+        platform.sent.find(({ replyTo }) => replyTo === 'second')?.text,
+        'Reply second',
+      );
+    },
+  );
+}
+
+test(
+  '/stop cancels all running tasks and clears the same chat queue',
+  { timeout: 5_000 },
+  async (t) => {
+    const signals: AbortSignal[] = [];
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* ({ signal }) {
+        signals.push(signal);
+        await delay(60_000, undefined, { signal });
+      },
+    );
+    await platform.emit(inbound('limit', '/parallel 2'));
+    for (const id of ['first', 'second', 'queued'])
+      await platform.emit(inbound(id, id));
+    await until(t, () => signals.length === 2);
+    assert.equal(
+      store
+        .listChatTasks(chat)
+        .find(({ sourceMessageId }) => sourceMessageId === 'queued')?.status,
+      'queued',
+    );
+    await platform.emit(inbound('stop-all', '/stop'));
+    await gateway.idle();
+    assert.equal(signals.length, 2);
+    assert.ok(signals.every(({ aborted }) => aborted));
+    assert.deepEqual(
+      store.listChatTasks(chat).map(({ status }) => status),
+      ['cancelled', 'cancelled', 'cancelled'],
+    );
+    assert.equal(
+      platform.sent.find(({ replyTo }) => replyTo === 'stop-all')?.text,
+      'Stopped 2 running tasks. Cleared 1 queued task.',
+    );
+  },
+);
+
+test(
+  'a requester can /stop their active agent and its exec work while other requesters’ tasks continue',
   { timeout: 5_000 },
   async (t) => {
     const started = Promise.withResolvers<void>();
@@ -2280,6 +2780,7 @@ test(
       }),
     );
     await gateway.idle();
+    await platform.emit(inbound('limit', '/parallel 1'));
     await platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
     const requester = { chatKind: 'group', userId: 'requester' } as const;
     await platform.emit(
@@ -2315,7 +2816,7 @@ test(
     );
     assert.equal(
       platform.sent.find(({ replyTo }) => replyTo === 'stop')?.text,
-      'Stopped the running task. 1 queued.',
+      'Stopped 1 running task. Cleared 0 queued tasks.',
     );
     assert.equal(
       platform.sent.find(({ replyTo }) => replyTo === 'queued')?.text,
@@ -2372,20 +2873,20 @@ test(
     assert.equal(store.listChatTasks(chat)[0]?.status, 'cancelled');
     assert.equal(
       platform.sent.at(-1)?.text,
-      'Stopped the running task. 0 queued.',
+      'Stopped 1 running task. Cleared 0 queued tasks.',
     );
   },
 );
 
 test(
-  'a /stop grant can stop a scheduled task and its creator cannot',
+  'a scheduled task runs beside a regular task and a /stop grant stops both',
   { timeout: 5_000 },
   async (t) => {
-    const started = Promise.withResolvers<AbortSignal>();
+    const signals: AbortSignal[] = [];
     const { gateway, platform, store } = await fixture(
       t,
       async function* (request) {
-        started.resolve(request.signal);
+        signals.push(request.signal);
         await delay(60_000, undefined, { signal: request.signal });
       },
     );
@@ -2394,6 +2895,10 @@ test(
     await platform.emit(
       inbound('grant', '/operator add operator /stop', group),
     );
+    await platform.emit(
+      inbound('regular', 'Block regular task', { ...group, mentionsBot: true }),
+    );
+    await until(t, () => signals.length === 1);
     const at = Date.now() + 10;
     assert.ok(
       store.createSchedule(
@@ -2415,23 +2920,26 @@ test(
         Infinity,
       ),
     );
-    const signal = await started.promise;
+    await until(t, () => signals.length === 2);
 
     await platform.emit(
       inbound('creator-stop', '/stop', { ...group, userId: 'member' }),
     );
     assert.equal(platform.sent.at(-1)?.text, 'This selection is unavailable.');
-    assert.equal(signal.aborted, false);
+    assert.ok(signals.every(({ aborted }) => !aborted));
 
     await platform.emit(
       inbound('operator-stop', '/stop', { ...group, userId: 'operator' }),
     );
     await gateway.idle();
-    assert.equal(signal.aborted, true);
-    assert.equal(store.listChatTasks(chat)[0]?.status, 'cancelled');
+    assert.ok(signals.every(({ aborted }) => aborted));
+    assert.deepEqual(
+      store.listChatTasks(chat).map(({ status }) => status),
+      ['cancelled', 'cancelled'],
+    );
     assert.equal(
       platform.sent.at(-1)?.text,
-      'Stopped the running task. 0 queued.',
+      'Stopped 2 running tasks. Cleared 0 queued tasks.',
     );
   },
 );
@@ -2473,7 +2981,7 @@ test(
     assert.equal(store.listChatTasks(chat)[0]?.status, 'cancelled');
     assert.equal(
       platform.sent.at(-1)?.text,
-      'Stopped the running task. 0 queued.',
+      'Stopped 1 running task. Cleared 0 queued tasks.',
     );
   },
 );
@@ -2531,6 +3039,10 @@ test('/context shows usage and sizes for the current session in plain text', asy
   assert.ok(help);
   assert.match(help, /^\/context · /m);
   assert.match(help, /^\/stop · /m);
+  assert.match(
+    help,
+    /^\/parallel · Show or set how many tasks run at once in this chat$/m,
+  );
   assert.match(help, /^\/new · Start a new conversation$/m);
   assert.match(help, /^\/incognito · /m);
   assert.match(help, /^\/ask · /m);
@@ -2566,11 +3078,15 @@ test('/help formats the commands available to the sender without buttons', async
   const ownerHelp = await help('owner-help', group);
   assert.match(ownerHelp, /^\/deny · 將這個對話移出允許清單$/m);
   assert.match(ownerHelp, /^\/webhook · /m);
+  assert.match(
+    ownerHelp,
+    /^\/parallel · 查看或設定這個聊天室同時處理幾個任務$/m,
+  );
   assert.doesNotMatch(ownerHelp, /^\/pair ·/m);
   const dmHelp = await help('dm-help');
   assert.match(dmHelp, /^\/pair · /m);
   assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
-  assert.equal(dmHelp.split('\n').length, 26);
+  assert.equal(dmHelp.split('\n').length, 27);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),
@@ -2580,6 +3096,23 @@ test('/help formats the commands available to the sender without buttons', async
 
   platform.platform.capabilities.inlineButtons = false;
   assert.equal(await help('text-help', member), memberHelp);
+
+  const sent = platform.sent.length;
+  await platform.emit(inbound('member-parallel', '/parallel 10', member));
+  assert.equal(platform.sent.length, sent);
+  await platform.emit(
+    inbound('grant-parallel', '/operator add member /parallel', group),
+  );
+  await platform.emit(inbound('operator-parallel', '/parallel 10', member));
+  assert.equal(
+    platform.sent.at(-1)?.text,
+    '同時執行任務上限：10。目前執行中：0 個。',
+  );
+
+  assert.match(
+    await help('operator-help', member),
+    /^\/parallel · 查看或設定這個聊天室同時處理幾個任務$/m,
+  );
   assert.equal(platform.feedback.length, 0);
 });
 
@@ -2888,6 +3421,7 @@ test(
       inbound('member', '/status', { userId: 'member', mentionsBot: true }),
     );
     assert.equal(platform.sent.length, 0);
+    store.setParallelLimit(chat, 1);
     const before = await status('before');
     assert.match(before, /^Context: unknown\nQuota: 5h 90% left$/m);
     assert.doesNotMatch(before, /^Session: /m);
@@ -3717,6 +4251,7 @@ test(
   async (t) => {
     const entered = Promise.withResolvers<void>();
     const wait = Promise.withResolvers<void>();
+    t.after(() => wait.resolve());
     const inputs: string[][] = [];
     const seen: string[] = [];
     const f = await fixture(t, async function* (request, io) {
@@ -3739,6 +4274,7 @@ test(
 
     await f.platform.emit(inbound('source', 'original'));
     await entered.promise;
+    f.store.setParallelLimit(chat, 1);
     await f.platform.emit(inbound('queued', 'unrelated'));
     await f.platform.emit(
       inbound('one', 'first supplement', { replyTo: { id: 'source' } }),
@@ -5050,30 +5586,42 @@ for (const ending of ['shutdown', 'reload'] as const) {
   );
 }
 
+const mockGitCheck = {
+  async runCommand(command: readonly string[]) {
+    assert.deepEqual(command, ['git', '--version']);
+    return { exitCode: 0, stdout: 'git version 2.0.0', stderr: '' };
+  },
+};
+
 test(
   'progress deletion waits for cooldown off the task queue and gets a fresh request timeout',
   { timeout: 5_000 },
   async (t) => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
-    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
-      timeout(ms === 10_000 ? 40 : ms),
-    );
     const throttled = Promise.withResolvers<void>();
     const nextTask = Promise.withResolvers<void>();
     let calls = 0;
     let editAt = 0;
     let deleteAt = 0;
-    const f = await fixture(t, async function* (request) {
-      if (++calls === 1) {
-        const progress = request.tools.find(
-          ({ name }) => name === 'send.progress',
-        )!;
-        await progress.run({ text: 'Working' });
-        await progress.run({ text: 'Waiting' });
-        await throttled.promise;
-      } else nextTask.resolve();
-      yield { type: 'text.final', text: 'NO_REPLY: Finished' };
-    });
+    const f = await fixture(
+      t,
+      async function* (request) {
+        if (++calls === 1) {
+          const progress = request.tools.find(
+            ({ name }) => name === 'send.progress',
+          )!;
+          await progress.run({ text: 'Working' });
+          await progress.run({ text: 'Waiting' });
+          await throttled.promise;
+        } else nextTask.resolve();
+        yield { type: 'text.final', text: 'NO_REPLY: Finished' };
+      },
+      true,
+      { setup: mockGitCheck },
+    );
+    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+      timeout(ms === 10_000 ? 40 : ms),
+    );
     const { platform } = f.platform;
     platform.capabilities.outboundRate = {
       minIntervalMs: 0,
@@ -5202,9 +5750,7 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
-    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
-      timeout(ms === 10_000 ? 80 : ms),
-    );
+    const deadline = new AbortController();
     const admitted = Promise.withResolvers<void>();
     const callerReturned = Promise.withResolvers<void>();
     const respond = Promise.withResolvers<void>();
@@ -5217,7 +5763,10 @@ test(
         yield { type: 'text.final', text: 'Final' };
       },
       true,
-      { outboundPush: 'free' },
+      { outboundPush: 'free', setup: mockGitCheck },
+    );
+    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+      ms === 10_000 ? deadline.signal : timeout(ms),
     );
     const { platform } = f.platform;
     const send = platform.send.bind(platform);
@@ -5233,6 +5782,7 @@ test(
     };
     await f.platform.emit(inbound('source', 'Question'));
     await admitted.promise;
+    deadline.abort(new DOMException('The operation timed out', 'TimeoutError'));
     await callerReturned.promise;
     await delay(20);
     assert.deepEqual(f.platform.sent, []);
@@ -5614,6 +6164,7 @@ test(
       { acceptsSupplements: true },
     );
     const group = { chatKind: 'group' } as const;
+    await f.platform.emit(inbound('limit', '/parallel 1', group));
     await f.platform.emit(inbound('ask', '/ask One-off', group));
     await entered.promise;
     await f.platform.emit(
@@ -9261,6 +9812,10 @@ test(
         const f = await fixture(
           t,
           async function* (request) {
+            if (request.context.at(-1)?.content === 'While you wait') {
+              yield { type: 'text.final', text: 'Concurrent reply' };
+              return;
+            }
             const handoff = request.tools.find(
               ({ name }) => name === 'web.handoff',
             );
@@ -9326,14 +9881,29 @@ test(
           ),
           BrowserOwnerBusy,
         );
+        await f.platform.emit(
+          inbound('parallel', 'While you wait', { threadId: '7' }),
+        );
+        await until(t, () =>
+          f.platform.sent.some(
+            ({ replyTo, text }) =>
+              replyTo === 'parallel' && text === 'Concurrent reply',
+          ),
+        );
+        assert.equal(
+          f.platform.sent.some(({ text }) => text === 'Done'),
+          false,
+        );
         address = returned;
         await rm(lock);
         await f.gateway.idle();
         assert.deepEqual(
           f.platform.sent.map(({ text }) => text),
-          [notice.text, 'Done'],
+          [notice.text, 'Concurrent reply', 'Done'],
         );
-        const [task] = f.store.listChatTasks({ adapterId, chatId: 'room_7' });
+        const task = f.store
+          .listChatTasks({ adapterId, chatId: 'room_7' })
+          .find(({ sourceMessageId }) => sourceMessageId === 'source');
         const call = f.store
           .taskToolCalls([task!.id])
           .find(({ name }) => name === 'web.handoff');
@@ -9520,6 +10090,7 @@ test('admin overview uses indexed activity and trims previews across 1,000 chats
       status: 'running',
     });
   }
+  f.store.updateTask('task-500', { startedAt: Date.now() + 1_000 });
   const started = performance.now();
   const overview = f.gateway.admin.overview(Date.now(), 'test');
   const elapsed = performance.now() - started;
@@ -9527,6 +10098,7 @@ test('admin overview uses indexed activity and trims previews across 1,000 chats
   assert.equal(overview.totals.chats, 1000);
   assert.equal(overview.totals.tasksToday, 1000);
   assert.equal(overview.chats.length, 200);
+  assert.equal(overview.chats[0]?.chatId, 'room-500');
   assert.deepEqual(overview.chats[0]?.preview, {
     sender: 'Fixture sender',
     text: '文'.repeat(79) + '…',
@@ -9590,7 +10162,9 @@ test('admin subscriptions receive committed activity with no message or tool con
     status: null,
     approvalId: null,
   })!;
-  assert.equal(f.gateway.admin.overview(now).chats[0]?.currentTool, 'tool');
+  assert.deepEqual(f.gateway.admin.overview(now).chats[0]?.activeTasks, [
+    { id: 'task', currentTool: 'tool' },
+  ]);
   f.store.createApproval({
     ...chat,
     id: 'approval',
@@ -10623,6 +11197,7 @@ test(
       inbound('set', '/trigger always', { chatKind: 'group' }),
     );
     await f.platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
+    f.store.setParallelLimit(chat, 1);
     await f.gateway.idle();
     assert.deepEqual(
       f.platform.sent.map(({ text, format }) =>
@@ -10718,6 +11293,7 @@ test(
     );
     const group = { chatKind: 'group' } as const;
     const member = { ...group, userId: 'member' };
+    await platform.emit(inbound('limit', '/parallel 1', group));
     await platform.emit(inbound('allow-off', '/allow', group));
     await platform.emit(inbound('enable-always', '/trigger always', group));
     await platform.emit(inbound('first', 'First question', member));
@@ -13098,7 +13674,7 @@ test('wildcard operator confirmation lists the expanded grant and cancellation l
   assert.deepEqual(prompt.text.split('\n').slice(1), [
     'Target: Alice Example (alice)',
     'Scope: This chat',
-    'Items: /compact, /fast, /memory, /model, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /webhook, approvals, memory, schedules',
+    'Items: /compact, /fast, /memory, /model, /parallel, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /webhook, approvals, memory, schedules',
     'Requires confirmation: /add, /cancel, /login, /preview, /previews, /webhook',
   ]);
   assert.deepEqual(
@@ -13385,6 +13961,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
       ['/trigger unknown', ['/trigger'], ['/trigger [always|mention|off]']],
       ['/thinking unknown', ['/thinking'], ['/thinking <low|default>']],
       ['/fast unknown', ['/fast'], ['/fast <on|off|default>']],
+      ['/parallel unknown', ['/parallel'], ['/parallel <1-10|default>']],
       ['/compact unknown', ['/compact'], []],
       ['/context unknown', ['/context'], []],
       ['/stop unknown', ['/stop'], []],

@@ -223,10 +223,10 @@ export class TaskRecorder {
       if (id) this.#errorSessionIds.add(id);
   }
 
-  sessionId(id: string) {
+  sessionId(id: string, ephemeral?: boolean) {
     if (id) this.#errorSessionIds.add(id);
     const previous = this.#refs.session;
-    if (previous.mode === 'ephemeral' || previous.mode === 'fork') return;
+    if (ephemeral) return;
     this.#refs.session =
       previous.mode === 'resumed' && previous.sessionId !== id
         ? {

@@ -192,7 +192,7 @@ export async function runAgent(
         : request.model,
       id,
     );
-  const ephemeral = request.ephemeral || request.forkSessionId !== undefined;
+  const ephemeral = request.ephemeral;
   let activeScope =
     !ephemeral && request.resumeSessionId
       ? scope(request.resumeSessionId)
@@ -438,7 +438,7 @@ export async function runAgent(
                 sessionScope: nextScope,
               });
             activeScope = nextScope;
-            recorder?.sessionId(sessionId);
+            recorder?.sessionId(sessionId, ephemeral);
             onSession?.(sessionId);
             break;
           }

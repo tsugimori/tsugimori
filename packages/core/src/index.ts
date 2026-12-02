@@ -619,7 +619,8 @@ export class Gateway {
       persistentBrowser: () => this.#persistentBrowser,
       runtime: this.#runtime,
       stickers: this.#stickers,
-      stopExec: (chat, taskId) => this.#execution.stopTask(chat, taskId),
+      stopExec: (chat, taskId, taskOnly) =>
+        this.#execution.stopTask(chat, taskId, taskOnly),
       log,
       createTools: async (browser) => {
         const config = this.#runtime.config.plugins;
@@ -1769,7 +1770,10 @@ export class Gateway {
                 finish,
                 incognitoThreadId,
                 onTask: commandDecision,
-                rawMessage: event,
+                rawMessage:
+                  command.name === 'stop' && original.type === 'message'
+                    ? original
+                    : event,
               },
             );
           } catch (error) {
@@ -3518,6 +3522,19 @@ export class Gateway {
           isCurrentAuthorized,
         );
         break;
+      case 'parallel': {
+        if (!isCurrentAuthorized()) break;
+        if (args && args !== 'default' && !/^(?:[1-9]|10)$/.test(args)) {
+          await send(m.parallel.usage);
+          break;
+        }
+        const { limit, running } = this.#tasks.parallel(
+          chat,
+          args === 'default' ? null : args ? Number(args) : undefined,
+        );
+        await send(m.parallel.current(limit, running));
+        break;
+      }
       case 'compact':
         if (
           this.#removingPlatform(adapter.id) ||
@@ -3551,20 +3568,48 @@ export class Gateway {
         if (name === 'stop') {
           if (args) await send(m.stopUsage);
           else {
+            const targetId = rawMessage.replyTo?.id;
+            const target =
+              targetId === undefined
+                ? undefined
+                : store.getMessage(
+                    store.resolveChat(chat),
+                    targetId,
+                    rawMessage.chatId === message.chatId
+                      ? ''
+                      : rawMessage.chatId,
+                    false,
+                  );
+            if (targetId !== undefined && !target) {
+              await send(m.stopNoMatch);
+              break;
+            }
             const canStopAny = isCurrentAuthorized();
-            let result = this.#tasks.stop(chat, principal, canStopAny);
-            if (
-              result === undefined &&
-              (this.#backgroundMemory.stopActive(chat, canStopAny) ||
-                this.#summaries.stopActive(chat, canStopAny))
-            )
-              result = canStopAny ? 0 : 'denied';
+            const result = this.#tasks.stop(
+              chat,
+              principal,
+              canStopAny,
+              target?.seq,
+            );
+            const memory =
+              (target === undefined || result === undefined) &&
+              this.#backgroundMemory.stopActive(chat, canStopAny, target?.seq);
+            const summary =
+              target === undefined &&
+              this.#summaries.stopActive(chat, canStopAny);
+            const background = Number(memory) + Number(summary);
+            const stopped =
+              (typeof result === 'object' ? result.stopped : 0) +
+              (canStopAny ? background : 0);
+            const cleared = typeof result === 'object' ? result.cleared : 0;
             await send(
-              result === 'denied'
-                ? m.choices.unavailable
-                : result === undefined
-                  ? m.stopIdle
-                  : m.stopped(result),
+              stopped || cleared
+                ? (target ? m.stoppedTarget : m.stopped)(stopped, cleared)
+                : result === 'denied' || background
+                  ? m.choices.unavailable
+                  : target
+                    ? m.stopNoMatch
+                    : m.stopIdle,
             );
           }
         } else if (args) await send(m.contextUsage);

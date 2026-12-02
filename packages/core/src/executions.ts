@@ -168,14 +168,19 @@ export class Executions {
     return true;
   }
 
-  async stopTask({ adapterId, chatId }: ChatRef, taskId: string) {
+  async stopTask(
+    { adapterId, chatId }: ChatRef,
+    taskId: string,
+    taskOnly: boolean,
+  ) {
     const key = JSON.stringify([adapterId, chatId]);
     const entry = this.#sessions.get(key);
     if (!entry) return;
     const [session] = await Promise.allSettled([entry.session]);
     if (session.status === 'fulfilled') {
       if (session.value.stopTask) await session.value.stopTask(taskId);
-      else await this.#stopEntry(key, entry);
+      // A chat-wide session shutdown would also stop other tasks.
+      else if (!taskOnly) await this.#stopEntry(key, entry);
     }
   }
 

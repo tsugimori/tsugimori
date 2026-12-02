@@ -62,6 +62,10 @@ const descriptions = {
     en: `Get a new pairing code in DM (${c('/pair new')} <adapterId>)`,
     'zh-TW': `在私訊取得新配對碼（${c('/pair new')} <adapterId>）`,
   },
+  parallel: {
+    en: 'Show or set how many tasks run at once in this chat',
+    'zh-TW': '查看或設定這個聊天室同時處理幾個任務',
+  },
   preview: { en: 'Close a preview', 'zh-TW': '關閉預覽' },
   previews: { en: 'List open previews', 'zh-TW': '列出開啟中的預覽' },
   remove: {
@@ -74,8 +78,8 @@ const descriptions = {
     'zh-TW': '查看、封鎖或解除封鎖貼圖集',
   },
   stop: {
-    en: 'Stop the running task in this chat',
-    'zh-TW': '停止此聊天室正在執行的任務',
+    en: 'Stop this chat’s tasks, or reply to stop only the matching task',
+    'zh-TW': '停止此聊天室的任務，或回覆訊息來停止對應的單一任務',
   },
   thinking: {
     en: `Show or set reasoning effort (${c('default')} to reset)`,
@@ -106,6 +110,7 @@ export const commandScopes = {
   fast: 'chat',
   memory: 'chat',
   model: 'chat',
+  parallel: 'chat',
   stop: 'chat',
   thinking: 'chat',
   trigger: 'chat',

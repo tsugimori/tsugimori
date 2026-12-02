@@ -82,7 +82,7 @@ function isMissingGit(error: unknown) {
 }
 
 export async function prepareWorkspace(workdir: string, record: boolean) {
-  if (record) await repository(workdir);
+  if (record) await withWorkspaceChanges(workdir, () => repository(workdir));
   for (const name of ['rules', 'skills'])
     await mkdir(join(workdir, name), { recursive: true });
 }

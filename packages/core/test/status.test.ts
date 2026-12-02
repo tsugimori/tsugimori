@@ -141,7 +141,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
     prepareStore(store);
     const deps = dependencies(store, locale, {
       quota: weekly,
-      running: { startedAt: now - 7_000, stage: 'agent' },
+      running: [{ startedAt: now - 7_000, stage: 'agent', taskId: 'active' }],
       queued: 1,
     });
     const context = deps.trace.latestSessionSpan;
@@ -452,7 +452,7 @@ function dependencies(
         serviceTier: undefined,
         quota: undefined,
         sessionScope: 'test-session',
-        running: undefined,
+        running: [],
         queued: 0,
         ...work,
       }),

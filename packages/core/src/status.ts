@@ -66,6 +66,7 @@ const messages = {
       delivery: 'sending',
     },
     running: 'running',
+    runningCount: (count: number) => `${count} running`,
     runningFor: (duration: string, stage: string) =>
       `running for ${duration} (${stage})`,
     queued: (count: number) => `${count} queued`,
@@ -143,6 +144,7 @@ const messages = {
       delivery: '傳送中',
     },
     running: '運作中',
+    runningCount: (count: number) => `${count} 個任務執行中`,
     runningFor: (duration: string, stage: string) =>
       `執行中 ${duration}（${stage}）`,
     queued: (count: number) => `${count} 則排隊`,
@@ -464,17 +466,16 @@ export function statusCard(
     );
 
   const { running, queued } = work;
-  if (running || queued) {
+  if (running.length || queued) {
     field(
       m.work,
-      running
-        ? m.runningFor(
-            elapsed(running.startedAt),
-            operator && running.stage === 'approval'
-              ? m.arranging
-              : m.stages[running.stage],
-          )
-        : '',
+      running.length > 1 ? m.runningCount(running.length) : '',
+      ...running.map(({ startedAt, stage }) =>
+        m.runningFor(
+          elapsed(startedAt),
+          operator && stage === 'approval' ? m.arranging : m.stages[stage],
+        ),
+      ),
       queued ? m.queued(queued) : '',
     );
   }

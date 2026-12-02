@@ -232,6 +232,7 @@ test(
         'new',
         'operator',
         'pair',
+        'parallel',
         'preview',
         'previews',
         'remove',
@@ -252,6 +253,10 @@ test(
     assert.equal(
       ownerCommands.find(({ command }) => command === 'status')?.description,
       'Show status',
+    );
+    assert.equal(
+      ownerCommands.find(({ command }) => command === 'parallel')?.description,
+      'Show or set how many tasks run at once in this chat',
     );
     const dmScope = { type: 'chat', chat_id: String(owner) };
     assert.equal(
@@ -372,7 +377,11 @@ test(
     );
     assert.equal(
       zh.find(({ command }) => command === 'stop')?.description,
-      '停止此聊天室正在執行的任務',
+      '停止此聊天室的任務，或回覆訊息來停止對應的單一任務',
+    );
+    assert.equal(
+      zh.find(({ command }) => command === 'parallel')?.description,
+      '查看或設定這個聊天室同時處理幾個任務',
     );
     assert.deepEqual(localized, [
       set(dmScope, zh),

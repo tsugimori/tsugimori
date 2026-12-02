@@ -66,6 +66,7 @@ interface OutboundDependencies {
 interface ReplyRecording {
   incognitoId?: number;
   incognitoThreadId?: number;
+  onReplyRecorded?(chat: ChatRef, seq: number): void;
   sessionCommand?: 'ask' | 'btw';
   threadReplyTo?: string;
 }
@@ -265,6 +266,7 @@ export class Outbound {
       completedTaskId,
       incognitoId,
       incognitoThreadId,
+      onReplyRecorded,
       sessionBoundary,
       sessionCommand,
       threadReplyTo,
@@ -278,11 +280,11 @@ export class Outbound {
       for (const [index, part] of parts.entries()) {
         const address =
           part.chatId === undefined ? message : { chatId: part.chatId };
-        store.recordOutbound(
+        const chat = { adapterId, chatId: conversationId(address) };
+        const seq = store.recordOutbound(
           {
-            adapterId,
+            ...chat,
             albumId: part.albumId,
-            chatId: conversationId(address),
             incognitoId,
             messageId: part.messageId,
             direction: 'outbound',
@@ -292,6 +294,7 @@ export class Outbound {
             text: part.text,
             raw: part.raw ?? null,
             metadata: {
+              agentReply: onReplyRecorded !== undefined || undefined,
               botMessage: true,
               forwarded: false,
               askReply: sessionCommand === 'ask' || undefined,
@@ -302,6 +305,7 @@ export class Outbound {
           },
           index === parts.length - 1 ? completedTaskId : undefined,
         );
+        if (seq !== undefined) onReplyRecorded?.(chat, seq);
       }
     });
   }
@@ -373,6 +377,7 @@ export class Outbound {
     const recording = {
       incognitoId,
       incognitoThreadId: options.incognitoThreadId,
+      onReplyRecorded: options.onReplyRecorded,
       sessionCommand: options.sessionCommand,
       sessionBoundary: options.sessionBoundary,
       threadReplyTo,
@@ -669,6 +674,7 @@ export class Outbound {
   #failDelivery(taskId: string | undefined, error: unknown): never {
     if (
       !taskId ||
+      this.#deps.store.getTask(taskId)?.status === 'cancelled' ||
       retryableSend(error) ||
       (error instanceof SendFailure && !error.deliveryUnknown)
     )
@@ -704,6 +710,7 @@ export class Outbound {
     const recording = {
       incognitoId,
       incognitoThreadId: options.incognitoThreadId,
+      onReplyRecorded: options.onReplyRecorded,
       sessionBoundary: options.sessionBoundary,
       sessionCommand: options.sessionCommand,
       threadReplyTo,
@@ -770,7 +777,8 @@ export class Outbound {
     try {
       try {
         receipt = await attempt().catch((error: unknown) => {
-          if (!taskId || !signal || !retryableSend(error)) throw error;
+          if (!taskId || !signal || signal.aborted || !retryableSend(error))
+            throw error;
           attempted = false;
           if (!options.intermediate)
             store.updateTask(taskId, { status: 'running' });

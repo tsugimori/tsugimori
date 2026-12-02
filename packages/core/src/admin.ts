@@ -268,10 +268,13 @@ export function adminReader({
     };
   }
 
-  const chatDetails = (chat: ChatRecord, now: number): AdminChat => {
+  const chatDetails = (
+    chat: ChatRecord,
+    now: number,
+    currentRoute = route(chat, chat),
+  ): AdminChat => {
     const {
-      activeTask,
-      currentTool,
+      activeTasks,
       preview,
       lastTask,
       latestSeq,
@@ -280,11 +283,8 @@ export function adminReader({
       pendingApprovals,
       threadId,
     } = store.adminChatActivity(chat, now);
-    const { agentId, model, thinking, serviceTier, selected } = route(
-      chat,
-      chat,
-    );
-    const settings = store.getWorkspaceSettings(chat);
+    const { agentId, isDefault, model, thinking, serviceTier, selected } =
+      currentRoute;
     const summary = store.getSummary(chat);
     const lastActivity = Math.max(
       messageTime ?? 0,
@@ -298,8 +298,7 @@ export function adminReader({
         config().platforms.find(({ id }) => id === chat.adapterId)?.kind ??
         chat.adapterId,
       threadId,
-      activeTask: activeTask?.id ?? null,
-      currentTool,
+      activeTasks,
       preview: preview && {
         sender: preview.sender,
         text: (() => {
@@ -319,7 +318,7 @@ export function adminReader({
         model: model.value ?? selected?.defaults?.model,
         thinking: thinking.value,
         serviceTier: serviceTier.value,
-        isDefault: (chat.agentId ?? settings?.agentId) == null,
+        isDefault,
       },
       summary: summary?.throughSeq
         ? { throughSeq: summary.throughSeq, updatedAt: summary.updatedAt }
@@ -406,13 +405,17 @@ export function adminReader({
     pendingApprovals: (now) => store.countPendingApprovals(now),
     overview: (now, agentId) => {
       const chats = store
-        .listChats()
-        .filter(({ migratedToChatId }) => migratedToChatId === null)
-        .map((chat) => chatDetails(chat, now))
-        .filter((chat) => !agentId || chat.route.agentId === agentId)
-        .sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0));
+        .listAdminOverviewChats()
+        .map((chat) => ({ chat, currentRoute: route(chat, chat) }))
+        .filter(
+          ({ currentRoute }) => !agentId || currentRoute.agentId === agentId,
+        );
       return {
-        chats: chats.slice(0, 200),
+        chats: chats
+          .slice(0, 200)
+          .map(({ chat, currentRoute }) =>
+            chatDetails(chat, now, currentRoute),
+          ),
         platforms: platforms(),
         webhook: webhook(),
         records: {

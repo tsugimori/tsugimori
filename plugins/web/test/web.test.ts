@@ -284,7 +284,7 @@ async function fixture() {
     lastActivity: null,
     messageCount: 1,
     pendingApprovals: 0,
-    activeTask: null,
+    activeTasks: [],
     lastTaskStatus: null,
     latestSeq: 1,
     route: { isDefault: true },

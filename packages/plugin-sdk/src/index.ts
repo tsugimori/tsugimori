@@ -874,7 +874,7 @@ export interface AgentRequest {
   /** Run without retaining a session for later use. */
   ephemeral?: boolean;
   exec?: ExecBackend;
-  /** Start an ephemeral child of this session, leaving the parent intact. */
+  /** Start a child of this session. Retain the child unless ephemeral is set. */
   forkSessionId?: string;
   images?: readonly AgentImage[];
   model: string;

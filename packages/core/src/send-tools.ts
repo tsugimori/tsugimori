@@ -92,6 +92,7 @@ interface Round {
   onMessage(text: string, signal: AbortSignal): Promise<unknown>;
   onParts(parts: readonly SendPart[]): void;
   onProgress(text: string, signal: AbortSignal): Promise<unknown>;
+  onReplyRecorded(chat: ChatRef, seq: number): void;
   sessionCommand?: 'ask' | 'btw';
   source: string;
 }
@@ -123,6 +124,7 @@ export function sendTools(
       incognitoThreadId,
       onDelivery,
       onParts,
+      onReplyRecorded,
       sessionCommand,
       source,
     } = current();
@@ -138,6 +140,7 @@ export function sendTools(
         incognitoId,
         incognitoThreadId,
         onParts,
+        onReplyRecorded,
         sessionCommand,
         threadReplyTo: source,
       },
@@ -359,6 +362,7 @@ export function sendTools(
           onMedia,
           onMessage,
           onParts,
+          onReplyRecorded,
           sessionCommand,
           source,
         } = current();
@@ -398,6 +402,7 @@ export function sendTools(
           incognitoThreadId,
           onDelivery,
           onParts,
+          onReplyRecorded,
           sessionCommand,
           signal: task.signal,
           taskId: task.taskId,

@@ -54,7 +54,12 @@ export class BackgroundMemory {
   readonly #timers = new Map<string, NodeJS.Timeout>();
   #drain?: Promise<void>;
   #stopped = false;
-  #active?: { abort: AbortController; agentId: string; chat: ChatRef };
+  #active?: {
+    abort: AbortController;
+    agentId: string;
+    chat: ChatRef;
+    sourceSeq: number;
+  };
 
   constructor(deps: Dependencies) {
     this.#deps = deps;
@@ -104,11 +109,12 @@ export class BackgroundMemory {
     if (active && key(active.chat) === key(chat)) active.abort.abort();
   }
 
-  stopActive(chat: ChatRef, authorized: boolean) {
+  stopActive(chat: ChatRef, authorized: boolean, targetSeq?: number) {
     const { store } = this.#deps;
     const active = this.#active;
     if (
       !active ||
+      (targetSeq !== undefined && active.sourceSeq !== targetSeq) ||
       active.abort.signal.aborted ||
       key(store.resolveChat(active.chat)) !== key(store.resolveChat(chat))
     )
@@ -244,7 +250,12 @@ export class BackgroundMemory {
     const selected = route(chat, record);
     if (!selected.selected) return;
     const abort = new AbortController();
-    this.#active = { chat, abort, agentId: selected.selected.agent.id };
+    this.#active = {
+      chat,
+      abort,
+      agentId: selected.selected.agent.id,
+      sourceSeq: newest.seq,
+    };
     try {
       await this.#pass(record, batch, abort.signal, selected, {
         throughSeq: retry?.throughSeq ?? newest.seq,

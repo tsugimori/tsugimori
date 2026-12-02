@@ -1370,6 +1370,7 @@ export class SqliteStore implements Store {
       ...route,
       incognitoId,
       triggerMode,
+      parallelLimit: current?.parallelLimit ?? previous?.parallelLimit ?? null,
       memoryEnabled,
       memoryThroughSeq: Number.isFinite(memoryThroughSeq)
         ? memoryThroughSeq
@@ -1568,6 +1569,43 @@ export class SqliteStore implements Store {
       .all();
   }
 
+  listAdminOverviewChats() {
+    const lastMessageTime = this.#db
+      .select({ time: max(messages.recordedAt) })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.adapterId, chats.adapterId),
+          eq(messages.chatId, chats.chatId),
+        ),
+      );
+    const lastTaskTime = this.#db
+      .select({
+        time: sql`max(${tasks.createdAt}, coalesce(${tasks.startedAt}, 0), coalesce(${tasks.finishedAt}, 0))`,
+      })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.adapterId, chats.adapterId),
+          eq(tasks.chatId, chats.chatId),
+        ),
+      )
+      .orderBy(desc(tasks.createdAt))
+      .limit(1);
+    return this.#db
+      .select()
+      .from(chats)
+      .where(isNull(chats.migratedToChatId))
+      .orderBy(
+        desc(
+          sql`max(coalesce((${lastMessageTime}), 0), coalesce((${lastTaskTime}), 0))`,
+        ),
+        chats.adapterId,
+        chats.chatId,
+      )
+      .all();
+  }
+
   listChatMessages(ref: ChatRef, before?: number) {
     return this.#db
       .select({
@@ -1665,19 +1703,13 @@ export class SqliteStore implements Store {
       .orderBy(desc(messages.seq))
       .limit(1)
       .prepare();
-    const task = (active: boolean) =>
-      this.#db
-        .select()
-        .from(tasks)
-        .where(
-          and(
-            scope(tasks),
-            active ? inArray(tasks.status, activeTaskStatuses) : undefined,
-          ),
-        )
-        .orderBy(desc(tasks.createdAt))
-        .limit(1)
-        .prepare();
+    const lastTask = this.#db
+      .select()
+      .from(tasks)
+      .where(scope(tasks))
+      .orderBy(desc(tasks.createdAt))
+      .limit(1)
+      .prepare();
     const preview = this.#db
       .select({
         sender: sql<
@@ -1702,13 +1734,18 @@ export class SqliteStore implements Store {
       .from(toolCalls)
       .where(
         and(
-          eq(toolCalls.taskId, sql.placeholder('taskId')),
+          eq(toolCalls.taskId, tasks.id),
           isNull(toolCalls.endedAt),
           isNull(toolCalls.status),
         ),
       )
       .orderBy(desc(toolCalls.seq))
-      .limit(1)
+      .limit(1);
+    const activeTasks = this.#db
+      .select({ id: tasks.id, currentTool: sql<string | null>`(${tool})` })
+      .from(tasks)
+      .where(and(scope(tasks), inArray(tasks.status, activeTaskStatuses)))
+      .orderBy(desc(tasks.createdAt), tasks.id)
       .prepare();
     const pending = this.#db
       .select({ value: count() })
@@ -1727,37 +1764,25 @@ export class SqliteStore implements Store {
     return {
       messageStats,
       thread,
-      activeTask: task(true),
-      lastTask: task(false),
+      activeTasks,
+      lastTask,
       preview,
-      tool,
       pending,
     };
   }
 
   adminChatActivity(ref: ChatRef, now: number) {
-    const {
-      messageStats,
-      thread,
-      activeTask,
-      lastTask,
-      preview,
-      tool,
-      pending,
-    } = (this.#adminActivityQueries ??= this.prepareAdminActivity());
+    const { messageStats, thread, activeTasks, lastTask, preview, pending } =
+      (this.#adminActivityQueries ??= this.prepareAdminActivity());
     const key = { adapterId: ref.adapterId, chatId: ref.chatId };
     const { latestSeq, messageCount, messageTime } = messageStats.get(key)!;
-    const active = activeTask.get(key);
     return {
       preview: preview.get(key) ?? null,
-      currentTool: active
-        ? (tool.get({ taskId: active.id })?.name ?? null)
-        : null,
       latestSeq: latestSeq ?? 0,
       messageCount,
       messageTime,
       threadId: thread.get(key)?.threadId ?? null,
-      activeTask: active,
+      activeTasks: activeTasks.all(key),
       lastTask: lastTask.get(key),
       pendingApprovals: pending.get({ ...key, now })!.value,
     };
@@ -2721,6 +2746,14 @@ export class SqliteStore implements Store {
       .run();
   }
 
+  setParallelLimit(ref: ChatRef, parallelLimit: number | null) {
+    this.#db
+      .update(chats)
+      .set({ parallelLimit })
+      .where(chatScope(chats, ref))
+      .run();
+  }
+
   initializeMemoryCursor(ref: ChatRef) {
     this.#db
       .update(chats)
@@ -3024,7 +3057,7 @@ export class SqliteStore implements Store {
         ? tx
             .update(tasks)
             .set({ status: 'sent', finishedAt: Date.now() })
-            .where(eq(tasks.id, taskId))
+            .where(and(eq(tasks.id, taskId), ne(tasks.status, 'cancelled')))
             .returning()
             .get()
         : undefined;
@@ -3039,6 +3072,7 @@ export class SqliteStore implements Store {
         direction: message.direction,
       });
     if (task) this.#publishTask(task);
+    return recorded?.seq;
   }
 
   messageAlbum(
@@ -3522,7 +3556,8 @@ export class SqliteStore implements Store {
       resumed
         ? or(
             eq(messages.direction, 'inbound'),
-            // The resumed session has not seen replies from a fresh /ask session.
+            // Replies from other tasks can be absent from the native session.
+            sql`json_extract(${messages.metadata}, '$.agentReply') = 1`,
             sql`json_extract(${messages.metadata}, '$.askReply') = 1`,
           )
         : undefined,

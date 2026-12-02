@@ -207,12 +207,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.ok(parent?.scoped);
     assert.equal(params.config.features.sleep_tool, false);
     assert.equal(parent.ephemeral, undefined);
-    assert.equal(params.ephemeral, true);
     assert.equal(params.excludeTurns, true);
     assert.equal(params.sandbox, 'read-only');
     assert.equal(params.environments, undefined);
     const threadId = 'fork-' + ++next;
-    threads.set(threadId, { scoped: true, ephemeral: true, fork: true });
+    threads.set(threadId, { scoped: true, ephemeral: params.ephemeral, fork: true });
     answer({ thread: { id: threadId } });
   } else if (method === 'thread/unsubscribe') {
     assert.equal(threads.get(params.threadId)?.ephemeral, true);
@@ -256,7 +255,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.effort, 'low');
     }
     const lines = params.input[0].text.split('\n');
-    if (thread.fork) {
+    if (thread.fork && thread.ephemeral) {
       const [open, instruction, close] = lines.splice(-3);
       assert.equal(open, '<trusted_turn_instructions>');
       assert.equal(close, '</trusted_turn_instructions>');
@@ -1408,7 +1407,19 @@ test(
       agent.run({ ...scoped, resumeSessionId: first.sessionId }, io),
     );
     assert.deepEqual(resumed.at(0), first);
-    assert.equal(calls, 4);
+    const durableFork = await collect(
+      agent.run({ ...scoped, forkSessionId: first.sessionId }, io),
+    );
+    const durableChild = durableFork.find(
+      (event) => event.type === 'sessionId',
+    );
+    assert.match(durableChild?.sessionId ?? '', /fork-\d+$/);
+    assert.ok(agent.describeSession(durableChild!.sessionId));
+    const resumedChild = await collect(
+      agent.run({ ...scoped, resumeSessionId: durableChild!.sessionId }, io),
+    );
+    assert.deepEqual(resumedChild.at(0), durableChild);
+    assert.equal(calls, 6);
   },
 );
 
