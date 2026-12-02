@@ -408,6 +408,31 @@ test('Claude recovers an answer after a silent response within the same tool rou
   }
 });
 
+test('Claude removes silent output segments and retains the first reason', async () => {
+  for (const [messages, result, expected] of [
+    [['NO_REPLY: first', 'real reply'], 'real reply', 'real reply'],
+    [
+      ['NO_REPLY: first', 'NO_REPLY: second'],
+      'NO_REPLY: second',
+      'NO_REPLY: first',
+    ],
+    [['real reply'], 'NO_REPLY: first\n\nNO_REPLY: second', 'real reply'],
+  ] as const) {
+    const agent = new ClaudeAgent(
+      {
+        async *query() {
+          for (const text of messages) yield assistant(text);
+          yield { ...success, result } as SDKMessage;
+        },
+      },
+      'claude',
+      null,
+    );
+    const events = await collect(agent.run(request(tmpdir()), io));
+    assert.deepEqual(events.at(-1), { type: 'text.final', text: expected });
+  }
+});
+
 test('Claude caches only plan quota windows and merges sparse updates independently', async () => {
   let quota: SDKRateLimitInfo;
   const agent = new ClaudeAgent(

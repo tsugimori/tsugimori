@@ -30,11 +30,11 @@ import {
   defaultCompactAt,
   definePlugin,
   ensureChatConfigDirectory,
+  finalAgentText,
   imageLimits,
   isGatewayWebReader,
   isStableInstruction,
   nativeCompactionLimit,
-  noReplyReason,
   renderStableInstructions,
   renderTurnContext,
   SupplementGate,
@@ -147,7 +147,6 @@ class ClaudeTurn {
   #streamText = '';
   #text = '';
   #reply = '';
-  #answer?: string;
 
   constructor(gate: SupplementGate) {
     this.gate = gate;
@@ -202,22 +201,17 @@ class ClaudeTurn {
         if (block.type !== 'tool_result') continue;
         this.gate.finishTool(block.tool_use_id);
         this.#reply = '';
-        this.#answer = undefined;
       }
     }
   }
 
   #finishResponse(text: string) {
     this.gate.finish();
-    this.#reply = text;
-    if (text.trim() && noReplyReason(text) === undefined) this.#answer = text;
+    this.#reply = finalAgentText(text, this.#reply);
   }
 
   final(result: string) {
-    const text = result || this.#reply;
-    return !text.trim() || noReplyReason(text) !== undefined
-      ? (this.#answer ?? text)
-      : text;
+    return finalAgentText(result, this.#reply);
   }
 }
 

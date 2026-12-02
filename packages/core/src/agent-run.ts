@@ -17,6 +17,7 @@ import type { Tracer } from '@tsugimori/trace';
 import {
   agentConnectionFailure,
   agentWebPolicy,
+  finalAgentText,
   isGatewayWebReader,
   renderContextLine,
   renderStableInstructions,
@@ -396,7 +397,11 @@ export async function runAgent(
         signal.throwIfAborted();
         if (next.done) {
           complete = true;
-          return { text: final ?? deltas, sessionId, resolvedModel };
+          return {
+            text: final ?? finalAgentText(deltas),
+            sessionId,
+            resolvedModel,
+          };
         }
         if (approvalPending?.aborted) continue;
         const event = next.value;
@@ -422,7 +427,7 @@ export async function runAgent(
             if (!deltas.endsWith(event.text))
               recorder?.text('text', event.text);
             recordFirstText(event.text);
-            final = event.text;
+            final = finalAgentText(event.text, final);
             break;
           case 'sessionId': {
             sessionId = event.sessionId;

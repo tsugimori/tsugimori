@@ -7,7 +7,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import {
-  noReplyReason,
+  finalAgentText,
   renderTurnContext,
   webSearchTraceName,
 } from '@tsugimori/plugin-sdk';
@@ -202,7 +202,6 @@ export class TurnOutput {
   readonly #streamedText = new Set<string>();
   readonly #completed = new Set<string>();
   #final: string | undefined;
-  #answer: string | undefined;
 
   readonly #frameworkTools: ReadonlySet<string>;
 
@@ -367,12 +366,11 @@ export class TurnOutput {
   final(turn: Record<string, unknown>) {
     if (Array.isArray(turn.items))
       for (const item of turn.items) this.#complete(asRecord(item));
-    return this.#answer ?? this.#final ?? '';
+    return this.#final ?? '';
   }
 
   toolResult() {
     this.#final = undefined;
-    this.#answer = undefined;
   }
 
   #complete({ type, id, phase, text, delivery }: Record<string, unknown>) {
@@ -395,8 +393,7 @@ export class TurnOutput {
       (phase === 'final_answer' || phase == null) &&
       typeof text === 'string'
     ) {
-      this.#final = text;
-      if (text.trim() && noReplyReason(text) === undefined) this.#answer = text;
+      this.#final = finalAgentText(text, this.#final);
     }
   }
 

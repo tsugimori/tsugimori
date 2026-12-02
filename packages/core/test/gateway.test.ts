@@ -7681,7 +7681,7 @@ test('skill discovery skips invalid files and caps sorted descriptions', async (
 });
 
 test(
-  'records single-line NO_REPLY reasons and delivers other replies',
+  'records NO_REPLY reasons and omits standalone markers from final replies',
   { timeout: 5_000 },
   async (t) => {
     const f = await fixture(t, async function* (request) {
@@ -7689,6 +7689,9 @@ test(
       if (text === 'silent') {
         for (const part of [' ', 'NO_', 'REP', 'LY', '\n'])
           yield { type: 'text.delta', text: part };
+      } else if (text.startsWith('separate: ')) {
+        for (const message of text.slice('separate: '.length).split('|'))
+          yield { type: 'text.final', text: message };
       } else {
         yield { type: 'text.final', text };
       }
@@ -7724,27 +7727,37 @@ test(
     const reasonRecord = await f.gateway.admin.task(reasonTask.id);
     assert.equal(reasonRecord?.outcome?.silentReason, 'Addressed to a human');
     assert.equal(reasonRecord?.output, 'NO_REPLY:  Addressed to a human   ');
-    assert.equal(f.platform.sent.length, 0);
 
     for (const [id, text] of [
-      ['punctuated', 'NO_REPLY.'],
-      ['longer', 'NO_REPLY is a marker'],
-      ['multiline', 'NO_REPLY: first\nsecond'],
-    ]) {
-      await f.platform.emit(inbound(id!, text!));
+      ['silent-paragraphs', 'NO_REPLY: first\n\nNO_REPLY: second'],
+      ['silent-messages', 'separate: NO_REPLY: first|NO_REPLY: second'],
+    ] as const) {
+      await f.platform.emit(inbound(id, text));
       await f.gateway.idle();
-      assert.equal(f.platform.sent.at(-1)?.text, text);
+      const record = f.store
+        .listChatTasks(chat)
+        .find(({ sourceMessageId }) => sourceMessageId === id);
+      assert.ok(record);
+      const outcome = (await f.gateway.admin.task(record.id))?.outcome;
+      assert.equal(outcome?.kind, 'silent');
+      assert.equal(outcome?.silentReason, 'first');
     }
-    assert.deepEqual(
-      f.platform.sent.map(({ text }) => text),
-      ['NO_REPLY.', 'NO_REPLY is a marker', 'NO_REPLY: first\nsecond'],
-    );
-    assert.ok(
-      f.gateway.admin
-        .chat(chat)
-        ?.tasks.filter(({ id }) => id !== task?.id && id !== reasonTask.id)
-        .every(({ silent }) => silent === false),
-    );
+    assert.equal(f.platform.sent.length, 0);
+
+    for (const [id, text, expected] of [
+      ['punctuated', 'NO_REPLY.', 'NO_REPLY.'],
+      ['longer', 'NO_REPLY is a marker', 'NO_REPLY is a marker'],
+      ['multiline', 'NO_REPLY: first\nsecond', 'NO_REPLY: first\nsecond'],
+      ['mixed-paragraphs', 'NO_REPLY: a\n\nreal reply', 'real reply'],
+      ['mixed-messages', 'separate: NO_REPLY: a|real reply', 'real reply'],
+      ['marker-between', 'First\n\nNO_REPLY: a\n\nSecond', 'First\n\nSecond'],
+    ] as const) {
+      await f.platform.emit(inbound(id, text));
+      await f.gateway.idle();
+      assert.equal(f.platform.sent.at(-1)?.text, expected);
+      assert.equal(f.gateway.admin.chat(chat)?.tasks[0]?.silent, false);
+    }
+    assert.equal(f.platform.sent.length, 6);
   },
 );
 

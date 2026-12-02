@@ -132,6 +132,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'thread/start' || method === 'thread/resume') {
     assert.ok(initialized);
     assert.equal(params.cwd, '/tmp/work');
+    assert.equal(params.config.features.sleep_tool, false);
     if (settings) {
       const expected = settings[settingsTurn];
       assert.equal(params.model, expected.model);
@@ -142,7 +143,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(params.config.model_auto_compact_token_limit, Number(process.env.TEST_CODEX_NATIVE_LIMIT ?? 400000));
     if (process.env.TEST_CODEX_TIMING) {
       const expected = JSON.parse(process.env.TEST_CODEX_TIMING);
-      assert.deepEqual(params.config.features, expected.features);
+      assert.deepEqual(params.config.features, { ...expected.features, sleep_tool: false });
       assert.equal(params.config.model_post_turn_compact_threshold_percent, expected.postTurn);
     }
     const scoped = Array.isArray(params.environments);
@@ -203,6 +204,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'thread/fork') {
     const parent = threads.get(params.threadId);
     assert.ok(parent?.scoped);
+    assert.equal(params.config.features.sleep_tool, false);
     assert.equal(parent.ephemeral, undefined);
     assert.equal(params.ephemeral, true);
     assert.equal(params.excludeTurns, true);
@@ -682,6 +684,23 @@ test('Codex recovers an answer after a silent response within the same tool roun
         text ? [{ type: 'text.final', text }] : [],
       );
     }
+  }
+});
+
+test('Codex removes silent output segments and retains the first reason', () => {
+  for (const [messages, expected] of [
+    [['NO_REPLY: first\n\nreal reply'], 'real reply'],
+    [['NO_REPLY: first', 'real reply'], 'real reply'],
+    [['NO_REPLY: first', 'NO_REPLY: second'], 'NO_REPLY: first'],
+  ] as const) {
+    const output = new TurnOutput();
+    const items = messages.map((text, index) => ({
+      id: String(index),
+      phase: 'final_answer',
+      text,
+      type: 'agentMessage',
+    }));
+    assert.equal(output.final({ items }), expected);
   }
 });
 

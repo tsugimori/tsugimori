@@ -900,6 +900,28 @@ export function noReplyReason(output: string) {
   if (match) return match[1]?.trim() ?? '';
 }
 
+/** Strip silent paragraphs and keep the first marker if the turn has no answer. */
+export function finalAgentText(output: string, previous = '') {
+  const parts = output.split(/(\r?\n(?:[ \t]*\r?\n)+)/u);
+  let firstMarker: string | undefined;
+  let reply = '';
+  let separator = '';
+  for (let index = 0; index < parts.length; index += 2) {
+    const paragraph = parts[index]!;
+    if (noReplyReason(paragraph) !== undefined) {
+      firstMarker ??= paragraph;
+    } else if (paragraph.trim()) {
+      reply += separator + paragraph;
+      separator = parts[index + 1] ?? '';
+    }
+  }
+  const text = firstMarker === undefined ? output : reply || firstMarker;
+  // A silent or empty message does not replace a previous answer or marker.
+  return previous.trim() && (!text.trim() || noReplyReason(text) !== undefined)
+    ? previous
+    : text;
+}
+
 export interface AgentCompactRequest {
   model: string;
   sandbox?: ExecScope;

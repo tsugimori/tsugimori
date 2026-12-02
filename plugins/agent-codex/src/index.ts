@@ -669,6 +669,7 @@ export class CodexAgent implements AgentConnector {
         ...(webSearch && { web_search: webSearch }),
         model_reasoning_effort: effort,
         ...compaction.config,
+        features: { ...compaction.config.features, sleep_tool: false },
         ...(scope && { project_doc_max_bytes: 0 }),
         ...(workspaceWrite && chatPermissionConfig(this.#options.workspace)),
         shell_environment_policy: {
