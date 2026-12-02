@@ -8,7 +8,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { BrowseTask } from './web-browse.ts';
 
 import { untilAborted } from './abort.ts';
-import { CurrentBrowserTabUnavailable } from './persistent-browser.ts';
+import {
+  browserSubmissionTimeoutMs,
+  CurrentBrowserTabUnavailable,
+} from './persistent-browser.ts';
 import { browserRedactor } from './web-browse.ts';
 
 type FieldName = 'password' | 'totp' | 'username';
@@ -261,7 +264,7 @@ export function browserCredentials(
   task: PersistentTask | undefined,
   caller: AbortSignal,
   authorize: () => void,
-  submissionTimeoutMs = 15_000,
+  submissionTimeoutMs = browserSubmissionTimeoutMs,
 ): BrowserCredentialContext | undefined {
   if (!task?.browser() || !task.sites().length) return;
   const operation = (signal?: AbortSignal) =>
@@ -292,10 +295,11 @@ export function browserCredentials(
       if (!browser) throw new CurrentBrowserTabUnavailable();
       const call = operation(signal);
       if (values.password) task.redactions.add(values.password);
+      const sites = task.sites();
       try {
         return await browser.useCurrent(
           task.task,
-          task.sites(),
+          sites,
           call,
           async (page, origin, site, active) => {
             authorize();
@@ -303,9 +307,10 @@ export function browserCredentials(
               throw new ToolFailure(
                 'The browser tab changed origin before credential entry',
               );
-            const result = await browser.withCredentialSubmission(
+            const result = await browser.withSubmissionWindow(
               page,
               site,
+              sites,
               active,
               () =>
                 enterLogin(
@@ -323,7 +328,7 @@ export function browserCredentials(
               url: browserRedactor(task.redactions)(page.url()),
             };
           },
-          { credentialEntry: true },
+          { noRetryOnTakeover: true },
         );
       } catch (error) {
         caller.throwIfAborted();

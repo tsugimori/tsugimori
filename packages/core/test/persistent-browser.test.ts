@@ -24,11 +24,29 @@ import {
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
 import { ToolDetails } from '../src/tool-details.ts';
+import { webActTool } from '../src/web-act.ts';
 import { browseWebPage } from '../src/web-browse.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
 const otherSite = { match: 'x.com', profile: 'main' };
+
+interface FixtureControl {
+  autocomplete?: string;
+  checked?: boolean;
+  click?(): Promise<void>;
+  connected?: boolean;
+  disabled?: boolean;
+  name: string;
+  options?: { label: string; value: string }[];
+  origin?: string;
+  pressed?: string;
+  role: string;
+  tagName: string;
+  type?: string;
+  value?: string;
+  visible?: boolean;
+}
 
 function loginInput(
   id: string,
@@ -71,6 +89,7 @@ async function fakeProfile(t: TestContext) {
     focused?: string;
     typed: string[] = [];
     pressed: string[] = [];
+    controls: Record<string, FixtureControl> = {};
     devtools?: EventEmitter;
 
     context = () => context;
@@ -130,6 +149,63 @@ async function fakeProfile(t: TestContext) {
     title = async () => 'Page title';
     url = () => this.address;
     waitForLoadState = async () => {};
+    ariaSnapshotJSON = async () =>
+      Object.entries(this.controls).map(([ref, { disabled, name, role }]) => ({
+        disabled,
+        name,
+        ref,
+        role,
+      }));
+    getByRef(ref: string) {
+      const control = this.controls[ref]!;
+      const view = { origin: control.origin ?? new URL(this.address).origin };
+      const element = {
+        get isConnected() {
+          return control.connected !== false;
+        },
+        autocomplete: control.autocomplete ?? '',
+        checked: control.checked,
+        checkVisibility: () => control.visible !== false,
+        closest: () => null,
+        getAttribute: () => null,
+        getBoundingClientRect: () => ({ width: 10, height: 10 }),
+        getRootNode: () => ({ nodeType: 9 }),
+        matches: () => control.disabled === true,
+        options: control.options?.map((option) => ({
+          ...option,
+          matches: () => false,
+        })),
+        ownerDocument: { defaultView: { ...view, top: undefined } },
+        tagName: control.tagName,
+        type: control.type,
+        value: control.value,
+      };
+      Object.assign(element.ownerDocument.defaultView, {
+        top: element.ownerDocument.defaultView,
+      });
+      return {
+        elementHandle: async () => ({
+          click: async () => control.click?.(),
+          dispose: async () => {},
+          evaluate: async (
+            fn: (node: Element, options: { origin: string }) => unknown,
+            options: { origin: string },
+          ) => fn(element as unknown as Element, options),
+          fill: async (value: string) => {
+            control.value = value;
+          },
+          press: async (key: string) => {
+            control.pressed = key;
+          },
+          selectOption: async ({ value }: { value: string }) => {
+            control.value = value;
+          },
+          setChecked: async (checked: boolean) => {
+            control.checked = checked;
+          },
+        }),
+      };
+    }
     evaluate = async () => ({
       content: this.content,
       replyLoginRequired: false,
@@ -334,6 +410,300 @@ test(
     assert.equal(ownerAccess(), false);
   },
 );
+
+function resultControls(result: unknown) {
+  return (
+    result as { controls: { name: string; ref: string; value?: string }[] }
+  ).controls;
+}
+
+function actContext(signal: AbortSignal) {
+  return {
+    chat: { adapterId: 'fake', chatId: 'room' },
+    principal: { adapterId: 'fake', userId: 'owner' },
+    signal,
+    taskId: 'test',
+  };
+}
+
+test('persistent controls are redacted, renewed, and act on their original elements', async (t) => {
+  const f = await fakeProfile(t);
+  fakeBrowserDns(t);
+  const signal = new AbortController().signal;
+  const url = 'https://threads.com/form';
+  const browseTask = {
+    browser: new TaskBrowserSession(signal),
+    downloads: new BrowserDownloads(signal),
+    persistent: {
+      browser: () => f.browser,
+      redactions: new Set(['saved-secret']),
+      sites: () => [serialSite, { ...otherSite, match: 'other.threads.com' }],
+      task: signal,
+    },
+  };
+  const act = webActTool(browseTask.persistent);
+  assert.equal(act.available?.(), false);
+  await browseWebPage(url, signal, 0, browseTask);
+  assert.equal(act.available?.(), true);
+  const tab = f.tabs[0]!;
+  let clicks = 0;
+  tab.controls = {
+    button: {
+      role: 'button',
+      name: 'Submit saved-secret',
+      tagName: 'BUTTON',
+      click: async () => {
+        clicks++;
+        assert.equal(
+          await f.request(tab, 'https://www.threads.com/save'),
+          true,
+        );
+        assert.equal(
+          await f.request(tab, 'https://other.threads.com/save'),
+          false,
+        );
+        assert.equal(
+          await f.request(tab, 'http://www.threads.com/save'),
+          false,
+        );
+      },
+    },
+    name: {
+      role: 'textbox',
+      name: 'Name',
+      tagName: 'INPUT',
+      type: 'text',
+      value: 'Alice',
+    },
+    password: {
+      role: 'textbox',
+      name: 'Password',
+      tagName: 'INPUT',
+      type: 'password',
+      value: 'fixture-password',
+    },
+    otp: {
+      role: 'textbox',
+      name: 'One-time code',
+      tagName: 'INPUT',
+      type: 'text',
+      autocomplete: 'section-login one-time-code',
+      value: '531689',
+    },
+    select: {
+      role: 'combobox',
+      name: 'Country',
+      tagName: 'SELECT',
+      options: [{ label: 'Taiwan', value: 'TW' }],
+    },
+    check: {
+      role: 'checkbox',
+      name: 'Remember me',
+      tagName: 'INPUT',
+      type: 'checkbox',
+      checked: false,
+    },
+    hidden: {
+      role: 'button',
+      name: 'Hidden',
+      tagName: 'BUTTON',
+      visible: false,
+    },
+    disabled: {
+      role: 'button',
+      name: 'Disabled',
+      tagName: 'BUTTON',
+      disabled: true,
+    },
+    foreign: {
+      role: 'button',
+      name: 'Foreign',
+      tagName: 'BUTTON',
+      origin: 'https://foreign.test',
+    },
+  };
+  const read = () => browseWebPage(url, signal, 0, browseTask);
+  let result: unknown = await read();
+  const control = (name: string) =>
+    resultControls(result).find(
+      ({ name: wrapped }) => JSON.parse(wrapped).content === name,
+    )!;
+  assert.deepEqual(
+    resultControls(result).map(({ name }) => JSON.parse(name)),
+    [
+      'Submit [redacted]',
+      'Name',
+      'Password',
+      'One-time code',
+      'Country',
+      'Remember me',
+    ].map((content) => ({
+      source: 'external',
+      trust: 'untrusted',
+      content,
+    })),
+  );
+  assert.equal(JSON.parse(control('Name').value!).content, 'Alice');
+  assert.doesNotMatch(
+    JSON.stringify(result),
+    /fixture-password|531689|saved-secret/u,
+  );
+  const invoke = (ref: string, action: string, value?: string) =>
+    act.run(
+      { ref, action, ...(value !== undefined && { value }) },
+      actContext(signal),
+    );
+  const stale = {
+    message: 'The control is no longer on the page. Read the page again.',
+  };
+  const before = control('Submit [redacted]').ref;
+  result = await read();
+  await assert.rejects(invoke(before, 'click'), stale);
+  result = await read();
+  for (const name of ['Password', 'One-time code']) {
+    await assert.rejects(invoke(control(name).ref, 'fill', 'example'), {
+      message: 'Use web.login for credentials',
+    });
+    result = await read();
+  }
+  const ref = control('Submit [redacted]').ref;
+  assert.equal(await f.request(tab, 'https://threads.com/save'), false);
+  result = await invoke(ref, 'click');
+  assert.equal((result as { done: boolean }).done, true);
+  assert.equal(clicks, 1);
+  assert.equal(await f.request(tab, 'https://threads.com/save'), false);
+  assert.notEqual(control('Submit [redacted]').ref, ref);
+  result = await invoke(control('Name').ref, 'fill', 'New name');
+  assert.equal(tab.controls.name!.value, 'New name');
+  result = await invoke(control('Country').ref, 'select', 'Taiwan');
+  assert.equal(tab.controls.select!.value, 'TW');
+  result = await invoke(control('Remember me').ref, 'check');
+  assert.equal(tab.controls.check!.checked, true);
+  result = await invoke(control('Remember me').ref, 'uncheck');
+  assert.equal(tab.controls.check!.checked, false);
+  result = await invoke(control('Name').ref, 'press', 'Enter');
+  assert.equal(tab.controls.name!.pressed, 'Enter');
+  tab.controls.name!.connected = false;
+  await assert.rejects(invoke(control('Name').ref, 'click'), stale);
+  tab.navigate('https://unconfigured.test/');
+  await assert.rejects(invoke(ref, 'click'), {
+    message: 'The current tab must be on a configured HTTPS browser site',
+  });
+});
+
+test('owner takeover interrupts an act without replaying it', async (t) => {
+  const f = await fakeProfile(t);
+  fakeBrowserDns(t);
+  const signal = new AbortController().signal;
+  const url = 'https://threads.com/';
+  const browseTask = {
+    browser: new TaskBrowserSession(signal),
+    downloads: new BrowserDownloads(signal),
+    persistent: {
+      browser: () => f.browser,
+      redactions: new Set<string>(),
+      sites: () => [serialSite],
+      task: signal,
+    },
+  };
+  await browseWebPage(url, signal, 0, browseTask);
+  const tab = f.tabs[0]!;
+  const clicked = Promise.withResolvers<void>();
+  const releaseClick = Promise.withResolvers<void>();
+  let clicks = 0;
+  tab.controls.button = {
+    role: 'button',
+    name: 'Continue',
+    tagName: 'BUTTON',
+    click: async () => {
+      clicks++;
+      clicked.resolve();
+      await releaseClick.promise;
+    },
+  };
+  const [control] = resultControls(
+    await browseWebPage(url, signal, 0, browseTask),
+  );
+  const run = webActTool(browseTask.persistent).run(
+    { ref: control!.ref, action: 'click' },
+    actContext(signal),
+  );
+  const failed = assert.rejects(run, {
+    message:
+      'The owner took over the browser during sign-in. Check the page and call again.',
+  });
+  await clicked.promise;
+  await writeFile(f.lock, '');
+  assert.equal(f.ownerAccess(), true);
+  await failed;
+  await rm(f.lock);
+  assert.equal(f.ownerAccess(), false);
+  releaseClick.resolve();
+  assert.equal(await f.request(tab, 'https://threads.com/save'), false);
+  assert.equal(f.browser.hasTab(signal), true);
+  assert.equal(clicks, 1);
+});
+
+test('a parked tab resumes in the same conversation without navigating and expires', async (t) => {
+  const f = await fakeProfile(t);
+  fakeBrowserDns(t);
+  const task = (conversation: string) => {
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    const redactions = new Set<string>();
+    f.browser.registerTask(signal, conversation, redactions);
+    return {
+      browser: new TaskBrowserSession(signal),
+      downloads: new BrowserDownloads(signal),
+      lifetime,
+      persistent: {
+        browser: () => f.browser,
+        redactions,
+        sites: () => [otherSite],
+        task: signal,
+      },
+    };
+  };
+  const initial = task('room/topic');
+  initial.persistent.redactions.add('a-secret');
+  const url = 'https://x.com/settings';
+  await browseWebPage(url, initial.lifetime.signal, 0, initial);
+  initial.lifetime.abort();
+  await f.browser.closeTask(initial.lifetime.signal);
+  const [parked] = f.tabs;
+  assert.equal(parked!.closed, false);
+  const different = task('room/another-topic');
+  assert.equal(f.browser.hasTab(different.lifetime.signal), false);
+  await browseWebPage(
+    'https://x.com/different',
+    different.lifetime.signal,
+    0,
+    different,
+  );
+  assert.equal(f.tabs.length, 2);
+  const next = task('room/topic');
+  assert.equal(f.browser.hasTab(next.lifetime.signal), true);
+  const resumed = await browseWebPage(
+    'https://x.com/requested',
+    next.lifetime.signal,
+    0,
+    next,
+  );
+  assert.equal(resumed.url, url);
+  assert.deepEqual(parked!.navigations, [url]);
+  assert.deepEqual([...next.persistent.redactions], ['a-secret']);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  next.lifetime.abort();
+  await f.browser.closeTask(next.lifetime.signal);
+  t.mock.timers.tick(30 * 60_000 - 1);
+  assert.equal(parked!.closed, false);
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  t.mock.timers.reset();
+  syncBuiltinESMExports();
+  assert.equal(parked!.closed, true);
+  assert.equal(f.browser.hasTab(task('room/topic').lifetime.signal), false);
+});
 
 test(
   'a read deadline under the owner lock leaves the task tab available for the next call',

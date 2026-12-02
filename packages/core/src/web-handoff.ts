@@ -23,10 +23,14 @@ export function webHandoffTool({
   if (!controlUrl()) return;
   return {
     available: () =>
-      Boolean(controlUrl() && persistent.browser()?.hasTab(persistent.task)),
+      Boolean(
+        controlUrl() &&
+        persistent.sites().length &&
+        persistent.browser()?.hasTab(persistent.task),
+      ),
     name: webHandoffToolName,
     description:
-      "Ask the owner to take control of this task's open persistent browser tab for a step you cannot do (CAPTCHA, 2FA code, or consent you must not give), then wait until they hand it back. Requires a persistent browser tab opened by web.browse.",
+      'Ask the owner to take control of the current persistent browser tab for a step you cannot do, such as a CAPTCHA or a code you do not have, then wait until they hand it back.',
     schema: {
       type: 'object',
       properties: {
@@ -46,7 +50,7 @@ export function webHandoffTool({
       if (!reason || [...reason].length > 200)
         throw new ToolFailure('The reason must be 1–200 characters');
       const browser = persistent.browser();
-      if (!browser?.hasTab(persistent.task))
+      if (!persistent.sites().length || !browser?.hasTab(persistent.task))
         throw new CurrentBrowserTabUnavailable();
       const prefix =
         locale() === 'zh-TW'

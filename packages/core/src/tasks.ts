@@ -101,6 +101,7 @@ import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
 import { canTrigger } from './trigger.ts';
+import { webActTool } from './web-act.ts';
 import { browserRedactor, webBrowseTool } from './web-browse.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
@@ -1256,9 +1257,10 @@ export class Tasks {
       const web = work.web;
       work.web = undefined;
       if (web) {
+        const persistent = web.persistent?.browser();
         web.lifetime.abort();
         await web.browser.close();
-        await web.persistent?.browser()?.closeTask(web.signal);
+        await persistent?.closeTask(web.signal);
         await web.downloads.close().catch(cleanupFailed);
       }
       if (!work.rerunRequested) work.supplements.closeContext();
@@ -1592,13 +1594,24 @@ export class Tasks {
     if (webFetch && work && !work.web) {
       const lifetime = new AbortController();
       const scope = AbortSignal.any([work.abort.signal, lifetime.signal]);
+      const target = scheduled?.target ?? work.input.message;
+      const conversation = JSON.stringify([
+        adapter.id,
+        target.chatId,
+        target.threadId,
+      ]);
+      const redactions = new Set<string>();
       work.web = {
         browser: new TaskBrowserSession(scope),
         downloads: new BrowserDownloads(scope),
         lifetime,
         persistent: {
-          browser: () => this.#deps.persistentBrowser(),
-          redactions: new Set(),
+          browser: () => {
+            const browser = this.#deps.persistentBrowser();
+            browser?.registerTask(scope, conversation, redactions);
+            return browser;
+          },
+          redactions,
           sites: () => this.#deps.runtime.config.browser?.sites ?? [],
           task: scope,
         },
@@ -1606,6 +1619,12 @@ export class Tasks {
       };
     }
     const web = work?.web;
+    const persistentConfigured =
+      webFetch &&
+      Boolean(
+        this.#deps.persistentBrowser() &&
+        this.#deps.runtime.config.browser?.sites.length,
+      );
     const handoff =
       webFetch &&
       sendAllowed &&
@@ -1623,13 +1642,7 @@ export class Tasks {
             browserRedactor(web.persistent?.redactions)(text),
           ),
       });
-    const pluginTools = await this.#deps.createTools(
-      webFetch &&
-        Boolean(
-          this.#deps.persistentBrowser() &&
-          this.#deps.runtime.config.browser?.sites.length,
-        ),
-    );
+    const pluginTools = await this.#deps.createTools(persistentConfigured);
     const memorySource =
       work &&
       message &&
@@ -1710,6 +1723,9 @@ export class Tasks {
         ? [
             webFetchTool,
             webBrowseTool(web, handoff || undefined),
+            ...(persistentConfigured && web?.persistent
+              ? [webActTool(web.persistent)]
+              : []),
             ...(handoff ? [handoff] : []),
             webDownloadTool({
               imageLimits,
@@ -2606,8 +2622,11 @@ export class Tasks {
           trace,
           hooks,
           toolDetails: this.#deps.toolDetails,
-          redactBrowserText: (text) =>
-            browserRedactor(work.web?.persistent?.redactions)(text),
+          redactBrowserText: (text) => {
+            const persistent = work.web?.persistent;
+            persistent?.browser();
+            return browserRedactor(persistent?.redactions)(text);
+          },
           recorder,
           onInvoke: onSideEffect,
           onResult(result) {

@@ -5,6 +5,8 @@ import type { Store, ToolCallRecord } from '@tsugimori/storage';
 import {
   isGatewayWebReader,
   splitToolResult,
+  webActToolName,
+  webBrowseToolName,
   webHandoffToolName,
 } from '@tsugimori/plugin-sdk';
 
@@ -62,14 +64,23 @@ function redactToolUrls(args: unknown) {
 }
 
 function recordedResult(name: string, value: unknown, imagesOnly = false) {
-  if (name === webHandoffToolName) return;
+  if (name === webHandoffToolName || name === webActToolName) return;
   const { result, images } = splitToolResult(value);
   if (imagesOnly && !images.length) return;
+  const browseResult =
+    name === webBrowseToolName &&
+    result &&
+    typeof result === 'object' &&
+    'controls' in result
+      ? Object.fromEntries(
+          Object.entries(result).filter(([key]) => key !== 'controls'),
+        )
+      : result;
   const normal =
     (isGatewayWebReader(name) || name === 'web.login') &&
     !(result instanceof Error)
-      ? redactToolUrls(result)
-      : result;
+      ? redactToolUrls(browseResult)
+      : browseResult;
   return images.length
     ? {
         imageCount: images.length,
@@ -240,6 +251,17 @@ export class ToolDetails {
         if (typeof reason !== 'string') return null;
         const text = reason.trim();
         return format.field({ reason: redactBrowserText?.(text) ?? text });
+      }
+      if (name === webActToolName) {
+        if (!args || typeof args !== 'object') return null;
+        const { action, ref, value } = args as Record<string, unknown>;
+        return format.field({
+          ...(typeof ref === 'string' && { ref }),
+          ...(typeof action === 'string' && { action }),
+          ...(typeof value === 'string' && {
+            value: redactBrowserText?.(value) ?? value,
+          }),
+        });
       }
       return format.field(
         name === 'send.image' ||

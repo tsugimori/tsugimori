@@ -782,6 +782,7 @@ export interface AgentWebPolicy {
 
 export const webFetchToolName = 'web.fetch';
 export const webBrowseToolName = 'web.browse';
+export const webActToolName = 'web.act';
 export const webDownloadToolName = 'web.download';
 export const webHandoffToolName = 'web.handoff';
 export const webHandoffTimeoutMs = 15 * 60_000;
@@ -790,6 +791,7 @@ export function isGatewayWebReader(name: string) {
   return (
     name === webFetchToolName ||
     name === webBrowseToolName ||
+    name === webActToolName ||
     name === webDownloadToolName ||
     name === webHandoffToolName
   );

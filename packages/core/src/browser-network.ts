@@ -10,8 +10,8 @@ import { parsePublicWebUrl, resolvePublicWebAddress } from './public-web.ts';
 export const browserPageKind = 'Browser page';
 const maxNetworkBytes = 64 * 1024 * 1024;
 
-export interface CredentialSubmission {
-  match: string;
+export interface BrowserSubmission {
+  allows(url: URL): boolean;
   signal: AbortSignal;
 }
 
@@ -23,7 +23,7 @@ export function matchesBrowserDomain(hostname: string, domain: string) {
 export async function routeBrowserRead(
   route: Route,
   signal: AbortSignal,
-  submission?: CredentialSubmission,
+  submission?: BrowserSubmission,
 ) {
   const request = route.request();
   try {
@@ -33,9 +33,7 @@ export async function routeBrowserRead(
     if (
       method !== 'GET' &&
       method !== 'HEAD' &&
-      (!post ||
-        url.protocol !== 'https:' ||
-        !matchesBrowserDomain(url.hostname, post.match))
+      (!post || url.protocol !== 'https:' || !post.allows(url))
     ) {
       await route.abort();
       return;
@@ -44,6 +42,7 @@ export async function routeBrowserRead(
       ? AbortSignal.any([signal, post.signal])
       : signal;
     await resolvePublicWebAddress(url, browserPageKind, requestSignal);
+    requestSignal.throwIfAborted();
   } catch {
     await route.abort().catch(() => {});
     return;

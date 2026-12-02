@@ -6,7 +6,7 @@ import { lstatSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { CredentialSubmission } from './browser-network.ts';
+import type { BrowserSubmission } from './browser-network.ts';
 
 import { untilAborted } from './abort.ts';
 import {
@@ -50,6 +50,8 @@ const displaySize = { width: 1920, height: 1080 };
 
 const signInInterrupted =
   'The owner took over the browser during sign-in. Check the page and call again.';
+const parkedTabMs = 30 * 60_000;
+export const browserSubmissionTimeoutMs = 15_000;
 
 interface HeadedBrowser {
   context: BrowserContext;
@@ -61,7 +63,7 @@ async function launchHeadedBrowser(
   display: string,
   signal: AbortSignal,
   ownerAccess: () => boolean,
-  credentialSubmission: (request: Request) => CredentialSubmission | undefined,
+  submission: (request: Request) => BrowserSubmission | undefined,
 ): Promise<HeadedBrowser> {
   const profile = join(directory, 'profile');
   await mkdir(profile, { recursive: true, mode: 0o700 });
@@ -113,11 +115,7 @@ async function launchHeadedBrowser(
     await context.route('**/*', (route) =>
       ownerAccess()
         ? route.continue().catch(() => {})
-        : routeBrowserRead(
-            route,
-            signal,
-            credentialSubmission(route.request()),
-          ),
+        : routeBrowserRead(route, signal, submission(route.request())),
     );
     await context.routeWebSocket('**/*', (socket) => {
       if (ownerAccess()) socket.connectToServer();
@@ -135,13 +133,25 @@ async function launchHeadedBrowser(
   }
 }
 
-interface TaskTab {
-  active: boolean;
+interface BrowserTab {
   closing?: Promise<void>;
   current?: Page;
-  done?: Promise<void>;
   page?: Promise<Page>;
+}
+
+interface TaskTab {
+  active: boolean;
+  browserTab: BrowserTab;
+  conversation?: string;
+  done?: Promise<void>;
+  redactions?: Set<string>;
   stop(): void;
+}
+
+interface ParkedTab {
+  browserTab: BrowserTab;
+  expiry: NodeJS.Timeout;
+  redactions?: Set<string>;
 }
 
 export class PersistentBrowser {
@@ -151,8 +161,9 @@ export class PersistentBrowser {
   readonly #controller = new AbortController();
   readonly #lockFile: string;
   readonly #lockWatcher: NodeJS.Timeout;
-  readonly #submissions = new WeakMap<Page, CredentialSubmission>();
+  readonly #submissions = new WeakMap<Page, BrowserSubmission>();
   readonly #tasks = new Map<AbortSignal, TaskTab>();
+  readonly #parked = new Map<string, ParkedTab>();
   readonly #leases = new Map<string, AbortSignal>();
   #changed = Promise.withResolvers<void>();
   #handoffActive = false;
@@ -228,7 +239,7 @@ export class PersistentBrowser {
     this.#notify();
   };
 
-  #openPage(tab: TaskTab, context: BrowserContext) {
+  #openPage(tab: BrowserTab, context: BrowserContext) {
     const forget = () => {
       if (tab.page === opening) {
         tab.page = undefined;
@@ -253,7 +264,7 @@ export class PersistentBrowser {
     return opening;
   }
 
-  #closePage(tab: TaskTab) {
+  #closePage(tab: BrowserTab) {
     if (tab.page) {
       const page = tab.page;
       tab.page = undefined;
@@ -261,6 +272,41 @@ export class PersistentBrowser {
       tab.closing = page.then((page) => page.close()).catch(() => {});
     }
     return tab.closing;
+  }
+
+  #taskTab(task: AbortSignal) {
+    let tab = this.#tasks.get(task);
+    if (!tab) {
+      const stop = () => void this.closeTask(task);
+      tab = { active: false, browserTab: {}, stop };
+      this.#tasks.set(task, tab);
+      task.addEventListener('abort', stop, { once: true });
+    }
+    return tab;
+  }
+
+  registerTask(
+    task: AbortSignal,
+    conversation: string,
+    redactions: Set<string>,
+  ) {
+    if (task.aborted || this.#controller.signal.aborted) return;
+    const tab = this.#taskTab(task);
+    tab.conversation = conversation;
+    tab.redactions = redactions;
+    for (const secret of this.#parked.get(conversation)?.redactions ?? [])
+      redactions.add(secret);
+  }
+
+  #adopt(tab: TaskTab) {
+    if (tab.conversation === undefined || tab.browserTab.page) return false;
+    const parked = this.#parked.get(tab.conversation);
+    if (!parked?.browserTab.current) return false;
+    clearTimeout(parked.expiry);
+    this.#parked.delete(tab.conversation);
+    tab.browserTab = parked.browserTab;
+    for (const secret of parked.redactions ?? []) tab.redactions?.add(secret);
+    return true;
   }
 
   use<T>(
@@ -271,9 +317,11 @@ export class PersistentBrowser {
       page: Page,
       errors: HeadedBrowser['errors'],
       signal: AbortSignal,
+      adopted: boolean,
     ) => Promise<T>,
+    resumeSite?: (page: Page) => BrowserSite | undefined,
   ) {
-    return this.#use(task, site, signal, read);
+    return this.#use(task, site, signal, read, { resumeSite });
   }
 
   useCurrent<T>(
@@ -286,7 +334,7 @@ export class PersistentBrowser {
       site: BrowserSite,
       operation: AbortSignal,
     ) => Promise<T>,
-    options?: { credentialEntry: boolean },
+    options?: { noRetryOnTakeover: boolean },
   ) {
     const findSite = (page: Page | undefined) => {
       if (!page) throw new CurrentBrowserTabUnavailable();
@@ -306,12 +354,18 @@ export class PersistentBrowser {
         const site = findSite(page);
         return read(page, new URL(page.url()).origin, site, operation);
       },
-      options?.credentialEntry,
+      options,
     );
   }
 
   hasTab(task: AbortSignal) {
-    return Boolean(this.#tasks.get(task)?.current && !task.aborted);
+    if (task.aborted || this.#controller.signal.aborted) return false;
+    const tab = this.#tasks.get(task);
+    return Boolean(
+      tab?.browserTab.current ||
+      (tab?.conversation !== undefined &&
+        this.#parked.get(tab.conversation)?.browserTab.current),
+    );
   }
 
   async handoff(
@@ -331,7 +385,8 @@ export class PersistentBrowser {
         await untilAborted(wait, () => changed);
       }
       wait.throwIfAborted();
-      const page = tab?.current;
+      if (tab) this.#adopt(tab);
+      const page = tab?.browserTab.current;
       if (!tab || !page) throw new CurrentBrowserTabUnavailable();
       this.#handoffActive = true;
       tab.active = true;
@@ -348,14 +403,14 @@ export class PersistentBrowser {
           await untilAborted(wait, () => changed);
         }
         try {
-          if (tab.current === page) {
+          if (tab.browserTab.current === page) {
             const title = await untilAborted(wait, () => page.title());
-            if (tab.current === page)
+            if (tab.browserTab.current === page)
               return { returned: true, url: page.url(), title };
           }
         } catch (error) {
           wait.throwIfAborted();
-          if (tab.current === page) throw error;
+          if (tab.browserTab.current === page) throw error;
         }
         return { returned: true, tabClosed: true };
       } finally {
@@ -375,22 +430,23 @@ export class PersistentBrowser {
     }
   }
 
-  async withCredentialSubmission<T>(
+  async withSubmissionWindow<T>(
     page: Page,
     site: BrowserSite,
+    sites: readonly BrowserSite[],
     signal: AbortSignal,
-    fill: () => Promise<T>,
+    run: () => Promise<T>,
   ) {
     this.#refreshOwner();
     signal.throwIfAborted();
     const window = new AbortController();
     const submission = {
-      match: site.match,
+      allows: (url: URL) => browserSiteFor(url, sites)?.match === site.match,
       signal: AbortSignal.any([signal, window.signal]),
     };
     this.#submissions.set(page, submission);
     try {
-      return await fill();
+      return await run();
     } finally {
       window.abort();
       if (this.#submissions.get(page) === submission)
@@ -406,19 +462,19 @@ export class PersistentBrowser {
       page: Page,
       errors: HeadedBrowser['errors'],
       signal: AbortSignal,
+      adopted: boolean,
     ) => Promise<T>,
-    credentialEntry = false,
+    options?: {
+      noRetryOnTakeover?: boolean;
+      resumeSite?: (page: Page) => BrowserSite | undefined;
+    },
   ): Promise<T> {
     const call = AbortSignal.any([task, signal, this.#controller.signal]);
     call.throwIfAborted();
-    let tab = this.#tasks.get(task);
-    if (!tab) {
-      if (typeof requestedSite === 'function') requestedSite(undefined);
-      const stop = () => void this.closeTask(task);
-      tab = { active: false, stop };
-      this.#tasks.set(task, tab);
-      task.addEventListener('abort', stop, { once: true });
-    }
+    if (!this.#tasks.has(task) && typeof requestedSite === 'function')
+      requestedSite(undefined);
+    const tab = this.#taskTab(task);
+    let adopted = false;
     for (;;) {
       this.#refreshOwner();
       const owner = this.#owner.signal;
@@ -430,10 +486,19 @@ export class PersistentBrowser {
           await untilAborted(call, () => changed);
           continue;
         }
+        // Check the parked page's lease before taking it out of the pool.
+        const parked =
+          !tab.browserTab.page && tab.conversation !== undefined
+            ? this.#parked.get(tab.conversation)?.browserTab.current
+            : undefined;
+        const current = tab.browserTab.current ?? parked;
         const site =
           typeof requestedSite === 'function'
-            ? requestedSite(tab.current)
-            : requestedSite;
+            ? requestedSite(current)
+            : ((adopted || parked) &&
+                current &&
+                options?.resumeSite?.(current)) ||
+              requestedSite;
         const lease = site.concurrent === false ? site.match : undefined;
         const holder = lease && this.#leases.get(lease);
         if (holder && holder !== task) {
@@ -441,11 +506,13 @@ export class PersistentBrowser {
           await untilAborted(call, () => changed);
           continue;
         }
+        adopted ||= this.#adopt(tab);
+        const browserTab = tab.browserTab;
         tab.active = true;
         if (lease) this.#leases.set(lease, task);
         const operation = AbortSignal.any([call, owner]);
         try {
-          await untilAborted(operation, async () => tab.closing);
+          await untilAborted(operation, async () => browserTab.closing);
           const { context, errors } = await untilAborted(operation, () =>
             this.start(),
           );
@@ -453,28 +520,35 @@ export class PersistentBrowser {
           this.#refreshOwner();
           const page = await untilAborted(operation, async () => {
             if (typeof requestedSite === 'function') {
-              if (!tab.current) throw new CurrentBrowserTabUnavailable();
-              return tab.current;
+              if (!browserTab.current) throw new CurrentBrowserTabUnavailable();
+              return browserTab.current;
             }
-            return (tab.page ??= this.#openPage(tab, context));
+            if (!browserTab.page) adopted = false;
+            return (browserTab.page ??= this.#openPage(browserTab, context));
           });
           this.#refreshOwner();
           const result = await untilAborted(operation, () => {
             reading = true;
-            return read(page, errors, operation);
+            return read(page, errors, operation, adopted);
           });
           this.#refreshOwner();
           operation.throwIfAborted();
           return result;
         } finally {
           this.#refreshOwner();
-          if (call.aborted && !owner.aborted) void this.#closePage(tab);
+          if (call.aborted && !task.aborted && !owner.aborted)
+            void this.#closePage(browserTab);
           tab.active = false;
           this.#notify();
         }
       } catch (error) {
         this.#refreshOwner();
-        if (owner.aborted && reading && credentialEntry && !task.aborted)
+        if (
+          owner.aborted &&
+          reading &&
+          options?.noRetryOnTakeover &&
+          !task.aborted
+        )
           throw new ToolFailure(signInInterrupted);
         if (owner.aborted && !call.aborted) continue;
         if (
@@ -492,22 +566,44 @@ export class PersistentBrowser {
   closeTask(task: AbortSignal) {
     const tab = this.#tasks.get(task);
     if (!tab) return;
+    if (tab.done) return tab.done;
     task.removeEventListener('abort', tab.stop);
-    return (tab.done ??= Promise.resolve(this.#closePage(tab)).then(() => {
-      this.#tasks.delete(task);
-      for (const [site, holder] of this.#leases)
-        if (holder === task) this.#leases.delete(site);
-      this.#notify();
-    }));
+    for (const [site, holder] of this.#leases)
+      if (holder === task) this.#leases.delete(site);
+    const { browserTab, conversation, redactions } = tab;
+    if (
+      conversation !== undefined &&
+      browserTab.current &&
+      !this.#controller.signal.aborted
+    ) {
+      const previous = this.#parked.get(conversation);
+      if (previous) clearTimeout(previous.expiry);
+      const expiry = setTimeout(() => {
+        this.#parked.delete(conversation);
+        void this.#closePage(browserTab);
+      }, parkedTabMs).unref();
+      this.#parked.set(conversation, { browserTab, expiry, redactions });
+      tab.done = Promise.resolve(
+        previous && this.#closePage(previous.browserTab),
+      );
+    } else {
+      tab.done = Promise.resolve(this.#closePage(browserTab));
+    }
+    this.#notify();
+    return (tab.done = tab.done.finally(() => this.#tasks.delete(task)));
   }
 
   async close() {
     clearInterval(this.#lockWatcher);
     this.#controller.abort();
+    const parked = [...this.#parked.values()];
+    this.#parked.clear();
+    for (const { expiry } of parked) clearTimeout(expiry);
     const browser = await this.#ready?.catch(() => undefined);
     await browser?.context.close().catch(() => {});
-    await Promise.all(
-      [...this.#tasks.keys()].map((task) => this.closeTask(task)),
-    );
+    await Promise.all([
+      ...[...this.#tasks.keys()].map((task) => this.closeTask(task)),
+      ...parked.map(({ browserTab }) => this.#closePage(browserTab)),
+    ]);
   }
 }

@@ -8509,6 +8509,160 @@ test('web.download returns prepared PNGs and records image metadata without the 
   assert.ok(!diagnostics.includes('private-value'));
 });
 
+test('web.act uses the previous turn’s tab and records redacted arguments', async (t) => {
+  const url = 'https://example.test/recovery';
+  const secret = 'fixture-browser-value';
+  const lookup = t.mock.method(dns, 'lookup', async () => [
+    { address: '1.1.1.1', family: 4 },
+  ]);
+  syncBuiltinESMExports();
+  t.after(() => {
+    lookup.mock.restore();
+    syncBuiltinESMExports();
+  });
+  let address = '';
+  let entered = '';
+  let opens = 0;
+  let navigations = 0;
+  let ref = '';
+  const page = Object.assign(new EventEmitter(), {
+    ariaSnapshotJSON: async () => [
+      { role: 'textbox', name: 'Recovery note', ref: 'e1' },
+    ],
+    close: async () => {
+      page.emit('close');
+    },
+    evaluate: async () => ({
+      content: 'Account recovery',
+      scripts: [],
+      title: '',
+      truncated: false,
+    }),
+    getByRef: () => ({
+      elementHandle: async () => ({
+        dispose: async () => {},
+        evaluate: async () => ({ order: [], text: true, value: entered }),
+        fill: async (value: string) => {
+          entered = value;
+        },
+      }),
+    }),
+    goto: async (url: string) => {
+      navigations++;
+      address = url;
+      return { status: () => 200 };
+    },
+    title: async () => 'Account recovery',
+    url: () => address,
+    waitForLoadState: async () => {},
+  });
+  t.mock.method(PersistentBrowser.prototype, 'start', async () => ({
+    context: {
+      newPage: async () => {
+        opens++;
+        return page;
+      },
+    },
+  }));
+  let turn = 0;
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const act = request.tools.find(({ name }) => name === 'web.act')!;
+      assert.equal(
+        request.tools.some(({ name }) => name === 'web.handoff'),
+        false,
+      );
+      if (turn++ === 0) {
+        assert.equal(act.available?.(), false);
+        await request.tools
+          .find(({ name }) => name === 'fixture.redact')!
+          .run({});
+        const result = (await request.tools
+          .find(({ name }) => name === 'web.browse')!
+          .run({ url, wait: 0 })) as { controls: { ref: string }[] };
+        ref = result.controls[0]!.ref;
+        assert.equal(act.available?.(), true);
+        yield {
+          type: 'text.final',
+          text: 'What recovery note should I enter?',
+        };
+      } else if (turn === 2) {
+        assert.equal(act.available?.(), false);
+        yield { type: 'text.final', text: 'This is another topic.' };
+      } else {
+        assert.equal(act.available?.(), true);
+        const result = (await act.run({
+          ref,
+          action: 'fill',
+          value: secret,
+        })) as {
+          done: boolean;
+          url: string;
+        };
+        assert.equal(result.done, true);
+        assert.equal(result.url, url);
+        assert.doesNotMatch(JSON.stringify(result), /fixture-browser-value/u);
+        yield { type: 'text.final', text: 'I entered the note.' };
+      }
+    },
+    true,
+    {
+      browser: {
+        display: ':99',
+        sites: [{ match: 'example.test', profile: 'main' }],
+      },
+      plugins: [
+        {
+          name: 'fixture',
+          tools: [
+            {
+              name: 'fixture.redact',
+              description: 'Register a test value for browser redaction',
+              schema: { type: 'object' },
+              async run(_args, { browser }) {
+                assert.ok(browser);
+                browser.redact([secret]);
+                return {};
+              },
+            },
+          ],
+        },
+      ],
+    },
+  );
+  await f.platform.emit(
+    inbound('question', 'Check recovery', { threadId: '7' }),
+  );
+  await f.gateway.idle();
+  await f.platform.emit(inbound('other', 'Check tools', { threadId: '8' }));
+  await f.gateway.idle();
+  await f.platform.emit(inbound('answer', 'Enter the note', { threadId: '7' }));
+  await f.gateway.idle();
+  assert.equal(opens, 1);
+  assert.equal(navigations, 1);
+  assert.equal(entered, secret);
+  assert.deepEqual(
+    f.platform.sent.map(({ text, threadId }) => [text, threadId]),
+    [
+      ['What recovery note should I enter?', '7'],
+      ['This is another topic.', '8'],
+      ['I entered the note.', '7'],
+    ],
+  );
+  const tasks = f.store.listChatTasks({ adapterId, chatId: 'room_7' });
+  const call = f.store
+    .taskToolCalls(tasks.map(({ id }) => id))
+    .find(({ name }) => name === 'web.act');
+  assert.equal(call?.status, 'ok');
+  assert.deepEqual(JSON.parse(call.args!), {
+    ref,
+    action: 'fill',
+    value: '[redacted]',
+  });
+  assert.equal(call.result, null);
+});
+
 test(
   'web.handoff sends one localized plain reply and records only the redacted reason',
   { timeout: 5_000 },
@@ -8531,6 +8685,7 @@ test(
         let address = '';
         let front = false;
         const page = Object.assign(new EventEmitter(), {
+          ariaSnapshotJSON: async () => [],
           bringToFront: async () => {
             front = true;
           },

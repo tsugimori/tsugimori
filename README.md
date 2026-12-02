@@ -146,19 +146,23 @@ Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anony
 }
 ```
 
-Each `match` is a domain name that covers the domain and its subdomains. The most specific match wins. All entries share one named profile, and `web.browse` reports the profile name or `anonymous` in `identity`. Each task reuses its own tab for matching calls and closes it at task end. `concurrent` defaults to `true`. Set it to `false` to hold that site for one task at a time until the task ends.
+Each `match` is a domain name that covers the domain and its subdomains. The most specific match wins. All entries share one named profile, and `web.browse` reports the profile name or `anonymous` in `identity`. When a task ends, its persistent tab stays open for 30 minutes. The next task to use the persistent browser from the same chat and thread adopts that tab at its current page. A newer parked tab replaces the previous one for that conversation. `concurrent` defaults to `true`. Set it to `false` to hold that site for one task at a time until the task ends.
+
+On a configured site, `web.browse` returns up to 60 visible, enabled `controls` in page order, including controls in same-origin frames. Each control has a short `ref`, an accessible name, and relevant state such as its value, whether it is checked, or its select options. Control text is wrapped as untrusted page content, and password and one-time-code values are omitted.
+
+Use `web.act` on the current configured HTTPS page to click, fill, select, check, uncheck, or press a key using a control ref from `web.browse` or `web.act`. The next read or action replaces the refs. When a page asks for a decision the user has not made, describe the options in chat and ask the user first. This applies to consent, account recovery and security prompts, purchases, sending messages, deleting items, and changing settings. Act after the user replies. Use `web.login` to enter passwords and one-time codes.
 
 The browser stores its profile in `runtime/browser/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). The read-only viewer shows the display without creating `runtime/browser/owner.lock`. Configure the control viewer's connect and disconnect hooks (for example Selkies `--run-after-connect` and `--run-after-disconnect`) to create that file when the owner connects and remove it on disconnect. If multiple connections are possible, keep the file until the last one disconnects. While the owner holds the lock, the browser accepts downloads, so Chrome Web Store extensions install. The gateway cancels downloads that start while the lock is absent.
 
-The gateway keeps task tabs open while the owner has control. Interrupted reads wait for release and resume on the same tab within their original deadline. If the owner keeps control past the 40-second deadline, `web.browse` reports that the browser is in use and the next call can reuse the tab. An interrupted sign-in stops so the agent can check the page before trying again.
+The gateway keeps task tabs open while the owner has control. Interrupted reads wait for release and resume on the same tab within their original deadline. If the owner keeps control past the 40-second deadline, `web.browse` reports that the browser is in use and the next call can reuse the tab. An interrupted sign-in or action stops so the agent can check the page before trying again.
 
-Set `controlUrl` to the control viewer's HTTPS URL to enable `web.handoff` for tasks with an open persistent tab. The tool brings the tab to the front and sends the reason and viewer link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA, a 2FA code, or consent that requires the owner. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
+Set `controlUrl` to the control viewer's HTTPS URL to enable `web.handoff` for tasks with an open persistent tab. The tool brings the tab to the front and sends the reason and viewer link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
 
 #### Bitwarden
 
 Run `/add bitwarden` as the workspace owner to install the standalone CLI from Bitwarden’s GitHub releases and enter your vault credentials privately. The plugin adds `web.login` for configured HTTPS sites in the task’s persistent tab. For agent-dedicated accounts, store the TOTP secret in the Bitwarden login item and call `web.login` again on the two-factor page. You can also install the Bitwarden browser extension through the owner's remote viewer. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
 
-While `web.login` fills and submits credentials, the login tab and its frames may send HTTPS POST requests to the configured site's `match` domain and its subdomains. The tool waits for the page to settle for up to 15 seconds after pressing Enter and returns the tab's final URL.
+`web.login` and `web.act` share a submission window. During credential entry and submission or while an action runs and the page settles, that tab and its frames may send HTTPS POST requests to domains covered by the same configured site entry. The window for an action lasts at most 15 seconds. Sign-in waits up to 15 seconds after pressing Enter for the page to settle.
 
 ### Context and summaries
 
