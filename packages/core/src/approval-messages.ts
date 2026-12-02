@@ -72,6 +72,7 @@ const catalogs = {
       agent: 'Update a scheduled agent task',
     },
     actions: {
+      'web.act.consequential': 'Act on a browser control',
       'codex.command': 'Run a Codex command',
       'codex.file_change': 'Apply Codex file changes',
       'codex.permissions': 'Change Codex permissions',
@@ -150,6 +151,7 @@ const catalogs = {
     create: { message: '排程提醒', agent: '排程代理任務' },
     update: { message: '修改排程提醒', agent: '修改排程代理任務' },
     actions: {
+      'web.act.consequential': '操作瀏覽器控制項',
       'codex.command': '執行 Codex 指令',
       'codex.file_change': '套用 Codex 檔案變更',
       'codex.permissions': '變更 Codex 權限',

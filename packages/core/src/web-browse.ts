@@ -20,9 +20,12 @@ import type { PersistentBrowser } from './persistent-browser.ts';
 
 import { untilAborted } from './abort.ts';
 import { readBrowserControls, takeBrowserControl } from './browser-controls.ts';
+import { browserSecretVariants } from './browser-egress.ts';
 import {
   browserPageKind,
+  browserSiteFor,
   routeBrowserRead,
+  routeBrowserSocket,
   startBrowserProxy,
 } from './browser-network.ts';
 import {
@@ -39,7 +42,7 @@ import {
   withBrowserScreenshot,
 } from './browser-screenshot.ts';
 import { chromiumUnavailable, TaskBrowserSession } from './browser-session.ts';
-import { BrowserOwnerBusy, browserSiteFor } from './persistent-browser.ts';
+import { BrowserOwnerBusy } from './persistent-browser.ts';
 import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
 import { renderWebText } from './web-fetch.ts';
 
@@ -394,7 +397,9 @@ async function readBrowserPage(
       await context.route('**/*', (route) =>
         routeBrowserRead(route, pageSignal),
       );
-      await context.routeWebSocket('**/*', (socket) => socket.close());
+      await context.routeWebSocket('**/*', (socket) =>
+        routeBrowserSocket(socket, pageSignal),
+      );
       const page = await session.newPage(
         downloads
           ? (session) => downloads.record(session, pageSignal)
@@ -444,14 +449,8 @@ export interface BrowseTask {
 export function browserRedactor(secrets: ReadonlySet<string> | undefined) {
   if (!secrets?.size) return (text: string) => text;
   const variants = new Set<string>();
-  for (const value of secrets) {
-    const encoded = new URLSearchParams({ value }).toString().slice(6);
-    variants.add(value);
-    variants.add(encoded);
-    variants.add(encoded.replaceAll('+', '%20'));
-    variants.add(JSON.stringify(value).slice(1, -1));
-    variants.add(encodeURIComponent(value.toWellFormed()));
-  }
+  for (const value of secrets)
+    for (const variant of browserSecretVariants(value)) variants.add(variant);
   const pattern = new RegExp(
     [...variants]
       .sort((a, b) => b.length - a.length)
@@ -547,6 +546,7 @@ export async function browseWebPage(
             ? browserSiteFor(current, persistent.sites())
             : undefined;
         },
+        persistent.sites,
       );
     }
     return await untilAborted(signal, () =>

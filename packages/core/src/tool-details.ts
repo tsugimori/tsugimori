@@ -284,7 +284,10 @@ export class ToolDetails {
           ...(typeof action === 'string' && { action }),
           ...(typeof screenshot === 'boolean' && { screenshot }),
           ...(typeof value === 'string' && {
-            value: redactBrowserText?.(value) ?? value,
+            value:
+              action === 'fill'
+                ? redacted
+                : (redactBrowserText?.(value) ?? value),
           }),
         });
       }

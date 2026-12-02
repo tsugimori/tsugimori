@@ -1,6 +1,7 @@
 import type { AssembledEntry } from '@tsugimori/context';
 import type {
   AgentFailureDetails,
+  BrowserEgressAudit,
   ContextBlock,
   SendPart,
   TaskAgent,
@@ -85,6 +86,11 @@ export class TaskRecorder {
   };
   #replaceAfterSeq?: number;
   #events: TaskEvent[] = [];
+  #browserEgressCount = 0;
+  #browserEgressOverflow?: Extract<
+    TaskEvent,
+    { kind: 'browser-egress-overflow' }
+  >;
   #timer?: NodeJS.Timeout;
   #closed = false;
   #agent: TaskAgent | null = null;
@@ -339,6 +345,41 @@ export class TaskRecorder {
     if (this.#events.length >= 16) this.#flush();
     else this.#schedule();
     return event;
+  }
+
+  browserEgress(data: BrowserEgressAudit) {
+    if (++this.#browserEgressCount > 500) {
+      if (!this.#browserEgressOverflow) {
+        this.#seal();
+        this.#browserEgressOverflow = {
+          at: Date.now(),
+          data: { omitted: 0 },
+          kind: 'browser-egress-overflow',
+          seq: ++this.#seq,
+        };
+      }
+      this.#browserEgressOverflow.data.omitted++;
+      this.#queueBrowserEvent(this.#browserEgressOverflow);
+      return;
+    }
+    this.#seal();
+    const event = {
+      at: Date.now(),
+      data,
+      kind: 'browser-egress',
+      seq: ++this.#seq,
+    } as const;
+    this.#queueBrowserEvent(event);
+    return (update: Partial<BrowserEgressAudit>) => {
+      Object.assign(data, update);
+      this.#queueBrowserEvent(event);
+    };
+  }
+
+  #queueBrowserEvent(event: TaskEvent) {
+    if (!this.#events.includes(event)) this.#events.push(event);
+    if (this.#events.length >= 16) this.#flush();
+    else this.#schedule();
   }
 
   toolStarted(toolSeq?: number) {

@@ -8550,6 +8550,12 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
     close: async () => {
       page.emit('close');
     },
+    context: () => ({
+      newCDPSession: async () =>
+        Object.assign(new EventEmitter(), {
+          send: async () => ({ frameTree: { frame: { id: 'main' } } }),
+        }),
+    }),
     evaluate: async () => ({
       content: 'Account recovery',
       scripts: [],
@@ -8571,6 +8577,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
       address = url;
       return { status: () => 200 };
     },
+    routeWebSocket: async () => {},
     title: async () => 'Account recovery',
     screenshot: async () => staticStickerPng,
     url: () => address,
@@ -8752,6 +8759,12 @@ test(
           close: async () => {
             page.emit('close');
           },
+          context: () => ({
+            newCDPSession: async () =>
+              Object.assign(new EventEmitter(), {
+                send: async () => ({ frameTree: { frame: { id: 'main' } } }),
+              }),
+          }),
           evaluate: async () => ({
             content: 'Page body',
             scripts: [],
@@ -8762,6 +8775,7 @@ test(
             address = url;
             return { status: () => 200 };
           },
+          routeWebSocket: async () => {},
           title: async () => 'Owner page title',
           url: () => address,
           waitForLoadState: async () => {},
@@ -8772,7 +8786,11 @@ test(
           'start',
           async function (this: PersistentBrowser) {
             browsers.push(this);
-            return { context: { newPage: async () => page } };
+            return {
+              context: {
+                newPage: async () => page,
+              },
+            };
           },
         );
         const f = await fixture(

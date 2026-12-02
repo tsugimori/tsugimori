@@ -1,6 +1,7 @@
+import type { BrowserSite } from '@tsugimori/config';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { Route } from 'playwright-core';
+import type { Route, WebSocketRoute } from 'playwright-core';
 
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
@@ -14,44 +15,55 @@ import {
 export const browserPageKind = 'Browser page';
 const maxNetworkBytes = 64 * 1024 * 1024;
 
-export interface BrowserSubmission {
-  allows(url: URL): boolean;
-  signal: AbortSignal;
-}
-
 export function matchesBrowserDomain(hostname: string, domain: string) {
   const host = hostname.replace(/\.$/u, '');
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-export async function routeBrowserRead(
-  route: Route,
-  signal: AbortSignal,
-  submission?: BrowserSubmission,
-) {
-  const request = route.request();
-  try {
-    const url = parsePublicWebUrl(request.url(), browserPageKind);
-    const method = request.method();
-    const post = method === 'POST' && submission;
+export function browserSiteFor(url: URL, sites: readonly BrowserSite[]) {
+  let match: BrowserSite | undefined;
+  for (const site of sites) {
     if (
-      method !== 'GET' &&
-      method !== 'HEAD' &&
-      (!post || url.protocol !== 'https:' || !post.allows(url))
-    ) {
-      await route.abort();
-      return;
-    }
-    const requestSignal = post
-      ? AbortSignal.any([signal, post.signal])
-      : signal;
-    await resolvePublicWebAddresses(url, browserPageKind, requestSignal);
-    requestSignal.throwIfAborted();
+      (!match || site.match.length > match.match.length) &&
+      matchesBrowserDomain(url.hostname, site.match)
+    )
+      match = site;
+  }
+  return match;
+}
+
+export async function routeBrowserRead(route: Route, signal: AbortSignal) {
+  try {
+    const url = parsePublicWebUrl(route.request().url(), browserPageKind);
+    await resolvePublicWebAddresses(url, browserPageKind, signal);
+    signal.throwIfAborted();
   } catch {
     await route.abort().catch(() => {});
     return;
   }
   await route.continue().catch(() => {});
+}
+
+export function parseBrowserSocketUrl(value: string) {
+  return parsePublicWebUrl(
+    value.replace(/^ws(s?):/i, 'http$1:'),
+    browserPageKind,
+  );
+}
+
+export async function routeBrowserSocket(
+  socket: WebSocketRoute,
+  signal: AbortSignal,
+) {
+  try {
+    const url = parseBrowserSocketUrl(socket.url());
+    await resolvePublicWebAddresses(url, browserPageKind, signal);
+    signal.throwIfAborted();
+  } catch {
+    await socket.close().catch(() => {});
+    return;
+  }
+  return socket.connectToServer();
 }
 
 function proxyHeaders(headers: IncomingHttpHeaders) {
@@ -75,13 +87,10 @@ function proxyHeaders(headers: IncomingHttpHeaders) {
 // Playwright routes only the first URL of a redirect chain. The browser has
 // no direct network path: its proxy checks every HTTP request and pins each
 // HTTPS tunnel to a vetted IP. Chromium still verifies the TLS identity.
-export async function startBrowserProxy(
-  signal: AbortSignal,
-  ownerAccess?: () => boolean,
-) {
+export async function startBrowserProxy(signal: AbortSignal, shared = false) {
   const sockets = new Set<Duplex>();
   // The headed browser shares its proxy across tasks and owner sessions.
-  let remaining = ownerAccess ? Infinity : maxNetworkBytes;
+  let remaining = shared ? Infinity : maxNetworkBytes;
   const countBytes = (chunk: Buffer) => {
     remaining -= chunk.byteLength;
     if (remaining < 0) for (const socket of sockets) socket.destroy();
@@ -127,14 +136,7 @@ export async function startBrowserProxy(
     void (async () => {
       if (remaining < 0) return outgoing.destroy();
       const url = parsePublicWebUrl(incoming.url ?? '', browserPageKind);
-      if (
-        url.protocol !== 'http:' ||
-        (!ownerAccess?.() &&
-          ((incoming.method !== 'GET' && incoming.method !== 'HEAD') ||
-            incoming.headers['transfer-encoding'] ||
-            Number(incoming.headers['content-length'] ?? 0) !== 0))
-      )
-        return outgoing.destroy();
+      if (url.protocol !== 'http:') return outgoing.destroy();
       const addresses = await resolvePublicWebAddresses(
         url,
         browserPageKind,
@@ -152,7 +154,13 @@ export async function startBrowserProxy(
       const upstream = request(
         {
           createConnection: () => socket,
-          headers: { ...proxyHeaders(incoming.headers), host: url.host },
+          headers: {
+            ...proxyHeaders(incoming.headers),
+            ...(incoming.headers['transfer-encoding'] && {
+              'transfer-encoding': 'chunked',
+            }),
+            host: url.host,
+          },
           hostname: url.hostname,
           method: incoming.method,
           path: url.pathname + url.search,
@@ -171,8 +179,7 @@ export async function startBrowserProxy(
       );
       upstream.on('error', () => outgoing.destroy());
       outgoing.once('close', () => upstream.destroy());
-      if (ownerAccess) incoming.pipe(upstream);
-      else upstream.end();
+      incoming.pipe(upstream);
     })().catch(() => outgoing.destroy());
   });
   server.on('connection', track);

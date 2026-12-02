@@ -252,7 +252,7 @@ async function enterCredentials(
   origin: string,
   values: FillArguments[0],
   signal: AbortSignal,
-  redactions: Set<string>,
+  trackSecret: (value: string, totp: boolean) => void,
   getTotp: FillArguments[1]['getTotp'],
   submitTimeoutMs?: number,
 ) {
@@ -323,7 +323,6 @@ async function enterCredentials(
       const value =
         values[name] || (name === 'totp' ? await getTotp?.(signal) : undefined);
       if (!value) continue;
-      if (name === 'totp') redactions.add(value);
       if (/[\r\n]/u.test(value))
         throw new ToolFailure(
           'The credential cannot be typed into a single-line field',
@@ -338,6 +337,7 @@ async function enterCredentials(
         await focused(field);
         await page.keyboard.press('Backspace');
       }
+      if (name !== 'username') trackSecret(value, name === 'totp');
       for (const key of value) {
         await focused(field);
         await page.keyboard.type(key, { delay: randomInt(40, 141) });
@@ -424,21 +424,17 @@ export function browserCredentials(
           call,
           async (page, origin, site, active) => {
             requireOrigin(origin, expected);
-            const result = await browser.withSubmissionWindow(
+            const result = await enterCredentials(
               page,
-              site,
-              sites,
+              origin,
+              values,
               active,
-              () =>
-                enterCredentials(
-                  page,
-                  origin,
-                  values,
-                  active,
-                  task.redactions,
-                  getTotp,
-                  submit ? submissionTimeoutMs : undefined,
-                ),
+              (value, totp) => {
+                task.redactions.add(value);
+                browser.trackSecret(task.task, value, site.match, totp);
+              },
+              getTotp,
+              submit ? submissionTimeoutMs : undefined,
             );
             return {
               ...result,

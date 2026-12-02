@@ -570,6 +570,12 @@ export class Gateway {
       summarize: (job) => {
         if (!summary) this.#summaries.enqueue(job);
       },
+      notifyOwner: (adapter, text) => {
+        const owner = this.#auth.owner(adapter.id);
+        return owner
+          ? this.#notifyOwner(adapter, owner, text, 'browser.egress')
+          : Promise.resolve();
+      },
       outbound: this.#outbound,
       persistentBrowser: () => this.#persistentBrowser,
       runtime: this.#runtime,

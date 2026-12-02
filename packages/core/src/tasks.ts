@@ -102,7 +102,7 @@ import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
 import { canTrigger } from './trigger.ts';
-import { webActTool } from './web-act.ts';
+import { browserActionApproval, webActTool } from './web-act.ts';
 import { browserRedactor, webBrowseTool } from './web-browse.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
@@ -119,6 +119,7 @@ interface TaskDependencies {
   hooks: HookRunner;
   log: Logger;
   memory: Memory;
+  notifyOwner(adapter: PlatformAdapter, text: string): Promise<void>;
   now(): number;
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
@@ -1621,6 +1622,18 @@ export class Tasks {
         target.threadId,
       ]);
       const redactions = new Set<string>();
+      const { id, recorder } = work;
+      const egress = {
+        audit: (row: Parameters<TaskRecorder['browserEgress']>[0]) =>
+          recorder?.browserEgress(row),
+        notify: (host: string, site: string) => {
+          const text =
+            this.#deps.runtime.config.locale === 'zh-TW'
+              ? `已阻擋瀏覽器傳送機密資料。任務 ${id}，目的主機 ${host}，機密資料所屬網站 ${site}。`
+              : `Blocked browser secret egress. Task ${id}, destination host ${host}, secret site ${site}.`;
+          void this.#deps.notifyOwner(adapter, text);
+        },
+      };
       work.web = {
         browser: new TaskBrowserSession(scope),
         downloads: new BrowserDownloads(scope),
@@ -1628,7 +1641,7 @@ export class Tasks {
         persistent: {
           browser: () => {
             const browser = this.#deps.persistentBrowser();
-            browser?.registerTask(scope, conversation, redactions);
+            browser?.registerTask(scope, conversation, redactions, egress);
             return browser;
           },
           redactions,
@@ -2631,12 +2644,13 @@ export class Tasks {
         request: ApprovalRequest,
         continuation?: ApprovalContinuation,
         onPending?: (approvalId: string) => void,
+        caller?: AbortSignal,
       ) => {
         this.#checkTaskAuthority(work);
         const approval = this.#requestApproval(
           work,
           request,
-          toolSignal,
+          caller ? AbortSignal.any([toolSignal, caller]) : toolSignal,
           continuation,
           (approvalId) => {
             attempt.blocked = true;
@@ -2680,6 +2694,9 @@ export class Tasks {
               toolSignal,
               () => this.#checkTaskAuthority(work),
             ),
+            requestApproval: async (request, caller) =>
+              (await requestApproval(request, undefined, undefined, caller)) ===
+              true,
             signal: toolSignal,
           },
           checkAuthority: () => this.#checkTaskAuthority(work),
@@ -3074,6 +3091,7 @@ export class Tasks {
       const reuseGrant = schedule
         ? schedule.reuseGrant
         : request.resource.type !== 'schedule' &&
+          request.action !== browserActionApproval &&
           !isContentWrite(request.action);
       if (reuseGrant) {
         const requester = input.message.userId;
@@ -3104,6 +3122,8 @@ export class Tasks {
       };
       const cancel = () => {
         cleanup();
+        if (request.action === browserActionApproval)
+          store.cancelApproval(approval.id, Date.now());
         answer.resolve(signal.aborted ? undefined : 'pending');
       };
       const deferred = request.action === rulesWriteAction;

@@ -673,6 +673,10 @@ export interface ToolContext {
   browser?: BrowserCredentialContext;
   chat: ChatRef;
   principal: PrincipalRef;
+  requestApproval?(
+    request: ApprovalRequest,
+    signal?: AbortSignal,
+  ): Promise<boolean>;
   signal: AbortSignal;
   taskId: string;
 }
@@ -1297,6 +1301,7 @@ export type {
   AdminToolCall,
   AdminTrace,
   AdminWorkspace,
+  BrowserEgressAudit,
   TaskAgent,
   TaskContextRef,
   TaskEvent,

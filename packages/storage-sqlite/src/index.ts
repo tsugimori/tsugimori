@@ -3799,7 +3799,11 @@ export class SqliteStore implements Store {
     if (
       events.some(
         ({ kind }) =>
-          kind === 'delivery' || kind === 'progress' || kind === 'retry',
+          kind === 'delivery' ||
+          kind === 'progress' ||
+          kind === 'retry' ||
+          kind === 'browser-egress' ||
+          kind === 'browser-egress-overflow',
       )
     ) {
       const task = this.getTask(taskId);

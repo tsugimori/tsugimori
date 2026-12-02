@@ -42,11 +42,8 @@ async function listen(t: TestContext, server: net.Server) {
   return address.port;
 }
 
-async function proxyClient(t: TestContext, request: string, owner = false) {
-  const proxy = await startBrowserProxy(
-    new AbortController().signal,
-    owner ? () => true : undefined,
-  );
+async function proxyClient(t: TestContext, request: string) {
+  const proxy = await startBrowserProxy(new AbortController().signal);
   t.after(proxy.close);
   const { hostname, port } = new URL(proxy.url);
   const client = new net.Socket().connect({
@@ -58,8 +55,8 @@ async function proxyClient(t: TestContext, request: string, owner = false) {
   return client;
 }
 
-async function proxyRequest(t: TestContext, request: string, owner = false) {
-  return text(await proxyClient(t, request, owner));
+async function proxyRequest(t: TestContext, request: string) {
+  return text(await proxyClient(t, request));
 }
 
 function refuse(socket: net.Socket) {
@@ -137,34 +134,42 @@ for (const outcome of ['stagger', 'refusal', 'all fail'] as const) {
   );
 }
 
-test(
-  'browser proxy sends an owner HTTP request after address fallback',
-  { timeout: 3_000 },
-  async (t) => {
-    const port = await listen(
-      t,
-      createServer((incoming, outgoing) => {
-        void text(incoming).then((body) => outgoing.end(body));
-      }),
-    );
-    const attempted: (string | undefined)[] = [];
-    mockUpstream(t, ({ host, port }) => {
-      attempted.push(host);
-      return host === ipv4
-        ? new net.Socket().connect({ host: '127.0.0.1', port })
-        : refuse(new net.Socket());
-    });
-    const authority = `${host}:${port}`;
-    const response = await proxyRequest(
-      t,
-      `POST http://${authority}/ HTTP/1.1\r\nHost: ${authority}\r\nConnection: close\r\nContent-Length: 4\r\n\r\nping`,
-      true,
-    );
-    assert.match(response, /^HTTP\/1\.1 200 OK\r\n/);
-    assert.match(response, /\r\n\r\nping$/);
-    assert.deepEqual(attempted, [ipv6, ipv4]);
-  },
-);
+for (const [method, length] of [
+  ['POST', 'content-length'],
+  ['DELETE', 'chunked'],
+]) {
+  test(
+    `browser proxy forwards a plain HTTP ${method} with ${length} after public address fallback`,
+    { timeout: 3_000 },
+    async (t) => {
+      const port = await listen(
+        t,
+        createServer((incoming, outgoing) => {
+          void text(incoming).then((body) => outgoing.end(body));
+        }),
+      );
+      const attempted: (string | undefined)[] = [];
+      mockUpstream(t, ({ host, port }) => {
+        attempted.push(host);
+        return host === ipv4
+          ? new net.Socket().connect({ host: '127.0.0.1', port })
+          : refuse(new net.Socket());
+      });
+      const authority = `${host}:${port}`;
+      const content =
+        length === 'content-length'
+          ? 'Content-Length: 4\r\n\r\nping'
+          : 'Transfer-Encoding: chunked\r\n\r\n4\r\nping\r\n0\r\n\r\n';
+      const response = await proxyRequest(
+        t,
+        `${method} http://${authority}/ HTTP/1.1\r\nHost: ${authority}\r\nConnection: close\r\n${content}`,
+      );
+      assert.match(response, /^HTTP\/1\.1 200 OK\r\n/);
+      assert.match(response, /\r\n\r\nping$/);
+      assert.deepEqual(attempted, [ipv6, ipv4]);
+    },
+  );
+}
 
 test(
   'browser proxy does not retry HTTP after TCP connect',
@@ -188,3 +193,11 @@ test(
     assert.deepEqual(attempted, [ipv6]);
   },
 );
+
+test('browser proxy rejects a plain HTTP POST to a private address', async (t) => {
+  const response = await proxyRequest(
+    t,
+    'POST http://127.0.0.1:80/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 4\r\n\r\nping',
+  );
+  assert.equal(response, '');
+});

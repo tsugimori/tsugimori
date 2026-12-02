@@ -67,12 +67,16 @@ export function takeBrowserControl(page: Page, ref?: string) {
 export function inspectBrowserControl(
   element: Element,
   {
+    enter,
     nameFromContent,
+    nameTarget,
     origin,
     read,
     selection,
   }: {
+    enter?: boolean;
     nameFromContent?: boolean;
+    nameTarget?: boolean;
     origin: string;
     read?: boolean;
     selection?: string;
@@ -137,15 +141,56 @@ export function inspectBrowserControl(
     )
       ? input
       : undefined);
-  const credential = Boolean(
+  const autocomplete = text?.autocomplete.toLowerCase().split(/\s+/u) ?? [];
+  const totp = autocomplete.includes('one-time-code');
+  const credential =
+    totp ||
     input?.type === 'password' ||
-    text?.autocomplete
-      .toLowerCase()
-      .split(/\s+/u)
-      .some((token) =>
-        ['one-time-code', 'current-password', 'new-password'].includes(token),
-      ),
-  );
+    autocomplete.includes('current-password') ||
+    autocomplete.includes('new-password');
+
+  const form = enter
+    ? ((element as HTMLInputElement).form ?? element.closest('form'))
+    : undefined;
+  const submit =
+    form &&
+    [
+      ...(form.getRootNode() as Document | ShadowRoot).querySelectorAll<
+        HTMLInputElement | HTMLButtonElement
+      >('button, input'),
+    ].find(
+      (candidate) =>
+        candidate.form === form &&
+        (candidate.type === 'submit' || candidate.type === 'image'),
+    );
+  const selectorFor = (target: Element) => {
+    const segments: string[] = [];
+    let path: string[] = [];
+    for (let node: Element | null = target; node;) {
+      const parent: ParentNode | null = node.parentNode;
+      const siblings = parent?.children;
+      const index = siblings
+        ? Array.prototype.indexOf.call(siblings, node) + 1
+        : 1;
+      path.unshift(`:nth-child(${index})`);
+      if (parent?.nodeType === 11) {
+        segments.unshift(path.join(' > '));
+        path = [];
+        node = (parent as ShadowRoot).host;
+      } else {
+        node = node.parentElement;
+      }
+    }
+    path[0] += ':root';
+    segments.unshift(path.join(' > '));
+    return segments.map((part) => 'css=' + part).join(' >> ');
+  };
+  const nameControl =
+    submit &&
+    !submit.matches(':disabled') &&
+    (text || element.tagName === 'SELECT')
+      ? submit
+      : element;
   const nativeCheck = input?.type === 'checkbox' || input?.type === 'radio';
   const ariaCheck = element.getAttribute('aria-checked');
   const checked = nativeCheck
@@ -179,12 +224,29 @@ export function inspectBrowserControl(
     order,
     selection: selected && { label: selected.label, value: selected.value },
     select: Boolean(select),
+    nameSelector: nameTarget ? selectorFor(nameControl) : undefined,
     text: Boolean(text && !text.readOnly),
+    totp,
     textarea: Boolean(textarea),
     value: read
       ? (select?.value ?? (credential ? undefined : text?.value))
       : undefined,
   };
+}
+
+export async function browserControlName(
+  handle: ElementHandle<Element>,
+  selector: string,
+  signal: AbortSignal,
+) {
+  const frame = await handle.ownerFrame();
+  if (!frame) throw staleBrowserControl();
+  const snapshot = (await frame.locator(selector).ariaSnapshotJSON({
+    depth: 1,
+    timeout: 500,
+    signal,
+  })) as AriaNode[];
+  return snapshot[0]?.name ?? '';
 }
 
 function* candidates(

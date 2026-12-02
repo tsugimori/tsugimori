@@ -27,7 +27,7 @@ import {
   taskDuration,
   tokenPair,
 } from '../../lib/display.ts';
-import { duration, number } from '../../lib/format.ts';
+import { duration, formatTime, number } from '../../lib/format.ts';
 import { renderMarkdown } from '../../lib/markdown.ts';
 import {
   callAnchor,
@@ -38,7 +38,7 @@ import {
 } from '../../lib/timeline.ts';
 
 const route = useRoute();
-const { locale, m, now, t } = useConsole();
+const { locale, m, now, t, workspace } = useConsole();
 const id = computed(() =>
   typeof route.params.id === 'string' ? route.params.id : undefined,
 );
@@ -56,6 +56,22 @@ const tracing = useConsoleQuery<AdminTrace>(
   live,
 );
 const data = record.data;
+const browserEgress = computed(
+  () =>
+    data.value?.events.filter((event) => event.kind === 'browser-egress') ?? [],
+);
+const browserEgressOmitted = computed(
+  () =>
+    data.value?.events.find((event) => event.kind === 'browser-egress-overflow')
+      ?.data.omitted ?? 0,
+);
+const transcript = computed(
+  () =>
+    data.value?.events.filter(
+      ({ kind }) =>
+        kind !== 'browser-egress' && kind !== 'browser-egress-overflow',
+    ) ?? [],
+);
 const trace = tracing.data;
 const task = computed(() => data.value?.task ?? trace.value?.task);
 const agentRuns = computed<readonly AdminAgentRun[]>(() => {
@@ -347,7 +363,7 @@ useHead({
           id="transcript"
           :title="m.transcript"
           :icon="Terminal"
-          :subtitle="data.events.length + ' ' + t('events', '個事件')"
+          :subtitle="transcript.length + ' ' + t('events', '個事件')"
         >
           <template #actions
             ><Button
@@ -363,11 +379,11 @@ useHead({
             ></template
           >
           <ol
-            v-if="data.events.length || data.outcome?.delivery"
+            v-if="transcript.length || data.outcome?.delivery"
             class="detail-inset transcript"
           >
             <li
-              v-for="event in data.events"
+              v-for="event in transcript"
               :hidden="
                 (!showReasoning && event.kind === 'reasoning') ||
                 (event.kind === 'progress' && event.seq !== latestProgress)
@@ -550,6 +566,64 @@ useHead({
             </li>
           </ol>
           <p v-else class="empty">{{ m.unavailable }}</p>
+        </ConsolePanel>
+        <ConsolePanel
+          v-if="browserEgress.length"
+          id="browser-egress"
+          :title="t('Browser egress', '瀏覽器對外連線')"
+        >
+          <div class="detail-inset browser-egress-scroll">
+            <table class="browser-egress-table">
+              <thead>
+                <tr>
+                  <th scope="col">{{ t('Time', '時間') }}</th>
+                  <th scope="col">{{ t('Method', '方法') }}</th>
+                  <th scope="col">{{ t('Destination', '目的地') }}</th>
+                  <th scope="col">{{ t('Status', '狀態') }}</th>
+                  <th scope="col">{{ t('Response bytes', '回應位元組') }}</th>
+                  <th scope="col">{{ t('Page origin', '頁面來源') }}</th>
+                  <th scope="col">{{ t('Flag', '標記') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="{ at, data: row, seq } in browserEgress" :key="seq">
+                  <td>{{ formatTime(at, workspace.timezone) }}</td>
+                  <td>{{ row.method }}</td>
+                  <td>
+                    <code>{{ row.destination }}</code>
+                  </td>
+                  <td>{{ row.status ?? '—' }}</td>
+                  <td>
+                    {{
+                      row.responseBytes === null
+                        ? '—'
+                        : number(row.responseBytes)
+                    }}
+                  </td>
+                  <td>
+                    <code>{{ row.origin ?? '—' }}</code>
+                  </td>
+                  <td>
+                    <Tag
+                      v-if="row.flag === 'red'"
+                      severity="danger"
+                      :value="t('Blocked', '已阻擋')"
+                    />
+                    <Tag
+                      v-else-if="row.flag === 'yellow'"
+                      severity="warn"
+                      :value="t('External', '外部')"
+                    />
+                    <span v-else>—</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="browserEgressOmitted" class="detail-inset muted">
+            {{ number(browserEgressOmitted) }}
+            {{ t('additional connections counted', '筆額外連線僅計入總數') }}
+          </p>
         </ConsolePanel>
         <ConsolePanel id="output" :title="m.output" :icon="TextAlignStart">
           <template v-if="data.output != null" #actions>
@@ -839,6 +913,25 @@ useHead({
 </template>
 
 <style scoped>
+.browser-egress-scroll {
+  overflow-x: auto;
+}
+.browser-egress-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+.browser-egress-table :is(th, td) {
+  padding: 4px 8px;
+  text-align: start;
+  vertical-align: top;
+}
+.browser-egress-table :is(th, td):not(:nth-child(3), :nth-child(6)) {
+  white-space: nowrap;
+}
+.browser-egress-table code {
+  overflow-wrap: anywhere;
+}
 .delivery-ids {
   display: flex;
   flex-wrap: wrap;

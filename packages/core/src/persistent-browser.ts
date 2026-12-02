@@ -1,31 +1,16 @@
 import type { BrowserSite } from '@tsugimori/config';
-import type { BrowserContext, Page, Request } from 'playwright-core';
+import type { BrowserContext, Page } from 'playwright-core';
 
 import { ToolFailure, webHandoffTimeoutMs } from '@tsugimori/plugin-sdk';
 import { lstatSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { BrowserSubmission } from './browser-network.ts';
+import type { BrowserEgressTab, BrowserEgressTask } from './browser-egress.ts';
 
 import { untilAborted } from './abort.ts';
-import {
-  matchesBrowserDomain,
-  routeBrowserRead,
-  startBrowserProxy,
-} from './browser-network.ts';
-
-export function browserSiteFor(url: URL, sites: readonly BrowserSite[]) {
-  let match: BrowserSite | undefined;
-  for (const site of sites) {
-    if (
-      (!match || site.match.length > match.match.length) &&
-      matchesBrowserDomain(url.hostname, site.match)
-    )
-      match = site;
-  }
-  return match;
-}
+import { BrowserEgress, trackBrowserSecret } from './browser-egress.ts';
+import { browserSiteFor, startBrowserProxy } from './browser-network.ts';
 
 export function isInternalBrowserUrl(url: string) {
   return /^(?:chrome-extension|chrome|devtools):/iu.test(url);
@@ -63,12 +48,11 @@ async function launchHeadedBrowser(
   display: string,
   signal: AbortSignal,
   ownerAccess: () => boolean,
-  submission: (request: Request) => BrowserSubmission | undefined,
 ): Promise<HeadedBrowser> {
   const profile = join(directory, 'profile');
   await mkdir(profile, { recursive: true, mode: 0o700 });
   const { chromium, errors } = await import('playwright-core');
-  const proxy = await startBrowserProxy(signal, ownerAccess);
+  const proxy = await startBrowserProxy(signal, true);
   let context: BrowserContext | undefined;
   try {
     signal.throwIfAborted();
@@ -112,15 +96,6 @@ async function launchHeadedBrowser(
       });
     context.pages().forEach(guardDownloads);
     context.on('page', guardDownloads);
-    await context.route('**/*', (route) =>
-      ownerAccess()
-        ? route.continue().catch(() => {})
-        : routeBrowserRead(route, signal, submission(route.request())),
-    );
-    await context.routeWebSocket('**/*', (socket) => {
-      if (ownerAccess()) socket.connectToServer();
-      else void socket.close().catch(() => {});
-    });
     signal.throwIfAborted();
     return { context, errors };
   } catch {
@@ -136,6 +111,7 @@ async function launchHeadedBrowser(
 interface BrowserTab {
   closing?: Promise<void>;
   current?: Page;
+  egress: BrowserEgressTab;
   page?: Promise<Page>;
 }
 
@@ -161,7 +137,7 @@ export class PersistentBrowser {
   readonly #controller = new AbortController();
   readonly #lockFile: string;
   readonly #lockWatcher: NodeJS.Timeout;
-  readonly #submissions = new WeakMap<Page, BrowserSubmission>();
+  readonly #egress: BrowserEgress;
   readonly #tasks = new Map<AbortSignal, TaskTab>();
   readonly #parked = new Map<string, ParkedTab>();
   readonly #leases = new Map<string, AbortSignal>();
@@ -178,6 +154,10 @@ export class PersistentBrowser {
     this.display = display;
     this.#directory = directory;
     this.#launch = launch;
+    this.#egress = new BrowserEgress(
+      this.#controller.signal,
+      this.#ownerAccess,
+    );
     this.#lockFile = join(directory, 'owner.lock');
     // Read the current lock state even if the file was created and removed
     // between checks and a caller observed it in the meantime.
@@ -193,27 +173,23 @@ export class PersistentBrowser {
       this.display,
       signal,
       this.#ownerAccess,
-      (request) => {
-        if (request.method() !== 'POST') return;
-        this.#refreshOwner();
+    )
+      .then(async (browser) => {
         try {
-          return this.#submissions.get(request.frame().page());
-        } catch {
-          // Initial popup and service worker requests have no agent frame.
+          await this.#egress.install(browser.context);
+        } catch (error) {
+          await browser.context.close().catch(() => {});
+          throw error;
         }
-      },
-    ).then(
-      (browser) => {
         browser.context.once('close', () => {
           this.#ready = undefined;
         });
         return browser;
-      },
-      (error: unknown) => {
+      })
+      .catch((error: unknown) => {
         this.#ready = undefined;
         throw error;
-      },
-    ));
+      }));
   }
 
   #notify() {
@@ -244,10 +220,10 @@ export class PersistentBrowser {
       if (tab.page === opening) {
         tab.page = undefined;
         tab.current = undefined;
+        tab.egress.secrets.length = 0;
       }
     };
-    const opening = context.newPage().then((page) => {
-      if (tab.page === opening) tab.current = page;
+    const opening = context.newPage().then(async (page) => {
       page.once('close', forget);
       page.on('popup', (popup) => {
         if (!this.#ownerAccess()) void popup.close().catch(() => {});
@@ -258,6 +234,13 @@ export class PersistentBrowser {
       };
       page.on('framenavigated', (frame) => closeInternal(frame.url()));
       closeInternal(page.url());
+      try {
+        await this.#egress.add(page, tab.egress);
+      } catch (error) {
+        await page.close().catch(() => {});
+        throw error;
+      }
+      if (tab.page === opening) tab.current = page;
       return page;
     });
     void opening.catch(forget);
@@ -269,7 +252,12 @@ export class PersistentBrowser {
       const page = tab.page;
       tab.page = undefined;
       tab.current = undefined;
-      tab.closing = page.then((page) => page.close()).catch(() => {});
+      tab.closing = page
+        .then((page) => page.close())
+        .catch(() => {})
+        .finally(() => {
+          tab.egress.secrets.length = 0;
+        });
     }
     return tab.closing;
   }
@@ -278,7 +266,11 @@ export class PersistentBrowser {
     let tab = this.#tasks.get(task);
     if (!tab) {
       const stop = () => void this.closeTask(task);
-      tab = { active: false, browserTab: {}, stop };
+      tab = {
+        active: false,
+        browserTab: { egress: { secrets: [], sites: () => [] } },
+        stop,
+      };
       this.#tasks.set(task, tab);
       task.addEventListener('abort', stop, { once: true });
     }
@@ -289,11 +281,13 @@ export class PersistentBrowser {
     task: AbortSignal,
     conversation: string,
     redactions: Set<string>,
+    audit?: BrowserEgressTask,
   ) {
     if (task.aborted || this.#controller.signal.aborted) return;
     const tab = this.#taskTab(task);
     tab.conversation = conversation;
     tab.redactions = redactions;
+    tab.browserTab.egress.audit = audit;
     for (const secret of this.#parked.get(conversation)?.redactions ?? [])
       redactions.add(secret);
   }
@@ -304,6 +298,7 @@ export class PersistentBrowser {
     if (!parked?.browserTab.current) return false;
     clearTimeout(parked.expiry);
     this.#parked.delete(tab.conversation);
+    parked.browserTab.egress.audit = tab.browserTab.egress.audit;
     tab.browserTab = parked.browserTab;
     for (const secret of parked.redactions ?? []) tab.redactions?.add(secret);
     return true;
@@ -320,8 +315,9 @@ export class PersistentBrowser {
       adopted: boolean,
     ) => Promise<T>,
     resumeSite?: (page: Page) => BrowserSite | undefined,
+    sites = () => [site] as readonly BrowserSite[],
   ) {
-    return this.#use(task, site, signal, read, { resumeSite });
+    return this.#use(task, site, signal, read, { resumeSite, sites });
   }
 
   useCurrent<T>(
@@ -354,7 +350,7 @@ export class PersistentBrowser {
         const site = findSite(page);
         return read(page, new URL(page.url()).origin, site, operation);
       },
-      options,
+      { ...options, sites: () => sites },
     );
   }
 
@@ -430,32 +426,22 @@ export class PersistentBrowser {
     }
   }
 
-  checkOwnerLock(signal: AbortSignal) {
+  ownerTakeoverSignal() {
     this.#refreshOwner();
-    signal.throwIfAborted();
-    this.#owner.signal.throwIfAborted();
+    return this.#owner.signal;
   }
 
-  async withSubmissionWindow<T>(
-    page: Page,
-    site: BrowserSite,
-    sites: readonly BrowserSite[],
-    signal: AbortSignal,
-    run: () => Promise<T>,
-  ) {
-    this.checkOwnerLock(signal);
-    const window = new AbortController();
-    const submission = {
-      allows: (url: URL) => browserSiteFor(url, sites)?.match === site.match,
-      signal: AbortSignal.any([signal, window.signal]),
-    };
-    this.#submissions.set(page, submission);
-    try {
-      return await run();
-    } finally {
-      window.abort();
-      if (this.#submissions.get(page) === submission)
-        this.#submissions.delete(page);
+  checkOwnerLock(signal: AbortSignal) {
+    const owner = this.ownerTakeoverSignal();
+    signal.throwIfAborted();
+    owner.throwIfAborted();
+  }
+
+  trackSecret(task: AbortSignal, value: string, site: string, totp: boolean) {
+    const tab = this.#tasks.get(task);
+    if (value && tab) {
+      tab.redactions?.add(value);
+      trackBrowserSecret(tab.browserTab.egress, value, site, totp);
     }
   }
 
@@ -469,9 +455,10 @@ export class PersistentBrowser {
       signal: AbortSignal,
       adopted: boolean,
     ) => Promise<T>,
-    options?: {
+    options: {
       noRetryOnTakeover?: boolean;
       resumeSite?: (page: Page) => BrowserSite | undefined;
+      sites: () => readonly BrowserSite[];
     },
   ): Promise<T> {
     const call = AbortSignal.any([task, signal, this.#controller.signal]);
@@ -513,6 +500,7 @@ export class PersistentBrowser {
         }
         adopted ||= this.#adopt(tab);
         const browserTab = tab.browserTab;
+        browserTab.egress.sites = options.sites;
         tab.active = true;
         if (lease) this.#leases.set(lease, task);
         const operation = AbortSignal.any([call, owner]);

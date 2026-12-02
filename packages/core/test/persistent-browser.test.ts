@@ -1,6 +1,12 @@
 import type { BrowserSite } from '@tsugimori/config';
+import type { BrowserEgressAudit, ToolContext } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
-import type { BrowserContext, Request, Route } from 'playwright-core';
+import type {
+  BrowserContext,
+  Request,
+  Route,
+  WebSocketRoute,
+} from 'playwright-core';
 
 import { parseConfig } from '@tsugimori/config';
 import { splitToolResult } from '@tsugimori/plugin-sdk';
@@ -26,15 +32,15 @@ import { runInNewContext } from 'node:vm';
 
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
-import { routeBrowserRead } from '../src/browser-network.ts';
+import { browserSiteFor } from '../src/browser-network.ts';
 import { TaskBrowserSession } from '../src/browser-session.ts';
 import {
   BrowserOwnerBusy,
-  browserSiteFor,
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
+import { TaskRecorder } from '../src/task-recorder.ts';
 import { ToolDetails } from '../src/tool-details.ts';
-import { webActTool } from '../src/web-act.ts';
+import { consequentialBrowserControl, webActTool } from '../src/web-act.ts';
 import { browseWebPage, webBrowseTool } from '../src/web-browse.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
 
@@ -52,6 +58,7 @@ interface FixtureControl {
   origin?: string;
   pressed?: string;
   role: string;
+  submitName?: string;
   tagName: string;
   text?: string;
   type?: string;
@@ -109,10 +116,22 @@ async function fakeProfile(t: TestContext) {
     pressed: string[] = [];
     controls: Record<string, FixtureControl> = {};
     devtools?: EventEmitter;
+    redirectSession?: EventEmitter;
+    socketHandler?: (socket: WebSocketRoute) => Promise<void>;
+    readonly cdpCalls: { method: string; options: unknown }[] = [];
     #refsValid = false;
 
     context = () => context;
     frames = () => [this];
+    mainFrame = () => this;
+    page = () => this;
+    parentFrame = () => null;
+    routeWebSocket = async (
+      _pattern: string,
+      handler: Tab['socketHandler'],
+    ) => {
+      this.socketHandler = handler;
+    };
     isClosed = () => this.closed;
     keyboard = {
       press: async (key: string) => {
@@ -232,6 +251,26 @@ async function fakeProfile(t: TestContext) {
           matches: () => false,
         })),
         ownerDocument: { defaultView: { ...view, top: undefined } },
+        form: control.submitName
+          ? {
+              getRootNode: () => ({
+                querySelectorAll: () => [
+                  {
+                    get form() {
+                      return element.form;
+                    },
+                    getAttribute: () => null,
+                    getRootNode: () => ({}),
+                    innerText: control.submitName,
+                    parentNode: { children: [] },
+                    matches: () => false,
+                    tagName: 'BUTTON',
+                    type: 'submit',
+                  },
+                ],
+              }),
+            }
+          : undefined,
         tagName: control.tagName,
         type: control.type,
         value: control.value,
@@ -253,6 +292,17 @@ async function fakeProfile(t: TestContext) {
                   fn: (node: Element, options: { origin: string }) => unknown,
                   options: { origin: string },
                 ) => fn(element as unknown as Element, options),
+                ownerFrame: async () => ({
+                  locator: (selector: string) => ({
+                    ariaSnapshotJSON: async () => [
+                      {
+                        name: selector.includes(':nth-child(0)')
+                          ? control.submitName
+                          : (control.name ?? control.text),
+                      },
+                    ],
+                  }),
+                }),
                 fill: async (value: string) => {
                   control.value = value;
                 },
@@ -283,7 +333,15 @@ async function fakeProfile(t: TestContext) {
     }
   }
   const tabs: Tab[] = [];
+  let routeRequest: ((route: Route) => Promise<void>) | undefined;
+  let routeSocket: Tab['socketHandler'];
   const context = Object.assign(new EventEmitter(), {
+    async route(_pattern: string, handler: typeof routeRequest) {
+      routeRequest = handler;
+    },
+    async routeWebSocket(_pattern: string, handler: Tab['socketHandler']) {
+      routeSocket = handler;
+    },
     async newPage() {
       const tab = new Tab();
       tabs.push(tab);
@@ -291,12 +349,14 @@ async function fakeProfile(t: TestContext) {
     },
     async newCDPSession(tab: Tab) {
       const session = new EventEmitter();
-      tab.devtools = session;
+      if (tab.redirectSession) tab.devtools = session;
+      else tab.redirectSession = session;
       return Object.assign(session, {
         async detach() {
           if (tab.devtools === session) tab.devtools = undefined;
         },
-        async send(method: string) {
+        async send(method: string, options: unknown) {
+          tab.cdpCalls.push({ method, options });
           if (method === 'Page.getFrameTree')
             return { frameTree: { frame: { id: 'main' } } };
         },
@@ -311,16 +371,11 @@ async function fakeProfile(t: TestContext) {
   });
   let launches = 0;
   let ownerAccess: () => boolean = () => false;
-  let routeRequest: ((route: Route) => Promise<void>) | undefined;
   const browser = new PersistentBrowser(
     directory,
     ':99',
-    async (_directory, _display, signal, access, submission) => {
+    async (_directory, _display, _signal, access) => {
       ownerAccess = access;
-      routeRequest = (route) =>
-        access()
-          ? route.continue()
-          : routeBrowserRead(route, signal, submission(route.request()));
       launches++;
       return {
         context: context as unknown as BrowserContext,
@@ -341,11 +396,26 @@ async function fakeProfile(t: TestContext) {
     launches: () => launches,
     ownerAccess: () => ownerAccess(),
     ownerTab: () => context.newPage(),
-    async request(tab: Tab, url: string, method = 'POST') {
+    async request(
+      tab: Tab | undefined,
+      url: string,
+      method = 'POST',
+      options?: { body?: string; navigation?: boolean; status?: number },
+    ) {
       const request = {
         url: () => url,
-        frame: () => ({ page: () => tab, url: () => 'https://iframe.test/' }),
+        frame: () => {
+          if (!tab) throw new Error('No frame');
+          return tab;
+        },
+        headers: () => ({ 'x-fixture-private': 'private-header' }),
+        isNavigationRequest: () => Boolean(options?.navigation),
         method: () => method,
+        postDataBuffer: () =>
+          options?.body === undefined ? null : Buffer.from(options.body),
+        response: async () => ({ status: () => options?.status ?? 201 }),
+        redirectedFrom: () => null,
+        sizes: async () => ({ responseBodySize: 8 }),
       } as unknown as Request;
       let continued = false;
       let aborted = false;
@@ -353,6 +423,7 @@ async function fakeProfile(t: TestContext) {
         request: () => request,
         continue: async () => {
           continued = true;
+          context.emit('requestfinished', request);
         },
         abort: async () => {
           aborted = true;
@@ -360,6 +431,40 @@ async function fakeProfile(t: TestContext) {
       } as unknown as Route);
       assert.notEqual(continued, aborted);
       return continued;
+    },
+    async socket(tab: Tab | undefined, url: string) {
+      const sent: (string | Buffer)[] = [];
+      let connected = false;
+      let clientClosed = false;
+      let serverClosed = false;
+      let outgoing: ((message: string | Buffer) => void) | undefined;
+      const socket = {
+        close: async () => {
+          clientClosed = true;
+        },
+        connectToServer: () => {
+          connected = true;
+          return {
+            close: async () => {
+              serverClosed = true;
+            },
+            send: (message: string | Buffer) => sent.push(message),
+          };
+        },
+        onMessage: (handler: typeof outgoing) => {
+          outgoing = handler;
+        },
+        url: () => url,
+      } as unknown as WebSocketRoute;
+      await (tab?.socketHandler ?? routeSocket)!(socket);
+      return {
+        get closed() {
+          return clientClosed && serverClosed;
+        },
+        connected,
+        send: (message: string | Buffer) => outgoing?.(message),
+        sent,
+      };
     },
   };
 }
@@ -488,7 +593,7 @@ function resultControls(result: unknown) {
   ).controls;
 }
 
-function actContext(signal: AbortSignal) {
+function actContext(signal: AbortSignal): ToolContext {
   return {
     chat: { adapterId: 'fake', chatId: 'room' },
     principal: { adapterId: 'fake', userId: 'owner' },
@@ -639,12 +744,9 @@ test('persistent controls are redacted, renewed, and act on their original eleme
         );
         assert.equal(
           await f.request(tab, 'https://other.threads.com/save'),
-          false,
+          true,
         );
-        assert.equal(
-          await f.request(tab, 'http://www.threads.com/save'),
-          false,
-        );
+        assert.equal(await f.request(tab, 'http://www.threads.com/save'), true);
       },
     },
     name: {
@@ -740,17 +842,15 @@ test('persistent controls are redacted, renewed, and act on their original eleme
   await assert.rejects(invoke(before, 'click'), stale);
   result = await read();
   for (const name of ['Password', 'One-time code']) {
-    await assert.rejects(invoke(control(name).ref, 'fill', 'example'), {
-      message: 'Use web.login for credentials',
-    });
-    result = await read();
+    result = await invoke(control(name).ref, 'fill', 'example');
+    assert.doesNotMatch(JSON.stringify(result), /example/u);
   }
   const ref = control('Submit [redacted]').ref;
-  assert.equal(await f.request(tab, 'https://threads.com/save'), false);
+  assert.equal(await f.request(tab, 'https://threads.com/save'), true);
   result = await invoke(ref, 'click');
   assert.equal((result as { done: boolean }).done, true);
   assert.equal(clicks, 1);
-  assert.equal(await f.request(tab, 'https://threads.com/save'), false);
+  assert.equal(await f.request(tab, 'https://threads.com/save'), true);
   assert.notEqual(control('Submit [redacted]').ref, ref);
   result = await invoke(control('Name').ref, 'fill', 'New name');
   assert.equal(tab.controls.name!.value, 'New name');
@@ -820,7 +920,7 @@ test('owner takeover interrupts an act without replaying it', async (t) => {
   await rm(f.lock);
   assert.equal(f.ownerAccess(), false);
   releaseClick.resolve();
-  assert.equal(await f.request(tab, 'https://threads.com/save'), false);
+  assert.equal(await f.request(tab, 'https://threads.com/save'), true);
   assert.equal(f.browser.hasTab(signal), true);
   assert.equal(clicks, 1);
 });
@@ -1594,7 +1694,7 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
 });
 
 test(
-  'credential submission permits delayed POSTs from the login tab until the new document settles',
+  'credential submission still settles after the new document loads',
   { timeout: 10_000 },
   async (t) => {
     fakeBrowserDns(t);
@@ -1618,7 +1718,7 @@ test(
       () => {},
     );
     assert.ok(sdk);
-    assert.equal(await f.request(tab, submitTo), false);
+    assert.equal(await f.request(tab, submitTo), true);
     const type = tab.keyboard.type;
     tab.keyboard.type = async (...args) => {
       assert.equal(await f.request(tab, submitTo), true);
@@ -1640,19 +1740,16 @@ test(
     assert.equal(await f.request(tab, 'https://www.threads.com./submit'), true);
     assert.equal(
       await f.request(tab, 'http://accounts.threads.com/submit'),
-      false,
+      true,
     );
-    assert.equal(await f.request(tab, 'https://notthreads.com/submit'), false);
-    assert.equal(
-      await f.request(tab, 'https://threads.com.test/submit'),
-      false,
-    );
-    assert.equal(await f.request(tab, submitTo, 'PUT'), false);
+    assert.equal(await f.request(tab, 'https://notthreads.com/submit'), true);
+    assert.equal(await f.request(tab, 'https://threads.com.test/submit'), true);
+    assert.equal(await f.request(tab, submitTo, 'PUT'), true);
     assert.equal(
       await f.request(tab, 'https://private.threads.com/submit'),
       false,
     );
-    assert.equal(await f.request(otherTab, submitTo), false);
+    assert.equal(await f.request(otherTab, submitTo), true);
 
     const final = `${origin}/next`;
     const lifecycle = { frameId: 'main', loaderId: 'next-document' };
@@ -1672,7 +1769,7 @@ test(
       submitted: true,
       url: final,
     });
-    assert.equal(await f.request(tab, submitTo), false);
+    assert.equal(await f.request(tab, submitTo), true);
     assert.equal(await f.request(tab, submitTo, 'GET'), true);
   },
 );
@@ -1727,7 +1824,7 @@ test(
 );
 
 test(
-  'credential submission closes at the deadline without navigation',
+  'credential submission returns at the deadline without navigation',
   { timeout: 2_000 },
   async (t) => {
     fakeBrowserDns(t);
@@ -1761,12 +1858,12 @@ test(
       },
     );
     assert.ok(performance.now() - started >= 95);
-    assert.equal(await f.request(tab, origin), false);
+    assert.equal(await f.request(tab, origin), true);
   },
 );
 
 test(
-  'an owner takeover closes the credential window, leaves the tab open, and never retries',
+  'an owner takeover interrupts credential entry, leaves the tab open, and never retries',
   { timeout: 3_000 },
   async (t) => {
     fakeBrowserDns(t);
@@ -1808,7 +1905,7 @@ test(
     await rejected;
     assert.equal(tab.closed, false);
     await rm(f.lock);
-    assert.equal(await f.request(tab, origin), false);
+    assert.equal(await f.request(tab, origin), true);
     assert.deepEqual(await sdk.current(), { origin, site: 'threads.com' });
     assert.deepEqual(tab.typed, ['a']);
     assert.deepEqual(tab.pressed, ['ControlOrMeta+A', 'Backspace', 'Enter']);
@@ -1914,3 +2011,522 @@ test(
     assert.equal(f.tabs[0]!.closed, true);
   },
 );
+
+test('persistent browser audits background POSTs and refuses unconfigured navigation', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const task = conversationBrowseTask(f.browser, 'egress', [
+    serialSite,
+    otherSite,
+  ]);
+  const signal = task.lifetime.signal;
+  const rows: BrowserEgressAudit[] = [];
+  f.browser.registerTask(signal, 'egress', task.persistent.redactions, {
+    audit: (row) => {
+      rows.push(row);
+      return (update) => Object.assign(row, update);
+    },
+    notify: () => assert.fail('No secrets were filled'),
+  });
+  const origin = 'https://threads.com';
+  const read = () => browseWebPage(origin, signal, 0, task);
+  await read();
+  const tab = f.tabs[0]!;
+  tab.controls.next = { name: '下一步', role: 'button', tagName: 'BUTTON' };
+  const [next] = resultControls(await read());
+  await webActTool(task.persistent, async () => assert.fail()).run(
+    { action: 'click', ref: next!.ref },
+    { ...actContext(signal), requestApproval: async () => assert.fail() },
+  );
+  assert.equal(await f.request(tab, origin + '/save?private-query=1'), true);
+  assert.equal(
+    await f.request(
+      tab,
+      'https://outside.test/collect?private-query=2',
+      'POST',
+      { body: 'private-body' },
+    ),
+    true,
+  );
+  assert.equal(await f.request(tab, 'https://x.com/save', 'PUT'), true);
+  assert.equal(
+    await f.request(tab, 'https://outside.test/exit', 'GET', {
+      navigation: true,
+    }),
+    false,
+  );
+  const socket = await f.socket(
+    tab,
+    'wss://outside.test/socket?private-query=3',
+  );
+  assert.ok(socket.connected);
+  tab.redirectSession!.emit('Network.webSocketCreated', {
+    requestId: 'ws',
+    url: 'wss://outside.test/socket?private-query=3',
+  });
+  tab.redirectSession!.emit('Network.webSocketHandshakeResponseReceived', {
+    requestId: 'ws',
+    response: { status: 101 },
+  });
+  assert.deepEqual(rows, [
+    {
+      destination: 'threads.com/save',
+      flag: 'none',
+      method: 'POST',
+      origin,
+      responseBytes: 8,
+      status: 201,
+    },
+    {
+      destination: 'outside.test/collect',
+      flag: 'yellow',
+      method: 'POST',
+      origin,
+      responseBytes: 8,
+      status: 201,
+    },
+    {
+      destination: 'x.com/save',
+      flag: 'none',
+      method: 'PUT',
+      origin,
+      responseBytes: 8,
+      status: 201,
+    },
+    {
+      destination: 'outside.test/socket',
+      flag: 'yellow',
+      method: 'WS',
+      origin,
+      responseBytes: 0,
+      status: 101,
+    },
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify(rows),
+    /private-query|private-body|private-header|headers/i,
+  );
+});
+
+test('persistent browser guards filled credentials in requests and outgoing frames, including parked tabs', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const sites = [serialSite, otherSite];
+  const task = conversationBrowseTask(f.browser, 'credentials', sites);
+  const signal = task.lifetime.signal;
+  const rows: BrowserEgressAudit[] = [];
+  const notices: [string, string][] = [];
+  const audit = {
+    audit: (row: BrowserEgressAudit) => {
+      rows.push(row);
+      return (update: Partial<BrowserEgressAudit>) =>
+        Object.assign(row, update);
+    },
+    notify: (host: string, site: string) => notices.push([host, site]),
+  };
+  f.browser.registerTask(
+    signal,
+    'credentials',
+    task.persistent.redactions,
+    audit,
+  );
+  const origin = 'https://threads.com';
+  const read = () => browseWebPage(origin, signal, 0, task);
+  await read();
+  const tab = f.tabs[0]!;
+  const sdk = browserCredentials(task.persistent, signal, () => {});
+  assert.ok(sdk);
+  tab.fields.add('password');
+  const password = 'p"ss word+[]';
+  await sdk.fillCredentials({ password }, { origin, submit: false });
+  for (const body of [
+    password,
+    encodeURIComponent(password),
+    new URLSearchParams({ p: password }).toString(),
+    JSON.stringify({ p: password }),
+    Buffer.from(password).toString('base64'),
+  ]) {
+    assert.equal(
+      await f.request(
+        undefined,
+        'https://outside.test/collect?query=hidden',
+        'POST',
+        { body },
+      ),
+      false,
+    );
+    assert.equal(
+      await f.request(tab, origin + '/submit', 'POST', { body }),
+      true,
+    );
+    assert.equal(notices.at(-1)?.join(' '), 'outside.test threads.com');
+  }
+  assert.equal(
+    await f.request(
+      tab,
+      'https://x.com/' + encodeURIComponent(password),
+      'GET',
+    ),
+    false,
+  );
+  assert.equal(rows.at(-1)?.destination, 'x.com/[redacted]');
+  const external = await f.socket(tab, 'wss://outside.test/ws');
+  assert.ok(external.connected);
+  external.send('ordinary message');
+  external.send(Buffer.from(password));
+  assert.deepEqual(external.sent, ['ordinary message']);
+  assert.equal(external.closed, true);
+  assert.equal(rows.at(-1)?.flag, 'red');
+  const own = await f.socket(tab, 'wss://api.threads.com/ws');
+  own.send(password);
+  assert.deepEqual(own.sent, [password]);
+
+  tab.controls.code = {
+    autocomplete: 'one-time-code',
+    name: 'Code',
+    role: 'textbox',
+    tagName: 'INPUT',
+    type: 'text',
+  };
+  const [code] = resultControls(await read());
+  const totp = '531689';
+  await webActTool(task.persistent, async () => assert.fail()).run(
+    { action: 'fill', ref: code!.ref, value: totp },
+    actContext(signal),
+  );
+  assert.equal(
+    await f.request(tab, 'https://x.com/collect', 'POST', { body: totp }),
+    false,
+  );
+  assert.equal(
+    await f.request(tab, 'https://x.com/collect?num=' + totp, 'GET'),
+    true,
+  );
+
+  tab.redirectSession!.emit('Fetch.requestPaused', {
+    redirectedRequestId: 'initial',
+    request: {
+      method: 'POST',
+      postData: password,
+      url: 'https://x.com/redirected',
+    },
+    requestId: 'redirect',
+    resourceType: 'Fetch',
+  });
+  assert.deepEqual(tab.cdpCalls.at(-1), {
+    method: 'Fetch.failRequest',
+    options: { errorReason: 'BlockedByClient', requestId: 'redirect' },
+  });
+  assert.equal(rows.at(-1)?.flag, 'red');
+
+  await f.browser.closeTask(signal);
+  assert.equal(
+    await f.request(tab, 'https://x.com/parked', 'POST', { body: password }),
+    false,
+  );
+  const nextTask = conversationBrowseTask(f.browser, 'credentials', sites);
+  const nextSignal = nextTask.lifetime.signal;
+  f.browser.registerTask(
+    nextSignal,
+    'credentials',
+    nextTask.persistent.redactions,
+    audit,
+  );
+  await browseWebPage(origin, nextSignal, 0, nextTask);
+  assert.equal(f.tabs.length, 1);
+  assert.equal(
+    await f.request(tab, 'https://x.com/adopted', 'POST', { body: password }),
+    false,
+  );
+  for (const secret of [
+    password,
+    encodeURIComponent(password),
+    Buffer.from(password).toString('base64'),
+    totp,
+  ])
+    assert.ok(!JSON.stringify({ notices, rows }).includes(secret));
+
+  await writeFile(f.lock, '');
+  assert.equal(
+    await f.request(tab, 'https://x.com/owner', 'POST', { body: password }),
+    true,
+  );
+  await rm(f.lock);
+  assert.equal(
+    await f.request(tab, 'https://x.com/owner', 'POST', { body: password }),
+    false,
+  );
+});
+
+test('consequential browser control patterns use English word boundaries', () => {
+  for (const name of [
+    ...'發佈 發布 發文 貼文 刪除 移除 購買 結帳 付款 支付 訂閱 傳送 送出訊息 授權 同意 允許'.split(
+      ' ',
+    ),
+    ...'publish post tweet delete remove buy purchase checkout pay subscribe send authorize allow agree accept'
+      .split(' ')
+      .map((word) => 'Confirm ' + word.toUpperCase()),
+  ])
+    assert.ok(consequentialBrowserControl.test(name), name);
+  for (const name of [
+    '下一步',
+    'preview',
+    'postcard',
+    'payment',
+    'allowance',
+    'agreement',
+  ])
+    assert.ok(!consequentialBrowserControl.test(name), name);
+});
+
+test('web.act gates consequential clicks and Enter, and owner takeover needs no approval', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const task = conversationBrowseTask(f.browser, 'approval', [serialSite]);
+  const signal = task.lifetime.signal;
+  const origin = 'https://threads.com';
+  const read = () => browseWebPage(origin, signal, 0, task);
+  await read();
+  const tab = f.tabs[0]!;
+  let clicks = 0;
+  tab.controls = {
+    publish: {
+      click: async () => {
+        clicks++;
+      },
+      name: '發佈',
+      role: 'button',
+      tagName: 'BUTTON',
+    },
+    input: {
+      name: 'Title',
+      role: 'textbox',
+      submitName: 'Post',
+      tagName: 'INPUT',
+      type: 'text',
+    },
+  };
+  const act = webActTool(task.persistent, async () => assert.fail());
+  const approved: string[] = [];
+  const context = {
+    ...actContext(signal),
+    requestApproval: async ({ description }: { description?: unknown }) => {
+      assert.equal(typeof description, 'string');
+      approved.push(description as string);
+      return approved.length === 3;
+    },
+  };
+  const [publish] = resultControls(await read());
+  await assert.rejects(
+    act.run({ action: 'click', ref: publish!.ref }, context),
+    /approval was denied or timed out/,
+  );
+  assert.equal(clicks, 0);
+  const [, input] = resultControls(await read());
+  await assert.rejects(
+    act.run({ action: 'press', ref: input!.ref, value: 'Enter' }, context),
+    /approval was denied or timed out/,
+  );
+  assert.equal(tab.controls.input?.pressed, undefined);
+  const [retry] = resultControls(await read());
+  await act.run({ action: 'click', ref: retry!.ref }, context);
+  assert.deepEqual(approved, [
+    origin + ' · Click · 發佈',
+    origin + ' · Enter · Post',
+    origin + ' · Click · 發佈',
+  ]);
+  assert.equal(clicks, 1);
+
+  const [changed] = resultControls(await read());
+  await assert.rejects(
+    act.run(
+      { action: 'click', ref: changed!.ref },
+      {
+        ...context,
+        requestApproval: async () => {
+          tab.controls.publish!.name = 'Delete';
+          return true;
+        },
+      },
+    ),
+    /The control is no longer on the page/,
+  );
+  assert.equal(clicks, 1);
+
+  await writeFile(f.lock, '');
+  assert.ok(f.ownerAccess());
+  await tab.controls.publish?.click?.();
+  await rm(f.lock);
+  assert.equal(clicks, 2);
+  assert.equal(approved.length, 3);
+});
+
+test(
+  'web.act clicks after approval outlasts the action timeout',
+  { timeout: 3_000 },
+  async (t) => {
+    fakeBrowserDns(t);
+    const f = await fakeProfile(t);
+    const task = conversationBrowseTask(f.browser, 'slow-approval', [
+      serialSite,
+    ]);
+    const signal = task.lifetime.signal;
+    const read = () => browseWebPage('https://threads.com', signal, 0, task);
+    await read();
+    let clicks = 0;
+    f.tabs[0]!.controls.publish = {
+      click: async () => {
+        clicks++;
+      },
+      name: 'Publish',
+      role: 'button',
+      tagName: 'BUTTON',
+    };
+    const [publish] = resultControls(await read());
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const timeout = AbortSignal.timeout;
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+      if (ms !== 40_000) return timeout(ms);
+      const deadline = new AbortController();
+      setTimeout(
+        () => deadline.abort(new DOMException('Timed out', 'TimeoutError')),
+        ms,
+      );
+      return deadline.signal;
+    });
+    const waiting = Promise.withResolvers<void>();
+    const act = webActTool(task.persistent, async () => assert.fail());
+    await Promise.all([
+      act.run(
+        { action: 'click', ref: publish!.ref },
+        {
+          ...actContext(signal),
+          requestApproval: async () => {
+            const decision = new Promise<void>((resolve) =>
+              setTimeout(resolve, 41_000),
+            );
+            waiting.resolve();
+            await decision;
+            return true;
+          },
+        },
+      ),
+      (async () => {
+        await waiting.promise;
+        t.mock.timers.tick(41_000);
+        await setImmediate();
+        t.mock.timers.tick(500);
+      })(),
+    ]);
+    assert.equal(clicks, 1);
+  },
+);
+
+test(
+  'owner handoff cancels a pending web.act approval',
+  { timeout: 3_000 },
+  async (t) => {
+    fakeBrowserDns(t);
+    const f = await fakeProfile(t);
+    const task = conversationBrowseTask(f.browser, 'approval-handoff', [
+      serialSite,
+    ]);
+    const signal = task.lifetime.signal;
+    const read = () => browseWebPage('https://threads.com', signal, 0, task);
+    await read();
+    let clicks = 0;
+    const tab = f.tabs[0]!;
+    tab.controls.publish = {
+      click: async () => {
+        clicks++;
+      },
+      name: 'Publish',
+      role: 'button',
+      tagName: 'BUTTON',
+    };
+    const [publish] = resultControls(await read());
+    const waiting = Promise.withResolvers<AbortSignal | undefined>();
+    const decision = Promise.withResolvers<boolean>();
+    const act = webActTool(task.persistent, async () => assert.fail());
+    const cancelled = assert.rejects(
+      async () =>
+        act.run(
+          { action: 'click', ref: publish!.ref },
+          {
+            ...actContext(signal),
+            requestApproval: async (_request, approvalSignal) => {
+              waiting.resolve(approvalSignal);
+              return decision.promise;
+            },
+          },
+        ),
+      BrowserOwnerBusy,
+    );
+    const approval = await waiting.promise;
+    const returned = await f.browser.handoff(
+      signal,
+      signal,
+      async () => {
+        await writeFile(f.lock, '');
+        assert.ok(f.ownerAccess());
+        await cancelled;
+        assert.ok(approval?.aborted);
+        await rm(f.lock);
+      },
+      1_000,
+    );
+    assert.equal(returned.returned, true);
+    assert.equal(tab.closed, false);
+    decision.resolve(true);
+    await setImmediate();
+    assert.equal(clicks, 0);
+  },
+);
+
+test('task audit caps the stored rows and persists counts and late updates', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const taskId = 'egress-audit';
+  store.createTask({
+    adapterId: 'test',
+    agentId: null,
+    chatId: 'chat',
+    createdAt: 0,
+    finishedAt: null,
+    id: taskId,
+    model: null,
+    sourceMessageId: 'source',
+    startedAt: 0,
+    status: 'running',
+  });
+  const recorder = new TaskRecorder(
+    {
+      log: (entry) => assert.fail(JSON.stringify(entry)),
+      redact: (text) => text,
+      store,
+      taskId,
+      workspace: '.',
+    },
+    0,
+  );
+  const row: BrowserEgressAudit = {
+    destination: 'outside.test/collect',
+    flag: 'yellow',
+    method: 'POST',
+    origin: 'https://threads.com',
+    responseBytes: null,
+    status: null,
+  };
+  const update = recorder.browserEgress({ ...row });
+  for (let i = 0; i < 502; i++) recorder.browserEgress({ ...row });
+  recorder.finish({ kind: 'silent' });
+  update?.({ flag: 'red', responseBytes: 0 });
+  recorder.browserEgress({ ...row });
+  t.mock.timers.tick(100);
+  const events = store.getTaskEvents(taskId);
+  const egress = events.filter(({ kind }) => kind === 'browser-egress');
+  assert.equal(egress.length, 500);
+  assert.deepEqual(egress[0]?.data, { ...row, flag: 'red', responseBytes: 0 });
+  assert.deepEqual(events.at(-1)?.data, { omitted: 4 });
+});

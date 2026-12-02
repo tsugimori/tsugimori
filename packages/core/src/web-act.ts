@@ -8,22 +8,27 @@ import type { BrowseTask } from './web-browse.ts';
 
 import { untilAborted } from './abort.ts';
 import {
+  browserControlName,
   inspectBrowserControl,
   readBrowserControls,
   staleBrowserControl,
   takeBrowserControl,
 } from './browser-controls.ts';
+import { browserSiteFor } from './browser-network.ts';
 import {
   captureBrowserScreenshot,
   withBrowserScreenshot,
 } from './browser-screenshot.ts';
 import {
-  browserSiteFor,
   browserSubmissionTimeoutMs,
   CurrentBrowserTabUnavailable,
 } from './persistent-browser.ts';
 import { browserRedactor } from './web-browse.ts';
 import { renderWebText } from './web-fetch.ts';
+
+export const browserActionApproval = 'web.act.consequential';
+export const consequentialBrowserControl =
+  /發佈|發布|發文|貼文|刪除|移除|購買|結帳|付款|支付|訂閱|傳送|送出訊息|授權|同意|允許|\b(?:publish|post|tweet|delete|remove|buy|purchase|checkout|pay|subscribe|send|authorize|allow|agree|accept)\b/iu;
 
 const actions = [
   'click',
@@ -62,8 +67,6 @@ function prepareAction(
     case 'click':
       return (signal: AbortSignal) => handle.click({ signal });
     case 'fill':
-      if (control.credential)
-        throw new ToolFailure('Use web.login for credentials');
       if (!control.text) throw new ToolFailure('Choose an editable text field');
       if (value === undefined || [...value].length > maxFill)
         throw new ToolFailure('Fill requires a value of up to 2000 characters');
@@ -88,6 +91,32 @@ function prepareAction(
         throw new ToolFailure('Choose Enter, Tab, Escape, or an arrow key');
       return (signal: AbortSignal) => handle.press(value, { signal });
   }
+}
+
+async function inspectActionControl(
+  page: Page,
+  handle: ElementHandle<Element>,
+  origin: string,
+  action: ActArgs,
+  signal: AbortSignal,
+) {
+  const enter = action.action === 'press' && action.value === 'Enter';
+  const nameTarget = action.action === 'click' || enter;
+  const control = await untilAborted(signal, () =>
+    handle.evaluate(inspectBrowserControl, {
+      enter,
+      nameTarget,
+      origin,
+      selection: action.action === 'select' ? action.value : undefined,
+    }),
+  ).catch(() => null);
+  signal.throwIfAborted();
+  if (!control || URL.parse(page.url())?.origin !== origin)
+    throw staleBrowserControl();
+  const label = nameTarget
+    ? await browserControlName(handle, control.nameSelector!, signal)
+    : undefined;
+  return { control, label };
 }
 
 async function actAndSettle(
@@ -172,79 +201,148 @@ export function webActTool(
       required: ['ref', 'action'],
       additionalProperties: false,
     },
-    async run(args, { chat, signal, taskId }) {
+    async run(args, { chat, requestApproval, signal, taskId }) {
       const browser = persistent.browser();
       const sites = persistent.sites();
       if (!browser || !sites.length) throw new CurrentBrowserTabUnavailable();
       if (!browser.hasTab(persistent.task)) throw staleBrowserControl();
-      const call = AbortSignal.any([signal, AbortSignal.timeout(totalTimeout)]);
+      const task = AbortSignal.any([signal, persistent.task]);
       const action = args as ActArgs;
+      const options = { noRetryOnTakeover: true };
+      const complete = async (
+        page: Page,
+        site: string,
+        active: AbortSignal,
+        handle: ElementHandle<Element>,
+        control: NonNullable<ReturnType<typeof inspectBrowserControl>>,
+      ) => {
+        const run = prepareAction(handle, action, control);
+        browser.checkOwnerLock(active);
+        if (action.action === 'fill' && control.credential && action.value) {
+          persistent.redactions.add(action.value);
+          browser.trackSecret(
+            persistent.task,
+            action.value,
+            site,
+            control.totp,
+          );
+        }
+        const settle = AbortSignal.timeout(browserSubmissionTimeoutMs);
+        await actAndSettle(page, active, settle, run);
+        const redact = browserRedactor(persistent.redactions);
+        const url = page.url();
+        const title = renderWebText(redact((await page.title()).trim()), 512);
+        const currentUrl = URL.parse(url);
+        const controls =
+          currentUrl?.protocol === 'https:' && browserSiteFor(currentUrl, sites)
+            ? await readBrowserControls(page, currentUrl.origin, active, redact)
+            : [];
+        const capture = action.screenshot
+          ? await captureBrowserScreenshot(page, browser, active, {
+              taskId,
+              workdir: () => workdir(chat),
+            })
+          : undefined;
+        return withBrowserScreenshot(
+          { done: true, url: redact(url), title, controls },
+          capture,
+        );
+      };
+
+      let deadline: AbortSignal | undefined = AbortSignal.timeout(totalTimeout);
+      let selected: ElementHandle<Element> | undefined;
       try {
-        return await browser.useCurrent(
+        const initial = await browser.useCurrent(
           persistent.task,
           sites,
-          call,
+          AbortSignal.any([task, deadline]),
           async (page, origin, site, active) => {
             const handle = takeBrowserControl(page, action.ref);
             if (!handle) throw staleBrowserControl();
-            try {
-              const control = await untilAborted(active, () =>
-                handle.evaluate(inspectBrowserControl, {
-                  origin,
-                  selection:
-                    action.action === 'select' ? action.value : undefined,
-                }),
-              ).catch(() => null);
-              active.throwIfAborted();
-              if (!control || URL.parse(page.url())?.origin !== origin)
-                throw staleBrowserControl();
-              const run = prepareAction(handle, action, control);
-              const deadline = AbortSignal.timeout(browserSubmissionTimeoutMs);
-              await browser.withSubmissionWindow(
-                page,
-                site,
-                sites,
-                AbortSignal.any([active, deadline]),
-                () => actAndSettle(page, active, deadline, run),
-              );
-            } finally {
-              void handle.dispose().catch(() => {});
-            }
-            const redact = browserRedactor(persistent.redactions);
-            const url = page.url();
-            const title = renderWebText(
-              redact((await page.title()).trim()),
-              512,
+            selected = handle;
+            const { control, label } = await inspectActionControl(
+              page,
+              handle,
+              origin,
+              action,
+              active,
             );
-            const currentUrl = URL.parse(url);
-            const controls =
-              currentUrl?.protocol === 'https:' &&
-              browserSiteFor(currentUrl, sites)
-                ? await readBrowserControls(
-                    page,
-                    currentUrl.origin,
-                    active,
-                    redact,
-                  )
-                : [];
-            const capture = action.screenshot
-              ? await captureBrowserScreenshot(page, browser, active, {
-                  taskId,
-                  workdir: () => workdir(chat),
-                })
-              : undefined;
-            return withBrowserScreenshot(
-              { done: true, url: redact(url), title, controls },
-              capture,
+            if (label !== undefined && consequentialBrowserControl.test(label))
+              return {
+                approval: {
+                  handle,
+                  label,
+                  origin,
+                  owner: browser.ownerTakeoverSignal(),
+                  page,
+                },
+              };
+            return {
+              result: await complete(page, site.match, active, handle, control),
+            };
+          },
+          options,
+        );
+        if (!initial.approval) return initial.result;
+
+        // Release the tab before prompting so the owner can take over.
+        deadline = undefined;
+        const { handle, label, origin, owner, page } = initial.approval;
+        const approval = AbortSignal.any([task, owner]);
+        const redact = browserRedactor(persistent.redactions);
+        const approved = await untilAborted(approval, async () =>
+          requestApproval?.(
+            {
+              action: browserActionApproval,
+              description: [
+                redact(origin),
+                action.action === 'press' ? 'Enter' : 'Click',
+                redact(label).replace(/\s+/gu, ' ').slice(0, 500),
+              ].join(' · '),
+              resource: { ...chat, type: 'chat' },
+            },
+            approval,
+          ),
+        );
+        if (!approved)
+          throw new ToolFailure(
+            'Browser action approval was denied or timed out',
+          );
+
+        deadline = AbortSignal.timeout(totalTimeout);
+        return await browser.useCurrent(
+          persistent.task,
+          sites,
+          AbortSignal.any([approval, deadline]),
+          async (current, currentOrigin, site, active) => {
+            if (current !== page || currentOrigin !== origin)
+              throw staleBrowserControl();
+            const inspected = await inspectActionControl(
+              current,
+              handle,
+              origin,
+              action,
+              active,
+            );
+            if (inspected.label !== label) throw staleBrowserControl();
+            return complete(
+              current,
+              site.match,
+              active,
+              handle,
+              inspected.control,
             );
           },
-          { noRetryOnTakeover: true },
+          options,
         );
       } catch (error) {
-        signal.throwIfAborted();
+        task.throwIfAborted();
         if (error instanceof ToolFailure) throw error;
-        if (call.aborted) throw new ToolFailure('The browser action timed out');
+        if (deadline?.aborted)
+          throw new ToolFailure('The browser action timed out');
         throw new ToolFailure('The browser action could not be completed');
+      } finally {
+        void selected?.dispose().catch(() => {});
       }
     },
   };

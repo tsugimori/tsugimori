@@ -276,6 +276,15 @@ export interface TaskSupplement {
   messageId: string;
 }
 
+export interface BrowserEgressAudit {
+  destination: string;
+  flag: 'none' | 'yellow' | 'red';
+  method: string;
+  origin: string | null;
+  responseBytes: number | null;
+  status: number | null;
+}
+
 export type TaskEvent = { at: number; seq: number } & (
   | { data: { text: string }; kind: 'text' | 'reasoning' }
   | {
@@ -309,6 +318,8 @@ export type TaskEvent = { at: number; seq: number } & (
       };
       kind: 'compaction';
     }
+  | { data: BrowserEgressAudit; kind: 'browser-egress' }
+  | { data: { omitted: number }; kind: 'browser-egress-overflow' }
   | { data: NonNullable<TaskOutcome['error']>; kind: 'error' }
 );
 
