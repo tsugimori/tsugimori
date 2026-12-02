@@ -10361,6 +10361,17 @@ test(
           ({ source }) => source === 'message',
         )?.content;
         const context = JSON.stringify(request.context);
+        assert.match(context, /Global notes.*Agent birthday/u);
+        assert.deepEqual(
+          await request.tools
+            .find(({ name }) => name === 'memory.view')!
+            .run({ scope: 'global' }),
+          {
+            entries: [
+              'Agent birthday (2026-12-02, msg global, chat fake:main/room)',
+            ],
+          },
+        );
         if (message === '[Scheduled task] Send a foreign report') {
           assert.doesNotMatch(context, /Local group memory/u);
           yield { type: 'text.final', text: 'Scheduled foreign report' };
@@ -10392,6 +10403,11 @@ test(
     await writeFile(
       join(memory, 'chat.md'),
       '- Local group memory (2026-12-02, msg local)\n',
+    );
+    await mkdir(join(dirname(path), 'memory'));
+    await writeFile(
+      join(dirname(path), 'memory', 'global.md'),
+      '- Agent birthday (2026-12-02, msg global, chat fake:main/room)\n',
     );
     const base: Omit<ScheduleRecord, 'id' | 'action'> = {
       ...chat,
@@ -14013,6 +14029,224 @@ test('addressed chat memory has source attribution, forgets entries, and separat
   assert.equal(git('log', '-1', '--format=%an'), 'alice\n');
   assert.equal(f.store.getSession(chat, 'test'), undefined);
   assert.equal(f.platform.feedback.length, 0);
+});
+
+test('global memory is owner-written, readable across chats, and excluded from incognito', async (t) => {
+  const birthday = 'Agent birthday is 2001/01/22';
+  const entry = `${birthday} (2026-12-02, msg birthday, chat fake:main/room)`;
+  const corrected = 'Agent birthday is 2001/01/23';
+  const dm = { ...chat, chatId: 'global-dm' };
+  const f = await fixture(t, async function* (request) {
+    const id = request.context.findLast(({ message }) => message)?.message?.id;
+    const call = (name: string, args: Record<string, unknown> = {}) =>
+      request.tools
+        .find((tool) => tool.name === `memory.${name}`)!
+        .run({ scope: 'global', ...args });
+    const notes = request.context.filter(({ source }) => source === 'external');
+    if (id === 'birthday') {
+      assert.deepEqual(await call('save', { text: birthday }), {
+        path: 'memory/global.md',
+        changed: true,
+      });
+      await assert.rejects(
+        call('save', { text: '年'.repeat(700) }),
+        /file is full/,
+      );
+      await assert.rejects(
+        call('edit', { match: birthday, text: '年'.repeat(700) }),
+        /file is full/,
+      );
+    } else if (id === 'non-owner') {
+      for (const [name, args] of [
+        ['save', { text: corrected }],
+        ['edit', { match: birthday, text: corrected }],
+        ['delete', { match: birthday }],
+      ] as const)
+        await assert.rejects(
+          call(name, args),
+          /requires an owner source message/,
+        );
+      assert.deepEqual(await call('view'), { entries: [entry] });
+      assert.match(notes[0]!.content, /Global notes.*2001\/01\/22/u);
+      assert.match(notes[1]!.content, /Chat memory.*DM note/u);
+    } else if (id === 'incognito-probe') {
+      assert.ok(request.tools.every(({ name }) => !name.startsWith('memory.')));
+      assert.ok(
+        notes.every(({ content }) => !content.startsWith('Global notes')),
+      );
+    } else if (id === 'correct-birthday') {
+      await call('edit', { match: entry, text: corrected });
+    } else if (id === 'forget-birthday') {
+      await call('delete', { match: corrected });
+      assert.deepEqual(await call('view'), { entries: [] });
+    }
+    yield { type: 'text.final', text: 'NO_REPLY: quiet' };
+  });
+
+  const workspace = dirname(f.path);
+  const path = join(workspace, 'memory', 'global.md');
+  const local = join(workspace, 'chats', adapterId, dm.chatId, 'memory');
+  await mkdir(local, { recursive: true });
+  await writeFile(
+    join(local, 'chat.md'),
+    '- DM note (2026-12-02, msg local)\n',
+  );
+  const emit = async (
+    id: string,
+    text: string,
+    ref = chat,
+    userId = 'owner',
+  ) => {
+    await f.platform.emit(
+      inbound(id, text, {
+        chatId: ref.chatId,
+        userId,
+        mentionsBot: true,
+        at: Date.UTC(2026, 11, 2),
+      }),
+    );
+    await f.gateway.idle();
+    return f.store
+      .listChatTasks(ref)
+      .find(({ sourceMessageId }) => sourceMessageId === id);
+  };
+  assert.equal(
+    (await emit('birthday', '你的生日是 2001/01/22'))?.status,
+    'completed',
+  );
+  assert.equal(await readFile(path, 'utf8'), `- ${entry}\n`);
+  assert.deepEqual(await f.gateway.admin.globalMemory(), [entry]);
+  await emit('allow-dm', '/allow', dm);
+  assert.equal(
+    (await emit('non-owner', 'When is your birthday?', dm, 'alice'))?.status,
+    'completed',
+  );
+  await emit('incognito-on', '/incognito on', dm);
+  assert.equal(
+    (await emit('incognito-probe', 'When is your birthday?', dm))?.status,
+    'completed',
+  );
+  assert.equal(
+    (await emit('correct-birthday', 'Your birthday is January 23, 2001.'))
+      ?.status,
+    'completed',
+  );
+  assert.equal(
+    await readFile(path, 'utf8'),
+    `- ${corrected} (2026-12-02, msg correct-birthday, chat fake:main/room)\n`,
+  );
+  assert.equal(
+    (await emit('forget-birthday', 'Forget your birthday.'))?.status,
+    'completed',
+  );
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  assert.deepEqual(await f.gateway.admin.globalMemory(), []);
+});
+
+test('background memory promotes owner facts and rejects global changes sourced from another sender', async (t) => {
+  const birthday = 'Agent birthday is 2001/01/22';
+  const paraphrase = 'Agent was born January 22, 2001';
+  const remaining = '- Local note (2026-12-01, msg local)\n';
+  const previousGlobal =
+    '- Agent speaks Taiwanese (2026-12-01, msg other, chat fake:main/dm)\n';
+  const f = await fixture(t, async function* (request) {
+    assert.equal(request.purpose, 'memory');
+    const source = (id: string) =>
+      request.context
+        .filter(({ source }) => source === 'message')
+        .map(
+          ({ content }) =>
+            JSON.parse(content) as {
+              messageId: string;
+              owner: boolean;
+              seq: number;
+            },
+        )
+        .find(({ messageId }) => messageId === id)!;
+    const owner = source('owner-birthday');
+    const member = source('member-birthday');
+    assert.equal(owner.owner, true);
+    assert.equal(member.owner, false);
+    const notes = request.context.filter(({ source }) => source === 'external');
+    assert.match(notes[0]!.content, /Global notes.*Taiwanese/u);
+    assert.match(notes[1]!.content, /Chat memory.*birthday/u);
+    const call = (
+      name: string,
+      sourceSeq: number,
+      args: Record<string, unknown>,
+    ) =>
+      request.tools
+        .find((tool) => tool.name === `memory.${name}`)!
+        .run({ scope: 'global', sourceSeq, ...args });
+    await call('save', owner.seq, { text: birthday, dropChat: [paraphrase] });
+    for (const [name, args] of [
+      ['save', { text: 'Agent birthday is 2002/01/01' }],
+      ['edit', { match: birthday, text: 'Agent birthday is 2002/01/01' }],
+      ['delete', { match: birthday }],
+    ] as const)
+      await assert.rejects(
+        call(name, member.seq, args),
+        /requires an owner source message/,
+      );
+    yield { type: 'text.final', text: 'NO_REPLY: quiet' };
+  });
+  const workspace = dirname(f.path);
+  const local = join(workspace, 'chats', adapterId, chat.chatId, 'memory');
+  await mkdir(local, { recursive: true });
+  const localPath = join(local, 'chat.md');
+  await writeFile(
+    localPath,
+    `- ${birthday} (2026-12-01, msg birthday)\n- ${paraphrase} (2026-12-01, msg paraphrase)\n${remaining}`,
+  );
+  const global = join(workspace, 'memory');
+  await mkdir(global);
+  const globalPath = join(global, 'global.md');
+  await writeFile(globalPath, previousGlobal);
+  const group = { chatKind: 'group', at: Date.UTC(2026, 11, 2) } as const;
+  await f.platform.emit(inbound('allow', '/allow', group));
+  await f.platform.emit(inbound('off', '/trigger off', group));
+  await f.gateway.idle();
+  f.store.setMemoryCursor(
+    chat,
+    f.store.recentMessages(chat, {
+      limit: 1,
+      throughSeq: Number.MAX_SAFE_INTEGER,
+    })[0]!.seq,
+  );
+  await f.platform.emit(
+    inbound('member-birthday', '你的生日是 2002/01/01', {
+      ...group,
+      userId: 'alice',
+    }),
+  );
+  for (let i = 0; i < 48; i++)
+    await f.platform.emit(
+      inbound(`chatter-${i}`, 'Chatter', { ...group, userId: 'alice' }),
+    );
+  await f.platform.emit(
+    inbound('owner-birthday', '你的生日是 2001/01/22', group),
+  );
+  await f.gateway.idle();
+  const passes = f.store
+    .listChatTasks(chat)
+    .filter(({ purpose }) => purpose === 'memory');
+  const failures = await Promise.all(
+    passes.map(async ({ id }) =>
+      (await f.gateway.admin.task(id))?.events.filter(
+        ({ kind }) => kind === 'error',
+      ),
+    ),
+  );
+  assert.deepEqual(
+    passes.map(({ status }) => status),
+    ['completed'],
+    JSON.stringify(failures),
+  );
+  assert.equal(
+    await readFile(globalPath, 'utf8'),
+    `${previousGlobal}- ${birthday} (2026-12-02, msg owner-birthday, chat fake:main/room)\n`,
+  );
+  assert.equal(await readFile(localPath, 'utf8'), remaining);
 });
 
 test('background memory defaults on with triggering off, excludes incognito, and can be disabled', async (t) => {

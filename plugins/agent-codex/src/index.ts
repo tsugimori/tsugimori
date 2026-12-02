@@ -73,6 +73,7 @@ const chatPermissionConfig = (workspace?: string) => ({
     filesystem: {
       ':root': 'read',
       ...(workspace && {
+        [join(workspace, chatMemoryDirectory)]: 'deny',
         [join(workspace, 'chats')]: {
           [`*/*/${chatMemoryDirectory}`]: 'deny',
           '*/*/.git/objects': 'deny',

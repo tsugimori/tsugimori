@@ -163,6 +163,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         filesystem: {
           ':root': 'read',
           ...(process.env.TEST_CODEX_WORKSPACE && {
+            '/tmp/gateway/memory': 'deny',
             '/tmp/gateway/chats': {
               '*/*/memory': 'deny',
               '*/*/.git/objects': 'deny',

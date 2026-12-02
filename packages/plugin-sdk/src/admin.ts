@@ -494,6 +494,7 @@ export interface AdminReader {
   approvals(recentLimit?: number): AdminApprovals;
   chat(ref: ChatRef, before?: number): AdminConversation | undefined;
   chats(): readonly AdminChat[];
+  globalMemory(): Promise<readonly string[]>;
   messageRaw(ref: ChatRef, seq: number): unknown;
   overview(now: number, agentId?: string): AdminOverview;
   pendingApprovals(now: number): number;

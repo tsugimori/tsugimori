@@ -37,6 +37,7 @@ interface Dependencies {
     state: 'ready' | 'disabled' | 'error';
   };
   config(): Config;
+  globalMemory(): Promise<readonly string[]>;
   platforms(): readonly AdminPlatform[];
   reloadListeners: Set<(event: AdminEvent) => void>;
   route: Tasks['route'];
@@ -250,6 +251,7 @@ function summarizeCall({
 export function adminReader({
   agentInfo,
   config,
+  globalMemory,
   reloadListeners,
   platforms,
   webhook,
@@ -341,6 +343,7 @@ export function adminReader({
     status: schedule.status,
   });
   return {
+    globalMemory,
     subscribe: (listener) => {
       const unsubscribe = store.subscribeAdmin?.(listener);
       reloadListeners.add(listener);

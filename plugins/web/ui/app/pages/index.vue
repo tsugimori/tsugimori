@@ -30,6 +30,10 @@ import { duration, number } from '../lib/format.ts';
 
 const route = useRoute();
 const { locale, m, now, t, updated, workspace } = useConsole();
+const globalMemory = useConsoleQuery<{ entries: string[] }>(
+  () => 'memory/global',
+  ({ kind }) => kind === 'task' || kind === 'tool',
+);
 const agent = computed(() =>
   typeof route.query.agent === 'string' ? route.query.agent : '',
 );
@@ -178,6 +182,22 @@ function bytes(value: number) {
         /></span>
       </component>
     </div>
+    <ConsolePanel
+      v-if="globalMemory.data.value?.entries.length || globalMemory.error.value"
+      :title="t('Global notes', '全域筆記')"
+    >
+      <LoadState
+        v-if="globalMemory.error.value"
+        :error="globalMemory.error.value"
+        :pending="globalMemory.pending.value"
+        @retry="globalMemory.refresh()"
+      />
+      <ul v-else class="detail-inset">
+        <li v-for="entry in globalMemory.data.value?.entries" :key="entry">
+          {{ entry }}
+        </li>
+      </ul>
+    </ConsolePanel>
     <div class="workspace-status">
       <div class="inline">
         <Tag

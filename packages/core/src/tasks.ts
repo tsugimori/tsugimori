@@ -1695,6 +1695,10 @@ export class Tasks {
         ? {
             chat: work.chat,
             source: {
+              chat: {
+                adapterId: work.chat.adapterId,
+                chatId: message.migratedFromChatId || work.chat.chatId,
+              },
               userId: message.userId,
               seq: work.input.seq,
               messageId: message.messageId,
@@ -2359,17 +2363,21 @@ export class Tasks {
         if (
           incognitoId === undefined &&
           incognitoThreadId === undefined &&
-          (!input.scheduled ||
+          incognitoPrompt === undefined
+        ) {
+          const local =
+            !input.scheduled ||
             store.resolveChat({
               adapterId: chat.adapterId,
               chatId: conversationId(input.scheduled.target),
-            }).chatId === chat.chatId)
-        ) {
-          const recent = store.recentMessages(chat, {
-            limit: runtime.config.context.recentMessages,
-            throughSeq: input.seq,
-            includeRaw: false,
-          });
+            }).chatId === chat.chatId;
+          const recent = local
+            ? store.recentMessages(chat, {
+                limit: runtime.config.context.recentMessages,
+                throughSeq: input.seq,
+                includeRaw: false,
+              })
+            : [];
           const people = [
             ...new Set([
               input.message.userId,
@@ -2380,7 +2388,10 @@ export class Tasks {
                 ),
             ]),
           ].slice(0, 8);
-          const memory = await this.#deps.memory.context(chat, people);
+          const memory = await this.#deps.memory.context(
+            local ? chat : undefined,
+            people,
+          );
           entries.unshift(
             ...memory.map((block) => ({ kind: 'new' as const, block })),
           );

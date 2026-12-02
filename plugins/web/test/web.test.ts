@@ -291,6 +291,9 @@ async function fixture() {
     summary: null,
   };
   const reader: AdminReader = {
+    globalMemory: async () => [
+      'Agent birthday is January 22 (2026-12-02, msg 1, chat fake:main/room)',
+    ],
     agents: () => [],
     workspace: () => ({ locale: 'zh-TW', timezone: 'Asia/Taipei' }),
     overview: () => ({
@@ -455,6 +458,7 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
     '/',
     '/_nuxt/abcABC12.js',
     '/api/workspace',
+    '/api/memory/global',
     '/api/events',
   ]) {
     for (const jwt of [undefined, 'invalid']) {
@@ -472,6 +476,15 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
   });
   assert.equal(viewer.status, 200);
   await viewer.text();
+  const memory = await fetch(f.url + '/api/memory/global', {
+    headers: { 'Cf-Access-Jwt-Assertion': 'viewer' },
+  });
+  assert.equal(memory.status, 200);
+  assert.deepEqual(await memory.json(), {
+    entries: [
+      'Agent birthday is January 22 (2026-12-02, msg 1, chat fake:main/room)',
+    ],
+  });
   for (const route of ['/', '/chat/telegram%3Amain/room/66', '/unknown']) {
     const response = await fetch(f.url + route, { headers });
     assert.equal(response.status, 200);

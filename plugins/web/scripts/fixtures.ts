@@ -731,6 +731,12 @@ function compareTasks(a: TaskKey, b: TaskKey, sort: AdminTaskSort = 'newest') {
 export function createFixtureReader(empty = false) {
   const listeners = new Set<(event: AdminEvent) => void>();
   const reader: AdminReader = {
+    globalMemory: async () =>
+      empty
+        ? []
+        : [
+            'Agent birthday is January 22 (2026-12-02, msg 1, chat telegram:main/room)',
+          ],
     agents: () => (empty ? [] : agents),
     approvals: () => (empty ? { approvals: [], grants: [] } : approvals),
     chat(ref, before) {

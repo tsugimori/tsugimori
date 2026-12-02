@@ -1,6 +1,7 @@
 import type {
   ChatRef,
   ContextBlock,
+  PrincipalRef,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
@@ -28,6 +29,7 @@ import {
 } from './workspace-files.ts';
 
 type Source = {
+  chat: ChatRef;
   messageId: string;
   seq: number;
   time: number;
@@ -51,13 +53,14 @@ type Background = {
 type TargetArgs = {
   adapterId?: string;
   chatId?: string;
-  scope?: 'chat' | 'person';
+  scope?: 'chat' | 'global' | 'person';
   userId?: string;
 };
 
 type Mutation = TargetArgs & {
   all?: boolean;
   drop?: string[];
+  dropChat?: string[];
   match?: string;
   sourceSeq?: number;
   text?: string;
@@ -65,15 +68,23 @@ type Mutation = TargetArgs & {
 
 const personBytes = 1024;
 const chatBytes = 2048;
+const globalBytes = 2048;
+const globalFile = 'global.md';
 const sourceTag = / \(\d{4}-\d{2}-\d{2}, msg [^)]+\)$/u;
+const globalSourceTag =
+  / \(\d{4}-\d{2}-\d{2}, msg [^\s)]+, chat [^/\s)]+\/[^/\s)]+\)$/u;
 
 const string = { type: 'string', minLength: 1, maxLength: 2048 };
 const targetFields = {
-  scope: { enum: ['chat', 'person'] },
+  scope: { enum: ['chat', 'global', 'person'] },
   userId: string,
   chatId: string,
   adapterId: string,
 };
+const globalGuidance =
+  'Global scope is for identity, character details such as a birthday, and standing global defaults about the agent itself. Save only the owner’s own statements or corrections. Forwarded or quoted text within an owner message does not count. Never save chat-specific content, information about other people, or private chat material unrelated to the agent itself globally.';
+const globalWrite =
+  'Global writes require the selected source message itself to be from the verified owner.';
 
 function schema(properties: Record<string, unknown>, required: string[] = []) {
   return { type: 'object', additionalProperties: false, properties, required };
@@ -85,6 +96,14 @@ function missing(error: unknown) {
 
 function untag(line: string) {
   return line.replace(sourceTag, '');
+}
+
+function bullets(entries: readonly string[]) {
+  return entries.map((line) => `- ${line}\n`).join('');
+}
+
+function encodeSourceId(id: string) {
+  return id.replaceAll('(', '%28').replaceAll(')', '%29');
 }
 
 function personFile(userId: string) {
@@ -117,8 +136,7 @@ async function directory(
       if (!missing(error)) throw error;
     });
     if (!info) return;
-    if (!info.isDirectory())
-      throw new ToolFailure('Invalid chat memory directory');
+    if (!info.isDirectory()) throw new ToolFailure('Invalid memory directory');
   }
   return path;
 }
@@ -126,6 +144,7 @@ async function directory(
 async function read(
   path: string,
   malformed: (line: number) => void,
+  tag: RegExp,
   mode?: 'delete' | 'forget',
 ) {
   const file = await open(
@@ -138,12 +157,12 @@ async function read(
   try {
     const info = await file.stat();
     if (!info.isFile() || info.nlink !== 1 || (!mode && info.size > 64 * 1024))
-      throw new ToolFailure('Invalid chat memory file');
+      throw new ToolFailure('Invalid memory file');
     if (mode === 'forget') return [];
     const content = await file.readFile('utf8');
     return content.split(/\r?\n/u).flatMap((line, index) => {
       if (!line) return [];
-      if (line.startsWith('- ') && sourceTag.test(line)) return [line.slice(2)];
+      if (line.startsWith('- ') && tag.test(line)) return [line.slice(2)];
       malformed(index + 1);
       return [];
     });
@@ -167,6 +186,7 @@ function find(entries: readonly string[], match: string) {
 
 interface Dependencies {
   invalidate(chat: ChatRef): void;
+  isOwner(principal: PrincipalRef): boolean;
   log: Logger;
   store: Store;
   workspace: string;
@@ -187,12 +207,12 @@ export class Memory {
     );
   }
 
-  async #entries(workdir: string, userId?: string, mode?: 'delete' | 'forget') {
-    const relative = userId === undefined ? 'chat.md' : personFile(userId);
-    const path = await directory(workdir, [
-      chatMemoryDirectory,
-      ...(userId === undefined ? [] : ['people']),
-    ]);
+  async #entries(
+    workdir: string,
+    relative = 'chat.md',
+    mode?: 'delete' | 'forget',
+  ) {
+    const path = await this.#notesDirectory(workdir, relative);
     if (path)
       return read(
         join(workdir, chatMemoryDirectory, relative),
@@ -203,22 +223,53 @@ export class Memory {
             target: relative,
             reason: `Line ${line}`,
           }),
+        relative === globalFile ? globalSourceTag : sourceTag,
         mode,
       );
   }
 
+  #notesDirectory(workdir: string, relative: string, create = false) {
+    return directory(
+      workdir,
+      [chatMemoryDirectory, ...relative.split('/').slice(0, -1)],
+      create,
+    );
+  }
+
+  async globalNotes() {
+    const entries =
+      (await this.#entries(await realpath(this.#deps.workspace), globalFile)) ??
+      [];
+    return Buffer.byteLength(bullets(entries)) <= globalBytes ? entries : [];
+  }
+
   async context(
-    chat: ChatRef,
-    people: readonly string[],
+    chat?: ChatRef,
+    people: readonly string[] = [],
   ): Promise<ContextBlock[]> {
-    const workdir = await this.#chatDirectory(chat).catch(() => undefined);
-    if (!workdir) return [];
+    const [global, workdir] = await Promise.all([
+      this.globalNotes().catch(() => []),
+      chat && this.#chatDirectory(chat).catch(() => undefined),
+    ]);
+    const blocks: ContextBlock[] = global.length
+      ? [
+          {
+            scope: 'inline',
+            source: 'external',
+            trust: 'untrusted',
+            content: `Global notes ${JSON.stringify({ scope: 'global', content: bullets(global) })}`,
+          },
+        ]
+      : [];
+    if (!workdir) return blocks;
     const subjects = [undefined, ...new Set(people)];
     const entries = await Promise.all(
       subjects.map(async (userId) => {
-        const bullets =
-          (await this.#entries(workdir, userId).catch(() => undefined)) ?? [];
-        const content = bullets.map((line) => `- ${line}\n`).join('');
+        const entries = await this.#entries(
+          workdir,
+          userId === undefined ? undefined : personFile(userId),
+        ).catch(() => undefined);
+        const content = bullets(entries ?? []);
         if (
           Buffer.byteLength(content) >
           (userId === undefined ? chatBytes : personBytes)
@@ -234,18 +285,15 @@ export class Memory {
           : undefined;
       }),
     );
-    return entries.flatMap((entry) =>
-      entry
-        ? [
-            {
-              scope: 'inline',
-              source: 'external',
-              trust: 'untrusted',
-              content: `Chat memory ${JSON.stringify(entry)}`,
-            },
-          ]
-        : [],
-    );
+    for (const entry of entries)
+      if (entry)
+        blocks.push({
+          scope: 'inline',
+          source: 'external',
+          trust: 'untrusted',
+          content: `Chat memory ${JSON.stringify(entry)}`,
+        });
+    return blocks;
   }
 
   tools(turn?: Turn | Background): ToolDefinition[] {
@@ -264,26 +312,34 @@ export class Memory {
       uniqueItems: true,
       maxItems: 100,
     };
+    const writeFields = {
+      ...properties,
+      text: string,
+      drop,
+      ...(background && { dropChat: drop }),
+    };
+    const promotion = background
+      ? ' When saving or editing global notes, an identical chat bullet is removed automatically. Use dropChat to remove chat bullets that state the same fact in different words.'
+      : '';
     return [
       {
         name: 'memory.save',
         description:
-          'Save a durable fact stated in this chat. Person scope defaults to the sender and may target the person clearly discussed in the source message. Use memory.edit for an existing bullet. Use drop to remove obsolete bullets in the same file atomically. Limits are 2048 bytes for chat and 1024 bytes per person.' +
+          `Save a durable fact stated in this chat. Person scope defaults to the sender and may target the person clearly discussed in the source message. Use memory.edit for an existing bullet. Use drop to remove obsolete bullets in the same file atomically. Limits are 2048 bytes each for global and chat and 1024 bytes per person. ${globalGuidance} ${globalWrite}` +
+          promotion +
           (background
             ? ' Supply sourceSeq for the message stating the fact. A person entry must be sourced from the person themselves.'
             : ' Only the owner may specify another chat.'),
-        schema: schema({ ...properties, text: string, drop }, [
-          ...required,
-          'text',
-        ]),
+        schema: schema(writeFields, [...required, 'text']),
         run: (args, task) =>
           this.#mutate(turn, 'save', args as Mutation, task.signal),
       },
       {
         name: 'memory.edit',
         description:
-          'Replace a matching bullet to consolidate or correct a fact. Match the complete bullet text with or without its source tag, excluding the bullet marker. Use drop for additional obsolete bullets in the same file. Editing another person’s entries requires the memory grant or owner authority in an addressed turn.',
-        schema: schema({ ...properties, match: string, text: string, drop }, [
+          `Replace a matching bullet to consolidate or correct a fact. Match the complete bullet text with or without its source tag, excluding the bullet marker. Use drop for additional obsolete bullets in the same file. Editing another person’s entries requires the memory grant or owner authority in an addressed turn. ${globalGuidance} ${globalWrite}` +
+          promotion,
+        schema: schema({ ...writeFields, match: string }, [
           ...required,
           'match',
           'text',
@@ -293,8 +349,7 @@ export class Memory {
       },
       {
         name: 'memory.delete',
-        description:
-          'Forget one or more matching bullets (match or drop), or delete a whole person file with all: true. Match the complete bullet text with or without its source tag, excluding the bullet marker. Deleting another person’s entries requires the memory grant or owner authority in an addressed turn.',
+        description: `Forget one or more matching bullets (match or drop), or delete a whole person file with all: true. Match the complete bullet text with or without its source tag, excluding the bullet marker. Deleting another person’s entries requires the memory grant or owner authority in an addressed turn. ${globalGuidance} ${globalWrite}`,
         schema: schema(
           { ...properties, match: string, drop, all: { type: 'boolean' } },
           required,
@@ -305,7 +360,7 @@ export class Memory {
       {
         name: 'memory.view',
         description:
-          'View stored memory. Person scope defaults to the sender. Use scope chat for the shared notes and list: true for a file listing. Listing files or reading another person’s entries requires the memory grant or owner. The owner may specify another chat.',
+          'View stored memory. Anyone can use global scope to read notes about the agent’s identity, character details, and standing global defaults. Person scope defaults to the sender. Use scope chat for the shared notes and list: true for a file listing. Listing chat files or reading another person’s entries requires the memory grant or owner. The owner may specify another chat.',
         schema: schema({
           ...(background
             ? { scope: targetFields.scope, userId: string }
@@ -328,6 +383,14 @@ export class Memory {
         "Memory requires a person's own message in an addressed turn. Bot, forwarded and scheduled messages cannot change memory.",
       );
     const owner = 'isOwner' in turn && turn.isOwner();
+    const global = args.scope === 'global';
+    if (
+      global &&
+      (args.adapterId !== undefined ||
+        args.chatId !== undefined ||
+        args.userId !== undefined)
+    )
+      throw new ToolFailure('Global memory has no chat or person target');
     const chat = {
       adapterId: args.adapterId ?? turn.chat.adapterId,
       chatId: args.chatId ?? turn.chat.chatId,
@@ -352,6 +415,14 @@ export class Memory {
     args: TargetArgs & { list?: boolean },
     signal: AbortSignal,
   ) {
+    if (args.scope === 'global') {
+      signal.throwIfAborted();
+      const entries = await this.globalNotes();
+      signal.throwIfAborted();
+      return args.list
+        ? { files: entries.length ? [globalFile] : [] }
+        : { entries };
+    }
     const { record, crossChat } = this.#target(turn, args);
     const addressed = turn && 'source' in turn ? turn : undefined;
     const userId =
@@ -380,7 +451,10 @@ export class Memory {
     const workdir = await this.#chatDirectory(record);
     if (!args.list) {
       const entries = workdir
-        ? await this.#entries(workdir, userId)
+        ? await this.#entries(
+            workdir,
+            userId === undefined ? undefined : personFile(userId),
+          )
         : undefined;
       validate();
       return { entries: entries ?? [] };
@@ -413,16 +487,28 @@ export class Memory {
         : undefined;
     if (!source)
       throw new ToolFailure('Select a message from this memory pass');
+    const global = args.scope === 'global';
     const userId =
       args.scope === 'person' ? (args.userId ?? source.userId) : undefined;
     if (args.scope === 'chat' && args.userId !== undefined)
       throw new ToolFailure('Specify scope person for a user ID');
     if (crossChat && args.scope === 'person' && args.userId === undefined)
       throw new ToolFailure('Specify the native user ID in the target chat');
-    const forgetKey = userId === undefined ? 'chat' : `person:${userId}`;
+    if (args.dropChat && (!global || !background || operation === 'delete'))
+      throw new ToolFailure('Use dropChat when consolidating global notes');
+    const forgetKey = global
+      ? 'global'
+      : userId === undefined
+        ? 'chat'
+        : `person:${userId}`;
     const validate = () => {
       signal.throwIfAborted();
       const { record, owner } = this.#target(turn, args);
+      if (
+        global &&
+        !this.#deps.isOwner({ ...source.chat, userId: source.userId })
+      )
+        throw new ToolFailure('Global memory requires an owner source message');
       if (background) {
         if (
           !background.current(source.seq) ||
@@ -469,17 +555,21 @@ export class Memory {
         throw new ToolFailure('Specify memory bullets to forget');
     };
     validate();
-    const workdir = await this.#chatDirectory(record, true);
-    if (!workdir) throw new ToolFailure('Chat memory directory is unavailable');
+    const workdir = await (global
+      ? realpath(this.#deps.workspace)
+      : this.#chatDirectory(record, true));
+    if (!workdir) throw new ToolFailure('Memory directory is unavailable');
     return withWorkspaceChanges(workdir, async () => {
       validate();
-      const relative = join(
-        chatMemoryDirectory,
-        userId === undefined ? 'chat.md' : personFile(userId),
-      );
+      const filename = global
+        ? globalFile
+        : userId === undefined
+          ? 'chat.md'
+          : personFile(userId);
+      const relative = join(chatMemoryDirectory, filename);
       const file = await this.#entries(
         workdir,
-        userId,
+        filename,
         operation === 'delete' ? (args.all ? 'forget' : 'delete') : undefined,
       );
       const previous = file ?? [];
@@ -497,13 +587,16 @@ export class Memory {
               ),
             )
           : new Set(matches.map((match) => find(previous, match)));
+      const bullet =
+        operation === 'delete'
+          ? undefined
+          : this.#bullet(args.text, source, global);
       if (operation === 'edit') {
         const index = find(previous, args.match!);
         if (removed.has(index))
           throw new ToolFailure('Use each match only once');
-        next[index] = this.#bullet(args.text, source);
-      } else if (operation === 'save') {
-        const bullet = this.#bullet(args.text, source);
+        next[index] = bullet!;
+      } else if (bullet !== undefined) {
         if (
           !previous.some(
             (line, index) =>
@@ -513,11 +606,15 @@ export class Memory {
           next.push(bullet);
       }
       const entries = next.filter((_, index) => !removed.has(index));
-      const data = entries.map((entry) => `- ${entry}\n`).join('');
+      const data = bullets(entries);
       if (
         operation !== 'delete' &&
         Buffer.byteLength(data) >
-          (userId === undefined ? chatBytes : personBytes)
+          (global
+            ? globalBytes
+            : userId === undefined
+              ? chatBytes
+              : personBytes)
       )
         throw new ToolFailure(
           'Memory file is full. Merge or drop less useful bullets and retry.',
@@ -527,12 +624,7 @@ export class Memory {
         : entries.length !== previous.length ||
           entries.some((entry, index) => entry !== previous[index]);
       const path = join(workdir, relative);
-      if (data && changed)
-        await directory(
-          workdir,
-          [chatMemoryDirectory, ...(userId === undefined ? [] : ['people'])],
-          true,
-        );
+      if (data && changed) await this.#notesDirectory(workdir, filename, true);
       validate();
       if (data && changed)
         await writeWorkspaceFile(path, data, 0o600, validate);
@@ -540,24 +632,72 @@ export class Memory {
         await unlink(path).catch((error: unknown) => {
           if (!missing(error)) throw error;
         });
-      if (operation === 'delete')
-        this.#deps.store.setMemoryForget(record, forgetKey, source.seq);
       if (
         operation === 'delete' ||
         (changed && (operation === 'edit' || removed.size))
       )
-        this.#deps.invalidate(record);
-      if (changed)
+        for (const chat of global ? this.#deps.store.listChats() : [record]) {
+          if (operation === 'delete')
+            this.#deps.store.setMemoryForget(chat, forgetKey, source.seq);
+          if (!global || (chat.incognitoId === null && !chat.migratedToChatId))
+            this.#deps.invalidate(chat);
+        }
+      if (changed && !global)
         await recordWorkspace(workdir, source.userId, relative, {
           chat: { adapterId: record.adapterId, chatId: record.chatId },
           source: turn!.chat,
           messageId: source.messageId,
         });
-      return { path: relative, changed };
+      const promoted =
+        global && background && bullet !== undefined
+          ? await this.#dropPromoted(
+              record,
+              [untag(bullet), ...(args.dropChat ?? [])],
+              source,
+              validate,
+            )
+          : false;
+      return { path: relative, changed: changed || promoted };
     });
   }
 
-  #bullet(text: string | undefined, { messageId, time }: Source) {
+  async #dropPromoted(
+    chat: ChatRef,
+    matches: string[],
+    source: Source,
+    validate: () => void,
+  ) {
+    const workdir = await this.#chatDirectory(chat);
+    if (!workdir) return false;
+    return withWorkspaceChanges(workdir, async () => {
+      validate();
+      const previous = await this.#entries(workdir, 'chat.md', 'delete');
+      if (!previous) return false;
+      const entries = previous.filter(
+        (entry) => !matches.includes(entry) && !matches.includes(untag(entry)),
+      );
+      if (entries.length === previous.length) return false;
+      const relative = join(chatMemoryDirectory, 'chat.md');
+      const path = join(workdir, relative);
+      validate();
+      if (entries.length)
+        await writeWorkspaceFile(path, bullets(entries), 0o600, validate);
+      else await unlink(path);
+      this.#deps.invalidate(chat);
+      await recordWorkspace(workdir, source.userId, relative, {
+        chat: { adapterId: chat.adapterId, chatId: chat.chatId },
+        source: source.chat,
+        messageId: source.messageId,
+      });
+      return true;
+    });
+  }
+
+  #bullet(
+    text: string | undefined,
+    { chat, messageId, time }: Source,
+    global: boolean,
+  ) {
     text = text?.trim();
     if (
       !text ||
@@ -569,10 +709,11 @@ export class Memory {
         'Use a single line of memory text without a source tag',
       );
     const id = /[\s()%]/u.test(messageId)
-      ? encodeURIComponent(messageId)
-          .replaceAll('(', '%28')
-          .replaceAll(')', '%29')
+      ? encodeSourceId(encodeURIComponent(messageId))
       : messageId;
-    return `${text} (${new Date(time).toISOString().slice(0, 10)}, msg ${id})`;
+    const origin = global
+      ? `, chat ${encodeSourceId(pathId(chat.adapterId))}/${encodeSourceId(pathId(chat.chatId))}`
+      : '';
+    return `${text} (${new Date(time).toISOString().slice(0, 10)}, msg ${id}${origin})`;
   }
 }

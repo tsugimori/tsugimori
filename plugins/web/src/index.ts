@@ -285,6 +285,8 @@ export class AdminServer {
         return json(reader.chats());
       case '/api/overview':
         return json(reader.overview(now, query.get('agent') ?? undefined));
+      case '/api/memory/global':
+        return json({ entries: await reader.globalMemory() });
       case '/api/agents':
         return json(reader.agents(now));
       case '/api/approvals':

@@ -54,7 +54,7 @@ For development, run the gateway on loopback with `allowLocalWithoutAccess: true
 
 ## Views
 
-- **Overview** (`/`) shows agent state, sign-in, model and activity, recent tasks, webhook status, record usage and chat summaries.
+- **Overview** (`/`) shows agent state, sign-in, model and activity, recent tasks, webhook status, record usage, chat summaries and read-only global notes. Authorized owners and viewers can also read the notes at `GET /api/memory/global`.
 - **Tasks** (`/tasks`) filters tasks by status, agent, chat, platform, date and trigger text. The token column includes the prompt cache hit ratio when available. **Task details** (`/task/:taskId`) shows per-run input, cached input, cache writes, output, the hit ratio, and prompt composition alongside timing, context, transcript, tool calls, final output and trace.
 - **Chat** (`/chat/:adapter/:chatId[/:topic]`) opens the latest message window and can load older messages. The task timeline expands active tasks and refreshes them over Server-Sent Events. The Tasks tab and the details panel show related tasks, routing, summaries, approvals and schedules. Plain chat history also works with JavaScript disabled.
 - **Approvals and schedules** (`/ops`) shows pending and recently handled requests, grants and schedules. [Decisions go through the chat platform](../../README.md#approvals-and-schedules).

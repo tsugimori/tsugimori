@@ -259,6 +259,7 @@ export class Gateway {
       log,
       store,
       workspace,
+      isOwner: (principal) => this.#auth.isOwner(principal),
       invalidate: (chat) => {
         store.clearSession(chat);
         this.#tasks.invalidateSession(chat);
@@ -267,6 +268,7 @@ export class Gateway {
     this.admin = adminReader({
       store,
       workspace,
+      globalMemory: () => this.#memory.globalNotes(),
       config: () => this.#runtime.config,
       agentInfo: (id) => this.#runtime.adminAgentInfo(id),
       platforms: () => this.#runtime.adminPlatforms(),

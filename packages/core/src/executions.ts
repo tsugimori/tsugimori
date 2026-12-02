@@ -52,6 +52,7 @@ export function sandboxScope(
         join(home, name),
       ),
       join(workspace, '.env'),
+      join(workspace, chatMemoryDirectory),
       join(workspace, permissionsFilename),
       join(workspace, 'data', '.remove'),
       join(workspace, 'data', 'backups'),
