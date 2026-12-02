@@ -60,6 +60,8 @@ const catalogs = {
     rulesPending: 'The chat rules or skills will be updated once confirmed.',
     workspaceWritePending: 'The file will be saved once confirmed.',
     configurePending: 'The chat settings will be updated once confirmed.',
+    browserSitePending:
+      'The site will be allowed in the logged-in browser once confirmed.',
     commandPending: 'The command will run once confirmed.',
     fileChangePending: 'The file changes will be applied once confirmed.',
     permissionsPending: 'The permissions will be updated once confirmed.',
@@ -72,6 +74,7 @@ const catalogs = {
       agent: 'Update a scheduled agent task',
     },
     actions: {
+      'browser.site_add': 'Allow a site in the logged-in browser',
       'web.act.consequential': 'Act on a browser control',
       'codex.command': 'Run a Codex command',
       'codex.file_change': 'Apply Codex file changes',
@@ -142,6 +145,7 @@ const catalogs = {
     rulesPending: '確認後會更新聊天室規則或技能。',
     workspaceWritePending: '確認後會儲存檔案。',
     configurePending: '確認後會更新聊天室設定。',
+    browserSitePending: '確認後會允許登入瀏覽器使用該網站。',
     commandPending: '確認後會執行指令。',
     fileChangePending: '確認後會套用檔案變更。',
     permissionsPending: '確認後會更新權限。',
@@ -151,6 +155,7 @@ const catalogs = {
     create: { message: '排程提醒', agent: '排程代理任務' },
     update: { message: '修改排程提醒', agent: '修改排程代理任務' },
     actions: {
+      'browser.site_add': '允許登入瀏覽器使用新網站',
       'web.act.consequential': '操作瀏覽器控制項',
       'codex.command': '執行 Codex 指令',
       'codex.file_change': '套用 Codex 檔案變更',

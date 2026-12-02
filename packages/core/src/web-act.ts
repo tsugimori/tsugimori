@@ -296,6 +296,7 @@ export function webActTool(
         handle: ElementHandle<Element>,
         { control, identity }: Awaited<ReturnType<typeof inspectActionControl>>,
         progress: Awaited<ReturnType<typeof progressFor>>,
+        checkNavigation: () => void,
       ) => {
         const run = prepareAction(page, handle, action, control, characters);
         const readValue = () =>
@@ -321,6 +322,7 @@ export function webActTool(
         );
         const outcome = await actAndSettle(page, active, settle, run);
         active.throwIfAborted();
+        checkNavigation();
         const afterValue = identity
           ? undefined
           : await readValue().catch(() => undefined);
@@ -378,7 +380,7 @@ export function webActTool(
           persistent.task,
           sites,
           AbortSignal.any([task, deadline]),
-          async (page, origin, site, active) => {
+          async (page, origin, site, active, checkNavigation) => {
             const progress = await progressFor(page, active);
             const ref = screenshotRef(action.screenshot);
             [selected, screenshotHandle] = takeBrowserControls(
@@ -415,6 +417,7 @@ export function webActTool(
                 handle,
                 inspected,
                 progress,
+                checkNavigation,
               ),
             };
           },
@@ -451,7 +454,7 @@ export function webActTool(
           persistent.task,
           sites,
           AbortSignal.any([approval, deadline]),
-          async (current, currentOrigin, site, active) => {
+          async (current, currentOrigin, site, active, checkNavigation) => {
             const progress = await progressFor(current, active);
             if (current !== page || currentOrigin !== origin)
               throw staleBrowserControl();
@@ -470,6 +473,7 @@ export function webActTool(
               handle,
               inspected,
               progress,
+              checkNavigation,
             );
           },
           options,

@@ -121,6 +121,7 @@ import {
   triggerModes,
 } from './trigger.ts';
 import { browserStartupWarning } from './web-browse.ts';
+import { webRequestSiteTool } from './web-request-site.ts';
 import { Webhooks } from './webhooks.ts';
 
 export { decideTrigger, EnvironmentChecks, PluginRegistry, shouldTrigger };
@@ -583,6 +584,16 @@ export class Gateway {
       },
       outbound: this.#outbound,
       browserRoutes: this.#browserRoutes,
+      browserSiteRequest: () =>
+        this.#runtime.config.browser &&
+        webRequestSiteTool({
+          config: () => this.#runtime.config,
+          isOwner: (principal) => this.#auth.isOwner(principal),
+          kinds: registry,
+          log,
+          reload: () => this.#reload(),
+          workspace,
+        }),
       persistentBrowser: () => this.#persistentBrowser,
       runtime: this.#runtime,
       stickers: this.#stickers,
@@ -2085,6 +2096,7 @@ export class Gateway {
     const live = this.#tasks.resolveApproval(result.id, {
       ...result,
       contentOutcome,
+      decidedBy: record.decidedBy ?? undefined,
       reaction,
     });
     return { ...result, live, contentOutcome, reaction, record };

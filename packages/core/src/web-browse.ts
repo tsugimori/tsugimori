@@ -249,7 +249,7 @@ async function readPage(
   readSignal: AbortSignal,
   identity: string,
   options?: {
-    checkRoute?: () => void;
+    checkNavigation?: () => void;
     navigation?: BrowseNavigation;
     navigationTimeout?: number;
     onSnapshot?: (snapshot: PageSnapshot) => void;
@@ -291,13 +291,13 @@ async function readPage(
         });
   } catch (error) {
     readSignal.throwIfAborted();
-    options?.checkRoute?.();
+    options?.checkNavigation?.();
     // A public X embed can still be available when the status page fails.
     if (!resuming && initialTarget?.site !== 'x') throw error;
   }
   readSignal.throwIfAborted();
   if (status !== null) await delay(wait, undefined, { signal: readSignal });
-  options?.checkRoute?.();
+  options?.checkNavigation?.();
   const loaded = resuming || status !== null;
   const url = loaded ? parsePublicWebUrl(page.url(), browserPageKind) : source;
   const route = options?.resolveRoute?.(url.hostname)?.name ?? 'direct';
@@ -439,9 +439,9 @@ async function readBrowserPage(
           ? (session) => downloads.record(session, pageSignal)
           : undefined,
       );
-      const read = (checkRoute?: () => void) =>
+      const read = (checkNavigation?: () => void) =>
         readPage(page, source, wait, errors, readSignal, 'anonymous', {
-          checkRoute,
+          checkNavigation,
           navigationTimeout: route && routedNavigationTimeout,
           resolveRoute: route && (() => route),
           secrets,
@@ -538,7 +538,7 @@ export async function browseWebPage(
         persistent.task,
         site,
         signal,
-        async (page, errors, operation, adopted, checkRoute) => {
+        async (page, errors, operation, adopted, checkNavigation) => {
           if (route !== undefined)
             routeChanged ??= profile.setRoute(site, route, taskId);
           if (navigation?.page !== page) {
@@ -564,7 +564,7 @@ export async function browseWebPage(
               operation,
               site.profile,
               {
-                checkRoute,
+                checkNavigation,
                 navigation,
                 navigationTimeout: persistent
                   .sites()

@@ -372,7 +372,7 @@ export class PersistentBrowser {
       errors: HeadedBrowser['errors'],
       signal: AbortSignal,
       adopted: boolean,
-      checkRoute: () => void,
+      checkNavigation: () => void,
     ) => Promise<T>,
     resumeSite?: (page: Page) => BrowserSite | undefined,
     sites = () => [site] as readonly BrowserSite[],
@@ -389,6 +389,7 @@ export class PersistentBrowser {
       origin: string,
       site: BrowserSite,
       operation: AbortSignal,
+      checkNavigation: () => void,
     ) => Promise<T>,
     options?: { noRetryOnTakeover: boolean },
   ) {
@@ -406,9 +407,15 @@ export class PersistentBrowser {
       task,
       findSite,
       signal,
-      (page, _errors, operation) => {
+      (page, _errors, operation, _adopted, checkNavigation) => {
         const site = findSite(page);
-        return read(page, new URL(page.url()).origin, site, operation);
+        return read(
+          page,
+          new URL(page.url()).origin,
+          site,
+          operation,
+          checkNavigation,
+        );
       },
       { ...options, sites: () => sites },
     );
@@ -519,7 +526,7 @@ export class PersistentBrowser {
       errors: HeadedBrowser['errors'],
       signal: AbortSignal,
       adopted: boolean,
-      checkRoute: () => void,
+      checkNavigation: () => void,
     ) => Promise<T>,
     options: {
       noRetryOnTakeover?: boolean;
@@ -586,13 +593,21 @@ export class PersistentBrowser {
             return (browserTab.page ??= this.#openPage(browserTab, context));
           });
           this.#refreshOwner();
-          const result = await untilAborted(operation, () => {
+          const result = await untilAborted(operation, async () => {
             reading = true;
-            return this.#routing
-              ? withBrowserRouteFailures(page, this.routeName, (checkRoute) =>
-                  read(page, errors, operation, adopted, checkRoute),
-                )
-              : read(page, errors, operation, adopted, () => {});
+            const checkBlocked = this.#egress.blockedNavigationCheck(page);
+            try {
+              return await (this.#routing
+                ? withBrowserRouteFailures(page, this.routeName, (checkRoute) =>
+                    read(page, errors, operation, adopted, () => {
+                      checkBlocked();
+                      checkRoute();
+                    }),
+                  )
+                : read(page, errors, operation, adopted, checkBlocked));
+            } finally {
+              checkBlocked();
+            }
           });
           this.#refreshOwner();
           operation.throwIfAborted();

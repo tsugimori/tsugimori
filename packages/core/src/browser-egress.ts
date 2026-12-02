@@ -10,6 +10,8 @@ import type {
   WebSocketRoute,
 } from 'playwright-core';
 
+import { ToolFailure } from '@tsugimori/plugin-sdk';
+
 import {
   browserSiteFor,
   parseBrowserSocketUrl,
@@ -112,6 +114,7 @@ export class BrowserEgress {
     Map<string, (UpdateAudit | undefined)[]>
   >();
   readonly #blockedRequests = new WeakMap<Page, Map<string, number>>();
+  readonly #blockedNavigations = new WeakMap<Page, { hostname?: string }>();
   readonly #requests = new WeakMap<Request, UpdateAudit>();
   readonly #signal: AbortSignal;
   readonly #ownerAccess: () => boolean;
@@ -175,6 +178,24 @@ export class BrowserEgress {
     page.on('framedetached', (frame) => attached.delete(frame));
   }
 
+  blockedNavigationCheck(page: Page) {
+    const blocked: { hostname?: string } = {};
+    this.#blockedNavigations.set(page, blocked);
+    return () => {
+      if (blocked.hostname)
+        throw new ToolFailure(
+          `Navigation to ${blocked.hostname} was blocked in the logged-in browser. To continue, use web.request_site to ask the owner to allow it.`,
+        );
+    };
+  }
+
+  #refuseNavigation(page: Page, url: URL, tab: BrowserEgressTab) {
+    if (browserSiteFor(url, tab.sites())) return false;
+    const blocked = this.#blockedNavigations.get(page);
+    if (blocked) blocked.hostname ??= this.#redact(url.hostname);
+    return true;
+  }
+
   async #intercept(session: CDPSession, page: Page, mainFrameId?: string) {
     // Playwright routes only the initial request. Inspect every Chromium pause
     // because cross-origin redirects can start a new interception chain.
@@ -197,14 +218,13 @@ export class BrowserEgress {
               ).toString()
             : postData;
           const blocked = url && this.#match(url, address, payload, page);
-          if (
+          const refused =
             url &&
-            (blocked ||
-              (tab &&
-                event.resourceType === 'Document' &&
-                event.frameId === mainFrameId &&
-                !browserSiteFor(url, tab.sites())))
-          ) {
+            tab &&
+            event.resourceType === 'Document' &&
+            event.frameId === mainFrameId &&
+            this.#refuseNavigation(page, url, tab);
+          if (url && (blocked || refused)) {
             if (blocked || (method !== 'GET' && method !== 'HEAD')) {
               this.#rememberBlocked(page, method, address);
               this.#audit(url, method, page, blocked);
@@ -388,15 +408,16 @@ export class BrowserEgress {
     );
     const tab = page && this.#pages.get(page);
     const refused =
-      blocked ||
-      (!this.#ownerAccess() &&
-        tab &&
-        request.isNavigationRequest() &&
-        request.frame() === page.mainFrame() &&
-        !browserSiteFor(url, tab.sites()));
+      !this.#ownerAccess() &&
+      page &&
+      tab &&
+      request.isNavigationRequest() &&
+      request.frame() === page.mainFrame() &&
+      this.#refuseNavigation(page, url, tab);
+    const denied = blocked || refused;
     if (
       (blocked || (method !== 'GET' && method !== 'HEAD')) &&
-      !(refused && this.#wasBlocked(page, method, request.url()))
+      !(denied && this.#wasBlocked(page, method, request.url()))
     ) {
       const update = this.#audit(
         url,
@@ -405,9 +426,9 @@ export class BrowserEgress {
         blocked,
         requestOrigin(request),
       )?.update;
-      if (update && !refused) this.#requests.set(request, update);
+      if (update && !denied) this.#requests.set(request, update);
     }
-    if (refused) return route.abort().catch(() => {});
+    if (denied) return route.abort().catch(() => {});
     return this.#ownerAccess()
       ? route.continue().catch(() => {})
       : routeBrowserRead(route, this.#signal);

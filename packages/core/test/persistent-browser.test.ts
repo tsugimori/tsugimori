@@ -2636,6 +2636,38 @@ test('persistent browser audits background POSTs and refuses unconfigured naviga
   );
 });
 
+test('web.act reports unconfigured top-level navigation with the blocked hostname', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const task = conversationBrowseTask(f.browser, 'blocked-navigation', [
+    serialSite,
+  ]);
+  const signal = task.lifetime.signal;
+  const read = () => browseWebPage('https://threads.com', signal, 0, task);
+  await read();
+  const tab = f.tabs[0]!;
+  const url = 'https://outside.test/profile';
+  const act = webActTool(task.persistent, async () => assert.fail());
+  tab.controls.link = {
+    name: 'Profile',
+    role: 'link',
+    tagName: 'A',
+    click: async () => {
+      assert.equal(
+        await f.request(tab, url, 'GET', { navigation: true }),
+        false,
+      );
+    },
+  };
+  const [link] = resultControls(await read());
+  await assert.rejects(
+    act.run({ action: 'click', ref: link!.ref }, actContext(signal)),
+    /outside\.test.*use web\.request_site to ask the owner to allow it/u,
+  );
+  assert.equal(await f.request(tab, url, 'GET'), true);
+  assert.equal((await read()).url, 'https://threads.com/');
+});
+
 test('persistent browser guards filled credentials in requests and outgoing frames, including parked tabs', async (t) => {
   fakeBrowserDns(t);
   const f = await fakeProfile(t);

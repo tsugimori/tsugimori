@@ -19,6 +19,7 @@ import type {
 import type { ScheduleRecord } from '@tsugimori/storage';
 
 import { Auth } from '@tsugimori/auth';
+import { parseConfig } from '@tsugimori/config';
 import {
   AgentFailure,
   isStableInstruction,
@@ -8667,6 +8668,310 @@ test('web.download returns prepared PNGs and records image metadata without the 
   assert.ok(!diagnostics.includes(imageData));
   assert.ok(!diagnostics.includes('private-value'));
 });
+
+test(
+  'web.request_site validates before approval and makes an approved site usable in the same turn',
+  { timeout: 8_000 },
+  async (t) => {
+    const lookup = t.mock.method(dns, 'lookup', async () => [
+      { address: '1.1.1.1', family: 4 },
+    ]);
+    syncBuiltinESMExports();
+    t.after(() => {
+      lookup.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const initial = { match: 'instagram.com', profile: 'shared' };
+    const hostname = 'accounts.example.com';
+    const reason = 'Read the reports that require sign-in';
+    const destination = `https://${hostname}/reports`;
+    let address = '';
+    let blocked = false;
+    let launches = 0;
+    const navigations: string[] = [];
+    const session = Object.assign(new EventEmitter(), {
+      async send(method: string) {
+        blocked = method === 'Fetch.failRequest';
+        return { frameTree: { frame: { id: 'main' } } };
+      },
+    });
+    const page = Object.assign(new EventEmitter(), {
+      ariaSnapshotJSON: async () => [],
+      close: async () => {
+        page.emit('close');
+      },
+      context: () => ({ newCDPSession: async () => session }),
+      evaluate: async () => ({
+        content: 'Reports',
+        scripts: [],
+        title: '',
+        truncated: false,
+      }),
+      frames: () => [],
+      goto: async (url: string) => {
+        navigations.push(url);
+        const target = url === `https://${initial.match}/` ? destination : url;
+        session.emit('Fetch.requestPaused', {
+          request: { method: 'GET', url: target },
+          frameId: 'main',
+          resourceType: 'Document',
+        });
+        if (blocked) throw new Error('net::ERR_BLOCKED_BY_CLIENT');
+        address = target;
+        return { status: () => 200 };
+      },
+      routeWebSocket: async () => {},
+      url: () => address,
+      waitForLoadState: async () => {},
+    });
+    t.mock.method(PersistentBrowser.prototype, 'start', async () => ({
+      context: {
+        newPage: async () => {
+          launches++;
+          return page;
+        },
+      },
+      errors: { TimeoutError: class extends Error {} },
+    }));
+    let checkedValidation = false;
+    let denied = false;
+    let added: unknown;
+    let browsed:
+      | { identity: string; route: string; status: number; url: string }
+      | undefined;
+    const f = await fixture(
+      t,
+      async function* (request) {
+        const tool = request.tools.find(
+          ({ name }) => name === 'web.request_site',
+        )!;
+        const input = request.context.at(-1)!.content;
+        if (input === 'validate') {
+          for (const match of [
+            '127.0.0.1',
+            '8.8.8.8',
+            '0x7f.1',
+            '::1',
+            '[2001:4860::8888]',
+            'localhost',
+            'intranet',
+            '*.example.com',
+            'https://example.com',
+            'example.com/path',
+            'example.com:443',
+            '.example.com',
+            'example.com.',
+            '-bad.example.com',
+            'device.local',
+            'service.internal',
+            'router.lan',
+            'nas.home.arpa',
+            'home.arpa',
+          ])
+            await assert.rejects(
+              tool.run({ match, reason }),
+              /public DNS hostname/u,
+            );
+          for (const route of ['missing', 'direct'])
+            await assert.rejects(
+              tool.run({ match: hostname, reason, route }),
+              /Invalid tool arguments/u,
+            );
+          await assert.rejects(
+            tool.run({ match: hostname, reason: 'a'.repeat(301) }),
+            /Invalid tool arguments/u,
+          );
+          assert.deepEqual(
+            await tool.run({ match: 'WWW.Instagram.COM', reason }),
+            {
+              status: 'already_allowed',
+              match: initial.match,
+            },
+          );
+          checkedValidation = true;
+        } else if (input === 'add') {
+          const browse = request.tools.find(
+            ({ name }) => name === 'web.browse',
+          )!;
+          await assert.rejects(
+            browse.run({ url: `https://${initial.match}/`, wait: 0 }),
+            /accounts\.example\.com.*use web\.request_site to ask the owner to allow it/u,
+          );
+          added = await tool.run({
+            match: hostname.toUpperCase(),
+            reason,
+            route: 'tpe',
+          });
+          browsed = (await browse.run({
+            url: destination,
+            wait: 0,
+          })) as typeof browsed;
+        } else {
+          await assert.rejects(
+            tool.run({ match: 'denied.example.com', reason }),
+            /The action could not be completed/u,
+          );
+          denied = true;
+        }
+      },
+      true,
+      {
+        browser: { display: ':99', sites: [initial] },
+        web: {
+          routes: {
+            tpe: { command: [process.execPath], socks5: '127.0.0.1:18080' },
+          },
+        },
+      },
+    );
+    const cards = () => f.platform.sent.filter(({ approval }) => approval);
+    const group = { chatKind: 'group' as const };
+    const member = { ...group, userId: 'member', mentionsBot: true };
+    const press = (
+      card: (typeof f.platform.sent)[number],
+      userId: string,
+      button = 0,
+    ) =>
+      f.platform.emit({
+        type: 'callback',
+        chatId: card.chatId,
+        messageId: card.messageId,
+        callbackId: card.buttons![button]!.id,
+        userId,
+      });
+    await f.platform.emit(inbound('allow-site-request', '/allow', group));
+    await f.platform.emit(
+      inbound('grant-site-operator', '/operator add alice approvals', group),
+    );
+    const original = await readFile(f.path, 'utf8');
+    await f.platform.emit(inbound('validate-site-request', 'validate', member));
+    await f.gateway.idle();
+    assert.ok(checkedValidation);
+    assert.deepEqual(f.store.listApprovals(), []);
+
+    await f.platform.emit(inbound('add-site-request', 'add', member));
+    await until(t, () => Boolean(f.store.listApprovals()[0]?.promptMessageId));
+    const [card] = cards();
+    assert.match(card!.text, /Allow a site in the logged-in browser/u);
+    for (const value of [hostname, 'tpe', 'shared', reason])
+      assert.ok(card!.text.includes(value));
+    const [approval] = f.store.listApprovals();
+    assert.equal(approval?.action, 'browser.site_add');
+    await press(card!, 'alice');
+    assert.equal(f.store.getApproval(approval!.id)?.status, 'pending');
+    assert.equal(await readFile(f.path, 'utf8'), original);
+    await press(card!, 'owner');
+    await f.gateway.idle();
+    const updated = await readFile(f.path, 'utf8');
+    assert.deepEqual(parseConfig(updated, f.registry).browser?.sites, [
+      { ...initial, concurrent: true },
+      { match: hostname, profile: 'shared', concurrent: true, route: 'tpe' },
+    ]);
+    assert.deepEqual(added, {
+      status: 'added',
+      match: hostname,
+      profile: 'shared',
+      route: 'tpe',
+    });
+    assert.equal(browsed?.url, destination);
+    assert.equal(browsed?.status, 200);
+    assert.equal(browsed?.identity, 'shared');
+    assert.equal(browsed?.route, 'tpe');
+    assert.deepEqual(navigations, [`https://${initial.match}/`, destination]);
+    assert.equal(launches, 1);
+    assert.deepEqual(
+      f.logs.filter(({ event }) => event === 'browser.site_added'),
+      [
+        {
+          level: 'info',
+          event: 'browser.site_added',
+          match: hostname,
+          profile: 'shared',
+          route: 'tpe',
+          taskId: approval!.taskId,
+          approverId: 'owner',
+        },
+      ],
+    );
+
+    await f.platform.emit(inbound('deny-site-request', 'deny', member));
+    await until(t, () =>
+      f.store
+        .listApprovals()
+        .some(
+          ({ requester, status, promptMessageId }) =>
+            requester === 'member' &&
+            status === 'pending' &&
+            Boolean(promptMessageId),
+        ),
+    );
+    await press(cards()[1]!, 'owner', 1);
+    await f.gateway.idle();
+    assert.ok(denied);
+    assert.equal(await readFile(f.path, 'utf8'), updated);
+    assert.equal(cards().length, 2);
+  },
+);
+
+test(
+  'web.request_site supports a deferred approval with an empty site list',
+  { timeout: 5_000 },
+  async (t) => {
+    const wait = new AbortController();
+    const timeout = AbortSignal.timeout;
+    const approvalTimeout = t.mock.method(
+      AbortSignal,
+      'timeout',
+      (ms: number) => (ms === 120_000 ? wait.signal : timeout(ms)),
+    );
+    t.mock.method(PersistentBrowser.prototype, 'start', async () => ({}));
+    const match = 'accounts.example.com';
+    let pending: unknown;
+    const f = await fixture(
+      t,
+      async function* (request) {
+        const tool = request.tools.find(
+          ({ name }) => name === 'web.request_site',
+        )!;
+        pending = await tool.run({ match, reason: 'Sign in to the account' });
+      },
+      true,
+      { browser: { display: ':99', sites: [] }, locale: 'zh-TW' },
+    );
+    await f.platform.emit(inbound('first-site', 'Add the first site'));
+    await until(t, () => Boolean(f.store.listApprovals()[0]?.promptMessageId));
+    const prompt = f.platform.sent.find(({ approval }) => approval)!;
+    assert.match(prompt.text, /允許登入瀏覽器使用新網站/u);
+    assert.match(prompt.text, /Profile: main/u);
+    wait.abort();
+    await f.gateway.idle();
+    approvalTimeout.mock.restore();
+    assert.equal(
+      (pending as { summary: string }).summary,
+      '確認後會允許登入瀏覽器使用該網站。',
+    );
+    assert.deepEqual(
+      parseConfig(await readFile(f.path, 'utf8'), f.registry).browser?.sites,
+      [],
+    );
+    await f.platform.emit({
+      type: 'callback',
+      chatId: prompt.chatId,
+      messageId: prompt.messageId,
+      callbackId: prompt.buttons![0]!.id,
+      userId: 'owner',
+    });
+    await f.gateway.idle();
+    assert.deepEqual(
+      parseConfig(await readFile(f.path, 'utf8'), f.registry).browser?.sites,
+      [{ match, profile: 'main', concurrent: true }],
+    );
+    assert.equal(
+      f.logs.filter(({ event }) => event === 'browser.site_added').length,
+      1,
+    );
+  },
+);
 
 test('web.act uses the previous turn’s tab and records redacted arguments and screenshot paths', async (t) => {
   const url = 'https://example.test/recovery';

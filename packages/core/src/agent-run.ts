@@ -621,6 +621,7 @@ export function protectTools(
       onPending?: (approvalId: string) => void,
     ): Promise<
       | boolean
+      | { approvedBy: string }
       | { pending: true; summary: string }
       | { result: unknown }
       | { current: () => boolean }
@@ -671,13 +672,18 @@ export function protectTools(
           checkAuthority?.();
           signal.throwIfAborted();
           const permission = tool.permission;
+          const preflight = permission?.preflight?.(args, task);
           let authorizedTask = task;
-          if (permission) {
+          if (preflight) {
+            result = preflight.result;
+          } else if (permission) {
+            const description = permission.describe?.(args, task);
+            const resource = permission.resource(args, task);
             const approval = await requestApproval(
               {
                 action: permission.action,
-                description: await permission.describe?.(args, task),
-                resource: permission.resource(args, task),
+                description: await description,
+                resource,
               },
               { kind: 'tool', name, args },
               detail?.pending,
@@ -691,7 +697,12 @@ export function protectTools(
             } else {
               detail?.resume();
               if (typeof approval === 'object') {
-                if ('current' in approval)
+                if ('approvedBy' in approval)
+                  authorizedTask = {
+                    ...task,
+                    approval: { approverId: approval.approvedBy, resource },
+                  };
+                else if ('current' in approval)
                   authorizedTask = {
                     ...task,
                     approvalCurrent: approval.current,
@@ -700,7 +711,7 @@ export function protectTools(
               }
             }
           }
-          if (result === undefined) {
+          if (!preflight && result === undefined) {
             checkAuthority?.();
             signal.throwIfAborted();
             const invocation =

@@ -7,6 +7,7 @@ import { untilAborted } from './abort.ts';
 
 export type Logger = (entry: {
   adapterId?: string;
+  approverId?: string;
   attempt?: number;
   bytes?: number;
   category?: string;
@@ -17,11 +18,13 @@ export type Logger = (entry: {
   event: string;
   kind?: string;
   level: 'debug' | 'error' | 'info' | 'warn';
+  match?: string;
   method?: string;
   migratedToChatId?: string;
   nextDelayMs?: number | null;
   original?: boolean;
   preview?: boolean;
+  profile?: string;
   reason?: string;
   reasonCode?: string;
   retryAfterMs?: number;

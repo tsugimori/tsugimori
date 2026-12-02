@@ -109,12 +109,14 @@ import { browserRedactor, webBrowseTool } from './web-browse.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
 import { webHandoffTool } from './web-handoff.ts';
+import { browserSiteAddAction } from './web-request-site.ts';
 import { prepareWorkspace } from './workspace-files.ts';
 
 interface TaskDependencies {
   auth: Auth;
   backend(): ExecBackend | undefined;
   browserRoutes: BrowserRouteTunnels;
+  browserSiteRequest(): ToolDefinition | undefined;
   canCompact(chat: ChatRef, userId: string): boolean;
   canManageMemory(chat: ChatRef, userId: string): boolean;
   context: ContextAssembler;
@@ -225,6 +227,7 @@ type ApprovalAnswer =
   | {
       approved: boolean;
       contentOutcome?: Promise<ContentWriteOutcome>;
+      decidedBy?: string;
       failureReason?: string;
       reaction?: Promise<boolean>;
       scheduleApplied?: boolean;
@@ -871,7 +874,11 @@ export class Tasks {
     const incognito =
       incognitoThreadId !== undefined ||
       store.getChat(chat)?.incognitoId != null;
-    const tool = (await this.#toolDefinitions(adapter, incognito)).find(
+    const tool = (
+      await this.#toolDefinitions(adapter, incognito, {
+        webFetch: approval.action === browserSiteAddAction,
+      })
+    ).find(
       ({ name, permission }) =>
         name === call.name && permission?.action === approval.action,
     );
@@ -887,8 +894,10 @@ export class Tasks {
       {
         ...this.#deps,
         task,
-        requestApproval: async ({ resource }) =>
-          isDeepStrictEqual(resource, approval.resource),
+        requestApproval: async ({ resource }) => {
+          if (!isDeepStrictEqual(resource, approval.resource)) return false;
+          return approval.decidedBy ? { approvedBy: approval.decidedBy } : true;
+        },
       },
       [tool],
     );
@@ -1692,6 +1701,7 @@ export class Tasks {
           ),
       });
     const pluginTools = await this.#deps.createTools(persistentConfigured);
+    const siteRequest = webFetch && this.#deps.browserSiteRequest();
     const memorySource =
       work &&
       message &&
@@ -1781,6 +1791,7 @@ export class Tasks {
               handoff || undefined,
               this.#deps.browserRoutes,
             ),
+            ...(siteRequest ? [siteRequest] : []),
             ...(persistentConfigured && web?.persistent
               ? [webActTool(web.persistent, webWorkdir)]
               : []),
@@ -3009,7 +3020,8 @@ export class Tasks {
       onPending,
     );
     if (!approval) return false;
-    if ('approvedBy' in approval) return true;
+    if ('approvedBy' in approval)
+      return continuation?.kind === 'tool' ? approval : true;
     const result = await approval.decision;
     if (result === 'pending') {
       const messages = approvalMessages(this.#deps.runtime.config.locale);
@@ -3020,6 +3032,8 @@ export class Tasks {
         summary = messages.workspaceWritePending;
       else if (action === 'workspace.configure')
         summary = messages.configurePending;
+      else if (action === browserSiteAddAction)
+        summary = messages.browserSitePending;
       else if (action === 'codex.command' || action === 'claude.Bash')
         summary = messages.commandPending;
       else if (action === 'codex.file_change')
@@ -3035,6 +3049,8 @@ export class Tasks {
     if (!result || result === 'expired') return false;
     await result.reaction;
     if (result.contentOutcome) return { result: await result.contentOutcome };
+    if (result.approved && result.decidedBy && continuation?.kind === 'tool')
+      return { approvedBy: result.decidedBy };
     return result.approved;
   }
 
@@ -3122,6 +3138,7 @@ export class Tasks {
         ? schedule.reuseGrant
         : request.resource.type !== 'schedule' &&
           request.action !== browserActionApproval &&
+          request.action !== browserSiteAddAction &&
           !isContentWrite(request.action);
       if (reuseGrant) {
         const requester = input.message.userId;
