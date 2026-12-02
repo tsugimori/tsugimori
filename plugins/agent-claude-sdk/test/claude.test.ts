@@ -9,7 +9,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { AgentWebContractFixture } from '@tsugimori/plugin-sdk/contract-test';
 
-import { AgentFailure } from '@tsugimori/plugin-sdk';
+import { AgentFailure, toolResultWithImages } from '@tsugimori/plugin-sdk';
 import {
   agentWebFetchFixture,
   agentWebSearchSample,
@@ -1145,6 +1145,91 @@ test('Claude sends native base64 image blocks with the new user message', async 
       io,
     ),
   );
+});
+
+test('Claude sends tool images as MCP content and omits them for text-only models', async (t) => {
+  const workdir = await mkdtemp(
+    join(tmpdir(), 'tsugimori-claude-tool-images-'),
+  );
+  t.after(() => rm(workdir, { recursive: true, force: true }));
+  for (const model of ['claude-sonnet-4-6', 'claude-2.1']) {
+    const vision = model !== 'claude-2.1';
+    const agent = new ClaudeAgent(
+      {
+        async *query({ options }) {
+          const config = options?.mcpServers?.tsugimori;
+          assert.ok(config?.type === 'sdk' && 'instance' in config);
+          const { instance } = config;
+          type Transport = Parameters<typeof instance.connect>[0];
+          type Message = Parameters<NonNullable<Transport['onmessage']>>[0];
+          const response = Promise.withResolvers<Message>();
+          const transport: Transport = {
+            async start() {},
+            async close() {},
+            async send(message) {
+              response.resolve(message);
+            },
+          };
+          await instance.connect(transport);
+          try {
+            yield frame({ type: 'system', subtype: 'init', model });
+            transport.onmessage?.({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name: 'web_download', arguments: {} },
+            });
+            const text = '{"path":"download.png"}';
+            assert.deepEqual(await response.promise, {
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                content: vision
+                  ? [
+                      { type: 'text', text },
+                      { type: 'image', data: 'AQID', mimeType: 'image/png' },
+                    ]
+                  : [
+                      {
+                        type: 'text',
+                        text:
+                          text +
+                          '\nTool result images could not be shown to this model.',
+                      },
+                    ],
+              },
+            });
+            yield success;
+          } finally {
+            await instance.close();
+          }
+        },
+      },
+      'claude',
+      null,
+    );
+    await collect(
+      agent.run(
+        {
+          ...request(workdir),
+          model: 'default',
+          tools: [
+            {
+              name: 'web.download',
+              description: 'Download a file',
+              schema: { type: 'object' },
+              async run() {
+                return toolResultWithImages({ path: 'download.png' }, [
+                  { data: 'AQID', mime: 'image/png' },
+                ]);
+              },
+            },
+          ],
+        },
+        io,
+      ),
+    );
+  }
 });
 
 function* claudeWebSearchFrames() {

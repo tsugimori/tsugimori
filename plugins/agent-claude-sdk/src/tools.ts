@@ -4,11 +4,17 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentTool } from '@tsugimori/plugin-sdk';
 
-import { ToolFailure, toolWireName } from '@tsugimori/plugin-sdk';
+import {
+  splitToolResult,
+  ToolFailure,
+  toolResultText,
+  toolWireName,
+} from '@tsugimori/plugin-sdk';
 
 export function gatewayTools(
   createServer: typeof createSdkMcpServer,
   tools: readonly AgentTool[],
+  supportsImages: () => boolean,
 ): Pick<Options, 'allowedTools' | 'mcpServers'> {
   const names = new Map(tools.map((tool) => [toolWireName(tool.name), tool]));
   if (names.size !== tools.length)
@@ -44,13 +50,25 @@ export function gatewayTools(
           typeof params?.name === 'string' ? names.get(params.name) : undefined;
         try {
           if (!tool) throw new Error('Tool is unavailable');
-          const result = await tool.run(
-            params?.arguments ?? {},
-            undefined,
-            String(message.id),
+          const { result, images } = splitToolResult(
+            await tool.run(
+              params?.arguments ?? {},
+              undefined,
+              String(message.id),
+            ),
           );
+          const omitImages = images.length > 0 && !supportsImages();
           return {
-            content: [{ type: 'text', text: JSON.stringify(result) ?? 'null' }],
+            content: [
+              { type: 'text', text: toolResultText(result, omitImages) },
+              ...(omitImages
+                ? []
+                : images.map(({ data, mime }) => ({
+                    type: 'image',
+                    data,
+                    mimeType: mime,
+                  }))),
+            ],
           };
         } catch (error) {
           return {

@@ -630,6 +630,46 @@ export interface ToolContext {
 
 export type ToolResult = unknown;
 
+export type ToolResultImage = Pick<AgentImage, 'data' | 'mime'>;
+
+class ToolResultImages {
+  readonly result: ToolResult;
+  readonly #images: readonly ToolResultImage[];
+
+  constructor(result: ToolResult, images: readonly ToolResultImage[]) {
+    this.result = result;
+    this.#images = images;
+  }
+
+  get images() {
+    return this.#images;
+  }
+}
+
+/** Attach prepared images to a tool result without exposing their bytes to JSON serializers. */
+export function toolResultWithImages(
+  result: ToolResult,
+  images: readonly ToolResultImage[],
+): ToolResult {
+  return new ToolResultImages(result, images);
+}
+
+export function splitToolResult(value: ToolResult): {
+  images: readonly ToolResultImage[];
+  result: ToolResult;
+} {
+  return value instanceof ToolResultImages
+    ? { result: value.result, images: value.images }
+    : { result: value, images: [] };
+}
+
+export function toolResultText(result: ToolResult, imagesOmitted = false) {
+  const text = JSON.stringify(result) ?? 'null';
+  return imagesOmitted
+    ? `${text}\nTool result images could not be shown to this model.`
+    : text;
+}
+
 export interface ToolDefinition<A = unknown> {
   description: string;
   name: string;

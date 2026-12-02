@@ -1,20 +1,28 @@
-import type { ChatRef, ToolDefinition } from '@tsugimori/plugin-sdk';
+import type {
+  ChatRef,
+  ImageLimits,
+  InboundAttachment,
+  ToolDefinition,
+} from '@tsugimori/plugin-sdk';
 
 import {
   sniffImageMime,
   ToolFailure,
+  toolResultWithImages,
   webDownloadToolName,
 } from '@tsugimori/plugin-sdk';
 
 import type { PublicWebNetwork } from './public-web.ts';
 
 import { untilAborted } from './abort.ts';
+import { visual } from './attachments.ts';
 import { desktopIdentity } from './browser-profile.ts';
 import {
   mediaExtensions,
   safeExtension,
   writeDownloadFile,
 } from './download-file.ts';
+import { findFfmpeg, prepareImage } from './media.ts';
 import {
   parsePublicWebUrl,
   readWebBody,
@@ -124,11 +132,13 @@ interface TaskDownloads {
 }
 
 export function webDownloadTool({
+  imageLimits,
   workdir,
   task,
   io,
   observe,
 }: {
+  imageLimits?: ImageLimits;
   io?: PublicWebNetwork;
   observe?: (data: {
     durationMs: number;
@@ -145,7 +155,7 @@ export function webDownloadTool({
   return {
     name: webDownloadToolName,
     description:
-      'Download a public file linked from a page or listed in web.browse into the chat workdir for this task. Open images with the image viewer. For video or audio, download it first, then process the file with exec.run in the workdir. The exec sandbox has no network.',
+      'Download a public file linked from a page or listed in web.browse into the chat workdir for this task. Supported images appear directly in the tool result. Process audio, video, and other downloaded files with exec.run in the workdir. The exec sandbox has no network.',
     schema: {
       type: 'object',
       properties: { url: { type: 'string', minLength: 1, maxLength: 8192 } },
@@ -180,8 +190,8 @@ export function webDownloadTool({
         status = response.status;
         mime = downloadMime(response.bytes, response.contentType);
         size = response.bytes.byteLength;
-        const extension =
-          mediaExtensions.get(mime) || safeExtension(urlFilename(final));
+        const name = urlFilename(final);
+        const extension = mediaExtensions.get(mime) || safeExtension(name);
         const path = await writeDownloadFile(
           await untilAborted(signal, () => workdir(chat)),
           'download-',
@@ -191,13 +201,49 @@ export function webDownloadTool({
           task.temporaryFiles,
         );
         ok = true;
-        return {
+        const result = {
           path,
           mime,
           size,
           url: final.href,
           source: page ? 'page' : 'network',
         };
+        const attachment: InboundAttachment = {
+          index: 0,
+          kind: mime.startsWith('image/') ? 'image' : 'file',
+          mime,
+          name,
+        };
+        if (!visual(attachment)) return result;
+        if (!imageLimits)
+          return {
+            ...result,
+            note: 'The image could not be shown to this model.',
+          };
+        try {
+          if (size > (imageLimits.sourceMaxBytes ?? Infinity))
+            return {
+              ...result,
+              note: 'The image exceeds the model’s source size limit.',
+            };
+          const command = await findFfmpeg();
+          if (!command) throw new Error('ffmpeg is unavailable');
+          const image = await prepareImage(
+            response.bytes,
+            attachment,
+            imageLimits,
+            signal,
+            command,
+          );
+          return toolResultWithImages(result, [image]);
+        } catch {
+          caller.throwIfAborted();
+          task.signal.throwIfAborted();
+          return {
+            ...result,
+            note: 'The downloaded image could not be prepared for this model.',
+          };
+        }
       } catch (error) {
         caller.throwIfAborted();
         task.signal.throwIfAborted();

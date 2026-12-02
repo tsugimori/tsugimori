@@ -2,7 +2,7 @@ import type { WorkspaceConfig } from '@tsugimori/config';
 import type { ToolCallStatus, ToolContext } from '@tsugimori/plugin-sdk';
 import type { Store, ToolCallRecord } from '@tsugimori/storage';
 
-import { isGatewayWebReader } from '@tsugimori/plugin-sdk';
+import { isGatewayWebReader, splitToolResult } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
@@ -55,6 +55,25 @@ function redactToolUrls(args: unknown) {
         : redacted;
   }
   return clean;
+}
+
+function recordedResult(name: string, value: unknown, imagesOnly = false) {
+  const { result, images } = splitToolResult(value);
+  if (imagesOnly && !images.length) return;
+  const normal =
+    isGatewayWebReader(name) && !(result instanceof Error)
+      ? redactToolUrls(result)
+      : result;
+  return images.length
+    ? {
+        imageCount: images.length,
+        images: images.map(({ data, mime }) => ({
+          mime,
+          size: Buffer.byteLength(data, 'base64'),
+        })),
+        result: normal,
+      }
+    : normal;
 }
 
 export function capToolDetail(text: string, limit: number) {
@@ -181,6 +200,14 @@ export class ToolDetails {
     return serializer(this.#deps.snapshot(), this.#deps.secrets?.()).redact;
   }
 
+  traceResult(name: string, value: unknown) {
+    const result = recordedResult(name, value, true);
+    if (result !== undefined)
+      return serializer(this.#deps.snapshot(), this.#deps.secrets?.()).field(
+        result,
+      );
+  }
+
   begin(
     taskId: string,
     name: string,
@@ -244,12 +271,7 @@ export class ToolDetails {
         update({
           status: denied && status === 'error' ? 'denied' : status,
           endedAt: Date.now(),
-          result: format.field(
-            isGatewayWebReader(name) && !(result instanceof Error)
-              ? redactToolUrls(result)
-              : result,
-            resultLimit,
-          ),
+          result: format.field(recordedResult(name, result), resultLimit),
         }),
       input: (args) => update({ args: input(args) }),
       pending: (approvalId) =>

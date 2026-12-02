@@ -258,6 +258,7 @@ export async function runAgent(
     const tools = new Map<
       string,
       {
+        attrs: TraceSpan['attrs'];
         detail?: ToolDetail;
         end: ReturnType<Tracer['begin']>;
         name: string;
@@ -301,15 +302,17 @@ export async function runAgent(
         if (!approval.waiting) detail?.resume();
       }
       recorder?.toolStarted(detail?.seq);
+      const toolAttrs = {
+        ...attrs,
+        name,
+        ...(detail && { toolCallSeq: detail.seq }),
+      };
       const tool = {
+        attrs: toolAttrs,
         detail,
         name,
         timed: recorder?.timing('toolsMs'),
-        end: trace.begin('agent.tool', {
-          ...attrs,
-          name,
-          ...(detail && { toolCallSeq: detail.seq }),
-        }),
+        end: trace.begin('agent.tool', toolAttrs),
       };
       tools.set(callId, tool);
       return tool;
@@ -322,11 +325,15 @@ export async function runAgent(
       if (status !== 'ok') toolErrors++;
       const tool = tools.get(callId);
       if (tool && status !== 'denied') onSideEffect?.(tool.name);
-      tool?.timed?.();
-      tool?.detail?.finish(status, result);
-      tool?.end(
-        status === 'ok' || status === 'pending-approval' ? 'ok' : 'error',
-      );
+      if (tool) {
+        tool.timed?.();
+        tool.detail?.finish(status, result);
+        const recorded = toolDetails?.traceResult(tool.name, result);
+        if (recorded !== undefined) tool.attrs.result = recorded;
+        tool.end(
+          status === 'ok' || status === 'pending-approval' ? 'ok' : 'error',
+        );
+      }
       tools.delete(callId);
       approvals.delete(callId);
       denying.delete(callId);
@@ -632,11 +639,12 @@ export function protectTools(
         const detail = toolDetails?.begin(taskId, name, args, callId);
         recorder?.toolStarted(detail?.seq);
         const timed = recorder?.timing('toolsMs');
-        const end = trace.begin('tool.run', {
+        const attrs: TraceSpan['attrs'] = {
           taskId,
           name,
           ...(detail && { toolCallSeq: detail.seq }),
-        });
+        };
+        const end = trace.begin('tool.run', attrs);
         let status: ToolCallStatus = 'error';
         let result: unknown;
         let before = false;
@@ -695,6 +703,8 @@ export function protectTools(
         } finally {
           timed?.();
           detail?.finish(status, result);
+          const recorded = toolDetails?.traceResult(name, result);
+          if (recorded !== undefined) attrs.result = recorded;
           const traceStatus =
             status === 'ok' || status === 'pending-approval' ? 'ok' : 'error';
           end(traceStatus);

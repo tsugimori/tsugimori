@@ -23,8 +23,10 @@ import {
   imageLimits,
   isGatewayWebReader,
   renderTurnContext,
+  splitToolResult,
   SupplementGate,
   ToolFailure,
+  toolResultText,
   toolWireName,
 } from '@tsugimori/plugin-sdk';
 import { execFile } from 'node:child_process';
@@ -506,7 +508,7 @@ export class CodexAgent implements AgentConnector {
     do {
       const { data, nextCursor } = await server.request(
         'model/list',
-        { cursor },
+        { cursor, includeHidden: true },
         30_000,
         { failOnTimeout: false },
       );
@@ -1016,7 +1018,7 @@ export class CodexAgent implements AgentConnector {
       }
       yield { type: 'sessionId', sessionId: stamp + threadId };
       const turn = asRecord(started.turn);
-      const activeModel =
+      let activeModel =
         typeof turn.model === 'string'
           ? turn.model
           : typeof started.model === 'string'
@@ -1051,23 +1053,37 @@ export class CodexAgent implements AgentConnector {
           ) {
             const name = frame.params.tool;
             const tool = tools.find((tool) => toolWireName(tool.name) === name);
-            let result: string;
+            let text: string;
+            let images: { imageUrl: string; type: 'inputImage' }[] = [];
             let success = false;
             try {
               if (!tool) throw new Error('Tool is unavailable');
-              result =
-                JSON.stringify(
-                  await tool.run(
-                    frame.params.arguments,
-                    undefined,
-                    typeof frame.params.callId === 'string'
-                      ? frame.params.callId
-                      : undefined,
-                  ),
-                ) ?? 'null';
+              const result = splitToolResult(
+                await tool.run(
+                  frame.params.arguments,
+                  undefined,
+                  typeof frame.params.callId === 'string'
+                    ? frame.params.callId
+                    : undefined,
+                ),
+              );
+              const modelInfo = result.images.length
+                ? await this.#catalogModel(server, activeModel).catch(() => {
+                    signal.throwIfAborted();
+                  })
+                : undefined;
+              const modalities = modelInfo?.inputModalities;
+              const omitImages =
+                Array.isArray(modalities) && !modalities.includes('image');
+              text = toolResultText(result.result, omitImages);
+              if (!omitImages)
+                images = result.images.map(({ data, mime }) => ({
+                  type: 'inputImage',
+                  imageUrl: `data:${mime};base64,${data}`,
+                }));
               success = true;
             } catch (error) {
-              result =
+              text =
                 error instanceof ToolFailure
                   ? error.message
                   : 'The framework rejected or could not complete this tool call.';
@@ -1078,7 +1094,7 @@ export class CodexAgent implements AgentConnector {
             output.toolResult();
             await server.answer(frame.id, {
               success,
-              contentItems: [{ type: 'inputText', text: result }],
+              contentItems: [{ type: 'inputText', text }, ...images],
             });
             continue;
           }
@@ -1093,6 +1109,11 @@ export class CodexAgent implements AgentConnector {
             io.reportToolDenial?.(frame.params.itemId);
           yield { type: 'approval.requested', request: approval };
         } else if (frame.params.turnId === turnId) {
+          if (
+            frame.method === 'model/rerouted' &&
+            typeof frame.params.toModel === 'string'
+          )
+            activeModel = frame.params.toModel;
           const details = compactions.observe(frame);
           if (details) {
             // Item notifications carry no trigger. Codex also bounds the native limit

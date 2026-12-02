@@ -1545,10 +1545,12 @@ export class Tasks {
     adapter: PlatformAdapter,
     incognito: boolean,
     {
+      imageLimits,
       work,
       sendAllowed = true,
       webFetch = false,
     }: {
+      imageLimits?: AgentConnector['imageLimits'];
       sendAllowed?: boolean;
       webFetch?: boolean;
       work?: Work;
@@ -1659,6 +1661,7 @@ export class Tasks {
             webFetchTool,
             webBrowseTool(web),
             webDownloadTool({
+              imageLimits,
               workdir: (chat) => context.workdir(store.resolveChat(chat)),
               task: web &&
                 work && {
@@ -2063,6 +2066,7 @@ export class Tasks {
       adapter,
       incognitoId !== undefined,
       {
+        imageLimits: agent.imageLimits,
         work,
         webFetch: web.fetch,
         sendAllowed,

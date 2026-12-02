@@ -5,7 +5,10 @@ import type {
   CheckContext,
 } from '@tsugimori/plugin-sdk';
 
-import { nativeCompactionLimit } from '@tsugimori/plugin-sdk';
+import {
+  nativeCompactionLimit,
+  toolResultWithImages,
+} from '@tsugimori/plugin-sdk';
 import {
   agentWebBrowseFixture,
   agentWebFetchFixture,
@@ -113,12 +116,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     answer(params.cursor === 'page-2'
       ? { data: [
           { id: 'alternate', supportedReasoningEfforts: [{ reasoningEffort: 'minimal' }] },
-          { model: 'hidden-model', hidden: true, supportedReasoningEfforts: [] },
+          { model: 'hidden-model', hidden: true, supportedReasoningEfforts: [], inputModalities: ['text'] },
           { model: 'uncataloged-efforts', hidden: true },
         ] }
       : {
           data: [{
             id: 'fake-model-id', model: 'fake-model', isDefault: true, defaultReasoningEffort: 'medium',
+            inputModalities: ['text', 'image'],
             supportedReasoningEfforts: ['max', 'high', 'low', 'xhigh', 'medium'].map(
               (reasoningEffort) => ({ reasoningEffort, description: '' }),
             ),
@@ -246,7 +250,6 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.effort, expected.effort);
       assert.equal(params.serviceTier, expected.tier);
     } else {
-      assert.equal(params.model, process.env.TEST_CODEX_DEFAULT_MODEL ? undefined : 'fake-model');
       assert.equal(params.effort, 'low');
     }
     const lines = params.input[0].text.split('\n');
@@ -259,6 +262,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     const blocks = lines.map((line) => JSON.parse(line));
     assert.deepEqual(blocks.map(({ source }) => source), thread.fork || thread.resumed ? ['message'] : ['rule', 'message']);
     const input = blocks.at(-1).content;
+    if (!settings) assert.equal(params.model, process.env.TEST_CODEX_DEFAULT_MODEL
+      ? undefined
+      : input === 'download with text model' ? 'hidden-model' : 'fake-model');
     if (input === 'photo') assert.deepEqual(params.input.slice(1), [
       { type: 'text', text: '{"messageId":"photo","index":0}', text_elements: [] },
       { type: 'image', url: 'data:image/png;base64,AQID' },
@@ -374,6 +380,29 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (input === 'auto compact') compact(800);
     if (input === 'async compact') compact(260000);
     if (input === 'native compact') compact(405000);
+    if (input === 'download with vision' || input === 'download with text model') {
+      const vision = input === 'download with vision';
+      answer({ turn: { id: turnId, status: 'inProgress' } });
+      const tool = { id: 'download-1', type: 'dynamicToolCall', tool: 'web_download' };
+      notify('item/started', { item: tool });
+      approvals.set('image-tool', (result) => {
+        const normal = '{"path":"download.png"}';
+        assert.deepEqual(result, {
+          success: true,
+          contentItems: vision
+            ? [
+                { type: 'inputText', text: normal },
+                { type: 'inputImage', imageUrl: 'data:image/png;base64,AQID' },
+                { type: 'inputImage', imageUrl: 'data:image/jpeg;base64,BAUG' },
+              ]
+            : [{ type: 'inputText', text: normal + '\nTool result images could not be shown to this model.' }],
+        });
+        notify('item/completed', { item: { ...tool, ...result } });
+        finish();
+      });
+      write({ id: 'image-tool', method: 'item/tool/call', params: { threadId, turnId, tool: tool.tool, callId: tool.id, arguments: {} } });
+      continue;
+    }
     if (input === 'scheduled tools' || input === 'ephemeral tools' || input === 'fork tools') {
       assert.equal(thread.ephemeral ?? false, input !== 'scheduled tools');
       answer({ turn: { id: turnId, status: 'inProgress' } });
@@ -472,6 +501,55 @@ function request(
     resumeSessionId,
   };
 }
+
+test(
+  'Codex returns tool images as inputImage items for models with image input',
+  { timeout: 5_000 },
+  async (t) => {
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn: (_command, _args, options) =>
+          spawn(
+            process.execPath,
+            ['--input-type=module', '--eval', fakeServer],
+            options,
+          ),
+      },
+      'codex',
+    );
+    t.after(() => agent.stop());
+    for (const [model, prompt] of [
+      ['fake-model', 'download with vision'],
+      ['hidden-model', 'download with text model'],
+    ] as const) {
+      const events = await collect(
+        agent.run(
+          {
+            ...request(prompt),
+            model,
+            tools: [
+              {
+                name: 'web.download',
+                description: 'Download a file',
+                schema: { type: 'object' },
+                async run() {
+                  return toolResultWithImages({ path: 'download.png' }, [
+                    { data: 'AQID', mime: 'image/png' },
+                    { data: 'BAUG', mime: 'image/jpeg' },
+                  ]);
+                },
+              },
+            ],
+          },
+          io,
+        ),
+      );
+      assert.deepEqual(events.at(-1), { type: 'text.final', text: 'pong' });
+      assert.ok(!events.some(({ type }) => type === 'tool.finished'));
+    }
+  },
+);
 
 test(
   'Codex steers an active turn with a structured reference batch',

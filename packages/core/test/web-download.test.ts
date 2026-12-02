@@ -63,6 +63,7 @@ test('web.download follows guarded redirects, sends CDN headers and writes a pri
   assert.deepEqual(await readFile(path), png);
   assert.deepEqual(metadata, {
     mime: 'image/png',
+    note: 'The image could not be shown to this model.',
     size: png.length,
     url: final,
     source: 'network',

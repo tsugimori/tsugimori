@@ -10,17 +10,21 @@ test('Claude SDK MCP bridge lists framework schemas and dispatches trusted tool 
     properties: { id: { type: 'string' } },
     required: ['id'],
   };
-  const options = gatewayTools(createSdkMcpServer, [
-    {
-      name: 'preview.close',
-      description: 'Close a preview',
-      schema,
-      async run(args) {
-        assert.deepEqual(args, { id: 'preview-1' });
-        return { closed: 'preview-1' };
+  const options = gatewayTools(
+    createSdkMcpServer,
+    [
+      {
+        name: 'preview.close',
+        description: 'Close a preview',
+        schema,
+        async run(args) {
+          assert.deepEqual(args, { id: 'preview-1' });
+          return { closed: 'preview-1' };
+        },
       },
-    },
-  ]);
+    ],
+    () => true,
+  );
   assert.deepEqual(options.allowedTools, ['mcp__tsugimori__preview_close']);
   const config = options.mcpServers?.tsugimori;
   assert.ok(config?.type === 'sdk' && 'instance' in config);

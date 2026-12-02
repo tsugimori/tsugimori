@@ -468,10 +468,15 @@ export class ClaudeAgent implements AgentConnector {
       const tools = web.fetch
         ? request.tools
         : request.tools.filter(({ name }) => !isGatewayWebReader(name));
+      let activeModel =
+        request.model === 'default' ? this.#defaultModel : request.model;
       const registered = tools.length
         ? gatewayTools(
             (await import('@anthropic-ai/claude-agent-sdk')).createSdkMcpServer,
             tools,
+            // The SDK model catalog has no image modality field. Vision began with Claude 3.
+            () =>
+              !/^claude-(?:[12]|instant)(?:[.-]|$)/i.test(activeModel ?? ''),
           )
         : undefined;
       const options: Options = {
@@ -622,6 +627,8 @@ export class ClaudeAgent implements AgentConnector {
       })) {
         signal.throwIfAborted();
         turn?.observe(event);
+        if (event.type === 'system' && event.subtype === 'init')
+          activeModel = event.model;
         if (event.type === 'rate_limit_event')
           this.#updateQuota(event.rate_limit_info);
         if (

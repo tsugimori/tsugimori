@@ -26,6 +26,7 @@ import {
   renderContextLine,
   renderMarkdown,
   SendFailure,
+  splitToolResult,
 } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
@@ -58,6 +59,7 @@ import { telegramAttachments } from '../../../plugins/platform-telegram/src/inbo
 import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
 import { sessionScope } from '../src/agent-run.ts';
+import { BrowserDownloads } from '../src/browser-downloads.ts';
 import {
   decideTrigger,
   Gateway,
@@ -8362,6 +8364,137 @@ test('records and redacts framework and external tool details without changing a
     pendingApprovals: 0,
   });
   assert.equal(chats[0]?.messageCount, 2);
+});
+
+test('web.download returns prepared PNGs and records image metadata without the payload', async (t) => {
+  if (spawnSync('ffmpeg', ['-version']).status !== 0) {
+    t.skip('ffmpeg is unavailable on PATH');
+    return;
+  }
+  const png = execFileSync('ffmpeg', [
+    '-loglevel',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc2=s=120x80',
+    '-frames:v',
+    '1',
+    '-threads',
+    '1',
+    '-c:v',
+    'png',
+    '-f',
+    'image2pipe',
+    'pipe:1',
+  ]);
+  const oversized = Buffer.concat([png, Buffer.from([0])]);
+  const pdf = Buffer.from('%PDF-1.6');
+  const corrupt = png.subarray(0, 8);
+  const files = new Map([
+    ['/photo.png', png],
+    ['/large.png', oversized],
+    ['/corrupt.png', corrupt],
+    ['/file.pdf', pdf],
+  ]);
+  t.mock.method(BrowserDownloads.prototype, 'get', async (url: URL) => ({
+    bytes: files.get(url.pathname)!,
+    status: 200,
+    url,
+  }));
+  const origin = 'https://cdn.example.test';
+  let imageData: string | undefined;
+  let recorded: unknown;
+  const limits = {
+    maxBytes: 750,
+    maxEdge: 48,
+    maxPixels: 1_600,
+    sourceMaxBytes: png.length,
+  };
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const download = request.tools.find(
+        ({ name }) => name === 'web.download',
+      );
+      assert.ok(download);
+      for (const [name, bytes] of files) {
+        const url = origin + name + '?signature=private-value';
+        const { result, images } = splitToolResult(await download.run({ url }));
+        const file = result as {
+          mime: string;
+          note?: string;
+          path: string;
+          size: number;
+          source: string;
+          url: string;
+        };
+        assert.equal(file.url, url);
+        assert.equal(file.source, 'page');
+        assert.equal(file.size, bytes.length);
+        assert.deepEqual(await readFile(file.path), bytes);
+        assert.equal(
+          file.mime,
+          name === '/file.pdf' ? 'application/pdf' : 'image/png',
+        );
+        if (name === '/photo.png') {
+          const [attachment] = request.images ?? [];
+          assert.ok(attachment);
+          const { data, mime } = attachment;
+          assert.deepEqual(images, [{ data, mime }]);
+          assert.equal(mime, 'image/jpeg');
+          assert.ok(Buffer.byteLength(data, 'base64') <= limits.maxBytes);
+          imageData = data;
+          recorded = {
+            imageCount: 1,
+            images: [{ mime, size: Buffer.byteLength(data, 'base64') }],
+            result: { ...file, url: origin + name },
+          };
+        } else {
+          assert.deepEqual(images, []);
+        }
+        if (name === '/large.png')
+          assert.match(file.note ?? '', /source size limit/);
+        else if (name === '/corrupt.png')
+          assert.match(file.note ?? '', /could not be prepared/);
+        else assert.equal(file.note, undefined);
+      }
+      yield { type: 'text.final', text: 'Downloaded files.' };
+    },
+    true,
+    {
+      downloadAttachment: async (_attachment, _signal, maxBytes) => {
+        assert.equal(maxBytes, limits.sourceMaxBytes);
+        return { bytes: png, mime: 'image/png' };
+      },
+      imageLimits: limits,
+    },
+  );
+  await f.platform.emit(
+    inbound('download', 'Download the files', {
+      attachments: [
+        { fileId: 'photo', index: 0, kind: 'image', mime: 'image/png' },
+      ],
+    }),
+  );
+  await f.gateway.idle();
+  await f.trace.flush();
+  assert.equal(f.platform.sent.at(-1)?.text, 'Downloaded files.');
+  assert.ok(imageData);
+  const [task] = f.store.listChatTasks(chat);
+  assert.ok(task);
+  const calls = f.store.taskToolCalls([task.id]);
+  const spans = f.store.taskTrace(task.id);
+  assert.equal(calls.length, files.size);
+  assert.deepEqual(JSON.parse(calls[0]!.result!), recorded);
+  const traceResult = spans.find(
+    ({ name, attrs }) =>
+      name === 'tool.run' && attrs.toolCallSeq === calls[0]!.seq,
+  )?.attrs.result;
+  assert.equal(traceResult, calls[0]!.result);
+  const diagnostics = JSON.stringify({ calls, spans, logs: f.logs });
+  assert.ok(!diagnostics.includes(imageData));
+  assert.ok(!diagnostics.includes('private-value'));
 });
 
 test('disabled tool details keep names in trace and skip argument and result storage', async (t) => {
