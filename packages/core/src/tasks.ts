@@ -1784,7 +1784,11 @@ export class Tasks {
       ...this.#deps.stickers.tools(adapter),
       ...(webFetch
         ? [
-            webFetchTool,
+            webFetchTool(() =>
+              web?.persistent && this.#deps.persistentBrowser()
+                ? web.persistent.sites()
+                : [],
+            ),
             webBrowseTool(
               webWorkdir,
               web,
