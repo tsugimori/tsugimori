@@ -1,6 +1,9 @@
+import type { JSONSchema } from '@tsugimori/plugin-sdk';
 import type { ElementHandle, Page } from 'playwright-core';
 
 import { ToolFailure } from '@tsugimori/plugin-sdk';
+
+import type { BrowserPoint } from './browser-input.ts';
 
 import { untilAborted } from './abort.ts';
 import { renderWebText } from './web-fetch.ts';
@@ -32,22 +35,32 @@ const controlRoles = new Set([
   'textbox',
   'treeitem',
 ]);
-const nameFromContentRoles = new Set([
-  'button',
-  'checkbox',
-  'link',
-  'menuitem',
-  'menuitemcheckbox',
-  'menuitemradio',
-  'option',
-  'radio',
-  'switch',
-  'tab',
-  'treeitem',
-]);
 const controlLimit = 60;
+const controlBatchSize = 32;
 const refsByPage = new WeakMap<Page, Map<string, ElementHandle<Element>>>();
 let nextRef = 0;
+
+export interface BrowserControlListing {
+  find?: string;
+  offset?: number;
+}
+
+export const browserControlListingProperties = {
+  find: {
+    type: 'string',
+    minLength: 1,
+    maxLength: 200,
+    description:
+      'List controls whose name or href contains this text, ignoring case.',
+  },
+  offset: {
+    type: 'integer',
+    minimum: 0,
+    description: 'Skip this many matching controls before listing up to 60.',
+  },
+} satisfies Record<string, JSONSchema>;
+
+export const emptyBrowserControls = { controls: [], controlsTotal: 0 };
 
 export function staleBrowserControl() {
   return new ToolFailure(
@@ -68,10 +81,139 @@ export function takeBrowserControls(
   );
 }
 
+function controlAtPoint({ x, y, roles }: BrowserPoint & { roles: string[] }) {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    x < 0 ||
+    y < 0 ||
+    x >= innerWidth ||
+    y >= innerHeight
+  )
+    return 'outside';
+  const parentOf = (node: Element) => {
+    const tree = node.getRootNode();
+    return (
+      node.assignedSlot ??
+      node.parentElement ??
+      (tree.nodeType === 11 ? (tree as ShadowRoot).host : null)
+    );
+  };
+  let root = document;
+  let hit: Element | null;
+  for (;;) {
+    hit = root.elementFromPoint(x, y);
+    while (hit?.shadowRoot) {
+      const child = hit.shadowRoot.elementFromPoint(x, y);
+      if (!child || child === hit) break;
+      hit = child;
+    }
+    if (!hit || !hit.matches('iframe, frame')) break;
+    const frame = hit as HTMLIFrameElement;
+    // A bounding rectangle can map coordinates only for axis-aligned frames.
+    for (let node: Element | null = frame; node; node = parentOf(node)) {
+      const { perspective, rotate, scale, transform } = getComputedStyle(node);
+      if (
+        perspective !== 'none' ||
+        rotate !== 'none' ||
+        scale.split(' ').some((axis) => parseFloat(axis) <= 0)
+      )
+        return null;
+      if (transform === 'none') continue;
+      const { a, b, c, d, is2D } = new DOMMatrixReadOnly(transform);
+      if (!is2D || b !== 0 || c !== 0 || a <= 0 || d <= 0) return null;
+    }
+    const bounds = frame.getBoundingClientRect();
+    const inset = getComputedStyle(frame);
+    const localX =
+      ((x - bounds.left) * frame.offsetWidth) / bounds.width -
+      frame.clientLeft -
+      parseFloat(inset.paddingLeft);
+    const localY =
+      ((y - bounds.top) * frame.offsetHeight) / bounds.height -
+      frame.clientTop -
+      parseFloat(inset.paddingTop);
+    if (
+      localX < 0 ||
+      localY < 0 ||
+      localX >=
+        frame.clientWidth -
+          parseFloat(inset.paddingLeft) -
+          parseFloat(inset.paddingRight) ||
+      localY >=
+        frame.clientHeight -
+          parseFloat(inset.paddingTop) -
+          parseFloat(inset.paddingBottom)
+    )
+      break;
+    const child = frame.contentDocument;
+    if (!child) return null;
+    root = child;
+    x = localX;
+    y = localY;
+  }
+
+  let clickable: Element | undefined;
+  for (let node = hit; node;) {
+    if (
+      node.matches(
+        'button, a[href], area[href], input, select, textarea, summary, [contenteditable]:not([contenteditable="false"])',
+      ) ||
+      node
+        .getAttribute('role')
+        ?.trim()
+        .split(/\s+/u)
+        .some((role) => roles.includes(role))
+    )
+      return node;
+    if (node.tagName === 'LABEL' && (node as HTMLLabelElement).control)
+      return (node as HTMLLabelElement).control;
+    if (
+      !clickable &&
+      (node.matches('[tabindex]') || (node as HTMLElement).onclick)
+    )
+      clickable = node;
+    node = parentOf(node);
+  }
+  return clickable ?? hit ?? root.documentElement;
+}
+
+export async function browserControlAtPoint(
+  page: Page,
+  point: BrowserPoint,
+  signal: AbortSignal,
+) {
+  const hit = await untilAborted(signal, async () => {
+    const handle = await page.evaluateHandle(controlAtPoint, {
+      ...point,
+      roles: [...controlRoles],
+    });
+    if (signal.aborted) {
+      void handle.dispose().catch(() => {});
+      signal.throwIfAborted();
+    }
+    return handle;
+  });
+  const element = hit.asElement();
+  if (element) return element;
+  try {
+    if ((await hit.jsonValue()) === 'outside')
+      throw new ToolFailure(
+        'The click coordinates must be inside the viewport',
+      );
+    throw new ToolFailure(
+      'The point is in a frame whose controls cannot be inspected',
+    );
+  } finally {
+    void hit.dispose().catch(() => {});
+  }
+}
+
 export function inspectBrowserControl(
   element: Element,
   {
     enter,
+    link,
     nameFromContent,
     nameTarget,
     origin,
@@ -79,6 +221,7 @@ export function inspectBrowserControl(
     selection,
   }: {
     enter?: boolean;
+    link?: boolean;
     nameFromContent?: boolean;
     nameTarget?: boolean;
     origin: string;
@@ -210,14 +353,48 @@ export function inspectBrowserControl(
             (option.label === selection || option.value === selection),
         )
       : undefined;
+  const rawHref =
+    link || (nameTarget && !read)
+      ? element.getAttribute('href')?.trim()
+      : undefined;
+  const url = rawHref ? URL.parse(rawHref, element.baseURI) : null;
+  const href =
+    url && url.protocol !== 'javascript:'
+      ? url.origin === origin
+        ? url.pathname + url.search
+        : url.href
+      : undefined;
+  const documentRoot = element.tagName === 'BODY' || element.tagName === 'HTML';
+  const alternateName =
+    nameTarget && !documentRoot
+      ? [
+          ...Array.from(element.querySelectorAll('img[alt]'), (node) =>
+            node.getAttribute('alt'),
+          ),
+          element.getAttribute('aria-label'),
+          element.getAttribute('title'),
+          ...Array.from(
+            element.querySelectorAll('[aria-label], [title]'),
+            (node) =>
+              node.getAttribute('aria-label')?.trim() ||
+              node.getAttribute('title'),
+          ),
+        ]
+          .find((name) => name?.trim())
+          ?.trim()
+      : undefined;
   return {
+    alternateName,
     checked,
     credential,
-    name: nameFromContent
-      ? ((element as HTMLElement).innerText ?? element.textContent ?? '')
-          .trim()
-          .replace(/\s+/gu, ' ')
-      : undefined,
+    href,
+    hrefPath: href === undefined ? undefined : url?.pathname,
+    name:
+      nameFromContent && !documentRoot
+        ? ((element as HTMLElement).innerText ?? element.textContent ?? '')
+            .trim()
+            .replace(/\s+/gu, ' ')
+        : undefined,
     options:
       read && select
         ? Array.from(select.options, (option) => ({
@@ -267,37 +444,63 @@ function* candidates(
   }
 }
 
+async function inspectInBatches<T, U>(
+  values: T[],
+  inspect: (value: T) => Promise<U | undefined>,
+) {
+  const results: U[] = [];
+  for (let start = 0; start < values.length; start += controlBatchSize) {
+    const batch = await Promise.allSettled(
+      values.slice(start, start + controlBatchSize).map(inspect),
+    );
+    for (const item of batch) {
+      if (item.status === 'rejected') throw item.reason;
+      if (item.value !== undefined) results.push(item.value);
+    }
+  }
+  return results;
+}
+
 export async function readBrowserControls(
   page: Page,
   origin: string,
   signal: AbortSignal,
   redact: (text: string) => string,
+  { find, offset = 0 }: BrowserControlListing = {},
 ) {
-  if (URL.parse(page.url())?.origin !== origin) return [];
+  if (URL.parse(page.url())?.origin !== origin) return emptyBrowserControls;
   const snapshot = (await page.ariaSnapshotJSON({
     mode: 'ai',
     signal,
   })) as AriaNode[];
   const refs = new Map<string, ElementHandle<Element>>();
-  const controls = [];
-  const wrap = (value: string, limit = Infinity) =>
-    renderWebText(redact(value), limit);
+  const handles = new Set<ElementHandle<Element>>();
+  const search = find?.toLowerCase();
+  const wrap = (value: string) => renderWebText(redact(value), Infinity);
   try {
-    for (const node of candidates(snapshot)) {
-      signal.throwIfAborted();
-      const locator = page.getByRef(node.ref);
-      const handle = await locator
-        .elementHandle({ signal, timeout: 250 })
-        .catch(() => undefined);
-      if (!handle) continue;
-      let retained = false;
-      try {
-        // AI snapshots elide names that repeat descendant content. Read the
-        // text from the handle so the page snapshot's refs stay valid.
+    // Resolving an elided name with another snapshot invalidates the AI refs.
+    // Resolve every candidate to a handle before inspecting names.
+    const elements = await inspectInBatches(
+      Array.from(candidates(snapshot)),
+      async (node) => {
+        signal.throwIfAborted();
+        const handle = await page
+          .getByRef(node.ref)
+          .elementHandle({ signal, timeout: 250 })
+          .catch(() => undefined);
+        if (!handle) return;
+        handles.add(handle);
+        return { handle, node };
+      },
+    );
+    const matches = await inspectInBatches(
+      elements,
+      async ({ handle, node }) => {
+        signal.throwIfAborted();
         const info = await untilAborted(signal, () =>
           handle.evaluate(inspectBrowserControl, {
-            nameFromContent:
-              node.name === undefined && nameFromContentRoles.has(node.role),
+            link: node.role === 'link',
+            nameTarget: !node.name?.trim(),
             origin,
             read: true,
           }),
@@ -308,52 +511,69 @@ export async function readBrowserControls(
             !info.select &&
             !info.text)
         )
-          continue;
-        const name = node.name ?? info.name ?? '';
-        signal.throwIfAborted();
+          return;
+        const accessibleName = info.nameSelector
+          ? (
+              await browserControlIdentity(
+                handle,
+                info.nameSelector,
+                signal,
+              ).catch(() => undefined)
+            )?.name.trim()
+          : node.name?.trim();
+        const name = redact(
+          accessibleName?.replace(/\s+/gu, ' ') ||
+            info.alternateName ||
+            info.hrefPath ||
+            '',
+        );
+        const href = info.href === undefined ? undefined : redact(info.href);
+        if (
+          search !== undefined &&
+          !name.toLowerCase().includes(search) &&
+          !href?.toLowerCase().includes(search)
+        )
+          return;
+        return { handle, href, info, name, role: node.role };
+      },
+    );
+    signal.throwIfAborted();
+    if (URL.parse(page.url())?.origin !== origin) return emptyBrowserControls;
+    matches.sort(({ info: { order: left } }, { info: { order: right } }) => {
+      for (let index = 0; index < Math.min(left.length, right.length); index++)
+        if (left[index] !== right[index]) return left[index]! - right[index]!;
+      return left.length - right.length;
+    });
+    const controls = matches
+      .slice(offset, offset + controlLimit)
+      .map(({ handle, href, info, name, role }) => {
         const ref = `c${(++nextRef).toString(36)}`;
         refs.set(ref, handle);
-        retained = true;
-        controls.push({
-          order: info.order,
-          data: {
-            ref,
-            role: node.role,
-            name: wrap(name.trim(), 120),
-            ...(info.value !== undefined && { value: wrap(info.value) }),
-            ...(info.checked !== undefined && { checked: info.checked }),
-            ...(info.options && {
-              options: info.options.map(({ label, value }) => ({
-                label: wrap(label),
-                value: wrap(value),
-              })),
-            }),
-          },
-        });
-        if (controls.length === controlLimit) break;
-      } finally {
-        if (!retained) void handle.dispose().catch(() => {});
-      }
-    }
-    signal.throwIfAborted();
-    if (URL.parse(page.url())?.origin !== origin) {
-      for (const handle of refs.values()) void handle.dispose().catch(() => {});
-      return [];
-    }
+        return {
+          ref,
+          role,
+          name: renderWebText(name, 120),
+          ...(href !== undefined && { href }),
+          ...(info.value !== undefined && { value: wrap(info.value) }),
+          ...(info.checked !== undefined && { checked: info.checked }),
+          ...(info.options && {
+            options: info.options.map(({ label, value }) => ({
+              label: wrap(label),
+              value: wrap(value),
+            })),
+          }),
+        };
+      });
     refsByPage.set(page, refs);
-    return controls
-      .sort(({ order: left }, { order: right }) => {
-        for (
-          let index = 0;
-          index < Math.min(left.length, right.length);
-          index++
-        )
-          if (left[index] !== right[index]) return left[index]! - right[index]!;
-        return left.length - right.length;
-      })
-      .map(({ data }) => data);
-  } catch (error) {
-    for (const handle of refs.values()) void handle.dispose().catch(() => {});
-    throw error;
+    for (const handle of refs.values()) handles.delete(handle);
+    return {
+      controls,
+      controlsTotal: matches.length,
+      ...(offset + controls.length < matches.length && {
+        controlsTruncated: true,
+      }),
+    };
+  } finally {
+    for (const handle of handles) void handle.dispose().catch(() => {});
   }
 }

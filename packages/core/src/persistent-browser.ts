@@ -390,6 +390,7 @@ export class PersistentBrowser {
       site: BrowserSite,
       operation: AbortSignal,
       checkNavigation: () => void,
+      errors: HeadedBrowser['errors'],
     ) => Promise<T>,
     options?: { noRetryOnTakeover: boolean },
   ) {
@@ -407,7 +408,7 @@ export class PersistentBrowser {
       task,
       findSite,
       signal,
-      (page, _errors, operation, _adopted, checkNavigation) => {
+      (page, errors, operation, _adopted, checkNavigation) => {
         const site = findSite(page);
         return read(
           page,
@@ -415,6 +416,7 @@ export class PersistentBrowser {
           site,
           operation,
           checkNavigation,
+          errors,
         );
       },
       { ...options, sites: () => sites },

@@ -9,6 +9,8 @@ import type { PersistentBrowser } from './persistent-browser.ts';
 
 import { untilAborted } from './abort.ts';
 import { staleBrowserControl } from './browser-controls.ts';
+import { browserViewport } from './browser-input.ts';
+import { overlayBrowserScreenshotGrid } from './browser-screenshot-grid.ts';
 import { statIfPresent } from './removal-files.ts';
 import { withWorkspaceChanges, writeWorkspaceFile } from './workspace-files.ts';
 
@@ -30,16 +32,21 @@ interface Clip extends Viewport {
   y: number;
 }
 
-export type ScreenshotRequest = true | { clip?: Clip; ref?: string };
+export type ScreenshotRequest =
+  true | { clip?: Clip; grid?: boolean; ref?: string };
 
 export const browserScreenshotSchema: JSONSchema = {
   description:
-    'Capture the viewport with true, or use ref or clip for a region. Clip coordinates are viewport CSS pixels. To read small text, take a region screenshot instead of processing the image yourself.',
+    'Capture the viewport with true, or use ref or clip for a region. Use grid: true in the screenshot object to label coordinates every 100 CSS pixels. Clip coordinates are viewport CSS pixels. To read small text, take a region screenshot instead of processing the image yourself.',
   anyOf: [
     { const: true },
     {
       type: 'object',
       properties: {
+        grid: {
+          type: 'boolean',
+          description: 'Overlay a labeled coordinate grid on the image.',
+        },
         ref: {
           type: 'string',
           minLength: 1,
@@ -81,6 +88,12 @@ export function screenshotRef(request: ScreenshotRequest | undefined) {
   if (request.ref !== undefined && request.clip !== undefined)
     throw new ToolFailure('Choose either a screenshot ref or a clip');
   return request.ref;
+}
+
+export function viewportScreenshot(
+  request: ScreenshotRequest | undefined,
+): ScreenshotRequest {
+  return typeof request === 'object' && request.grid ? { grid: true } : true;
 }
 
 function clampAxis(
@@ -184,12 +197,10 @@ export async function captureBrowserScreenshot(
       if (!frame.isDetached()) throw error;
     }
   }
-  const viewport = await untilAborted(signal, () =>
-    page.evaluate(() => ({ width: innerWidth, height: innerHeight })),
-  );
+  const viewport = await browserViewport(page, signal);
   const clip = await screenshotRegion(target.request, handle, viewport, signal);
   browser.checkOwnerLock(signal);
-  const png = await page.screenshot({
+  const screenshot = await page.screenshot({
     clip,
     fullPage: false,
     scale: 'css',
@@ -197,6 +208,11 @@ export async function captureBrowserScreenshot(
     type: 'png',
   });
   browser.checkOwnerLock(signal);
+  const region = clip ?? { x: 0, y: 0, ...viewport };
+  const png =
+    typeof target.request === 'object' && target.request.grid
+      ? overlayBrowserScreenshotGrid(screenshot, region)
+      : screenshot;
 
   const filename = target.taskId.slice(0, 8) + '.png';
   if (!screenshotName.test(filename))
@@ -228,7 +244,7 @@ export async function captureBrowserScreenshot(
     );
   });
   return {
-    clip: clip ?? { x: 0, y: 0, ...viewport },
+    clip: region,
     path: [...screenshotDirectory, filename].join('/'),
     png,
     viewport,

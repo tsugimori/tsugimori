@@ -21,14 +21,20 @@ export async function typeBrowserCharacters(
   }
 }
 
-interface Point {
+export interface BrowserPoint {
   x: number;
   y: number;
 }
 
-const mousePositions = new WeakMap<Page, Point>();
+const mousePositions = new WeakMap<Page, BrowserPoint>();
 
-function pointHitsControl(element: Element, { x, y }: Point) {
+export function browserViewport(page: Page, signal: AbortSignal) {
+  return untilAborted(signal, () =>
+    page.evaluate(() => ({ width: innerWidth, height: innerHeight })),
+  );
+}
+
+function pointHitsControl(element: Element, { x, y }: BrowserPoint) {
   const hits = (node: Element): boolean => {
     const root = node.getRootNode() as Document | ShadowRoot;
     const target = root.elementFromPoint(x, y);
@@ -66,26 +72,19 @@ function between(low: number, high: number) {
   return low + (high - low) * Math.random();
 }
 
-export async function humanBrowserClick(
+export async function moveBrowserMouse(
   page: Page,
-  handle: ElementHandle<Element>,
+  target: BrowserPoint,
+  { width, height }: { height: number; width: number },
   signal: AbortSignal,
+  humanize: boolean | undefined,
 ) {
-  await handle.scrollIntoViewIfNeeded({ signal });
-  const box = await untilAborted(signal, () => handle.boundingBox());
-  const { width, height } = await untilAborted(signal, () =>
-    page.evaluate(() => ({ width: innerWidth, height: innerHeight })),
-  );
-  const outside = new ToolFailure(
-    'The control cannot be clicked at its current position',
-  );
-  if (!box) throw outside;
-  const left = Math.max(0, box.x + box.width * 0.3);
-  const right = Math.min(width, box.x + box.width * 0.7);
-  const top = Math.max(0, box.y + box.height * 0.35);
-  const bottom = Math.min(height, box.y + box.height * 0.65);
-  if (left >= right || top >= bottom) throw outside;
-  const target = { x: between(left, right), y: between(top, bottom) };
+  const move = async (point: BrowserPoint) => {
+    signal.throwIfAborted();
+    await page.mouse.move(point.x, point.y);
+    mousePositions.set(page, point);
+  };
+  if (!humanize) return move(target);
   const start = mousePositions.get(page) ?? { x: 0, y: 0 };
   const control = {
     x: between(
@@ -113,24 +112,53 @@ export async function humanBrowserClick(
         2 * remaining * t * control.y +
         t ** 2 * target.y,
     };
-    signal.throwIfAborted();
-    await page.mouse.move(point.x, point.y);
-    mousePositions.set(page, point);
+    await move(point);
   }
   await delay(randomInt(60, 181), undefined, { signal });
+}
+
+export async function clickBrowserMouse(
+  page: Page,
+  options: { button?: 'left' | 'right'; clickCount?: number },
+  signal: AbortSignal,
+  humanize: boolean | undefined,
+) {
+  signal.throwIfAborted();
+  await page.mouse.down(options);
+  try {
+    if (humanize) await delay(randomInt(40, 111), undefined, { signal });
+  } finally {
+    await page.mouse.up(options);
+  }
+}
+
+export async function humanBrowserClick(
+  page: Page,
+  handle: ElementHandle<Element>,
+  signal: AbortSignal,
+) {
+  await handle.scrollIntoViewIfNeeded({ signal });
+  const box = await untilAborted(signal, () => handle.boundingBox());
+  const viewport = await browserViewport(page, signal);
+  const { width, height } = viewport;
+  const outside = new ToolFailure(
+    'The control cannot be clicked at its current position',
+  );
+  if (!box) throw outside;
+  const left = Math.max(0, box.x + box.width * 0.3);
+  const right = Math.min(width, box.x + box.width * 0.7);
+  const top = Math.max(0, box.y + box.height * 0.35);
+  const bottom = Math.min(height, box.y + box.height * 0.65);
+  if (left >= right || top >= bottom) throw outside;
+  const target = { x: between(left, right), y: between(top, bottom) };
+  await moveBrowserMouse(page, target, viewport, signal, true);
   if (
     !(await untilAborted(signal, () =>
       handle.evaluate(pointHitsControl, target),
     ))
   )
     throw outside;
-  signal.throwIfAborted();
-  await page.mouse.down();
-  try {
-    await delay(randomInt(40, 111), undefined, { signal });
-  } finally {
-    await page.mouse.up();
-  }
+  await clickBrowserMouse(page, {}, signal, true);
 }
 
 export async function humanBrowserFill(

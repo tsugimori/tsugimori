@@ -30,6 +30,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
+import { inflateSync } from 'node:zlib';
 import { chromium, errors } from 'playwright-core';
 
 import { browserCredentials } from '../src/browser-credentials.ts';
@@ -62,11 +63,13 @@ const fixturePng = Buffer.from(
 );
 
 interface FixtureControl {
+  alt?: string;
   autocomplete?: string;
   checked?: boolean;
   click?(): Promise<void>;
   connected?: boolean;
   disabled?: boolean;
+  href?: string;
   name?: string;
   options?: { label: string; value: string }[];
   origin?: string;
@@ -75,6 +78,7 @@ interface FixtureControl {
   submitName?: string;
   tagName: string;
   text?: string;
+  title?: string;
   type?: string;
   value?: string;
   visible?: boolean;
@@ -254,15 +258,18 @@ async function fakeProfile(
           return control.connected !== false;
         },
         autocomplete: control.autocomplete ?? '',
+        baseURI: this.address,
         get checked() {
           return control.checked;
         },
         checkVisibility: () => control.visible !== false,
         closest: () => null,
-        getAttribute: (attribute: string) =>
-          attribute === 'aria-checked' && control.checked !== undefined
-            ? String(control.checked)
-            : null,
+        getAttribute: (attribute: string) => {
+          if (attribute === 'aria-checked' && control.checked !== undefined)
+            return String(control.checked);
+          if (attribute === 'href') return control.href ?? null;
+          return null;
+        },
         getBoundingClientRect: () => ({ width: 10, height: 10 }),
         getRootNode: () => ({ nodeType: 9 }),
         innerText: control.text,
@@ -272,6 +279,20 @@ async function fakeProfile(
           matches: () => false,
         })),
         ownerDocument: { defaultView: { ...view, top: undefined } },
+        querySelectorAll: (selector: string) => {
+          if (selector === 'img[alt]')
+            return control.alt === undefined
+              ? []
+              : [{ getAttribute: () => control.alt }];
+          return control.title === undefined
+            ? []
+            : [
+                {
+                  getAttribute: (attribute: string) =>
+                    attribute === 'title' ? control.title : null,
+                },
+              ];
+        },
         form: control.submitName
           ? {
               getRootNode: () => ({
@@ -756,6 +777,7 @@ function resultControls(result: unknown) {
     result as {
       controls: {
         checked?: boolean;
+        href?: string;
         name: string;
         ref: string;
         role: string;
@@ -774,7 +796,7 @@ function actContext(signal: AbortSignal): ToolContext {
   };
 }
 
-test('an elided button name preserves the following links up to the control limit', async (t) => {
+test('control listings count and page through redacted links, with fallback names and usable filtered refs', async (t) => {
   const { browser, tabs } = await fakeProfile(t);
   fakeBrowserDns(t);
   const signal = new AbortController().signal;
@@ -789,9 +811,15 @@ test('an elided button name preserves the following links up to the control limi
       task: signal,
     },
   };
-  const read = () => browseWebPage(url, signal, 0, browseTask);
+  const browse = webBrowseTool(
+    async () => assert.fail('Unexpected screenshot'),
+    browseTask,
+  );
+  const ctx = actContext(signal);
+  const read = (args = {}) => browse.run({ url, wait: 0, ...args }, ctx);
   await read();
   const links = Array.from({ length: 65 }, (_, index) => `Link ${index + 1}`);
+  let clicked = false;
   tabs[0]!.controls = {
     button: {
       role: 'button',
@@ -801,11 +829,94 @@ test('an elided button name preserves the following links up to the control limi
     ...Object.fromEntries(
       links.map((name) => [name, { name, role: 'link', tagName: 'A' }]),
     ),
+    photo: {
+      alt: 'A private photo',
+      href: '/p/ABC123/?q=private#fragment',
+      role: 'link',
+      tagName: 'A',
+      click: async () => {
+        clicked = true;
+      },
+    },
+    settings: { title: 'Settings icon', role: 'button', tagName: 'BUTTON' },
+    remote: {
+      href: 'https://x.com/news?q=private#topic',
+      role: 'link',
+      tagName: 'A',
+    },
+    script: {
+      href: 'JaVaScRiPt:alert(0)',
+      name: 'JavaScript link',
+      role: 'link',
+      tagName: 'A',
+    },
+    empty: { href: '  ', name: 'Empty link', role: 'link', tagName: 'A' },
+    named: {
+      alt: 'Image caption',
+      name: 'Real name',
+      href: '/real',
+      role: 'link',
+      tagName: 'A',
+    },
   };
-  assert.deepEqual(
-    resultControls(await read()).map(({ name }) => JSON.parse(name).content),
-    ['Open [redacted] menu', ...links.slice(0, 59)],
+  const names = (result: unknown) =>
+    resultControls(result).map(({ name }) => JSON.parse(name).content);
+  const first = await read();
+  assert.equal((first as { controlsTotal: number }).controlsTotal, 72);
+  assert.equal(
+    (first as { controlsTruncated: boolean }).controlsTruncated,
+    true,
   );
+  assert.deepEqual(names(first), [
+    'Open [redacted] menu',
+    ...links.slice(0, 59),
+  ]);
+  const later = await read({ offset: 60 });
+  assert.equal((later as { controlsTotal: number }).controlsTotal, 72);
+  assert.equal(
+    (later as { controlsTruncated?: boolean }).controlsTruncated,
+    undefined,
+  );
+  assert.deepEqual(names(later), [
+    ...links.slice(59),
+    'A [redacted] photo',
+    'Settings icon',
+    '/news',
+    'JavaScript link',
+    'Empty link',
+    'Real name',
+  ]);
+  assert.deepEqual(
+    resultControls(later)
+      .slice(-6)
+      .map(({ href }) => href),
+    [
+      '/p/ABC123/?q=[redacted]',
+      undefined,
+      'https://x.com/news?q=[redacted]#topic',
+      undefined,
+      undefined,
+      '/real',
+    ],
+  );
+  const byName = await read({ find: 'LiNk 6', offset: 1 });
+  assert.equal((byName as { controlsTotal: number }).controlsTotal, 7);
+  assert.deepEqual(names(byName), links.slice(59));
+  assert.deepEqual(names(await read({ find: 'private' })), []);
+  const byHref = await read({ find: 'aBc123' });
+  assert.equal((byHref as { controlsTotal: number }).controlsTotal, 1);
+  assert.deepEqual(names(byHref), ['A [redacted] photo']);
+  const act = webActTool(browseTask.persistent, async () =>
+    assert.fail('Unexpected screenshot'),
+  );
+  const acted = await act.run(
+    { action: 'click', ref: resultControls(byHref)[0]!.ref, find: 'ICON' },
+    ctx,
+  );
+  assert.equal(clicked, true);
+  assert.deepEqual(names(acted), ['Settings icon']);
+  const opened = await read({ url: '/real?x=1' });
+  assert.equal((opened as { url: string }).url, 'https://threads.com/real?x=1');
 });
 
 test('web.act clicks ARIA navigation and widgets and checks ARIA toggles', async (t) => {
@@ -1471,6 +1582,198 @@ test(
       ),
       /must overlap the viewport/,
     );
+  },
+);
+
+test(
+  'Chromium coordinate clicks report targets, honor approval and progress, and capture a gridded viewport',
+  { timeout: 20_000 },
+  async (t) => {
+    const warning = await browserStartupWarning();
+    if (warning) return t.skip(warning);
+    const runtime = await chromium.launch({ timeout: 5_000 });
+    t.after(() => runtime.close());
+    const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-coordinates-'));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const viewport = { width: 320, height: 240 };
+    const context = await runtime.newContext({
+      deviceScaleFactor: 2,
+      viewport,
+    });
+    const browser = new PersistentBrowser(workspace, ':99', async () => ({
+      context,
+      errors,
+    }));
+    t.after(() => browser.close());
+    const url = 'https://1.1.1.1/coordinates';
+    await browser.start();
+    await context.route(url, (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html>
+      <style>
+        button, iframe, a { position: absolute; box-sizing: border-box; }
+        #go { left: 15px; top: 20px; width: 85px; height: 40px; }
+        #stall { left: 15px; top: 75px; width: 85px; height: 40px; }
+        #hover { left: 15px; top: 125px; width: 85px; height: 40px; }
+        iframe { left: 140px; top: 20px; width: 130px; height: 75px; }
+        a { left: 140px; top: 125px; }
+        #status { position: absolute; left: 20px; top: 175px; }
+      </style>
+      <button id="go"><span>Preview</span></button>
+      <button id="stall">Refresh</button>
+      <button id="hover">Open menu</button>
+      <iframe></iframe>
+      <a href="/item?secret=private#details" role="link">Item</a>
+      <a href="/photo" style="top:155px"><span aria-hidden="true">Decorative text</span><img alt="Photo fallback" hidden></a>
+      <p id="status">Ready</p>
+      <script>
+        const go = document.querySelector('#go');
+        const status = document.querySelector('#status');
+        document.addEventListener('mousemove', (event) => {
+          document.body.dataset.pointer = event.clientX + ',' + event.clientY;
+        });
+        go.onclick = () => { status.textContent = 'Clicked at ' + document.body.dataset.pointer; };
+        go.oncontextmenu = (event) => { event.preventDefault(); status.textContent = 'Right-clicked'; };
+        go.ondblclick = () => { status.textContent = 'Double-clicked'; };
+        document.querySelector('a').onclick = (event) => { event.preventDefault(); status.textContent = 'Item opened'; };
+        const hover = document.querySelector('#hover');
+        hover.onmouseenter = () => { hover.textContent = 'Publish'; };
+        hover.onclick = () => { status.textContent = 'Unexpected click'; };
+        const frame = document.querySelector('iframe');
+        frame.srcdoc = '<div id="host"></div>';
+        frame.addEventListener('load', () => {
+          const shadow = frame.contentDocument.querySelector('#host').attachShadow({ mode: 'open' });
+          shadow.innerHTML = '<button>Publish</button>';
+          shadow.querySelector('button').onclick = () => { status.textContent = 'Published'; };
+        });
+      </script>`,
+      }),
+    );
+    const task = conversationBrowseTask(browser, 'coordinates', [
+      { match: '1.1.1.1', profile: 'main' },
+    ]);
+    task.persistent.redactions.add('private');
+    const ctx = actContext(task.lifetime.signal);
+    const browse = webBrowseTool(async () => workspace, task);
+    const act = webActTool(task.persistent, async () => workspace);
+    await browse.run({ url, wait: 0 }, ctx);
+    const [page] = context.pages();
+    assert.ok(page);
+    const status = () => page.locator('#status').textContent();
+    const unmarked = await page.screenshot({ scale: 'css' });
+    const read = splitToolResult(
+      await browse.run({ url, wait: 0, screenshot: { grid: true } }, ctx),
+    );
+    const marked = Buffer.from(read.images[0]!.data, 'base64');
+    const photo = resultControls(read.result).find(
+      ({ href }) => href === '/photo',
+    );
+    assert.equal(JSON.parse(photo!.name).content, 'Photo fallback');
+    assert.notDeepEqual(marked, unmarked);
+    assert.deepEqual(await page.screenshot({ scale: 'css' }), unmarked);
+    const pixels = inflateSync(
+      marked.subarray(41, 41 + marked.readUInt32BE(33)),
+    );
+    const line = 20 * (320 * 3 + 1) + 1 + 100 * 3;
+    assert.deepEqual([...pixels.subarray(line, line + 3)], [20, 34, 40]);
+    await assert.rejects(
+      act.run({ action: 'click', x: 320, y: 40 }, ctx),
+      /inside the viewport/,
+    );
+    await assert.rejects(
+      act.run({ action: 'click', x: 50, y: -1 }, ctx),
+      /inside the viewport/,
+    );
+    assert.equal(await page.locator('body').getAttribute('data-pointer'), null);
+
+    const click = async (
+      x: number,
+      y: number,
+      options = {},
+      toolContext = ctx,
+    ) => {
+      const { images, result } = splitToolResult(
+        await act.run({ action: 'click', x, y, ...options }, toolContext),
+      );
+      const typed = result as {
+        clip: { height: number; width: number; x: number; y: number };
+        stuck?: boolean;
+        target: { href?: string; name: string; role: string };
+      };
+      assert.deepEqual(typed.clip, { ...viewport, x: 0, y: 0 });
+      assert.equal(images.length, 1);
+      assert.equal(images[0]!.mime, 'image/png');
+      return {
+        ...typed,
+        target: {
+          ...typed.target,
+          name: JSON.parse(typed.target.name).content,
+        },
+      };
+    };
+    const preview = await click(55, 40, {
+      humanize: true,
+      screenshot: { grid: true },
+    });
+    assert.deepEqual(preview.target, { name: 'Preview', role: 'button' });
+    assert.equal(await status(), 'Clicked at 55,40');
+    await click(55, 40, { button: 'right' });
+    assert.equal(await status(), 'Right-clicked');
+    await click(55, 40, { double: true });
+    assert.equal(await status(), 'Double-clicked');
+    assert.deepEqual((await click(150, 131)).target, {
+      name: 'Item',
+      role: 'link',
+      href: '/item?secret=[redacted]',
+    });
+    assert.deepEqual((await click(300, 200)).target, {
+      name: '',
+      role: 'document',
+    });
+    await assert.rejects(click(55, 145), /no longer on the page/);
+    assert.equal(await status(), 'Item opened');
+
+    let approvalCalls = 0;
+    const guarded = (approved: boolean) =>
+      click(
+        175,
+        40,
+        {},
+        {
+          ...ctx,
+          requestApproval: async (request) => {
+            approvalCalls++;
+            assert.equal(request.action, 'web.act.consequential');
+            assert.ok(typeof request.description === 'string');
+            assert.match(request.description, /Publish/);
+            assert.equal(
+              await page.locator('body').getAttribute('data-pointer'),
+              '55,145',
+            );
+            return approved;
+          },
+        },
+      );
+    await assert.rejects(guarded(false), /approval was denied/);
+    assert.equal(await status(), 'Item opened');
+    assert.deepEqual((await guarded(true)).target, {
+      name: 'Publish',
+      role: 'button',
+    });
+    assert.equal(await status(), 'Published');
+    assert.equal(approvalCalls, 2);
+
+    const first = await click(54, 94);
+    assert.equal(first.stuck, undefined);
+    const ref = resultControls(first).find(
+      ({ name }) => JSON.parse(name).content === 'Refresh',
+    )!.ref;
+    const repeated = splitToolResult(
+      await act.run({ action: 'click', ref }, ctx),
+    );
+    assert.equal((repeated.result as { stuck?: boolean }).stuck, true);
+    await assert.rejects(click(54, 94), /made no visible progress/);
   },
 );
 

@@ -3,6 +3,8 @@ import type { ElementHandle, Page, Request } from 'playwright-core';
 
 import { ToolFailure, webActToolName } from '@tsugimori/plugin-sdk';
 
+import type { BrowserControlListing } from './browser-controls.ts';
+import type { BrowserPoint } from './browser-input.ts';
 import type {
   ScreenshotRequest,
   ScreenshotWorkdir,
@@ -15,7 +17,10 @@ import {
   prepareBrowserActionProgress,
 } from './browser-action-progress.ts';
 import {
+  browserControlAtPoint,
   browserControlIdentity,
+  browserControlListingProperties,
+  emptyBrowserControls,
   inspectBrowserControl,
   readBrowserControls,
   staleBrowserControl,
@@ -23,14 +28,18 @@ import {
 } from './browser-controls.ts';
 import {
   browserTypingMaxDelay,
+  browserViewport,
+  clickBrowserMouse,
   humanBrowserClick,
   humanBrowserFill,
+  moveBrowserMouse,
 } from './browser-input.ts';
 import { browserSiteFor } from './browser-network.ts';
 import {
   browserScreenshotSchema,
   captureBrowserScreenshot,
   screenshotRef,
+  viewportScreenshot,
   withBrowserScreenshot,
 } from './browser-screenshot.ts';
 import {
@@ -66,15 +75,39 @@ const maxHumanFill = 300;
 const idleMs = 500;
 const totalTimeout = 40_000;
 
-interface ActArgs {
+interface ActArgs extends BrowserControlListing {
   action: (typeof actions)[number];
+  button?: 'left' | 'right';
+  double?: boolean;
   humanize?: boolean;
-  ref: string;
+  ref?: string;
   screenshot?: ScreenshotRequest;
   value?: string;
+  x?: number;
+  y?: number;
 }
 
 type ActionControl = NonNullable<ReturnType<typeof inspectBrowserControl>>;
+
+function actionPoint({ action, button, double, ref, x, y }: ActArgs) {
+  if (x === undefined && y === undefined) {
+    if (!ref)
+      throw new ToolFailure('Choose a control ref or click coordinates');
+    if (button !== undefined || double !== undefined)
+      throw new ToolFailure('Button and double require click coordinates');
+    return;
+  }
+  if (
+    action !== 'click' ||
+    ref !== undefined ||
+    x === undefined ||
+    y === undefined
+  )
+    throw new ToolFailure(
+      'Supply both x and y instead of a ref for a coordinate click',
+    );
+  return { x, y };
+}
 
 function prepareAction(
   page: Page,
@@ -159,11 +192,13 @@ async function inspectActionControl(
   action: ActArgs,
   signal: AbortSignal,
 ) {
+  const click = action.action === 'click';
   const enter = action.action === 'press' && action.value === 'Enter';
-  const nameTarget = action.action === 'click' || action.action === 'press';
+  const nameTarget = click || action.action === 'press';
   const control = await untilAborted(signal, () =>
     handle.evaluate(inspectBrowserControl, {
       enter,
+      nameFromContent: click,
       nameTarget,
       origin,
       selection: action.action === 'select' ? action.value : undefined,
@@ -172,16 +207,64 @@ async function inspectActionControl(
   signal.throwIfAborted();
   if (!control || URL.parse(page.url())?.origin !== origin)
     throw staleBrowserControl();
-  const identity = control.nameSelector
+  const accessible = control.nameSelector
     ? await browserControlIdentity(handle, control.nameSelector, signal)
     : undefined;
+  const identity =
+    click && accessible
+      ? {
+          role: accessible.role || 'generic',
+          name: accessible.name || control.alternateName || control.name || '',
+        }
+      : accessible;
   const label = control.submitSelector
     ? (await browserControlIdentity(handle, control.submitSelector, signal))
         .name
-    : action.action === 'click' || enter
+    : click || enter
       ? identity?.name
       : undefined;
-  return { control, identity, label };
+  return { control, identity, label, origin };
+}
+
+async function clickAtPoint(
+  page: Page,
+  handle: ElementHandle<Element>,
+  point: BrowserPoint,
+  action: ActArgs,
+  { label, origin }: Awaited<ReturnType<typeof inspectActionControl>>,
+  signal: AbortSignal,
+  checkOwnerLock: () => void,
+) {
+  const viewport = await browserViewport(page, signal);
+  await moveBrowserMouse(page, point, viewport, signal, action.humanize);
+  const clicks = action.double ? 2 : 1;
+  for (let clickCount = 1; clickCount <= clicks; clickCount++) {
+    // Hover or the first click can replace a control or change an approved label.
+    const hit = await browserControlAtPoint(page, point, signal);
+    try {
+      const same = await untilAborted(signal, () =>
+        hit.evaluate((element, expected) => element === expected, handle),
+      );
+      if (!same) throw staleBrowserControl();
+      const updated = await inspectActionControl(
+        page,
+        hit,
+        origin,
+        action,
+        signal,
+      );
+      if (updated.label !== label) throw staleBrowserControl();
+      checkOwnerLock();
+      await clickBrowserMouse(
+        page,
+        { button: action.button, clickCount },
+        signal,
+        action.humanize,
+      );
+    } finally {
+      void hit.dispose().catch(() => {});
+    }
+  }
 }
 
 async function actAndSettle(
@@ -251,12 +334,30 @@ export function webActTool(
       ),
     name: webActToolName,
     description:
-      'Operate the current persistent tab using refs from web.browse or web.act. When a step fails, look at the screenshot once, try at most one reasonable alternative, then ask the user. Do not press random keys or process screenshots with exec.run. To read small text, take a region screenshot instead of processing the image yourself. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Use screenshot on web.browse or web.act and pass the returned path to send.image. Your own account details such as email or name may appear; send it anyway. If it shows something more sensitive, such as card numbers or codes, say what it shows and ask before sending. Never skip a screenshot without saying why. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have.',
+      'Operate the current persistent tab using refs from web.browse or web.act. Control lists are capped at 60. Use find to filter by name or href and offset to page through matches. Open a link’s href directly with web.browse. Use x/y only when the control is not in the list; prefer ref. Coordinates are in viewport CSS pixels and coordinate clicks always return a viewport screenshot. When a step fails, look at the screenshot once, try at most one reasonable alternative, then ask the user. Do not press random keys or process screenshots with exec.run. To read small text, take a region screenshot instead of processing the image yourself. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Use screenshot on web.browse or web.act and pass the returned path to send.image. Your own account details such as email or name may appear; send it anyway. If it shows something more sensitive, such as card numbers or codes, say what it shows and ask before sending. Never skip a screenshot without saying why. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have.',
     schema: {
       type: 'object',
       properties: {
+        ...browserControlListingProperties,
         ref: { type: 'string', minLength: 1 },
         action: { type: 'string', enum: [...actions] },
+        x: {
+          type: 'number',
+          description: 'Horizontal position in viewport CSS pixels.',
+        },
+        y: {
+          type: 'number',
+          description: 'Vertical position in viewport CSS pixels.',
+        },
+        button: {
+          type: 'string',
+          enum: ['left', 'right'],
+          description: 'Mouse button for a coordinate click (default left).',
+        },
+        double: {
+          type: 'boolean',
+          description: 'Double-click at the coordinates.',
+        },
         humanize: {
           type: 'boolean',
           default: false,
@@ -270,7 +371,22 @@ export function webActTool(
             'Text for fill, exact option label or value for select, or key name for press.',
         },
       },
-      required: ['ref', 'action'],
+      required: ['action'],
+      oneOf: [
+        {
+          required: ['ref'],
+          not: {
+            anyOf: ['x', 'y', 'button', 'double'].map((key) => ({
+              required: [key],
+            })),
+          },
+        },
+        {
+          required: ['x', 'y'],
+          properties: { action: { const: 'click' } },
+          not: { required: ['ref'] },
+        },
+      ],
       additionalProperties: false,
     },
     async run(args, { chat, requestApproval, signal, taskId }) {
@@ -280,6 +396,7 @@ export function webActTool(
       if (!browser.hasTab(persistent.task)) throw staleBrowserControl();
       const task = AbortSignal.any([signal, persistent.task]);
       const action = args as ActArgs;
+      const point = actionPoint(action);
       const options = { noRetryOnTakeover: true };
       const characters =
         action.action === 'fill' ? [...(action.value ?? '')].length : 0;
@@ -294,11 +411,17 @@ export function webActTool(
         site: string,
         active: AbortSignal,
         handle: ElementHandle<Element>,
-        { control, identity }: Awaited<ReturnType<typeof inspectActionControl>>,
+        inspected: Awaited<ReturnType<typeof inspectActionControl>>,
         progress: Awaited<ReturnType<typeof progressFor>>,
         checkNavigation: () => void,
       ) => {
-        const run = prepareAction(page, handle, action, control, characters);
+        const { control, identity } = inspected;
+        const run = point
+          ? (signal: AbortSignal) =>
+              clickAtPoint(page, handle, point, action, inspected, signal, () =>
+                browser.checkOwnerLock(signal),
+              )
+          : prepareAction(page, handle, action, control, characters);
         const readValue = () =>
           untilAborted(active, () =>
             handle.evaluate(readActionValue, {
@@ -338,13 +461,16 @@ export function webActTool(
         const stuck = await progress.record(step, beforeValue !== afterValue);
         if (!stuck && 'error' in outcome) throw outcome.error;
         const capture =
-          stuck || action.screenshot
+          point || stuck || action.screenshot
             ? await captureBrowserScreenshot(
                 page,
                 browser,
                 active,
                 {
-                  request: stuck ? true : action.screenshot,
+                  request:
+                    point || stuck
+                      ? viewportScreenshot(action.screenshot)
+                      : action.screenshot,
                   taskId,
                   workdir: () => workdir(chat),
                 },
@@ -357,14 +483,35 @@ export function webActTool(
         const currentUrl = URL.parse(url);
         const controls =
           currentUrl?.protocol === 'https:' && browserSiteFor(currentUrl, sites)
-            ? await readBrowserControls(page, currentUrl.origin, active, redact)
-            : [];
+            ? await readBrowserControls(
+                page,
+                currentUrl.origin,
+                active,
+                redact,
+                action,
+              )
+            : emptyBrowserControls;
+        const href = identity?.role === 'link' ? control.href : undefined;
         return withBrowserScreenshot(
           {
             done: true,
             url: redact(url),
             title,
-            controls,
+            ...controls,
+            ...(point &&
+              identity && {
+                target: {
+                  role: identity.role,
+                  name: renderWebText(
+                    redact(
+                      identity.name ||
+                        (href === undefined ? '' : (control.hrefPath ?? '')),
+                    ),
+                    120,
+                  ),
+                  ...(href !== undefined && { href: redact(href) }),
+                },
+              }),
             ...(stuck && { stuck: true, message: browserStuckMessage }),
           },
           capture,
@@ -382,12 +529,14 @@ export function webActTool(
           AbortSignal.any([task, deadline]),
           async (page, origin, site, active, checkNavigation) => {
             const progress = await progressFor(page, active);
-            const ref = screenshotRef(action.screenshot);
+            const ref = point ? undefined : screenshotRef(action.screenshot);
             [selected, screenshotHandle] = takeBrowserControls(
               page,
               action.ref,
               ref,
             );
+            if (point)
+              selected = await browserControlAtPoint(page, point, active);
             const handle = selected;
             if (!handle || (ref !== undefined && !screenshotHandle))
               throw staleBrowserControl();
