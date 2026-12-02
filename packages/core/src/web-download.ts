@@ -178,6 +178,7 @@ export function webDownloadTool({
 }): ToolDefinition {
   return {
     name: webDownloadToolName,
+    returnsImages: true,
     description:
       'Download a public file linked from a page or listed in web.browse into the chat workdir for this task. Use web.media first for video or audio page URLs. Supported images appear directly in the tool result. Process audio, video, and other downloaded files with exec.run in the workdir. The exec sandbox has no network.',
     schema: {

@@ -646,6 +646,7 @@ export function protectTools(
       ...(tool.available && { available: tool.available }),
       name: tool.name,
       description: tool.description,
+      ...(tool.returnsImages && { returnsImages: tool.returnsImages }),
       schema: tool.schema,
       async run(args, _context, callId) {
         const { signal, taskId } = task;

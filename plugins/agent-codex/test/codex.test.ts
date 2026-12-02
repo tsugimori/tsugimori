@@ -196,7 +196,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       search: params.config.web_search,
       tools: params.dynamicTools?.map(({ name }) => name),
     };
-    threads.set(threadId, { scoped, resumed: method === 'thread/resume', ephemeral: params.ephemeral, web });
+    threads.set(threadId, { scoped, resumed: method === 'thread/resume', ephemeral: params.ephemeral, web, dynamicTools: params.dynamicTools });
     answer({
       activePermissionProfile: params.permissions ? { id: params.permissions } : null,
       thread: { id: threadId },
@@ -383,6 +383,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (input === 'async compact') compact(260000);
     if (input === 'native compact') compact(405000);
     if (input === 'download with vision' || input === 'download with text model') {
+      const [download, schedule] = thread.dynamicTools;
+      assert.equal(download.name, 'web_download');
+      assert.match(download.description, /^Download a file\n.*exec script.*JSON text.*data:image\/.*image\(\.\.\.\).*without truncating/);
+      assert.equal(schedule.name, 'schedule_list');
+      assert.equal(schedule.description, 'List schedules');
       const vision = input === 'download with vision';
       answer({ turn: { id: turnId, status: 'inProgress' } });
       const tool = { id: 'download-1', type: 'dynamicToolCall', tool: 'web_download' };
@@ -534,12 +539,21 @@ test(
               {
                 name: 'web.download',
                 description: 'Download a file',
+                returnsImages: true,
                 schema: { type: 'object' },
                 async run() {
                   return toolResultWithImages({ path: 'download.png' }, [
                     { data: 'AQID', mime: 'image/png' },
                     { data: 'BAUG', mime: 'image/jpeg' },
                   ]);
+                },
+              },
+              {
+                name: 'schedule.list',
+                description: 'List schedules',
+                schema: { type: 'object' },
+                async run() {
+                  return [];
                 },
               },
             ],

@@ -9875,6 +9875,13 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
     t,
     async function* (request) {
       const act = request.tools.find(({ name }) => name === 'web.act')!;
+      assert.deepEqual(
+        request.tools
+          .filter(({ returnsImages }) => returnsImages)
+          .map(({ name }) => name)
+          .sort(),
+        ['web.act', 'web.browse', 'web.download', 'web.media'],
+      );
       assert.equal(
         request.tools.some(({ name }) => name === 'web.handoff'),
         false,

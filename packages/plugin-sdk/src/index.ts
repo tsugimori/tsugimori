@@ -739,6 +739,8 @@ export interface ToolDefinition<A = unknown> {
     resource: (args: A, ctx: ToolContext) => ResourceRef;
     targets?: (args: A, ctx: ToolContext) => PrincipalRef[];
   };
+  /** The tool may attach images with `toolResultWithImages`. */
+  returnsImages?: true;
   run(args: A, ctx: ToolContext): Promise<ToolResult>;
   schema: JSONSchema;
 }
@@ -798,7 +800,7 @@ export interface ExecBackend {
 
 export type AgentTool = Pick<
   ToolDefinition,
-  'available' | 'description' | 'name' | 'schema'
+  'available' | 'description' | 'name' | 'returnsImages' | 'schema'
 > & {
   run(
     args: unknown,

@@ -1172,7 +1172,9 @@ function describeTools(tools: readonly AgentTool[]) {
   const specs = tools.map((tool) => ({
     type: 'function',
     name: toolWireName(tool.name),
-    description: tool.description,
+    description: tool.returnsImages
+      ? `${tool.description}\nIn an exec script, the result is a string with the JSON text followed by one \`data:image/\` line per image, so pass each complete line to \`image(...)\` without truncating it.`
+      : tool.description,
     inputSchema: tool.schema,
   }));
   if (new Set(specs.map(({ name }) => name)).size !== specs.length)
