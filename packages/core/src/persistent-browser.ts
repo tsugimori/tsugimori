@@ -62,7 +62,8 @@ async function launchHeadedBrowser(
   try {
     signal.throwIfAborted();
     context = await chromium.launchPersistentContext(profile, {
-      acceptDownloads: false,
+      // Chrome Web Store installs download a CRX. Only the owner may download.
+      acceptDownloads: true,
       args: [
         '--disable-blink-features=AutomationControlled',
         '--disable-quic',
@@ -91,6 +92,12 @@ async function launchHeadedBrowser(
       viewport: null,
     });
     context.once('close', proxy.close);
+    const guardDownloads = (page: Page) =>
+      page.on('download', (download) => {
+        if (!ownerAccess()) void download.cancel().catch(() => {});
+      });
+    context.pages().forEach(guardDownloads);
+    context.on('page', guardDownloads);
     await context.route('**/*', (route) =>
       ownerAccess()
         ? route.continue().catch(() => {})
