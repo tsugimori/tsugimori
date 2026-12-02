@@ -1,6 +1,6 @@
 # Telegram
 
-The Telegram adapter receives Bot API updates by long polling. Each configured instance uses its own bot. Forum topics have separate history, agent sessions, and workdirs.
+The Telegram adapter receives Bot API updates by long polling. Each configured instance uses its own bot. Forum topics have separate history, agent sessions, and workdirs. Send `/stop` on its own in a topic to stop all tasks there, or reply with `/stop` to target a specific task.
 
 ## Configuration
 

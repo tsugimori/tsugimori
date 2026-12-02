@@ -12,6 +12,7 @@ import type { Outbound } from './outbound.ts';
 
 import { untilAborted } from './abort.ts';
 import { progressEditIntervalMs } from './outbound-rate.ts';
+import { conversationId } from './outbound.ts';
 
 const cleanupTimeoutMs = 45_000;
 
@@ -29,6 +30,7 @@ export class TaskProgress {
   #edit?: Promise<void>;
   #nextEdit = 0;
   #pending?: string;
+  #targets: readonly MessageTarget[] = [];
   #text?: string;
 
   constructor(
@@ -49,6 +51,13 @@ export class TaskProgress {
     this.#signal = AbortSignal.any([signal, session, this.#updates.signal]);
   }
 
+  hasMessage(chatId: string, messageId: string) {
+    return this.#targets.some(
+      (target) =>
+        target.messageId === messageId && conversationId(target) === chatId,
+    );
+  }
+
   // Returns at once; the send and later edits run in the background so
   // progress never delays the agent.
   async update(text: string, signal: AbortSignal) {
@@ -67,6 +76,7 @@ export class TaskProgress {
           this.#taskId,
         )
         .then((targets) => {
+          this.#targets = targets;
           if (!this.#closed) this.#setText(text, targets[0]!.messageId);
           return targets;
         });

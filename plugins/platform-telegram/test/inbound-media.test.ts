@@ -30,6 +30,36 @@ function incoming(content: Record<string, unknown>) {
   return mapped;
 }
 
+test('drops a forum topic root from reply context and keeps an explicit reply', () => {
+  const topic = {
+    chat: { id: -1001, type: 'supergroup' },
+    is_topic_message: true,
+    message_thread_id: 5,
+  };
+  const creator = { id: 2, is_bot: true };
+  const plain = incoming({
+    ...topic,
+    text: '/stop',
+    reply_to_message: {
+      message_id: 5,
+      from: creator,
+      forum_topic_created: { name: 'Topic' },
+    },
+  });
+  assert.equal(plain.threadId, '5');
+  assert.equal(plain.replyTo, undefined);
+  assert.equal(plain.repliesToBot, false);
+
+  const explicit = incoming({
+    ...topic,
+    text: '/stop',
+    reply_to_message: { message_id: 6, from: creator, text: 'Working' },
+  });
+  assert.equal(explicit.threadId, '5');
+  assert.equal(explicit.replyTo?.id, '6');
+  assert.equal(explicit.repliesToBot, true);
+});
+
 test('maps the reply snapshot and partial quote with the original document reference', () => {
   const message = incoming({
     text: 'Explain this extract',

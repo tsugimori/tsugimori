@@ -3569,33 +3569,36 @@ export class Gateway {
           if (args) await send(m.stopUsage);
           else {
             const targetId = rawMessage.replyTo?.id;
+            const migratedFrom =
+              rawMessage.chatId === message.chatId ? '' : rawMessage.chatId;
             const target =
               targetId === undefined
                 ? undefined
                 : store.getMessage(
                     store.resolveChat(chat),
                     targetId,
-                    rawMessage.chatId === message.chatId
-                      ? ''
-                      : rawMessage.chatId,
+                    migratedFrom,
                     false,
                   );
-            if (targetId !== undefined && !target) {
-              await send(m.stopNoMatch);
-              break;
-            }
             const canStopAny = isCurrentAuthorized();
             const result = this.#tasks.stop(
               chat,
               principal,
               canStopAny,
-              target?.seq,
+              targetId === undefined
+                ? undefined
+                : {
+                    chatId: migratedFrom || chat.chatId,
+                    messageId: targetId,
+                    seq: target?.seq,
+                  },
             );
             const memory =
-              (target === undefined || result === undefined) &&
+              (targetId === undefined ||
+                (target !== undefined && result === undefined)) &&
               this.#backgroundMemory.stopActive(chat, canStopAny, target?.seq);
             const summary =
-              target === undefined &&
+              targetId === undefined &&
               this.#summaries.stopActive(chat, canStopAny);
             const background = Number(memory) + Number(summary);
             const stopped =
@@ -3604,12 +3607,15 @@ export class Gateway {
             const cleared = typeof result === 'object' ? result.cleared : 0;
             await send(
               stopped || cleared
-                ? (target ? m.stoppedTarget : m.stopped)(stopped, cleared)
+                ? (targetId === undefined ? m.stopped : m.stoppedTarget)(
+                    stopped,
+                    cleared,
+                  )
                 : result === 'denied' || background
                   ? m.choices.unavailable
-                  : target
-                    ? m.stopNoMatch
-                    : m.stopIdle,
+                  : targetId === undefined
+                    ? m.stopIdle
+                    : m.stopNoMatch,
             );
           }
         } else if (args) await send(m.contextUsage);

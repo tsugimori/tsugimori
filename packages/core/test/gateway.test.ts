@@ -2572,7 +2572,83 @@ test(
   },
 );
 
-for (const target of ['source', 'supplement', 'context'] as const) {
+for (const side of ['scheduled', 'ask', 'btw', 'incognito'] as const) {
+  test(
+    `a regular task resumes the stored session alongside ${side === 'scheduled' ? 'a scheduled task' : `/${side}`}`,
+    { timeout: 5_000 },
+    async (t) => {
+      const finish = Promise.withResolvers<void>();
+      t.after(() => finish.resolve());
+      const requests = new Map<string, AgentRequest>();
+      const { gateway, platform, store } = await fixture(
+        t,
+        async function* (request) {
+          const prompt = request.context.findLast(
+            ({ source }) => source === 'message',
+          )!.content;
+          requests.set(prompt, request);
+          const isSide = prompt.endsWith('side question');
+          if (isSide) await finish.promise;
+          yield {
+            type: 'sessionId',
+            sessionId: isSide ? 'side-session' : 'stored-session',
+          };
+          yield { type: 'text.final', text: `Reply ${prompt}` };
+        },
+      );
+      await platform.emit(inbound('seed', 'seed'));
+      await gateway.idle();
+      assert.equal(store.getSession(chat, 'test')?.sessionId, 'stored-session');
+
+      if (side === 'scheduled') {
+        const at = Date.now() + 10;
+        assert.ok(
+          store.createSchedule(
+            {
+              ...chat,
+              id: 'scheduled-side',
+              action: { kind: 'agent', prompt: 'side question' },
+              address: { chatId: chat.chatId },
+              target: { chatId: chat.chatId },
+              trigger: { kind: 'once', at },
+              nextDueAt: at,
+              status: 'active',
+              timezone: 'UTC',
+              missed: 'latest',
+              createdBy: 'owner',
+              deliveryApprovedBy: null,
+              mentions: [],
+            },
+            Infinity,
+          ),
+        );
+      } else await platform.emit(inbound('side', `/${side} side question`));
+      await until(t, () =>
+        requests.has(
+          side === 'scheduled'
+            ? '[Scheduled task] side question'
+            : 'side question',
+        ),
+      );
+
+      await platform.emit(inbound('next', 'next'));
+      await until(t, () => requests.has('next'));
+      assert.equal(requests.get('next')?.resumeSessionId, 'stored-session');
+      assert.equal(requests.get('next')?.forkSessionId, undefined);
+      finish.resolve();
+      await gateway.idle();
+      assert.equal(store.getSession(chat, 'test')?.sessionId, 'stored-session');
+    },
+  );
+}
+
+for (const target of [
+  'source',
+  'supplement',
+  'context',
+  'progress',
+  'reply',
+] as const) {
   test(
     `reply /stop to a task’s ${target} leaves other work running`,
     { timeout: 5_000 },
@@ -2585,9 +2661,17 @@ for (const target of ['source', 'supplement', 'context'] as const) {
         async function* (request) {
           const id = request.context.at(-1)!.content;
           signals.set(id, request.signal);
-          if (id === 'first')
+          if (id === 'first') {
+            if (target === 'progress' || target === 'reply')
+              await request.tools
+                .find(
+                  ({ name }) =>
+                    name ===
+                    (target === 'progress' ? 'send.progress' : 'send.message'),
+                )!
+                .run({ text: 'Working on first' });
             await delay(60_000, undefined, { signal: request.signal });
-          else await finish.promise;
+          } else await finish.promise;
           yield { type: 'text.final', text: `Reply ${id}` };
         },
         true,
@@ -2597,12 +2681,16 @@ for (const target of ['source', 'supplement', 'context'] as const) {
         },
       );
       const group = { chatKind: 'group' } as const;
+      if (target === 'progress') {
+        platform.platform.editMessage = async () => {};
+        platform.platform.deleteMessage = async () => {};
+      }
       await platform.emit(inbound('limit', '/parallel 2', group));
       await platform.emit(
         inbound('first', 'first', { ...group, mentionsBot: true }),
       );
       await until(t, () => signals.has('first'));
-      if (target !== 'source')
+      if (target === 'supplement' || target === 'context')
         await platform.emit(
           inbound('supplement', 'extra context', {
             ...group,
@@ -2637,8 +2725,15 @@ for (const target of ['source', 'supplement', 'context'] as const) {
           : 'Stopped 0 running tasks and cleared 1 queued task for the replied-to message only.',
       );
       assert.ok([...signals.values()].every(({ aborted }) => !aborted));
+      let targetMessageId = target === 'source' ? 'first' : 'supplement';
+      if (target === 'progress' || target === 'reply') {
+        const botMessage = () =>
+          platform.sent.find(({ text }) => text === 'Working on first');
+        await until(t, () => botMessage() !== undefined);
+        targetMessageId = botMessage()!.messageId;
+      }
       assert.equal(
-        await stop('stop-target', target === 'source' ? 'first' : 'supplement'),
+        await stop('stop-target', targetMessageId),
         target === 'context'
           ? '僅針對回覆的訊息停止 1 個執行中的任務，並清除 0 個排隊任務。'
           : 'Stopped 1 running task and cleared 0 queued tasks for the replied-to message only.',
@@ -2666,6 +2761,74 @@ for (const target of ['source', 'supplement', 'context'] as const) {
     },
   );
 }
+
+test(
+  'targeted /stop frees a slot while the cancelled task is still shutting down',
+  { timeout: 5_000 },
+  async (t) => {
+    const shuttingDown = Promise.withResolvers<void>();
+    const finishCleanup = Promise.withResolvers<void>();
+    const finishQueued = Promise.withResolvers<void>();
+    t.after(() => {
+      finishCleanup.resolve();
+      finishQueued.resolve();
+    });
+    const requests = new Map<string, AgentRequest>();
+    let cleanedUp = false;
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* (request) {
+        const prompt = request.context.at(-1)!.content;
+        requests.set(prompt, request);
+        if (prompt === 'first') {
+          try {
+            await delay(60_000, undefined, { signal: request.signal });
+          } finally {
+            shuttingDown.resolve();
+            await finishCleanup.promise;
+            cleanedUp = true;
+          }
+        }
+        if (prompt === 'queued') await finishQueued.promise;
+        yield { type: 'sessionId', sessionId: 'stored-session' };
+        yield { type: 'text.final', text: `Reply ${prompt}` };
+      },
+    );
+    await platform.emit(inbound('seed', 'seed'));
+    await gateway.idle();
+    await platform.emit(inbound('limit', '/parallel 1'));
+    await platform.emit(inbound('first', 'first'));
+    await until(t, () => requests.has('first'));
+    await platform.emit(inbound('queued', 'queued'));
+    assert.equal(requests.has('queued'), false);
+    await platform.emit(inbound('stop', '/stop', { replyTo: { id: 'first' } }));
+    await shuttingDown.promise;
+    await until(t, () => requests.has('queued'));
+    assert.equal(cleanedUp, false);
+    assert.equal(requests.get('queued')?.resumeSessionId, 'stored-session');
+    await platform.emit(inbound('count', '/parallel'));
+    assert.equal(
+      platform.sent.at(-1)?.text,
+      'Parallel task limit: 1. Running now: 1.',
+    );
+
+    finishQueued.resolve();
+    finishCleanup.resolve();
+    await gateway.idle();
+    assert.deepEqual(
+      new Map(
+        store
+          .listChatTasks(chat)
+          .map(({ sourceMessageId, status }) => [sourceMessageId, status]),
+      ),
+      new Map([
+        ['seed', 'sent'],
+        ['first', 'cancelled'],
+        ['queued', 'sent'],
+      ]),
+    );
+  },
+);
 
 test(
   '/stop cancels all running tasks and clears the same chat queue',

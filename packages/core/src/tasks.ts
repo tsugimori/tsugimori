@@ -286,6 +286,14 @@ function chatKey({ adapterId, chatId }: ChatRef) {
   return JSON.stringify([adapterId, chatId]);
 }
 
+function activeWork(running: Iterable<Work>) {
+  return [...running].filter(({ cancel }) => !cancel.signal.aborted);
+}
+
+function isEphemeral({ incognitoThreadId, sessionCommand }: TaskInput) {
+  return sessionCommand !== undefined || incognitoThreadId !== undefined;
+}
+
 export class Tasks {
   readonly #deps: TaskDependencies;
   readonly #chats = new Map<string, { queued: Work[]; running: Set<Work> }>();
@@ -319,8 +327,7 @@ export class Tasks {
     const running = this.#chats.get(chatKey(chat))?.running ?? [];
     return {
       limit: store.getChat(chat)?.parallelLimit ?? defaultParallelLimit,
-      running: [...running].filter(({ cancel }) => !cancel.signal.aborted)
-        .length,
+      running: activeWork(running).length,
     };
   }
 
@@ -328,9 +335,7 @@ export class Tasks {
     const { store } = this.#deps;
     chat = store.resolveChat(chat);
     const activity = this.#chats.get(chatKey(chat));
-    const running = [...(activity?.running ?? [])].filter(
-      ({ cancel }) => !cancel.signal.aborted,
-    );
+    const running = activeWork(activity?.running ?? []);
     const route = this.route(chat);
     const { agentId, selected } = route;
     const model = route.model.value ?? 'default';
@@ -607,36 +612,50 @@ export class Tasks {
     const activity = this.#chats.get(key);
     if (!activity) return;
     const { queued, running } = activity;
-    const limit = store.getChat(chat)?.parallelLimit ?? defaultParallelLimit;
-    while (queued.length && running.size < limit) {
+    const active = activeWork(running);
+    const current = store.getChat(chat);
+    const limit = current?.parallelLimit ?? defaultParallelLimit;
+    while (queued.length && active.length < limit) {
       // Manual compaction mutates a native session and needs exclusive access.
       if (
-        running.size &&
-        (queued[0]!.input.compact ||
-          [...running].some(({ input }) => input.compact))
+        active.length &&
+        (queued[0]!.input.compact || active.some(({ input }) => input.compact))
       )
         break;
       const work = queued.shift()!;
       work.progress.startedAt = Date.now();
       work.dequeue();
-      const agentId = store.getChat(chat)?.sessionAgentId;
+      work.incognitoId =
+        work.input.incognitoThreadId ?? current?.incognitoId ?? undefined;
+      const agentId = current?.sessionAgentId;
       work.storedSession = agentId
         ? store.getSession(chat, agentId)
         : undefined;
-      if (running.size) {
-        let earliestSourceSeq = work.input.seq;
-        for (const active of running)
-          earliestSourceSeq = Math.min(earliestSourceSeq, active.input.seq);
-        work.concurrent = { earliestSourceSeq };
+      if (this.#canWriteSession(work)) {
+        const overlapping = active.filter(
+          (other) =>
+            other.incognitoId === work.incognitoId &&
+            this.#canWriteSession(other),
+        );
+        if (overlapping.length)
+          work.concurrent = {
+            earliestSourceSeq: Math.min(
+              work.input.seq,
+              ...overlapping.map(({ input }) => input.seq),
+            ),
+          };
+      }
+      if (active.length) {
         log({
           level: 'info',
           event: 'task.concurrent_start',
           ...chat,
           taskId: work.id,
-          tasks: running.size + 1,
+          tasks: active.length + 1,
         });
       }
       running.add(work);
+      if (!work.cancel.signal.aborted) active.push(work);
       work.execution = Promise.resolve()
         .then(() => this.#execute(work))
         .catch((error: unknown) => {
@@ -786,8 +805,13 @@ export class Tasks {
   }
 
   #cancel(work: Work) {
+    if (work.cancel.signal.aborted) return;
     work.cancel.abort();
     work.abort.abort();
+    if (work.execution)
+      queueMicrotask(() =>
+        this.#startAvailable(this.#deps.store.resolveChat(work.chat)),
+      );
   }
 
   activeRecordRefs(): readonly ActiveTaskRefs[] {
@@ -837,16 +861,19 @@ export class Tasks {
     chat: ChatRef,
     requester: PrincipalRef,
     canStopAny: boolean,
-    targetSeq?: number,
+    target?: { chatId: string; messageId: string; seq?: number },
   ): { cleared: number; stopped: number } | 'denied' | undefined {
     const { store, trace } = this.#deps;
     chat = store.resolveChat(chat);
     const activity = this.#chats.get(chatKey(chat));
     if (!activity) return;
     const matches = (work: Work) =>
-      targetSeq === undefined ||
-      work.input.seq === targetSeq ||
-      work.supplements.hasMessage(targetSeq);
+      target === undefined ||
+      (target.seq !== undefined &&
+        (work.input.seq === target.seq ||
+          work.supplements.hasMessage(target.seq) ||
+          work.replySequences.includes(target.seq))) ||
+      work.progressMessage?.hasMessage(target.chatId, target.messageId);
     const allowed = ({ input, adapter }: Work) =>
       canStopAny ||
       (!input.scheduled &&
@@ -894,8 +921,7 @@ export class Tasks {
         denied = true;
         continue;
       }
-      if (!work.rerunRequested)
-        this.#abortAttempt(work, targetSeq !== undefined);
+      if (!work.rerunRequested) this.#abortAttempt(work, target !== undefined);
       markCancelled(work);
       trace.record('task.stopped', {
         taskId: work.id,
@@ -969,13 +995,20 @@ export class Tasks {
   }
 
   #canWriteSession(work: Work) {
-    return work.sessionValid && !work.sessionSuperseded;
+    return (
+      work.sessionValid &&
+      !work.sessionSuperseded &&
+      !work.cancel.signal.aborted &&
+      !work.input.scheduled &&
+      !isEphemeral(work.input)
+    );
   }
 
   #supersedeSessions(work: Work) {
     const chat = this.#deps.store.resolveChat(work.chat);
     for (const other of this.#chats.get(chatKey(chat))?.running ?? [])
-      if (other !== work) other.sessionSuperseded = true;
+      if (other !== work && other.incognitoId === work.incognitoId)
+        other.sessionSuperseded = true;
   }
 
   #startTyping(work: Work, chat: ChatRef, signal: AbortSignal) {
@@ -1122,8 +1155,7 @@ export class Tasks {
     const { store, auth, runtime, log, toolDetails } = this.#deps;
     const { adapter, input, abort, id } = work;
     const { incognitoThreadId, message } = input;
-    const ephemeral =
-      input.sessionCommand !== undefined || incognitoThreadId !== undefined;
+    const ephemeral = isEphemeral(input);
     const sameIncognitoWindow = () =>
       (store.getChat(store.resolveChat(work.chat))?.incognitoId ??
         undefined) === work.incognitoId;
@@ -1357,12 +1389,7 @@ export class Tasks {
 
       recorder.output(result.text);
 
-      if (
-        !ephemeral &&
-        !input.scheduled &&
-        sameIncognitoWindow() &&
-        this.#canWriteSession(work)
-      ) {
+      if (sameIncognitoWindow() && this.#canWriteSession(work)) {
         if (!abort.signal.aborted && result.sessionId) {
           store.setSession({
             ...chat,
@@ -1411,8 +1438,6 @@ export class Tasks {
       );
       if (
         ranAgent &&
-        !ephemeral &&
-        !input.scheduled &&
         !work.concurrent &&
         this.#canWriteSession(work) &&
         !work.stopExec &&
@@ -2313,11 +2338,7 @@ export class Tasks {
           sessionLease.abort();
           sessionLease = new AbortController();
           leaseSignal = AbortSignal.any([sessionSignal, sessionLease.signal]);
-          const { incognitoThreadId, scheduled, sessionCommand } = work.input;
           if (
-            !scheduled &&
-            !sessionCommand &&
-            incognitoThreadId === undefined &&
             !work.concurrent &&
             this.#canWriteSession(work) &&
             sameIncognitoWindow()
@@ -2356,8 +2377,7 @@ export class Tasks {
       this.#deps;
     const { chat, input, id, abort, supplements, adapter, incognitoId } = work;
     const { incognitoPrompt, incognitoThreadId, sessionCommand } = input;
-    const ephemeral =
-      sessionCommand !== undefined || incognitoThreadId !== undefined;
+    const ephemeral = isEphemeral(input);
     const tracksSession = !ephemeral && !input.scheduled;
     const btw = sessionCommand?.mode === 'btw';
     const { signal } = abort;
@@ -2580,7 +2600,6 @@ export class Tasks {
           );
         if (
           !session &&
-          tracksSession &&
           !attempt.fresh &&
           !work.concurrent &&
           this.#canWriteSession(work)

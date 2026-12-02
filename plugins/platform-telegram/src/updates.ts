@@ -155,9 +155,11 @@ function mapMessage(
           : [];
       })
     : [];
-  const reply = record(message.reply_to_message);
+  const replySnapshot = record(message.reply_to_message);
+  const replyId = nativeId(replySnapshot?.message_id);
+  // Telegram supplies the topic root even when the sender did not reply.
+  const reply = replyId === room.threadId ? undefined : replySnapshot;
   const replySender = record(reply?.sender_chat) ?? record(reply?.from);
-  const replyId = nativeId(reply?.message_id);
   const replySenderId = nativeId(replySender?.id);
   const quote = record(message.quote)?.text;
   const date = message.date;
