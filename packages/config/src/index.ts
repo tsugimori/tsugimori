@@ -1,6 +1,7 @@
 import type {
   AgentInstanceConfig,
   AgentWebPolicy,
+  JSONSchema,
   PlatformInstanceConfig,
   WebhookConfig,
 } from '@tsugimori/plugin-sdk';
@@ -59,6 +60,7 @@ export interface Config {
   name?: string;
   owner: Record<string, string>;
   platforms: PlatformInstanceConfig[];
+  plugins?: Record<string, Record<string, unknown>>;
   preview?: {
     maxTtlMinutes?: number;
     named?: {
@@ -100,6 +102,7 @@ export interface Config {
 export interface PluginKinds {
   agentKinds: ReadonlySet<string>;
   platformKinds: ReadonlySet<string>;
+  pluginConfigSchemas?: ReadonlyMap<string, JSONSchema>;
 }
 
 export interface WorkspaceConfig {
@@ -112,10 +115,22 @@ export const noPluginKinds: PluginKinds = {
   platformKinds: new Set(),
 };
 
-const validate = new Ajv({
+const ajv = new Ajv({
   allErrors: true,
   useDefaults: true,
-}).compile<Config>(schema);
+});
+ajv.addFormat('https-server-url', (value: string) => {
+  const url = URL.parse(value);
+  return Boolean(
+    /^https:\/\//iu.test(value) &&
+    url?.protocol === 'https:' &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash,
+  );
+});
+const validate = ajv.compile<Config>(schema);
 
 export function parseConfig(
   contents: string,
@@ -143,6 +158,18 @@ export function parseConfig(
   }
   checkEntries(value.platforms, kinds.platformKinds, 'platform');
   checkEntries(value.agents, kinds.agentKinds, 'agent');
+  for (const [name, options] of Object.entries(value.plugins ?? {})) {
+    const schema = kinds.pluginConfigSchemas?.get(name);
+    if (schema === undefined)
+      throw new ConfigError(`Unknown workspace plugin: ${name}`);
+    const check = ajv.compile(schema);
+    if (!check(options)) {
+      const details = check.errors?.map(
+        (error) => `/plugins/${name}${error.instancePath} ${error.keyword}`,
+      );
+      throw new ConfigError(`Invalid tsugimori.json: ${details?.join(', ')}`);
+    }
+  }
   if (value.browser) validateBrowserSites(value.browser.sites);
   if (value.webhooks) {
     value.webhooks.provider ??= 'manual';

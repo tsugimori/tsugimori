@@ -29,6 +29,9 @@
       "path": "../../plugins/agent-claude-sdk/tsconfig.build.json"
     },
     {
+      "path": "../../plugins/bitwarden/tsconfig.build.json"
+    },
+    {
       "path": "../../plugins/exec-local-sandbox/tsconfig.build.json"
     },
     {

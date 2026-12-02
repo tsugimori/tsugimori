@@ -56,7 +56,7 @@ export class EnvironmentChecks {
 
   async instance(
     entry: PluginInstanceConfig,
-    category: 'agent' | 'platform' | 'webhook' | 'preview',
+    category: 'agent' | 'platform' | 'webhook' | 'preview' | 'plugin',
     config?: Config,
     id = entry.id,
   ): Promise<CheckContext> {

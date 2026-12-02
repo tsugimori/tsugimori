@@ -13,6 +13,7 @@
     }
   },
   "dependencies": {
+    "@tsugimori/bitwarden": "workspace:*",
     "@tsugimori/config": "workspace:*",
     "@tsugimori/core": "workspace:*",
     "@tsugimori/storage-sqlite": "workspace:*",

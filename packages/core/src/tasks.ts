@@ -80,6 +80,7 @@ import {
   rememberQuotedAttachments,
   turnAttachments,
 } from './attachments.ts';
+import { browserCredentials } from './browser-credentials.ts';
 import { BrowserDownloads } from './browser-downloads.ts';
 import { TaskBrowserSession } from './browser-session.ts';
 import {
@@ -111,6 +112,7 @@ interface TaskDependencies {
   canCompact(chat: ChatRef, userId: string): boolean;
   canManageMemory(chat: ChatRef, userId: string): boolean;
   context: ContextAssembler;
+  createTools(browser: boolean): Promise<readonly ToolDefinition[]>;
   hooks: HookRunner;
   log: Logger;
   memory: Memory;
@@ -846,7 +848,7 @@ export class Tasks {
     const incognito =
       incognitoThreadId !== undefined ||
       store.getChat(chat)?.incognitoId != null;
-    const tool = this.#toolDefinitions(adapter, incognito).find(
+    const tool = (await this.#toolDefinitions(adapter, incognito)).find(
       ({ name, permission }) =>
         name === call.name && permission?.action === approval.action,
     );
@@ -1482,7 +1484,7 @@ export class Tasks {
   }
 
   toolInventories(adapter: PlatformAdapter) {
-    return [
+    const modes = [
       { mode: 'standard', incognito: false, sendAllowed: true },
       { mode: 'incognito', incognito: true, sendAllowed: true },
       { mode: 'cross-target schedule', incognito: false, sendAllowed: false },
@@ -1491,13 +1493,16 @@ export class Tasks {
         incognito: true,
         sendAllowed: false,
       },
-    ].map(({ mode, incognito, sendAllowed }) => ({
-      mode,
-      definitions: this.#toolDefinitions(adapter, incognito, {
-        sendAllowed,
-        webFetch: !incognito,
-      }),
-    }));
+    ];
+    return Promise.all(
+      modes.map(async ({ mode, incognito, sendAllowed }) => ({
+        mode,
+        definitions: await this.#toolDefinitions(adapter, incognito, {
+          sendAllowed,
+          webFetch: !incognito,
+        }),
+      })),
+    );
   }
 
   #showProgress(
@@ -1543,7 +1548,7 @@ export class Tasks {
     };
   }
 
-  #toolDefinitions(
+  async #toolDefinitions(
     adapter: PlatformAdapter,
     incognito: boolean,
     {
@@ -1580,6 +1585,7 @@ export class Tasks {
         lifetime,
         persistent: {
           browser: () => this.#deps.persistentBrowser(),
+          redactions: new Set(),
           sites: () => this.#deps.runtime.config.browser?.sites ?? [],
           task: scope,
         },
@@ -1587,6 +1593,13 @@ export class Tasks {
       };
     }
     const web = work?.web;
+    const pluginTools = await this.#deps.createTools(
+      webFetch &&
+        Boolean(
+          this.#deps.persistentBrowser() &&
+          this.#deps.runtime.config.browser?.sites.length,
+        ),
+    );
     const memorySource =
       work &&
       message &&
@@ -1648,7 +1661,7 @@ export class Tasks {
           }
         : undefined;
     return [
-      ...this.#deps.tools.filter(
+      ...[...this.#deps.tools, ...pluginTools].filter(
         ({ name }) =>
           (!incognito ||
             (!name.startsWith('history.') &&
@@ -1784,7 +1797,7 @@ export class Tasks {
       !session ||
       agent.acceptsSession?.(
         session.sessionId,
-        this.#toolDefinitions(adapter, incognitoId !== undefined, {
+        await this.#toolDefinitions(adapter, incognitoId !== undefined, {
           webFetch: web.fetch,
         }),
         web,
@@ -2069,7 +2082,7 @@ export class Tasks {
       !input.scheduled ||
       (input.message.chatId === input.scheduled.target.chatId &&
         input.message.threadId === input.scheduled.target.threadId);
-    const definitions = this.#toolDefinitions(
+    const definitions = await this.#toolDefinitions(
       adapter,
       incognitoId !== undefined,
       {
@@ -2574,7 +2587,15 @@ export class Tasks {
             )
               stopForApproval();
           },
-          task: { ...task, signal: toolSignal },
+          task: {
+            ...task,
+            browser: browserCredentials(
+              web.fetch ? work.web?.persistent : undefined,
+              toolSignal,
+              () => this.#checkTaskAuthority(work),
+            ),
+            signal: toolSignal,
+          },
           checkAuthority: () => this.#checkTaskAuthority(work),
           requestApproval,
         },

@@ -40,6 +40,24 @@ export class PluginRegistry implements PluginKinds {
     }
   }
 
+  get workspacePlugins() {
+    return this.plugins.filter(
+      (
+        plugin,
+      ): plugin is PluginDefinition & { workspaceSetup: { label: string } } =>
+        plugin.workspaceSetup !== undefined,
+    );
+  }
+
+  get pluginConfigSchemas() {
+    return new Map(
+      this.workspacePlugins.map(({ configSchema, name }) => [
+        name,
+        configSchema ?? true,
+      ]),
+    );
+  }
+
   forInstance(category: 'agent' | 'platform', kind: string) {
     return this.plugins.find((plugin) =>
       Object.hasOwn(

@@ -592,8 +592,14 @@ export class ChatSetup {
             const closed = Promise.withResolvers<void>();
             promptClosed = closed.promise;
             const privatePrompt = secret && message.chatKind !== 'dm';
+            const dm =
+              privatePrompt &&
+              request.mode === 'add' &&
+              request.category === 'plugin'
+                ? ownerAddress(message.userId)
+                : undefined;
             const address: Omit<OutboundMessage, 'text'> = privatePrompt
-              ? { chatId: message.userId }
+              ? { chatId: dm?.chatId ?? message.userId, threadId: dm?.threadId }
               : reply(message, '');
             const messages = systemMessages(locale).choices;
             const options = secret ? [] : (choices ?? []);
@@ -630,7 +636,7 @@ export class ChatSetup {
             };
             const pending: Pending = {
               adapterId,
-              chatId: privatePrompt ? message.userId : origin,
+              chatId: privatePrompt ? conversationId(address) : origin,
               origin,
               secret,
               userId: message.userId,
@@ -735,6 +741,10 @@ export class ChatSetup {
           [status, result.summary, pairingNote].filter(Boolean).join('\n');
         if (result.category === 'webhook') {
           if (result.summary) await show(result.summary);
+          return;
+        }
+        if (result.category === 'plugin') {
+          await show(result.summary ?? m.saved(result.id));
           return;
         }
         const isPlatform = result.category === 'platform';

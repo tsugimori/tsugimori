@@ -12,7 +12,7 @@ const recentRunsPerChat = 10;
 
 export function platformPromptSizes(
   platformId: string,
-  inventories: ReturnType<Tasks['toolInventories']>,
+  inventories: Awaited<ReturnType<Tasks['toolInventories']>>,
 ) {
   const variants = new Map<string, ReturnType<typeof toolSizes>>();
   for (const { mode, definitions } of inventories) {

@@ -1,0 +1,51 @@
+# Bitwarden
+
+The Bitwarden plugin adds `web.login` to chats that can use the persistent
+browser. The tool looks up vault items for the current tab’s HTTPS origin and
+fills the visible login fields in that tab. When several items match, the
+agent receives the candidate usernames and can call again with the intended
+username. For two-step sign-ins, it can call again after the page advances.
+
+## Setup
+
+1. Configure the [persistent browser](../../README.md#logged-in-browsing) with
+   the sites the agent may sign in to.
+2. Run `/add bitwarden` as the workspace owner. The guided setup installs the
+   CLI and asks in your DM for the personal API `client_id`, `client_secret`,
+   and master password. The gateway deletes the replies and saves the values
+   in the private runtime credential store. From a terminal, use
+   `corepack pnpm exec tsugimori add bitwarden --dir /path/to/ws`. [Find your personal API key in Bitwarden](https://bitwarden.com/help/personal-api-key/)
+3. Open the login page with `web.browse`, then use `web.login` in the same
+   task. If the owner takes over the browser, reopen the page with
+   `web.browse` after the owner disconnects.
+
+The setup installs the CLI in `runtime/bitwarden`, next to the workspace.
+You can install it manually with
+`npm i --prefix runtime/bitwarden @bitwarden/cli` from the directory that
+contains `runtime` and the workspace. The gateway uses the managed binary
+first and can fall back to `bw` on its PATH. The CLI uses
+`runtime/bitwarden/data` for app data. The gateway keeps the unlocked session
+key in memory and passes credentials to the CLI through its environment.
+
+## Configuration
+
+Setup creates `plugins.bitwarden` in `tsugimori.json`. Omit `server` to use
+Bitwarden’s default US server. Use an HTTPS URL for an EU or self-hosted server.
+
+```json
+{
+  "plugins": {
+    "bitwarden": {
+      "server": "https://vault.bitwarden.eu"
+    }
+  }
+}
+```
+
+## Browser extension
+
+Connect to the headed browser through noVNC and install the Bitwarden
+extension from the Chrome Web Store. Chromium saves it in the persistent
+profile. Set the extension to lock on idle, and keep the owner lock in place
+while you use the extension or enter secrets through noVNC. Agent tabs
+cannot navigate to Chromium’s internal or extension pages.

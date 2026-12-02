@@ -1,10 +1,12 @@
 import type { BrowserSite } from '@tsugimori/config';
-import type { BrowserContext, Page } from 'playwright-core';
+import type { BrowserContext, Page, Request } from 'playwright-core';
 
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { lstatSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+
+import type { CredentialSubmission } from './browser-network.ts';
 
 import { untilAborted } from './abort.ts';
 import { routeBrowserRead, startBrowserProxy } from './browser-network.ts';
@@ -20,6 +22,16 @@ export function browserSiteFor(url: URL, sites: readonly BrowserSite[]) {
       match = site;
   }
   return match;
+}
+
+export function isInternalBrowserUrl(url: string) {
+  return /^(?:chrome-extension|chrome|devtools):/iu.test(url);
+}
+
+export class CurrentBrowserTabUnavailable extends ToolFailure {
+  constructor(message = 'Open a persistent browser tab with web.browse first') {
+    super(message);
+  }
 }
 
 export class BrowserOwnerBusy extends ToolFailure {
@@ -40,6 +52,7 @@ async function launchHeadedBrowser(
   display: string,
   signal: AbortSignal,
   ownerAccess: () => boolean,
+  credentialSubmission: (request: Request) => CredentialSubmission | undefined,
 ): Promise<HeadedBrowser> {
   const profile = join(directory, 'profile');
   await mkdir(profile, { recursive: true, mode: 0o700 });
@@ -65,7 +78,11 @@ async function launchHeadedBrowser(
         XAUTHORITY: process.env.XAUTHORITY,
       },
       headless: false,
-      ignoreDefaultArgs: ['--disable-popup-blocking', '--enable-automation'],
+      ignoreDefaultArgs: [
+        '--disable-extensions',
+        '--disable-popup-blocking',
+        '--enable-automation',
+      ],
       locale: 'zh-TW',
       timezoneId: 'Asia/Taipei',
       proxy: { bypass: '<-loopback>', server: proxy.url },
@@ -77,7 +94,11 @@ async function launchHeadedBrowser(
     await context.route('**/*', (route) =>
       ownerAccess()
         ? route.continue().catch(() => {})
-        : routeBrowserRead(route, signal),
+        : routeBrowserRead(
+            route,
+            signal,
+            credentialSubmission(route.request()),
+          ),
     );
     await context.routeWebSocket('**/*', (socket) => {
       if (ownerAccess()) socket.connectToServer();
@@ -98,6 +119,7 @@ async function launchHeadedBrowser(
 interface TaskTab {
   active: boolean;
   closing?: Promise<void>;
+  current?: Page;
   done?: Promise<void>;
   page?: Promise<Page>;
   stop(): void;
@@ -110,6 +132,7 @@ export class PersistentBrowser {
   readonly #controller = new AbortController();
   readonly #lockFile: string;
   readonly #lockWatcher: NodeJS.Timeout;
+  readonly #submissions = new WeakMap<Page, CredentialSubmission>();
   readonly #pages = new Set<Promise<Page>>();
   readonly #tasks = new Map<AbortSignal, TaskTab>();
   readonly #leases = new Map<string, AbortSignal>();
@@ -140,6 +163,22 @@ export class PersistentBrowser {
       this.display,
       signal,
       () => this.#owner.signal.aborted && !this.#pages.size,
+      (request) => {
+        if (request.method() !== 'POST') return;
+        this.#refreshOwner();
+        try {
+          const frame = request.frame();
+          const submission = this.#submissions.get(frame.page());
+          if (
+            submission &&
+            !submission.signal.aborted &&
+            URL.parse(frame.url())?.origin === submission.origin
+          )
+            return submission;
+        } catch {
+          // Initial popup and service worker requests have no agent frame.
+        }
+      },
     ).then(
       (browser) => {
         browser.context.once('close', () => {
@@ -176,12 +215,21 @@ export class PersistentBrowser {
 
   #openPage(tab: TaskTab, context: BrowserContext) {
     const forget = () => {
-      if (tab.page === opening) tab.page = undefined;
+      if (tab.page === opening) {
+        tab.page = undefined;
+        tab.current = undefined;
+      }
       this.#pages.delete(opening);
     };
     const opening = context.newPage().then((page) => {
+      if (tab.page === opening) tab.current = page;
       page.once('close', forget);
       page.on('popup', (popup) => void popup.close().catch(() => {}));
+      const closeInternal = (url: string) => {
+        if (isInternalBrowserUrl(url)) void page.close().catch(() => {});
+      };
+      page.on('framenavigated', (frame) => closeInternal(frame.url()));
+      closeInternal(page.url());
       return page;
     });
     this.#pages.add(opening);
@@ -193,14 +241,71 @@ export class PersistentBrowser {
     if (tab.page) {
       const page = tab.page;
       tab.page = undefined;
+      tab.current = undefined;
       tab.closing = page.then((page) => page.close()).catch(() => {});
     }
     return tab.closing;
   }
 
-  async use<T>(
+  use<T>(
     task: AbortSignal,
     site: BrowserSite,
+    signal: AbortSignal,
+    read: (
+      page: Page,
+      errors: HeadedBrowser['errors'],
+      signal: AbortSignal,
+    ) => Promise<T>,
+  ) {
+    return this.#use(task, site, signal, read);
+  }
+
+  useCurrent<T>(
+    task: AbortSignal,
+    sites: readonly BrowserSite[],
+    signal: AbortSignal,
+    read: (
+      page: Page,
+      origin: string,
+      site: BrowserSite,
+      operation: AbortSignal,
+    ) => Promise<T>,
+  ) {
+    const findSite = (page: Page | undefined) => {
+      if (!page) throw new CurrentBrowserTabUnavailable();
+      const url = URL.parse(page.url());
+      const site = url?.protocol === 'https:' && browserSiteFor(url, sites);
+      if (!site)
+        throw new CurrentBrowserTabUnavailable(
+          'The current tab must be on a configured HTTPS browser site',
+        );
+      return site;
+    };
+    return this.#use(task, findSite, signal, (page, _errors, operation) => {
+      const site = findSite(page);
+      return read(page, new URL(page.url()).origin, site, operation);
+    });
+  }
+
+  async submitCredentials<T>(
+    page: Page,
+    origin: string,
+    signal: AbortSignal,
+    submit: () => Promise<T>,
+  ) {
+    this.#refreshOwner();
+    signal.throwIfAborted();
+    this.#submissions.set(page, { origin, signal });
+    try {
+      return await submit();
+    } finally {
+      this.#submissions.delete(page);
+    }
+  }
+
+  async #use<T>(
+    task: AbortSignal,
+    requestedSite: BrowserSite | ((page: Page | undefined) => BrowserSite),
     signal: AbortSignal,
     read: (
       page: Page,
@@ -212,19 +317,29 @@ export class PersistentBrowser {
     call.throwIfAborted();
     let tab = this.#tasks.get(task);
     if (!tab) {
+      if (typeof requestedSite === 'function') requestedSite(undefined);
       const stop = () => void this.closeTask(task);
       tab = { active: false, stop };
       this.#tasks.set(task, tab);
       task.addEventListener('abort', stop, { once: true });
     }
-    const lease = site.concurrent === false ? site.match : undefined;
     for (;;) {
       this.#refreshOwner();
       const owner = this.#owner.signal;
-      const holder = lease && this.#leases.get(lease);
       try {
         call.throwIfAborted();
-        if (owner.aborted || tab.active || (holder && holder !== task)) {
+        if (owner.aborted || tab.active) {
+          const changed = this.#changed.promise;
+          await untilAborted(call, () => changed);
+          continue;
+        }
+        const site =
+          typeof requestedSite === 'function'
+            ? requestedSite(tab.current)
+            : requestedSite;
+        const lease = site.concurrent === false ? site.match : undefined;
+        const holder = lease && this.#leases.get(lease);
+        if (holder && holder !== task) {
           const changed = this.#changed.promise;
           await untilAborted(call, () => changed);
           continue;
@@ -239,10 +354,13 @@ export class PersistentBrowser {
           );
           // Check the file again after an asynchronous launch or tab cleanup.
           this.#refreshOwner();
-          const page = await untilAborted(
-            operation,
-            async () => (tab.page ??= this.#openPage(tab, context)),
-          );
+          const page = await untilAborted(operation, async () => {
+            if (typeof requestedSite === 'function') {
+              if (!tab.current) throw new CurrentBrowserTabUnavailable();
+              return tab.current;
+            }
+            return (tab.page ??= this.#openPage(tab, context));
+          });
           this.#refreshOwner();
           return await untilAborted(operation, () =>
             read(page, errors, operation),

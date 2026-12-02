@@ -426,6 +426,14 @@ export class Gateway {
         workdir,
         this.#runtime.config.exec?.denyRead,
         this.#runtime.config.agents,
+        registry.workspacePlugins.flatMap(
+          (plugin) =>
+            plugin.managedRuntimePaths?.(workspace, {
+              id: plugin.name,
+              kind: plugin.name,
+              options: this.#runtime.config.plugins?.[plugin.name],
+            }) ?? [],
+        ),
       );
     this.#execution = new Executions({
       backend,
@@ -568,6 +576,42 @@ export class Gateway {
       stickers: this.#stickers,
       stopExec: (chat, taskId) => this.#execution.stopTask(chat, taskId),
       log,
+      createTools: async (browser) => {
+        const config = this.#runtime.config.plugins;
+        const results = await Promise.all(
+          registry.plugins.map(async (plugin) => {
+            if (
+              !config ||
+              !Object.hasOwn(config, plugin.name) ||
+              !plugin.createTools
+            )
+              return [];
+            try {
+              return await plugin.createTools({
+                browser,
+                options: config[plugin.name]!,
+                warn: (step, reason) =>
+                  log({
+                    level: 'warn',
+                    event: 'plugin.warning',
+                    kind: plugin.name,
+                    step,
+                    reason,
+                  }),
+                workspace,
+              });
+            } catch {
+              log({
+                level: 'warn',
+                event: 'plugin.tools_unavailable',
+                kind: plugin.name,
+              });
+              return [];
+            }
+          }),
+        );
+        return results.flat();
+      },
       tools: [
         ...registry.plugins.flatMap((plugin) => [...(plugin.tools ?? [])]),
         ...this.#scheduler.tools(),
@@ -809,16 +853,23 @@ export class Gateway {
     };
   }
 
-  promptReport() {
-    const platforms = this.#runtime.adapterIds.flatMap((id) => {
-      const adapter = this.#runtime.getAdapter(id);
-      return adapter
-        ? [platformPromptSizes(id, this.#tasks.toolInventories(adapter))]
-        : [];
-    });
+  async promptReport() {
+    const platforms = await Promise.all(
+      this.#runtime.adapterIds.map(async (id) => {
+        const adapter = this.#runtime.getAdapter(id);
+        return adapter
+          ? [
+              platformPromptSizes(
+                id,
+                await this.#tasks.toolInventories(adapter),
+              ),
+            ]
+          : [];
+      }),
+    );
     return buildPromptReport(
       this.#deps.store,
-      platforms,
+      platforms.flat(),
       this.#runtime.config.context.summary?.enabled !== false,
       (chat) => {
         const { selected } = this.#tasks.route(chat);
@@ -2922,6 +2973,14 @@ export class Gateway {
         break;
       }
       case 'add': {
+        const plugins = this.#registry.workspacePlugins;
+        const plugin = plugins.find(({ name }) => name === args);
+        if (plugin) {
+          if (!owner) await send(m.setup.ownerStep);
+          else
+            await setup({ mode: 'add', category: 'plugin', kind: plugin.name });
+          break;
+        }
         if (!args) {
           await send(m.addUsage, [
             {
@@ -2934,6 +2993,12 @@ export class Gateway {
               label: 'Platform',
               localized: { 'zh-TW': '平台' },
             },
+            ...(owner
+              ? plugins.map(({ name, workspaceSetup }) => ({
+                  value: name,
+                  label: workspaceSetup.label,
+                }))
+              : []),
           ]);
           break;
         }

@@ -1,6 +1,6 @@
 import type { Gateway } from '@tsugimori/core';
 
-type PromptReport = ReturnType<Gateway['promptReport']>;
+type PromptReport = Awaited<ReturnType<Gateway['promptReport']>>;
 
 const number = (value: number | null) => value ?? '—';
 const ratio = (value: number | null) =>

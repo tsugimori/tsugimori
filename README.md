@@ -1,6 +1,6 @@
 # Tsugimori
 
-Tsugimori is a self-hosted chat agent framework. The gateway routes messages, enforces permissions, and records processing times. SQLite stores chat history, sessions, approvals, schedules, and traces. Platform, agent, execution, tunnel, and web plugins connect the gateway to external services and provide optional capabilities.
+Tsugimori is a self-hosted chat agent framework. The gateway routes messages, enforces permissions, and records processing times. SQLite stores chat history, sessions, approvals, schedules, and traces. Platform, agent, execution, browser, tunnel, and web plugins connect the gateway to external services and provide optional capabilities.
 
 ## Quick start
 
@@ -148,6 +148,10 @@ Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anony
 Each `match` is a domain name that covers the domain and its subdomains. The most specific match wins. All entries share one named profile, and `web.browse` reports the profile name or `anonymous` in `identity`. Each task reuses its own tab for matching calls and closes it at task end. `concurrent` defaults to `true`. Set it to `false` to hold that site for one task at a time until the task ends.
 
 The browser stores its profile in `runtime/browser/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). Owner access connects to the configured display. Configure the VNC connection hooks to create `runtime/browser/owner.lock` when the owner connects and remove it on disconnect. If multiple connections are possible, keep the file until the last one disconnects. The gateway closes its task tabs when the owner takes over. Matching calls wait until the owner disconnects and reopen their tabs as needed. If the lock remains at the 40-second deadline, `web.browse` reports that the browser is in use by the owner.
+
+#### Bitwarden
+
+Run `/add bitwarden` as the workspace owner to install the managed CLI and enter your vault credentials privately. The plugin adds `web.login` for configured HTTPS sites in the task’s persistent tab. You can also install the Bitwarden browser extension through noVNC for owner use. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
 
 ### Context and summaries
 
@@ -329,6 +333,7 @@ See the [JSON Schema](schema/tsugimori.schema.json) and an [example workspace](e
 | `owner`               | Native owner IDs keyed by adapter ID or kind. Defaults to an empty map.                                                                                                                                    |
 | `timezone`, `locale`  | Time zone for display and new schedules, default `Asia/Taipei`. Locale is `en` (default) or `zh-TW`.                                                                                                       |
 | `storage`             | SQLite storage. Relative paths resolve from the workspace. The default is `data/tsugimori.db`.                                                                                                             |
+| `plugins`             | Options for configured workspace plugins, keyed by plugin name.                                                                                                                                            |
 | `platforms`, `agents` | Plugin instances, both empty by default. Entries have an `id`, `kind`, and optional `enabled` (default `true`). See the plugin guides for additional fields.                                               |
 | `defaultAgent`        | Default agent ID for chats with no selection. When omitted, the gateway normally uses the first available agent.                                                                                           |
 | `context`             | Recent message window and background summary settings. [Context and summaries](#context-and-summaries)                                                                                                     |
@@ -359,6 +364,7 @@ The gateway shares one loopback listener for webhook platforms. The default is `
 | [LINE](plugins/platform-line/README.md)                     | LINE Messaging API via signed webhooks and metered push.                                     |
 | [Codex](plugins/agent-codex/README.md)                      | Agent connector for Codex App Server.                                                        |
 | [Claude Agent SDK](plugins/agent-claude-sdk/README.md)      | Agent connector for Claude through its bundled CLI.                                          |
+| [Bitwarden](plugins/bitwarden/README.md)                    | Vault-backed sign-in on configured HTTPS sites in the persistent browser.                    |
 | [Local sandbox](plugins/exec-local-sandbox/README.md)       | Linux command and file tools isolated per chat.                                              |
 | [Cloudflare Tunnel](plugins/tunnel-cloudflare/README.md)    | Time-limited Quick and named previews of chat services.                                      |
 | [Admin web UI](plugins/web/README.md)                       | Read-only overview, chat timelines, redacted tool details, traces, approvals, and schedules. |

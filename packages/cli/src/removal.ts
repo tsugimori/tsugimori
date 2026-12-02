@@ -20,7 +20,7 @@ import { createInterface } from 'node:readline';
 import { terminalIO } from './setup.ts';
 
 type WebhookInfo = ReturnType<Gateway['webhookInfo']>;
-type PromptReport = ReturnType<Gateway['promptReport']>;
+type PromptReport = Awaited<ReturnType<Gateway['promptReport']>>;
 
 interface Controller {
   activateLogin?(target: RemovalTarget, restoring: boolean): Promise<void>;

@@ -932,7 +932,7 @@ export class SqliteStore implements Store {
                 gt(setupRuns.leaseUntil, now),
                 run.mode === 'remove'
                   ? or(
-                      run.category === 'webhook'
+                      run.category === 'webhook' || run.category === 'plugin'
                         ? undefined
                         : setupScope({
                             category: run.category,

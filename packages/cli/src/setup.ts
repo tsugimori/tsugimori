@@ -105,6 +105,21 @@ export async function runSetup(
       );
     }
   }
+  for (const plugin of registry.workspacePlugins) {
+    const options = snapshot.config.plugins?.[plugin.name];
+    if (!options || !plugin.install) continue;
+    try {
+      await plugin.install(
+        checks.context({ id: plugin.name, kind: plugin.name, options }),
+        { upgrade },
+      );
+    } catch (error) {
+      failed = true;
+      print(
+        `${plugin.name}: ${error instanceof SetupError ? error.message : 'CLI installation failed.'}`,
+      );
+    }
+  }
   return failed ? 1 : 0;
 }
 

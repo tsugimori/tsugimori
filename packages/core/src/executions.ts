@@ -13,6 +13,7 @@ import {
   agentHome,
   chatMemoryDirectory,
   platformHomes,
+  pluginHomes,
   previewHomes,
   ToolFailure,
   webhookHomes,
@@ -38,6 +39,7 @@ export function sandboxScope(
   workdir: string,
   denyRead: string[] = [],
   agents: readonly AgentInstanceConfig[] = [],
+  pluginPaths: readonly string[] = [],
 ): ExecScope {
   const home = homedir();
   return {
@@ -54,7 +56,10 @@ export function sandboxScope(
       join(workspace, 'data', '.remove'),
       join(workspace, 'data', 'backups'),
       join(workspace, 'agents'),
+      ...pluginPaths,
+      resolve(workspace, '..', 'runtime', 'browser'),
       platformHomes(workspace),
+      pluginHomes(workspace),
       previewHomes(workspace),
       webhookHomes(workspace),
       ...agents.map(({ id }) => agentHome(workspace, id)),

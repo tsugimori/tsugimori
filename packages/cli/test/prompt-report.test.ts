@@ -166,7 +166,7 @@ test('prompt-report reads platform tool sizes and persisted chat metrics through
 
   const output = t.mock.method(console, 'log', () => {});
   await main(['prompt-report', workspace, '--json'], registry);
-  const json: ReturnType<Gateway['promptReport']> = JSON.parse(
+  const json: Awaited<ReturnType<Gateway['promptReport']>> = JSON.parse(
     output.mock.calls[0]!.arguments[0],
   );
   const [one, two] = json.platforms;

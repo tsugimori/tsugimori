@@ -54,10 +54,11 @@ export type {
   StagedInstall,
   StagedLogin,
 } from './setup.ts';
-export { credentialStore } from './credential-store.ts';
+export { credentialDirectory, credentialStore } from './credential-store.ts';
 export { stageNativeLogin } from './native-login.ts';
 export {
   namedCredentialStore,
+  pluginHomes,
   previewHomes,
   webhookHomes,
 } from './named-credentials.ts';
@@ -619,9 +620,22 @@ export type ScheduleApproval =
   | { pending: true }
   | { failureReason?: string; scheduleApplied: boolean };
 
+export interface BrowserCredentialContext {
+  current(
+    signal?: AbortSignal,
+  ): Promise<{ origin: string; site: string } | undefined>;
+  fillCredentials(
+    values: { password?: string; username?: string },
+    options: { origin: string; signal?: AbortSignal; submit: boolean },
+  ): Promise<{ filled: ('password' | 'username')[]; submitted: boolean }>;
+  /** Redact secrets from subsequent browser reads in this task. */
+  redact(values: readonly string[]): void;
+}
+
 export interface ToolContext {
   /** Recheck a linked approval immediately before a deferred write. */
   approvalCurrent?(): boolean;
+  browser?: BrowserCredentialContext;
   chat: ChatRef;
   principal: PrincipalRef;
   signal: AbortSignal;
@@ -1151,6 +1165,13 @@ export type Hook<T extends HookName> = (
 
 export type Hooks = { [T in HookName]?: Hook<T> };
 
+export interface WorkspaceToolContext {
+  browser: boolean;
+  options: Readonly<Record<string, unknown>>;
+  warn(step: string, reason: string): void;
+  workspace: string;
+}
+
 export interface PluginDefinition {
   adapters?: Readonly<Record<string, PlatformFactory>>;
   agents?: Readonly<Record<string, AgentFactory>>;
@@ -1158,6 +1179,7 @@ export interface PluginDefinition {
     ctx: CheckContext,
   ): readonly CheckItem[] | Promise<readonly CheckItem[]>;
   configSchema?: JSONSchema;
+  createTools?(ctx: WorkspaceToolContext): Promise<readonly ToolDefinition[]>;
   credentialNames?(entry: PluginInstanceConfig): readonly string[];
   execBackends?: readonly ExecBackend[];
   hooks?: Hooks;
@@ -1179,6 +1201,7 @@ export interface PluginDefinition {
   supportsStagedInstall?: true;
   tools?: readonly ToolDefinition[];
   webhookProviders?: readonly WebhookProvider[];
+  workspaceSetup?: { label: string };
 }
 
 export function definePlugin(plugin: PluginDefinition): PluginDefinition {

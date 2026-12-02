@@ -10,7 +10,7 @@ import type {
 import type { TestContext } from 'node:test';
 
 import { Auth } from '@tsugimori/auth';
-import { loadSettings } from '@tsugimori/config';
+import { loadSettings, parseConfig } from '@tsugimori/config';
 import {
   chatSetupText,
   namedCredentialStore,
@@ -23,7 +23,14 @@ import {
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -32,6 +39,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Logger } from '../src/index.ts';
 
+import bitwarden from '../../../plugins/bitwarden/src/index.ts';
 import { Gateway, GuidedSetup, PluginRegistry } from '../src/index.ts';
 
 const adapterId = 'chat';
@@ -151,9 +159,12 @@ async function fixture(
   t: TestContext,
   registry: PluginRegistry,
   extra: object = {},
+  privateRuntime = false,
 ) {
-  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-guided-'));
-  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-guided-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workspace = privateRuntime ? join(directory, 'ws') : directory;
+  if (privateRuntime) await mkdir(workspace);
   await writeFile(
     join(workspace, 'tsugimori.json'),
     JSON.stringify({
@@ -653,6 +664,116 @@ test('setup offers typed choices when the chat platform has no inline buttons', 
   });
   await until(() => answers[0]);
   assert.deepEqual(answers, ['token']);
+});
+
+test('workspace plugin options are validated using the registered plugin schema', () => {
+  const registry = new PluginRegistry([bitwarden]);
+  const config = (options: unknown) =>
+    JSON.stringify({ plugins: { bitwarden: options } });
+  assert.deepEqual(parseConfig(config({}), registry).plugins, {
+    bitwarden: {},
+  });
+  assert.deepEqual(
+    parseConfig(config({ server: 'https://vault.bitwarden.eu' }), registry)
+      .plugins,
+    { bitwarden: { server: 'https://vault.bitwarden.eu' } },
+  );
+  for (const server of [
+    'http://vault.example.com',
+    'https://',
+    'https://example.com:bad',
+    'https://user:pass@example.com',
+  ])
+    assert.throws(
+      () => parseConfig(config({ server }), registry),
+      /\/plugins\/bitwarden\/server format/,
+    );
+  assert.throws(
+    () => parseConfig(config({ password: 'example' }), registry),
+    /additionalProperties/,
+  );
+  assert.throws(
+    () =>
+      parseConfig(
+        JSON.stringify({ browser: { display: ':0', bitwarden: {} } }),
+        registry,
+      ),
+    /additionalProperties/,
+  );
+});
+
+test('workspace plugin setup saves credentials from the owner DM without recording their values', async (t) => {
+  const platform = fixturePlatform();
+  const registry = new PluginRegistry([
+    platform.plugin,
+    { ...bitwarden, install: async () => undefined },
+  ]);
+  const options = { server: 'https://vault.example.com' };
+  const f = await fixture(
+    t,
+    registry,
+    { plugins: { bitwarden: options } },
+    true,
+  );
+  await platform.receive('dm', '/status', { chatId: 'owner-dm' });
+  await platform.receive('add', '/add bitwarden', group);
+  const values = {
+    client_id: 'example-client-id',
+    client_secret: 'example-client-secret',
+    password: ' example-master-password ',
+  };
+  for (const [name, value] of Object.entries(values)) {
+    const target = name === 'password' ? 'master password' : name;
+    const question = await until(() =>
+      platform.sent.find(
+        ({ text }) =>
+          text.includes(' · Question ') &&
+          text.includes(
+            `Enter the Bitwarden ${name === 'password' ? '' : 'API '}${target}.`,
+          ),
+      ),
+    );
+    assert.equal(question.chatId, 'owner-dm');
+    await platform.receive(name, value, {
+      chatId: 'owner-dm',
+      replyTo: { id: question.messageId },
+      raw: { value },
+    });
+  }
+  await until(() =>
+    platform.sent.find(({ text }) => text === 'Bitwarden credentials saved.'),
+  );
+  assert.deepEqual(platform.removed, Object.keys(values));
+  assert.deepEqual(
+    await namedCredentialStore(f.workspace, 'plugin', 'bitwarden').read(),
+    values,
+  );
+  assert.deepEqual(
+    JSON.parse(
+      await readFile(
+        join(f.workspace, '..', 'runtime', 'plugins', 'bitwarden.json'),
+        'utf8',
+      ),
+    ),
+    values,
+  );
+  assert.deepEqual((await loadSettings(f.workspace, registry)).plugins, {
+    bitwarden: options,
+  });
+  for (const name of Object.keys(values))
+    assert.equal(
+      f.store.getMessage({ adapterId, chatId: 'owner-dm' }, name),
+      undefined,
+    );
+  const publicData = JSON.stringify([
+    platform.sent,
+    f.logs,
+    f.trace.recent,
+    f.store.getSetupRun('["add","plugin","bitwarden"]'),
+    await readFile(join(f.workspace, 'tsugimori.json'), 'utf8'),
+  ]);
+  for (const value of Object.values(values))
+    assert.equal(publicData.includes(value.trim()), false);
 });
 
 test('guided chat setup uses the original topic for progress and consumes secrets only in owner DM', async (t) => {

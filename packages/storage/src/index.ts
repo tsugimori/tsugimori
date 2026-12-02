@@ -228,7 +228,7 @@ export type ApprovalContinuation =
   | { args: unknown; kind: 'tool'; name: string };
 
 export interface SetupRun {
-  category: 'agent' | 'platform' | 'webhook';
+  category: 'agent' | 'platform' | 'plugin' | 'webhook';
   draft: {
     delegated?: boolean;
     entry: PluginInstanceConfig & Record<string, unknown>;

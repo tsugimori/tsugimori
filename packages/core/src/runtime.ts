@@ -369,7 +369,7 @@ export class Runtime {
       ...(await measure('features', () => checks.features(current, registry))),
     );
     const readSecrets = async (
-      category: 'agent' | 'platform' | 'webhook' | 'preview',
+      category: 'agent' | 'platform' | 'webhook' | 'preview' | 'plugin',
       id: string,
     ) => {
       try {
@@ -383,6 +383,9 @@ export class Runtime {
       config.webhooks
         ? readSecrets('webhook', config.webhooks.provider)
         : undefined,
+      ...Object.keys(config.plugins ?? {}).map((id) =>
+        readSecrets('plugin', id),
+      ),
       ...config.agents.map(({ id }) => readSecrets('agent', id)),
       ...config.platforms.map(({ id }) => readSecrets('platform', id)),
     ]);

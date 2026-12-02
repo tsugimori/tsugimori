@@ -245,6 +245,9 @@ importers:
       '@tsugimori/auth':
         specifier: workspace:*
         version: link:../auth
+      '@tsugimori/bitwarden':
+        specifier: workspace:*
+        version: link:../../plugins/bitwarden
       '@tsugimori/config':
         specifier: workspace:*
         version: link:../config
@@ -381,6 +384,12 @@ importers:
         version: link:../../packages/plugin-sdk
 
   plugins/agent-codex:
+    dependencies:
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
+  plugins/bitwarden:
     dependencies:
       '@tsugimori/plugin-sdk':
         specifier: workspace:*

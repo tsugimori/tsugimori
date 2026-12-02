@@ -10,15 +10,31 @@ import { parsePublicWebUrl, resolvePublicWebAddress } from './public-web.ts';
 export const browserPageKind = 'Browser page';
 const maxNetworkBytes = 64 * 1024 * 1024;
 
-export async function routeBrowserRead(route: Route, signal: AbortSignal) {
+export interface CredentialSubmission {
+  origin: string;
+  signal: AbortSignal;
+}
+
+export async function routeBrowserRead(
+  route: Route,
+  signal: AbortSignal,
+  submission?: CredentialSubmission,
+) {
   const request = route.request();
   try {
-    if (request.method() !== 'GET' && request.method() !== 'HEAD') {
+    const url = parsePublicWebUrl(request.url(), browserPageKind);
+    if (
+      request.method() !== 'GET' &&
+      request.method() !== 'HEAD' &&
+      !(request.method() === 'POST' && url.origin === submission?.origin)
+    ) {
       await route.abort();
       return;
     }
-    const url = parsePublicWebUrl(request.url(), browserPageKind);
-    await resolvePublicWebAddress(url, browserPageKind, signal);
+    const requestSignal = submission
+      ? AbortSignal.any([signal, submission.signal])
+      : signal;
+    await resolvePublicWebAddress(url, browserPageKind, requestSignal);
   } catch {
     await route.abort().catch(() => {});
     return;

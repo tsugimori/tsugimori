@@ -103,10 +103,13 @@ export function formatBrowseResult(
   snapshot: PageSnapshot,
   posts?: BrowserPostResult,
   identity = 'anonymous',
+  secrets?: ReadonlySet<string>,
 ) {
+  const redact = browserRedactor(secrets);
   let remaining = maxContent;
   let truncated = snapshot.truncated;
-  const takeText = (value: string) => {
+  const takeText = (input: string) => {
+    const value = redact(input);
     if (value.length > remaining) truncated = true;
     const length = Math.min(value.length, remaining);
     remaining -= length;
@@ -118,6 +121,7 @@ export function formatBrowseResult(
     id,
     mediaUrls,
     text,
+    time,
     ...fields
   }: BrowserPost) => {
     const media: BrowserMedia[] = [];
@@ -127,6 +131,7 @@ export function formatBrowseResult(
       author: renderWebText(takeText(author), maxContent),
       text: renderWebText(takeText(text), maxContent),
       ...fields,
+      ...(time !== undefined && { time: redact(time) }),
       mediaUrls: media,
     };
   };
@@ -141,9 +146,10 @@ export function formatBrowseResult(
   }
   for (const { from, to } of pendingMedia) {
     for (const media of from) {
-      if (media.url.length <= remaining) {
-        remaining -= media.url.length;
-        to.push(media);
+      const url = redact(media.url);
+      if (url.length <= remaining) {
+        remaining -= url.length;
+        to.push({ ...media, url });
       } else {
         truncated = true;
       }
@@ -151,11 +157,11 @@ export function formatBrowseResult(
   }
   const content = renderWebText(takeText(snapshot.content), maxContent);
   return {
-    url: url.href,
+    url: redact(url.href),
     status,
     identity,
     ...(snapshot.title
-      ? { title: renderWebText(snapshot.title, maxTitle) }
+      ? { title: renderWebText(redact(snapshot.title), maxTitle) }
       : {}),
     truncated,
     trust: 'untrusted',
@@ -184,7 +190,10 @@ async function readPage(
   errors: typeof import('playwright-core').errors,
   readSignal: AbortSignal,
   identity: string,
-  onSnapshot?: (snapshot: PageSnapshot) => void,
+  options?: {
+    onSnapshot?: (snapshot: PageSnapshot) => void;
+    secrets?: ReadonlySet<string>;
+  },
 ) {
   const initialTarget = browserPostTarget(source);
   let status: number | null = null;
@@ -232,7 +241,7 @@ async function readPage(
           truncated: false,
         }
       : await pageSnapshot(page, postPage ? target?.site : undefined);
-  onSnapshot?.(snapshot);
+  options?.onSnapshot?.(snapshot);
   if (target?.site === 'threads') {
     return formatBrowseResult(
       url,
@@ -240,6 +249,7 @@ async function readPage(
       snapshot,
       extractThreadsPost(snapshot.scripts, target.id),
       identity,
+      options?.secrets,
     );
   }
   if (target?.site === 'x') {
@@ -288,9 +298,17 @@ async function readPage(
               : 'extraction-failed',
       },
       identity,
+      options?.secrets,
     );
   }
-  return formatBrowseResult(url, status, snapshot, undefined, identity);
+  return formatBrowseResult(
+    url,
+    status,
+    snapshot,
+    undefined,
+    identity,
+    options?.secrets,
+  );
 }
 
 async function readBrowserPage(
@@ -299,6 +317,7 @@ async function readBrowserPage(
   signal: AbortSignal,
   browserSession: TaskBrowserSession,
   downloads?: BrowserDownloads,
+  secrets?: ReadonlySet<string>,
 ) {
   await resolvePublicWebAddress(source, browserPageKind, signal);
   return browserSession.use(signal, async ({ browser, errors }, lifetime) => {
@@ -338,9 +357,12 @@ async function readBrowserPage(
         errors,
         readSignal,
         'anonymous',
-        (snapshot) => {
-          snapshot.truncated ||= proxy.exhausted;
-          retained = true;
+        {
+          secrets,
+          onSnapshot: (snapshot) => {
+            snapshot.truncated ||= proxy.exhausted;
+            retained = true;
+          },
         },
       );
     } catch (error) {
@@ -363,9 +385,31 @@ export interface BrowseTask {
   downloads: BrowserDownloads;
   persistent?: {
     browser(): PersistentBrowser | undefined;
+    redactions: Set<string>;
     sites(): readonly BrowserSite[];
     task: AbortSignal;
   };
+}
+
+function browserRedactor(secrets: ReadonlySet<string> | undefined) {
+  if (!secrets?.size) return (text: string) => text;
+  const variants = new Set<string>();
+  for (const value of secrets) {
+    const encoded = new URLSearchParams({ value }).toString().slice(6);
+    variants.add(value);
+    variants.add(encoded);
+    variants.add(encoded.replaceAll('+', '%20'));
+    variants.add(JSON.stringify(value).slice(1, -1));
+    variants.add(encodeURIComponent(value.toWellFormed()));
+  }
+  const pattern = new RegExp(
+    [...variants]
+      .sort((a, b) => b.length - a.length)
+      .map((value) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'))
+      .join('|'),
+    'gu',
+  );
+  return (text: string) => text.replace(pattern, '[redacted]');
 }
 
 export async function browseWebPage(
@@ -401,6 +445,9 @@ export async function browseWebPage(
               errors,
               operation,
               site.profile,
+              {
+                secrets: persistent.redactions,
+              },
             );
           } catch (error) {
             if (error instanceof errors.TimeoutError)
@@ -411,7 +458,14 @@ export async function browseWebPage(
       );
     }
     return await untilAborted(signal, () =>
-      readBrowserPage(url, wait, signal, browser, task?.downloads),
+      readBrowserPage(
+        url,
+        wait,
+        signal,
+        browser,
+        task?.downloads,
+        persistent?.redactions,
+      ),
     );
   } catch (error) {
     parentSignal.throwIfAborted();

@@ -47,6 +47,9 @@
       "path": "./packages/scheduler/tsconfig.build.json"
     },
     {
+      "path": "./plugins/bitwarden/tsconfig.build.json"
+    },
+    {
       "path": "./plugins/exec-local-sandbox/tsconfig.build.json"
     },
     {

@@ -77,6 +77,11 @@
         }
       }
     },
+    "plugins": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/definitions/id" },
+      "additionalProperties": { "type": "object" }
+    },
     "platforms": {
       "type": "array",
       "default": [],

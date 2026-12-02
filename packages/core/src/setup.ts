@@ -214,12 +214,18 @@ export class GuidedSetup {
     const { category, kind } =
       mode === 'login' ? loginTarget(config, request.id, locale) : request;
     const webhook = category === 'webhook';
-    if (webhook) {
-      if (io.delegated) throw new SetupError(m.ownerStep);
-      id = 'webhooks';
-    }
+    const singleton = category === 'plugin';
+    if ((webhook || singleton) && io.delegated)
+      throw new SetupError(m.ownerStep);
+    if (webhook) id = 'webhooks';
+    if (singleton) id = kind;
     const provider = webhook ? webhooks?.provider(kind) : undefined;
-    const plugin = webhook ? undefined : registry.forInstance(category, kind);
+    const plugin =
+      category === 'plugin'
+        ? registry.workspacePlugins.find(({ name }) => name === kind)
+        : category === 'webhook'
+          ? undefined
+          : registry.forInstance(category, kind);
     const steps = (provider?.setupSteps ?? plugin?.setupSteps ?? []).filter(
       (step) => mode === 'add' || step.id === 'login' || step.runOnLogin,
     );
@@ -370,7 +376,11 @@ export class GuidedSetup {
       throw new SetupError(m.configuredId);
     const now = Date.now();
     const lease = randomUUID();
-    const entry = { ...(existing ?? { id, kind, enabled: true }) };
+    const initialOptions = singleton ? config.plugins?.[kind] : undefined;
+    const entry = {
+      ...(existing ?? { id, kind, enabled: true }),
+      ...(singleton ? { options: initialOptions ?? {} } : {}),
+    };
     const draft = {
       entry,
       delegated: io.delegated || undefined,
@@ -421,11 +431,13 @@ export class GuidedSetup {
       ReturnType<ReturnType<typeof namedCredentialStore>['stage']> | undefined;
     const rollback: (() => Promise<void>)[] = [];
     const activation =
-      mode === 'login' && category !== 'webhook' ? { category, id } : undefined;
+      mode === 'login' && (category === 'agent' || category === 'platform')
+        ? { category, id }
+        : undefined;
     let activating = false;
     let saved = false;
     // Staged logins are process-local. Each new attempt starts with the live entry.
-    if (mode === 'login' || io.delegated) {
+    if (mode === 'login' || singleton || io.delegated) {
       run.step = 0;
       run.draft = structuredClone(draft);
     }
@@ -445,15 +457,17 @@ export class GuidedSetup {
     heartbeat.unref();
     const authorizeSave = async () => {
       authorize(signal);
-      if (mode !== 'login' && !io.delegated) return;
+      if (mode !== 'login' && !io.delegated && !singleton) return;
       const config = await loadSettings(workspace, registry);
       authorize(signal);
       if (
         (mode === 'login' &&
           loginTarget(config, id, locale).category !== category) ||
         !isDeepStrictEqual(
-          entries(config, category).find((entry) => entry.id === id),
-          existing,
+          singleton
+            ? config.plugins?.[kind]
+            : entries(config, category).find((entry) => entry.id === id),
+          singleton ? initialOptions : existing,
         )
       )
         throw new SetupError(m.changedConfig);
@@ -776,7 +790,23 @@ export class GuidedSetup {
         installation = undefined;
       }
       let ownedPlatform = false;
-      if (
+      if (singleton) {
+        const options = run.draft.entry.options ?? {};
+        await updateSettings(workspace, registry, (current) => {
+          authorize(signal);
+          if (!isDeepStrictEqual(current.plugins?.[kind], initialOptions))
+            throw new SetupError(m.changedConfig);
+          current.plugins = { ...current.plugins, [kind]: options };
+        });
+        rollback.push(() =>
+          updateSettings(workspace, registry, (current) => {
+            const plugins = current.plugins;
+            if (!plugins || !isDeepStrictEqual(plugins[kind], options)) return;
+            if (initialOptions) plugins[kind] = initialOptions;
+            else delete plugins[kind];
+          }),
+        );
+      } else if (
         mode === 'add' ||
         !isDeepStrictEqual(existing, run.draft.entry) ||
         run.draft.ownerId !== undefined

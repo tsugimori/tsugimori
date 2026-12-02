@@ -4,6 +4,7 @@ import type { SetupDependencies, SetupRequest } from '@tsugimori/core';
 import claude from '@tsugimori/agent-claude-sdk';
 import codex from '@tsugimori/agent-codex';
 import { Auth, pairingCodeHours } from '@tsugimori/auth';
+import bitwarden from '@tsugimori/bitwarden';
 import {
   ConfigError,
   configFilename,
@@ -46,7 +47,7 @@ import {
 import { doctorText, runSetup, terminalIO } from './setup.ts';
 
 const usage =
-  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | setup [dir] [--yes] [--upgrade] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes]';
+  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | setup [dir] [--yes] [--upgrade] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes]';
 
 class UsageError extends Error {}
 
@@ -59,6 +60,7 @@ export function defaultRegistry() {
     claude,
     sandbox,
     tunnel,
+    bitwarden,
   ]);
 }
 
@@ -165,7 +167,13 @@ export async function main(
                 ? parsed.values.id
                 : undefined,
           }
-        : undefined;
+        : !login &&
+            category &&
+            parsed.positionals.length === 1 &&
+            parsed.values.id === undefined &&
+            registry.workspacePlugins.some(({ name }) => name === category)
+          ? { mode: 'add', category: 'plugin', kind: category }
+          : undefined;
     if (!request) throw new UsageError(usage);
     const workspace = resolve(
       typeof parsed.values.dir === 'string' ? parsed.values.dir : '.',
@@ -200,7 +208,11 @@ export async function main(
       console.log(
         plainSetupText(
           [
-            `Saved ${result.id}. A running gateway will attach it after reloading the workspace.`,
+            result.category === 'plugin'
+              ? result.summary
+                ? undefined
+                : `Saved ${result.id}.`
+              : `Saved ${result.id}. A running gateway will attach it after reloading the workspace.`,
             result.summary,
           ]
             .filter(Boolean)
