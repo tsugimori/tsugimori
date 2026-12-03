@@ -249,6 +249,7 @@ export class ClaudeAgent implements AgentConnector {
   readonly #workspace?: string;
   readonly #active = new Set<AbortController>();
   #lifecycle = new AbortController();
+  #started = false;
   readonly #sessionTails = new Map<string, Promise<void>>();
   readonly #compactions = new Map<string, Promise<AgentCompactResult>>();
   readonly #contextWindows = new Map<string, number>();
@@ -295,15 +296,7 @@ export class ClaudeAgent implements AgentConnector {
   }
 
   async listModels(): Promise<readonly string[]> {
-    const pending = (this.#modelFetch ??= this.#fetchModels()
-      .then((models) => (this.#models = models))
-      .catch((error: unknown) => {
-        console.warn('Claude Agent SDK could not list models');
-        throw error;
-      })
-      .finally(() => {
-        this.#modelFetch = undefined;
-      }));
+    const pending = this.#refreshModels();
     const cached = this.#models;
     if (!cached) return pending;
 
@@ -318,6 +311,18 @@ export class ClaudeAgent implements AgentConnector {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  #refreshModels() {
+    return (this.#modelFetch ??= this.#fetchModels()
+      .then((models) => (this.#models = models))
+      .catch((error: unknown) => {
+        console.warn('Claude Agent SDK could not list models');
+        throw error;
+      })
+      .finally(() => {
+        this.#modelFetch = undefined;
+      }));
   }
 
   async #fetchModels() {
@@ -453,7 +458,13 @@ export class ClaudeAgent implements AgentConnector {
   }
 
   async start() {
-    if (this.#lifecycle.signal.aborted) this.#lifecycle = new AbortController();
+    if (this.#lifecycle.signal.aborted) {
+      this.#lifecycle = new AbortController();
+      this.#started = false;
+    }
+    if (this.#started) return;
+    this.#started = true;
+    void this.#refreshModels().catch(() => {});
   }
 
   async stop() {

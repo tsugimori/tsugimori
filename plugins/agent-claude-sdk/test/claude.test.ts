@@ -55,7 +55,7 @@ function turnAgent(
         Object.assign(query(input), {
           close() {},
           async supportedModels() {
-            throw new Error('Unexpected model discovery in a turn test');
+            return [];
           },
         }),
     },

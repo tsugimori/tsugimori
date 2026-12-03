@@ -71,7 +71,7 @@ test('Claude reads model values in SDK order using an empty streaming prompt', a
   assert.equal(agent.economyModel(), 'haiku');
 });
 
-test('Claude returns cached models at the deadline and refreshes them in the background', async (t) => {
+test('Claude warms the model cache once at startup and refreshes it in the background', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const warn = t.mock.method(console, 'warn', () => {});
   const slow = Promise.withResolvers<ModelInfo[]>();
@@ -85,7 +85,13 @@ test('Claude returns cached models at the deadline and refreshes them in the bac
   const query = t.mock.fn(modelQuery(() => replies.shift()!));
   const agent = new ClaudeAgent({ query }, 'claude', null);
 
-  assert.deepEqual(await agent.listModels(), ['sonnet']);
+  await agent.start();
+  await setImmediate();
+  assert.equal(query.mock.callCount(), 1);
+  await agent.start();
+  await setImmediate();
+  assert.equal(query.mock.callCount(), 1);
+
   const cached = agent.listModels();
   t.mock.timers.tick(1_500);
   assert.deepEqual(await cached, ['sonnet']);
@@ -103,11 +109,15 @@ test('Claude returns cached models at the deadline and refreshes them in the bac
   assert.deepEqual(await agent.listModels(), ['opus']);
 });
 
-test('Claude callers with an empty cache keep waiting and share one SDK request', async (t) => {
+test('Claude starts without waiting for models and callers share the warm-up request', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const slow = Promise.withResolvers<ModelInfo[]>();
   const query = t.mock.fn(modelQuery(() => slow.promise));
   const agent = new ClaudeAgent({ query }, 'claude', null);
+  await agent.start();
+  await setImmediate();
+  assert.equal(query.mock.callCount(), 1);
+
   const first = agent.listModels();
   const second = agent.listModels();
 
@@ -120,6 +130,40 @@ test('Claude callers with an empty cache keep waiting and share one SDK request'
   );
   slow.resolve(models('fable'));
   assert.deepEqual(await Promise.all([first, second]), [['fable'], ['fable']]);
+});
+
+test('Claude logs a model warm-up failure without rejecting startup', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const query = modelQuery(async () => {
+    throw new Error('Sensitive SDK diagnostic');
+  });
+  const agent = new ClaudeAgent({ query }, 'claude', null);
+
+  await agent.start();
+  await setImmediate();
+  assert.deepEqual(
+    warn.mock.calls.map(({ arguments: args }) => args),
+    [['Claude Agent SDK could not list models']],
+  );
+});
+
+test('Claude stop closes the model warm-up query and waits for it', async (t) => {
+  const slow = Promise.withResolvers<ModelInfo[]>();
+  const close = t.mock.fn();
+  const query = modelQuery(() => slow.promise, close);
+  const agent = new ClaudeAgent({ query }, 'claude', null);
+  await agent.start();
+  await setImmediate();
+
+  const stopped = agent.stop();
+  assert.equal(close.mock.callCount(), 1);
+  await setImmediate();
+  assert.equal(
+    await Promise.race([stopped, Promise.resolve('pending')]),
+    'pending',
+  );
+  slow.resolve(models('fable'));
+  await stopped;
 });
 
 for (const cached of [false, true]) {

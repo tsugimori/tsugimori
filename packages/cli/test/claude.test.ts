@@ -33,7 +33,7 @@ function turnQuery(
     Object.assign(events(input), {
       close() {},
       async supportedModels() {
-        throw new Error('Unexpected model discovery in a turn test');
+        return [];
       },
     });
 }
