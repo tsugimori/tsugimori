@@ -1,12 +1,12 @@
 import type { Browser, BrowserServer } from 'playwright-core';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { startEgressProxy } from '@tsugimori/egress';
+import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 
-import { untilAborted } from './abort.ts';
-import { startBrowserProxy } from './public-egress-proxy.ts';
+import { browserPageKind } from './browser-network.ts';
 
 const maxBrowsers = 2;
 const browserLifetimeMs = 10 * 60_000;
@@ -61,7 +61,7 @@ interface RunningBrowser {
 
 async function launchBrowser(signal: AbortSignal): Promise<RunningBrowser> {
   const { chromium, errors } = await untilAborted(signal, loadBrowserRuntime);
-  const proxy = await startBrowserProxy(signal);
+  const proxy = await startEgressProxy(signal, { kind: browserPageKind });
   let server: BrowserServer | undefined;
   let killed: Promise<void> | undefined;
   const stop = () => {

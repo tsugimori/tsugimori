@@ -90,7 +90,7 @@ async function negotiateSocks5(socket: Socket, host: string, port: number) {
   await readExactly(socket, addressLength + 2);
 }
 
-export function connectBrowserSocks5(
+export function connectSocks5(
   endpoint: TcpNetConnectOpts,
   addresses: readonly [string, ...string[]],
   port: number,

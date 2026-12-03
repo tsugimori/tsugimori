@@ -4,11 +4,10 @@ import type { Server } from 'node:http';
 import {
   defaultWebhookListen,
   parseWebhookListen,
+  untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-
-import { untilAborted } from './abort.ts';
 
 export const probePath = '/.well-known/tsugimori/probe/';
 const nonceTtlMs = 60_000;

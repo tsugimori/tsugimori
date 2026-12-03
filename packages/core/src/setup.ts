@@ -26,6 +26,7 @@ import {
   platformHomes,
   previewHomes,
   SetupError,
+  untilAborted,
   webhookHomes,
 } from '@tsugimori/plugin-sdk';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -36,7 +37,6 @@ import { isDeepStrictEqual } from 'node:util';
 import type { PluginRegistry } from './registry.ts';
 import type { Webhooks } from './webhooks.ts';
 
-import { untilAborted } from './abort.ts';
 import { EnvironmentChecks, failureText, listenerConflicts } from './checks.ts';
 import { systemMessages } from './system-messages.ts';
 

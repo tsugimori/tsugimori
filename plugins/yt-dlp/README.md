@@ -22,7 +22,8 @@ before publishing it under `runtime/yt-dlp/<version>/`. It retains the two
 newest installed versions. Managed binaries support Linux and macOS on x64 and
 arm64. The plugin uses the gateway's Node executable and host ffmpeg. [Official yt-dlp assets](https://github.com/yt-dlp/yt-dlp#release-files)
 
-Each extraction uses the gateway's public-web proxy. For a site in
+Each extraction uses the gateway's guarded proxy, which looks up the current
+route for each destination through the `web.routes` service. For a site in
 `browser.sites`, the gateway exports that site's cookies to a private temporary
 file for the extraction and removes it afterward.
 

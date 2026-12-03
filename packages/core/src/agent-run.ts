@@ -21,6 +21,7 @@ import {
   finalAgentText,
   renderContextLine,
   renderStableInstructions,
+  untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { Ajv } from 'ajv';
 import { createHash } from 'node:crypto';
@@ -29,7 +30,6 @@ import type { HookRunner, Logger } from './hooks.ts';
 import type { TaskRecorder } from './task-recorder.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
 
-import { untilAborted } from './abort.ts';
 import { describeStickerError, describeTaskError } from './errors.ts';
 
 interface AgentRunDependencies {

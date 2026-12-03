@@ -1,5 +1,6 @@
 import type { ChatRef } from '@tsugimori/plugin-sdk';
 
+import { coversSandboxDomain, sandboxDomains } from '@tsugimori/egress';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import {
   closeSync,
@@ -9,44 +10,10 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { domainToASCII } from 'node:url';
 
-import { matchesBrowserDomain } from './browser-network.ts';
 import { writeProtectedWorkspaceFile } from './workspace-files.ts';
 
 export const sandboxEgressFilename = 'sandbox-egress.json';
-
-export function normalizeSandboxDomain(value: string) {
-  const wildcard = value.startsWith('*.');
-  const name = wildcard ? value.slice(2) : value;
-  const host = /^[\p{L}\p{M}\p{N}.-]+$/u.test(name)
-    ? domainToASCII(name).replace(/\.$/u, '')
-    : '';
-  if (
-    host.length > 253 ||
-    !/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/u.test(
-      host,
-    ) ||
-    /^\d+$/.test(host.slice(host.lastIndexOf('.') + 1))
-  )
-    throw new ToolFailure(
-      'Expected a hostname or a domain wildcard such as example.com or *.example.com',
-    );
-  return wildcard ? '*.' + host : host;
-}
-
-export function sandboxDomains(values: readonly string[]) {
-  return [...new Set(values.map(normalizeSandboxDomain))];
-}
-
-export function coversSandboxDomain(allowed: string, requested: string) {
-  if (allowed.startsWith('*.'))
-    return matchesBrowserDomain(
-      requested.startsWith('*.') ? requested.slice(2) : requested,
-      allowed.slice(2),
-    );
-  return allowed === requested.replace(/\.$/u, '');
-}
 
 interface EgressConfig {
   chats: (ChatRef & { domains: string[] })[];

@@ -1,4 +1,3 @@
-import type { BrowserSite } from '@tsugimori/config';
 import type {
   Page,
   Request,
@@ -7,58 +6,33 @@ import type {
   WebSocketRoute,
 } from 'playwright-core';
 
-import { BrowserRouteUnavailable } from './browser-route-tunnel.ts';
 import {
-  browserPageKind,
+  parsePublicWebUrl,
+  resolvePublicWebAddresses,
+  RouteUnavailable,
   unavailableRouteHeader,
-} from './public-egress-proxy.ts';
-import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
+} from '@tsugimori/egress';
 
-export { browserPageKind };
-
-export function matchesBrowserDomain(hostname: string, domain: string) {
-  const host = hostname.replace(/\.$/u, '');
-  return host === domain || host.endsWith(`.${domain}`);
-}
-
-export function browserSiteFor(url: URL, sites: readonly BrowserSite[]) {
-  return browserSiteForHostname(url.hostname, sites);
-}
-
-export function browserSiteForHostname(
-  hostname: string,
-  sites: readonly BrowserSite[],
-) {
-  let match: BrowserSite | undefined;
-  for (const site of sites) {
-    if (
-      (!match || site.match.length > match.match.length) &&
-      matchesBrowserDomain(hostname, site.match)
-    )
-      match = site;
-  }
-  return match;
-}
+export const browserPageKind = 'Browser page';
 
 export async function withBrowserRouteFailures<T>(
   page: Page,
   routeName: (hostname: string) => string,
   run: (checkRoute: () => void) => Promise<T>,
 ) {
-  let failure: BrowserRouteUnavailable | undefined;
+  let failure: RouteUnavailable | undefined;
   const failed = (request: Request) => {
     if (request.failure()?.errorText !== 'net::ERR_TUNNEL_CONNECTION_FAILED')
       return;
     const url = URL.parse(request.url());
     const route = url && routeName(url.hostname);
-    if (route && route !== 'direct')
-      failure ??= new BrowserRouteUnavailable(route);
+    if (route && route !== 'direct') failure ??= new RouteUnavailable(route);
   };
   const response = (response: Response) => {
     if (response.status() !== 502 || !response.url().startsWith('http:'))
       return;
     const route = response.headers()[unavailableRouteHeader];
-    if (route) failure ??= new BrowserRouteUnavailable(route);
+    if (route) failure ??= new RouteUnavailable(route);
   };
   const check = () => {
     if (failure) throw failure;

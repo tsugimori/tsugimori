@@ -1,3 +1,5 @@
+import type { PublicWebNetwork } from '@tsugimori/egress';
+
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,11 +7,9 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
-import type { PublicWebNetwork } from '../src/public-web.ts';
-
+import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { removeTemporaryFiles } from '../src/download-file.ts';
 import { maxDownloadBytes, webDownloadTool } from '../src/web-download.ts';
-import { connectWebSocket } from './fixtures/public-web.ts';
 
 const context = {
   chat: { adapterId: 'fake', chatId: 'one' },

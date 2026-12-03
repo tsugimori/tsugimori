@@ -1,7 +1,7 @@
 import type { PlatformAdapter } from '@tsugimori/plugin-sdk';
 import type { Tracer } from '@tsugimori/trace';
 
-import { untilAborted } from './abort.ts';
+import { untilAborted } from '@tsugimori/plugin-sdk';
 
 export async function pairingContact(trace: Tracer, adapter?: PlatformAdapter) {
   const getLink = adapter?.contactLink;

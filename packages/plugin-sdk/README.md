@@ -58,6 +58,12 @@ before offering its tools. Handle an unavailable service before doing work.
 For example, Bitwarden resolves `browser.credentials` when a login or signup
 tool runs.
 
+Web tools can resolve `web.routes` to use the gateway's configured egress.
+Call `resolve(hostname)` to select the current route for each connection
+through `@tsugimori/egress`. An undefined result selects direct egress.
+Use `onRefresh(proxy.refreshRoutes)` to refresh an active proxy when routes
+change, and call the returned unsubscribe function when the proxy closes.
+
 ## Tool metadata and approvals
 
 - `readOnly: true` marks tools that can run without precluding an automatic

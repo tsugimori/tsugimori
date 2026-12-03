@@ -10,10 +10,10 @@ import type {
   WebSocketRoute,
 } from 'playwright-core';
 
+import { siteFor } from '@tsugimori/egress';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 
 import {
-  browserSiteFor,
   parseBrowserSocketUrl,
   routeBrowserRead,
   routeBrowserSocket,
@@ -190,7 +190,7 @@ export class BrowserEgress {
   }
 
   #refuseNavigation(page: Page, url: URL, tab: BrowserEgressTab) {
-    if (browserSiteFor(url, tab.sites())) return false;
+    if (siteFor(url, tab.sites())) return false;
     const blocked = this.#blockedNavigations.get(page);
     if (blocked) blocked.hostname ??= this.#redact(url.hostname);
     return true;
@@ -302,7 +302,7 @@ export class BrowserEgress {
     if (this.#ownerAccess()) return;
     const source = page && this.#pages.get(page);
     for (const tab of source ? [source] : this.#pages.values()) {
-      const site = browserSiteFor(url, tab.sites())?.match;
+      const site = siteFor(url, tab.sites())?.match;
       for (const secret of tab.secrets) {
         if (
           secret.site === site ||
@@ -346,7 +346,7 @@ export class BrowserEgress {
       destination: this.#redact(url.host + url.pathname),
       flag: blocked
         ? 'red'
-        : browserSiteFor(url, sites) || origin?.host === url.host
+        : siteFor(url, sites) || origin?.host === url.host
           ? 'none'
           : 'yellow',
       method,

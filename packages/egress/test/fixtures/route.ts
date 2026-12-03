@@ -44,7 +44,7 @@ const script = `
   }).listen(Number(port), '127.0.0.1');
 `;
 
-export async function fakeBrowserRoute(t: TestContext) {
+export async function fakeRoute(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-route-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const records = join(directory, 'records');

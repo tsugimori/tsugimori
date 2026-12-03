@@ -1,5 +1,10 @@
 import type { BrowserSite } from '@tsugimori/config';
-import type { ToolDefinition } from '@tsugimori/plugin-sdk';
+import type { RouteTunnels } from '@tsugimori/egress';
+import type {
+  ToolDefinition,
+  WebRoute,
+  WebRouteResolver,
+} from '@tsugimori/plugin-sdk';
 import type {
   BrowserContext,
   ElementHandle,
@@ -7,7 +12,18 @@ import type {
   Response,
 } from 'playwright-core';
 
-import { ToolFailure, webBrowseToolName } from '@tsugimori/plugin-sdk';
+import {
+  parsePublicWebUrl,
+  resolvePublicWebAddresses,
+  RouteUnavailable,
+  siteFor,
+  startEgressProxy,
+} from '@tsugimori/egress';
+import {
+  ToolFailure,
+  untilAborted,
+  webBrowseToolName,
+} from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { BrowserControlListing } from './browser-controls.ts';
@@ -18,11 +34,6 @@ import type {
   BrowserPostResult,
 } from './browser-posts.ts';
 import type {
-  BrowserRoute,
-  BrowserRouteResolver,
-  BrowserRouteTunnels,
-} from './browser-route-tunnel.ts';
-import type {
   BrowserScreenshot,
   BrowserScreenshotTarget,
   ScreenshotRequest,
@@ -31,7 +42,6 @@ import type {
 import type { PersistentBrowser } from './persistent-browser.ts';
 import type { PageSourceSearch } from './web-page-source.ts';
 
-import { untilAborted } from './abort.ts';
 import {
   browserControlListingProperties,
   emptyBrowserControls,
@@ -42,7 +52,6 @@ import {
 import { browserSecretVariants } from './browser-egress.ts';
 import {
   browserPageKind,
-  browserSiteFor,
   routeBrowserRead,
   routeBrowserSocket,
   withBrowserRouteFailures,
@@ -56,7 +65,6 @@ import {
   readSyndicatedXPost,
 } from './browser-posts.ts';
 import { anonymousBrowserProfile } from './browser-profile.ts';
-import { BrowserRouteUnavailable } from './browser-route-tunnel.ts';
 import {
   browserScreenshotSchema,
   captureBrowserScreenshot,
@@ -68,8 +76,6 @@ import {
   BrowserOwnerBusy,
   CurrentBrowserTabUnavailable,
 } from './persistent-browser.ts';
-import { startBrowserProxy } from './public-egress-proxy.ts';
-import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
 import {
   escapeRegExp,
   inspectPageSource,
@@ -330,7 +336,7 @@ async function readPage(
     navigationTimeout?: number;
     onSnapshot?: (snapshot: PageSnapshot) => void;
     redactTask?: (text: string) => string;
-    resolveRoute?: BrowserRouteResolver;
+    resolveRoute?: WebRouteResolver;
     search?: PageSourceSearch;
     secrets?: ReadonlySet<string>;
   },
@@ -500,7 +506,7 @@ async function readBrowserPage(
   }: {
     downloads?: BrowserDownloads;
     redactTask?: (text: string) => string;
-    route?: BrowserRoute;
+    route?: WebRoute;
     screenshot?: BrowserScreenshotTarget;
     search?: PageSourceSearch;
     secrets?: ReadonlySet<string>;
@@ -511,7 +517,10 @@ async function readBrowserPage(
     const readSignal = AbortSignal.any([signal, lifetime]);
     const controller = new AbortController();
     const pageSignal = AbortSignal.any([lifetime, controller.signal]);
-    const proxy = await startBrowserProxy(pageSignal, false, () => route);
+    const proxy = await startEgressProxy(pageSignal, {
+      kind: browserPageKind,
+      resolveRoute: () => route,
+    });
     let context: BrowserContext | undefined;
     let closing: Promise<void> | undefined;
     let retained = false;
@@ -645,7 +654,7 @@ type BrowseResult = ReturnType<typeof formatBrowseResult> & {
 
 interface BrowseRouteOptions {
   route?: string;
-  routes?: BrowserRouteTunnels;
+  routes?: RouteTunnels;
   taskId?: string;
 }
 
@@ -672,7 +681,7 @@ export async function browseWebPage(
   let screenshotHandle: ElementHandle<Element> | undefined;
   try {
     const persistent = task?.persistent;
-    const site = persistent && url && browserSiteFor(url, persistent.sites());
+    const site = persistent && url && siteFor(url, persistent.sites());
     if (persistent && (site || !url)) {
       const profile = persistent.browser();
       if (!profile) throw new ToolFailure('Headed Chromium is unavailable');
@@ -744,7 +753,7 @@ export async function browseWebPage(
             ));
           const currentUrl = URL.parse(page.url());
           const controls =
-            currentUrl && browserSiteFor(currentUrl, persistent.sites())
+            currentUrl && siteFor(currentUrl, persistent.sites())
               ? await readBrowserControls(
                   page,
                   currentUrl.origin,
@@ -798,9 +807,7 @@ export async function browseWebPage(
             )
               return;
             const current = URL.parse(page.url());
-            return current
-              ? browserSiteFor(current, persistent.sites())
-              : undefined;
+            return current ? siteFor(current, persistent.sites()) : undefined;
           },
           persistent.sites,
         );
@@ -823,7 +830,7 @@ export async function browseWebPage(
   } catch (error) {
     parentSignal.throwIfAborted();
     if (error instanceof BrowserOwnerBusy) throw error;
-    if (error instanceof BrowserRouteUnavailable) throw error;
+    if (error instanceof RouteUnavailable) throw error;
     if (signal.aborted) throw new ToolFailure('Browser page timed out');
     if (error instanceof ToolFailure) throw error;
     if (
@@ -842,7 +849,7 @@ export function webBrowseTool(
   workdir: ScreenshotWorkdir,
   task?: BrowseTask,
   handoff?: Pick<ToolDefinition, 'available' | 'name'>,
-  routes?: BrowserRouteTunnels,
+  routes?: RouteTunnels,
 ): ToolDefinition {
   const routeNames = routes?.names() ?? [];
   return {

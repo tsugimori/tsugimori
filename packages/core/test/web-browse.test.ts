@@ -1,3 +1,8 @@
+import {
+  resolvePublicWebAddresses,
+  RouteTunnels,
+  startEgressProxy,
+} from '@tsugimori/egress';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -12,26 +17,23 @@ import { chromium, errors } from 'playwright-core';
 
 import type { Logger } from '../src/index.ts';
 
+import { fakeRoute } from '../../egress/test/fixtures/route.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import {
   browserPostTarget,
   extractEmbeddedXPosts,
   extractThreadsPost,
 } from '../src/browser-posts.ts';
-import { BrowserRouteTunnels } from '../src/browser-route-tunnel.ts';
 import {
   browserStartupWarning,
   TaskBrowserSession,
 } from '../src/browser-session.ts';
 import { Gateway } from '../src/index.ts';
-import { startBrowserProxy } from '../src/public-egress-proxy.ts';
-import { resolvePublicWebAddresses } from '../src/public-web.ts';
 import {
   browseWebPage,
   formatBrowseResult,
   webBrowseTool,
 } from '../src/web-browse.ts';
-import { fakeBrowserRoute } from './fixtures/browser-route.ts';
 
 const threadsUrl = new URL('https://www.threads.com/@author/post/target');
 const snapshot = {
@@ -386,7 +388,7 @@ test('web.browse rejects local and non-HTTP URLs before launching Chromium', asy
 
 test('the browser proxy refuses unchecked HTTP requests and HTTPS tunnels', async (t) => {
   const signal = new AbortController().signal;
-  const proxy = await startBrowserProxy(signal);
+  const proxy = await startEgressProxy(signal, { kind: 'Browser page' });
   t.after(() => proxy.close());
   const { hostname, port } = new URL(proxy.url);
   for (const line of [
@@ -419,8 +421,8 @@ test(
   async (t) => {
     const warning = await browserStartupWarning();
     if (warning) return t.skip(warning);
-    const fake = await fakeBrowserRoute(t);
-    const routes = new BrowserRouteTunnels(() => {});
+    const fake = await fakeRoute(t);
+    const routes = new RouteTunnels(() => {});
     t.after(() => routes.close());
     const { schema } = webBrowseTool(
       async () => assert.fail(),

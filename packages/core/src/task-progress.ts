@@ -4,13 +4,12 @@ import type {
   PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
 
-import { outboundRetryAfterMs } from '@tsugimori/plugin-sdk';
+import { outboundRetryAfterMs, untilAborted } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
 
-import { untilAborted } from './abort.ts';
 import { progressEditIntervalMs } from './outbound-rate.ts';
 import { conversationId } from './outbound.ts';
 

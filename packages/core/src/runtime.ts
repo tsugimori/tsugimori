@@ -16,6 +16,7 @@ import { ConfigError, parseConfig } from '@tsugimori/config';
 import {
   namedCredentialStore,
   PlatformStartError,
+  untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
 import { join, resolve } from 'node:path';
@@ -26,7 +27,6 @@ import type { CheckReport, EnvironmentChecks } from './checks.ts';
 import type { Logger } from './hooks.ts';
 import type { PluginRegistry } from './registry.ts';
 
-import { untilAborted } from './abort.ts';
 import { failureText } from './checks.ts';
 import { describeError } from './errors.ts';
 import { contributesTools, pluginEnabled } from './registry.ts';

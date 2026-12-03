@@ -1,4 +1,5 @@
 import type { BrowserSite } from '@tsugimori/config';
+import type { TcpEgressProxy } from '@tsugimori/egress';
 import type { BrowserEgressAudit, ToolContext } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 import type {
@@ -10,6 +11,7 @@ import type {
 } from 'playwright-core';
 
 import { parseConfig } from '@tsugimori/config';
+import { RouteTunnels, startEgressProxy } from '@tsugimori/egress';
 import { splitToolResult, ToolFailure } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
@@ -36,10 +38,12 @@ import { chromium, errors } from 'playwright-core';
 
 import type { PageSourceResult } from '../src/web-page-source.ts';
 
+import {
+  browserProxyRequest,
+  fakeRoute,
+} from '../../egress/test/fixtures/route.ts';
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
-import { browserSiteFor } from '../src/browser-network.ts';
-import { BrowserRouteTunnels } from '../src/browser-route-tunnel.ts';
 import {
   browserStartupWarning,
   TaskBrowserSession,
@@ -48,16 +52,11 @@ import {
   BrowserOwnerBusy,
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
-import { startBrowserProxy } from '../src/public-egress-proxy.ts';
 import { TaskRecorder } from '../src/task-recorder.ts';
 import { ToolDetails } from '../src/tool-details.ts';
 import { consequentialBrowserControl, webActTool } from '../src/web-act.ts';
 import { browseWebPage, webBrowseTool } from '../src/web-browse.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
-import {
-  browserProxyRequest,
-  fakeBrowserRoute,
-} from './fixtures/browser-route.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
 const otherSite = { match: 'x.com', profile: 'main' };
@@ -449,14 +448,19 @@ async function fakeProfile(
   });
   let launches = 0;
   let ownerAccess: () => boolean = () => false;
-  let proxy: Awaited<ReturnType<typeof startBrowserProxy>> | undefined;
+  let proxy: TcpEgressProxy | undefined;
   const browser = new PersistentBrowser(
     directory,
     ':99',
     async (_directory, _display, signal, access, resolveRoute) => {
       ownerAccess = access;
       launches++;
-      if (routing) proxy = await startBrowserProxy(signal, true, resolveRoute);
+      if (routing)
+        proxy = await startEgressProxy(signal, {
+          kind: 'Browser page',
+          shared: true,
+          resolveRoute,
+        });
       return {
         context: context as unknown as BrowserContext,
         proxy,
@@ -570,35 +574,19 @@ function fakeBrowserDns(t: TestContext) {
   });
 }
 
-test('browser sites match DNS labels and prefer the most specific domain', () => {
-  const specific = { ...serialSite, match: 'help.threads.com' };
-  const sites = [serialSite, specific];
-  for (const host of ['threads.com', 'www.threads.com.', 'WWW.THREADS.COM'])
-    assert.equal(
-      browserSiteFor(new URL(`https://${host}/`), sites),
-      serialSite,
-    );
-  assert.equal(
-    browserSiteFor(new URL('https://docs.help.threads.com/'), sites),
-    specific,
-  );
-  for (const host of ['notthreads.com', 'threads.com.example.org'])
-    assert.equal(browserSiteFor(new URL(`https://${host}/`), sites), undefined);
-});
-
 test(
   'persistent browsing routes only matching sites, supports defaults and direct overrides, and audits the selected route',
   { timeout: 6_000 },
   async (t) => {
     fakeBrowserDns(t);
-    const fake = await fakeBrowserRoute(t);
+    const fake = await fakeRoute(t);
     const events: {
       event: string;
       route?: string;
       site?: string;
       taskId?: string;
     }[] = [];
-    const routes = new BrowserRouteTunnels(({ event, route, site, taskId }) =>
+    const routes = new RouteTunnels(({ event, route, site, taskId }) =>
       events.push({ event, route, site, taskId }),
     );
     t.after(() => routes.close());

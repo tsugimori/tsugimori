@@ -17,6 +17,7 @@
     "@tsugimori/auth": "workspace:*",
     "@tsugimori/config": "workspace:*",
     "@tsugimori/context": "workspace:*",
+    "@tsugimori/egress": "workspace:*",
     "@tsugimori/launcher": "workspace:*",
     "@tsugimori/plugin-sdk": "workspace:*",
     "@tsugimori/scheduler": "workspace:*",

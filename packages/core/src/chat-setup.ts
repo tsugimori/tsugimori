@@ -14,6 +14,7 @@ import {
   plainSetupText,
   setupCode,
   SetupError,
+  untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -24,7 +25,6 @@ import type { Outbound } from './outbound.ts';
 import type { Runtime } from './runtime.ts';
 import type { GuidedSetup, SetupIO, SetupRequest } from './setup.ts';
 
-import { untilAborted } from './abort.ts';
 import { approvalMessages } from './approval-messages.ts';
 import { choiceLabel, choiceReply, supportsChoices } from './chat-choices.ts';
 import { failureText } from './checks.ts';

@@ -1,13 +1,11 @@
 import type { IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 import { lookup } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { BlockList, connect, isIP } from 'node:net';
 import { connect as connectTls } from 'node:tls';
-
-import { untilAborted } from './abort.ts';
 
 const nonPublic = new BlockList();
 for (const [network, prefix] of [

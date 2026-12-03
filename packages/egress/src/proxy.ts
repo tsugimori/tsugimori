@@ -1,49 +1,49 @@
+import type { WebRouteResolver } from '@tsugimori/plugin-sdk';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Duplex } from 'node:stream';
 
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 
-import type { BrowserRouteResolver } from './browser-route-tunnel.ts';
-
-import { BrowserRouteUnavailable } from './browser-route-tunnel.ts';
 import {
   BlockedPublicWebAddress,
   connectPublicSocket,
   parsePublicWebUrl,
   resolvePublicWebAddresses,
 } from './public-web.ts';
+import { RouteUnavailable } from './route-tunnel.ts';
 
 const maxNetworkBytes = 64 * 1024 * 1024;
-export const browserPageKind = 'Browser page';
 export const unavailableRouteHeader = 'x-tsugimori-browser-route-unavailable';
 
-interface SandboxProxyPolicy {
+interface ProxyAllowlist {
   allows(hostname: string): boolean;
   deny(hostname: string): void;
   socketPath: string;
 }
 
-export async function startBrowserProxy(
-  signal: AbortSignal,
-  shared = false,
-  resolveRoute?: BrowserRouteResolver,
-) {
-  const proxy = await startProxy(signal, { shared, resolveRoute });
-  if (!proxy.address || typeof proxy.address === 'string') {
-    proxy.close();
-    throw new Error('Browser proxy failed to listen');
-  }
-  return Object.assign(proxy, {
-    url: `http://127.0.0.1:${proxy.address.port}`,
-  });
+interface UnixProxyOptions {
+  allowlist: ProxyAllowlist;
+  kind: string;
+  resolveRoute?: never;
+  shared?: never;
 }
 
-export function startSandboxProxy(
-  signal: AbortSignal,
-  sandbox: SandboxProxyPolicy,
-) {
-  return startProxy(signal, { sandbox });
+interface TcpProxyOptions {
+  allowlist?: never;
+  kind: string;
+  resolveRoute?: WebRouteResolver;
+  shared?: boolean;
+}
+
+export interface EgressProxy {
+  close(): void;
+  readonly exhausted: boolean;
+  refreshRoutes(): void;
+}
+
+export interface TcpEgressProxy extends EgressProxy {
+  url: string;
 }
 
 function proxyHeaders(headers: IncomingHttpHeaders) {
@@ -66,29 +66,34 @@ function proxyHeaders(headers: IncomingHttpHeaders) {
 
 // Clients have no direct network path. Check each request, including HTTP
 // redirects, and pin each connection to an address that passed the public IP check.
-async function startProxy(
+export function startEgressProxy(
+  signal: AbortSignal,
+  options: UnixProxyOptions,
+): Promise<EgressProxy>;
+export function startEgressProxy(
+  signal: AbortSignal,
+  options: TcpProxyOptions,
+): Promise<TcpEgressProxy>;
+export async function startEgressProxy(
   signal: AbortSignal,
   {
-    shared = false,
+    allowlist,
+    kind,
     resolveRoute,
-    sandbox,
-  }: {
-    resolveRoute?: BrowserRouteResolver;
-    sandbox?: SandboxProxyPolicy;
-    shared?: boolean;
-  },
-) {
-  const kind = sandbox ? 'Sandbox egress' : browserPageKind;
+    shared = false,
+  }: UnixProxyOptions | TcpProxyOptions,
+): Promise<EgressProxy | TcpEgressProxy> {
   const allows = (url: URL) => {
-    if (!sandbox || sandbox.allows(url.hostname)) return true;
-    sandbox.deny(url.hostname);
+    if (!allowlist || allowlist.allows(url.hostname)) return true;
+    allowlist.deny(url.hostname);
     return false;
   };
   const addressesFor = async (url: URL) => {
     try {
       return await resolvePublicWebAddresses(url, kind, signal);
     } catch (error) {
-      if (error instanceof BlockedPublicWebAddress) sandbox?.deny(url.hostname);
+      if (error instanceof BlockedPublicWebAddress)
+        allowlist?.deny(url.hostname);
       throw error;
     }
   };
@@ -98,7 +103,7 @@ async function startProxy(
     hostname: string;
     route?: string;
   }>();
-  // The headed browser shares its proxy across tasks and owner sessions.
+  // Shared proxies leave byte limits to the callers that share them.
   let remaining = shared ? Infinity : maxNetworkBytes;
   const countBytes = (chunk: Buffer) => {
     remaining -= chunk.byteLength;
@@ -146,8 +151,7 @@ async function startProxy(
       connected = true;
       return upstream;
     } catch (error) {
-      if (route && !active.aborted)
-        throw new BrowserRouteUnavailable(route.name);
+      if (route && !active.aborted) throw new RouteUnavailable(route.name);
       throw error;
     } finally {
       if (!connected) connections.delete(connection);
@@ -201,17 +205,17 @@ async function startProxy(
       );
       upstream.on('error', () => outgoing.destroy());
       outgoing.once('close', () => upstream.destroy());
-      if (sandbox) incoming.on('data', countBytes);
+      if (allowlist) incoming.on('data', countBytes);
       incoming.pipe(upstream);
     })().catch((error) => {
-      if (error instanceof BrowserRouteUnavailable && !outgoing.destroyed) {
+      if (error instanceof RouteUnavailable && !outgoing.destroyed) {
         outgoing.writeHead(502, {
           [unavailableRouteHeader]: error.route,
           connection: 'close',
         });
         outgoing.end();
       } else if (
-        sandbox &&
+        allowlist &&
         error instanceof BlockedPublicWebAddress &&
         !outgoing.destroyed
       ) {
@@ -242,14 +246,14 @@ async function startProxy(
       upstream.once('close', () => socket.destroy());
       upstream.on('data', countBytes);
       socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      if (sandbox) {
+      if (allowlist) {
         countBytes(head);
         socket.on('data', countBytes);
       }
       if (head.length) upstream.write(head);
       socket.pipe(upstream).pipe(socket);
     })().catch((error) => {
-      if (error instanceof BrowserRouteUnavailable && !socket.destroyed)
+      if (error instanceof RouteUnavailable && !socket.destroyed)
         socket.end(
           'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
         );
@@ -259,7 +263,7 @@ async function startProxy(
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    if (sandbox) server.listen(sandbox.socketPath, resolve);
+    if (allowlist) server.listen(allowlist.socketPath, resolve);
     else server.listen(0, '127.0.0.1', resolve);
   });
   const address = server.address();
@@ -273,7 +277,7 @@ async function startProxy(
   };
   if (signal.aborted) close();
   else signal.addEventListener('abort', close, { once: true });
-  return {
+  const proxy = {
     get exhausted() {
       return remaining < 0;
     },
@@ -282,6 +286,11 @@ async function startProxy(
       for (const { client, hostname, route } of connections)
         if (resolveRoute?.(hostname)?.name !== route) client.destroy();
     },
-    address,
   };
+  if (allowlist) return proxy;
+  if (!address || typeof address === 'string') {
+    close();
+    throw new Error('Browser proxy failed to listen');
+  }
+  return Object.assign(proxy, { url: `http://127.0.0.1:${address.port}` });
 }

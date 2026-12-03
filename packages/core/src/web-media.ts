@@ -1,4 +1,5 @@
 import type { WebMediaConfig } from '@tsugimori/config';
+import type { TcpEgressProxy } from '@tsugimori/egress';
 import type {
   ChatRef,
   ImageLimits,
@@ -9,11 +10,19 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import {
+  matchesDomain,
+  parsePublicWebUrl,
+  resolvePublicWebAddresses,
+  siteFor,
+  startEgressProxy,
+} from '@tsugimori/egress';
+import {
   chooseMediaSubtitle,
   MediaExtractionError,
   mediaSubtitleOrder,
   ToolFailure,
   toolResultWithImages,
+  untilAborted,
   webMediaToolName,
 } from '@tsugimori/plugin-sdk';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -32,12 +41,9 @@ import { pipeline } from 'node:stream/promises';
 import type { BrowseTask } from './web-browse.ts';
 import type { MediaFrameLayout, MediaFrameOptions } from './web-media-files.ts';
 
-import { untilAborted } from './abort.ts';
-import { browserSiteFor, matchesBrowserDomain } from './browser-network.ts';
+import { browserPageKind } from './browser-network.ts';
 import { safeExtension } from './download-file.ts';
 import { findFfmpeg } from './media.ts';
-import { startBrowserProxy } from './public-egress-proxy.ts';
-import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
 import { browserRedactor } from './web-browse.ts';
 import { browserMediaExtractor } from './web-media-browser.ts';
 import { exportMediaCookies } from './web-media-cookies.ts';
@@ -189,7 +195,7 @@ export function mediaExtractorOrder(
 ) {
   if (forced) return [forced];
   const domain = Object.keys(config.domains ?? {})
-    .filter((suffix) => matchesBrowserDomain(url.hostname, suffix))
+    .filter((suffix) => matchesDomain(url.hostname, suffix))
     .sort((a, b) => b.length - a.length)[0];
   return (
     (domain && config.domains?.[domain]) ||
@@ -289,7 +295,7 @@ export function webMediaTool({
       required: ['url'],
       additionalProperties: false,
     },
-    async run(args, { chat, signal: caller, taskId }) {
+    async run(args, { chat, getService, signal: caller, taskId }) {
       if (!task)
         throw new ToolFailure('Media extraction requires an active chat task');
       const {
@@ -319,7 +325,6 @@ export function webMediaTool({
       };
       let temporary: string | undefined;
       let kept: string | undefined;
-      let proxy: Awaited<ReturnType<typeof startBrowserProxy>> | undefined;
       let success = false;
       const redactBrowser = browserRedactor(
         task.persistent?.redactions,
@@ -336,7 +341,7 @@ export function webMediaTool({
         await resolvePublicWebAddresses(url, 'Media page', signal);
         const range = parseMediaRange(section);
         const approved = () =>
-          task.persistent && browserSiteFor(url, task.persistent.sites());
+          task.persistent && siteFor(url, task.persistent.sites());
         const available = new Map(
           extractors.map((extractor) => [extractor.name, extractor]),
         );
@@ -348,7 +353,6 @@ export function webMediaTool({
           ),
           ffmpegCommand().catch(() => undefined),
         ]);
-        proxy = await startBrowserProxy(signal, true);
         const request = {
           url,
           download,
@@ -363,6 +367,8 @@ export function webMediaTool({
           signal.throwIfAborted();
           const extractor = available.get(name);
           const directory = join(staging, String(index));
+          let proxy: TcpEgressProxy | undefined;
+          let unsubscribeRoutes: (() => void) | undefined;
           let result;
           try {
             if (!extractor || !extractor.supports(url)) {
@@ -384,6 +390,14 @@ export function webMediaTool({
             }
             await mkdir(directory, { mode: 0o700 });
             const cookieFile = approved() ? exportedCookies?.path : undefined;
+            const routes =
+              name === 'yt-dlp' ? getService?.('web.routes') : undefined;
+            proxy = await startEgressProxy(signal, {
+              kind: browserPageKind,
+              resolveRoute: routes?.resolve,
+              shared: true,
+            });
+            unsubscribeRoutes = routes?.onRefresh(proxy.refreshRoutes);
             const extractionContext = {
               proxyUrl: proxy.url,
               cookieFile,
@@ -407,6 +421,9 @@ export function webMediaTool({
               message: failureMessages[reason] ?? failureMessages.failed,
             });
             continue;
+          } finally {
+            unsubscribeRoutes?.();
+            proxy?.close();
           }
 
           signal.throwIfAborted();
@@ -625,7 +642,6 @@ export function webMediaTool({
           ),
         };
       } finally {
-        proxy?.close();
         await Promise.all([
           !success && kept && rm(kept, { recursive: true, force: true }),
           temporary && rm(temporary, { recursive: true, force: true }),

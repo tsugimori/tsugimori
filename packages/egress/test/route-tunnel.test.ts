@@ -3,10 +3,8 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import type { Logger } from '../src/hooks.ts';
-
-import { BrowserRouteTunnels } from '../src/browser-route-tunnel.ts';
-import { fakeBrowserRoute } from './fixtures/browser-route.ts';
+import { RouteTunnels } from '../src/route-tunnel.ts';
+import { fakeRoute } from './fixtures/route.ts';
 
 const addresses = ['1.1.1.1'] as const;
 
@@ -14,17 +12,23 @@ test(
   'route starts lazily once for concurrent users, survives while busy, idles, and restarts after exit',
   { timeout: 6_000 },
   async (t) => {
-    const fake = await fakeBrowserRoute(t);
-    const events: Parameters<Logger>[0][] = [];
+    const fake = await fakeRoute(t);
+    const events: Parameters<
+      ConstructorParameters<typeof RouteTunnels>[0]
+    >[0][] = [];
     const idle = Promise.withResolvers<void>();
     const exited = Promise.withResolvers<void>();
-    const tunnels = new BrowserRouteTunnels((entry) => {
+    const tunnels = new RouteTunnels((entry) => {
       events.push(entry);
       if (entry.reason === 'idle') idle.resolve();
       if (entry.reason === 'exit') exited.resolve();
     }, 50);
     t.after(() => tunnels.close());
+    let refreshes = 0;
+    const unsubscribe = tunnels.onRefresh(() => refreshes++);
     await tunnels.configure({ tpe: fake.config() });
+    assert.equal(refreshes, 1);
+    unsubscribe();
     const route = tunnels.route('tpe')!;
     assert.deepEqual(await fake.records(), []);
     const signal = new AbortController().signal;
@@ -72,6 +76,7 @@ test(
     const replacementClose = once(replacement, 'close');
     await tunnels.close();
     await replacementClose;
+    assert.equal(refreshes, 1);
     assert.equal(events.at(-1)?.reason, 'shutdown');
     assert.deepEqual(
       (await fake.records()).filter((line) => line.startsWith('start')),
@@ -89,8 +94,8 @@ test(
   { timeout: 6_000 },
   async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 0 });
-    const fake = await fakeBrowserRoute(t);
-    const tunnels = new BrowserRouteTunnels(() => {});
+    const fake = await fakeRoute(t);
+    const tunnels = new RouteTunnels(() => {});
     t.after(() => tunnels.close());
     await tunnels.configure({ tpe: fake.config('startup-failure') });
     const route = tunnels.route('tpe')!;
@@ -115,9 +120,9 @@ test(
   'route reload keeps identical processes and stops changed or removed ones',
   { timeout: 6_000 },
   async (t) => {
-    const fake = await fakeBrowserRoute(t);
+    const fake = await fakeRoute(t);
     const reasons: string[] = [];
-    const tunnels = new BrowserRouteTunnels((entry) => {
+    const tunnels = new RouteTunnels((entry) => {
       if (entry.event === 'browser.route_stopped') reasons.push(entry.reason!);
     });
     t.after(() => tunnels.close());

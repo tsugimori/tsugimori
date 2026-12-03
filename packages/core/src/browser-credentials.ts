@@ -1,12 +1,11 @@
 import type { BrowserCredentialContext } from '@tsugimori/plugin-sdk';
 import type { ElementHandle, Frame, Page } from 'playwright-core';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { BrowseTask } from './web-browse.ts';
 
-import { untilAborted } from './abort.ts';
 import { typeBrowserCharacters } from './browser-input.ts';
 import {
   browserSubmissionTimeoutMs,

@@ -315,6 +315,9 @@ importers:
       '@tsugimori/context':
         specifier: workspace:*
         version: link:../context
+      '@tsugimori/egress':
+        specifier: workspace:*
+        version: link:../egress
       '@tsugimori/launcher':
         specifier: workspace:*
         version: link:../launcher
@@ -340,6 +343,15 @@ importers:
       '@tsugimori/storage-sqlite':
         specifier: workspace:*
         version: link:../storage-sqlite
+
+  packages/egress:
+    dependencies:
+      '@tsugimori/config':
+        specifier: workspace:*
+        version: link:../config
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
 
   packages/launcher: {}
 

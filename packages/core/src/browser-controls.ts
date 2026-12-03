@@ -1,11 +1,10 @@
 import type { JSONSchema } from '@tsugimori/plugin-sdk';
 import type { ElementHandle, Page } from 'playwright-core';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 
 import type { BrowserPoint } from './browser-input.ts';
 
-import { untilAborted } from './abort.ts';
 import { renderWebText } from './web-page-source.ts';
 
 interface AriaNode {

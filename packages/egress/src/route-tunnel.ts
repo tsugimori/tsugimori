@@ -1,18 +1,19 @@
 import type { BrowserRouteConfig, BrowserSite } from '@tsugimori/config';
+import type { WebRoute } from '@tsugimori/plugin-sdk';
 import type { ChildProcess } from 'node:child_process';
-import type { Socket } from 'node:net';
 
-import { parseWebhookListen, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  parseWebhookListen,
+  ToolFailure,
+  untilAborted,
+} from '@tsugimori/plugin-sdk';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
-import type { Logger } from './hooks.ts';
-
-import { untilAborted } from './abort.ts';
-import { connectBrowserSocks5 } from './browser-socks5.ts';
+import { connectSocks5 } from './socks5.ts';
 
 const routeIdleMs = 10 * 60_000;
 const startTimeoutMs = 15_000;
@@ -22,7 +23,7 @@ const failureWindowMs = 5 * 60_000;
 const maxStartFailures = 3;
 const maxOutputBytes = 4_096;
 
-export class BrowserRouteUnavailable extends ToolFailure {
+export class RouteUnavailable extends ToolFailure {
   readonly route: string;
 
   constructor(route: string) {
@@ -31,21 +32,19 @@ export class BrowserRouteUnavailable extends ToolFailure {
   }
 }
 
-export interface BrowserRoute {
-  connect(
-    addresses: readonly [string, ...string[]],
-    port: number,
-    signal: AbortSignal,
-  ): Promise<Socket>;
-  name: string;
-}
-
-export type BrowserRouteResolver = (
-  hostname: string,
-) => BrowserRoute | undefined;
-
 type StopReason =
   'config_changed' | 'exit' | 'idle' | 'shutdown' | 'start_failed';
+
+type Logger = (entry: {
+  bytes?: number;
+  code?: number | null;
+  event: string;
+  level: 'info';
+  reason?: StopReason | 'connection';
+  route: string;
+  site?: string;
+  taskId?: string;
+}) => void;
 
 interface TunnelRun {
   child?: ChildProcess;
@@ -76,7 +75,7 @@ async function acceptsConnections(
   }
 }
 
-class RouteTunnel implements BrowserRoute {
+class RouteTunnel implements WebRoute {
   readonly config: BrowserRouteConfig;
   readonly name: string;
   readonly #endpoint;
@@ -118,11 +117,11 @@ class RouteTunnel implements BrowserRoute {
         const { promise } = this.#run.done;
         await untilAborted(signal, () => promise);
       }
-      if (this.#retired) throw new BrowserRouteUnavailable(this.name);
+      if (this.#retired) throw new RouteUnavailable(this.name);
       const run = this.#run ?? this.#start();
       const active = AbortSignal.any([signal, run.controller.signal]);
       await untilAborted(active, () => run.ready);
-      const socket = await connectBrowserSocks5(
+      const socket = await connectSocks5(
         this.#endpoint,
         addresses,
         port,
@@ -143,7 +142,7 @@ class RouteTunnel implements BrowserRoute {
       return socket;
     } catch {
       signal.throwIfAborted();
-      throw new BrowserRouteUnavailable(this.name);
+      throw new RouteUnavailable(this.name);
     } finally {
       if (!opened) this.#release();
     }
@@ -164,7 +163,7 @@ class RouteTunnel implements BrowserRoute {
     const cutoff = Date.now() - failureWindowMs;
     this.#failures = this.#failures.filter((time) => time > cutoff);
     if (this.#failures.length >= maxStartFailures)
-      throw new BrowserRouteUnavailable(this.name);
+      throw new RouteUnavailable(this.name);
     const ready = Promise.withResolvers<void>();
     const run: TunnelRun = {
       controller: new AbortController(),
@@ -180,7 +179,7 @@ class RouteTunnel implements BrowserRoute {
         this.#failures.push(Date.now());
         void this.stop('start_failed');
       }
-      ready.reject(new BrowserRouteUnavailable(this.name));
+      ready.reject(new RouteUnavailable(this.name));
     });
     return run;
   }
@@ -276,12 +275,13 @@ class RouteTunnel implements BrowserRoute {
   }
 }
 
-export class BrowserRouteTunnels {
+export class RouteTunnels {
   readonly #idleMs: number;
   readonly #log: Logger;
   readonly #tunnels = new Map<string, RouteTunnel>();
   readonly #endpoints = new Set<string>();
   readonly #overrides = new Map<string, string>();
+  readonly #refreshListeners = new Set<() => void>();
   #retiring = Promise.resolve();
   #closed = false;
 
@@ -319,7 +319,25 @@ export class BrowserRouteTunnels {
         }),
       );
     }
+    this.#refresh();
     return this.#retiring;
+  }
+
+  onRefresh(listener: () => void) {
+    this.#refreshListeners.add(listener);
+    return () => {
+      this.#refreshListeners.delete(listener);
+    };
+  }
+
+  #refresh() {
+    for (const listener of [...this.#refreshListeners]) {
+      try {
+        listener();
+      } catch {
+        // A subscriber failure must not interrupt route updates.
+      }
+    }
   }
 
   names() {
@@ -347,10 +365,11 @@ export class BrowserRouteTunnels {
       site: site.match,
       taskId,
     });
+    this.#refresh();
     return true;
   }
 
-  route(name: string): BrowserRoute | undefined {
+  route(name: string): WebRoute | undefined {
     if (name === 'direct') return;
     return {
       name,
@@ -361,7 +380,7 @@ export class BrowserRouteTunnels {
           await untilAborted(signal, () => retiring);
         } while (retiring !== this.#retiring);
         const tunnel = this.#tunnels.get(name);
-        if (!tunnel || this.#closed) throw new BrowserRouteUnavailable(name);
+        if (!tunnel || this.#closed) throw new RouteUnavailable(name);
         return tunnel.connect(addresses, port, signal);
       },
     };
@@ -374,6 +393,7 @@ export class BrowserRouteTunnels {
         tunnel.stop('shutdown'),
       );
       this.#tunnels.clear();
+      this.#refreshListeners.clear();
       this.#retiring = Promise.all([this.#retiring, ...stopping]).then(
         () => {},
       );

@@ -1,12 +1,11 @@
 import type { BrowserContext } from 'playwright-core';
 
+import { matchesDomain, siteFor } from '@tsugimori/egress';
+import { untilAborted } from '@tsugimori/plugin-sdk';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { BrowseTask } from './web-browse.ts';
-
-import { untilAborted } from './abort.ts';
-import { browserSiteFor, matchesBrowserDomain } from './browser-network.ts';
 
 interface Cookie {
   domain: string;
@@ -26,10 +25,7 @@ export function siteMediaCookies(
 ) {
   return cookies.filter(
     (cookie) =>
-      matchesBrowserDomain(
-        cookie.domain.replace(/^\./u, ''),
-        registrableDomain,
-      ) &&
+      matchesDomain(cookie.domain.replace(/^\./u, ''), registrableDomain) &&
       !cookie.partitionKey &&
       !cookie.partitionKeyOpaque &&
       !(cookie.expires > 0 && cookie.expires <= Date.now() / 1000) &&
@@ -113,7 +109,7 @@ export async function exportMediaCookies(
   signal: AbortSignal,
 ) {
   const persistent = task.persistent;
-  const site = persistent && browserSiteFor(url, persistent.sites());
+  const site = persistent && siteFor(url, persistent.sites());
   if (!persistent || !site) return;
   const browser = persistent.browser();
   if (!browser) return;
@@ -136,7 +132,7 @@ export async function exportMediaCookies(
     undefined,
     persistent.sites,
   );
-  const current = browserSiteFor(url, persistent.sites());
+  const current = siteFor(url, persistent.sites());
   if (!current || current.match !== site.match) return;
   if (!selected.length) return;
   signal.throwIfAborted();

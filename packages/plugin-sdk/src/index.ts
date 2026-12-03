@@ -1,5 +1,12 @@
 import type { MediaExtractor } from './web-media.ts';
+import type { WebRoutesService } from './web-routes.ts';
 
+export { untilAborted } from './abort.ts';
+export type {
+  WebRoute,
+  WebRouteResolver,
+  WebRoutesService,
+} from './web-routes.ts';
 export type {
   MarkdownBlock,
   MarkdownEntity,
@@ -677,6 +684,7 @@ export type ServiceContext = Pick<ToolContext, 'chat' | 'signal' | 'taskId'>;
 
 export interface PluginServices {
   'browser.credentials': BrowserCredentialContext;
+  'web.routes': WebRoutesService;
 }
 
 export interface ServiceLookup {

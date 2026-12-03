@@ -4,8 +4,8 @@ import { test } from 'node:test';
 
 import type { WebImageNetwork } from '../src/web-image.ts';
 
+import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { fetchWebAudio, fetchWebImage } from '../src/web-image.ts';
-import { connectWebSocket } from './fixtures/public-web.ts';
 
 const url = 'https://images.example.test/example';
 const signal = new AbortController().signal;

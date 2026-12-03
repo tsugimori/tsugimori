@@ -1,11 +1,9 @@
+import type { PublicWebNetwork } from '@tsugimori/egress';
 import type { MediaFile } from '@tsugimori/plugin-sdk';
 
+import { readWebBody, requestPublicWeb } from '@tsugimori/egress';
 import { sniffImageMime, ToolFailure } from '@tsugimori/plugin-sdk';
 import { extname } from 'node:path';
-
-import type { PublicWebNetwork } from './public-web.ts';
-
-import { readWebBody, requestPublicWeb } from './public-web.ts';
 
 export type WebImageNetwork = PublicWebNetwork;
 type DownloadKind = 'Audio' | 'Image';

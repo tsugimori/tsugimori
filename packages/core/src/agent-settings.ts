@@ -1,8 +1,8 @@
 import type { AgentConnector } from '@tsugimori/plugin-sdk';
 
-import type { Logger } from './hooks.ts';
+import { untilAborted } from '@tsugimori/plugin-sdk';
 
-import { untilAborted } from './abort.ts';
+import type { Logger } from './hooks.ts';
 
 export function acceptsServiceTier(agent: AgentConnector, tier: string) {
   const supported = agent.settings?.serviceTiers;

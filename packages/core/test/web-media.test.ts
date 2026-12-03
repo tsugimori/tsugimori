@@ -24,6 +24,7 @@ import { promisify } from 'node:util';
 
 import type { PersistentBrowser } from '../src/persistent-browser.ts';
 
+import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import { TaskBrowserSession } from '../src/browser-session.ts';
 import { findFfmpeg } from '../src/media.ts';
@@ -45,7 +46,6 @@ import {
   parseMediaRange,
   webMediaTool,
 } from '../src/web-media.ts';
-import { connectWebSocket } from './fixtures/public-web.ts';
 
 const url = 'https://93.184.216.34/watch';
 const context = {

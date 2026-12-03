@@ -1,12 +1,12 @@
 import type { CDPSession } from 'playwright-core';
 
+import { untilAborted } from '@tsugimori/plugin-sdk';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { DownloadResponse } from './web-download.ts';
 
-import { untilAborted } from './abort.ts';
 import { writeDownloadFile } from './download-file.ts';
 import { maxDownloadBytes } from './web-download.ts';
 

@@ -1,3 +1,4 @@
+import type { PublicWebNetwork } from '@tsugimori/egress';
 import type { ImageLimits, MediaRange } from '@tsugimori/plugin-sdk';
 
 import { ToolFailure } from '@tsugimori/plugin-sdk';
@@ -5,7 +6,6 @@ import { spawn } from 'node:child_process';
 import { open, rm, stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 
-import type { PublicWebNetwork } from './public-web.ts';
 import type { DownloadHeaders } from './web-download.ts';
 
 import { downloadMime, requestWebDownload } from './web-download.ts';

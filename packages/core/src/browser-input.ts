@@ -1,10 +1,8 @@
 import type { ElementHandle, Page } from 'playwright-core';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 import { randomInt } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-
-import { untilAborted } from './abort.ts';
 
 export const browserTypingMaxDelay = 140;
 

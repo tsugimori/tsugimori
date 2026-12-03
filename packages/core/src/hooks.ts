@@ -7,9 +7,10 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Tracer } from '@tsugimori/trace';
 
+import { untilAborted } from '@tsugimori/plugin-sdk';
+
 import type { PluginRegistry } from './registry.ts';
 
-import { untilAborted } from './abort.ts';
 import { pluginRuntimeDir } from './registry.ts';
 
 type LifecycleHook = 'config.applied' | 'gateway.started' | 'gateway.stopping';

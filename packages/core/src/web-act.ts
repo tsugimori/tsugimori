@@ -1,7 +1,12 @@
 import type { ToolDefinition } from '@tsugimori/plugin-sdk';
 import type { ElementHandle, Page, Request } from 'playwright-core';
 
-import { ToolFailure, webActToolName } from '@tsugimori/plugin-sdk';
+import { siteFor } from '@tsugimori/egress';
+import {
+  ToolFailure,
+  untilAborted,
+  webActToolName,
+} from '@tsugimori/plugin-sdk';
 
 import type { BrowserControlListing } from './browser-controls.ts';
 import type { BrowserPoint } from './browser-input.ts';
@@ -11,7 +16,6 @@ import type {
 } from './browser-screenshot.ts';
 import type { BrowseTask } from './web-browse.ts';
 
-import { untilAborted } from './abort.ts';
 import {
   browserStuckMessage,
   prepareBrowserActionProgress,
@@ -34,7 +38,6 @@ import {
   humanBrowserFill,
   moveBrowserMouse,
 } from './browser-input.ts';
-import { browserSiteFor } from './browser-network.ts';
 import {
   browserScreenshotSchema,
   captureBrowserScreenshot,
@@ -494,7 +497,7 @@ export function webActTool(
         const title = renderWebText(redact((await page.title()).trim()), 512);
         const currentUrl = URL.parse(url);
         const controls =
-          currentUrl?.protocol === 'https:' && browserSiteFor(currentUrl, sites)
+          currentUrl?.protocol === 'https:' && siteFor(currentUrl, sites)
             ? await readBrowserControls(
                 page,
                 currentUrl.origin,

@@ -6,9 +6,15 @@ import type {
 import type { BrowserContext, Page, Response } from 'playwright-core';
 
 import {
+  resolvePublicWebAddresses,
+  siteFor,
+  startEgressProxy,
+} from '@tsugimori/egress';
+import {
   chooseMediaSubtitle,
   MediaExtractionError,
   mediaSubtitleOrder,
+  untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,16 +23,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { BrowseTask } from './web-browse.ts';
 import type { DownloadHeaders } from './web-download.ts';
 
-import { untilAborted } from './abort.ts';
 import {
-  browserSiteFor,
+  browserPageKind,
   routeBrowserRead,
   routeBrowserSocket,
 } from './browser-network.ts';
 import { anonymousBrowserProfile } from './browser-profile.ts';
 import { safeExtension } from './download-file.ts';
-import { startBrowserProxy } from './public-egress-proxy.ts';
-import { resolvePublicWebAddresses } from './public-web.ts';
 import { clipMedia, downloadMedia, MediaSizeLimit } from './web-media-files.ts';
 
 interface Candidate {
@@ -356,7 +359,7 @@ async function readPage(
 async function visitMediaPage(task: BrowseTask, url: URL, signal: AbortSignal) {
   await resolvePublicWebAddresses(url, 'Media page', signal);
   const persistent = task.persistent;
-  const site = persistent && browserSiteFor(url, persistent.sites());
+  const site = persistent && siteFor(url, persistent.sites());
   if (persistent && site) {
     const browser = persistent.browser();
     if (!browser) throw new MediaExtractionError('unavailable');
@@ -367,8 +370,7 @@ async function visitMediaPage(task: BrowseTask, url: URL, signal: AbortSignal) {
       async (page, _errors, operation, _adopted, checkNavigation) => {
         const media = await readPage(page, url, operation, checkNavigation);
         const headers: DownloadHeaders = async (target, signal) => {
-          if (browserSiteFor(target, persistent.sites())?.match !== site.match)
-            return;
+          if (siteFor(target, persistent.sites())?.match !== site.match) return;
           browser.checkOwnerLock(signal);
           const cookies = await untilAborted(signal, () =>
             page.context().cookies(target.href),
@@ -395,7 +397,7 @@ async function visitMediaPage(task: BrowseTask, url: URL, signal: AbortSignal) {
   }
   return task.browser.use(signal, async ({ browser }, lifetime) => {
     const operation = AbortSignal.any([signal, lifetime]);
-    const proxy = await startBrowserProxy(operation);
+    const proxy = await startEgressProxy(operation, { kind: browserPageKind });
     let context: BrowserContext | undefined;
     const close = () => {
       void context?.close().catch(() => {});

@@ -1,5 +1,6 @@
 import type { Auth } from '@tsugimori/auth';
 import type { ContextAssembler, ContextRequest } from '@tsugimori/context';
+import type { RouteTunnels } from '@tsugimori/egress';
 import type {
   AgentConnector,
   AgentImage,
@@ -41,11 +42,13 @@ import type {
 import type { Tracer } from '@tsugimori/trace';
 
 import { messageContext } from '@tsugimori/context';
+import { sandboxDomains } from '@tsugimori/egress';
 import {
   AgentFailure,
   isStableInstruction,
   pendingApprovalResult,
   ToolFailure,
+  untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { containsMention, scheduleReplyStyle } from '@tsugimori/scheduler';
 import { createHash, randomUUID } from 'node:crypto';
@@ -54,7 +57,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { QuotedAttachmentSources } from './attachments.ts';
-import type { BrowserRouteTunnels } from './browser-route-tunnel.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { Memory } from './memory.ts';
@@ -67,7 +69,6 @@ import type { PendingContext, TaskInput } from './supplements.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
 import type { BrowseTask } from './web-browse.ts';
 
-import { untilAborted } from './abort.ts';
 import {
   instructionComposition,
   protectTools,
@@ -119,7 +120,7 @@ import {
   ownerDirectMessage,
 } from './outbound.ts';
 import { serviceLookup } from './registry.ts';
-import { sandboxDomains, SandboxEgress } from './sandbox-egress.ts';
+import { SandboxEgress } from './sandbox-egress.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
 import { Supplements } from './supplements.ts';
 import { systemMessages } from './system-messages.ts';
@@ -148,7 +149,6 @@ import { prepareWorkspace } from './workspace-files.ts';
 interface TaskDependencies {
   auth: Auth;
   backend(): SandboxBackend | undefined;
-  browserRoutes: BrowserRouteTunnels;
   browserSiteTools(): ToolDefinition[];
   canCompact(chat: ChatRef, userId: string): boolean;
   canManageMemory(chat: ChatRef, userId: string): boolean;
@@ -173,6 +173,7 @@ interface TaskDependencies {
   pluginsReady(): Promise<void>;
   pluginTools(): readonly ToolDefinition[];
   revision: string;
+  routes: RouteTunnels;
   rulesGrant(
     chat: ChatRef,
     userId: string,
@@ -1930,7 +1931,10 @@ export class Tasks {
           }
         : undefined,
     );
-    if (!webAllowed) providers.delete('browser.credentials');
+    if (!webAllowed) {
+      providers.delete('browser.credentials');
+      providers.delete('web.routes');
+    }
     return providers;
   }
 
@@ -2200,7 +2204,7 @@ export class Tasks {
               webWorkdir,
               web,
               handoff || undefined,
-              this.#deps.browserRoutes,
+              this.#deps.routes,
             ),
             ...this.#deps.browserSiteTools(),
             ...(persistentConfigured && web?.persistent

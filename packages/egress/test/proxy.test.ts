@@ -1,3 +1,5 @@
+import type { WebRouteResolver } from '@tsugimori/plugin-sdk';
+
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
@@ -11,12 +13,9 @@ import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
-import { connectBrowserSocks5 } from '../src/browser-socks5.ts';
-import {
-  startBrowserProxy,
-  startSandboxProxy,
-} from '../src/public-egress-proxy.ts';
-import { coversSandboxDomain } from '../src/sandbox-egress.ts';
+import { coversSandboxDomain } from '../src/domain.ts';
+import { startEgressProxy } from '../src/proxy.ts';
+import { connectSocks5 } from '../src/socks5.ts';
 
 const host = 'public.example.test';
 const ipv6 = '2606:4700::1111';
@@ -53,13 +52,12 @@ async function listen(t: TestContext, server: net.Server) {
 async function proxyClient(
   t: TestContext,
   request: string,
-  route?: Parameters<typeof startBrowserProxy>[2],
+  route?: WebRouteResolver,
 ) {
-  const proxy = await startBrowserProxy(
-    new AbortController().signal,
-    false,
-    route,
-  );
+  const proxy = await startEgressProxy(t.signal, {
+    kind: 'Browser page',
+    resolveRoute: route,
+  });
   t.after(proxy.close);
   const { hostname, port } = new URL(proxy.url);
   const client = new net.Socket().connect({
@@ -266,7 +264,7 @@ for (const outcome of ['fallback', 'refused', 'closed'] as const) {
           () => ({
             name: 'tpe',
             connect: (addresses, port, signal) =>
-              connectBrowserSocks5(endpoint, addresses, port, signal),
+              connectSocks5(endpoint, addresses, port, signal),
           }),
         ),
       );
@@ -354,11 +352,14 @@ test(
       ),
     );
     const domains = ['exact.test', '*.example.test'];
-    const proxy = await startSandboxProxy(t.signal, {
-      socketPath,
-      allows: (host) =>
-        domains.some((domain) => coversSandboxDomain(domain, host)),
-      deny: (host) => denied.push(host),
+    const proxy = await startEgressProxy(t.signal, {
+      kind: 'Sandbox egress',
+      allowlist: {
+        socketPath,
+        allows: (host) =>
+          domains.some((domain) => coversSandboxDomain(domain, host)),
+        deny: (host) => denied.push(host),
+      },
     });
     t.after(proxy.close);
     const send = (line: string, body = '') => {

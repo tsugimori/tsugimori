@@ -14,7 +14,7 @@ import type {
 import type { Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { setupCode as c } from '@tsugimori/plugin-sdk';
+import { setupCode as c, untilAborted } from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,7 +25,6 @@ import type { Logger } from './hooks.ts';
 import type { Runtime } from './runtime.ts';
 import type { ToolDetails } from './tool-details.ts';
 
-import { untilAborted } from './abort.ts';
 import { runAgent } from './agent-run.ts';
 import { modelThinkingLevels } from './agent-settings.ts';
 import { describeStickerError } from './errors.ts';

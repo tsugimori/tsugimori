@@ -1,11 +1,14 @@
 import type { ChatRef, JSONSchema } from '@tsugimori/plugin-sdk';
 import type { ElementHandle, Page } from 'playwright-core';
 
-import { ToolFailure, toolResultWithImages } from '@tsugimori/plugin-sdk';
+import {
+  ToolFailure,
+  toolResultWithImages,
+  untilAborted,
+} from '@tsugimori/plugin-sdk';
 import { lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { untilAborted } from './abort.ts';
 import { staleBrowserControl } from './browser-controls.ts';
 import { browserViewport } from './browser-input.ts';
 import { overlayBrowserScreenshotGrid } from './browser-screenshot-grid.ts';

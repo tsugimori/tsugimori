@@ -1,11 +1,9 @@
 import type { Page } from 'playwright-core';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 
 import type { PersistentBrowser } from './persistent-browser.ts';
-
-import { untilAborted } from './abort.ts';
 
 const repeatedStepLimit = 2;
 const unchangedActionLimit = 6;

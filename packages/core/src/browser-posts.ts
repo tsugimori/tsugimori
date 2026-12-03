@@ -1,11 +1,12 @@
+import type { WebRouteResolver } from '@tsugimori/plugin-sdk';
 import type { Page } from 'playwright-core';
 
+import {
+  readWebBody,
+  requestPublicWeb,
+  RouteUnavailable,
+} from '@tsugimori/egress';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
-
-import type { BrowserRouteResolver } from './browser-route-tunnel.ts';
-
-import { BrowserRouteUnavailable } from './browser-route-tunnel.ts';
-import { readWebBody, requestPublicWeb } from './public-web.ts';
 
 type JsonObject = Record<string, unknown>;
 
@@ -413,7 +414,7 @@ export function extractEmbeddedXPosts(scripts: string[], id: string) {
 export async function readSyndicatedXPost(
   id: string,
   signal: AbortSignal,
-  resolveRoute?: BrowserRouteResolver,
+  resolveRoute?: WebRouteResolver,
 ) {
   const url = new URL('https://cdn.syndication.twimg.com/tweet-result');
   // Public embed requests use a parameter derived from the status ID.
@@ -458,10 +459,7 @@ export async function readSyndicatedXPost(
     );
   } catch (error) {
     signal.throwIfAborted();
-    if (
-      !(error instanceof ToolFailure) ||
-      error instanceof BrowserRouteUnavailable
-    )
+    if (!(error instanceof ToolFailure) || error instanceof RouteUnavailable)
       throw error;
   }
 }

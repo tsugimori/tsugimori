@@ -2,13 +2,12 @@ import type { Config, PluginKinds } from '@tsugimori/config';
 import type { PrincipalRef, ToolDefinition } from '@tsugimori/plugin-sdk';
 
 import { updateSettings } from '@tsugimori/config';
+import { siteForHostname } from '@tsugimori/egress';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 
 import type { Logger } from './hooks.ts';
-
-import { browserSiteForHostname } from './browser-network.ts';
 
 export const browserSiteAddAction = 'browser.site_add';
 
@@ -102,7 +101,7 @@ export function webRequestSiteTool({
       preflight: (args) => {
         const { match, route } = siteRequest(args);
         const { sites } = browserConfig(config(), route);
-        const existing = browserSiteForHostname(match, sites);
+        const existing = siteForHostname(match, sites);
         if (existing) return { result: alreadyAllowed(existing.match) };
       },
       describe: (args) => {
@@ -134,7 +133,7 @@ export function webRequestSiteTool({
         if (!isOwner({ ...chat, userId: approverId }))
           throw new ToolFailure('Only the owner can approve a browser site');
         const { sites } = browserConfig(current, route);
-        const existing = browserSiteForHostname(match, sites);
+        const existing = siteForHostname(match, sites);
         if (existing) {
           existingMatch = existing.match;
           return false;
@@ -156,7 +155,7 @@ export function webRequestSiteTool({
       });
       if (existingMatch !== undefined) {
         if (
-          !browserSiteForHostname(match, config().browser?.sites ?? []) &&
+          !siteForHostname(match, config().browser?.sites ?? []) &&
           !(await reload())
         )
           throw new ToolFailure(

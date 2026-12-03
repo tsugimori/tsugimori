@@ -1,14 +1,14 @@
 import type { BrowserSite } from '@tsugimori/config';
+import type { PublicWebNetwork } from '@tsugimori/egress';
 
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
-import type { PublicWebNetwork } from '../src/public-web.ts';
 import type { PageSourceResult } from '../src/web-page-source.ts';
 
+import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { fetchWebPage, webFetchTool } from '../src/web-fetch.ts';
-import { connectWebSocket } from './fixtures/public-web.ts';
 
 const url = 'https://public.example.test/';
 const signal = new AbortController().signal;

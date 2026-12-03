@@ -22,9 +22,10 @@ export default [
         {
           patterns: [
             {
-              regex: '^@tsugimori/(?!plugin-sdk(?:$|/))|(?:^|/)packages/',
+              regex:
+                '^@tsugimori/(?!(?:plugin-sdk(?:$|/)|egress$))|(?:^|/)packages/',
               message:
-                'Official plugins may only import Tsugimori contracts from plugin-sdk.',
+                'Official plugins may import @tsugimori/plugin-sdk and @tsugimori/egress.',
             },
           ],
         },

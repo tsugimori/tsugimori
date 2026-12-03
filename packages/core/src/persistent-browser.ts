@@ -1,25 +1,25 @@
 import type { BrowserSite } from '@tsugimori/config';
+import type { RouteTunnels, TcpEgressProxy } from '@tsugimori/egress';
+import type { WebRouteResolver } from '@tsugimori/plugin-sdk';
 import type { BrowserContext, Page } from 'playwright-core';
 
-import { ToolFailure, webHandoffTimeoutMs } from '@tsugimori/plugin-sdk';
+import { siteFor, siteForHostname, startEgressProxy } from '@tsugimori/egress';
+import {
+  ToolFailure,
+  untilAborted,
+  webHandoffTimeoutMs,
+} from '@tsugimori/plugin-sdk';
 import { lstatSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { BrowserEgressTab, BrowserEgressTask } from './browser-egress.ts';
-import type {
-  BrowserRouteResolver,
-  BrowserRouteTunnels,
-} from './browser-route-tunnel.ts';
 
-import { untilAborted } from './abort.ts';
 import { BrowserEgress, trackBrowserSecret } from './browser-egress.ts';
 import {
-  browserSiteFor,
-  browserSiteForHostname,
+  browserPageKind,
   withBrowserRouteFailures,
 } from './browser-network.ts';
-import { startBrowserProxy } from './public-egress-proxy.ts';
 
 export function isInternalBrowserUrl(url: string) {
   return /^(?:chrome-extension|chrome|devtools):/iu.test(url);
@@ -50,11 +50,11 @@ export const browserSubmissionTimeoutMs = 15_000;
 interface HeadedBrowser {
   context: BrowserContext;
   errors: typeof import('playwright-core').errors;
-  proxy?: Awaited<ReturnType<typeof startBrowserProxy>>;
+  proxy?: TcpEgressProxy;
 }
 
 interface PersistentBrowserRouting {
-  routes: BrowserRouteTunnels;
+  routes: RouteTunnels;
   sites(): readonly BrowserSite[];
 }
 
@@ -63,12 +63,16 @@ async function launchHeadedBrowser(
   display: string,
   signal: AbortSignal,
   ownerAccess: () => boolean,
-  resolveRoute: BrowserRouteResolver,
+  resolveRoute: WebRouteResolver,
 ): Promise<HeadedBrowser> {
   const profile = join(directory, 'profile');
   await mkdir(profile, { recursive: true, mode: 0o700 });
   const { chromium, errors } = await import('playwright-core');
-  const proxy = await startBrowserProxy(signal, true, resolveRoute);
+  const proxy = await startEgressProxy(signal, {
+    kind: browserPageKind,
+    shared: true,
+    resolveRoute,
+  });
   let context: BrowserContext | undefined;
   try {
     signal.throwIfAborted();
@@ -180,6 +184,13 @@ export class PersistentBrowser {
       this.#ownerAccess,
       this.routeName,
     );
+    const unsubscribe = routing?.routes.onRefresh(() =>
+      this.#proxy?.refreshRoutes(),
+    );
+    if (unsubscribe)
+      this.#controller.signal.addEventListener('abort', unsubscribe, {
+        once: true,
+      });
     this.#lockFile = join(directory, 'owner.lock');
     // Read the current lock state even if the file was created and removed
     // between checks and a caller observed it in the meantime.
@@ -205,7 +216,7 @@ export class PersistentBrowser {
           throw error;
         }
         this.#proxy = browser.proxy;
-        this.refreshRoutes();
+        this.#proxy?.refreshRoutes();
         browser.context.once('close', () => {
           this.#proxy = undefined;
           this.#ready = undefined;
@@ -220,22 +231,15 @@ export class PersistentBrowser {
 
   readonly routeName = (hostname: string) => {
     if (!this.#routing) return 'direct';
-    const site = browserSiteForHostname(hostname, this.#routing.sites());
+    const site = siteForHostname(hostname, this.#routing.sites());
     return this.#routing.routes.siteRoute(site);
   };
 
-  readonly resolveRoute: BrowserRouteResolver = (hostname) =>
+  readonly resolveRoute: WebRouteResolver = (hostname) =>
     this.#routing?.routes.route(this.routeName(hostname));
 
   setRoute(site: BrowserSite, route: string, taskId?: string) {
-    const changed =
-      this.#routing?.routes.setSiteRoute(site, route, taskId) ?? false;
-    if (changed) this.refreshRoutes();
-    return changed;
-  }
-
-  refreshRoutes() {
-    this.#proxy?.refreshRoutes();
+    return this.#routing?.routes.setSiteRoute(site, route, taskId) ?? false;
   }
 
   #notify() {
@@ -397,7 +401,7 @@ export class PersistentBrowser {
     const findSite = (page: Page | undefined) => {
       if (!page) throw new CurrentBrowserTabUnavailable();
       const url = URL.parse(page.url());
-      const site = url?.protocol === 'https:' && browserSiteFor(url, sites);
+      const site = url?.protocol === 'https:' && siteFor(url, sites);
       if (!site)
         throw new CurrentBrowserTabUnavailable(
           'The current tab must be on a configured HTTPS browser site',

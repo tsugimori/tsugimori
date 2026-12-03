@@ -54,7 +54,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { createConnection } from 'node:net';
+import net, { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -74,6 +74,9 @@ import { telegramAttachments } from '../../../plugins/platform-telegram/src/inbo
 import { TelegramAdapter } from '../../../plugins/platform-telegram/src/index.ts';
 import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
+import { createYtDlpExtractor } from '../../../plugins/yt-dlp/src/extract.ts';
+import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
+import { fakeRoute } from '../../egress/test/fixtures/route.ts';
 import { sessionScope } from '../src/agent-run.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import {
@@ -89,7 +92,6 @@ import {
 } from '../src/persistent-browser.ts';
 import { webActTool } from '../src/web-act.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
-import { connectWebSocket } from './fixtures/public-web.ts';
 
 const adapterId = 'fake:main';
 const chat = { adapterId, chatId: 'room' };
@@ -689,6 +691,100 @@ test(
     );
   },
 );
+
+test('web.media gives yt-dlp a proxy that uses the web.routes service', async (t) => {
+  const { arch, platform: host } = process;
+  if (
+    (host !== 'linux' && host !== 'darwin') ||
+    (arch !== 'x64' && arch !== 'arm64')
+  )
+    return t.skip('No managed yt-dlp binary for this platform');
+  const runtime = await mkdtemp(join(tmpdir(), 'tsugimori-test-yt-dlp-'));
+  t.after(() => rm(runtime, { recursive: true, force: true }));
+  const version = join(runtime, '2026.12.01');
+  await mkdir(version);
+  const asset =
+    host === 'darwin'
+      ? 'yt-dlp_macos'
+      : arch === 'x64'
+        ? 'yt-dlp_linux'
+        : 'yt-dlp_linux_aarch64';
+  await writeFile(
+    join(version, asset),
+    `#!${process.execPath}
+const http = require('node:http');
+const args = process.argv.slice(2);
+const proxy = new URL(args[args.indexOf('--proxy') + 1]);
+http.get({ hostname: proxy.hostname, port: proxy.port, path: args.at(-1),
+  headers: { connection: 'close' } }, async (response) => {
+  if (response.statusCode !== 200) process.exit(1);
+  const title = await require('node:stream/consumers').text(response);
+  console.log(JSON.stringify({ title }));
+}).on('error', () => process.exit(1));
+`,
+    { mode: 0o700 },
+  );
+  const fake = await fakeRoute(t);
+  const lookup = t.mock.method(dns, 'lookup', async (hostname: string) => {
+    assert.equal(hostname, 'media.example.test');
+    return [{ address: '1.1.1.1', family: 4 }];
+  });
+  const connect = net.connect;
+  const dial = t.mock.method(
+    net,
+    'connect',
+    (options: net.TcpNetConnectOpts) => {
+      assert.equal(options.host, '127.0.0.1');
+      return connect(options);
+    },
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    lookup.mock.restore();
+    dial.mock.restore();
+    syncBuiltinESMExports();
+  });
+  t.mock.method(PersistentBrowser.prototype, 'start', async () => ({}));
+  t.mock.method(PersistentBrowser.prototype, 'use', async () => []);
+  let output: unknown;
+  const f = await fixture(
+    t,
+    async function* ({ tools }) {
+      const media = tools.find(({ name }) => name === 'web.media');
+      assert.ok(media);
+      output = splitToolResult(
+        await media.run({
+          download: false,
+          extractor: 'yt-dlp',
+          url: 'http://media.example.test/watch',
+        }),
+      ).result;
+      yield { type: 'text.final', text: 'Checked the media.' };
+    },
+    true,
+    {
+      browser: {
+        display: ':99',
+        sites: [{ match: 'example.test', profile: 'main', route: 'fixture' }],
+      },
+      pluginOptions: { 'yt-dlp': {} },
+      plugins: [
+        {
+          name: 'yt-dlp',
+          mediaExtractors: () => [createYtDlpExtractor(runtime)],
+        },
+      ],
+      web: { routes: { fixture: fake.config() } },
+    },
+  );
+  await f.platform.emit(inbound('media-route', 'Check the media.'));
+  await f.gateway.idle();
+  assert.equal(
+    (output as { title?: string } | undefined)?.title,
+    'routed page',
+  );
+  assert.ok((await fake.records()).includes('connect 05010001010101010050'));
+});
 
 test(
   'task factories get a scoped context and dispose on success, error and stop',

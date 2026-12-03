@@ -1,4 +1,5 @@
 import type { Config } from '@tsugimori/config';
+import type { EgressProxy } from '@tsugimori/egress';
 import type {
   AgentInstanceConfig,
   ChatRef,
@@ -15,6 +16,12 @@ import type {
 } from '@tsugimori/storage';
 
 import {
+  coversSandboxDomain,
+  normalizeSandboxDomain,
+  sandboxDomains,
+  startEgressProxy,
+} from '@tsugimori/egress';
+import {
   agentHome,
   chatMemoryDirectory,
   platformHomes,
@@ -29,14 +36,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { permissionsFilename } from './operators.ts';
-import { startSandboxProxy } from './public-egress-proxy.ts';
-import {
-  coversSandboxDomain,
-  normalizeSandboxDomain,
-  sandboxDomains,
-  SandboxEgress,
-  sandboxEgressFilename,
-} from './sandbox-egress.ts';
+import { SandboxEgress, sandboxEgressFilename } from './sandbox-egress.ts';
 import { systemMessages } from './system-messages.ts';
 import { writeWorkspaceSettings } from './workspace-files.ts';
 
@@ -468,15 +468,18 @@ export class Executions {
           const directory = await mkdtemp(join(tmpdir(), 'tsugimori-egress-'));
           const socketPath = join(directory, 'proxy.sock');
           const denied = new Set<string>();
-          let proxy: Awaited<ReturnType<typeof startSandboxProxy>> | undefined;
+          let proxy: EgressProxy | undefined;
           try {
-            proxy = await startSandboxProxy(task.signal, {
-              allows: (host) =>
-                domains.some((domain) => coversSandboxDomain(domain, host)),
-              deny: (host) => {
-                if (denied.size < 10) denied.add(host.replace(/\.$/u, ''));
+            proxy = await startEgressProxy(task.signal, {
+              kind: 'Sandbox egress',
+              allowlist: {
+                allows: (host) =>
+                  domains.some((domain) => coversSandboxDomain(domain, host)),
+                deny: (host) => {
+                  if (denied.size < 10) denied.add(host.replace(/\.$/u, ''));
+                },
+                socketPath,
               },
-              socketPath,
             });
             task.signal.throwIfAborted();
             if (!task.approvalCurrent())

@@ -24,6 +24,7 @@ import type {
   TriggerDecision,
   TunnelProvider,
   WebhookStatus,
+  WebRoutesService,
 } from '@tsugimori/plugin-sdk';
 import type {
   ApprovalRecord,
@@ -44,6 +45,7 @@ import {
   watch,
 } from '@tsugimori/config';
 import { ContextAssembler } from '@tsugimori/context';
+import { RouteTunnels, siteForHostname } from '@tsugimori/egress';
 import { deploymentAction, installCommand } from '@tsugimori/launcher/protocol';
 import {
   chatSetupText,
@@ -52,6 +54,7 @@ import {
   SendFailure,
   setupCode,
   SetupError,
+  untilAborted,
 } from '@tsugimori/plugin-sdk';
 import {
   prepareReminder,
@@ -77,7 +80,6 @@ import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
 import type { WebImageNetwork } from './web-image.ts';
 
-import { untilAborted } from './abort.ts';
 import { adminReader } from './admin.ts';
 import { acceptsServiceTier, formatServiceTier } from './agent-settings.ts';
 import {
@@ -86,7 +88,6 @@ import {
   approvalMessages,
 } from './approval-messages.ts';
 import { BackgroundMemory } from './background-memory.ts';
-import { BrowserRouteTunnels } from './browser-route-tunnel.ts';
 import { ChatChoices, supportsChoices } from './chat-choices.ts';
 import { canRunCommand, chatCommands, parseCommand } from './chat-commands.ts';
 import { ChatRemoval } from './chat-removal.ts';
@@ -253,7 +254,7 @@ export class Gateway {
   readonly #runtime: Runtime;
   readonly #webhooks: Webhooks;
   #configWarnings: readonly string[] = [];
-  readonly #browserRoutes: BrowserRouteTunnels;
+  readonly #routes: RouteTunnels;
   #persistentBrowser?: PersistentBrowser;
   readonly #hooks: HookRunner;
   readonly #auth: Auth;
@@ -326,7 +327,7 @@ export class Gateway {
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, namedPreview, setup, updates };
     this.#updateStartupHold = Boolean(updates?.connection.connected);
-    this.#browserRoutes = new BrowserRouteTunnels(log);
+    this.#routes = new RouteTunnels(log);
     this.#now = now;
     this.#memory = new Memory({
       log,
@@ -636,6 +637,16 @@ export class Gateway {
         endpoint: (chat, port) => this.#execution.endpoint(chat, port),
         maxTtlMinutes: () => this.#runtime.config.preview?.maxTtlMinutes ?? 60,
       });
+    const webRoutes: WebRoutesService = {
+      resolve: (hostname) => {
+        const site = siteForHostname(
+          hostname,
+          this.#runtime.config.browser?.sites ?? [],
+        );
+        return this.#routes.route(this.#routes.siteRoute(site));
+      },
+      onRefresh: (listener) => this.#routes.onRefresh(listener),
+    };
     this.#tasks = new Tasks({
       revision: updates?.connection.hello.sha ?? '',
       now,
@@ -667,7 +678,7 @@ export class Gateway {
           : Promise.resolve();
       },
       outbound: this.#outbound,
-      browserRoutes: this.#browserRoutes,
+      routes: this.#routes,
       browserSiteTools: () => {
         if (!this.#runtime.config.browser) return [];
         const options = {
@@ -691,7 +702,10 @@ export class Gateway {
       stopExec: (chat, taskId, taskOnly) =>
         this.#execution.stopTask(chat, taskId, taskOnly),
       log,
-      services: (builtins) => registry.services(this.#runtime.config, builtins),
+      services: (builtins) =>
+        registry
+          .services(this.#runtime.config, builtins)
+          .set('web.routes', () => webRoutes),
       pluginTools: () =>
         registry
           .enabled(this.#runtime.config)
@@ -1031,9 +1045,7 @@ export class Gateway {
         login,
       );
       const { config } = this.#runtime;
-      const routeReload = this.#browserRoutes.configure(config.web?.routes);
-      this.#persistentBrowser?.refreshRoutes();
-      await routeReload;
+      await this.#routes.configure(config.web?.routes);
       await this.#configureBrowser(config.browser);
       const owned = new Set(Object.keys(config.owner));
       for (const { id, kind } of config.platforms)
@@ -1095,7 +1107,7 @@ export class Gateway {
       display,
       undefined,
       {
-        routes: this.#browserRoutes,
+        routes: this.#routes,
         sites: () => this.#runtime.config.browser?.sites ?? [],
       },
     );
@@ -1763,7 +1775,7 @@ export class Gateway {
     this.#state = 'stopping';
     this.#startupUpdates.abort();
     this.#deps.updates?.connection.close();
-    const routesStopped = this.#browserRoutes.close();
+    const routesStopped = this.#routes.close();
     clearTimeout(this.#recordsTimer);
     clearTimeout(this.#updateDrainTimer);
     this.#updateInbound.length = 0;

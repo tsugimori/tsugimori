@@ -1,13 +1,12 @@
 import type { BrowserSite } from '@tsugimori/config';
+import type { PublicWebNetwork } from '@tsugimori/egress';
 import type { ToolDefinition } from '@tsugimori/plugin-sdk';
 
+import { readWebBody, requestPublicWeb, siteFor } from '@tsugimori/egress';
 import { webFetchToolName } from '@tsugimori/plugin-sdk';
 
-import type { PublicWebNetwork } from './public-web.ts';
 import type { PageSourceResult, PageSourceSearch } from './web-page-source.ts';
 
-import { browserSiteFor } from './browser-network.ts';
-import { readWebBody, requestPublicWeb } from './public-web.ts';
 import {
   decodeHtmlEntities,
   htmlAttributes,
@@ -193,8 +192,8 @@ export function webFetchTool(
       const configuredSites = sites();
       if (
         configuredSites.length &&
-        (browserSiteFor(new URL(result.url), configuredSites) ||
-          browserSiteFor(new URL(url), configuredSites))
+        (siteFor(new URL(result.url), configuredSites) ||
+          siteFor(new URL(url), configuredSites))
       )
         return {
           ...result,
