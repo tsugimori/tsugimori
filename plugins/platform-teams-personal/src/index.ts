@@ -31,6 +31,9 @@ import { listen } from './trouter.ts';
 import { prepareImage, uploadMedia, validateUpload } from './upload.ts';
 import { chatKind, mri, waitFor } from './wire.ts';
 
+const recentChatWindowMs = 7 * 24 * 60 * 60_000;
+const recentChatLimit = 50;
+
 interface Dependencies {
   fetch?: typeof globalThis.fetch;
   socket?(url: URL): Socket;
@@ -62,14 +65,21 @@ export function createTeamsPersonalAdapter(
     const auth = teamsPersonalSession(microsoft, store, account, signal);
     const api = chatApi(fetch, auth);
     const people = teamsPeople(fetch, auth, (event) => ctx.logWarning?.(event));
+    const startedAt = Date.now();
     const inbound = inboundMessages(
       ctx,
       api,
       account ?? '',
-      undefined,
+      startedAt,
       () => displayName,
       people,
     );
+    const recent = ctx.recentChats?.(
+      startedAt - recentChatWindowMs,
+      recentChatLimit,
+    );
+    for (const chat of recent?.slice(0, recentChatLimit) ?? [])
+      inbound.observe(chat);
     void store.read().then(
       (saved) => {
         if (saved && saved.account === account)

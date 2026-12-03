@@ -436,6 +436,85 @@ async function connectedAdapter(
   return fixture;
 }
 
+for (const loss of [false, true]) {
+  test(`adapter catches up stored chats on ${loss ? 'reported loss' : 'reconnect'} before any live message`, async (t) => {
+    const startedAt = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now: startedAt });
+    const failedChat = '8:unavailable';
+    const recoveredChat = '19:uni01_fixture@thread.v2';
+    const recentChats = [
+      failedChat,
+      ...Array.from({ length: 48 }, (_, index) => `8:peer-${index}`),
+      recoveredChat,
+      '8:over-cap',
+    ];
+    const older = String(startedAt - 1);
+    const missed = String(startedAt + 1);
+    const paged: string[] = [];
+    const events: PlatformInboundEvent[] = [];
+    const warnings: (string | undefined)[] = [];
+    const lookups: [number, number][] = [];
+    const f = await adapterFixture(
+      t,
+      async (input) => {
+        const url = new URL(String(input));
+        const chatId = decodeURIComponent(url.pathname.split('/').at(-2)!);
+        paged.push(chatId);
+        if (chatId === failedChat) return new Response(null, { status: 404 });
+        return Response.json({
+          messages:
+            chatId === recoveredChat
+              ? [missed, older].map((id) => ({
+                  id,
+                  conversationid: chatId,
+                  from: '8:peer',
+                  messagetype: 'Text',
+                  content: id === missed ? 'Missed message' : 'Old message',
+                }))
+              : [],
+        });
+      },
+      async () => {},
+    );
+    await f.adapter.start({
+      recentChats: (since, limit) => {
+        lookups.push([since, limit]);
+        return recentChats;
+      },
+      emit: async (event) => {
+        events.push(event);
+      },
+      logWarning(event, reason) {
+        if (event === 'teams_personal.history_gap') warnings.push(reason);
+      },
+    });
+    t.mock.timers.reset();
+    assert.deepEqual(lookups, [[startedAt - 7 * 24 * 60 * 60_000, 50]]);
+    assert.equal(paged.length, 0);
+    assert.equal(events.length, 0);
+    const socket = f.sockets[0]!;
+    if (loss) socket.event('trouter.message_loss');
+    else socket.close();
+    await settle(() => events.length > 0);
+    await flush();
+    assert.deepEqual(paged, recentChats.slice(0, 50));
+    assert.deepEqual(warnings, [
+      `${failedChat}: history read or delivery failed`,
+    ]);
+    assert.deepEqual(
+      events.map(
+        (event) =>
+          event.type === 'message' && [
+            event.chatId,
+            event.messageId,
+            event.text,
+          ],
+      ),
+      [[recoveredChat, missed, 'Missed message']],
+    );
+  });
+}
+
 function media(bytes: Uint8Array, name: string): MediaUpload {
   return {
     chatId: '8:peer',

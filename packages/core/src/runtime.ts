@@ -89,6 +89,7 @@ interface RuntimeDeps {
     | 'getCursor'
     | 'getSetupRun'
     | 'getUser'
+    | 'recentChats'
     | 'resolveChat'
     | 'saveCursor'
   >;
@@ -735,6 +736,8 @@ export class Runtime {
           loadCursor: (stream) => store.getCursor(adapter.id, stream),
           saveCursor: (stream, cursor) =>
             store.saveCursor(adapter.id, stream, cursor),
+          recentChats: (sinceMs, limit) =>
+            store.recentChats(adapter.id, sinceMs, limit),
           logInfo: (event, fields) =>
             log({ ...fields, level: 'info', event, adapterId: adapter.id }),
           logDebug: (event) =>

@@ -376,6 +376,8 @@ export interface AdapterContext {
   ): void;
   logWarning?(event: string, reason?: string): void;
   ready?: Promise<void>;
+  /** Chat IDs ordered by most recent message recorded at or after sinceMs. */
+  recentChats?(sinceMs: number, limit: number): readonly string[];
   resolveChatId?(chatId: string): string;
   saveCursor?(stream: string, cursor: AdapterCursor): void;
   /** Aborted when this startup attempt is cancelled or the adapter detaches. */

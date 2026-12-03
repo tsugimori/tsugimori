@@ -39,9 +39,12 @@ OneDrive and SharePoint downloads use a separate Microsoft Graph token with the
 download. The adapter restricts download hosts and rejects redirects.
 It recognizes up to 20 attachments per inbound message.
 
-On reconnect, the receiver can scan up to five recent history pages per observed
-conversation. If a send's result is uncertain, the adapter checks for the
-reserved client message ID in history and reports any remaining uncertainty.
+At startup, the receiver loads up to 50 conversations with messages recorded by
+this adapter in the past seven days. On reconnect or reported message loss, it
+can scan up to five history pages per conversation, including chats observed
+since startup. Catch-up only recovers messages from the current startup onward.
+If a send's result is uncertain, the adapter checks for the reserved client
+message ID in history and reports any remaining uncertainty.
 
 The framework can send audio as an original file. It currently has no inbound
 reaction event. Teams Personal presence supports the framework's `online` and `offline`

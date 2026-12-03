@@ -719,6 +719,7 @@ export interface Store {
     sourceSeq?: number,
     incognitoThreadId?: number,
   ): MessageRecord | undefined;
+  recentChats(adapterId: string, sinceMs: number, limit: number): string[];
   recentMessages(
     ref: ChatRef,
     options: {

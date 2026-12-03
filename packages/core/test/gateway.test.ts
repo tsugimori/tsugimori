@@ -165,6 +165,9 @@ function createPlatform(
     getUser(userId: string) {
       return context?.getUser?.(userId);
     },
+    recentChats(sinceMs: number, limit: number) {
+      return context?.recentChats?.(sinceMs, limit);
+    },
   };
 }
 
@@ -398,6 +401,43 @@ async function fixture(
     },
   };
 }
+
+test('adapter recent chats use the latest recorded message within the requested window', async (t) => {
+  const since = Date.UTC(2026, 10, 26);
+  const dm = '8:live:peer';
+  const group = '19:group@thread.v2';
+  t.mock.timers.enable({ apis: ['Date'], now: since - 1 });
+  const { platform } = await fixture(t, async function* () {}, false, {
+    beforeStart(store) {
+      const record = (at: number, chatId: string, id = adapterId) => {
+        t.mock.timers.setTime(at);
+        assert.ok(
+          store.recordOutbound({
+            adapterId: id,
+            chatId,
+            direction: 'outbound',
+            messageId: String(at),
+            raw: null,
+            replyTo: null,
+            text: 'Recorded message',
+            threadId: null,
+            userId: null,
+          }),
+        );
+      };
+      record(since - 1, '8:old');
+      record(since, group);
+      record(since, '8:at-cutoff');
+      record(since + 1, dm);
+      record(since + 2, group);
+      record(since + 3, '8:foreign', 'other-adapter');
+    },
+  });
+  assert.deepEqual(platform.recentChats(since, 50), [group, dm, '8:at-cutoff']);
+  assert.deepEqual(platform.recentChats(since, 1), [group]);
+  assert.deepEqual(platform.recentChats(since + 3, 50), []);
+  assert.deepEqual(platform.recentChats(since, 0), []);
+});
 
 test('presence is skipped when an adapter does not declare the capability', async (t) => {
   const calls: string[] = [];

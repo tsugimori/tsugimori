@@ -1570,6 +1570,23 @@ export class SqliteStore implements Store {
       .all();
   }
 
+  recentChats(adapterId: string, sinceMs: number, limit: number) {
+    return this.#db
+      .select({ chatId: messages.chatId })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.adapterId, adapterId),
+          gte(messages.recordedAt, sinceMs),
+        ),
+      )
+      .groupBy(messages.chatId)
+      .orderBy(desc(max(messages.recordedAt)), messages.chatId)
+      .limit(limit)
+      .all()
+      .map(({ chatId }) => chatId);
+  }
+
   listAdminOverviewChats() {
     const lastMessageTime = this.#db
       .select({ time: max(messages.recordedAt) })
