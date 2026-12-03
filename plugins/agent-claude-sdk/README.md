@@ -56,6 +56,8 @@ For manual API-key authentication, configure the key before starting the gateway
 
 To route a chat to Claude, run `/model` and choose the Claude instance and model, or type `/model <agentId> <model>`. Use `/model <agentId> default` to select Claude's default model.
 
+The `/model` menu asks the Claude Agent SDK for models available to the instance's configured account. If discovery is slow or fails, the menu can use the last successful list held in memory.
+
 For a chat routed to Claude, `/status` shows the effective model, reasoning and speed when known, along with context usage and the reported model window when available. It shows compaction timing and session count from traces. When the SDK reports subscription rate-limit events, the card shows cached five-hour and seven-day quota windows and reset times as available. The card uses cached state. **System** shows whether the Claude instance is attached.
 
 Usage events now include cache reads and writes in `inputTokens`. Earlier releases reported only uncached input. The task console shows the cache read and write counts from the SDK's aggregate turn result when reported.

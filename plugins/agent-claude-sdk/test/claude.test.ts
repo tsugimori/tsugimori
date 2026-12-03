@@ -33,6 +33,38 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ClaudeAgent } from '../src/index.ts';
 import { toolPermission } from '../src/permissions.ts';
 
+type ClaudeQuery = NonNullable<
+  ConstructorParameters<typeof ClaudeAgent>[0]['query']
+>;
+
+function turnAgent(
+  {
+    query,
+  }: {
+    query: (
+      ...args: Parameters<ClaudeQuery>
+    ) => AsyncGenerator<SDKMessage, void>;
+  },
+  id: string,
+  apiKey?: string | null,
+  options?: ConstructorParameters<typeof ClaudeAgent>[3],
+) {
+  return new ClaudeAgent(
+    {
+      query: (input) =>
+        Object.assign(query(input), {
+          close() {},
+          async supportedModels() {
+            throw new Error('Unexpected model discovery in a turn test');
+          },
+        }),
+    },
+    id,
+    apiKey,
+    options,
+  );
+}
+
 async function collect<T>(iterable: AsyncIterable<T>) {
   const events: T[] = [];
   for await (const event of iterable) events.push(event);
@@ -132,7 +164,7 @@ for (const [source, refusal] of [
   ),
 ] as const) {
   test(`Claude fails after partial text on a refusal ${source}`, async () => {
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query() {
           yield assistant('Partial text');
@@ -163,7 +195,7 @@ for (const [source, refusal] of [
 }
 
 test('Claude reports the synthetic API error text and request ID', async () => {
-  const agent = new ClaudeAgent(
+  const agent = turnAgent(
     {
       async *query() {
         yield frame({
@@ -202,7 +234,7 @@ test(
     let delivered = false;
     let stopped = false;
     const offered = Promise.withResolvers<void>();
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query({ prompt }) {
           assert.notEqual(typeof prompt, 'string');
@@ -311,7 +343,7 @@ for (const streamed of [false, true]) {
       const offer = Promise.withResolvers<void>();
       let closed = false;
       let delivered = false;
-      const agent = new ClaudeAgent(
+      const agent = turnAgent(
         {
           async *query({ prompt }) {
             assert.notEqual(typeof prompt, 'string');
@@ -385,7 +417,7 @@ for (const streamed of [false, true]) {
 test('Claude recovers an answer after a silent response within the same tool round', async () => {
   for (const last of ['NO_REPLY: already answered', '']) {
     for (const interveningTool of [false, true]) {
-      const agent = new ClaudeAgent(
+      const agent = turnAgent(
         {
           async *query() {
             yield assistant('pong');
@@ -418,7 +450,7 @@ test('Claude removes silent output segments and retains the first reason', async
     ],
     [['real reply'], 'NO_REPLY: first\n\nNO_REPLY: second', 'real reply'],
   ] as const) {
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query() {
           for (const text of messages) yield assistant(text);
@@ -435,7 +467,7 @@ test('Claude removes silent output segments and retains the first reason', async
 
 test('Claude caches only plan quota windows and merges sparse updates independently', async () => {
   let quota: SDKRateLimitInfo;
-  const agent = new ClaudeAgent(
+  const agent = turnAgent(
     {
       async *query() {
         yield frame({ type: 'rate_limit_event', rate_limit_info: quota });
@@ -521,8 +553,7 @@ test('Claude reports configured defaults and tracks SDK init metadata per sessio
     },
   };
   const input = { ...request(tmpdir()), model: 'default', thinking: undefined };
-  const agent = new ClaudeAgent(deps, 'claude', null);
-  assert.deepEqual(agent.listModels(), ['sonnet', 'opus', 'haiku']);
+  const agent = turnAgent(deps, 'claude', null);
   assert.deepEqual(agent.describeDefaults(), {});
   assert.equal(agent.describeSession('first'), undefined);
   await collect(agent.run(input, io));
@@ -539,7 +570,7 @@ test('Claude reports configured defaults and tracks SDK init metadata per sessio
   assert.equal(agent.describeSession('summary'), undefined);
 
   const configured = { model: 'claude-opus-4-8', effort: 'high' };
-  const pinned = new ClaudeAgent(deps, 'claude', null, configured);
+  const pinned = turnAgent(deps, 'claude', null, configured);
   assert.deepEqual(pinned.describeDefaults(), configured);
   await collect(
     pinned.run(
@@ -553,7 +584,7 @@ test('Claude reports configured defaults and tracks SDK init metadata per sessio
 
 test('Claude applies model, effort and fast mode to a resumed query', async () => {
   const optionsSeen: unknown[] = [];
-  const agent = new ClaudeAgent(
+  const agent = turnAgent(
     {
       async *query({ options }) {
         const settings = options?.settings;
@@ -604,7 +635,7 @@ test('Claude applies model, effort and fast mode to a resumed query', async () =
 });
 
 test('Claude keeps normal tools for ephemeral queries and discards their session metadata', async () => {
-  const agent = new ClaudeAgent(
+  const agent = turnAgent(
     {
       async *query({ options }) {
         assert.equal(options?.persistSession, false);
@@ -641,7 +672,7 @@ test(
     await symlink('.config', join(workdir, 'config-link'));
     await symlink('.config/new.txt', join(workdir, 'dangling-config-link'));
     const approvals: string[] = [];
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query({ options, prompt }) {
           assert.ok(options?.canUseTool);
@@ -819,7 +850,7 @@ test(
   'passes the Claude threshold and compacts the resumed session with the native slash command',
   { timeout: 5_000 },
   async () => {
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query({ options, prompt }) {
           assert.equal(options?.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '275000');
@@ -888,7 +919,7 @@ test(
 
 test('Claude manual compaction distinguishes unsupported commands from sessions without a compaction boundary', async () => {
   for (const supported of [false, true]) {
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query() {
           yield await Promise.resolve(
@@ -927,7 +958,7 @@ test(
     const secondStarted = Promise.withResolvers<void>();
     const traced = Promise.withResolvers<AgentCompactionEvent>();
     const order: string[] = [];
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query({ options, prompt }) {
           const requiredWindow = options?.resume ? '300000' : '400000';
@@ -1089,7 +1120,7 @@ test(
   { timeout: 5_000 },
   async () => {
     const started = Promise.withResolvers<void>();
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query({ options }) {
           assert.ok(options?.abortController);
@@ -1112,7 +1143,7 @@ test(
 );
 
 test('Claude sends native base64 image blocks with the new user message', async () => {
-  const agent = new ClaudeAgent(
+  const agent = turnAgent(
     {
       async *query({ prompt, options }) {
         assert.equal(options?.resume, 'claude-native');
@@ -1179,7 +1210,7 @@ test('Claude sends tool images as MCP content and omits them for text-only model
   t.after(() => rm(workdir, { recursive: true, force: true }));
   for (const model of ['claude-sonnet-4-6', 'claude-2.1']) {
     const vision = model !== 'claude-2.1';
-    const agent = new ClaudeAgent(
+    const agent = turnAgent(
       {
         async *query({ options }) {
           const config = options?.mcpServers?.tsugimori;
@@ -1295,7 +1326,7 @@ test(
     let offered: ReturnType<AgentWebContractFixture['readTools']> | undefined;
     const events = await checkAgentContract({
       create: () =>
-        new ClaudeAgent(
+        turnAgent(
           {
             async *query({ options }) {
               if (++queries === 2)
@@ -1405,7 +1436,7 @@ test('Claude denies every built-in rule and skill write before asking for host a
   t.after(() => rm(workdir, { recursive: true, force: true }));
   await mkdir(join(workdir, 'skills'));
   await symlink('skills', join(workdir, 'alias'));
-  const agent = new ClaudeAgent(
+  const agent = turnAgent(
     {
       async *query({ options }) {
         assert.equal(options?.sandbox?.allowUnsandboxedCommands, false);
@@ -1564,7 +1595,7 @@ test('Claude search approval descriptions format absolute glob patterns', async 
 
 test('Claude asks for host approval for unscoped native web tools', async () => {
   const approvals: string[] = [];
-  const agent = new ClaudeAgent(
+  const agent = turnAgent(
     {
       async *query({ options }) {
         assert.ok(Array.isArray(options?.tools));

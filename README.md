@@ -316,6 +316,8 @@ Use `/trigger off` to pause message-triggered tasks in a group, including mentio
 
 Use `/model <agentId>` to list a provider's models, or `/model <agentId> <model>` to select both directly. With one argument, configured agent IDs take precedence over model names. Use `/model <model>` for other model names on the current provider. `/model <agentId> default` uses that provider's default model. `/model default` clears both chat overrides and restores the configured route. Switching providers starts a fresh session and reports any incompatible thinking or fast overrides it clears.
 
+Claude model choices come from the Agent SDK using the configured account. The connector can use its last successful list from memory if discovery is slow or fails.
+
 Use bare `/ask` or `/btw` as a reply to ask about that message. `/ask` includes the explicit reply thread and loads other history only when the agent requests it. Its questions and answers are part of ordinary history. `/btw` questions and answers stay out of ordinary recent history, history tools, and summaries. An explicit reply can include them in its thread.
 
 A private reply thread started by `/incognito <message>` continues through explicit replies and keeps the chat's current session and incognito setting. Each turn in the thread starts fresh with the explicit reply chain. The thread stays out of ordinary history.

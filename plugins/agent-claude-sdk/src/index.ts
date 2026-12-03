@@ -2,6 +2,7 @@ import type {
   Options,
   query,
   SDKMessage,
+  Query as SDKQuery,
   SDKRateLimitInfo,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
@@ -61,7 +62,10 @@ import {
 import { gatewayTools } from './tools.ts';
 import { searchArgs, searchResult } from './web-search.ts';
 
-type Query = (args: Parameters<typeof query>[0]) => AsyncIterable<SDKMessage>;
+type Query = (
+  args: Parameters<typeof query>[0],
+) => AsyncIterable<SDKMessage> &
+  Pick<SDKQuery, 'close' | 'return' | 'supportedModels'>;
 
 interface ClaudeDependencies {
   query?: Query;
@@ -74,6 +78,7 @@ interface ClaudeOptions {
   images?: ImageLimits;
   model?: string;
   token?: string;
+  workspace?: string;
 }
 
 interface SessionSlot {
@@ -82,6 +87,7 @@ interface SessionSlot {
 }
 
 const effortLevels = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+const modelListDeadlineMs = 1_500;
 const defaultImageLimits: ImageLimits = {
   sourceMaxBytes: 32 * 1024 * 1024,
   maxEdge: 1568,
@@ -240,6 +246,7 @@ export class ClaudeAgent implements AgentConnector {
   readonly #home?: string;
   readonly #model?: string;
   readonly #token?: string;
+  readonly #workspace?: string;
   readonly #active = new Set<AbortController>();
   #lifecycle = new AbortController();
   readonly #sessionTails = new Map<string, Promise<void>>();
@@ -256,6 +263,8 @@ export class ClaudeAgent implements AgentConnector {
   readonly #reached = new Set<QuotaWindow>();
   #defaultModel?: string;
   #defaultEffort?: string;
+  #models?: readonly string[];
+  #modelFetch?: Promise<readonly string[]>;
 
   constructor(
     { query }: ClaudeDependencies,
@@ -272,6 +281,7 @@ export class ClaudeAgent implements AgentConnector {
     this.#home = options?.home;
     this.#model = options?.model === 'default' ? undefined : options?.model;
     this.#token = options?.token;
+    this.#workspace = options?.workspace;
   }
 
   describeDefaults() {
@@ -284,8 +294,107 @@ export class ClaudeAgent implements AgentConnector {
     return 'haiku';
   }
 
-  listModels() {
-    return ['sonnet', 'opus', 'haiku'];
+  async listModels(): Promise<readonly string[]> {
+    const pending = (this.#modelFetch ??= this.#fetchModels()
+      .then((models) => (this.#models = models))
+      .catch((error: unknown) => {
+        console.warn('Claude Agent SDK could not list models');
+        throw error;
+      })
+      .finally(() => {
+        this.#modelFetch = undefined;
+      }));
+    const cached = this.#models;
+    if (!cached) return pending;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pending.catch(() => cached),
+        new Promise<readonly string[]>((resolve) => {
+          timer = setTimeout(resolve, modelListDeadlineMs, cached);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #fetchModels() {
+    const signal = this.#lifecycle.signal;
+    const query = await this.#loadQuery();
+    signal.throwIfAborted();
+    const session = query({
+      prompt: (async function* () {})(),
+      options: {
+        ...this.#baseQueryOptions(this.#model ?? 'default'),
+        cwd: this.#workspace,
+        persistSession: false,
+        tools: [],
+      },
+    });
+    const close = () => session.close();
+    signal.addEventListener('abort', close, { once: true });
+    try {
+      const models = await session.supportedModels();
+      return [...new Set(models.map(({ value }) => value))];
+    } finally {
+      signal.removeEventListener('abort', close);
+      session.close();
+      // The SDK awaits subprocess exit during async iterator cleanup.
+      await session.return();
+    }
+  }
+
+  async #loadQuery() {
+    if (this.#home) await mkdir(this.#home, { recursive: true, mode: 0o700 });
+    return (
+      this.#query ?? (await import('@anthropic-ai/claude-agent-sdk')).query
+    );
+  }
+
+  #baseQueryOptions(model: string, serviceTier?: string): Options {
+    return {
+      model: model === 'default' ? undefined : model,
+      settingSources: [],
+      skills: [],
+      strictMcpConfig: true,
+      env: {
+        ...claudeEnvironment(this.#home),
+        [apiKeyName]: this.#apiKey,
+        [oauthTokenName]: this.#token,
+        CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1',
+        CLAUDE_CODE_DISABLE_REFUSAL_RETRY: '1',
+        CLAUDE_CODE_MAX_RETRIES: '0',
+        DISABLE_AUTOUPDATER: '1',
+        CLAUDE_AGENT_SDK_CLIENT_APP: 'tsugimori/0.0.0',
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(
+          nativeCompactionLimit(
+            this.#compactAt,
+            this.#contextWindows.get(model),
+          ),
+        ),
+      },
+      permissionMode: 'default',
+      settings: {
+        autoMemoryEnabled: false,
+        ...(serviceTier === 'fast' || serviceTier === 'default'
+          ? { fastMode: serviceTier === 'fast' }
+          : {}),
+        permissions: {
+          blockWritesOutsideWorkingDirectories: true,
+          disableBypassPermissionsMode: 'disable',
+          deny: [
+            'Read(**/permissions.json)',
+            'Read(**/.env)',
+            'Read(**/.env.*)',
+            ...protectedDirectories.map(
+              (directory) => `Read(/${directory}/**)`,
+            ),
+          ],
+        },
+      },
+    };
   }
 
   describeSession(
@@ -350,7 +459,7 @@ export class ClaudeAgent implements AgentConnector {
   async stop() {
     this.#lifecycle.abort();
     for (const controller of this.#active) controller.abort();
-    await Promise.allSettled(this.#compactions.values());
+    await Promise.allSettled([...this.#compactions.values(), this.#modelFetch]);
   }
 
   #reserveSession(sessionId: string): SessionSlot {
@@ -447,9 +556,7 @@ export class ClaudeAgent implements AgentConnector {
         request.sandbox || request.purpose || request.toolsDisabled
           ? join(workdir, chatConfigDirectory)
           : await ensureChatConfigDirectory(workdir);
-      if (this.#home) await mkdir(this.#home, { recursive: true, mode: 0o700 });
-      const query =
-        this.#query ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
+      const query = await this.#loadQuery();
       signal.throwIfAborted();
       const instructions = renderStableInstructions(request.context);
       const context = renderTurnContext(
@@ -474,19 +581,16 @@ export class ClaudeAgent implements AgentConnector {
           )
         : undefined;
       const options: Options = {
+        ...this.#baseQueryOptions(request.model, request.serviceTier),
         ...registered,
         abortController,
         cwd: workdir,
-        model: request.model === 'default' ? undefined : request.model,
         maxTurns: command ? 1 : undefined,
         persistSession:
           request.ephemeral || request.purpose ? false : undefined,
         resume: request.resumeSessionId,
         effort: effortLevels.find((level) => level === request.thinking),
         systemPrompt: instructions || undefined,
-        settingSources: [],
-        skills: [],
-        strictMcpConfig: true,
         tools:
           request.purpose !== undefined || request.toolsDisabled
             ? []
@@ -500,23 +604,6 @@ export class ClaudeAgent implements AgentConnector {
                 ...(web.fetch && !request.sandbox ? ['WebFetch'] : []),
                 ...(web.search ? ['WebSearch'] : []),
               ],
-        env: {
-          ...claudeEnvironment(this.#home),
-          [apiKeyName]: this.#apiKey,
-          [oauthTokenName]: this.#token,
-          CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1',
-          CLAUDE_CODE_DISABLE_REFUSAL_RETRY: '1',
-          CLAUDE_CODE_MAX_RETRIES: '0',
-          DISABLE_AUTOUPDATER: '1',
-          CLAUDE_AGENT_SDK_CLIENT_APP: 'tsugimori/0.0.0',
-          CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(
-            nativeCompactionLimit(
-              this.#compactAt,
-              this.#contextWindows.get(request.model),
-            ),
-          ),
-        },
-        permissionMode: 'default',
         canUseTool: io
           ? toolPermission(
               workdir,
@@ -550,25 +637,6 @@ export class ClaudeAgent implements AgentConnector {
               ],
             },
           ],
-        },
-        settings: {
-          autoMemoryEnabled: false,
-          ...(request.serviceTier === 'fast' ||
-          request.serviceTier === 'default'
-            ? { fastMode: request.serviceTier === 'fast' }
-            : {}),
-          permissions: {
-            blockWritesOutsideWorkingDirectories: true,
-            disableBypassPermissionsMode: 'disable',
-            deny: [
-              'Read(**/permissions.json)',
-              'Read(**/.env)',
-              'Read(**/.env.*)',
-              ...protectedDirectories.map(
-                (directory) => `Read(/${directory}/**)`,
-              ),
-            ],
-          },
         },
         sandbox: request.sandbox
           ? undefined
@@ -1063,6 +1131,7 @@ export default definePlugin({
           model: typeof config.model === 'string' ? config.model : undefined,
           effort:
             typeof config.thinking === 'string' ? config.thinking : undefined,
+          workspace: ctx.workspace,
         });
       },
       { implementation },

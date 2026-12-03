@@ -24,6 +24,20 @@ type SdkMessage =
     ? Message
     : never;
 
+function turnQuery(
+  events: (
+    input: Parameters<ClaudeQuery>[0],
+  ) => AsyncGenerator<SdkMessage, void>,
+): ClaudeQuery {
+  return (input) =>
+    Object.assign(events(input), {
+      close() {},
+      async supportedModels() {
+        throw new Error('Unexpected model discovery in a turn test');
+      },
+    });
+}
+
 test(
   'Claude turns, compaction, summaries and scheduled work reach the gateway',
   { timeout: 10_000 },
@@ -51,7 +65,7 @@ test(
     let adapter: AdapterContext;
     const agent = new ClaudeAgent(
       {
-        async *query({ options, prompt }) {
+        query: turnQuery(async function* ({ options, prompt }) {
           let text = typeof prompt === 'string' ? prompt : '';
           if (typeof prompt !== 'string') {
             const first = await prompt[Symbol.asyncIterator]().next();
@@ -148,7 +162,7 @@ test(
             },
             modelUsage: { [reportedModel]: { contextWindow: 200_000 } },
           });
-        },
+        }),
       },
       'claude-sdk',
       null,
