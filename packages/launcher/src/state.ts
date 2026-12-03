@@ -9,6 +9,8 @@ import {
 } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 
+import type { UpdateHealthFailure } from './protocol.ts';
+
 export type Slot = 'a' | 'b';
 
 export interface SwitchState {
@@ -18,7 +20,9 @@ export interface SwitchState {
   deadline: number;
   from: Slot;
   fromSha: string;
+  healthFailure?: UpdateHealthFailure;
   phase: 'switching' | 'rolling_back';
+  // Raw launcher diagnostics from the installed bootloader.
   reason?: string;
   to: Slot;
   toSha: string;

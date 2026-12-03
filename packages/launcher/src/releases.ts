@@ -11,19 +11,20 @@ import {
 import { dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 
-import type { UpdateProposal } from './protocol.ts';
+import type { UpdateBuildStep, UpdateProposal } from './protocol.ts';
 import type { Slot } from './state.ts';
 
+import { updateCommitLimit } from './protocol.ts';
 import { errorMessage, isSha, readOptional } from './state.ts';
 
 const migrationsPath = 'packages/storage-sqlite/drizzle';
 const sqliteFiles = ['', '-wal', '-shm', '-journal'];
 
 export class BuildFailure extends Error {
-  readonly step: string;
+  readonly step: UpdateBuildStep;
   readonly tail: string;
 
-  constructor(step: string, error: unknown) {
+  constructor(step: UpdateBuildStep, error: unknown) {
     const tail = errorMessage(error).slice(-3_000);
     super(step + ' failed\n' + tail);
     this.step = step;
@@ -123,16 +124,46 @@ export class Releases {
   }
 
   async describe(from: string, to: string): Promise<UpdateProposal> {
-    const [log, migrationFiles] = await Promise.all([
-      this.#git(['log', '--format=%s', from + '..' + to]),
+    const range = from + '..' + to;
+    const [count, log, migrationFiles, repoUrl] = await Promise.all([
+      this.#git(['rev-list', '--count', range]),
+      this.#git([
+        'log',
+        `--max-count=${updateCommitLimit}`,
+        '--format=%H%x00%s',
+        range,
+      ]),
       this.#git(['diff', '--name-only', from, to, '--', migrationsPath]),
+      this.#webUrl(),
     ]);
     return {
+      commitCount: Number(count),
+      commits: log
+        ? log.split('\n').map((line) => {
+            const separator = line.indexOf('\0');
+            return {
+              sha: line.slice(0, separator),
+              subject: line.slice(separator + 1),
+            };
+          })
+        : [],
+      ...(repoUrl ? { compareUrl: `${repoUrl}/compare/${from}...${to}` } : {}),
       from,
       migrations: migrationFiles.length > 0,
-      subjects: log ? log.split('\n') : [],
       to,
     };
+  }
+
+  async #webUrl() {
+    const direct = githubWebUrl(this.#remote);
+    if (direct) return direct;
+    const url = await this.#git([
+      'remote',
+      'get-url',
+      '--',
+      this.#remote,
+    ]).catch(() => '');
+    return githubWebUrl(url);
   }
 
   #git(args: string[]) {
@@ -145,7 +176,7 @@ export class Releases {
   async build(slot: Slot, sha: string) {
     if (!isSha(sha)) throw new Error('Invalid release commit');
     const path = this.#slot(slot);
-    let step = 'fetch';
+    let step: UpdateBuildStep = 'fetch';
     try {
       if ((await realpath(path)) !== path)
         throw new Error('Invalid build slot: ' + path);
@@ -188,6 +219,20 @@ export class Releases {
       signal: this.#signal,
     });
   }
+}
+
+function githubWebUrl(remote: string) {
+  const scp = /^(?:[^@/:]+@)?github\.com:(.+)$/i.exec(remote);
+  const url = URL.parse(remote);
+  const path =
+    scp?.[1] ??
+    (url?.hostname === 'github.com' &&
+    ['http:', 'https:', 'ssh:', 'git:'].includes(url.protocol)
+      ? url.pathname.slice(1)
+      : undefined);
+  const repo = path?.replace(/\/$/, '').replace(/\.git$/i, '');
+  if (repo && /^[\w-]+\/[\w.-]+$/.test(repo) && !/\/\.{1,2}$/.test(repo))
+    return 'https://github.com/' + repo;
 }
 
 export async function backupDatabase(database: string, destination: string) {

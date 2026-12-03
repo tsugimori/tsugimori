@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import type { UpdateProposal, UpdateReport } from '../src/protocol.ts';
 import type { SwitchState } from '../src/state.ts';
 
 import { Launcher } from '../src/launcher.ts';
@@ -36,14 +37,9 @@ interface Event {
     approvalId?: string;
     boot?: boolean;
     bootloaderOutdated?: boolean;
+    report?: UpdateReport;
     requesterTask?: string;
-    text?: string;
-    update?: {
-      from: string;
-      migrations: boolean;
-      subjects: string[];
-      to: string;
-    };
+    update?: UpdateProposal;
   };
   event: string;
   id?: string;
@@ -120,7 +116,7 @@ async function fixture(t: TestContext) {
     switchPath,
     flag: (name: string, value = '') => writeFile(join(root, name), value),
     clear: (name: string) => rm(join(root, name), { force: true }),
-    launch() {
+    launch(remote = 'origin') {
       const controller = new AbortController();
       const done = new Launcher(
         {
@@ -129,7 +125,7 @@ async function fixture(t: TestContext) {
           root,
           signal: controller.signal,
           branch: 'main',
-          remote: 'origin',
+          remote,
         },
         timing,
       )
@@ -200,15 +196,18 @@ test(
     const f = await fixture(t);
     await f.flag('hold-build');
     await f.flag('busy');
+    await f.flag('github-origin');
     const launcher = f.launch();
     const response = await f.until((events) =>
       events.find(({ id }) => id === 'boot'),
     );
     assert.deepEqual(response.body?.update, {
+      commitCount: 1,
+      commits: [{ sha: to, subject: 'fix: update test fixture' }],
+      compareUrl: `https://github.com/example/framework/compare/${from}...${to}`,
       from,
       to,
       migrations: true,
-      subjects: ['fix: update test fixture'],
     });
     const proposal = await f.until((events) =>
       events.find(({ event }) => event === 'propose'),
@@ -250,6 +249,44 @@ test(
   },
 );
 
+test('caps the commit list while reporting the total and handles GitHub SSH URLs', async (t) => {
+  const f = await fixture(t);
+  await f.flag('long-history');
+  const launcher = f.launch('git@github.com:example/framework.git');
+  const response = await f.until((events) =>
+    events.find(({ id }) => id === 'boot'),
+  );
+  const update = response.body?.update;
+  assert.equal(update?.commitCount, 23);
+  assert.equal(update.commits.length, 20);
+  assert.equal(update.commits.at(-1)?.subject, 'subject 19');
+  assert.equal(
+    update.compareUrl,
+    `https://github.com/example/framework/compare/${from}...${to}`,
+  );
+  assert.equal(await launcher.stop(), 0);
+});
+
+test('an on-request check reports a fetch error as raw detail', async (t) => {
+  const f = await fixture(t);
+  await f.flag('skip-boot');
+  await f.flag('fetch-error');
+  const launcher = f.launch();
+  await f.flag('request-check', 'task');
+  const result = await f.until((events) =>
+    events.find(
+      ({ event, body }) =>
+        event === 'report' && body?.report?.kind === 'check_failed',
+    ),
+  );
+  assert.equal(result.body?.requesterTask, 'task');
+  assert.deepEqual(result.body?.report, {
+    kind: 'check_failed',
+    detail: 'expected fetch error',
+  });
+  assert.equal(await launcher.stop(), 0);
+});
+
 test(
   'build failure ends the approval and replies with the step and tail',
   { timeout: 10_000 },
@@ -261,7 +298,11 @@ test(
       events.find(({ event }) => event === 'report'),
     );
     assert.equal(result.body?.approvalId, 'card');
-    assert.match(result.body!.text!, /build failed\nexpected build log tail/);
+    assert.deepEqual(result.body?.report, {
+      kind: 'build_failed',
+      step: 'build',
+      detail: 'expected build log tail',
+    });
     assert.ok((await f.events()).some(({ event }) => event === 'end'));
     await assert.rejects(readFile(join(f.app, 'failed', to)), {
       code: 'ENOENT',
@@ -282,11 +323,12 @@ test(
     const result = await f.until((events) =>
       events.find(
         ({ event, body }) =>
-          event === 'report' &&
-          body?.text?.startsWith('Database backup failed'),
+          event === 'report' && body?.report?.kind === 'deploy_failed',
       ),
     );
     assert.equal(result.body?.approvalId, 'card');
+    assert.equal(result.body?.report?.kind, 'deploy_failed');
+    assert.equal(result.body.report.step, 'backup');
     assert.equal(await readlink(f.current), 'slots/a');
     assert.equal(
       (await f.events()).filter(({ event }) => event === 'hello').length,
@@ -310,7 +352,7 @@ test(
     const result = await f.until((events) =>
       events.find(({ event }) => event === 'report'),
     );
-    assert.equal(result.body?.text, 'Updated to ' + to);
+    assert.deepEqual(result.body?.report, { kind: 'updated', sha: to });
     assert.ok(
       (await f.events()).some(
         ({ event, slot }) => event === 'clean' && slot === 'a',
@@ -339,13 +381,30 @@ test(
     assert.equal(await readlink(f.current), 'slots/a');
     const state: SwitchState = JSON.parse(await readFile(f.switchPath, 'utf8'));
     assert.equal(state.phase, 'rolling_back');
-    assert.match(state.reason!, /database schema.*\nfake gateway warning/);
-    assert.equal(
-      await readFile(join(f.app, 'failed', to), 'utf8'),
-      state.reason,
+    const failure = {
+      kind: 'schema_mismatch',
+      logTail: 'fake gateway warning\n',
+    };
+    const reason = { kind: 'health_failed', failure };
+    assert.deepEqual(state.healthFailure, failure);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(f.app, 'failed', to), 'utf8')),
+      reason,
     );
     assert.equal(f.contents(), 'before');
     assert.equal(f.contents(join(f.backups, 'failed.db')), 'new');
+    await f.clear('unhealthy');
+    await f.clear('damage');
+    const rollback = f.launch();
+    const result = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.deepEqual(result.body?.report, {
+      kind: 'rolled_back',
+      reason,
+      sha: from,
+    });
+    assert.equal(await rollback.stop(), 0);
   },
 );
 
@@ -359,18 +418,23 @@ test(
     const result = await f.until((events) =>
       events.find(({ event }) => event === 'report'),
     );
-    assert.equal(
-      result.body?.text,
-      'Rolled back to ' + from + ': launcher exited with 9',
-    );
+    const reason = {
+      kind: 'launcher_failed',
+      detail: 'launcher exited with 9',
+    };
+    assert.deepEqual(result.body?.report, {
+      kind: 'rolled_back',
+      reason,
+      sha: from,
+    });
     assert.ok(
       (await f.events()).some(
         ({ event, slot }) => event === 'clean' && slot === 'b',
       ),
     );
-    assert.equal(
-      await readFile(join(f.app, 'failed', to), 'utf8'),
-      'launcher exited with 9',
+    assert.deepEqual(
+      JSON.parse(await readFile(join(f.app, 'failed', to), 'utf8')),
+      reason,
     );
     assert.equal(f.contents(), 'before');
     await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
@@ -384,7 +448,13 @@ test(
   async (t) => {
     const f = await fixture(t);
     await mkdir(join(f.app, 'failed'));
-    await writeFile(join(f.app, 'failed', to), 'health error');
+    await writeFile(
+      join(f.app, 'failed', to),
+      JSON.stringify({
+        kind: 'health_failed',
+        failure: { kind: 'schema_mismatch' },
+      }),
+    );
     const launcher = f.launch();
     await f.until((events) => events.some(({ id }) => id === 'boot'));
     await f.flag('request-check', 'task');
@@ -392,7 +462,10 @@ test(
       events.find(({ event }) => event === 'report'),
     );
     assert.equal(result.body?.requesterTask, 'task');
-    assert.match(result.body!.text!, /previously failed health checks/);
+    assert.deepEqual(result.body?.report, {
+      kind: 'previously_failed',
+      sha: to,
+    });
     assert.ok(!(await f.events()).some(({ event }) => event === 'propose'));
     assert.equal(await launcher.stop(), 0);
   },
@@ -409,10 +482,10 @@ test(
     const result = await f.until((events) =>
       events.find(({ event }) => event === 'report'),
     );
-    assert.match(
-      result.body!.text!,
-      /^Rollback unhealthy:.*\nfake gateway warning/,
-    );
+    assert.deepEqual(result.body?.report, {
+      kind: 'rollback_unhealthy',
+      failure: { kind: 'schema_mismatch', logTail: 'fake gateway warning\n' },
+    });
     assert.ok(!(await f.events()).some(({ event }) => event === 'stop'));
     assert.equal(await launcher.stop(), 0);
     await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
@@ -426,6 +499,11 @@ test(
     const f = await fixture(t);
     await f.flag('deny');
     const first = f.launch();
+    const response = await f.until((events) =>
+      events.find(({ id }) => id === 'boot'),
+    );
+    assert.ok(response.body?.update);
+    assert.equal(response.body.update.compareUrl, undefined);
     await f.until((events) => events.some(({ event }) => event === 'check'));
     // A second proposal can only start after the first build finishes.
     await delay(100);

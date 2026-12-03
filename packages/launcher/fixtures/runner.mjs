@@ -44,14 +44,38 @@ if (program === 'corepack') {
       );
       break;
     case 'fetch':
+      if (existsSync(join(root, 'fetch-error'))) {
+        console.error('expected fetch error');
+        process.exit(1);
+      }
       log('fetch');
       break;
+    case 'rev-list':
+      if (rest.join(' ') !== '--count ' + from + '..' + to)
+        throw new Error(rest.join(' '));
+      console.log(existsSync(join(root, 'long-history')) ? 23 : 1);
+      break;
     case 'log':
-      if (rest[1] !== from + '..' + to) throw new Error(rest.join(' '));
-      console.log('fix: update test fixture');
+      if (
+        rest.join(' ') !==
+        '--max-count=20 --format=%H%x00%s ' + from + '..' + to
+      )
+        throw new Error(rest.join(' '));
+      console.log(to + '\0fix: update test fixture');
+      if (existsSync(join(root, 'long-history')))
+        for (let i = 1; i < 20; i++)
+          console.log(i.toString(16).padStart(40, '0') + '\0subject ' + i);
       break;
     case 'diff':
       console.log('packages/storage-sqlite/drizzle/migration.sql');
+      break;
+    case 'remote':
+      if (rest.join(' ') !== 'get-url -- origin') process.exit(2);
+      console.log(
+        existsSync(join(root, 'github-origin'))
+          ? 'https://github.com/example/framework.git'
+          : 'https://example.test/example/framework.git',
+      );
       break;
     case 'checkout':
       log('checkout', { slot, args: rest });

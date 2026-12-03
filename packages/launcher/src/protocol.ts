@@ -3,14 +3,45 @@ import { randomUUID } from 'node:crypto';
 export const deploymentAction = 'system.deploy_update';
 export const installCommand =
   'curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh';
+export const updateCommitLimit = 20;
 
 export interface UpdateProposal {
+  commitCount: number;
+  commits: { sha: string; subject: string }[];
+  compareUrl?: string;
   from: string;
   migrations: boolean;
   requesterTask?: string;
-  subjects: string[];
   to: string;
 }
+
+export type UpdateBuildStep =
+  'build' | 'check' | 'checkout' | 'clean' | 'fetch' | 'install';
+
+export type UpdateHealthFailure = (
+  | { kind: 'revision_mismatch'; sha: string }
+  | { kind: 'schema_mismatch' | 'timed_out' }
+  | { detail: string; kind: 'gateway_error' | 'unattached' }
+) & { logTail?: string };
+
+export type UpdateRollbackReason =
+  | { failure: UpdateHealthFailure; kind: 'health_failed' }
+  | { detail?: string; kind: 'launcher_failed' };
+
+export type UpdateReport =
+  | { kind: 'up_to_date' }
+  | { kind: 'previously_failed'; sha: string }
+  | { kind: 'awaiting_approval'; sha: string }
+  | { kind: 'check_in_progress' }
+  | { kind: 'updated'; sha: string }
+  | { kind: 'rolled_back'; reason: UpdateRollbackReason; sha: string }
+  | { failure: UpdateHealthFailure; kind: 'rollback_unhealthy' }
+  | { kind: 'revision_changed' }
+  | { kind: 'built_revision_changed' }
+  | { kind: 'idle_timeout'; minutes: number }
+  | { detail: string; kind: 'deploy_failed'; step: 'backup' | 'switch' }
+  | { detail: string; kind: 'build_failed'; step: UpdateBuildStep }
+  | { detail: string; kind: 'check_failed' };
 
 export interface UpdateStatus {
   agents: { attached: boolean; id: string }[];
@@ -36,7 +67,10 @@ export type GatewayRequests = {
     UpdateProposal & { boot?: boolean },
     { expiresAt: number; id: string },
   ];
-  report: [{ approvalId?: string; requesterTask?: string; text: string }, void];
+  report: [
+    { approvalId?: string; report: UpdateReport; requesterTask?: string },
+    void,
+  ];
   resume: [undefined, void];
   status: [undefined, UpdateStatus];
 };

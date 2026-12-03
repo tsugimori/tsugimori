@@ -1,3 +1,4 @@
+import type { UpdateProposal } from '@tsugimori/launcher/protocol';
 import type {
   AdapterContext,
   OutboundMessage,
@@ -50,9 +51,8 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
   const delivered = Promise.withResolvers<void>();
   let ipc: ReturnType<typeof connectToGateway> | undefined;
   let bootApproved: Awaited<ReturnType<typeof proposeAtBoot>> | undefined;
-  const proposeAtBoot = (
-    proposal: import('@tsugimori/launcher/protocol').UpdateProposal,
-  ) => ipc!.request('propose', { ...proposal, boot: true });
+  const proposeAtBoot = (proposal: UpdateProposal) =>
+    ipc!.request('propose', { ...proposal, boot: true });
   const adapter = (id: string, kind: string): PlatformAdapter => ({
     id,
     kind,
@@ -178,10 +178,11 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
               await ipc!.request('resume', undefined);
               if (!boot) return {};
               const update = {
+                commitCount: 1,
+                commits: [{ sha: 'b'.repeat(40), subject: 'fix: deploy' }],
                 from: sha,
                 to: 'b'.repeat(40),
                 migrations: true,
-                subjects: ['fix: deploy'],
               };
               void proposeAtBoot(update).then((approval) => {
                 bootApproved = approval;
@@ -328,9 +329,13 @@ test('uses the hello revision and embeds the owner approval in the startup notic
   assert.equal(f.sent[0]?.chatId, owner);
   assert.match(
     f.sent[0]!.text,
-    /^Gateway started \(version aaaaaaa\)\.\n\nDeploy framework update\?/,
+    /^Gateway started \(version aaaaaaa\)\.\n\nFramework update available\n/,
   );
-  assert.match(f.sent[0]!.text, /Migrations: yes\n• fix: deploy/);
+  assert.match(
+    f.sent[0]!.text,
+    /Current version aaaaaaa → new version bbbbbbb \(1 commit\)\n• bbbbbbb fix: deploy\nIncludes database migrations\./,
+  );
+  assert.ok(!f.sent[0]!.text.includes('https://github.com/'));
   assert.equal(f.outbound[0]?.buttons?.length, 2);
   const { id } = f.bootApproved!;
   assert.deepEqual(await f.ipc.request('status', undefined), {
@@ -358,9 +363,68 @@ test('uses the hello revision and embeds the owner approval in the startup notic
   await f.ipc.request('resume', undefined);
   await f.ipc.request('report', {
     approvalId: id,
-    text: 'Updated to ' + 'b'.repeat(40),
+    report: { kind: 'updated', sha: 'b'.repeat(40) },
   });
   assert.equal(f.outbound[1]?.replyTo, 'sent-1');
+  assert.equal(f.outbound[1]?.text, 'Updated to bbbbbbb.');
+});
+
+test('localizes the approval prompt and rollback report in Traditional Chinese', async (t) => {
+  const sha = 'a'.repeat(40);
+  const next = 'b'.repeat(40);
+  const compareUrl = `https://github.com/example/framework/compare/${sha}...${next}`;
+  const f = await fixture(t, sha);
+  f.record(telegram, owner);
+  await f.configure({ locale: 'zh-TW', startup: false });
+  await f.start();
+  const commits = Array.from({ length: 23 }, (_, i) => ({
+    sha: i.toString(16).padStart(7, '0').padEnd(40, 'd'),
+    subject: `Commit ${i}`,
+  }));
+  const { id } = await f.ipc.request('propose', {
+    commitCount: 23,
+    commits,
+    compareUrl,
+    from: sha,
+    to: next,
+    migrations: false,
+  });
+  const lines = f.sent[0]!.text.split('\n');
+  assert.deepEqual(lines.slice(0, 24), [
+    '有框架更新可用，要部署嗎？',
+    '目前版本 aaaaaaa → 新版本 bbbbbbb（23 筆提交）',
+    ...commits
+      .slice(0, 20)
+      .map(({ sha, subject }) => `• ${sha.slice(0, 7)} ${subject}`),
+    '…還有 3 筆提交',
+    '資料庫沒有變更。',
+  ]);
+  assert.match(
+    f.sent[0]!.text,
+    /背景建置並執行檢查。.*gateway 閒置才切換版本.*約需幾秒鐘。.*自動還原資料庫並切回原版本。/,
+  );
+  assert.ok(lines.includes(`在 GitHub 上比較版本：${compareUrl}`));
+  assert.equal(lines.at(-1), '回覆 yes 同意，no 拒絕。');
+  await f.ipc.request('report', {
+    approvalId: id,
+    report: {
+      kind: 'rolled_back',
+      sha,
+      reason: {
+        kind: 'health_failed',
+        failure: {
+          kind: 'revision_mismatch',
+          sha: next,
+          logTail: 'raw line\n  indented detail',
+        },
+      },
+    },
+  });
+  assert.equal(f.outbound[1]?.replyTo, 'sent-1');
+  assert.equal(
+    f.outbound[1]?.text,
+    '已退回 aaaaaaa：健康檢查沒通過：gateway 的版本與 bbbbbbb 不符。\nraw line\n  indented detail',
+  );
 });
 
 test('includes text approval instructions and the bootloader installer when needed', async (t) => {
@@ -385,10 +449,11 @@ test('expires pending deploy approvals at startup and on a build failure', async
   await f.configure({ startup: false });
   const gateway = await f.start();
   const proposal = {
+    commitCount: 1,
+    commits: [{ sha: 'b'.repeat(40), subject: 'fix: deploy' }],
     from: sha,
     to: 'b'.repeat(40),
     migrations: true,
-    subjects: ['fix: deploy'],
   };
   const first = await f.ipc.request('propose', proposal);
   const second = await f.ipc.request('propose', proposal);

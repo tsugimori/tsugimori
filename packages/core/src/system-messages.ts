@@ -1,6 +1,12 @@
 import type { Config } from '@tsugimori/config';
+import type {
+  UpdateHealthFailure,
+  UpdateProposal,
+  UpdateReport,
+} from '@tsugimori/launcher/protocol';
 
 import { pairingCodeHours } from '@tsugimori/auth';
+import { updateCommitLimit } from '@tsugimori/launcher/protocol';
 import { setupCode as c } from '@tsugimori/plugin-sdk';
 
 import type { PreviousStop } from './startup-state.ts';
@@ -16,6 +22,56 @@ const messages = {
         unexpected:
           ' The gateway did not shut down normally last time (it may have crashed or been forcibly stopped).',
       }[previousStop],
+    update: {
+      title: 'Framework update available',
+      versions: (from: string, to: string, count: number) =>
+        `Current version ${from} → new version ${to} (${count} ${count === 1 ? 'commit' : 'commits'})`,
+      more: (count: number) => `…and ${count} more`,
+      migrations: 'Includes database migrations.',
+      noMigrations: 'No database changes.',
+      approvalEffect:
+        'The new version is built and checked in the background. If you approve, the switch waits until the gateway is idle, then the gateway restarts for a few seconds. If health checks fail, the gateway automatically restores the database and switches back.',
+      compare: (url: string) => `Compare on GitHub: ${url}`,
+      reply: 'Reply yes to approve or no to deny.',
+      upToDate: 'Already up to date.',
+      previouslyFailed: (sha: string) =>
+        `Update ${sha} previously failed health checks.`,
+      awaitingApproval: (sha: string) =>
+        `Update ${sha} is awaiting owner approval.`,
+      checkInProgress: 'An update check is already in progress.',
+      updated: (sha: string) => `Updated to ${sha}.`,
+      rolledBack: (sha: string, reason: string) =>
+        `Rolled back to ${sha}: ${reason}`,
+      rollbackUnhealthy: (detail: string) => `Rollback unhealthy: ${detail}`,
+      healthFailed: (detail: string) => `Health checks failed: ${detail}`,
+      launcherFailed: (detail?: string) =>
+        detail ? `Launcher failed: ${detail}` : 'Update failed.',
+      health: {
+        revisionMismatch: (sha: string) =>
+          `The gateway revision does not match ${sha}.`,
+        schemaMismatch: 'The database schema does not match the release.',
+        timedOut: 'The gateway health check timed out.',
+        gatewayError: (detail: string) => `Gateway check error: ${detail}`,
+        unattached: (detail: string) => `Unattached: ${detail}`,
+      },
+      revisionChanged: 'The deployed revision changed after approval.',
+      builtRevisionChanged: 'The built revision changed before deployment.',
+      idleTimeout: (minutes: number) =>
+        `Update stopped after waiting ${minutes} minutes for the gateway to become idle.`,
+      backupFailed: (detail: string) => `Database backup failed\n${detail}`,
+      switchFailed: (detail: string) => `Slot switch failed\n${detail}`,
+      buildFailed: (step: string, detail: string) =>
+        `${step} failed\n${detail}`,
+      buildSteps: {
+        build: 'build',
+        check: 'check',
+        checkout: 'checkout',
+        clean: 'clean',
+        fetch: 'fetch',
+        install: 'install',
+      },
+      checkFailed: (detail: string) => `Update check failed: ${detail}`,
+    },
     pairing: {
       success: 'Owner paired.',
       invalid: 'Pairing code is invalid or expired.',
@@ -284,6 +340,52 @@ const messages = {
         first: '',
         unexpected: '上次沒有正常關閉（可能是當機或被強制結束）。',
       }[previousStop],
+    update: {
+      title: '有框架更新可用，要部署嗎？',
+      versions: (from: string, to: string, count: number) =>
+        `目前版本 ${from} → 新版本 ${to}（${count} 筆提交）`,
+      more: (count: number) => `…還有 ${count} 筆提交`,
+      migrations: '包含資料庫遷移。',
+      noMigrations: '資料庫沒有變更。',
+      approvalEffect:
+        '新版本會在背景建置並執行檢查。核准後，系統會等 gateway 閒置才切換版本，gateway 會重新啟動，約需幾秒鐘。若健康檢查沒通過，系統會自動還原資料庫並切回原版本。',
+      compare: (url: string) => `在 GitHub 上比較版本：${url}`,
+      reply: '回覆 yes 同意，no 拒絕。',
+      upToDate: '已是最新版本。',
+      previouslyFailed: (sha: string) =>
+        `${sha} 之前沒通過健康檢查，不再提議。`,
+      awaitingApproval: (sha: string) => `${sha} 正在等待擁有者核准。`,
+      checkInProgress: '已經在檢查更新了。',
+      updated: (sha: string) => `已更新到 ${sha}。`,
+      rolledBack: (sha: string, reason: string) => `已退回 ${sha}：${reason}`,
+      rollbackUnhealthy: (detail: string) => `退回後仍不健康：${detail}`,
+      healthFailed: (detail: string) => `健康檢查沒通過：${detail}`,
+      launcherFailed: (detail?: string) =>
+        detail ? `啟動程式失敗：${detail}` : '更新失敗。',
+      health: {
+        revisionMismatch: (sha: string) => `gateway 的版本與 ${sha} 不符。`,
+        schemaMismatch: '資料庫結構與這個版本不符。',
+        timedOut: 'gateway 的健康檢查逾時。',
+        gatewayError: (detail: string) => `檢查 gateway 時發生錯誤：${detail}`,
+        unattached: (detail: string) => `尚未連接：${detail}`,
+      },
+      revisionChanged: '核准後部署的版本已變動，取消這次更新。',
+      builtRevisionChanged: '部署前建置的版本已變動，取消這次更新。',
+      idleTimeout: (minutes: number) =>
+        `等了 ${minutes} 分鐘 gateway 都沒閒下來，這次更新取消。`,
+      backupFailed: (detail: string) => `備份資料庫失敗：${detail}`,
+      switchFailed: (detail: string) => `切換版本失敗：${detail}`,
+      buildFailed: (step: string, detail: string) => `${step}失敗：${detail}`,
+      buildSteps: {
+        build: '建置',
+        check: '執行檢查',
+        checkout: '取出指定版本',
+        clean: '清理工作目錄',
+        fetch: '擷取更新',
+        install: '安裝相依套件',
+      },
+      checkFailed: (detail: string) => `檢查更新失敗：${detail}`,
+    },
     pairing: {
       success: '已完成主人配對。',
       invalid: '配對碼無效或已過期。',
@@ -524,4 +626,92 @@ const messages = {
 
 export function systemMessages(locale: Config['locale']) {
   return messages[locale];
+}
+
+export function updatePrompt(
+  locale: Config['locale'],
+  proposal: UpdateProposal,
+  useButtons: boolean,
+) {
+  const m = systemMessages(locale).update;
+  const { from, to, commitCount, commits, migrations, compareUrl } = proposal;
+  const listedCommits = commits.slice(0, updateCommitLimit);
+  const more = commitCount - listedCommits.length;
+  return [
+    m.title,
+    m.versions(from.slice(0, 7), to.slice(0, 7), commitCount),
+    ...listedCommits.map(
+      ({ sha, subject }) => `• ${sha.slice(0, 7)} ${subject}`,
+    ),
+    ...(more > 0 ? [m.more(more)] : []),
+    migrations ? m.migrations : m.noMigrations,
+    '',
+    m.approvalEffect,
+    ...(compareUrl ? ['', m.compare(compareUrl)] : []),
+    ...(useButtons ? [] : ['', m.reply]),
+  ].join('\n');
+}
+
+export function updateReportText(
+  locale: Config['locale'],
+  report: UpdateReport,
+): string {
+  const m = systemMessages(locale).update;
+  switch (report.kind) {
+    case 'up_to_date':
+      return m.upToDate;
+    case 'previously_failed':
+      return m.previouslyFailed(report.sha.slice(0, 7));
+    case 'awaiting_approval':
+      return m.awaitingApproval(report.sha.slice(0, 7));
+    case 'check_in_progress':
+      return m.checkInProgress;
+    case 'updated':
+      return m.updated(report.sha.slice(0, 7));
+    case 'rolled_back':
+      return m.rolledBack(
+        report.sha.slice(0, 7),
+        report.reason.kind === 'health_failed'
+          ? m.healthFailed(updateHealthText(m.health, report.reason.failure))
+          : m.launcherFailed(report.reason.detail),
+      );
+    case 'rollback_unhealthy':
+      return m.rollbackUnhealthy(updateHealthText(m.health, report.failure));
+    case 'revision_changed':
+      return m.revisionChanged;
+    case 'built_revision_changed':
+      return m.builtRevisionChanged;
+    case 'idle_timeout':
+      return m.idleTimeout(report.minutes);
+    case 'deploy_failed':
+      return report.step === 'backup'
+        ? m.backupFailed(report.detail)
+        : m.switchFailed(report.detail);
+    case 'build_failed':
+      return m.buildFailed(m.buildSteps[report.step], report.detail);
+    case 'check_failed':
+      return m.checkFailed(report.detail);
+  }
+}
+
+function updateHealthText(
+  m: ReturnType<typeof systemMessages>['update']['health'],
+  failure: UpdateHealthFailure,
+) {
+  const { logTail } = failure;
+  const reason = () => {
+    switch (failure.kind) {
+      case 'revision_mismatch':
+        return m.revisionMismatch(failure.sha.slice(0, 7));
+      case 'schema_mismatch':
+        return m.schemaMismatch;
+      case 'timed_out':
+        return m.timedOut;
+      case 'gateway_error':
+        return m.gatewayError(failure.detail);
+      case 'unattached':
+        return m.unattached(failure.detail);
+    }
+  };
+  return reason() + (logTail ? `\n${logTail}` : '');
 }

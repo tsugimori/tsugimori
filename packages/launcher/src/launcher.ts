@@ -3,7 +3,13 @@ import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 
-import type { UpdateProposal, UpdateStatus } from './protocol.ts';
+import type {
+  UpdateHealthFailure,
+  UpdateProposal,
+  UpdateReport,
+  UpdateRollbackReason,
+  UpdateStatus,
+} from './protocol.ts';
 import type { Slot, SwitchState } from './state.ts';
 
 import { Gateway } from './gateway.ts';
@@ -128,13 +134,16 @@ export class Launcher {
     );
     this.#options.signal.throwIfAborted();
     if (state?.phase === 'switching' && state.to === this.#slot) {
-      const failure = await this.#startAndCheck(state.toSha);
-      if (failure) {
-        const reason = 'Health checks failed: ' + failure + this.#logTail();
+      const healthFailure = await this.#startAndCheck(state.toSha);
+      if (healthFailure) {
+        const reason = {
+          kind: 'health_failed',
+          failure: healthFailure,
+        } as const;
         await this.#gateway.stop();
         this.#options.signal.throwIfAborted();
         await this.#restore(state, reason);
-        await this.#save({ ...state, phase: 'rolling_back', reason });
+        await this.#save({ ...state, phase: 'rolling_back', healthFailure });
         await activate(this.#options.app, state.from);
         this.#log('update.rollback', {
           from: state.toSha,
@@ -144,27 +153,34 @@ export class Launcher {
         this.#exit.resolve(75);
         return;
       }
-      await this.#finish(
-        state.from,
-        state.approvalId,
-        'Updated to ' + state.toSha,
-      );
+      await this.#finish(state.from, state.approvalId, {
+        kind: 'updated',
+        sha: state.toSha,
+      });
     } else if (state?.phase === 'rolling_back' && state.from === this.#slot) {
-      const reason = state.reason ?? 'Update failed';
+      const reason: UpdateRollbackReason = state.healthFailure
+        ? { kind: 'health_failed', failure: state.healthFailure }
+        : { kind: 'launcher_failed', detail: state.reason };
       if (!(await this.#failed(state.toSha)))
         await this.#restore(state, reason);
       const failure = await this.#startAndCheck(state.fromSha);
       if (failure) {
-        const text = 'Rollback unhealthy: ' + failure + this.#logTail();
-        this.#log('update.rollback_failed', { reason: text });
-        await this.#report(text, undefined, state.approvalId);
+        this.#log('update.rollback_failed', {
+          sha: state.fromSha,
+          reason: failure,
+        });
+        await this.#report(
+          { kind: 'rollback_unhealthy', failure },
+          undefined,
+          state.approvalId,
+        );
         await rm(this.#switchFile, { force: true });
       } else {
-        await this.#finish(
-          state.to,
-          state.approvalId,
-          'Rolled back to ' + state.fromSha + ': ' + reason,
-        );
+        await this.#finish(state.to, state.approvalId, {
+          kind: 'rolled_back',
+          sha: state.fromSha,
+          reason,
+        });
       }
     } else if (state) {
       this.#log('update.invalid_switch', {
@@ -187,17 +203,17 @@ export class Launcher {
     }
   }
 
-  async #finish(slot: Slot, approvalId: string, text: string) {
+  async #finish(slot: Slot, approvalId: string, report: UpdateReport) {
     await rm(this.#switchFile, { force: true });
     try {
       await this.#releases.clean(slot);
     } catch (error) {
       this.#log('update.clean_failed', { slot, reason: errorMessage(error) });
     }
-    await this.#report(text, undefined, approvalId);
+    await this.#report(report, undefined, approvalId);
   }
 
-  async #restore(state: SwitchState, reason: string) {
+  async #restore(state: SwitchState, reason: UpdateRollbackReason) {
     await saveFailedDatabase(
       state.database,
       join(dirname(state.backup), 'failed.db'),
@@ -205,7 +221,7 @@ export class Launcher {
     await restoreDatabase(state.database, state.backup);
     const failed = join(this.#options.app, 'failed');
     await mkdir(failed, { recursive: true, mode: 0o700 });
-    await atomicWrite(join(failed, state.toSha), reason);
+    await atomicWrite(join(failed, state.toSha), JSON.stringify(reason));
   }
 
   #failed(sha: string) {
@@ -220,17 +236,13 @@ export class Launcher {
     console.log(JSON.stringify({ event, ...fields }));
   }
 
-  #logTail() {
-    return this.#gateway.logs ? '\n' + this.#gateway.logs : '';
-  }
-
-  async #startAndCheck(sha: string) {
+  async #startAndCheck(sha: string): Promise<UpdateHealthFailure | undefined> {
     const running = this.#gateway.start();
     const exited = new AbortController();
     void running.exited.then((reason) => exited.abort(new Error(reason)));
     const signal = AbortSignal.any([this.#options.signal, exited.signal]);
     const deadline = Date.now() + this.#timing.health;
-    let reason = 'gateway health check timed out';
+    let reason: UpdateHealthFailure = { kind: 'timed_out' };
     try {
       while (Date.now() < deadline) {
         try {
@@ -248,7 +260,7 @@ export class Launcher {
           if (!failure && Date.now() <= deadline && !signal.aborted) return;
           if (failure) reason = failure;
         } catch (error) {
-          reason = errorMessage(error);
+          reason = { kind: 'gateway_error', detail: errorMessage(error) };
         }
         await delay(
           Math.min(this.#timing.healthPoll, Math.max(0, deadline - Date.now())),
@@ -256,11 +268,14 @@ export class Launcher {
           { signal },
         );
       }
-      return reason;
     } catch {
       this.#options.signal.throwIfAborted();
-      return errorMessage(exited.signal.reason);
+      reason = {
+        kind: 'gateway_error',
+        detail: errorMessage(exited.signal.reason),
+      };
     }
+    return { ...reason, logTail: this.#gateway.logs || undefined };
   }
 
   #run(work: () => Promise<void>) {
@@ -302,10 +317,7 @@ export class Launcher {
     if (this.#options.signal.aborted) return;
     if (this.#recovering || this.#job) {
       if (requesterTask)
-        void this.#report(
-          'An update check is already in progress.',
-          requesterTask,
-        );
+        void this.#report({ kind: 'check_in_progress' }, requesterTask);
       else this.#checkQueued = true;
       return;
     }
@@ -314,7 +326,10 @@ export class Launcher {
         const update = await this.#findUpdate(requesterTask, skipSha);
         if (update) await this.#propose(update);
       } catch (error) {
-        await this.#report(errorMessage(error), requesterTask);
+        await this.#report(
+          { kind: 'check_failed', detail: errorMessage(error) },
+          requesterTask,
+        );
         throw error;
       }
     });
@@ -329,12 +344,12 @@ export class Launcher {
     this.#lastFetched = to;
     if (from === to) {
       this.#log('update.check', { from, to, result: 'up to date' });
-      await this.#report('up to date', requesterTask);
+      await this.#report({ kind: 'up_to_date' }, requesterTask);
     } else if (skipSha !== to) {
       if (await this.#failed(to)) {
         this.#log('update.check', { from, to, result: 'previously failed' });
         await this.#report(
-          'Update ' + to + ' previously failed health checks.',
+          { kind: 'previously_failed', sha: to },
           requesterTask,
         );
       } else {
@@ -344,12 +359,16 @@ export class Launcher {
     }
   }
 
-  async #report(text: string, requesterTask?: string, approvalId?: string) {
+  async #report(
+    report: UpdateReport,
+    requesterTask?: string,
+    approvalId?: string,
+  ) {
     if ((!requesterTask && !approvalId) || this.#options.signal.aborted) return;
     await this.#gateway
       .request(
         'report',
-        { requesterTask, text, approvalId },
+        { requesterTask, report, approvalId },
         this.#timeout(30_000),
       )
       .catch((error: unknown) =>
@@ -381,7 +400,7 @@ export class Launcher {
     );
     const build = this.#build(slot, update.to);
     void this.#report(
-      'Update ' + update.to + ' is awaiting owner approval.',
+      { kind: 'awaiting_approval', sha: update.to },
       update.requesterTask,
     );
     try {
@@ -399,7 +418,11 @@ export class Launcher {
       await this.#gateway
         .request('approval', { id, end: true }, this.#timeout())
         .catch(() => {});
-      await this.#report(error.message, undefined, id);
+      await this.#report(
+        { kind: 'build_failed', step: error.step, detail: error.tail },
+        undefined,
+        id,
+      );
     } finally {
       approval.abort();
     }
@@ -443,7 +466,7 @@ export class Launcher {
         (await this.#releases.revision(this.#slot)) !== pending.from
       ) {
         await this.#report(
-          'The deployed revision changed after approval.',
+          { kind: 'revision_changed' },
           pending.requesterTask,
           pending.id,
         );
@@ -460,7 +483,15 @@ export class Launcher {
         try {
           await this.#deploy(pending, slot, result.database);
         } catch (error) {
-          await this.#report(errorMessage(error), undefined, pending.id);
+          await this.#report(
+            {
+              kind: 'deploy_failed',
+              step: 'switch',
+              detail: errorMessage(error),
+            },
+            undefined,
+            pending.id,
+          );
           throw error;
         } finally {
           if (this.#gateway.current)
@@ -478,7 +509,7 @@ export class Launcher {
     }
     this.#log('update.idle_timeout', { from: pending.from, to: pending.to });
     await this.#report(
-      'Update stopped after waiting 30 minutes for the gateway to become idle.',
+      { kind: 'idle_timeout', minutes: this.#timing.idle / 60_000 },
       undefined,
       pending.id,
     );
@@ -487,8 +518,19 @@ export class Launcher {
   async #deploy(pending: PendingApproval, to: Slot, database: string) {
     const { app, signal, workspace } = this.#options;
     signal.throwIfAborted();
-    if ((await this.#releases.revision(to)) !== pending.to)
-      throw new Error('The built revision changed before deployment');
+    const built = await this.#releases.revision(to);
+    if (built !== pending.to) {
+      this.#log('update.built_revision_changed', {
+        expected: pending.to,
+        built,
+      });
+      await this.#report(
+        { kind: 'built_revision_changed' },
+        undefined,
+        pending.id,
+      );
+      return;
+    }
     const state: SwitchState = {
       from: this.#slot,
       to,
@@ -501,13 +543,13 @@ export class Launcher {
       backup: join(workspace, 'data', 'backups', pending.id, 'before.db'),
     };
     await this.#save(state);
-    let step = 'Database backup';
+    let step: 'backup' | 'switch' = 'backup';
     try {
       await this.#gateway.stop();
       signal.throwIfAborted();
       await backupDatabase(database, state.backup);
       signal.throwIfAborted();
-      step = 'Slot switch';
+      step = 'switch';
       await activate(app, to);
     } catch (error) {
       await rm(this.#switchFile, { force: true });
@@ -525,7 +567,7 @@ export class Launcher {
         await delay(this.#timing.healthPoll, undefined, { signal });
       }
       await this.#report(
-        step + ' failed\n' + errorMessage(error),
+        { kind: 'deploy_failed', step, detail: errorMessage(error) },
         undefined,
         pending.id,
       );
@@ -537,10 +579,12 @@ export class Launcher {
   }
 }
 
-function healthFailure(sha: string, status: UpdateStatus) {
-  if (status.sha !== sha) return 'gateway revision does not match ' + sha;
-  if (!status.schemaMatches)
-    return 'database schema does not match the release';
+function healthFailure(
+  sha: string,
+  status: UpdateStatus,
+): UpdateHealthFailure | undefined {
+  if (status.sha !== sha) return { kind: 'revision_mismatch', sha };
+  if (!status.schemaMatches) return { kind: 'schema_mismatch' };
   const unattached = [
     ...status.platforms
       .filter(({ attached }) => !attached)
@@ -549,5 +593,6 @@ function healthFailure(sha: string, status: UpdateStatus) {
       .filter(({ attached }) => !attached)
       .map(({ id }) => 'agent/' + id),
   ];
-  if (unattached.length) return 'unattached: ' + unattached.join(', ');
+  if (unattached.length)
+    return { kind: 'unattached', detail: unattached.join(', ') };
 }

@@ -5,6 +5,7 @@ import type {
   DrainResult,
   GatewayConnection,
   UpdateProposal,
+  UpdateReport,
   UpdateStatus,
 } from '@tsugimori/launcher/protocol';
 import type {
@@ -128,7 +129,11 @@ import { readStartupState } from './startup-state.ts';
 import { contextCard, statusCard } from './status.ts';
 import { StickerIndex } from './stickers.ts';
 import { BackgroundSummaries } from './summary.ts';
-import { systemMessages } from './system-messages.ts';
+import {
+  systemMessages,
+  updatePrompt,
+  updateReportText,
+} from './system-messages.ts';
 import { reply, Tasks } from './tasks.ts';
 import { ToolDetails } from './tool-details.ts';
 import {
@@ -1171,8 +1176,8 @@ export class Gateway {
         return { status: 'ended' };
       },
       drain: ({ id, sha }) => this.#drainUpdate(id, sha),
-      report: ({ requesterTask, text, approvalId }) =>
-        this.#reportUpdate(text, requesterTask, approvalId),
+      report: ({ requesterTask, report, approvalId }) =>
+        this.#reportUpdate(report, requesterTask, approvalId),
       resume: () => {
         const starting = this.#updateStartupHold;
         this.#updateStartupHold = false;
@@ -1302,13 +1307,8 @@ export class Gateway {
     this.#scheduler.tick();
   }
 
-  async #proposeUpdate({
-    from,
-    to,
-    subjects,
-    migrations,
-    boot,
-  }: UpdateProposal & { boot?: boolean }) {
+  async #proposeUpdate(proposal: UpdateProposal & { boot?: boolean }) {
+    const { from, boot } = proposal;
     if (
       this.#state !== 'running' ||
       this.#updatesBlocked() ||
@@ -1341,15 +1341,12 @@ export class Gateway {
       action: deploymentAction,
       resource: { type: 'global' },
     });
-    const { buttons } = approvalMessages(this.#runtime.config.locale);
+    const { locale } = this.#runtime.config;
+    const { buttons } = approvalMessages(locale);
     const useButtons = adapter.capabilities.inlineButtons === true;
     const text = [
       ...(boot ? [this.#startupText(this.#startup!), ''] : []),
-      'Deploy framework update?',
-      from + ' → ' + to,
-      'Migrations: ' + (migrations ? 'yes' : 'no'),
-      ...subjects.map((subject) => '• ' + subject),
-      ...(useButtons ? [] : ['Reply yes to approve or no to deny.']),
+      updatePrompt(locale, proposal, useButtons),
     ].join('\n');
     try {
       await this.#outbound.send(
@@ -1399,8 +1396,13 @@ export class Gateway {
       return { adapter, address, replyTo: approval.promptMessageId };
   }
 
-  async #reportUpdate(text: string, taskId?: string, approvalId?: string) {
+  async #reportUpdate(
+    report: UpdateReport,
+    taskId?: string,
+    approvalId?: string,
+  ) {
     const { store } = this.#deps;
+    const text = updateReportText(this.#runtime.config.locale, report);
     if (approvalId || !taskId) {
       const route = approvalId
         ? this.#updateApprovalRoute(approvalId)

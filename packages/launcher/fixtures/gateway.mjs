@@ -87,7 +87,7 @@ process.on('message', (message) => {
     process.stderr.write('fake gateway warning\n');
     send({ type: 'stderr', text: 'fake gateway warning\n' });
   }
-  send({ id: 'boot', type: 'bootCheck' });
+  if (!flag('skip-boot')) send({ id: 'boot', type: 'bootCheck' });
   const check = join(fixture, 'request-check');
   setInterval(() => {
     if (!existsSync(check)) return;
