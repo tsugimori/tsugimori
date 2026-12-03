@@ -39,6 +39,8 @@ const system = [
   '/lib64',
   '/etc/ssl/certs',
   '/etc/localtime',
+  // Debian resolves shared libraries such as libblas through these links.
+  '/etc/alternatives',
 ];
 const maxOutput = 1024 * 1024;
 const namespaceArgs = [
