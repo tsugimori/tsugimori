@@ -419,7 +419,7 @@ export class Launcher {
         .request('approval', { id, end: true }, this.#timeout())
         .catch(() => {});
       await this.#report(
-        { kind: 'build_failed', step: error.step, detail: error.tail },
+        { kind: 'build_failed', step: error.step, detail: error.summary },
         undefined,
         id,
       );

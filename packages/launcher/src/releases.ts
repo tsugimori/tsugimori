@@ -20,15 +20,61 @@ import { errorMessage, isSha, readOptional } from './state.ts';
 const migrationsPath = 'packages/storage-sqlite/drizzle';
 const sqliteFiles = ['', '-wal', '-shm', '-journal'];
 
+const summaryFailureLimit = 10;
+const summaryTailLines = 15;
+const summaryTailChars = 800;
+
+/**
+ * Shortens build output for the owner report: the failing tests of a node
+ * test run, otherwise the last lines. The launcher log keeps the full tail.
+ */
+export function buildFailureSummary(output: string) {
+  const text = output.replace(/\x1b\[[0-9;]*m/g, '');
+  const marker = text.lastIndexOf('✖ failing tests:');
+  const failures: string[] = [];
+  if (marker !== -1) {
+    let location: string | undefined;
+    let name: string | undefined;
+    for (const line of text.slice(marker).split('\n').slice(1)) {
+      if (line.includes('ELIFECYCLE')) break;
+      const at = /^test at (.+):(\d+):\d+$/.exec(line.trim());
+      if (at) {
+        location = at[1] + ':' + at[2];
+        name = undefined;
+      } else if (location && name === undefined && line.startsWith('✖ ')) {
+        name = line.slice(2).replace(/ \([\d.]+m?s\)$/, '');
+      } else if (location && name !== undefined && line.trim()) {
+        failures.push('✖ ' + location + ' ' + name + '\n  ' + line.trim());
+        location = undefined;
+      }
+    }
+  }
+  if (failures.length) {
+    const shown = failures.slice(0, summaryFailureLimit);
+    if (failures.length > shown.length)
+      shown.push('… +' + (failures.length - shown.length));
+    return shown.join('\n');
+  }
+  return text
+    .trimEnd()
+    .split('\n')
+    .slice(-summaryTailLines)
+    .join('\n')
+    .slice(-summaryTailChars)
+    .trim();
+}
+
 export class BuildFailure extends Error {
   readonly step: UpdateBuildStep;
   readonly tail: string;
+  readonly summary: string;
 
   constructor(step: UpdateBuildStep, error: unknown) {
     const tail = errorMessage(error).slice(-3_000);
     super(step + ' failed\n' + tail);
     this.step = step;
     this.tail = tail;
+    this.summary = buildFailureSummary(tail);
   }
 }
 
