@@ -1,6 +1,11 @@
 import type { WebMediaConfig } from '@tsugimori/config';
 import type { TcpEgressProxy } from '@tsugimori/egress';
 import type {
+  MediaFrameLayout,
+  MediaFrameOptions,
+} from '@tsugimori/egress/web-media-files';
+import type {
+  BrowserMediaCookieService,
   ChatRef,
   ImageLimits,
   MediaExtractor,
@@ -16,6 +21,16 @@ import {
   siteFor,
   startEgressProxy,
 } from '@tsugimori/egress';
+import { safeExtension } from '@tsugimori/egress/download-file';
+import {
+  composeMediaSheets,
+  inspectMedia,
+  sampleMediaFrames,
+} from '@tsugimori/egress/web-media-files';
+import {
+  mediaSubtitleText,
+  mediaTimestamp,
+} from '@tsugimori/egress/web-media-subtitles';
 import {
   chooseMediaSubtitle,
   MediaExtractionError,
@@ -38,22 +53,8 @@ import { tmpdir } from 'node:os';
 import { basename, join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
-import type { BrowseTask } from './web-browse.ts';
-import type { MediaFrameLayout, MediaFrameOptions } from './web-media-files.ts';
-
-import { browserPageKind } from './browser-network.ts';
-import { safeExtension } from './download-file.ts';
 import { findFfmpeg } from './media.ts';
-import { browserRedactor } from './web-browse.ts';
-import { browserMediaExtractor } from './web-media-browser.ts';
-import { exportMediaCookies } from './web-media-cookies.ts';
-import {
-  composeMediaSheets,
-  inspectMedia,
-  sampleMediaFrames,
-} from './web-media-files.ts';
 import { createMediaDirectory } from './web-media-storage.ts';
-import { mediaSubtitleText, mediaTimestamp } from './web-media-subtitles.ts';
 
 const defaultMaxBytes = 200 * 1024 ** 2;
 const defaultTimeoutMs = 10 * 60_000;
@@ -200,7 +201,7 @@ export function mediaExtractorOrder(
   return (
     (domain && config.domains?.[domain]) ||
     config.extractors ||
-    (extractors.has('yt-dlp') ? ['yt-dlp', 'browser'] : ['browser'])
+    ['yt-dlp', 'browser'].filter((name) => extractors.has(name))
   );
 }
 
@@ -234,7 +235,11 @@ export function webMediaTool({
   ffmpegCommand?: typeof findFfmpeg;
   imageLimits?: ImageLimits;
   observe?: (observation: MediaObservation) => void;
-  task?: BrowseTask & { mediaDirectories: Set<string>; signal: AbortSignal };
+  task?: {
+    mediaDirectories: Set<string>;
+    redact?(text: string): string;
+    signal: AbortSignal;
+  };
   workdir(chat: ChatRef): Promise<string>;
 }): ToolDefinition {
   return {
@@ -326,10 +331,7 @@ export function webMediaTool({
       let temporary: string | undefined;
       let kept: string | undefined;
       let success = false;
-      const redactBrowser = browserRedactor(
-        task.persistent?.redactions,
-        task.redact,
-      );
+      const redactBrowser = task.redact ?? ((text: string) => text);
       const errors: { extractor: string; message: string }[] = [];
       const incomplete = (reason: string, hint: string) => {
         observation.incompleteReason ??= reason;
@@ -341,11 +343,10 @@ export function webMediaTool({
         await resolvePublicWebAddresses(url, 'Media page', signal);
         const range = parseMediaRange(section);
         const approved = () =>
-          task.persistent && siteFor(url, task.persistent.sites());
+          siteFor(url, getService?.('browser.sites')?.() ?? []);
         const available = new Map(
           extractors.map((extractor) => [extractor.name, extractor]),
         );
-        available.set('browser', browserMediaExtractor(task));
         const order = mediaExtractorOrder(url, config, available, forced);
         const [staging, ffmpeg] = await Promise.all([
           mkdtemp(join(tmpdir(), 'tsugimori-media-')).then(
@@ -361,7 +362,7 @@ export function webMediaTool({
           maxBytes,
           maxHeight: 480,
         };
-        let cookies: Awaited<ReturnType<typeof exportMediaCookies>>;
+        let cookies: Awaited<ReturnType<BrowserMediaCookieService['export']>>;
         let login = false;
         for (const [index, name] of order.entries()) {
           signal.throwIfAborted();
@@ -377,11 +378,15 @@ export function webMediaTool({
               continue;
             }
             let exportedCookies;
-            if (name !== 'browser' && approved()) {
+            const cookieService = getService?.('browser.mediaCookies');
+            if (
+              !extractor.handlesBrowserProfile &&
+              cookieService &&
+              approved()
+            ) {
               const privateDirectory = join(staging, `profile-${index}`);
               await mkdir(privateDirectory, { mode: 0o700 });
-              exportedCookies = await exportMediaCookies(
-                task,
+              exportedCookies = await cookieService.export(
                 url,
                 privateDirectory,
                 signal,
@@ -393,7 +398,7 @@ export function webMediaTool({
             const routes =
               name === 'yt-dlp' ? getService?.('web.routes') : undefined;
             proxy = await startEgressProxy(signal, {
-              kind: browserPageKind,
+              kind: 'Browser page',
               resolveRoute: routes?.resolve,
               shared: true,
             });
@@ -403,6 +408,7 @@ export function webMediaTool({
               cookieFile,
               outputDirectory: directory,
               ffmpeg,
+              taskId,
               signal,
             };
             result = await untilAborted(signal, () =>

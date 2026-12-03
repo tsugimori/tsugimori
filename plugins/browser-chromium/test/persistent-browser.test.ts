@@ -1,5 +1,6 @@
-import type { BrowserSite } from '@tsugimori/config';
 import type { TcpEgressProxy } from '@tsugimori/egress';
+import type { PageSourceResult } from '@tsugimori/egress/web-page-source';
+import type { BrowserSite } from '@tsugimori/plugin-sdk';
 import type { BrowserEgressAudit, ToolContext } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 import type {
@@ -36,12 +37,12 @@ import { runInNewContext } from 'node:vm';
 import { inflateSync } from 'node:zlib';
 import { chromium, errors } from 'playwright-core';
 
-import type { PageSourceResult } from '../src/web-page-source.ts';
-
+import { TaskRecorder } from '../../../packages/core/src/task-recorder.ts';
+import { ToolDetails } from '../../../packages/core/src/tool-details.ts';
 import {
   browserProxyRequest,
   fakeRoute,
-} from '../../egress/test/fixtures/route.ts';
+} from '../../../packages/egress/test/fixtures/route.ts';
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import {
@@ -52,8 +53,6 @@ import {
   BrowserOwnerBusy,
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
-import { TaskRecorder } from '../src/task-recorder.ts';
-import { ToolDetails } from '../src/tool-details.ts';
 import { consequentialBrowserControl, webActTool } from '../src/web-act.ts';
 import { browseWebPage, webBrowseTool } from '../src/web-browse.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';

@@ -10,40 +10,6 @@
     "agentWeb": {
       "$ref": "#/definitions/agentWeb"
     },
-    "browser": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["display"],
-      "properties": {
-        "controlUrl": {
-          "type": "string",
-          "format": "https-server-url"
-        },
-        "display": {
-          "type": "string",
-          "pattern": "^:[0-9]+(?:\\.[0-9]+)?$"
-        },
-        "sites": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["match", "profile"],
-            "properties": {
-              "match": {
-                "type": "string",
-                "maxLength": 254,
-                "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.?$"
-              },
-              "profile": { "$ref": "#/definitions/id" },
-              "route": { "$ref": "#/definitions/browserRouteName" },
-              "concurrent": { "type": "boolean", "default": true }
-            }
-          }
-        }
-      }
-    },
     "name": {
       "type": "string",
       "minLength": 1,
@@ -460,7 +426,7 @@
         },
         "routes": {
           "type": "object",
-          "propertyNames": { "$ref": "#/definitions/browserRouteName" },
+          "propertyNames": { "$ref": "#/definitions/webRouteName" },
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,
@@ -663,7 +629,7 @@
     }
   },
   "definitions": {
-    "browserRouteName": {
+    "webRouteName": {
       "type": "string",
       "pattern": "^(?!direct$)[a-z][a-z0-9-]{0,31}$"
     },

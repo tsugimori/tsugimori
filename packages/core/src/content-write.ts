@@ -6,6 +6,7 @@ import type {
 import type { ApprovalContinuation } from '@tsugimori/storage';
 
 import { pathId, skillDescription } from '@tsugimori/context';
+import { withWorkspaceChanges } from '@tsugimori/plugin-sdk';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -21,7 +22,7 @@ import {
 } from 'node:path';
 
 import { permissionsFilename } from './operators.ts';
-import { recordWorkspace, withWorkspaceChanges } from './workspace-files.ts';
+import { recordWorkspace } from './workspace-files.ts';
 
 export const contentWriteAction = 'workspace.write';
 export const rulesWriteAction = 'rules.write';

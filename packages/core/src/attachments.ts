@@ -7,13 +7,12 @@ import type {
 import type { MessageRecord, Store } from '@tsugimori/storage';
 
 import { albumAttachments } from '@tsugimori/context';
-import { ToolFailure } from '@tsugimori/plugin-sdk';
-
 import {
   mediaExtensions,
   safeExtension,
   writeDownloadFile,
-} from './download-file.ts';
+} from '@tsugimori/egress/download-file';
+import { ToolFailure } from '@tsugimori/plugin-sdk';
 
 export function visual(
   attachment: Pick<

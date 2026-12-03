@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -68,115 +68,6 @@ test('preserves per-agent compaction thresholds and rejects invalid counts', () 
   assert.equal(compactAt(180_000), 180_000);
   for (const invalid of [0, -1, 1.5, '250000', null])
     assert.throws(() => compactAt(invalid), /\/agents\/0\/compactAt/);
-});
-
-test('validates and normalizes logged-in browser sites', () => {
-  const site = { match: 'Threads.COM.', profile: 'main' };
-  const settings = (sites: unknown[]) =>
-    parseConfig(JSON.stringify({ browser: { display: ':99', sites } })).browser
-      ?.sites;
-  assert.deepEqual(settings([site]), [
-    { match: 'threads.com', profile: 'main', concurrent: true },
-  ]);
-  assert.equal(
-    settings([{ ...site, concurrent: false }])?.[0]?.concurrent,
-    false,
-  );
-  for (const match of [
-    'https://threads.com',
-    '*.threads.com',
-    '127.0.0.1',
-    'threads.com:80',
-  ])
-    assert.throws(
-      () => settings([{ ...site, match }]),
-      /\/browser\/sites\/0\/match/,
-    );
-  for (const profile of ['../main', 'anonymous'])
-    assert.throws(
-      () => settings([{ ...site, profile }]),
-      /\/browser\/sites\/0\/profile/,
-    );
-  assert.throws(
-    () => settings([{ ...site, concurrent: 'false' }]),
-    /\/browser\/sites\/0\/concurrent/,
-  );
-  assert.throws(
-    () => settings([site, { ...site, match: 'threads.com' }]),
-    /\/browser\/sites\/1\/match/,
-  );
-  assert.throws(
-    () => settings([site, { match: 'x.com', profile: 'other' }]),
-    /\/browser\/sites\/1\/profile/,
-  );
-  assert.throws(
-    () => parseConfig('{"browser":{"display":"remote:99"}}'),
-    /\/browser\/display/,
-  );
-});
-
-test('validates the browser control viewer URL', () => {
-  const settings = (controlUrl: unknown) =>
-    parseConfig(JSON.stringify({ browser: { display: ':99', controlUrl } }))
-      .browser;
-  assert.equal(
-    settings('https://browser.example.com/control')?.controlUrl,
-    'https://browser.example.com/control',
-  );
-  for (const url of [
-    'http://browser.example.com',
-    'https://user:password@browser.example.com',
-    'https://browser.example.com/?token=secret',
-    'https://browser.example.com/#fragment',
-    null,
-  ])
-    assert.throws(() => settings(url), /\/browser\/controlUrl/);
-});
-
-test('validates SOCKS5 routes and references from browser sites', () => {
-  const route = {
-    socks5: '127.0.0.1:18080',
-    command: ['/usr/bin/ssh', '-N', ''],
-  };
-  const parse = (routes: unknown, siteRoute?: string) =>
-    parseConfig(
-      JSON.stringify({
-        web: { routes },
-        ...(siteRoute && {
-          browser: {
-            display: ':99',
-            sites: [{ match: 'x.com', profile: 'main', route: siteRoute }],
-          },
-        }),
-      }),
-    );
-  assert.deepEqual(parse({ tpe: route }).web?.routes, { tpe: route });
-  assert.equal(
-    parse({ tpe: { ...route, socks5: '[::1]:65535' } }, 'tpe').browser?.sites[0]
-      ?.route,
-    'tpe',
-  );
-  for (const name of ['direct', 'TPE', '1tpe', 'tpe_', 'a'.repeat(33)])
-    assert.throws(() => parse({ [name]: route }), ConfigError);
-  for (const socks5 of [
-    '0.0.0.0:80',
-    '127.0.0.2:80',
-    'localhost:80',
-    '::1:80',
-    '127.0.0.1:0',
-    '[::1]:65536',
-  ])
-    assert.throws(() => parse({ tpe: { ...route, socks5 } }), ConfigError);
-  for (const command of [
-    undefined,
-    [],
-    ['ssh'],
-    ['/usr/bin/ssh', 1],
-    ['/usr/bin/ssh', '\0'],
-  ])
-    assert.throws(() => parse({ tpe: { ...route, command } }), ConfigError);
-  for (const name of ['unknown', 'direct', 'constructor'])
-    assert.throws(() => parse({ tpe: route }, name), ConfigError);
 });
 
 test('validates public webhook base URLs and maps legacy configurations to manual', () => {
@@ -390,4 +281,33 @@ test('defaults rich messages to off and validates the setting for Telegram only'
     { kind: 'custom', richMessages: false },
   ])
     assert.throws(() => parse(entry), /richMessages/);
+});
+
+test('migrates the legacy browser block to an enabled plugin entry once', async (t) => {
+  const workspace = await mkdtemp(
+    join(tmpdir(), 'tsugimori-browser-migration-'),
+  );
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const path = join(workspace, 'tsugimori.json');
+  const browser = {
+    display: ':99',
+    sites: [{ match: 'example.test', profile: 'main', route: 'fixture' }],
+  };
+  const routes = {
+    fixture: { command: ['/usr/bin/ssh'], socks5: '127.0.0.1:18080' },
+  };
+  const initial = JSON.stringify({ browser, web: { routes } });
+  const kinds = {
+    ...noPluginKinds,
+    pluginConfigSchemas: new Map([['browser-chromium', true]]),
+  };
+  assert.throws(() => parseConfig(initial, kinds), ConfigError);
+  await writeFile(path, initial);
+  const { config } = await loadConfig(workspace, kinds);
+  const migrated = await readFile(path, 'utf8');
+  const plugins = { 'browser-chromium': { ...browser, enabled: true } };
+  assert.deepEqual(JSON.parse(migrated), { plugins, web: { routes } });
+  assert.deepEqual(config.plugins, plugins);
+  assert.deepEqual((await loadConfig(workspace, kinds)).config, config);
+  assert.equal(await readFile(path, 'utf8'), migrated);
 });

@@ -3,11 +3,7 @@ import type { CheckReport, PluginRegistry, SetupIO } from '@tsugimori/core';
 import type { SetupDependencies, SetupRequest } from '@tsugimori/core';
 
 import { loadConfig, updateSettings } from '@tsugimori/config';
-import {
-  chromiumInstallPlan,
-  EnvironmentChecks,
-  systemInstallPlan,
-} from '@tsugimori/core';
+import { EnvironmentChecks, systemInstallPlan } from '@tsugimori/core';
 import { plainSetupText, SetupError } from '@tsugimori/core';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
@@ -179,7 +175,7 @@ export async function runSetup(
             })
           ).exitCode === 0
         )
-          return;
+          return true;
       } catch {
         // Keep the same retry command for failed and interrupted installs.
       }
@@ -187,6 +183,7 @@ export async function runSetup(
       print('System package installation failed.');
     }
     installer?.remaining(text);
+    return false;
   };
   if (command) await runInstall(command, sudo);
   else if (missing.length) {
@@ -197,11 +194,6 @@ export async function runSetup(
     retry();
   }
   printGuidance();
-  for (const { command, sudo } of await chromiumInstallPlan(
-    snapshot.config,
-    ctx,
-  ))
-    await runInstall(command, sudo);
   for (const item of reports) {
     if (
       item.status === 'fail' &&
@@ -256,7 +248,7 @@ export async function runSetup(
     try {
       const version = await plugin.install(
         checks.context({ id: plugin.name, kind: plugin.name, options }),
-        { upgrade },
+        { upgrade, runSystemInstall: runInstall },
       );
       if (!version) continue;
       if (options.version !== version)

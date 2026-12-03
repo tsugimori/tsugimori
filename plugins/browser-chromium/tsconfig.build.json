@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.package.json",
+  "references": [
+    {
+      "path": "../../packages/egress/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/plugin-sdk/tsconfig.build.json"
+    }
+  ]
+}

@@ -1,9 +1,10 @@
-import type { BrowserSite } from '@tsugimori/config';
-import type { RouteTunnels } from '@tsugimori/egress';
+import type { PageSourceSearch } from '@tsugimori/egress/web-page-source';
+import type { BrowserSite } from '@tsugimori/plugin-sdk';
 import type {
   ToolDefinition,
   WebRoute,
   WebRouteResolver,
+  WebRoutesService,
 } from '@tsugimori/plugin-sdk';
 import type {
   BrowserContext,
@@ -19,6 +20,13 @@ import {
   siteFor,
   startEgressProxy,
 } from '@tsugimori/egress';
+import {
+  escapeRegExp,
+  inspectPageSource,
+  pageSourceProperties,
+  renderWebText,
+  sliceWebText,
+} from '@tsugimori/egress/web-page-source';
 import {
   ToolFailure,
   untilAborted,
@@ -40,7 +48,6 @@ import type {
   ScreenshotWorkdir,
 } from './browser-screenshot.ts';
 import type { PersistentBrowser } from './persistent-browser.ts';
-import type { PageSourceSearch } from './web-page-source.ts';
 
 import {
   browserControlListingProperties,
@@ -76,13 +83,6 @@ import {
   BrowserOwnerBusy,
   CurrentBrowserTabUnavailable,
 } from './persistent-browser.ts';
-import {
-  escapeRegExp,
-  inspectPageSource,
-  pageSourceProperties,
-  renderWebText,
-  sliceWebText,
-} from './web-page-source.ts';
 
 const maxWait = 5_000;
 const minRenderedText = 200;
@@ -97,7 +97,6 @@ const maxTitle = 512;
 const maxContent = 12_000;
 const maxEmbeddedJson = 8 * 1024 * 1024;
 const maxDocumentBytes = 2 * 1024 * 1024;
-export { browserStartupWarning } from './browser-session.ts';
 
 async function settleRenderedText(page: Page, signal: AbortSignal) {
   const deadline = new AbortController();
@@ -654,7 +653,7 @@ type BrowseResult = ReturnType<typeof formatBrowseResult> & {
 
 interface BrowseRouteOptions {
   route?: string;
-  routes?: RouteTunnels;
+  routes?: Pick<WebRoutesService, 'has' | 'names' | 'route'>;
   taskId?: string;
 }
 
@@ -849,7 +848,7 @@ export function webBrowseTool(
   workdir: ScreenshotWorkdir,
   task?: BrowseTask,
   handoff?: Pick<ToolDefinition, 'available' | 'name'>,
-  routes?: RouteTunnels,
+  routes?: Pick<WebRoutesService, 'has' | 'names' | 'route'>,
 ): ToolDefinition {
   const routeNames = routes?.names() ?? [];
   return {

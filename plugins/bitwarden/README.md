@@ -70,7 +70,7 @@ Bitwarden’s default US server. Use an HTTPS URL for an EU or self-hosted serve
 
 ## Browser extension
 
-Connect to the headed browser through the owner's remote viewer and install the Bitwarden
+Enable [Chromium logged-in browsing](../browser-chromium/README.md). Connect to the headed browser through the owner's remote viewer and install the Bitwarden
 extension from the Chrome Web Store. Chromium saves it in the persistent
 profile. Set the extension to lock on idle, and keep the owner lock in place
 while you use the extension or enter secrets through the viewer. Agent tabs

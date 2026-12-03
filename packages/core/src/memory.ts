@@ -7,6 +7,10 @@ import type {
 import type { Store } from '@tsugimori/storage';
 
 import { pathId } from '@tsugimori/context';
+import {
+  withWorkspaceChanges,
+  writeWorkspaceFile,
+} from '@tsugimori/plugin-sdk';
 import { chatMemoryDirectory, ToolFailure } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -22,11 +26,7 @@ import { join } from 'node:path';
 
 import type { Logger } from './hooks.ts';
 
-import {
-  recordWorkspace,
-  withWorkspaceChanges,
-  writeWorkspaceFile,
-} from './workspace-files.ts';
+import { recordWorkspace } from './workspace-files.ts';
 
 type Source = {
   chat: ChatRef;

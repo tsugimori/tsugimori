@@ -1,0 +1,25 @@
+{
+  "name": "@tsugimori/browser-chromium",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "production": "./dist/index.js",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@tsugimori/egress": "workspace:*",
+    "@tsugimori/plugin-sdk": "workspace:*",
+    "playwright-core": "1.65.1"
+  },
+  "devDependencies": {
+    "@tsugimori/config": "workspace:*",
+    "@tsugimori/core": "workspace:*",
+    "@tsugimori/storage-sqlite": "workspace:*"
+  }
+}

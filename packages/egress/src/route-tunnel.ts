@@ -1,4 +1,5 @@
-import type { BrowserRouteConfig, BrowserSite } from '@tsugimori/config';
+import type { WebRouteConfig } from '@tsugimori/config';
+import type { BrowserSite } from '@tsugimori/plugin-sdk';
 import type { WebRoute } from '@tsugimori/plugin-sdk';
 import type { ChildProcess } from 'node:child_process';
 
@@ -76,7 +77,7 @@ async function acceptsConnections(
 }
 
 class RouteTunnel implements WebRoute {
-  readonly config: BrowserRouteConfig;
+  readonly config: WebRouteConfig;
   readonly name: string;
   readonly #endpoint;
   readonly #idleMs: number;
@@ -90,7 +91,7 @@ class RouteTunnel implements WebRoute {
 
   constructor(
     name: string,
-    config: BrowserRouteConfig,
+    config: WebRouteConfig,
     log: Logger,
     idleMs: number,
     reserveEndpoint: () => (() => void) | undefined,
@@ -290,7 +291,7 @@ export class RouteTunnels {
     this.#idleMs = idleMs;
   }
 
-  configure(routes: Readonly<Record<string, BrowserRouteConfig>> = {}) {
+  configure(routes: Readonly<Record<string, WebRouteConfig>> = {}) {
     if (this.#closed) return this.#retiring;
     const stopping = [];
     for (const [name, tunnel] of this.#tunnels) {
@@ -319,7 +320,7 @@ export class RouteTunnels {
         }),
       );
     }
-    this.#refresh();
+    this.refresh();
     return this.#retiring;
   }
 
@@ -330,7 +331,7 @@ export class RouteTunnels {
     };
   }
 
-  #refresh() {
+  refresh() {
     for (const listener of [...this.#refreshListeners]) {
       try {
         listener();
@@ -365,7 +366,7 @@ export class RouteTunnels {
       site: site.match,
       taskId,
     });
-    this.#refresh();
+    this.refresh();
     return true;
   }
 

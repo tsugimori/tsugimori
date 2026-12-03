@@ -2,6 +2,7 @@ import {
   chatConfigDirectory,
   type ChatRef,
   ensureChatConfigDirectory,
+  withWorkspaceChanges,
 } from '@tsugimori/plugin-sdk';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -14,30 +15,12 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import { promisify } from 'node:util';
 
 const git = promisify(execFile);
 export const chatAgentSettingsPath = `${chatConfigDirectory}/agents.json`;
-const workspaceChanges = new Map<string, Promise<unknown>>();
-
-export async function withWorkspaceChanges<T>(
-  workdir: string,
-  change: () => Promise<T>,
-) {
-  const pending = (workspaceChanges.get(workdir) ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(change);
-  workspaceChanges.set(workdir, pending);
-  try {
-    return await pending;
-  } finally {
-    if (workspaceChanges.get(workdir) === pending)
-      workspaceChanges.delete(workdir);
-  }
-}
-
 const environment = {
   PATH: process.env.PATH,
   LANG: 'C.UTF-8',
@@ -293,27 +276,6 @@ export async function writeWorkspaceSettings(
     await withWorkspaceChanges(workdir, () =>
       recordWorkspace(workdir, userId, chatAgentSettingsPath),
     );
-}
-
-export async function writeWorkspaceFile(
-  path: string,
-  contents: Buffer | string,
-  mode = 0o600,
-  beforeRename?: () => void,
-) {
-  const temporary = join(dirname(path), `.tsugimori-${randomUUID()}`);
-  const file = await open(temporary, 'wx', mode);
-  try {
-    try {
-      await file.writeFile(contents);
-    } finally {
-      await file.close();
-    }
-    beforeRename?.();
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
 }
 
 export function writeProtectedWorkspaceFile(

@@ -13,9 +13,9 @@ import {
 } from '@tsugimori/plugin-sdk';
 import { Ajv } from 'ajv';
 import { readFileSync, watch as watchDirectory } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { isIP } from 'node:net';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute } from 'node:path';
+
+import { readSettings } from './workspace-write.ts';
 
 const schema: Record<string, unknown> = JSON.parse(
   readFileSync(
@@ -29,14 +29,7 @@ export const defaultRecordsMaxBytes = 2 * 1024 ** 3;
 
 export class ConfigError extends Error {}
 
-export interface BrowserSite {
-  concurrent?: boolean;
-  match: string;
-  profile: string;
-  route?: string;
-}
-
-export interface BrowserRouteConfig {
+export interface WebRouteConfig {
   command: [string, ...string[]];
   socks5: string;
 }
@@ -53,7 +46,6 @@ export interface Config {
   $schema?: string;
   agents: AgentInstanceConfig[];
   agentWeb?: Partial<AgentWebPolicy>;
-  browser?: { controlUrl?: string; display: string; sites: BrowserSite[] };
   context: {
     recentMessages: number;
     summary?: {
@@ -108,7 +100,7 @@ export interface Config {
     media?: WebMediaConfig;
     ownerEmail?: string;
     ownerSub?: string;
-    routes?: Record<string, BrowserRouteConfig>;
+    routes?: Record<string, WebRouteConfig>;
     toolDetails?: { enabled?: boolean; maxChars?: number };
     viewerEmails?: string[];
     viewerServiceTokens?: string[];
@@ -120,6 +112,13 @@ export interface PluginKinds {
   agentKinds: ReadonlySet<string>;
   platformKinds: ReadonlySet<string>;
   pluginConfigSchemas?: ReadonlyMap<string, JSONSchema>;
+  pluginConfigValidators?: ReadonlyMap<
+    string,
+    (
+      options: Record<string, unknown>,
+      context: { webRouteNames: readonly string[] },
+    ) => string | void
+  >;
 }
 
 export interface WorkspaceConfig {
@@ -211,7 +210,14 @@ export function parseConfig(
         `Invalid tsugimori.json: ${path}/command must start with an absolute executable path and contain valid arguments`,
       );
   }
-  if (value.browser) validateBrowserSites(value.browser.sites, routes);
+  const webRouteNames = Object.keys(routes);
+  for (const [name, options] of Object.entries(value.plugins ?? {})) {
+    const issue = kinds.pluginConfigValidators?.get(name)?.(options, {
+      webRouteNames,
+    });
+    if (issue)
+      throw new ConfigError(`Invalid tsugimori.json: /plugins/${name}${issue}`);
+  }
   if (value.webhooks) {
     value.webhooks.provider ??= 'manual';
     validateWebhookUrl(value.webhooks.publicBaseUrl, '/webhooks/publicBaseUrl');
@@ -236,39 +242,6 @@ export function parseConfig(
   }
   if (legacy && value.webhooks) value.webhooks.listen = legacy.listen;
   return value;
-}
-
-function validateBrowserSites(
-  sites: BrowserSite[],
-  routes: Readonly<Record<string, BrowserRouteConfig>>,
-) {
-  const hosts = new Set<string>();
-  for (const [index, site] of sites.entries()) {
-    const host = site.match.toLowerCase().replace(/\.$/u, '');
-    const url = URL.parse(`https://${host}`);
-    const path = `/browser/sites/${index}`;
-    if (url?.hostname !== host || isIP(host))
-      throw new ConfigError(
-        `Invalid tsugimori.json: ${path}/match must be a domain name`,
-      );
-    if (hosts.has(host))
-      throw new ConfigError(
-        `Invalid tsugimori.json: ${path}/match duplicates ${host}`,
-      );
-    if (site.route !== undefined && !Object.hasOwn(routes, site.route))
-      throw new ConfigError(
-        `Invalid tsugimori.json: ${path}/route must name a configured web route`,
-      );
-    if (
-      site.profile.toLowerCase() === 'anonymous' ||
-      site.profile !== sites[0]?.profile
-    )
-      throw new ConfigError(
-        `Invalid tsugimori.json: ${path}/profile must name the shared profile and cannot be anonymous`,
-      );
-    hosts.add(host);
-    site.match = host;
-  }
 }
 
 function legacyWebhookListen(config: Config) {
@@ -320,8 +293,7 @@ export async function loadSettings(
   workspace: string,
   kinds: PluginKinds = noPluginKinds,
 ) {
-  const contents = await readFile(join(workspace, configFilename), 'utf8');
-  return parseConfig(contents, kinds);
+  return readSettings(workspace, kinds);
 }
 
 export async function loadConfig(
@@ -329,10 +301,8 @@ export async function loadConfig(
   kinds: PluginKinds = noPluginKinds,
 ): Promise<WorkspaceConfig> {
   const warnings: string[] = [];
-  const config = parseConfig(
-    await readFile(join(workspace, configFilename), 'utf8'),
-    kinds,
-    (warning) => warnings.push(warning),
+  const config = await readSettings(workspace, kinds, (warning) =>
+    warnings.push(warning),
   );
   return { config, warnings };
 }

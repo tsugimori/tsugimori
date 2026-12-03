@@ -16,6 +16,7 @@ export default [
   },
   {
     files: ['plugins/**/*.{js,ts}'],
+    ignores: ['plugins/browser-chromium/test/**'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -23,7 +24,7 @@ export default [
           patterns: [
             {
               regex:
-                '^@tsugimori/(?!(?:plugin-sdk(?:$|/)|egress$))|(?:^|/)packages/',
+                '^@tsugimori/(?!(?:(?:plugin-sdk|egress)(?:$|/)))|(?:^|/)packages/',
               message:
                 'Official plugins may import @tsugimori/plugin-sdk and @tsugimori/egress.',
             },

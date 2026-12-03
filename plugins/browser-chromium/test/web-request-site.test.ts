@@ -1,7 +1,9 @@
+import type { Logger } from '@tsugimori/core';
 import type { ToolContext } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
-import { configFilename, noPluginKinds, parseConfig } from '@tsugimori/config';
+import { configFilename, parseConfig, updateSettings } from '@tsugimori/config';
+import { PluginRegistry } from '@tsugimori/core';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -9,10 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import type { Logger } from '../src/hooks.ts';
-
+import { browserOptions } from '../src/config.ts';
+import browserChromium from '../src/index.ts';
 import { webRemoveSiteTool } from '../src/web-request-site.ts';
 
+const registry = new PluginRegistry([browserChromium()]);
 const owner: ToolContext = {
   chat: { adapterId: 'fake', chatId: 'chat' },
   principal: { adapterId: 'fake', userId: 'owner' },
@@ -27,23 +30,25 @@ async function fixture(t: TestContext) {
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const path = join(workspace, configFilename);
   const original = JSON.stringify({
-    browser: { display: ':99', sites: [parent, child] },
+    plugins: { 'browser-chromium': { display: ':99', sites: [parent, child] } },
   });
   const read = () => readFile(path, 'utf8');
   await writeFile(path, original);
-  let current = parseConfig(original, noPluginKinds);
+  let current = parseConfig(original, registry);
   const reload = t.mock.fn(async () => {
-    current = parseConfig(await read(), noPluginKinds);
+    current = parseConfig(await read(), registry);
     return true;
   });
   const log = t.mock.fn<Logger>();
   const tool = webRemoveSiteTool({
-    config: () => current,
+    config: () => browserOptions(current.plugins!['browser-chromium']!),
     isOwner: (principal) => principal.userId === owner.principal.userId,
-    kinds: noPluginKinds,
-    log,
-    reload,
-    workspace,
+    log: (row) => log({ ...row, taskId: owner.taskId }),
+    reloadConfig: reload,
+    updateOptions: (update) =>
+      updateSettings(workspace, registry, (config) =>
+        update(config.plugins!['browser-chromium']!, []),
+      ),
   });
   return { current: () => current, log, original, read, reload, tool };
 }
@@ -58,11 +63,17 @@ test('web.remove_site removes the exact hostname and reloads without approval', 
       match: child.match,
     },
   );
-  assert.deepEqual(parseConfig(await f.read(), noPluginKinds).browser?.sites, [
-    parent,
-  ]);
+  assert.deepEqual(
+    browserOptions(
+      parseConfig(await f.read(), registry).plugins!['browser-chromium']!,
+    ).sites,
+    [parent],
+  );
   assert.equal(f.reload.mock.callCount(), 1);
-  assert.deepEqual(f.current().browser?.sites, [parent]);
+  assert.deepEqual(
+    browserOptions(f.current().plugins!['browser-chromium']!).sites,
+    [parent],
+  );
   assert.deepEqual(
     f.log.mock.calls.map(({ arguments: args }) => args[0]),
     [

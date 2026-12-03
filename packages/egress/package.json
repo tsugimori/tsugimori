@@ -10,6 +10,26 @@
     ".": {
       "production": "./dist/index.js",
       "default": "./src/index.ts"
+    },
+    "./web-page-source": {
+      "production": "./dist/web-page-source.js",
+      "default": "./src/web-page-source.ts"
+    },
+    "./download-file": {
+      "production": "./dist/download-file.js",
+      "default": "./src/download-file.ts"
+    },
+    "./web-media-files": {
+      "production": "./dist/web-media-files.js",
+      "default": "./src/web-media-files.ts"
+    },
+    "./web-media-subtitles": {
+      "production": "./dist/web-media-subtitles.js",
+      "default": "./src/web-media-subtitles.ts"
+    },
+    "./web-download": {
+      "production": "./dist/web-download.js",
+      "default": "./src/web-download.ts"
     }
   },
   "dependencies": {

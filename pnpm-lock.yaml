@@ -248,6 +248,9 @@ importers:
       '@tsugimori/bitwarden':
         specifier: workspace:*
         version: link:../../plugins/bitwarden
+      '@tsugimori/browser-chromium':
+        specifier: workspace:*
+        version: link:../../plugins/browser-chromium
       '@tsugimori/config':
         specifier: workspace:*
         version: link:../config
@@ -336,9 +339,6 @@ importers:
       ajv:
         specifier: 8.20.0
         version: 8.20.0
-      playwright-core:
-        specifier: 1.65.1
-        version: 1.65.1
     devDependencies:
       '@tsugimori/storage-sqlite':
         specifier: workspace:*
@@ -414,6 +414,28 @@ importers:
       '@tsugimori/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+
+  plugins/browser-chromium:
+    dependencies:
+      '@tsugimori/egress':
+        specifier: workspace:*
+        version: link:../../packages/egress
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      playwright-core:
+        specifier: 1.65.1
+        version: 1.65.1
+    devDependencies:
+      '@tsugimori/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@tsugimori/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@tsugimori/storage-sqlite':
+        specifier: workspace:*
+        version: link:../../packages/storage-sqlite
 
   plugins/exec-local-sandbox:
     dependencies:

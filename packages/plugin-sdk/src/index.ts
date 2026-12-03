@@ -1,8 +1,9 @@
 import type { MediaExtractor } from './web-media.ts';
-import type { WebRoutesService } from './web-routes.ts';
+import type { BrowserSite, WebRoutesService } from './web-routes.ts';
 
 export { untilAborted } from './abort.ts';
 export type {
+  BrowserSite,
   WebRoute,
   WebRouteResolver,
   WebRoutesService,
@@ -21,9 +22,11 @@ export {
   chatConfigDirectory,
   chatMemoryDirectory,
   ensureChatConfigDirectory,
+  withWorkspaceChanges,
+  writeWorkspaceFile,
 } from './workspace.ts';
 
-import type { TriggerReason } from './admin.ts';
+import type { BrowserEgressAudit, TriggerReason } from './admin.ts';
 import type {
   AgentImage,
   AttachmentContent,
@@ -616,7 +619,9 @@ export interface ApprovalRequest {
   description?: string | ((displayPath: (path: string) => string) => string);
   /** Requires a live approval. A saved grant cannot authorize this action. */
   liveAction?: true;
+  pendingSummary?: { en: string; 'zh-TW': string };
   resource: ResourceRef;
+  reuseGrant?: false;
 }
 
 export type JSONSchema = boolean | Record<string, unknown>;
@@ -680,11 +685,43 @@ export interface BrowserCredentialContext {
   redact(values: readonly string[]): void;
 }
 
-export type ServiceContext = Pick<ToolContext, 'chat' | 'signal' | 'taskId'>;
+export type ServiceContext = Pick<ToolContext, 'chat' | 'signal' | 'taskId'> & {
+  checkAuthority?(): void;
+};
 
-export interface PluginServices {
+export interface PluginServices extends WorkspaceServices {
   'browser.credentials': BrowserCredentialContext;
+  'browser.downloads': BrowserDownloadService;
+  'browser.mediaCookies': BrowserMediaCookieService;
+}
+
+export interface BrowserDownloadService {
+  get(
+    url: URL,
+    signal: AbortSignal,
+  ): Promise<
+    | { bytes: Buffer; contentType?: string; status: number; url: URL }
+    | undefined
+  >;
+}
+
+export interface BrowserMediaCookieService {
+  export(
+    url: URL,
+    directory: string,
+    signal: AbortSignal,
+  ): Promise<{ path: string; redact(text: string): string } | undefined>;
+}
+
+export interface WorkspaceServices {
+  'browser.sites': () => readonly BrowserSite[];
   'web.routes': WebRoutesService;
+}
+
+export interface WorkspaceServiceLookup {
+  <K extends keyof WorkspaceServices>(
+    name: K,
+  ): WorkspaceServices[K] | undefined;
 }
 
 export interface ServiceLookup {
@@ -774,9 +811,11 @@ export interface ToolDefinition<A = unknown> extends ToolMetadata {
     /** Check caller authority before validating the tool arguments. */
     authorize?(ctx: ToolContext): void;
     describe?(args: A, ctx: ToolContext): Promise<string> | string;
+    pendingSummary?: ApprovalRequest['pendingSummary'];
     /** Validate the request or return a result that needs no approval. */
     preflight?(args: A, ctx: ToolContext): { result: ToolResult } | undefined;
     resource: (args: A, ctx: ToolContext) => ResourceRef;
+    reuseGrant?: false;
     targets?: (args: A, ctx: ToolContext) => PrincipalRef[];
   };
   /** The tool may attach images with `toolResultWithImages`. */
@@ -1281,12 +1320,17 @@ export interface PluginRuntimeContext {
   workspace: string;
 }
 
+export interface PluginLifecycleContext extends PluginRuntimeContext {
+  getService: WorkspaceServiceLookup;
+  warn(event: string, reason: string): void;
+}
+
 export interface HookEvents {
   'agent.before': { agentId: string; model: string; task: ToolContext };
-  'config.applied': PluginRuntimeContext;
+  'config.applied': PluginLifecycleContext;
   'context.assembled': { context: readonly ContextBlock[]; task: ToolContext };
-  'gateway.started': PluginRuntimeContext;
-  'gateway.stopping': PluginRuntimeContext;
+  'gateway.started': PluginLifecycleContext;
+  'gateway.stopping': PluginLifecycleContext;
   'inbound.received': { chat: ChatRef; message: InboundMessage };
   'outbound.before': { chat: ChatRef; message: OutboundMessage };
   'outbound.sent': {
@@ -1322,13 +1366,39 @@ export interface WorkspaceToolContext extends PluginRuntimeContext {
 }
 
 export interface TaskToolContext extends PluginRuntimeContext, ServiceContext {
+  attemptSignal(): AbortSignal;
+  auditBrowserEgress(
+    row: BrowserEgressAudit,
+  ): ((update: Partial<BrowserEgressAudit>) => void) | undefined;
+  deferredTool?: string;
   getService: ServiceLookup;
+  isOwner(principal: PrincipalRef): boolean;
   locale: 'en' | 'zh-TW';
-  notifyOwner(text: string): Promise<void>;
+  log(entry: {
+    approverId?: string;
+    event: string;
+    level: 'info' | 'warn';
+    match?: string;
+    profile?: string;
+    route?: string;
+    userId?: string;
+  }): void;
+  notifyOwner(text: string, category?: string): Promise<void>;
+  redact(text: string): string;
   registerRedactor(redact: (text: string) => string): void;
   registerTemporaryFile(path: string): void;
+  reloadConfig(): Promise<boolean>;
   sendAllowed: boolean;
-  sendMessage(text: string): Promise<void>;
+  sendMessage(
+    text: string,
+    options?: { immediate?: true; signal?: AbortSignal },
+  ): Promise<void>;
+  updateOptions(
+    update: (
+      options: Record<string, unknown>,
+      webRouteNames: readonly string[],
+    ) => void | false,
+  ): Promise<void>;
   webAllowed: boolean;
   workdir(chat: ChatRef): Promise<string>;
 }
@@ -1348,11 +1418,17 @@ export interface PluginDefinition {
   createTaskTools?(ctx: TaskToolContext): TaskTools | Promise<TaskTools>;
   createTools?(ctx: WorkspaceToolContext): Promise<readonly ToolDefinition[]>;
   credentialNames?(entry: PluginInstanceConfig): readonly string[];
+  /** Task tools that can be rebuilt to finish a persisted approval. */
+  deferredTaskTools?: readonly string[];
   execBackends?: readonly SandboxBackend[];
   hooks?: Hooks;
   install?(
     ctx: CheckContext,
     options: {
+      runSystemInstall?(
+        command: [string, ...string[]],
+        sudo: boolean,
+      ): Promise<boolean>;
       signal?: AbortSignal;
       stage?(installation: StagedInstall): void;
       upgrade: boolean;
@@ -1366,6 +1442,8 @@ export interface PluginDefinition {
     ctx: Pick<WorkspaceToolContext, 'options' | 'workspace'>,
   ): readonly MediaExtractor[];
   name: string;
+  requiresConfig?: true;
+  serviceAvailable?(name: string): boolean;
   services?: Readonly<Record<string, ServiceFactory>>;
   setupComplete?: SetupCompletion;
   setupSteps?: readonly SetupStep[];
@@ -1373,7 +1451,15 @@ export interface PluginDefinition {
   tools?: readonly ToolDefinition[];
   /** Run the managed installer once in the background at gateway startup. */
   updateOnStartup?: true;
+  validateConfig?(
+    options: Record<string, unknown>,
+    context: { webRouteNames: readonly string[] },
+  ): string | void;
   webhookProviders?: readonly WebhookProvider[];
+  webReaderServices?: readonly string[];
+  workspaceServices?: {
+    [K in keyof WorkspaceServices]?: () => WorkspaceServices[K] | undefined;
+  };
   workspaceSetup?: { label: string };
 }
 

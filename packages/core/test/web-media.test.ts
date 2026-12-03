@@ -1,6 +1,13 @@
 import type { MediaExtractor } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
+import {
+  clipMedia,
+  downloadMedia,
+  inspectMedia,
+  MediaSizeLimit,
+} from '@tsugimori/egress/web-media-files';
+import { mediaSubtitleText } from '@tsugimori/egress/web-media-subtitles';
 import { MediaExtractionError, splitToolResult } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -22,25 +29,13 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
-import type { PersistentBrowser } from '../src/persistent-browser.ts';
-
 import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
-import { BrowserDownloads } from '../src/browser-downloads.ts';
-import { TaskBrowserSession } from '../src/browser-session.ts';
 import { findFfmpeg } from '../src/media.ts';
-import { browserMedia } from '../src/web-media-browser.ts';
-import {
-  clipMedia,
-  downloadMedia,
-  inspectMedia,
-  MediaSizeLimit,
-} from '../src/web-media-files.ts';
 import {
   cleanupStaleMedia,
   createMediaDirectory,
   finishMediaDirectories,
 } from '../src/web-media-storage.ts';
-import { mediaSubtitleText } from '../src/web-media-subtitles.ts';
 import {
   mediaExtractorOrder,
   parseMediaRange,
@@ -66,13 +61,14 @@ function task() {
   return {
     signal,
     mediaDirectories: new Set<string>(),
-    downloads: new BrowserDownloads(signal),
-    browser: new TaskBrowserSession(signal),
   };
 }
 
 test('web.media orders extractors and applies the most specific domain override', () => {
-  const available = new Map([['yt-dlp', {} as MediaExtractor]]);
+  const available = new Map([
+    ['yt-dlp', {} as MediaExtractor],
+    ['browser', {} as MediaExtractor],
+  ]);
   const target = new URL('https://a.video.example.com./page');
   const config = {
     extractors: ['one', 'two'],
@@ -82,7 +78,7 @@ test('web.media orders extractors and applies the most specific domain override'
     'yt-dlp',
     'browser',
   ]);
-  assert.deepEqual(mediaExtractorOrder(target, {}, new Map()), ['browser']);
+  assert.deepEqual(mediaExtractorOrder(target, {}, new Map()), []);
   assert.deepEqual(mediaExtractorOrder(target, config, available), ['four']);
   assert.deepEqual(
     mediaExtractorOrder(new URL('https://notexample.com'), config, available),
@@ -216,63 +212,6 @@ test('the timeout and task cancellation remove an unfinished extraction', async 
     }
     await assert.rejects(lstat(partial), { code: 'ENOENT' });
   }
-});
-
-test('browser media collects Open Graph, JSON-LD, element sources, and recorded media', () => {
-  const { result, candidates, tracks } = browserMedia(
-    {
-      url: 'https://example.com/watch',
-      title: 'Page title',
-      language: 'en',
-      login: false,
-      openGraph: [
-        ['og:video:secure_url', '/video.mp4'],
-        ['og:audio', '/audio'],
-        ['og:audio:type', 'audio/mpeg'],
-        ['og:video', '/hls.m3u8'],
-      ],
-      sources: [
-        { url: 'blob:https://example.com/1' },
-        { url: '/override.webm', mime: 'video/webm' },
-      ],
-      jsonLd: [
-        JSON.stringify({
-          '@graph': [
-            {
-              '@type': ['Thing', 'VideoObject'],
-              name: 'Fixture title',
-              contentUrl: '/content.mp4',
-              embedUrl: '/player',
-              description: 'Fixture description',
-              duration: 'PT1M25.5S',
-              uploadDate: '2026-12-03',
-              author: { name: 'Fixture author' },
-            },
-          ],
-        }),
-      ],
-      tracks: [{ url: '/zh.vtt', language: 'zh' }],
-    },
-    [{ url: 'https://cdn.example.com/media', size: 400, mime: 'video/mp4' }],
-  );
-  assert.equal(result.title, 'Fixture title');
-  assert.equal(result.author, 'Fixture author');
-  assert.equal(result.duration, 85.5);
-  assert.equal(result.uploadDate, '2026-12-03');
-  assert.deepEqual(
-    candidates.map(({ url }) => new URL(url).pathname),
-    [
-      '/content.mp4',
-      '/video.mp4',
-      '/audio',
-      '/override.webm',
-      '/media',
-      '/hls.m3u8',
-      '/player',
-    ],
-  );
-  assert.equal(candidates[4]?.size, 400);
-  assert.equal(tracks[0]?.url.href, 'https://example.com/zh.vtt');
 });
 
 test('guarded media download checks declared size and deletes streamed partials', async (t) => {
@@ -693,110 +632,6 @@ if (args.some((arg) => arg.includes('drawtext='))) process.exit(1);
   assert.equal(jpegSize(labelled.images[0]!).width, 480);
   if (!labelled.result.sheetNote)
     assert.notEqual(labelled.images[0]?.data, unlabelled.images[0]?.data);
-});
-
-test('web.media exports only approved scoped cookies privately and removes them on success and failure', async (t) => {
-  const workdir = await directory(t);
-  let approved = false;
-  let scopes = 0;
-  const baseCookie = {
-    name: 'session',
-    value: 'sensitive-session-data',
-    path: '/',
-    secure: true,
-    httpOnly: true,
-    expires: -1,
-  };
-  const browser = {
-    use: async (
-      _task: AbortSignal,
-      _site: unknown,
-      operation: AbortSignal,
-      read: (...args: unknown[]) => unknown,
-    ) => {
-      scopes++;
-      const browserContext = {
-        newCDPSession: async () => ({
-          send: async () => ({
-            cookies: [
-              { ...baseCookie, domain: '.93.184.216.34' },
-              { ...baseCookie, domain: 'sub.93.184.216.34' },
-              {
-                ...baseCookie,
-                domain: 'third-party.com',
-                value: 'other-secret',
-              },
-              {
-                ...baseCookie,
-                domain: '.93.184.216.34',
-                partitionKey: {},
-                value: 'partitioned',
-              },
-            ],
-          }),
-          detach: async () => {},
-        }),
-        newPage: async () => ({
-          route: async () => {},
-          goto: async () => {},
-          evaluate: async () => '93.184.216.34',
-          close: async () => {},
-        }),
-      };
-      return await read(
-        { context: () => browserContext },
-        undefined,
-        operation,
-      );
-    },
-  } as unknown as PersistentBrowser;
-  const files: string[] = [];
-  let fail = false;
-  const tool = webMediaTool({
-    workdir: async () => workdir,
-    task: {
-      ...task(),
-      persistent: {
-        browser: () => browser,
-        task: context.signal,
-        redactions: new Set(),
-        sites: () =>
-          approved ? [{ match: '93.184.216.34', profile: 'main' }] : [],
-      },
-    },
-    extractors: [
-      {
-        name: 'test',
-        supports: () => true,
-        async extract(_request, { cookieFile }) {
-          if (approved) {
-            assert.ok(cookieFile);
-            assert.ok(!cookieFile.startsWith(workdir));
-            assert.equal((await lstat(cookieFile)).mode & 0o777, 0o600);
-            files.push(cookieFile);
-            const file = await readFile(cookieFile, 'utf8');
-            assert.match(file, /#HttpOnly_\.93\.184\.216\.34\tTRUE/u);
-            assert.match(file, /sub\.93\.184\.216\.34\tFALSE/u);
-            assert.doesNotMatch(file, /other-secret|partitioned/u);
-          } else assert.equal(cookieFile, undefined);
-          if (fail) throw new Error(baseCookie.value);
-          return { description: approved ? baseCookie.value : 'public' };
-        },
-      },
-    ],
-  });
-  const run = () =>
-    tool.run({ url, extractor: 'test', download: false }, context);
-  await run();
-  assert.equal(scopes, 0);
-  approved = true;
-  assert.doesNotMatch(JSON.stringify(await run()), /sensitive-session-data/u);
-  fail = true;
-  assert.doesNotMatch(JSON.stringify(await run()), /sensitive-session-data/u);
-  assert.equal(scopes, 2);
-  assert.equal(files.length, 2);
-  for (const path of files)
-    await assert.rejects(lstat(path), { code: 'ENOENT' });
 });
 
 test('media directories expire after task end and startup preserves running tasks', async (t) => {

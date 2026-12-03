@@ -1,3 +1,4 @@
+import type { ServiceLookup } from '@tsugimori/plugin-sdk';
 import type { Browser, CDPSession } from 'playwright-core';
 
 import assert from 'node:assert/strict';
@@ -10,10 +11,10 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 
+import { webDownloadTool } from '../../../packages/core/src/web-download.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import { TaskBrowserSession } from '../src/browser-session.ts';
 import { browseWebPage } from '../src/web-browse.ts';
-import { webDownloadTool } from '../src/web-download.ts';
 
 const pageUrl = 'https://1.1.1.1/';
 const imageUrl = 'https://cdn.example.test/image.png';
@@ -396,7 +397,6 @@ test('web.download uses a recorded redirected image without a new network reques
     task: {
       signal: lifetime.signal,
       temporaryFiles,
-      page: (url, signal) => downloads.get(url, signal),
     },
     io: {
       connect: () => assert.fail('DNS must reject the uncached host'),
@@ -408,6 +408,8 @@ test('web.download uses a recorded redirected image without a new network reques
     },
   });
   const context = {
+    getService: ((name: string) =>
+      name === 'browser.downloads' ? downloads : undefined) as ServiceLookup,
     chat: { adapterId: 'fake', chatId: 'one' },
     principal: { adapterId: 'fake', userId: 'user' },
     taskId: 'task-one',

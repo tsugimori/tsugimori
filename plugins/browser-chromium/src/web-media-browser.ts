@@ -1,3 +1,4 @@
+import type { DownloadHeaders } from '@tsugimori/egress/web-download';
 import type {
   MediaExtractionResult,
   MediaExtractor,
@@ -10,6 +11,12 @@ import {
   siteFor,
   startEgressProxy,
 } from '@tsugimori/egress';
+import { safeExtension } from '@tsugimori/egress/download-file';
+import {
+  clipMedia,
+  downloadMedia,
+  MediaSizeLimit,
+} from '@tsugimori/egress/web-media-files';
 import {
   chooseMediaSubtitle,
   MediaExtractionError,
@@ -21,7 +28,6 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { BrowseTask } from './web-browse.ts';
-import type { DownloadHeaders } from './web-download.ts';
 
 import {
   browserPageKind,
@@ -29,8 +35,6 @@ import {
   routeBrowserSocket,
 } from './browser-network.ts';
 import { anonymousBrowserProfile } from './browser-profile.ts';
-import { safeExtension } from './download-file.ts';
-import { clipMedia, downloadMedia, MediaSizeLimit } from './web-media-files.ts';
 
 interface Candidate {
   direct?: boolean;
@@ -437,12 +441,17 @@ function estimatedBytes(
     );
 }
 
-export function browserMediaExtractor(task: BrowseTask): MediaExtractor {
+export function browserMediaExtractor(
+  taskFor: (taskId: string) => BrowseTask | undefined,
+): MediaExtractor {
   return {
     name: 'browser',
+    handlesBrowserProfile: true,
     supports: () => true,
     async extract(request, context) {
-      const { signal, outputDirectory, ffmpeg, proxyUrl } = context;
+      const { signal, outputDirectory, ffmpeg, proxyUrl, taskId } = context;
+      const task = taskId && taskFor(taskId);
+      if (!task) throw new MediaExtractionError('unavailable');
       const { candidates, result, tracks, declared, login, headers } =
         await visitMediaPage(task, request.url, signal);
       if (!candidates.length && !tracks.length && !declared)

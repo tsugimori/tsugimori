@@ -3,10 +3,9 @@ import {
   RouteTunnels,
   startEgressProxy,
 } from '@tsugimori/egress';
-import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -15,9 +14,11 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { chromium, errors } from 'playwright-core';
 
-import type { Logger } from '../src/index.ts';
-
-import { fakeRoute } from '../../egress/test/fixtures/route.ts';
+import {
+  fixture,
+  inbound,
+} from '../../../packages/core/test/fixtures/gateway.ts';
+import { fakeRoute } from '../../../packages/egress/test/fixtures/route.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import {
   browserPostTarget,
@@ -28,7 +29,7 @@ import {
   browserStartupWarning,
   TaskBrowserSession,
 } from '../src/browser-session.ts';
-import { Gateway } from '../src/index.ts';
+import browserChromium from '../src/index.ts';
 import {
   browseWebPage,
   formatBrowseResult,
@@ -291,9 +292,10 @@ test('web.browse reports the same missing Chromium guidance as the startup check
       '--eval',
       `
       import assert from 'node:assert/strict';
-      import { browseWebPage, browserStartupWarning } from ${JSON.stringify(new URL('../src/web-browse.ts', import.meta.url).href)};
+      import { browseWebPage } from ${JSON.stringify(new URL('../src/web-browse.ts', import.meta.url).href)};
+      import { browserStartupWarning } from ${JSON.stringify(new URL('../src/browser-session.ts', import.meta.url).href)};
       const warning = await browserStartupWarning();
-      assert.match(warning, /Chromium headless shell is missing.*install chromium --only-shell/);
+      assert.match(warning, /Chromium headless shell is missing.*tsugimori setup/);
       await assert.rejects(browseWebPage('https://1.1.1.1/', new AbortController().signal), { message: warning });
     `,
     ],
@@ -304,21 +306,7 @@ test('web.browse reports the same missing Chromium guidance as the startup check
   );
 });
 
-test('the gateway starts with one warning when playwright-core is missing', async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-browser-gateway-'));
-  await writeFile(
-    join(workspace, 'tsugimori.json'),
-    JSON.stringify({ platforms: [], agents: [] }),
-  );
-  const store = new SqliteStore(':memory:');
-  const warnings: Parameters<Logger>[0][] = [];
-  const gateway = new Gateway({
-    log: (entry) => {
-      if (entry.event === 'web.browse_unavailable') warnings.push(entry);
-    },
-    store,
-    workspace,
-  });
+test('the gateway hides browser tools and reports a fix when the shell cannot load', async (t) => {
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === 'playwright-core')
@@ -326,24 +314,38 @@ test('the gateway starts with one warning when playwright-core is missing', asyn
       return nextResolve(specifier, context);
     },
   });
-  t.after(async () => {
-    hook.deregister();
-    try {
-      await gateway.stop();
-    } finally {
-      store.close();
-      await rm(workspace, { recursive: true, force: true });
-    }
-  });
-  await gateway.start();
-  assert.equal(warnings.length, 1);
-  assert.equal(warnings[0]!.level, 'warn');
-  assert.match(warnings[0]!.reason!, /playwright-core could not be loaded/);
+  t.after(() => hook.deregister());
+  const f = await fixture(
+    t,
+    async function* ({ tools }) {
+      const names = tools.map(({ name }) => name);
+      assert.ok(
+        names.includes('web.fetch') &&
+          names.includes('web.download') &&
+          names.includes('web.media'),
+      );
+      assert.ok(!names.includes('web.browse'));
+      yield { type: 'text.final', text: 'Checked browser health' };
+    },
+    true,
+    {
+      isolatedRuntime: true,
+      plugins: [browserChromium()],
+      pluginOptions: { 'browser-chromium': {} },
+    },
+  );
+  await f.platform.emit(inbound('health', 'Check browser availability'));
+  await f.gateway.idle();
+  assert.equal(f.platform.sent.at(-1)?.text, 'Checked browser health');
+  await f.platform.emit(inbound('health-status', '/status'));
+  assert.match(
+    f.platform.sent.at(-1)?.text ?? '',
+    /Chromium headless shell.*install chromium --only-shell/su,
+  );
   await assert.rejects(
     browseWebPage('https://1.1.1.1/', new AbortController().signal),
-    { message: warnings[0]!.reason },
+    /playwright-core could not be loaded/,
   );
-  assert.equal(warnings.length, 1);
 });
 
 test(

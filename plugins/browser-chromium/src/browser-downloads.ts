@@ -1,14 +1,12 @@
+import type { DownloadResponse } from '@tsugimori/egress/web-download';
 import type { CDPSession } from 'playwright-core';
 
+import { writeDownloadFile } from '@tsugimori/egress/download-file';
+import { maxDownloadBytes } from '@tsugimori/egress/web-download';
 import { untilAborted } from '@tsugimori/plugin-sdk';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-
-import type { DownloadResponse } from './web-download.ts';
-
-import { writeDownloadFile } from './download-file.ts';
-import { maxDownloadBytes } from './web-download.ts';
 
 interface Recording extends Omit<DownloadResponse, 'bytes'> {
   key: string;
@@ -34,6 +32,7 @@ export class BrowserDownloads {
   readonly #files = new Map<string, Promise<RecordedFile | undefined>>();
   readonly #writes = new Set<Promise<RecordedFile | undefined>>();
   readonly #maxFileBytes: number;
+  readonly #registerTemporaryFile?: (path: string) => void;
   readonly #maxTaskBytes: number;
   #used = 0;
   #directory?: Promise<string>;
@@ -42,10 +41,12 @@ export class BrowserDownloads {
     signal: AbortSignal,
     maxFileBytes = maxDownloadBytes,
     maxTaskBytes = 100 * 1024 * 1024,
+    registerTemporaryFile?: (path: string) => void,
   ) {
     this.#signal = signal;
     this.#maxFileBytes = maxFileBytes;
     this.#maxTaskBytes = maxTaskBytes;
+    this.#registerTemporaryFile = registerTemporaryFile;
   }
 
   async get(
@@ -109,6 +110,7 @@ export class BrowserDownloads {
         bytes,
         this.#signal,
       );
+      this.#registerTemporaryFile?.(path);
       return { ...response, path };
     })().catch(() => undefined);
 

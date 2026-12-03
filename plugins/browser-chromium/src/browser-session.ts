@@ -5,6 +5,7 @@ import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { isAbsolute, join, relative } from 'node:path';
 
 import { browserPageKind } from './browser-network.ts';
 
@@ -13,25 +14,37 @@ const browserLifetimeMs = 10 * 60_000;
 const require = createRequire(import.meta.url);
 
 export const chromiumUnavailable =
-  'Chromium headless shell is missing or inaccessible. Run node app/current/packages/core/node_modules/playwright-core/cli.js install chromium --only-shell as the gateway service user.';
+  'Chromium headless shell is missing or inaccessible. Run tsugimori setup --yes as the gateway service user.';
 
-async function loadBrowserRuntime() {
+export function browserCache(runtimeDir: string) {
+  return join(runtimeDir, 'chromium');
+}
+
+async function loadBrowserRuntime(runtimeDir?: string) {
   let playwright: typeof import('playwright-core');
   let shellPath: string | undefined;
   try {
     playwright = await import('playwright-core');
     // The public chromium.executablePath() points to the headed browser.
     // Use the pinned Playwright release's registry for the headless shell path.
-    const { registry } = require('playwright-core/lib/coreBundle').registry as {
-      registry: {
-        findExecutable(
-          name: string,
-        ): { executablePath(): string | undefined } | undefined;
+    const { registry, registryDirectory } =
+      require('playwright-core/lib/coreBundle').registry as {
+        registry: {
+          findExecutable(
+            name: string,
+          ): { executablePath(): string | undefined } | undefined;
+        };
+        registryDirectory: string;
       };
-    };
     shellPath = registry
       .findExecutable('chromium-headless-shell')
       ?.executablePath();
+    if (runtimeDir && shellPath) {
+      const path = relative(registryDirectory, shellPath);
+      if (isAbsolute(path) || path.startsWith('..'))
+        throw new Error('Unexpected browser cache path');
+      shellPath = join(browserCache(runtimeDir), path);
+    }
   } catch {
     throw new ToolFailure(
       'playwright-core could not be loaded. Reinstall the gateway app dependencies to use web.browse.',
@@ -41,12 +54,12 @@ async function loadBrowserRuntime() {
   await access(shellPath, constants.X_OK).catch(() => {
     throw new ToolFailure(chromiumUnavailable);
   });
-  return playwright;
+  return { ...playwright, shellPath };
 }
 
-export async function browserStartupWarning() {
+export async function browserStartupWarning(runtimeDir?: string) {
   try {
-    await loadBrowserRuntime();
+    await loadBrowserRuntime(runtimeDir);
   } catch (error) {
     if (!(error instanceof ToolFailure)) throw error;
     return error.message;
@@ -59,8 +72,14 @@ interface RunningBrowser {
   errors: typeof import('playwright-core').errors;
 }
 
-async function launchBrowser(signal: AbortSignal): Promise<RunningBrowser> {
-  const { chromium, errors } = await untilAborted(signal, loadBrowserRuntime);
+export async function launchBrowser(
+  signal: AbortSignal,
+  runtimeDir?: string,
+  timeout = 8_000,
+): Promise<RunningBrowser> {
+  const { chromium, errors, shellPath } = await untilAborted(signal, () =>
+    loadBrowserRuntime(runtimeDir),
+  );
   const proxy = await startEgressProxy(signal, { kind: browserPageKind });
   let server: BrowserServer | undefined;
   let killed: Promise<void> | undefined;
@@ -85,13 +104,14 @@ async function launchBrowser(signal: AbortSignal): Promise<RunningBrowser> {
       ],
       chromiumSandbox: true,
       env: { LANG: 'C.UTF-8', PATH: process.env.PATH },
+      executablePath: shellPath,
       host: '127.0.0.1',
       proxy: { bypass: '<-loopback>', server: proxy.url },
-      timeout: 8_000,
+      timeout,
     });
     signal.throwIfAborted();
     const browser = await chromium.connect(server.wsEndpoint(), {
-      timeout: 5_000,
+      timeout: Math.min(5_000, timeout),
     });
     signal.throwIfAborted();
     return { browser, close, errors };

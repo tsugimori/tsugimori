@@ -26,7 +26,8 @@
     "@tsugimori/exec-local-sandbox": "workspace:*",
     "@tsugimori/web": "workspace:*",
     "@tsugimori/tunnel-cloudflare": "workspace:*",
-    "@tsugimori/yt-dlp": "workspace:*"
+    "@tsugimori/yt-dlp": "workspace:*",
+    "@tsugimori/browser-chromium": "workspace:*"
   },
   "bin": {
     "tsugimori": "./src/cli.ts"

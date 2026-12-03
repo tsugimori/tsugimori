@@ -1,11 +1,10 @@
 import type { JSONSchema } from '@tsugimori/plugin-sdk';
 import type { ElementHandle, Page } from 'playwright-core';
 
+import { renderWebText } from '@tsugimori/egress/web-page-source';
 import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 
 import type { BrowserPoint } from './browser-input.ts';
-
-import { renderWebText } from './web-page-source.ts';
 
 interface AriaNode {
   children?: AriaNode[];

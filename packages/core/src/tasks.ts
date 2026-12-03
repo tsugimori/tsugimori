@@ -1,6 +1,5 @@
 import type { Auth } from '@tsugimori/auth';
 import type { ContextAssembler, ContextRequest } from '@tsugimori/context';
-import type { RouteTunnels } from '@tsugimori/egress';
 import type {
   AgentConnector,
   AgentImage,
@@ -15,7 +14,6 @@ import type {
   OutboundMessage,
   OutboundPart,
   PlatformAdapter,
-  PluginDefinition,
   PrincipalRef,
   QueuedMedia,
   SandboxBackend,
@@ -43,6 +41,7 @@ import type { Tracer } from '@tsugimori/trace';
 
 import { messageContext } from '@tsugimori/context';
 import { sandboxDomains } from '@tsugimori/egress';
+import { removeTemporaryFiles } from '@tsugimori/egress/download-file';
 import {
   AgentFailure,
   isStableInstruction,
@@ -61,13 +60,11 @@ import type { ContentWriteOutcome } from './content-write.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { Memory } from './memory.ts';
 import type { OutboundImage } from './outbound.ts';
-import type { PersistentBrowser } from './persistent-browser.ts';
 import type { Runtime } from './runtime.ts';
 import type { StickerIndex } from './stickers.ts';
 import type { BackgroundSummaries } from './summary.ts';
 import type { PendingContext, TaskInput } from './supplements.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
-import type { BrowseTask } from './web-browse.ts';
 
 import {
   instructionComposition,
@@ -92,16 +89,12 @@ import {
   rememberQuotedAttachments,
   turnAttachments,
 } from './attachments.ts';
-import { browserCredentials } from './browser-credentials.ts';
-import { BrowserDownloads } from './browser-downloads.ts';
-import { TaskBrowserSession } from './browser-session.ts';
 import {
   contentWriteAction,
   contentWriteApproval,
   isContentWrite,
   rulesWriteAction,
 } from './content-write.ts';
-import { removeTemporaryFiles } from './download-file.ts';
 import { describeError } from './errors.ts';
 import {
   sandboxApprovalTtlMs,
@@ -127,17 +120,13 @@ import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
 import { canTrigger } from './trigger.ts';
-import { webActTool } from './web-act.ts';
-import { browserRedactor, webBrowseTool } from './web-browse.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
-import { webHandoffTool } from './web-handoff.ts';
 import {
   defaultMediaCleanupDelayMs,
   finishMediaDirectories,
 } from './web-media-storage.ts';
 import { webMediaTool } from './web-media.ts';
-import { browserSiteAddAction } from './web-request-site.ts';
 import {
   prepareWorkspaceEdit,
   workspaceEditAction,
@@ -149,12 +138,14 @@ import { prepareWorkspace } from './workspace-files.ts';
 interface TaskDependencies {
   auth: Auth;
   backend(): SandboxBackend | undefined;
-  browserSiteTools(): ToolDefinition[];
   canCompact(chat: ChatRef, userId: string): boolean;
   canManageMemory(chat: ChatRef, userId: string): boolean;
   context: ContextAssembler;
   createTaskTools(
-    ctx: Omit<TaskToolContext, 'options' | 'runtimeDir'>,
+    ctx: Omit<
+      TaskToolContext,
+      'options' | 'runtimeDir' | 'log' | 'updateOptions' | 'reloadConfig'
+    >,
     registerDispose: (dispose: () => void | Promise<void>) => void,
   ): Promise<readonly ToolDefinition[]>;
   createTools(
@@ -165,15 +156,17 @@ interface TaskDependencies {
   log: Logger;
   mediaExtractors(): readonly MediaExtractor[];
   memory: Memory;
-  notifyOwner(adapter: PlatformAdapter, text: string): Promise<void>;
+  notifyOwner(
+    adapter: PlatformAdapter,
+    text: string,
+    category?: string,
+  ): Promise<void>;
   now(): number;
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
-  persistentBrowser(): PersistentBrowser | undefined;
   pluginsReady(): Promise<void>;
   pluginTools(): readonly ToolDefinition[];
   revision: string;
-  routes: RouteTunnels;
   rulesGrant(
     chat: ChatRef,
     userId: string,
@@ -182,7 +175,7 @@ interface TaskDependencies {
   runtime: Runtime;
   sandboxEgress: SandboxEgress;
   scope(workdir: string): SandboxSpec;
-  services(builtins: PluginDefinition['services']): Map<string, ServiceFactory>;
+  services(webAllowed: boolean): Map<string, ServiceFactory>;
   stickers: StickerIndex;
   stopExec(chat: ChatRef, taskId: string, taskOnly: boolean): Promise<void>;
   store: Store;
@@ -259,10 +252,6 @@ type Work = {
   };
   temporaryFiles: Set<string>;
   transientAgentRetries: number;
-  web?: BrowseTask & {
-    lifetime: AbortController;
-    signal: AbortSignal;
-  };
 };
 
 type RunSession = {
@@ -1125,47 +1114,99 @@ export class Tasks {
     const incognito =
       incognitoThreadId !== undefined ||
       store.getChat(chat)?.incognitoId != null;
-    const tool = (
-      await this.#toolDefinitions(adapter, incognito, {
-        webFetch: approval.action === browserSiteAddAction,
-      })
-    ).find(
-      ({ name, permission }) =>
-        name === call.name && permission?.action === approval.action,
+    const matches = ({ name, permission }: ToolDefinition) =>
+      name === call.name && permission?.action === approval.action;
+    const tool = (await this.#toolDefinitions(adapter, incognito)).find(
+      matches,
     );
-    if (!tool) return false;
-    const signal = AbortSignal.timeout(120_000);
-    const task: ToolContext = {
-      ...(approval.decidedBy && {
-        approval: {
-          approverId: approval.decidedBy,
-          id: approval.id,
-          resource: approval.resource,
-        },
-      }),
-      approvalCurrent,
-      chat,
-      getService: serviceLookup(this.#services(false), {
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([
+      lifetime.signal,
+      AbortSignal.timeout(120_000),
+    ]);
+    const disposers: (() => void | Promise<void>)[] = [];
+    const temporaryFiles = new Set<string>();
+    try {
+      const unavailable = () => {
+        throw new ToolFailure('This task cannot send messages to its chat');
+      };
+      const current =
+        tool ??
+        (
+          await this.#deps.createTaskTools(
+            {
+              attemptSignal: () => signal,
+              auditBrowserEgress: () => undefined,
+              chat,
+              deferredTool: call.name,
+              getService: serviceLookup(this.#deps.services(true), {
+                chat,
+                signal,
+                taskId: source.id,
+              }),
+              isOwner: (principal) => this.#deps.auth.isOwner(principal),
+              locale: this.#deps.runtime.config.locale,
+              notifyOwner: unavailable,
+              redact: this.#deps.toolDetails.redactor(),
+              registerRedactor: () => {},
+              registerTemporaryFile: (path) => temporaryFiles.add(path),
+              sendAllowed: false,
+              sendMessage: unavailable,
+              signal,
+              taskId: source.id,
+              webAllowed: true,
+              workdir: (target) =>
+                this.#deps.context.workdir(store.resolveChat(target)),
+              workspace: this.#deps.workspace,
+            },
+            (dispose) => disposers.push(dispose),
+          )
+        ).find(matches);
+      if (!current) return false;
+      const task: ToolContext = {
+        ...(approval.decidedBy && {
+          approval: {
+            approverId: approval.decidedBy,
+            id: approval.id,
+            resource: approval.resource,
+          },
+        }),
+        approvalCurrent,
         chat,
+        getService: serviceLookup(this.#deps.services(false), {
+          chat,
+          signal,
+          taskId: source.id,
+        }),
+        principal: { adapterId, userId: approval.requester },
         signal,
         taskId: source.id,
-      }),
-      principal: { adapterId, userId: approval.requester },
-      signal,
-      taskId: source.id,
-    };
-    const [guarded] = protectTools(
-      {
-        ...this.#deps,
-        task,
-        requestApproval: async ({ resource }) => {
-          if (!isDeepStrictEqual(resource, approval.resource)) return false;
-          return approval.decidedBy ? { approvedBy: approval.decidedBy } : true;
+      };
+      const [guarded] = protectTools(
+        {
+          ...this.#deps,
+          task,
+          requestApproval: async ({ resource }) => {
+            if (!isDeepStrictEqual(resource, approval.resource)) return false;
+            return approval.decidedBy
+              ? { approvedBy: approval.decidedBy }
+              : true;
+          },
         },
-      },
-      [tool],
-    );
-    return { result: await guarded!.run(call.args) };
+        [current],
+      );
+      return { result: await guarded!.run(call.args) };
+    } finally {
+      lifetime.abort();
+      await Promise.allSettled(disposers.map(async (dispose) => dispose()));
+      await removeTemporaryFiles(temporaryFiles, () =>
+        this.#deps.log({
+          level: 'error',
+          event: 'media.cleanup_failed',
+          taskId: source.id,
+        }),
+      );
+    }
   }
 
   async #execute(work: Work) {
@@ -1585,15 +1626,6 @@ export class Tasks {
           taskId: id,
           error: describeError(error),
         });
-      const web = work.web;
-      work.web = undefined;
-      if (web) {
-        const persistent = web.persistent?.browser();
-        web.lifetime.abort();
-        await web.browser.close();
-        await persistent?.closeTask(web.signal);
-        await web.downloads.close().catch(cleanupFailed);
-      }
       if (!work.rerunRequested) work.supplements.closeContext();
       this.#closeProgress(work);
       if (work.stopExec) await work.stopExec;
@@ -1917,27 +1949,6 @@ export class Tasks {
     };
   }
 
-  #services(webAllowed: boolean, work?: Work) {
-    const { persistentBrowser, runtime, services } = this.#deps;
-    const providers = services(
-      webAllowed && persistentBrowser() && runtime.config.browser?.sites.length
-        ? {
-            'browser.credentials': ({ signal }) =>
-              work
-                ? browserCredentials(work.web?.persistent, signal, () =>
-                    this.#checkTaskAuthority(work),
-                  )
-                : undefined,
-          }
-        : undefined,
-    );
-    if (!webAllowed) {
-      providers.delete('browser.credentials');
-      providers.delete('web.routes');
-    }
-    return providers;
-  }
-
   #registeredRedactor(work: Work) {
     return (text: string) =>
       work.taskTools?.redactors.reduce(
@@ -1965,28 +1976,41 @@ export class Tasks {
       temporaryFiles,
       definitions: this.#deps.createTaskTools(
         {
+          attemptSignal: () => work.abort.signal,
+          auditBrowserEgress: (row) => work.recorder?.browserEgress(row),
           chat: { ...chat },
-          getService: serviceLookup(this.#services(webAllowed, work), {
+          getService: serviceLookup(this.#deps.services(webAllowed), {
             chat,
             signal,
             taskId: id,
+            checkAuthority: () => this.#checkTaskAuthority(work),
           }),
+          isOwner: (principal) => this.#deps.auth.isOwner(principal),
           locale: this.#deps.runtime.config.locale,
-          notifyOwner: async (text) => {
+          notifyOwner: async (text, category) => {
             signal.throwIfAborted();
-            await this.#deps.notifyOwner(adapter, text);
+            await this.#deps.notifyOwner(adapter, text, category);
           },
+          redact: (text) =>
+            this.#deps.toolDetails.redactor()(
+              this.#registeredRedactor(work)(text),
+            ),
           registerRedactor: (redact) => redactors.push(redact),
           registerTemporaryFile: (path) => temporaryFiles.add(path),
           sendAllowed,
-          sendMessage: async (text) => {
+          sendMessage: async (text, options) => {
             signal.throwIfAborted();
             if (!sendAllowed)
               throw new ToolFailure(
                 'This task cannot send messages to its chat',
               );
             this.#checkTaskAuthority(work);
-            await this.#sendMessage(work, text, work.abort.signal);
+            const active = AbortSignal.any([
+              signal,
+              work.abort.signal,
+              ...(options?.signal ? [options.signal] : []),
+            ]);
+            await this.#sendMessage(work, text, active, options?.immediate);
           },
           signal,
           taskId: id,
@@ -2027,74 +2051,9 @@ export class Tasks {
     const scheduled = work?.input.scheduled;
     const message = work?.input.message;
     const signal = work?.abort.signal;
-    if (webFetch && work && !work.web) {
-      const lifetime = new AbortController();
-      const scope = AbortSignal.any([work.abort.signal, lifetime.signal]);
-      const target = scheduled?.target ?? work.input.message;
-      const conversation = JSON.stringify([
-        adapter.id,
-        target.chatId,
-        target.threadId,
-      ]);
-      const redactions = new Set<string>();
-      const { id, recorder } = work;
-      const egress = {
-        audit: (row: Parameters<TaskRecorder['browserEgress']>[0]) =>
-          recorder?.browserEgress(row),
-        notify: (host: string, site: string) => {
-          const text =
-            this.#deps.runtime.config.locale === 'zh-TW'
-              ? `已阻擋瀏覽器傳送機密資料。任務 ${id}，目的主機 ${host}，機密資料所屬網站 ${site}。`
-              : `Blocked browser secret egress. Task ${id}, destination host ${host}, secret site ${site}.`;
-          void this.#deps.notifyOwner(adapter, text);
-        },
-      };
-      work.web = {
-        browser: new TaskBrowserSession(scope),
-        downloads: new BrowserDownloads(scope),
-        redact: this.#registeredRedactor(work),
-        lifetime,
-        persistent: {
-          browser: () => {
-            const browser = this.#deps.persistentBrowser();
-            browser?.registerTask(scope, conversation, redactions, egress);
-            return browser;
-          },
-          redactions,
-          redact: this.#registeredRedactor(work),
-          sites: () => this.#deps.runtime.config.browser?.sites ?? [],
-          task: scope,
-        },
-        signal: scope,
-      };
-    }
-    const web = work?.web;
     const webWorkdir = (chat: ChatRef) =>
       context.workdir(store.resolveChat(chat));
-    const persistentConfigured =
-      webFetch &&
-      Boolean(
-        this.#deps.persistentBrowser() &&
-        this.#deps.runtime.config.browser?.sites.length,
-      );
-    const handoff =
-      webFetch &&
-      sendAllowed &&
-      work &&
-      web?.persistent &&
-      webHandoffTool({
-        controlUrl: () => this.#deps.runtime.config.browser?.controlUrl,
-        locale: () => this.#deps.runtime.config.locale,
-        notify: async (text, caller) => {
-          await this.#sendMessage(work, text, caller, true);
-        },
-        persistent: web.persistent,
-        redact: (text) =>
-          toolDetails.redactor()(
-            browserRedactor(web.persistent?.redactions, web.redact)(text),
-          ),
-      });
-    const services = this.#services(webFetch, work);
+    const services = this.#deps.services(webFetch);
     const pluginTools = await this.#deps.createTools(
       (name) => services.has(name),
       webFetch,
@@ -2195,31 +2154,14 @@ export class Tasks {
       ...this.#deps.stickers.tools(adapter),
       ...(webFetch
         ? [
-            webFetchTool(() =>
-              web?.persistent && this.#deps.persistentBrowser()
-                ? web.persistent.sites()
-                : [],
-            ),
-            webBrowseTool(
-              webWorkdir,
-              web,
-              handoff || undefined,
-              this.#deps.routes,
-            ),
-            ...this.#deps.browserSiteTools(),
-            ...(persistentConfigured && web?.persistent
-              ? [webActTool(web.persistent, webWorkdir)]
-              : []),
-            ...(handoff ? [handoff] : []),
+            webFetchTool(),
             webDownloadTool({
               imageLimits,
               workdir: webWorkdir,
-              task: web &&
-                work && {
-                  page: (url, signal) => web.downloads.get(url, signal),
-                  signal: web.signal,
-                  temporaryFiles: work.temporaryFiles,
-                },
+              task: work && {
+                signal: work.abort.signal,
+                temporaryFiles: work.temporaryFiles,
+              },
               observe: ({ durationMs, ok, ...attrs }) => {
                 trace.record(
                   'web.download',
@@ -2250,8 +2192,11 @@ export class Tasks {
               extractors: this.#deps.mediaExtractors(),
               imageLimits,
               workdir: webWorkdir,
-              task: web &&
-                work && { ...web, mediaDirectories: work.mediaDirectories },
+              task: work && {
+                signal: work.abort.signal,
+                mediaDirectories: work.mediaDirectories,
+                redact: this.#registeredRedactor(work),
+              },
               observe: ({ durationMs, ...attrs }) => {
                 trace.record(
                   'web.media',
@@ -3182,14 +3127,7 @@ export class Tasks {
           trace,
           hooks,
           toolDetails: this.#deps.toolDetails,
-          redactBrowserText: (text) => {
-            const persistent = work.web?.persistent;
-            persistent?.browser();
-            return browserRedactor(
-              persistent?.redactions,
-              this.#registeredRedactor(work),
-            )(text);
-          },
+          redactBrowserText: this.#registeredRedactor(work),
           recorder,
           onInvoke: onSideEffect,
           onResult(result) {
@@ -3204,7 +3142,8 @@ export class Tasks {
           },
           task: {
             ...task,
-            getService: serviceLookup(this.#services(web.fetch, work), {
+            getService: serviceLookup(this.#deps.services(web.fetch), {
+              checkAuthority: () => this.#checkTaskAuthority(work),
               ...task,
               signal: toolSignal,
             }),
@@ -3568,7 +3507,9 @@ export class Tasks {
     if (result === 'pending') {
       const messages = approvalMessages(this.#deps.runtime.config.locale);
       const action = request.action;
-      let summary = messages.pending;
+      let summary =
+        request.pendingSummary?.[this.#deps.runtime.config.locale] ??
+        messages.pending;
       if (rules) summary = messages.rulesPending;
       else if (action === workspaceEditAction)
         summary = messages.workspaceEditPending;
@@ -3576,8 +3517,6 @@ export class Tasks {
         summary = messages.workspaceWritePending;
       else if (action === 'workspace.configure')
         summary = messages.configurePending;
-      else if (action === browserSiteAddAction)
-        summary = messages.browserSitePending;
       else if (action === 'codex.command' || action === 'claude.Bash')
         summary = messages.commandPending;
       else if (action === 'codex.file_change')
@@ -3689,10 +3628,10 @@ export class Tasks {
         : chat;
       const reuseGrant =
         !request.liveAction &&
+        request.reuseGrant !== false &&
         (schedule
           ? schedule.reuseGrant
           : request.resource.type !== 'schedule' &&
-            request.action !== browserSiteAddAction &&
             !sandbox &&
             !workspaceEdit &&
             !isContentWrite(request.action));

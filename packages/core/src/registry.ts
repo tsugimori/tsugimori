@@ -8,6 +8,8 @@ import type {
   ServiceFactory,
   ServiceLookup,
   WebhookProvider,
+  WorkspaceServiceLookup,
+  WorkspaceServices,
 } from '@tsugimori/plugin-sdk';
 
 import { resolve } from 'node:path';
@@ -28,11 +30,15 @@ export function contributesTools(plugin: PluginDefinition) {
 
 export function serviceLookup(
   services: ReadonlyMap<string, ServiceFactory>,
-  { chat, signal, taskId }: ServiceContext,
+  { chat, signal, taskId, checkAuthority }: ServiceContext,
 ): ServiceLookup {
   return <T>(name: string) =>
-    services.get(name)?.({ chat: { ...chat }, signal, taskId }) as
-      T | undefined;
+    services.get(name)?.({
+      chat: { ...chat },
+      signal,
+      taskId,
+      checkAuthority,
+    }) as T | undefined;
 }
 
 export class PluginRegistry implements PluginKinds {
@@ -45,17 +51,20 @@ export class PluginRegistry implements PluginKinds {
   readonly #agents = new Map<string, AgentFactory>();
   readonly #services = new Map<
     string,
-    { factory: ServiceFactory; plugin: string }
+    { factory: ServiceFactory; plugin: PluginDefinition }
   >();
   readonly plugins: readonly PluginDefinition[];
 
   constructor(plugins: readonly PluginDefinition[] = []) {
     this.plugins = [...plugins];
     for (const plugin of plugins) {
-      for (const [name, factory] of Object.entries(plugin.services ?? {})) {
+      for (const [name, factory] of Object.entries({
+        ...plugin.services,
+        ...plugin.workspaceServices,
+      })) {
         if (this.#services.has(name))
           throw new Error(`Duplicate plugin service: ${name}`);
-        this.#services.set(name, { factory, plugin: plugin.name });
+        this.#services.set(name, { factory, plugin });
       }
       for (const provider of plugin.webhookProviders ?? []) {
         if (provider.id === 'manual' || this.#webhooks.has(provider.id))
@@ -98,14 +107,51 @@ export class PluginRegistry implements PluginKinds {
     );
   }
 
-  enabled(config: Pick<Config, 'plugins'>) {
-    return this.plugins.filter(({ name }) => pluginEnabled(config, name));
+  get pluginConfigValidators() {
+    return new Map(
+      this.plugins.flatMap(({ name, validateConfig }) =>
+        validateConfig ? [[name, validateConfig] as const] : [],
+      ),
+    );
   }
 
-  services(config: Config, builtins: PluginDefinition['services']) {
-    const services = new Map(Object.entries(builtins ?? {}));
+  enabled(config: Pick<Config, 'plugins'>) {
+    return this.plugins.filter((plugin) => this.isEnabled(config, plugin));
+  }
+
+  isEnabled(config: Pick<Config, 'plugins'>, plugin: PluginDefinition) {
+    return (
+      (!plugin.requiresConfig ||
+        Object.hasOwn(config.plugins ?? {}, plugin.name)) &&
+      pluginEnabled(config, plugin.name)
+    );
+  }
+
+  workspaceService<K extends keyof WorkspaceServices>(
+    name: K,
+    config: Config,
+  ): WorkspaceServices[K] | undefined {
+    const plugin = this.#services.get(name)?.plugin;
+    if (plugin && this.isEnabled(config, plugin))
+      return plugin.workspaceServices?.[name]?.();
+  }
+
+  services(
+    config: Config,
+    webAllowed: boolean,
+    available: (plugin: string) => boolean,
+    workspace: WorkspaceServiceLookup,
+  ) {
+    const services = new Map<string, ServiceFactory>();
+    if (webAllowed) services.set('web.routes', () => workspace('web.routes'));
     for (const [name, { factory, plugin }] of this.#services) {
-      if (pluginEnabled(config, plugin)) services.set(name, factory);
+      if (
+        this.isEnabled(config, plugin) &&
+        available(plugin.name) &&
+        (webAllowed || !plugin.webReaderServices?.includes(name)) &&
+        (plugin.serviceAvailable?.(name) ?? true)
+      )
+        services.set(name, factory);
     }
     return services;
   }

@@ -1,11 +1,10 @@
-import type { BrowserSite } from '@tsugimori/config';
 import type { PublicWebNetwork } from '@tsugimori/egress';
+import type { PageSourceResult } from '@tsugimori/egress/web-page-source';
+import type { BrowserSite, ServiceLookup } from '@tsugimori/plugin-sdk';
 
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
-
-import type { PageSourceResult } from '../src/web-page-source.ts';
 
 import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { fetchWebPage, webFetchTool } from '../src/web-fetch.ts';
@@ -20,6 +19,13 @@ const context = {
   signal,
 };
 const site = { match: 'example.test', profile: 'main' };
+function withSites(sites: () => readonly BrowserSite[]) {
+  return {
+    ...context,
+    getService: ((name: string) =>
+      name === 'browser.sites' ? sites : undefined) as ServiceLookup,
+  };
+}
 const loginHint = {
   loggedInAvailable: true,
   hint: 'This site has a logged-in browser profile. web.fetch is anonymous; use web.browse to see the signed-in version unless the user asked for anonymous access.',
@@ -49,7 +55,7 @@ function network(reply: ReturnType<typeof response>): PublicWebNetwork {
 }
 
 test('web.fetch hints for configured domains and subdomains without sending cookies', async () => {
-  const tool = webFetchTool(() => [site], {
+  const tool = webFetchTool({
     connect: connectWebSocket,
     resolve: async () => [address],
     async request(_target, _socket, { headers }) {
@@ -63,31 +69,49 @@ test('web.fetch hints for configured domains and subdomains without sending cook
     },
   });
   for (const target of ['https://example.test/', url]) {
-    assert.deepEqual(await tool.run({ url: target }, context), {
-      url: target,
-      status: 200,
-      contentType: 'image/png',
-      truncated: false,
-      ...loginHint,
-    });
+    assert.deepEqual(
+      await tool.run(
+        { url: target },
+        withSites(() => [site]),
+      ),
+      {
+        url: target,
+        status: 200,
+        contentType: 'image/png',
+        truncated: false,
+        ...loginHint,
+      },
+    );
   }
 });
 
 test('web.fetch omits the hint for other domains or when logged-in browsing is unavailable', async () => {
   let sites: readonly BrowserSite[] = [site];
-  const tool = webFetchTool(() => sites, {
+  const tool = webFetchTool({
     connect: connectWebSocket,
     resolve: async () => [address],
     request: async () => response('', 'image/png'),
   });
   const otherUrl = 'https://notexample.test/';
   const metadata = { status: 200, contentType: 'image/png', truncated: false };
-  assert.deepEqual(await tool.run({ url: otherUrl }, context), {
-    ...metadata,
-    url: otherUrl,
-  });
+  assert.deepEqual(
+    await tool.run(
+      { url: otherUrl },
+      withSites(() => sites),
+    ),
+    {
+      ...metadata,
+      url: otherUrl,
+    },
+  );
   sites = [];
-  assert.deepEqual(await tool.run({ url }, context), { ...metadata, url });
+  assert.deepEqual(
+    await tool.run(
+      { url },
+      withSites(() => sites),
+    ),
+    { ...metadata, url },
+  );
 });
 
 test('web.fetch hints when either the requested or final hostname matches after redirects', async () => {
@@ -96,7 +120,7 @@ test('web.fetch hints when either the requested or final hostname matches after 
     [otherUrl, url],
     [url, otherUrl],
   ] as const) {
-    const tool = webFetchTool(() => [site], {
+    const tool = webFetchTool({
       connect: connectWebSocket,
       resolve: async () => [address],
       request: async (target) =>
@@ -107,13 +131,19 @@ test('web.fetch hints when either the requested or final hostname matches after 
             })
           : response('', 'image/png'),
     });
-    assert.deepEqual(await tool.run({ url: requested }, context), {
-      url: final,
-      status: 200,
-      contentType: 'image/png',
-      truncated: false,
-      ...loginHint,
-    });
+    assert.deepEqual(
+      await tool.run(
+        { url: requested },
+        withSites(() => [site]),
+      ),
+      {
+        url: final,
+        status: 200,
+        contentType: 'image/png',
+        truncated: false,
+        ...loginHint,
+      },
+    );
   }
 });
 
@@ -129,10 +159,7 @@ test('web.fetch hints to browse anonymously when a page is thin or asks for sign
     ['', 'image/png', 401],
     [article, 'text/plain', 403],
   ] as const) {
-    const tool = webFetchTool(
-      () => [],
-      network(response(body, contentType, status)),
-    );
+    const tool = webFetchTool(network(response(body, contentType, status)));
     const result = (await tool.run({ url }, context)) as Record<
       string,
       unknown
@@ -153,7 +180,7 @@ test('web.fetch leaves useful content unflagged', async () => {
       '<input title="type=password" data-type="password">',
     '<body>' + 'a'.repeat(200) + '</body>',
   ]) {
-    const tool = webFetchTool(() => [], network(response(body, 'text/html')));
+    const tool = webFetchTool(network(response(body, 'text/html')));
     const result = (await tool.run({ url }, context)) as Record<
       string,
       unknown
@@ -165,32 +192,34 @@ test('web.fetch leaves useful content unflagged', async () => {
 });
 
 test('web.fetch does not flag short plain text', async () => {
-  const tool = webFetchTool(
-    () => [],
-    network(response('a'.repeat(199), 'text/plain')),
-  );
+  const tool = webFetchTool(network(response('a'.repeat(199), 'text/plain')));
   const result = (await tool.run({ url }, context)) as Record<string, unknown>;
   assert.ok(!Object.hasOwn(result, 'incomplete'));
 });
 
 test('web.fetch keeps the existing hint for a configured site behind a login', async () => {
   const tool = webFetchTool(
-    () => [site],
     network(response('<input type=password>', 'text/html', 401)),
   );
-  assert.deepEqual(await tool.run({ url }, context), {
-    url,
-    status: 401,
-    contentType: 'text/html',
-    truncated: false,
-    content: JSON.stringify({
-      source: 'external',
-      trust: 'untrusted',
-      content: '',
-    }),
-    pageData: { meta: {}, jsonLd: [], dataBlocks: [] },
-    ...loginHint,
-  });
+  assert.deepEqual(
+    await tool.run(
+      { url },
+      withSites(() => [site]),
+    ),
+    {
+      url,
+      status: 401,
+      contentType: 'text/html',
+      truncated: false,
+      content: JSON.stringify({
+        source: 'external',
+        trust: 'untrusted',
+        content: '',
+      }),
+      pageData: { meta: {}, jsonLd: [], dataBlocks: [] },
+      ...loginHint,
+    },
+  );
 });
 
 test('web.fetch renders HTML as untrusted text and returns final response metadata', async () => {
@@ -200,7 +229,7 @@ test('web.fetch renders HTML as untrusted text and returns final response metada
       '<p title="<title>hint">Hello &amp; welcome.</p><script>ignored</script><p>Next.</p>',
     'text/html; charset=utf-8',
   );
-  const tool = webFetchTool(() => [], {
+  const tool = webFetchTool({
     connect: connectWebSocket,
     resolve: async () => [address],
     async request(target, { remoteAddress }) {
@@ -247,7 +276,7 @@ test('web.fetch inspects JSON data blocks and decodes searchable escapes', async
     `<script id="__DATA__" type="application/json">${block}</script>` +
     `<script type="application/json">${escaped}</script>`;
   const run = async (search: object = {}) =>
-    (await webFetchTool(() => [], network(response(html, 'text/html'))).run(
+    (await webFetchTool(network(response(html, 'text/html'))).run(
       { url, ...search },
       context,
     )) as PageSourceResult;
@@ -295,7 +324,7 @@ test('web.fetch limits source matches and context without limiting the total', a
     ' needle'.repeat(12) +
     '</p>';
   const run = async (sourceOffset?: number) =>
-    (await webFetchTool(() => [], network(response(html, 'text/html'))).run(
+    (await webFetchTool(network(response(html, 'text/html'))).run(
       { url, sourceFind: 'needle', sourceOffset },
       context,
     )) as PageSourceResult;
@@ -343,7 +372,7 @@ test('web.fetch caps meta, JSON-LD, and script summaries', async () => {
       (_, i) => `<script id=script${i}>[]</script>`,
     ).join('') +
     '</head><body></body>';
-  const tool = webFetchTool(() => [], network(response(html, 'text/html')));
+  const tool = webFetchTool(network(response(html, 'text/html')));
   const { pageData } = (await tool.run({ url }, context)) as PageSourceResult;
   assert.equal(Object.keys(pageData.meta).length, 15);
   assert.deepEqual(Object.entries(pageData.meta).slice(0, 5), [
@@ -373,7 +402,6 @@ test('web.fetch caps meta, JSON-LD, and script summaries', async () => {
 test('web.fetch caps XHTML titles and preserves whole characters', async () => {
   const prefix = 'a'.repeat(511);
   const tool = webFetchTool(
-    () => [],
     network(
       response(
         `<html><head><title>${prefix}&#x1f331;xyz</title></head><body>Example</body></html>`,
@@ -395,7 +423,6 @@ test('web.fetch caps XHTML titles and preserves whole characters', async () => {
 
 test('web.fetch limits bytes and characters and skips binary bodies', async () => {
   const longTool = webFetchTool(
-    () => [],
     network(response('界'.repeat(12_001), 'text/plain')),
   );
   const long = (await longTool.run({ url }, context)) as {
@@ -407,7 +434,6 @@ test('web.fetch limits bytes and characters and skips binary bodies', async () =
   assert.equal(long.truncated, true);
 
   const largeTool = webFetchTool(
-    () => [],
     network(response('<script>' + ' '.repeat(512 * 1024), 'text/html')),
   );
   const large = (await largeTool.run({ url }, context)) as {

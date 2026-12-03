@@ -66,6 +66,9 @@
     },
     {
       "path": "./packages/launcher/tsconfig.build.json"
+    },
+    {
+      "path": "./plugins/browser-chromium/tsconfig.build.json"
     }
   ]
 }

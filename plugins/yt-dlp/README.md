@@ -24,7 +24,7 @@ arm64. The plugin uses the gateway's Node executable and host ffmpeg. [Official 
 
 Each extraction uses the gateway's guarded proxy, which looks up the current
 route for each destination through the `web.routes` service. For a site in
-`browser.sites`, the gateway exports that site's cookies to a private temporary
+`plugins["browser-chromium"].sites`, the gateway exports that site's cookies to a private temporary
 file for the extraction and removes it afterward.
 
 See [Agent web capabilities](../../README.md#agent-web-capabilities) for the

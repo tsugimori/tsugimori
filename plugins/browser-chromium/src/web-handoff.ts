@@ -1,5 +1,4 @@
-import type { Config } from '@tsugimori/config';
-import type { ToolDefinition } from '@tsugimori/plugin-sdk';
+import type { TaskToolContext, ToolDefinition } from '@tsugimori/plugin-sdk';
 
 import { ToolFailure, webHandoffToolName } from '@tsugimori/plugin-sdk';
 
@@ -15,7 +14,7 @@ export function webHandoffTool({
   redact,
 }: {
   controlUrl(): string | undefined;
-  locale(): Config['locale'];
+  locale(): TaskToolContext['locale'];
   notify(text: string, signal: AbortSignal): Promise<void>;
   persistent: NonNullable<BrowseTask['persistent']>;
   redact(reason: string): string;

@@ -2,6 +2,7 @@ import type { ToolDefinition } from '@tsugimori/plugin-sdk';
 import type { ElementHandle, Page, Request } from 'playwright-core';
 
 import { siteFor } from '@tsugimori/egress';
+import { renderWebText } from '@tsugimori/egress/web-page-source';
 import {
   ToolFailure,
   untilAborted,
@@ -50,7 +51,6 @@ import {
   CurrentBrowserTabUnavailable,
 } from './persistent-browser.ts';
 import { browserRedactor } from './web-browse.ts';
-import { renderWebText } from './web-page-source.ts';
 
 export const consequentialBrowserControl =
   /發佈|發布|發文|貼文|刪除|移除|購買|結帳|付款|支付|訂閱|傳送|送出訊息|授權|同意|允許|\b(?:publish|post|tweet|delete|remove|buy|purchase|checkout|pay|subscribe|send|authorize|allow|agree|accept)\b/iu;

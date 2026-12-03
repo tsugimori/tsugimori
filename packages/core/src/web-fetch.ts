@@ -1,12 +1,11 @@
-import type { BrowserSite } from '@tsugimori/config';
 import type { PublicWebNetwork } from '@tsugimori/egress';
+import type {
+  PageSourceResult,
+  PageSourceSearch,
+} from '@tsugimori/egress/web-page-source';
 import type { ToolDefinition } from '@tsugimori/plugin-sdk';
 
 import { readWebBody, requestPublicWeb, siteFor } from '@tsugimori/egress';
-import { webFetchToolName } from '@tsugimori/plugin-sdk';
-
-import type { PageSourceResult, PageSourceSearch } from './web-page-source.ts';
-
 import {
   decodeHtmlEntities,
   htmlAttributes,
@@ -14,7 +13,8 @@ import {
   inspectPageSource,
   pageSourceProperties,
   renderWebText,
-} from './web-page-source.ts';
+} from '@tsugimori/egress/web-page-source';
+import { webFetchToolName } from '@tsugimori/plugin-sdk';
 
 const maxBytes = 512 * 1024;
 const maxChars = 12_000;
@@ -156,10 +156,7 @@ export function fetchWebPage(
   );
 }
 
-export function webFetchTool(
-  sites: () => readonly BrowserSite[],
-  io?: PublicWebNetwork,
-): ToolDefinition {
+export function webFetchTool(io?: PublicWebNetwork): ToolDefinition {
   return {
     name: webFetchToolName,
     readOnly: true,
@@ -175,7 +172,7 @@ export function webFetchTool(
       required: ['url'],
       additionalProperties: false,
     },
-    run: async (args, { signal }) => {
+    run: async (args, { getService, signal }) => {
       const { url, ...search } = args as PageSourceSearch & { url: string };
       const { loginForm, text, title, truncated, ...metadata } =
         await fetchWebPage(url, signal, io, search);
@@ -189,7 +186,7 @@ export function webFetchTool(
           ? {}
           : { content: renderWebText(text, maxChars) }),
       };
-      const configuredSites = sites();
+      const configuredSites = getService?.('browser.sites')?.() ?? [];
       if (
         configuredSites.length &&
         (siteFor(new URL(result.url), configuredSites) ||

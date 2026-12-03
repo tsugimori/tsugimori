@@ -5,6 +5,7 @@ import claude from '@tsugimori/agent-claude-sdk';
 import codex from '@tsugimori/agent-codex';
 import { Auth, pairingCodeHours } from '@tsugimori/auth';
 import bitwarden from '@tsugimori/bitwarden';
+import browserChromium from '@tsugimori/browser-chromium';
 import {
   ConfigError,
   configFilename,
@@ -71,6 +72,7 @@ export function defaultRegistry() {
     sandbox,
     tunnel,
     bitwarden,
+    browserChromium(),
     ytDlp,
   ]);
 }

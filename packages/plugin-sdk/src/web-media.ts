@@ -18,6 +18,7 @@ export interface MediaExtractionContext {
   outputDirectory: string;
   proxyUrl: string;
   signal: AbortSignal;
+  taskId?: string;
 }
 
 export interface MediaSubtitleTrack {
@@ -64,6 +65,8 @@ export interface MediaExtractor {
     request: MediaExtractionRequest,
     context: MediaExtractionContext,
   ): Promise<MediaExtractionResult>;
+  /** The extractor handles profile selection itself. */
+  handlesBrowserProfile?: true;
   name: string;
   supports(url: URL): boolean;
 }

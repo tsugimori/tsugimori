@@ -1,15 +1,17 @@
-import type { Config, PluginKinds } from '@tsugimori/config';
-import type { PrincipalRef, ToolDefinition } from '@tsugimori/plugin-sdk';
+import type {
+  TaskToolContext,
+  ToolDefinition,
+  WebRoutesService,
+} from '@tsugimori/plugin-sdk';
 
-import { updateSettings } from '@tsugimori/config';
 import { siteForHostname } from '@tsugimori/egress';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 
-import type { Logger } from './hooks.ts';
+import type { BrowserOptions } from './config.ts';
 
-export const browserSiteAddAction = 'browser.site_add';
+import { browserOptions } from './config.ts';
 
 interface SiteRequest {
   match: string;
@@ -17,14 +19,13 @@ interface SiteRequest {
   route?: string;
 }
 
-interface BrowserSiteToolOptions {
-  config(): Config;
-  isOwner(principal: PrincipalRef): boolean;
-  kinds: PluginKinds;
-  log: Logger;
-  reload(): Promise<boolean>;
-  workspace: string;
-}
+type BrowserSiteToolOptions = Pick<
+  TaskToolContext,
+  'isOwner' | 'log' | 'reloadConfig' | 'updateOptions'
+> & {
+  config(): Readonly<BrowserOptions>;
+  routes?: Pick<WebRoutesService, 'names'>;
+};
 
 function siteHostname(hostname: string) {
   const match = hostname.toLowerCase();
@@ -50,12 +51,16 @@ function siteRequest(args: unknown) {
   return { match, reason, route };
 }
 
-function browserConfig(config: Config, route: string | undefined) {
-  if (!config.browser)
+function browserConfig(
+  config: Readonly<BrowserOptions>,
+  route: string | undefined,
+  routeNames: readonly string[],
+) {
+  if (!config.display)
     throw new ToolFailure('Logged-in browsing is unavailable');
-  if (route !== undefined && !Object.hasOwn(config.web?.routes ?? {}, route))
+  if (route !== undefined && !routeNames.includes(route))
     throw new ToolFailure('Unknown browser route');
-  return config.browser;
+  return config;
 }
 
 function siteResource(match: string, profile: string, route?: string) {
@@ -74,12 +79,13 @@ function alreadyAllowed(match: string) {
 export function webRequestSiteTool({
   config,
   isOwner,
-  kinds,
   log,
-  reload,
-  workspace,
+  reloadConfig,
+  routes,
+  updateOptions,
 }: BrowserSiteToolOptions): ToolDefinition {
-  const routeNames = Object.keys(config().web?.routes ?? {});
+  const names = () => routes?.names() ?? [];
+  const routeNames = names();
   return {
     name: 'web.request_site',
     description:
@@ -97,16 +103,21 @@ export function webRequestSiteTool({
       additionalProperties: false,
     },
     permission: {
-      action: browserSiteAddAction,
+      action: 'browser.site_add',
+      pendingSummary: {
+        en: 'The site will be allowed in the logged-in browser once confirmed.',
+        'zh-TW': '確認後會允許登入瀏覽器使用該網站。',
+      },
+      reuseGrant: false,
       preflight: (args) => {
         const { match, route } = siteRequest(args);
-        const { sites } = browserConfig(config(), route);
+        const { sites } = browserConfig(config(), route, names());
         const existing = siteForHostname(match, sites);
         if (existing) return { result: alreadyAllowed(existing.match) };
       },
       describe: (args) => {
         const { match, reason, route } = siteRequest(args);
-        const { sites } = browserConfig(config(), route);
+        const { sites } = browserConfig(config(), route, names());
         return [
           `Hostname: ${match}`,
           `Profile: ${sites[0]?.profile ?? 'main'}`,
@@ -117,22 +128,26 @@ export function webRequestSiteTool({
       },
       resource: (args) => {
         const { match, route } = siteRequest(args);
-        const { sites } = browserConfig(config(), route);
+        const { sites } = browserConfig(config(), route, names());
         return siteResource(match, sites[0]?.profile ?? 'main', route);
       },
     },
-    async run(args, { approval, chat, signal, taskId }) {
+    async run(args, { approval, chat, signal }) {
       if (!approval)
         throw new ToolFailure('Only the owner can approve a browser site');
       const { approverId, resource } = approval;
       const { match, route } = siteRequest(args);
       let existingMatch: string | undefined;
       let profile = 'main';
-      await updateSettings(workspace, kinds, (current) => {
+      await updateOptions((current, webRouteNames) => {
         signal.throwIfAborted();
         if (!isOwner({ ...chat, userId: approverId }))
           throw new ToolFailure('Only the owner can approve a browser site');
-        const { sites } = browserConfig(current, route);
+        const { sites } = browserConfig(
+          browserOptions(current),
+          route,
+          webRouteNames,
+        );
         const existing = siteForHostname(match, sites);
         if (existing) {
           existingMatch = existing.match;
@@ -154,10 +169,7 @@ export function webRequestSiteTool({
         });
       });
       if (existingMatch !== undefined) {
-        if (
-          !siteForHostname(match, config().browser?.sites ?? []) &&
-          !(await reload())
-        )
+        if (!siteForHostname(match, config().sites) && !(await reloadConfig()))
           throw new ToolFailure(
             'The browser site is waiting for a configuration reload',
           );
@@ -169,10 +181,9 @@ export function webRequestSiteTool({
         match,
         profile,
         route,
-        taskId,
         approverId,
       });
-      if (!(await reload()))
+      if (!(await reloadConfig()))
         throw new ToolFailure(
           'The browser site was saved and is waiting for a configuration reload',
         );
@@ -189,10 +200,9 @@ export function webRequestSiteTool({
 export function webRemoveSiteTool({
   config,
   isOwner,
-  kinds,
   log,
-  reload,
-  workspace,
+  reloadConfig,
+  updateOptions,
 }: BrowserSiteToolOptions): ToolDefinition {
   return {
     name: 'web.remove_site',
@@ -204,15 +214,14 @@ export function webRemoveSiteTool({
       required: ['match'],
       additionalProperties: false,
     },
-    async run(args, { principal, signal, taskId }) {
+    async run(args, { principal, signal }) {
       if (!isOwner(principal))
         throw new ToolFailure('Only the owner can remove a browser site');
       const match = siteHostname((args as { match: string }).match);
       let removed = false;
-      await updateSettings(workspace, kinds, (current) => {
+      await updateOptions((current) => {
         signal.throwIfAborted();
-        const sites = current.browser?.sites;
-        if (!sites) return false;
+        const sites = browserOptions(current).sites;
         const index = sites.findIndex((site) => site.match === match);
         if (index === -1) return false;
         sites.splice(index, 1);
@@ -223,13 +232,11 @@ export function webRemoveSiteTool({
           level: 'info',
           event: 'browser.site_removed',
           match,
-          taskId,
           userId: principal.userId,
         });
       if (
-        (removed ||
-          config().browser?.sites.some((site) => site.match === match)) &&
-        !(await reload())
+        (removed || config().sites.some((site) => site.match === match)) &&
+        !(await reloadConfig())
       )
         throw new ToolFailure(
           'The browser site was removed and is waiting for a configuration reload',

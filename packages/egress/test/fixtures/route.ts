@@ -1,4 +1,4 @@
-import type { BrowserRouteConfig } from '@tsugimori/config';
+import type { WebRouteConfig } from '@tsugimori/config';
 import type { TestContext } from 'node:test';
 
 import assert from 'node:assert/strict';
@@ -56,7 +56,7 @@ export async function fakeRoute(t: TestContext) {
   await new Promise<void>((resolve, reject) =>
     server.close((error) => (error ? reject(error) : resolve())),
   );
-  const config = (mode = 'ready', label = 'fake'): BrowserRouteConfig => ({
+  const config = (mode = 'ready', label = 'fake'): WebRouteConfig => ({
     command: [
       process.execPath,
       '--eval',

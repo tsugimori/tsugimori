@@ -1,4 +1,4 @@
-import type { BrowserSite } from '@tsugimori/config';
+import type { BrowserSite } from '@tsugimori/plugin-sdk';
 import type { BrowserEgressAudit } from '@tsugimori/plugin-sdk';
 import type {
   BrowserContext,

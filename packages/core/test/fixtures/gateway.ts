@@ -1,0 +1,362 @@
+import type { Config } from '@tsugimori/config';
+import type {
+  AdapterContext,
+  AgentConnector,
+  ApprovalFeedback,
+  ApprovalReaction,
+  ImageLimits,
+  InboundMessage,
+  OutboundMessage,
+  PlatformAdapter,
+  PlatformCapabilities,
+  PluginDefinition,
+  SetupDependencies,
+  TunnelProvider,
+} from '@tsugimori/plugin-sdk';
+import type { TestContext } from 'node:test';
+
+import { namedCredentialStore } from '@tsugimori/plugin-sdk';
+import { SqliteStore } from '@tsugimori/storage-sqlite';
+import { Tracer } from '@tsugimori/trace';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import type { Logger } from '../../src/index.ts';
+import type { WebImageNetwork } from '../../src/web-image.ts';
+
+import { Gateway, PluginRegistry } from '../../src/index.ts';
+
+export const adapterId = 'fake:main';
+export const chat = { adapterId, chatId: 'room' };
+
+export function inbound(
+  messageId: string,
+  text: string,
+  overrides: Partial<InboundMessage> = {},
+): InboundMessage {
+  return {
+    type: 'message',
+    chatId: chat.chatId,
+    chatKind: 'dm',
+    messageId,
+    text,
+    userId: 'owner',
+    ...overrides,
+  };
+}
+
+export function createPlatform(
+  messagePrefix = 'bot',
+  react?: true | PlatformAdapter['setApprovalReaction'],
+  outboundPush?: PlatformCapabilities['outboundPush'],
+) {
+  let context: AdapterContext | undefined;
+  let starts = 0;
+  const sent: (OutboundMessage & { messageId: string })[] = [];
+  const feedback: ApprovalFeedback[] = [];
+  const reactions: {
+    chatId: string;
+    messageId: string;
+    status: ApprovalReaction;
+  }[] = [];
+  const platform: PlatformAdapter = {
+    id: adapterId,
+    kind: 'fake',
+    capabilities: {
+      deleteEvents: true,
+      inlineButtons: true,
+      outboundPush,
+      outboundRate: { minIntervalMs: 0 },
+    },
+    start(ctx) {
+      context = ctx;
+      starts++;
+      return Promise.resolve();
+    },
+    stop() {
+      context = undefined;
+      return Promise.resolve();
+    },
+    send(message) {
+      const messageId = `${messagePrefix}-${sent.length + 1}`;
+      sent.push({ ...message, messageId });
+      return Promise.resolve({ messageId, raw: { delivered: true } });
+    },
+    respondToApproval(response) {
+      feedback.push(response);
+      return Promise.resolve();
+    },
+  };
+  if (react)
+    platform.setApprovalReaction = async (message, status, signal) => {
+      reactions.push({ ...message, status });
+      if (typeof react === 'function') await react(message, status, signal);
+    };
+  return {
+    platform,
+    sent,
+    feedback,
+    reactions,
+    get starts() {
+      return starts;
+    },
+    get signal() {
+      return context?.signal;
+    },
+    async emit(event: Parameters<AdapterContext['emit']>[0]) {
+      assert.ok(context, 'adapter attached');
+      await context.emit(event);
+    },
+    getUser(userId: string) {
+      return context?.getUser?.(userId);
+    },
+    recentChats(sinceMs: number, limit: number) {
+      return context?.recentChats?.(sinceMs, limit);
+    },
+  };
+}
+
+export async function fixture(
+  t: TestContext,
+  run: AgentConnector['run'],
+  enableAgent = true,
+  options: {
+    acceptsSupplements?: boolean;
+    agentKind?: string;
+    agentOptions?: Config['agents'][number]['options'];
+    agentSettings?(id: string): AgentConnector['settings'];
+    beforeStart?(store: SqliteStore): void;
+    compact?: AgentConnector['compact'];
+    context?: Config['context'];
+    credentials?: Record<string, string>;
+    describeDefaults?: AgentConnector['describeDefaults'];
+    describeQuota?: AgentConnector['describeQuota'];
+    describeSession?: AgentConnector['describeSession'];
+    downloadAttachment?: PlatformAdapter['downloadAttachment'];
+    durable?: boolean;
+    imageLimits?: ImageLimits;
+    isolatedRuntime?: boolean;
+    listModels?: AgentConnector['listModels'];
+    locale?: 'en' | 'zh-TW';
+    now?: () => number;
+    onScopedTool?: (args: unknown, userId: string) => void;
+    outboundPush?: PlatformCapabilities['outboundPush'];
+    platformKind?: string;
+    pluginOptions?: Config['plugins'];
+    plugins?: PluginDefinition[];
+    presence?: {
+      capability?: PlatformCapabilities['presence'];
+      set: NonNullable<PlatformAdapter['setPresence']>;
+    };
+    previews?: { named?: TunnelProvider; quick: TunnelProvider };
+    reactions?: true | PlatformAdapter['setApprovalReaction'];
+    setup?: SetupDependencies;
+    stickers?: Config['stickers'];
+    supportsSessionFork?: boolean;
+    thinkingLevels?: AgentConnector['thinkingLevels'];
+    web?: Config['web'];
+    webImageNetwork?: WebImageNetwork;
+  } = {},
+) {
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-gateway-'));
+  const workspace = options.isolatedRuntime ? join(directory, 'ws') : directory;
+  if (options.isolatedRuntime) await mkdir(workspace);
+  const path = join(workspace, 'tsugimori.json');
+  const dbPath = options.durable ? join(workspace, 'gateway.db') : ':memory:';
+  const store = new SqliteStore(dbPath);
+  const trace = new Tracer(store, { ringSize: 500 });
+  const platform = createPlatform(
+    undefined,
+    options.reactions,
+    options.outboundPush,
+  );
+  platform.platform.downloadAttachment = options.downloadAttachment;
+  if (options.presence) {
+    platform.platform.capabilities.presence = options.presence.capability;
+    platform.platform.setPresence = options.presence.set;
+  }
+  const platformKind = options.platformKind ?? 'fake';
+  const agentKind = options.agentKind ?? 'fake';
+  platform.platform.kind = platformKind;
+  let agentStarts = 0;
+  let agentStops = 0;
+  const registry = new PluginRegistry([
+    ...(options.plugins ?? []),
+    {
+      name: 'test',
+      adapters: { [platformKind]: () => platform.platform },
+      agents: {
+        [agentKind]: ({ id }) => ({
+          acceptsSupplements: options.acceptsSupplements,
+          id,
+          kind: agentKind,
+          loop: 'external',
+          imageLimits: options.imageLimits,
+          compact: options.compact,
+          describeDefaults: options.describeDefaults,
+          describeQuota: options.describeQuota,
+          describeSession: options.describeSession,
+          listModels: options.listModels,
+          run,
+          supportsSessionFork: options.supportsSessionFork,
+          settings: options.agentSettings?.(id),
+          thinkingLevels: options.thinkingLevels,
+          start() {
+            agentStarts++;
+            return Promise.resolve();
+          },
+          stop() {
+            agentStops++;
+            return Promise.resolve();
+          },
+        }),
+      },
+      tools: [
+        {
+          name: 'scoped_tool',
+          description: 'A permission-gated test operation',
+          schema: {
+            type: 'object',
+            required: ['id'],
+            properties: { id: { type: 'string' } },
+          },
+          permission: {
+            action: 'test.use',
+            describe: () => '🔔 Sample text\n你好😀',
+            resource: (args) => {
+              assert.ok(
+                args &&
+                  typeof args === 'object' &&
+                  'id' in args &&
+                  typeof args.id === 'string',
+              );
+              return { type: 'project', id: args.id };
+            },
+          },
+          run(args, task) {
+            options.onScopedTool?.(args, task.principal.userId);
+            return Promise.resolve(task.principal.userId);
+          },
+        },
+      ],
+    },
+  ]);
+  const logs: Parameters<Logger>[0][] = [];
+  const gateway = new Gateway({
+    now: options.now,
+    store,
+    workspace,
+    registry,
+    trace,
+    setup: options.setup,
+    previews: options.previews,
+    webImageNetwork: options.webImageNetwork,
+    log: (entry) => logs.push(entry),
+  });
+  const { context: contextSettings } = options;
+  const {
+    locale,
+    pluginOptions,
+    web: fixtureWeb,
+    agentOptions,
+    stickers: stickerSettings,
+  } = options;
+  const exec = options.plugins?.some((plugin) => plugin.execBackends?.length)
+    ? {}
+    : undefined;
+  function configure(
+    enabled: boolean,
+    options: {
+      agents?: Config['agents'];
+      compactAt?: number;
+      context?: Config['context'];
+      model?: string;
+      owner?: string;
+      platform?: boolean;
+      plugins?: Config['plugins'];
+    } = {},
+  ) {
+    return writeFile(
+      path,
+      JSON.stringify({
+        owner: { [platformKind]: options.owner ?? 'owner' },
+        platforms:
+          options.platform === false
+            ? []
+            : [
+                {
+                  id: adapterId,
+                  kind: platformKind,
+                  ...(platformKind === 'telegram' && {
+                    tokenEnv: 'FIXTURE_TELEGRAM_TOKEN',
+                  }),
+                },
+              ],
+        agents: enabled
+          ? (options.agents ?? [
+              {
+                id: 'test',
+                kind: agentKind,
+                model: options.model ?? 'first',
+                compactAt: options.compactAt,
+                options: agentOptions,
+              },
+            ])
+          : [],
+        defaultAgent: 'test',
+        context: options.context ?? contextSettings,
+        exec,
+        locale,
+        notifications: { startup: false },
+        plugins: options.plugins ?? pluginOptions,
+        web: fixtureWeb,
+        stickers: stickerSettings,
+      }),
+    );
+  }
+
+  t.after(async () => {
+    try {
+      await gateway.stop();
+    } finally {
+      store.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  await configure(enableAgent);
+  if (options.credentials)
+    await namedCredentialStore(workspace, 'agent', 'test').save(
+      options.credentials,
+    );
+  options.beforeStart?.(store);
+  await gateway.start();
+  return {
+    gateway,
+    configure,
+    dbPath,
+    logs,
+    platform,
+    registry,
+    store,
+    trace,
+    path,
+    get agentStarts() {
+      return agentStarts;
+    },
+    get agentStops() {
+      return agentStops;
+    },
+  };
+}
+
+export async function until(t: TestContext, condition: () => boolean) {
+  while (!condition()) await delay(10, undefined, { signal: t.signal });
+}
+
+export const staticStickerPng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=',
+  'base64',
+);

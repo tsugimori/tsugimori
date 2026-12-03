@@ -700,6 +700,8 @@ export function protectTools(
                 action: permission.action,
                 description: await description,
                 resource,
+                pendingSummary: permission.pendingSummary,
+                reuseGrant: permission.reuseGrant,
               },
               { kind: 'tool', name, args },
               detail?.pending,

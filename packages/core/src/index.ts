@@ -17,7 +17,6 @@ import type {
   OutboundMessage,
   PlatformAdapter,
   PlatformInboundEvent,
-  PrincipalRef,
   PromptChoice,
   ScheduledInboundEvent,
   SetupDependencies,
@@ -25,6 +24,8 @@ import type {
   TunnelProvider,
   WebhookStatus,
   WebRoutesService,
+  WorkspaceServiceLookup,
+  WorkspaceServices,
 } from '@tsugimori/plugin-sdk';
 import type {
   ApprovalRecord,
@@ -42,6 +43,7 @@ import {
   configuredOwner,
   defaultRecordsMaxBytes,
   loadConfig,
+  updateSettings,
   watch,
 } from '@tsugimori/config';
 import { ContextAssembler } from '@tsugimori/context';
@@ -54,6 +56,7 @@ import {
   SendFailure,
   setupCode,
   SetupError,
+  ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
 import {
@@ -64,7 +67,7 @@ import {
 } from '@tsugimori/scheduler';
 import { Tracer } from '@tsugimori/trace';
 import { randomUUID } from 'node:crypto';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type {
@@ -127,10 +130,9 @@ import {
   ownerDirectMessage,
 } from './outbound.ts';
 import { pairingContact } from './pairing.ts';
-import { PersistentBrowser } from './persistent-browser.ts';
 import { Previews } from './previews.ts';
 import { buildPromptReport, platformPromptSizes } from './prompt-report.ts';
-import { pluginEnabled, PluginRegistry, pluginRuntimeDir } from './registry.ts';
+import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
 import { Runtime } from './runtime.ts';
@@ -152,12 +154,10 @@ import {
   triggerModes,
 } from './trigger.ts';
 import { gatewayBuild } from './version.ts';
-import { browserStartupWarning } from './web-browse.ts';
 import {
   cleanupStaleMedia,
   defaultMediaCleanupDelayMs,
 } from './web-media-storage.ts';
-import { webRemoveSiteTool, webRequestSiteTool } from './web-request-site.ts';
 import { Webhooks } from './webhooks.ts';
 import {
   isWorkspaceEditApproval,
@@ -255,7 +255,6 @@ export class Gateway {
   readonly #webhooks: Webhooks;
   #configWarnings: readonly string[] = [];
   readonly #routes: RouteTunnels;
-  #persistentBrowser?: PersistentBrowser;
   readonly #hooks: HookRunner;
   readonly #auth: Auth;
   readonly #operators: Operators;
@@ -402,12 +401,39 @@ export class Gateway {
         await this.#execution.stop(adapters);
       },
     });
+    const webRoutes: WebRoutesService = {
+      resolve: (hostname) => {
+        const sites =
+          registry.workspaceService(
+            'browser.sites',
+            this.#runtime.config,
+          )?.() ?? [];
+        const site = siteForHostname(hostname, sites);
+        return this.#routes.route(this.#routes.siteRoute(site));
+      },
+      has: this.#routes.has.bind(this.#routes),
+      names: this.#routes.names.bind(this.#routes),
+      refresh: this.#routes.refresh.bind(this.#routes),
+      onRefresh: this.#routes.onRefresh.bind(this.#routes),
+      route: this.#routes.route.bind(this.#routes),
+      setSiteRoute: this.#routes.setSiteRoute.bind(this.#routes),
+      siteRoute: this.#routes.siteRoute.bind(this.#routes),
+    };
+    const getWorkspaceService: WorkspaceServiceLookup = <
+      K extends keyof WorkspaceServices,
+    >(
+      name: K,
+    ) =>
+      name === 'web.routes'
+        ? (webRoutes as WorkspaceServices[K])
+        : registry.workspaceService(name, this.#runtime.config);
     this.#hooks = new HookRunner({
       registry,
       trace: this.#trace,
       log,
       workspace,
       options: () => this.#runtime.pluginOptions,
+      getService: getWorkspaceService,
     });
     this.#outbound = new Outbound({
       log,
@@ -637,16 +663,6 @@ export class Gateway {
         endpoint: (chat, port) => this.#execution.endpoint(chat, port),
         maxTtlMinutes: () => this.#runtime.config.preview?.maxTtlMinutes ?? 60,
       });
-    const webRoutes: WebRoutesService = {
-      resolve: (hostname) => {
-        const site = siteForHostname(
-          hostname,
-          this.#runtime.config.browser?.sites ?? [],
-        );
-        return this.#routes.route(this.#routes.siteRoute(site));
-      },
-      onRefresh: (listener) => this.#routes.onRefresh(listener),
-    };
     this.#tasks = new Tasks({
       revision: updates?.connection.hello.sha ?? '',
       now,
@@ -671,27 +687,13 @@ export class Gateway {
       summarize: (job) => {
         if (!summary) this.#summaries.enqueue(job);
       },
-      notifyOwner: (adapter, text) => {
+      notifyOwner: (adapter, text, category) => {
         const owner = this.#auth.owner(adapter.id);
         return owner
-          ? this.#notifyOwner(adapter, owner, text, 'browser.egress')
+          ? this.#notifyOwner(adapter, owner, text, category ?? 'plugin.notice')
           : Promise.resolve();
       },
       outbound: this.#outbound,
-      routes: this.#routes,
-      browserSiteTools: () => {
-        if (!this.#runtime.config.browser) return [];
-        const options = {
-          config: () => this.#runtime.config,
-          isOwner: (principal: PrincipalRef) => this.#auth.isOwner(principal),
-          kinds: registry,
-          log,
-          reload: () => this.#reload(),
-          workspace,
-        };
-        return [webRequestSiteTool(options), webRemoveSiteTool(options)];
-      },
-      persistentBrowser: () => this.#persistentBrowser,
       pluginsReady: async () => {
         await this.#startupHooksDone.promise;
         await this.#configHooksDone;
@@ -702,10 +704,13 @@ export class Gateway {
       stopExec: (chat, taskId, taskOnly) =>
         this.#execution.stopTask(chat, taskId, taskOnly),
       log,
-      services: (builtins) =>
-        registry
-          .services(this.#runtime.config, builtins)
-          .set('web.routes', () => webRoutes),
+      services: (webAllowed) =>
+        registry.services(
+          this.#runtime.config,
+          webAllowed,
+          (name) => this.#runtime.pluginToolsEnabled(name),
+          getWorkspaceService,
+        ),
       pluginTools: () =>
         registry
           .enabled(this.#runtime.config)
@@ -755,12 +760,27 @@ export class Gateway {
           registry.enabled(config).map(async (plugin) => {
             if (
               !plugin.createTaskTools ||
+              (ctx.deferredTool !== undefined &&
+                !plugin.deferredTaskTools?.includes(ctx.deferredTool)) ||
               !this.#runtime.pluginToolsEnabled(plugin.name)
             )
               return [];
             try {
               const contribution = await plugin.createTaskTools({
                 ...ctx,
+                log: (entry) => log({ ...entry, taskId: ctx.taskId }),
+                reloadConfig: () => this.#reload(),
+                updateOptions: (update) =>
+                  updateSettings(workspace, registry, (current) => {
+                    ctx.signal.throwIfAborted();
+                    const options = current.plugins?.[plugin.name];
+                    if (!options || !registry.isEnabled(current, plugin))
+                      throw new ToolFailure('The workspace plugin is disabled');
+                    return update(
+                      options,
+                      Object.keys(current.web?.routes ?? {}),
+                    );
+                  }),
                 options: config.plugins?.[plugin.name] ?? {},
                 runtimeDir: pluginRuntimeDir(workspace, plugin.name),
               });
@@ -782,7 +802,12 @@ export class Gateway {
       mediaExtractors: () =>
         registry.enabled(this.#runtime.config).flatMap((plugin) => {
           const options = this.#runtime.config.plugins?.[plugin.name];
-          if (!options || !plugin.mediaExtractors) return [];
+          if (
+            !options ||
+            !plugin.mediaExtractors ||
+            !this.#runtime.pluginToolsEnabled(plugin.name)
+          )
+            return [];
           try {
             return [...plugin.mediaExtractors({ options, workspace })];
           } catch {
@@ -868,14 +893,7 @@ export class Gateway {
       Date.now(),
     );
     this.#startUpdates();
-    const browserWarning = await browserStartupWarning();
     if (this.#isStopping()) return;
-    if (browserWarning)
-      log({
-        level: 'warn',
-        event: 'web.browse_unavailable',
-        reason: browserWarning,
-      });
     this.#operators.migratePermissions(snapshot.config.platforms);
     store.interruptTasks(Date.now());
     const cleanupWarning = () =>
@@ -1046,7 +1064,6 @@ export class Gateway {
       );
       const { config } = this.#runtime;
       await this.#routes.configure(config.web?.routes);
-      await this.#configureBrowser(config.browser);
       const owned = new Set(Object.keys(config.owner));
       for (const { id, kind } of config.platforms)
         if (configuredOwner(config, id, kind)) owned.add(id);
@@ -1070,7 +1087,10 @@ export class Gateway {
         await this.#hooks.lifecycle(
           'gateway.stopping',
           previous.plugins ?? {},
-          (name) => !pluginEnabled(config, name),
+          (name) =>
+            !this.#registry
+              .enabled(config)
+              .some((plugin) => plugin.name === name),
         );
       this.#pluginsConfigured = true;
       await this.#hooks.lifecycle('config.applied');
@@ -1092,34 +1112,6 @@ export class Gateway {
       )
         void this.#reportStartupNotice();
     }
-  }
-
-  async #configureBrowser(config: Config['browser']) {
-    const display = config?.sites.length ? config.display : undefined;
-    if (this.#persistentBrowser?.display === display) return;
-    const previous = this.#persistentBrowser;
-    if (previous) await previous.close();
-    this.#persistentBrowser = undefined;
-    if (!display || this.#isStopping()) return;
-    const { workspace, log } = this.#deps;
-    const browser = new PersistentBrowser(
-      resolve(workspace, '..', 'runtime', 'browser'),
-      display,
-      undefined,
-      {
-        routes: this.#routes,
-        sites: () => this.#runtime.config.browser?.sites ?? [],
-      },
-    );
-    this.#persistentBrowser = browser;
-    void browser.start().catch((error: unknown) => {
-      if (this.#persistentBrowser === browser && !this.#isStopping())
-        log({
-          level: 'warn',
-          event: 'web.headed_browser_unavailable',
-          reason: error instanceof Error ? error.message : undefined,
-        });
-    });
   }
 
   webhookInfo(platformId?: string) {
@@ -1808,7 +1800,6 @@ export class Gateway {
         await this.#hooks.stop();
         if (this.#pluginsConfigured)
           await this.#hooks.lifecycle('gateway.stopping');
-        await this.#persistentBrowser?.close();
         await routesStopped;
         await this.#trace.flush();
       }
@@ -4457,7 +4448,7 @@ export type { RemovalPlan } from './removal.ts';
 export type { RemovalTarget } from '@tsugimori/storage';
 export type { SetupIO, SetupRequest } from './setup.ts';
 
-export { chromiumInstallPlan, systemInstallPlan } from './system-setup.ts';
+export { systemInstallPlan } from './system-setup.ts';
 
 export { plainSetupText, SetupError } from '@tsugimori/plugin-sdk';
 export type { SetupDependencies } from '@tsugimori/plugin-sdk';

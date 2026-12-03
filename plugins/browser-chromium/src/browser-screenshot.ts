@@ -5,15 +5,15 @@ import {
   ToolFailure,
   toolResultWithImages,
   untilAborted,
+  withWorkspaceChanges,
+  writeWorkspaceFile,
 } from '@tsugimori/plugin-sdk';
-import { lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { staleBrowserControl } from './browser-controls.ts';
 import { browserViewport } from './browser-input.ts';
 import { overlayBrowserScreenshotGrid } from './browser-screenshot-grid.ts';
-import { statIfPresent } from './removal-files.ts';
-import { withWorkspaceChanges, writeWorkspaceFile } from './workspace-files.ts';
 
 const lifetimeMs = 60 * 60 * 1_000;
 const screenshotDirectory = ['.tsugimori', 'browser'];
@@ -240,8 +240,15 @@ export async function captureBrowserScreenshot(
       if (!entry.isFile()) continue;
       signal.throwIfAborted();
       const path = join(directory, entry.name);
-      const stat = await statIfPresent(path);
-      if (stat?.isFile() && stat.mtimeMs < cutoff)
+      const info = await stat(path).catch((error: unknown) => {
+        if (!(
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'ENOENT'
+        ))
+          throw error;
+      });
+      if (info?.isFile() && info.mtimeMs < cutoff)
         await rm(path, { force: true });
     }
     await writeWorkspaceFile(

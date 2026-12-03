@@ -67,8 +67,6 @@ const catalogs = {
     workspaceEditPending:
       'The workspace guidelines will be updated once confirmed.',
     configurePending: 'The chat settings will be updated once confirmed.',
-    browserSitePending:
-      'The site will be allowed in the logged-in browser once confirmed.',
     commandPending: 'The command will run once confirmed.',
     fileChangePending: 'The file changes will be applied once confirmed.',
     permissionsPending: 'The permissions will be updated once confirmed.',
@@ -156,7 +154,6 @@ const catalogs = {
     workspaceWritePending: '確認後會儲存檔案。',
     workspaceEditPending: '確認後會更新工作區指引。',
     configurePending: '確認後會更新聊天室設定。',
-    browserSitePending: '確認後會允許登入瀏覽器使用該網站。',
     commandPending: '確認後會執行指令。',
     fileChangePending: '確認後會套用檔案變更。',
     permissionsPending: '確認後會更新權限。',

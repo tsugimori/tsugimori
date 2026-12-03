@@ -1,6 +1,6 @@
-import type { BrowserSite } from '@tsugimori/config';
-import type { RouteTunnels, TcpEgressProxy } from '@tsugimori/egress';
-import type { WebRouteResolver } from '@tsugimori/plugin-sdk';
+import type { TcpEgressProxy } from '@tsugimori/egress';
+import type { BrowserSite } from '@tsugimori/plugin-sdk';
+import type { WebRouteResolver, WebRoutesService } from '@tsugimori/plugin-sdk';
 import type { BrowserContext, Page } from 'playwright-core';
 
 import { siteFor, siteForHostname, startEgressProxy } from '@tsugimori/egress';
@@ -54,7 +54,10 @@ interface HeadedBrowser {
 }
 
 interface PersistentBrowserRouting {
-  routes: RouteTunnels;
+  routes: Pick<
+    WebRoutesService,
+    'onRefresh' | 'route' | 'setSiteRoute' | 'siteRoute'
+  >;
   sites(): readonly BrowserSite[];
 }
 

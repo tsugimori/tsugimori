@@ -82,9 +82,7 @@ async function fixture(
   await writeFile(
     join(project, 'cli.mjs'),
     `
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
+import { appendFileSync } from 'node:fs';
 import { defaultRegistry, main, reportError } from ${JSON.stringify(cliSource.href)};
 import { PluginRegistry } from ${JSON.stringify(coreSource.href)};
 
@@ -102,10 +100,10 @@ const registry = new PluginRegistry([
     }],
   },
   defaults.forFeature('exec', 'local-sandbox'),
+  defaults.plugins.find(({ name }) => name === 'browser-chromium'),
 ]);
 const log = (text) => appendFileSync(process.env.INSTALL_LOG, text + '\\n');
 const ok = { exitCode: 0, stdout: '', stderr: '' };
-const require = createRequire(new URL(${JSON.stringify(coreSource.href)}));
 try {
   process.exitCode = await main(process.argv.slice(2), registry, {
     platform: 'linux',
@@ -117,13 +115,7 @@ try {
     runCommand: async (command, options) => {
       const [bin, , subcommand] = command;
       if (subcommand === 'install-deps' && options?.interactive) log('chromium dependencies installed');
-      if (command.includes('--only-shell') && options?.interactive) {
-        const { registry } = require('playwright-core/lib/coreBundle').registry;
-        const shell = registry.findExecutable('chromium-headless-shell').executablePath();
-        mkdirSync(dirname(shell), { recursive: true });
-        writeFileSync(shell, '#!/bin/sh\\nexit 0\\n', { mode: 0o755 });
-        log('chromium shell installed');
-      }
+      if (command.includes('--only-shell') && options?.interactive) log('chromium shell installed');
       if (bin === 'sudo' && options?.interactive) log(command.join(' '));
       if (bin === 'apt-get' && options?.interactive) log(command.join(' '));
       if (process.env.INSTALL_MISSING_PACKAGES &&
@@ -495,10 +487,7 @@ test(
         ['Choices: default', 'codex-test'],
         ...(process.getuid?.() === 0
           ? []
-          : [
-              ['Allow this command to use sudo?', 'yes'],
-              ['Allow this command to use sudo?', 'yes'],
-            ]),
+          : [['Allow this command to use sudo?', 'yes']]),
         ['Keep the service running after logout', 'yes'],
       ],
       { INSTALL_MISSING_PACKAGES: '1' },
@@ -509,8 +498,8 @@ test(
     assert.match(result.stdout, /Installation complete/);
     assert.match(await f.calls(), /telegram getMe/);
     assert.match(await f.calls(), /apt-get install -y bubblewrap/);
-    assert.match(await f.calls(), /chromium dependencies installed/);
-    assert.match(await f.calls(), /chromium shell installed/);
+    assert.doesNotMatch(await f.calls(), /chromium dependencies installed/);
+    assert.doesNotMatch(await f.calls(), /chromium shell installed/);
     assert.match(await f.calls(), /sudo loginctl enable-linger fixture/);
     const configPath = join(f.root, 'ws/tsugimori.json');
     const config = JSON.parse(await readFile(configPath, 'utf8'));
@@ -531,8 +520,8 @@ test(
       1,
     );
     assert.equal(
-      (await f.calls()).match(/chromium shell installed/g)?.length,
-      1,
+      (await f.calls()).match(/chromium shell installed/g)?.length ?? 0,
+      0,
     );
   },
 );

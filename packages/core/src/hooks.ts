@@ -4,6 +4,7 @@ import type {
   HookEvents,
   HookName,
   PluginDefinition,
+  WorkspaceServiceLookup,
 } from '@tsugimori/plugin-sdk';
 import type { Tracer } from '@tsugimori/trace';
 
@@ -60,6 +61,7 @@ export class HookRunner {
   readonly #log: Logger;
   readonly #options: () => NonNullable<Config['plugins']>;
   readonly #workspace: string;
+  readonly #getService: WorkspaceServiceLookup;
   readonly #background = new Set<Promise<void>>();
   readonly #shutdown = new AbortController();
 
@@ -69,7 +71,9 @@ export class HookRunner {
     log,
     options,
     workspace,
+    getService,
   }: {
+    getService: WorkspaceServiceLookup;
     log: Logger;
     options(): NonNullable<Config['plugins']>;
     registry: PluginRegistry;
@@ -81,6 +85,7 @@ export class HookRunner {
     this.#log = log;
     this.#options = options;
     this.#workspace = workspace;
+    this.#getService = getService;
   }
 
   #run<N extends HookName>(
@@ -160,6 +165,14 @@ export class HookRunner {
           plugin,
           hook,
           {
+            getService: this.#getService,
+            warn: (event, reason) =>
+              this.#log({
+                event,
+                reason,
+                kind: plugin.name,
+                level: 'warn',
+              }),
             options: options[plugin.name] ?? {},
             workspace: this.#workspace,
             runtimeDir: pluginRuntimeDir(this.#workspace, plugin.name),

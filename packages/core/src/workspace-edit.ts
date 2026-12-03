@@ -7,6 +7,7 @@ import type {
 import type { Tracer } from '@tsugimori/trace';
 import type { DiffEntry } from 'node:util';
 
+import { withWorkspaceChanges } from '@tsugimori/plugin-sdk';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
@@ -21,10 +22,7 @@ import {
   stageContent,
   withLinuxContentDirectories,
 } from './content-write.ts';
-import {
-  recordWorkspaceEdit,
-  withWorkspaceChanges,
-} from './workspace-files.ts';
+import { recordWorkspaceEdit } from './workspace-files.ts';
 
 export const workspaceEditAction = 'workspace.edit';
 export const workspaceEditOwnerOnly =
