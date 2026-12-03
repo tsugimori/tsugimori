@@ -8,8 +8,6 @@ import type {
   AttachmentMetadata,
   ChatRef,
   ContextBlock,
-  ExecBackend,
-  ExecScope,
   InboundAttachment,
   InboundMessage,
   MediaExtractor,
@@ -18,6 +16,8 @@ import type {
   PlatformAdapter,
   PrincipalRef,
   QueuedMedia,
+  SandboxBackend,
+  SandboxSpec,
   ScheduleApproval,
   ScheduleApprovalRequest,
   SendPart,
@@ -37,7 +37,6 @@ import type {
 } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { approvalCallbackId } from '@tsugimori/auth';
 import { messageContext } from '@tsugimori/context';
 import {
   AgentFailure,
@@ -79,7 +78,12 @@ import {
   resolveAgentSetting,
 } from './agent-settings.ts';
 import { resolveAgentWeb } from './agent-web.ts';
-import { approvalMessages, approvalPrompt } from './approval-messages.ts';
+import {
+  approvalButtons,
+  approvalMessages,
+  approvalPrompt,
+  sandboxApprovalPrompt,
+} from './approval-messages.ts';
 import {
   attachmentTool,
   rememberQuotedAttachments,
@@ -96,6 +100,12 @@ import {
 } from './content-write.ts';
 import { removeTemporaryFiles } from './download-file.ts';
 import { describeError } from './errors.ts';
+import {
+  sandboxApprovalTtlMs,
+  sandboxDeniedResult,
+  sandboxRequestAction,
+  sandboxReview,
+} from './executions.ts';
 import { asksForScheduling, promisedFollowUp } from './follow-through.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
@@ -132,7 +142,7 @@ import { prepareWorkspace } from './workspace-files.ts';
 
 interface TaskDependencies {
   auth: Auth;
-  backend(): ExecBackend | undefined;
+  backend(): SandboxBackend | undefined;
   browserRoutes: BrowserRouteTunnels;
   browserSiteTools(): ToolDefinition[];
   canCompact(chat: ChatRef, userId: string): boolean;
@@ -155,7 +165,7 @@ interface TaskDependencies {
     grantId?: string,
   ): string | undefined;
   runtime: Runtime;
-  scope(workdir: string): ExecScope;
+  scope(workdir: string): SandboxSpec;
   stickers: StickerIndex;
   stopExec(chat: ChatRef, taskId: string, taskOnly: boolean): Promise<void>;
   store: Store;
@@ -1074,6 +1084,11 @@ export class Tasks {
     if (!approval || approval.signal.aborted) return false;
     approval.resolve(result);
     return true;
+  }
+
+  hasLiveApproval(id: string) {
+    const approval = this.#approvals.get(id);
+    return approval !== undefined && !approval.signal.aborted;
   }
 
   async runApprovedTool(
@@ -3130,7 +3145,6 @@ export class Tasks {
           agent,
           {
             ...settings,
-            exec: this.#deps.backend(),
             toolsDisabled,
             web,
             sandbox: this.#deps.scope(assembled.workdir),
@@ -3326,6 +3340,32 @@ export class Tasks {
   ) {
     const { auth, workspace, rulesGrant } = this.#deps;
     const requester = work.input.message.userId;
+    const sandbox = request.action === sandboxRequestAction;
+    const backend = sandbox ? this.#deps.backend() : undefined;
+    const denied = () => ({
+      result: sandboxDeniedResult(this.#deps.runtime.config.locale),
+    });
+    let sandboxApprovalCurrent: (() => boolean) | undefined;
+    if (sandbox) {
+      if (
+        continuation?.kind !== 'tool' ||
+        continuation.name !== sandboxRequestAction
+      )
+        return false;
+      if (!backend) return denied();
+      const { args } = continuation;
+      const reviewedArgs = structuredClone(args);
+      const capabilities = structuredClone(backend.capabilities());
+      continuation = {
+        ...continuation,
+        args: reviewedArgs,
+        sandbox: { backendId: backend.id, capabilities },
+      };
+      sandboxApprovalCurrent = () =>
+        this.#deps.backend() === backend &&
+        isDeepStrictEqual(backend.capabilities(), capabilities) &&
+        isDeepStrictEqual(args, reviewedArgs);
+    }
     const rules = request.action === rulesWriteAction;
     if (request.action === workspaceEditAction) {
       if (
@@ -3365,10 +3405,16 @@ export class Tasks {
       undefined,
       onPending,
     );
-    if (!approval) return false;
+    if (!approval) return sandbox ? denied() : false;
     if ('approvedBy' in approval)
       return continuation?.kind === 'tool' ? approval : true;
     const result = await approval.decision;
+    if (sandboxApprovalCurrent) {
+      if (!result || typeof result === 'string' || !result.approved)
+        return denied();
+      await result.reaction;
+      return { current: sandboxApprovalCurrent };
+    }
     if (result === 'pending') {
       const messages = approvalMessages(this.#deps.runtime.config.locale);
       const action = request.action;
@@ -3475,6 +3521,7 @@ export class Tasks {
       const owner = auth.owner(chat.adapterId);
       if (!owner && !schedule?.approverId) return;
       const workspaceEdit = request.action === workspaceEditAction;
+      const sandbox = request.action === sandboxRequestAction;
       const ownerAddress =
         workspaceEdit && owner
           ? ownerDirectMessage(store, chat.adapterId, owner)
@@ -3495,6 +3542,7 @@ export class Tasks {
         : request.resource.type !== 'schedule' &&
           request.action !== browserActionApproval &&
           request.action !== browserSiteAddAction &&
+          !sandbox &&
           !workspaceEdit &&
           !isContentWrite(request.action);
       if (reuseGrant) {
@@ -3515,20 +3563,29 @@ export class Tasks {
         {
           approverId: schedule?.approverId,
           continuation,
+          ttlMs: sandbox ? sandboxApprovalTtlMs : undefined,
         },
       );
       onPending?.(approval.id);
       const answer = Promise.withResolvers<ApprovalAnswer | undefined>();
-      const wait = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+      const wait = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(sandbox ? sandboxApprovalTtlMs : 120_000),
+      ]);
       const cleanup = () => {
         wait.removeEventListener('abort', cancel);
         this.#approvals.delete(approval.id);
       };
       const cancel = () => {
         cleanup();
-        if (request.action === browserActionApproval)
+        if (
+          request.action === browserActionApproval ||
+          (sandbox && signal.aborted)
+        )
           store.cancelApproval(approval.id, Date.now());
-        answer.resolve(signal.aborted ? undefined : 'pending');
+        answer.resolve(
+          signal.aborted ? undefined : sandbox ? 'expired' : 'pending',
+        );
       };
       const deferred = workspaceEdit || request.action === rulesWriteAction;
       if (!deferred) {
@@ -3542,27 +3599,35 @@ export class Tasks {
       let linked = false;
       try {
         const { locale } = runtime.config;
-        const { buttons, pendingReply } = approvalMessages(locale);
-        const useButtons = adapter.capabilities.inlineButtons === true;
-        const { text, pre, entities } = approvalPrompt({
-          chat,
-          locale,
-          ownerId: owner,
-          request,
-          schedule,
-          hideScheduleDestination: Boolean(
-            schedule &&
-            (store.resolveChat(schedule.target).chatId !== chat.chatId ||
-              (continuation?.kind === 'schedule' &&
-                continuation.change.ownerReviewDestination)),
-          ),
-          store,
-          useButtons,
-          workspace: await realpath(workspace),
-          requester:
-            input.message.userDisplay ??
-            store.getUserDisplay({ ...chat, userId: input.message.userId }),
-        });
+        const { pendingReply } = approvalMessages(locale);
+        const review = sandboxReview(approval);
+        const buttons = approvalButtons(approval, locale);
+        const useButtons =
+          adapter.capabilities.inlineButtons === true &&
+          (!review ||
+            buttons.length <=
+              (adapter.capabilities.maxInlineButtons ?? Infinity));
+        const { text, pre, entities } = review
+          ? sandboxApprovalPrompt(review, locale, useButtons)
+          : approvalPrompt({
+              chat,
+              locale,
+              ownerId: owner,
+              request,
+              schedule,
+              hideScheduleDestination: Boolean(
+                schedule &&
+                (store.resolveChat(schedule.target).chatId !== chat.chatId ||
+                  (continuation?.kind === 'schedule' &&
+                    continuation.change.ownerReviewDestination)),
+              ),
+              store,
+              useButtons,
+              workspace: await realpath(workspace),
+              requester:
+                input.message.userDisplay ??
+                store.getUserDisplay({ ...chat, userId: input.message.userId }),
+            });
         const format: NonNullable<ApprovalRecord['promptFormat']> = { pre };
         const recording = {
           incognitoId: work.incognitoId,
@@ -3578,18 +3643,7 @@ export class Tasks {
             approval: true,
             parseTextMentions: false,
             entities: entities.length ? entities : undefined,
-            buttons: useButtons
-              ? [
-                  {
-                    id: approvalCallbackId(approval.id, 'approve'),
-                    label: buttons.approve,
-                  },
-                  {
-                    id: approvalCallbackId(approval.id, 'deny'),
-                    label: buttons.deny,
-                  },
-                ]
-              : undefined,
+            buttons: useButtons ? buttons : undefined,
           },
           {
             ...recording,

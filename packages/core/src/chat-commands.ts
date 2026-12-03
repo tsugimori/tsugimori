@@ -2,6 +2,8 @@ import type { Config } from '@tsugimori/config';
 
 import { setupCode as c, plainSetupText } from '@tsugimori/plugin-sdk';
 
+import { systemMessages } from './system-messages.ts';
+
 const descriptions = {
   add: {
     en: 'Add an agent or platform ([--id <id>])',
@@ -72,6 +74,10 @@ const descriptions = {
     en: `Remove an instance (${c('/remove')} <platform|agent> <id>)`,
     'zh-TW': `移除實例（${c('/remove')} <platform|agent> <id>）`,
   },
+  sandbox: {
+    en: systemMessages('en').sandbox.command,
+    'zh-TW': systemMessages('zh-TW').sandbox.command,
+  },
   status: { en: 'Show status', 'zh-TW': '查看狀態' },
   sticker: {
     en: 'List, block or unblock sticker sets',
@@ -120,6 +126,7 @@ export const commandScopes = {
   login: 'global',
   preview: 'global',
   previews: 'global',
+  sandbox: 'global',
   status: 'global',
   webhook: 'global',
   // Ownership, allowlist, grant management, removal and sticker controls.

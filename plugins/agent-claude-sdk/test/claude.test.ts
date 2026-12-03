@@ -1416,7 +1416,6 @@ test(
           sandbox: {
             workdir,
             writable: [workdir],
-            network: 'none',
             denyRead: [],
           },
         },

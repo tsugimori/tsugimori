@@ -4,11 +4,11 @@ import type {
   AgentRequest,
   AttachmentMetadata,
   ChatRef,
-  ExecScope,
   ImageLimits,
   InboundAttachment,
   PlatformAdapter,
   PlatformSticker,
+  SandboxSpec,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
@@ -34,7 +34,7 @@ import { findFfmpeg, prepareImage, prepareStickerGrid } from './media.ts';
 interface Dependencies {
   log: Logger;
   runtime: Runtime;
-  scope(workdir: string): ExecScope;
+  scope(workdir: string): SandboxSpec;
   store: Store;
   toolDetails: ToolDetails;
   trace: Tracer;

@@ -1167,9 +1167,21 @@ test('runtime isolates agent and execution failures and keeps owner-visible chat
       execBackends: [
         {
           id: 'local-sandbox',
-          async start() {
+          capabilities: () => ({
+            packages: false,
+            persistent: false,
+            fork: false,
+            network: 'per-run',
+            remote: false,
+          }),
+          async prepare() {
             assert.fail('Missing exec backend must stay disabled');
           },
+          async run() {
+            assert.fail('Missing exec backend must stay disabled');
+          },
+          async stop() {},
+          async discard() {},
         },
       ],
     },

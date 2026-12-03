@@ -1365,7 +1365,6 @@ test(
       sandbox: {
         workdir: '/tmp/work',
         writable: ['/tmp/work'],
-        network: 'none',
         denyRead: ['/tmp/work/.git'],
       },
       tools: [
@@ -1689,7 +1688,6 @@ test('Codex conforms to the agent contract', { timeout: 5000 }, async (t) => {
   webRequest.sandbox = {
     workdir: webRequest.workdir,
     writable: [webRequest.workdir],
-    network: 'none',
     denyRead: [],
   };
   const events = await checkAgentContract({

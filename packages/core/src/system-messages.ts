@@ -4,6 +4,7 @@ import type {
   UpdateProposal,
   UpdateReport,
 } from '@tsugimori/launcher/protocol';
+import type { SandboxCapabilities } from '@tsugimori/plugin-sdk';
 
 import { pairingCodeHours } from '@tsugimori/auth';
 import { updateCommitLimit } from '@tsugimori/launcher/protocol';
@@ -227,6 +228,50 @@ const messages = {
     previewCloseUsage: `Usage: ${c('/preview close')} <id>`,
     previewClosed: 'Preview closed.',
     previewMissing: 'No open preview with that ID.',
+    sandbox: {
+      command: 'Show this chat’s sandbox and pending requests',
+      title: 'Run this command with network access?',
+      argv: 'Command (argv)',
+      reason: 'Reason',
+      options: {
+        once: 'This time only',
+        chat: 'This chat',
+        all: 'All chats',
+        deny: 'Deny',
+      },
+      future: (options: string) => `Options for a future release: ${options}`,
+      reply: 'Reply directly to this message with “yes” or “no”.',
+      approved: 'Approved for this run.',
+      denied: 'Denied. You can reply to this message to explain why.',
+      expired: 'Expired and denied.',
+      ownerRequired: 'This option requires owner approval.',
+      deniedResult:
+        'The network request was denied. Do not resend the same request. Try another approach or ask in chat.',
+      disabled: 'No sandbox backend is enabled.',
+      pending: 'Pending network requests',
+      empty: 'No pending requests in this chat.',
+      request: (
+        argv: string,
+        reason: string,
+        requester: string,
+        seconds: number,
+      ) =>
+        `Command (argv): ${argv}\nReason: ${reason}\nRequested by: ${requester}\nAge: ${seconds} s`,
+      backend: (id: string, capabilities: SandboxCapabilities) => {
+        const { packages, persistent, fork, network, remote, cost } =
+          capabilities;
+        const yesNo = (value: boolean) => (value ? 'yes' : 'no');
+        return [
+          `Sandbox backend: ${id}`,
+          `Packages: ${yesNo(packages)}`,
+          `Persistent: ${yesNo(persistent)}`,
+          `Fork: ${yesNo(fork)}`,
+          `Network: ${network === 'per-run' ? 'per run' : 'per environment'}`,
+          `Remote: ${yesNo(remote)}`,
+          `Cost: ${cost ? `${cost.amount} ${cost.currency} / ${cost.unit}` : 'none'}`,
+        ].join('\n');
+      },
+    },
     platformUnavailable: (id: string) =>
       `${id} has been unable to start for five minutes. The gateway will keep retrying.`,
     platformRecovered: (id: string) => `${id} is running again.`,
@@ -531,6 +576,50 @@ const messages = {
     previewCloseUsage: `用法：${c('/preview close')} <id>`,
     previewClosed: '已關閉預覽。',
     previewMissing: '找不到此識別碼對應的開啟中預覽。',
+    sandbox: {
+      command: '查看此聊天室的沙箱與待核准的請求',
+      title: '要用網路執行這個指令嗎？',
+      argv: '指令（argv）',
+      reason: '原因',
+      options: {
+        once: '這次就好',
+        chat: '此聊天室',
+        all: '所有聊天室',
+        deny: '拒絕',
+      },
+      future: (options: string) => `未來版本的選項：${options}`,
+      reply: '請直接回覆這則訊息，輸入「yes」或「no」。',
+      approved: '已核准這次執行。',
+      denied: '已拒絕。可以回覆這則訊息說明原因。',
+      expired: '已逾時，視同拒絕。',
+      ownerRequired: '這個選項需要擁有者核准。',
+      deniedResult:
+        '網路執行請求已遭拒絕。請勿重送相同的請求，請改用其他方法，或在聊天室詢問。',
+      disabled: '目前沒有啟用的沙箱後端。',
+      pending: '等待核准的網路執行請求',
+      empty: '此聊天室沒有待核准的請求。',
+      request: (
+        argv: string,
+        reason: string,
+        requester: string,
+        seconds: number,
+      ) =>
+        `指令（argv）：${argv}\n原因：${reason}\n請求者：${requester}\n已等待：${seconds} 秒`,
+      backend: (id: string, capabilities: SandboxCapabilities) => {
+        const { packages, persistent, fork, network, remote, cost } =
+          capabilities;
+        const yesNo = (value: boolean) => (value ? '是' : '否');
+        return [
+          `沙箱後端：${id}`,
+          `支援套件：${yesNo(packages)}`,
+          `保留環境：${yesNo(persistent)}`,
+          `可複製環境：${yesNo(fork)}`,
+          `網路：${network === 'per-run' ? '每次執行設定' : '依環境設定'}`,
+          `遠端後端：${yesNo(remote)}`,
+          `費用：${cost ? `${cost.amount} ${cost.currency} / ${cost.unit}` : '無'}`,
+        ].join('\n');
+      },
+    },
     platformUnavailable: (id: string) =>
       `${id} 已有五分鐘無法啟動，閘道器將繼續重試。`,
     platformRecovered: (id: string) => `${id} 已恢復運作。`,

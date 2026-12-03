@@ -159,6 +159,7 @@ export class Auth {
     options: {
       approverId?: string;
       continuation?: ApprovalRecord['continuation'];
+      ttlMs?: number;
     } = {},
   ) {
     const now = this.#now();
@@ -173,7 +174,7 @@ export class Auth {
       resource: request.resource,
       continuation: options.continuation ?? null,
       expiresAt: Math.min(
-        now + approvalTtlMs,
+        now + (options.ttlMs ?? approvalTtlMs),
         options.continuation?.kind === 'schedule'
           ? (options.continuation.change.schedule.nextDueAt ?? Infinity)
           : Infinity,
@@ -197,6 +198,8 @@ export class Auth {
     ) => number | string | undefined,
     canOperate?: (approval: ApprovalRecord) => boolean | string,
     canApprove?: (approval: ApprovalRecord) => boolean,
+    /** Override who may approve or deny this card, or use normal authority. */
+    canDecide?: (approval: ApprovalRecord) => boolean | undefined,
   ) {
     let approval: ApprovalRecord | undefined;
     let decision: ApprovalDecision | undefined;
@@ -220,7 +223,17 @@ export class Auth {
 
     const owner = this.isOwner(input);
     const operatorAuthority = !owner && approval.approverId !== input.userId;
-    const operatorGrant = operatorAuthority && canOperate?.(approval);
+    const authority = canDecide?.(approval);
+    if (authority === false) {
+      if (
+        approval.status === 'pending' &&
+        (approval.expiresAt ?? 0) > this.#now()
+      )
+        return { decision: 'owner-required' as const };
+      return;
+    }
+    const operatorGrant =
+      operatorAuthority && (authority === true || canOperate?.(approval));
     if (operatorAuthority && !operatorGrant) return;
 
     const now = this.#now();

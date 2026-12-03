@@ -1,12 +1,12 @@
 import type {
   ChatRef,
-  ExecBackend,
-  ExecScope,
   MediaDestination,
   MediaFile,
   OutboundMessage,
   PlatformAdapter,
   QueuedMedia,
+  SandboxBackend,
+  SandboxSpec,
   SendPart,
   ToolContext,
   ToolDefinition,
@@ -74,9 +74,9 @@ type QueuedUpload =
   | { images: readonly OutboundImage[] };
 
 interface Dependencies {
-  backend(): ExecBackend | undefined;
+  backend(): SandboxBackend | undefined;
   outbound: Outbound;
-  scope(workdir: string): ExecScope;
+  scope(workdir: string): SandboxSpec;
   store: Store;
   trace: Tracer;
   workdir(chat: ChatRef): Promise<string>;
@@ -565,7 +565,7 @@ function inside(root: string, path: string) {
 }
 
 async function readWorkspaceMedia(
-  scope: ExecScope,
+  scope: SandboxSpec,
   path: string,
   sandboxRoot: string | undefined,
   limit: number,

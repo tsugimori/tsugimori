@@ -236,6 +236,7 @@ test(
         'preview',
         'previews',
         'remove',
+        'sandbox',
         'status',
         'sticker',
         'stop',

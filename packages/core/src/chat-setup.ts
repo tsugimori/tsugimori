@@ -141,6 +141,7 @@ export class ChatSetup {
         command !== 'add' &&
         command !== 'login' &&
         command !== 'remove' &&
+        command !== 'sandbox' &&
         command !== 'status' &&
         command !== 'webhook',
       ) ||

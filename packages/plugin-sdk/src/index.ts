@@ -749,18 +749,24 @@ export interface ToolDefinition<A = unknown> {
   schema: JSONSchema;
 }
 
-export interface ExecScope {
+export interface SandboxSpec {
   denyRead: string[];
-  network: 'none' | 'allow';
+  /** Package manifest reserved for backends with package support. */
+  manifest?: unknown;
   /** Host directory for the read-only /references mount. */
   references?: string;
   workdir: string;
   writable: string[];
 }
 
-export interface RunOptions {
+export interface SandboxRun {
+  argv: string[];
   backgroundPort?: number;
+  /** Working directory inside the sandbox. Defaults to the chat workdir. */
+  cwd?: string;
+  network: 'none' | 'egress';
   signal?: AbortSignal;
+  stdin?: Uint8Array | string;
   /** Identifies the task that started the process. */
   taskId?: string;
   timeoutMs?: number;
@@ -778,28 +784,48 @@ export interface LocalEndpoint {
   port: number;
 }
 
-export interface ExecSession {
+export interface SandboxEnvironment {
   exposePort(port: number): Promise<LocalEndpoint>;
   readFile(
     path: string,
-    opts?: Pick<RunOptions, 'signal' | 'taskId'>,
+    opts?: Pick<SandboxRun, 'signal' | 'taskId'>,
   ): Promise<Uint8Array>;
-  run(cmd: string[], opts: RunOptions): Promise<RunResult>;
-  stop(): Promise<void>;
   /** Stop this task's background processes and wait for its aborted commands. */
   stopTask?(taskId: string): Promise<void>;
   writeFile(
     path: string,
     data: Uint8Array,
-    opts?: Pick<RunOptions, 'signal' | 'taskId'>,
+    opts?: Pick<SandboxRun, 'signal' | 'taskId'>,
   ): Promise<void>;
 }
 
-export interface ExecBackend {
+export interface SandboxCapabilities {
+  cost?: { amount: number; currency: string; unit: string };
+  fork: boolean;
+  network: 'per-run' | 'per-env';
+  packages: boolean;
+  persistent: boolean;
+  remote: boolean;
+}
+
+export interface SandboxBackend {
+  capabilities(): SandboxCapabilities;
+  discard(env: SandboxEnvironment): Promise<void>;
+  /** Required when capabilities().fork is true. */
+  fork?(env: SandboxEnvironment): Promise<SandboxEnvironment>;
   id: string;
+  prepare(spec: SandboxSpec, signal: AbortSignal): Promise<SandboxEnvironment>;
+  run(env: SandboxEnvironment, options: SandboxRun): Promise<RunResult>;
   /** Absolute POSIX path of the chat workdir inside the sandbox, without a trailing slash. */
   readonly sandboxRoot?: string;
-  start(scope: ExecScope): Promise<ExecSession>;
+  /** Stop the environment's processes. The environment can be run again. */
+  stop(env: SandboxEnvironment): Promise<void>;
+  /** Required when capabilities().remote is true. */
+  sync?(
+    env: SandboxEnvironment,
+    direction: 'in' | 'out',
+    paths: readonly string[],
+  ): Promise<void>;
 }
 
 export type AgentTool = Pick<
@@ -883,14 +909,13 @@ export interface AgentRequest {
   context: ContextBlock[];
   /** Run without retaining a session for later use. */
   ephemeral?: boolean;
-  exec?: ExecBackend;
   /** Start a child of this session. Retain the child unless ephemeral is set. */
   forkSessionId?: string;
   images?: readonly AgentImage[];
   model: string;
   purpose?: 'memory' | 'summary' | 'sticker-index';
   resumeSessionId?: string;
-  sandbox?: ExecScope;
+  sandbox?: SandboxSpec;
   serviceTier?: string;
   signal: AbortSignal;
   thinking?: string;
@@ -959,7 +984,7 @@ export function finalAgentText(output: string, previous = '') {
 
 export interface AgentCompactRequest {
   model: string;
-  sandbox?: ExecScope;
+  sandbox?: SandboxSpec;
   serviceTier?: string;
   sessionId: string;
   signal: AbortSignal;
@@ -1262,7 +1287,7 @@ export interface PluginDefinition {
   configSchema?: JSONSchema;
   createTools?(ctx: WorkspaceToolContext): Promise<readonly ToolDefinition[]>;
   credentialNames?(entry: PluginInstanceConfig): readonly string[];
-  execBackends?: readonly ExecBackend[];
+  execBackends?: readonly SandboxBackend[];
   hooks?: Hooks;
   install?(
     ctx: CheckContext,

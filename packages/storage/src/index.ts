@@ -14,6 +14,7 @@ import type {
   PrincipalRef,
   ReplyTarget,
   ResourceRef,
+  SandboxCapabilities,
   TaskEvent,
   TaskExecution,
   TaskRefs,
@@ -234,6 +235,7 @@ export type ApprovalContinuation =
       args: unknown;
       kind: 'tool';
       name: string;
+      sandbox?: { backendId: string; capabilities: SandboxCapabilities };
       workspaceEdit?: WorkspaceEditReview;
     };
 

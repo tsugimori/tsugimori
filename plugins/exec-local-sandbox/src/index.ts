@@ -1,8 +1,9 @@
 import type {
-  ExecBackend,
-  ExecScope,
-  ExecSession,
-  RunOptions,
+  SandboxBackend,
+  SandboxCapabilities,
+  SandboxEnvironment,
+  SandboxRun,
+  SandboxSpec,
 } from '@tsugimori/plugin-sdk';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
@@ -42,6 +43,7 @@ const system = [
   // Debian resolves shared libraries such as libblas through these links.
   '/etc/alternatives',
 ];
+const resolverFiles = ['/etc/resolv.conf', '/etc/hosts', '/etc/nsswitch.conf'];
 const maxOutput = 1024 * 1024;
 const namespaceArgs = [
   '--unshare-all',
@@ -128,7 +130,7 @@ interface BackendDependencies {
   ): ChildProcessWithoutNullStreams;
 }
 
-export class LocalSandbox implements ExecBackend {
+export class LocalSandbox implements SandboxBackend {
   readonly id = 'local-sandbox';
   readonly sandboxRoot = sandboxRoot;
   readonly #deps: BackendDependencies;
@@ -137,25 +139,51 @@ export class LocalSandbox implements ExecBackend {
     this.#deps = deps;
   }
 
-  async start(scope: ExecScope) {
+  capabilities(): SandboxCapabilities {
+    return {
+      packages: false,
+      persistent: false,
+      fork: false,
+      network: 'per-run',
+      remote: false,
+    };
+  }
+
+  async prepare(spec: SandboxSpec, signal: AbortSignal) {
+    signal.throwIfAborted();
     if ((this.#deps.platform ?? process.platform) !== 'linux')
       throw new ToolFailure(
         'Local sandbox execution requires Linux and bubblewrap. Seatbelt is unavailable.',
       );
     if (
-      (await realpath(scope.workdir)) !== scope.workdir ||
-      scope.writable.length !== 1 ||
-      scope.writable[0] !== scope.workdir
+      (await realpath(spec.workdir)) !== spec.workdir ||
+      spec.writable.length !== 1 ||
+      spec.writable[0] !== spec.workdir
     )
       throw new ToolFailure('Expected exactly one canonical chat workdir');
-    return new Session(scope, this.#deps);
+    signal.throwIfAborted();
+    return new Environment(spec, this.#deps);
+  }
+
+  run(env: Environment, options: SandboxRun) {
+    return env.run(options);
+  }
+
+  stop(env: Environment) {
+    return env.stop();
+  }
+
+  discard(env: Environment) {
+    return env.discard();
   }
 }
 
-class Session implements ExecSession {
-  readonly #scope: ExecScope;
+class Environment implements SandboxEnvironment {
+  readonly #scope: SandboxSpec;
   readonly #deps: BackendDependencies;
-  readonly #closed = new AbortController();
+  #closed = new AbortController();
+  #stopping?: Promise<void>;
+  #discarded = false;
   readonly #children = new Map<Promise<unknown>, string | undefined>();
   readonly #ports = new Map<
     number,
@@ -168,14 +196,24 @@ class Session implements ExecSession {
   >();
   readonly #opening = new Set<number>();
 
-  constructor(scope: ExecScope, deps: BackendDependencies) {
+  constructor(scope: SandboxSpec, deps: BackendDependencies) {
     this.#scope = scope;
     this.#deps = deps;
   }
 
-  async stop() {
+  stop() {
+    if (this.#stopping) return this.#stopping;
     this.#closed.abort();
-    await Promise.allSettled(this.#children.keys());
+    this.#stopping = Promise.allSettled(this.#children.keys()).then(() => {
+      if (!this.#discarded) this.#closed = new AbortController();
+      this.#stopping = undefined;
+    });
+    return this.#stopping;
+  }
+
+  discard() {
+    this.#discarded = true;
+    return this.stop();
   }
 
   async stopTask(taskId: string) {
@@ -197,11 +235,11 @@ class Session implements ExecSession {
     return { ...job.relay.endpoint, closed: job.closed.signal };
   }
 
-  async run(cmd: string[], opts: RunOptions = {}) {
-    if (!cmd.length || cmd.some((part) => part.includes('\0')))
+  async run(opts: SandboxRun) {
+    if (!opts.argv[0] || opts.argv.some((part) => part.includes('\0')))
       throw new ToolFailure('Expected a command and arguments');
     if (opts.backgroundPort !== undefined) {
-      const starting = this.#serve(cmd, {
+      const starting = this.#serve({
         ...opts,
         backgroundPort: opts.backgroundPort,
       });
@@ -213,18 +251,19 @@ class Session implements ExecSession {
       }
       return { exitCode: null, stdout: 'Sandbox service started', stderr: '' };
     }
-    const result = await this.#run(cmd, opts);
+    const result = await this.#run(opts);
     return { ...result, stdout: result.stdout.toString('utf8') };
   }
 
   async readFile(
     path: string,
-    opts: Pick<RunOptions, 'signal' | 'taskId'> = {},
+    opts: Pick<SandboxRun, 'signal' | 'taskId'> = {},
   ) {
-    const result = await this.#run(
-      [node, worker, 'read', this.#path(path)],
-      opts,
-    );
+    const result = await this.#run({
+      ...opts,
+      argv: [node, worker, 'read', this.#path(path)],
+      network: 'none',
+    });
     if (result.exitCode !== 0)
       throw new ToolFailure('Could not read the chat file');
     return result.stdout;
@@ -233,15 +272,16 @@ class Session implements ExecSession {
   async writeFile(
     path: string,
     data: Uint8Array,
-    opts: Pick<RunOptions, 'signal' | 'taskId'> = {},
+    opts: Pick<SandboxRun, 'signal' | 'taskId'> = {},
   ) {
     if (data.byteLength > maxOutput)
       throw new ToolFailure('Chat file exceeds 1 MiB');
-    const result = await this.#run(
-      [node, worker, 'write', this.#path(path, true)],
-      opts,
-      data,
-    );
+    const result = await this.#run({
+      ...opts,
+      argv: [node, worker, 'write', this.#path(path, true)],
+      network: 'none',
+      stdin: data,
+    });
     if (result.exitCode !== 0)
       throw new ToolFailure('Could not write the chat file');
   }
@@ -260,8 +300,8 @@ class Session implements ExecSession {
     return join(sandboxRoot, relative(workdir, host));
   }
 
-  async #args(relay?: Relay) {
-    const { workdir, denyRead, network, references } = this.#scope;
+  async #args({ cwd, network }: SandboxRun, relay?: Relay) {
+    const { workdir, denyRead, references } = this.#scope;
     const config = await ensureChatConfigDirectory(workdir);
     const args = [
       ...namespaceArgs,
@@ -301,18 +341,21 @@ class Session implements ExecSession {
       workerFile,
       worker,
       '--chdir',
-      sandboxRoot,
+      resolve(sandboxRoot, cwd ?? '.'),
     ];
     for (const path of system) args.push('--ro-bind-try', path, path);
-    if (network === 'allow') {
-      args.push('--share-net');
-      for (const path of [
-        '/etc/resolv.conf',
-        '/etc/hosts',
-        '/etc/nsswitch.conf',
-      ])
-        args.push('--ro-bind-try', path, path);
+    // Use identical mounts for offline and egress runs, including resolver files.
+    for (const path of resolverFiles) {
+      const source = await realpath(path).catch(() => undefined);
+      if (
+        source &&
+        !denyRead.some(
+          (denied) => inside(denied, path) || inside(denied, source),
+        )
+      )
+        args.push('--ro-bind-try', source, path);
     }
+    if (network === 'egress') args.push('--share-net');
     for (const name of ['rules', 'skills']) {
       const path = join(workdir, name);
       await mkdir(path, { recursive: true });
@@ -348,17 +391,16 @@ class Session implements ExecSession {
     return args;
   }
 
-  async #launch(cmd: string[], opts: RunOptions, relay?: Relay) {
-    const signal = AbortSignal.any([
-      this.#closed.signal,
-      opts.signal ?? new AbortController().signal,
-    ]);
+  async #launch(opts: SandboxRun, relay?: Relay) {
+    const signal = opts.signal
+      ? AbortSignal.any([this.#closed.signal, opts.signal])
+      : this.#closed.signal;
     signal.throwIfAborted();
-    const args = await this.#args(relay);
+    const args = await this.#args(opts, relay);
     signal.throwIfAborted();
     const child = (this.#deps.spawn ?? spawn)(
       this.#deps.command ?? 'bwrap',
-      [...args, '--', ...cmd],
+      [...args, '--', ...opts.argv],
       { stdio: 'pipe' },
     );
     const done = Promise.withResolvers<number | null>();
@@ -384,15 +426,13 @@ class Session implements ExecSession {
     return { child, completion, signal };
   }
 
-  async #run(cmd: string[], opts: RunOptions, input?: Uint8Array) {
+  async #run(opts: SandboxRun) {
     const timeout = AbortSignal.timeout(opts.timeoutMs ?? 30_000);
     const signal = opts.signal
       ? AbortSignal.any([timeout, opts.signal])
       : timeout;
-    const { child, completion } = await this.#launch(cmd, {
-      signal,
-      taskId: opts.taskId,
-    });
+    const launched = await this.#launch({ ...opts, signal });
+    const { child, completion } = launched;
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let size = 0;
@@ -407,9 +447,9 @@ class Session implements ExecSession {
       if ((error as NodeJS.ErrnoException).code !== 'EPIPE')
         child.kill('SIGKILL');
     });
-    child.stdin.end(input);
+    child.stdin.end(opts.stdin);
     const exitCode = await completion;
-    signal.throwIfAborted();
+    launched.signal.throwIfAborted();
     if (size > maxOutput)
       throw new ToolFailure('Sandbox command exceeded 1 MiB of output');
     const failure = Buffer.concat(stderr).toString('utf8');
@@ -430,13 +470,13 @@ class Session implements ExecSession {
     };
   }
 
-  async #serve(cmd: string[], opts: RunOptions & { backgroundPort: number }) {
+  async #serve(opts: SandboxRun & { backgroundPort: number }) {
     const port = opts.backgroundPort;
     if (
       !Number.isInteger(port) ||
       port < 1 ||
       port > 65535 ||
-      this.#scope.network !== 'none'
+      opts.network !== 'none'
     )
       throw new ToolFailure(
         'Preview services require an isolated sandbox and a valid port',
@@ -462,8 +502,12 @@ class Session implements ExecSession {
       relay = await createRelay();
       starting.throwIfAborted();
       const { child, completion } = await this.#launch(
-        [node, worker, 'serve', String(port), ...cmd],
-        { taskId: opts.taskId },
+        {
+          argv: [node, worker, 'serve', String(port), ...opts.argv],
+          cwd: opts.cwd,
+          network: 'none',
+          taskId: opts.taskId,
+        },
         relay,
       );
       const closed = new AbortController();
@@ -494,7 +538,10 @@ class Session implements ExecSession {
         () => this.#children.delete(cleanup),
         () => this.#children.delete(cleanup),
       );
-      child.stdin.end();
+      child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EPIPE') child.kill('SIGKILL');
+      });
+      child.stdin.end(opts.stdin);
       child.stderr.resume();
       child.stdout.once('data', () => ready.resolve());
       try {

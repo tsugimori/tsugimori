@@ -27,7 +27,12 @@ import { writeProtectedWorkspaceFile } from './workspace-files.ts';
 export const permissionsFilename = 'permissions.json';
 
 type OperatorItem =
-  `/${Command['name']}` | 'approvals' | 'memory' | 'rules' | 'schedules';
+  | `/${Command['name']}`
+  | 'approvals'
+  | 'memory'
+  | 'rules'
+  | 'sandbox'
+  | 'schedules';
 type Item = OperatorItem | '*' | `-${OperatorItem}`;
 export type OperatorTarget = { chat: true } | { user: string };
 type Grant = OperatorTarget & { id?: string; items: Item[] };
@@ -45,6 +50,7 @@ const items = new Set<OperatorItem>([
   'approvals',
   'memory',
   'rules',
+  'sandbox',
   'schedules',
 ]);
 
@@ -90,6 +96,7 @@ export function operatorGrantItems(
     item === 'approvals' ||
     item === 'memory' ||
     item === 'rules' ||
+    item === 'sandbox' ||
     item === 'schedules'
       ? 'chat' in target
       : commandScopes[item.slice(1) as Command['name']] === 'global',

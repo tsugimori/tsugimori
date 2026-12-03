@@ -46,10 +46,12 @@ test('operator permissions expand wildcard exclusions within each grant and reje
       '/cancel',
       '/preview',
       '/previews',
+      '/sandbox',
       '/status',
       '/webhook',
       'memory',
       'rules',
+      'sandbox',
       'schedules',
     ],
   );
@@ -57,6 +59,7 @@ test('operator permissions expand wildcard exclusions within each grant and reje
     operatorGrantItems({ user: 'telegram:123' }, [
       'approvals',
       'rules',
+      'sandbox',
       'schedules',
     ]).guarded,
     [],

@@ -14,6 +14,9 @@ import type {
   PlatformAdapter,
   PlatformCapabilities,
   PluginDefinition,
+  SandboxCapabilities,
+  SandboxRun,
+  SandboxSpec,
   SetupDependencies,
   TunnelProvider,
 } from '@tsugimori/plugin-sdk';
@@ -2971,7 +2974,14 @@ test(
             execBackends: [
               {
                 id: 'local-sandbox',
-                async start() {
+                capabilities: () => ({
+                  packages: false,
+                  persistent: false,
+                  fork: false,
+                  network: 'per-run',
+                  remote: false,
+                }),
+                async prepare() {
                   return {
                     async exposePort() {
                       throw new Error('Unexpected exposePort');
@@ -2979,17 +2989,6 @@ test(
                     async readFile() {
                       throw new Error('Unexpected readFile');
                     },
-                    async run(_cmd, { signal, taskId }) {
-                      assert.ok(signal && taskId);
-                      started.resolve();
-                      try {
-                        await delay(60_000, undefined, { signal });
-                        throw new Error('Expected cancellation');
-                      } finally {
-                        toolEnded.resolve();
-                      }
-                    },
-                    async stop() {},
                     async stopTask(taskId) {
                       stopped.push(taskId);
                       await toolEnded.promise;
@@ -2999,6 +2998,18 @@ test(
                     },
                   };
                 },
+                async run(_env, { signal, taskId }) {
+                  assert.ok(signal && taskId);
+                  started.resolve();
+                  try {
+                    await delay(60_000, undefined, { signal });
+                    throw new Error('Expected cancellation');
+                  } finally {
+                    toolEnded.resolve();
+                  }
+                },
+                async stop() {},
+                async discard() {},
               },
             ],
           },
@@ -3382,6 +3393,7 @@ test('/help formats the commands available to the sender without buttons', async
 
   const ownerHelp = await help('owner-help', group);
   assert.match(ownerHelp, /^\/deny · 將這個對話移出允許清單$/m);
+  assert.match(ownerHelp, /^\/sandbox · 查看此聊天室的沙箱與待核准的請求$/m);
   assert.match(ownerHelp, /^\/webhook · /m);
   assert.match(
     ownerHelp,
@@ -3391,7 +3403,7 @@ test('/help formats the commands available to the sender without buttons', async
   const dmHelp = await help('dm-help');
   assert.match(dmHelp, /^\/pair · /m);
   assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
-  assert.equal(dmHelp.split('\n').length, 27);
+  assert.equal(dmHelp.split('\n').length, 28);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),
@@ -4081,6 +4093,385 @@ test('localizes current settings and command usage in Traditional Chinese', asyn
 async function until(t: TestContext, condition: () => boolean) {
   while (!condition()) await delay(10, undefined, { signal: t.signal });
 }
+
+async function sandboxFixture(
+  t: TestContext,
+  capabilities: Partial<SandboxCapabilities> = {},
+  locale: Config['locale'] = 'en',
+) {
+  const preparations: SandboxSpec[] = [];
+  const runs: SandboxRun[] = [];
+  const results: unknown[] = [];
+  const replies: string[] = [];
+  const cmd = ['fetch', 'arg with spaces', 'quote"and\nnewline'];
+  const reason = 'Download the requested file';
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const prompt = request.context.at(-1)?.content;
+      if (prompt === 'Network request') {
+        const tool = request.tools.find(({ name }) => name === 'exec.request')!;
+        await assert.rejects(
+          tool.run({ cmd, reason: 'x'.repeat(301) }),
+          /Invalid tool arguments/,
+        );
+        results.push(await tool.run({ cmd, reason, timeoutMs: 1_234 }));
+      } else if (prompt === 'Offline command') {
+        const tool = request.tools.find(({ name }) => name === 'exec.run')!;
+        assert.match(tool.description, /without network access.*exec\.request/);
+        await tool.run({ cmd });
+      } else if (prompt) {
+        replies.push(prompt);
+      }
+      yield { type: 'text.final', text: 'Done' };
+    },
+    true,
+    {
+      locale,
+      plugins: [
+        {
+          name: 'fake-exec',
+          execBackends: [
+            {
+              id: 'local-sandbox',
+              capabilities: () => ({
+                packages: false,
+                persistent: false,
+                fork: false,
+                network: 'per-run',
+                remote: false,
+                ...capabilities,
+              }),
+              async prepare(spec, signal) {
+                signal.throwIfAborted();
+                preparations.push(spec);
+                return {
+                  async exposePort() {
+                    assert.fail('Unexpected exposePort');
+                  },
+                  async readFile() {
+                    return new Uint8Array();
+                  },
+                  async writeFile() {},
+                };
+              },
+              async run(_env, options) {
+                runs.push(options);
+                return { exitCode: 0, stdout: 'Fetched', stderr: '' };
+              },
+              async stop() {},
+              async discard() {},
+              async sync() {},
+            },
+          ],
+        },
+      ],
+    },
+  );
+  const open = async (id: string, overrides?: Partial<InboundMessage>) => {
+    const lastCard = f.platform.sent.findLast(({ approval }) => approval);
+    await f.platform.emit(inbound(id, 'Network request', overrides));
+    await until(
+      t,
+      () => f.platform.sent.findLast(({ approval }) => approval) !== lastCard,
+    );
+    const card = f.platform.sent.findLast(({ approval }) => approval)!;
+    await until(
+      t,
+      () =>
+        f.store.findApprovalByPrompt(
+          { adapterId, chatId: card.chatId },
+          card.messageId,
+        ) !== undefined,
+    );
+    return card;
+  };
+  const press = (
+    card: Awaited<ReturnType<typeof open>>,
+    userId: string,
+    index = 0,
+    chatId = card.chatId,
+  ) =>
+    f.platform.emit({
+      type: 'callback',
+      chatId,
+      userId,
+      callbackId: card.buttons![index]!.id,
+      messageId: card.messageId,
+      queryId: 'sandbox-press',
+    });
+  return {
+    ...f,
+    cmd,
+    reason,
+    preparations,
+    results,
+    runs,
+    replies,
+    open,
+    press,
+  };
+}
+
+test(
+  'sandbox requests show exact argv and are scoped to one run in the chat sandbox',
+  { timeout: 5_000 },
+  async (t) => {
+    const f = await sandboxFixture(t);
+    await f.platform.emit(inbound('offline', 'Offline command'));
+    await f.gateway.idle();
+    const card = await f.open('network');
+    assert.equal(f.runs.length, 1);
+    assert.ok(card.text.startsWith('Run this command with network access?'));
+    assert.ok(card.text.endsWith(JSON.stringify(f.cmd)));
+    assert.ok(card.text.includes(f.reason));
+    assert.deepEqual(
+      card.buttons?.map(({ label }) => label),
+      ['This time only', 'Deny'],
+    );
+    assert.doesNotMatch(card.text, /This chat|All chats/);
+
+    await f.platform.emit(
+      inbound('list-other', '/sandbox', { chatId: 'elsewhere' }),
+    );
+    assert.match(
+      f.platform.sent.at(-1)!.text,
+      /No pending requests in this chat/,
+    );
+    await f.platform.emit(inbound('list', '/sandbox'));
+    const report = f.platform.sent.at(-1)!.text;
+    assert.match(report, /Sandbox backend: local-sandbox/);
+    assert.match(
+      report,
+      /Packages: no\nPersistent: no\nFork: no\nNetwork: per run\nRemote: no\nCost: none/,
+    );
+    assert.ok(report.includes(JSON.stringify(f.cmd)));
+    assert.ok(report.includes(f.reason));
+    assert.match(report, /Requested by: owner\nAge: \d+ s/);
+
+    await f.press(card, 'owner', 0, 'elsewhere');
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+      'pending',
+    );
+    await f.press(card, 'owner');
+    await f.press(card, 'owner');
+    await f.gateway.idle();
+    assert.equal(f.preparations.length, 1);
+    assert.deepEqual(f.preparations[0]!.writable, [f.preparations[0]!.workdir]);
+    assert.ok(
+      f.preparations[0]!.denyRead.includes(
+        join(f.preparations[0]!.workdir, '.env'),
+      ),
+    );
+    assert.deepEqual(
+      f.runs.map(({ argv, network, timeoutMs }) => ({
+        argv,
+        network,
+        timeoutMs,
+      })),
+      [
+        { argv: f.cmd, network: 'none', timeoutMs: undefined },
+        { argv: f.cmd, network: 'egress', timeoutMs: 1_234 },
+      ],
+    );
+    assert.deepEqual(f.results, [
+      { exitCode: 0, stdout: 'Fetched', stderr: '' },
+    ]);
+    await f.platform.emit(inbound('list-completed', '/sandbox'));
+    assert.match(
+      f.platform.sent.at(-1)!.text,
+      /No pending requests in this chat/,
+    );
+  },
+);
+
+test(
+  'sandbox grants are checked at each press, including after revoke',
+  { timeout: 5_000 },
+  async (t) => {
+    const f = await sandboxFixture(t);
+    await f.platform.emit(inbound('allow-sandbox', '/allow'));
+    await f.platform.emit(
+      inbound('grant-approvals', '/operator add helper approvals'),
+    );
+    const card = await f.open('without-grant');
+    await f.press(card, 'helper');
+    assert.equal(
+      f.platform.feedback.at(-1)?.notice,
+      'This option requires owner approval.',
+    );
+    assert.equal(f.platform.feedback.at(-1)?.decisionText, undefined);
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+      'pending',
+    );
+
+    await f.platform.emit(inbound('grant-all', '/operator add all sandbox'));
+    assert.match(f.platform.sent.at(-1)!.text, /Confirm operator grant/);
+    await f.press(card, 'helper');
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+      'pending',
+    );
+
+    await f.platform.emit(
+      inbound('grant-sandbox', '/operator add helper sandbox'),
+    );
+    await f.press(card, 'helper', 1);
+    await f.gateway.idle();
+    assert.equal(
+      f.platform.feedback.at(-1)?.decisionText,
+      'Denied. You can reply to this message to explain why.',
+    );
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+      'denied',
+    );
+    assert.equal(f.runs.length, 0);
+    assert.deepEqual(f.results[0], {
+      denied: true,
+      message:
+        'The network request was denied. Do not resend the same request. Try another approach or ask in chat.',
+    });
+    await f.platform.emit(
+      inbound('explanation', 'Use the local file instead.', {
+        userId: 'helper',
+        repliesToBot: true,
+        replyTo: { id: card.messageId },
+      }),
+    );
+    await f.gateway.idle();
+    assert.ok(f.replies.includes('Use the local file instead.'));
+
+    const pending = await f.open('before-revoke');
+    await f.platform.emit(inbound('revoke', '/operator remove helper sandbox'));
+    await f.press(pending, 'helper', 1);
+    assert.equal(
+      f.platform.feedback.at(-1)?.notice,
+      'This option requires owner approval.',
+    );
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, pending.messageId)?.status,
+      'pending',
+    );
+    await f.press(pending, 'owner');
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 1);
+
+    await f.platform.emit(
+      inbound('grant-global', '/operator add --global helper sandbox'),
+    );
+    const global = await f.open('global-request', { chatId: 'elsewhere' });
+    await f.press(global, 'helper');
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 2);
+  },
+);
+
+for (const [kind, capabilities] of [
+  ['remote', { remote: true }],
+  [
+    'paid',
+    { packages: true, cost: { unit: 'run', amount: 1, currency: 'USD' } },
+  ],
+] as const) {
+  test(
+    `only owners can decide ${kind} sandbox requests`,
+    { timeout: 5_000 },
+    async (t) => {
+      const f = await sandboxFixture(t, capabilities, 'zh-TW');
+      await f.platform.emit(inbound('grant', '/operator add helper *'));
+      const grant = f.platform.sent.at(-1)!;
+      await f.press(grant, 'owner');
+      assert.equal(
+        f.platform.feedback.at(-1)?.decisionText,
+        '已儲存代理操作權限。',
+      );
+      const card = await f.open('network');
+      assert.match(card.text, /^要用網路執行這個指令嗎？/);
+      assert.deepEqual(
+        card.buttons?.map(({ label }) => label),
+        ['這次就好', '拒絕'],
+      );
+      if (kind === 'paid') assert.match(card.text, /此聊天室、所有聊天室/);
+      else assert.doesNotMatch(card.text, /此聊天室|所有聊天室/);
+      for (const index of [0, 1]) {
+        await f.press(card, 'helper', index);
+        assert.equal(
+          f.platform.feedback.at(-1)?.notice,
+          '這個選項需要擁有者核准。',
+        );
+        assert.equal(
+          f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+          'pending',
+        );
+      }
+      await f.press(card, 'owner', kind === 'remote' ? 0 : 1);
+      await f.gateway.idle();
+      assert.equal(f.runs.length, kind === 'remote' ? 1 : 0);
+    },
+  );
+}
+
+test(
+  'sandbox cards support linked yes/no replies and expire as denials',
+  { timeout: 5_000 },
+  async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const f = await sandboxFixture(t);
+    f.platform.platform.capabilities.inlineButtons = false;
+    await f.platform.emit(inbound('grant', '/operator add helper sandbox'));
+    const yes = await f.open('fallback-yes');
+    assert.equal(yes.buttons, undefined);
+    assert.match(yes.text, /“yes” or “no”/);
+    await f.platform.emit(
+      inbound('agent-yes', 'yes', {
+        userId: 'helper',
+        botMessage: true,
+        replyTo: { id: yes.messageId },
+      }),
+    );
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, yes.messageId)?.status,
+      'pending',
+    );
+    assert.equal(f.runs.length, 0);
+    await f.platform.emit(
+      inbound('yes', 'yes', {
+        userId: 'helper',
+        replyTo: { id: yes.messageId },
+      }),
+    );
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 1);
+    const no = await f.open('fallback-no');
+    await f.platform.emit(
+      inbound('no', 'no', { userId: 'helper', replyTo: { id: no.messageId } }),
+    );
+    await f.gateway.idle();
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, no.messageId)?.status,
+      'denied',
+    );
+
+    const expiring = await f.open('expire');
+    const approval = f.store.findApprovalByPrompt(chat, expiring.messageId);
+    assert.ok(approval?.expiresAt);
+    now = approval.expiresAt;
+    await until(t, () =>
+      f.platform.feedback.some(
+        ({ messageId, decision }) =>
+          messageId === expiring.messageId && decision === 'expired',
+      ),
+    );
+    await f.gateway.idle();
+    assert.equal(f.store.getApproval(approval.id)?.status, 'expired');
+    assert.deepEqual(f.results[2], f.results[1]);
+    assert.equal(f.runs.length, 1);
+  },
+);
 
 for (const [outboundPush, stickerReply] of [
   ['free', false],
@@ -8964,16 +9355,24 @@ test(
       };
     }
     const controller = new AbortController();
+    const services = new WeakMap<object, Set<number>>();
     const plugin: PluginDefinition = {
       name: 'fake-exec',
       execBackends: [
         {
           id: 'local-sandbox',
-          async start(scope) {
+          capabilities: () => ({
+            packages: false,
+            persistent: false,
+            fork: false,
+            network: 'per-run',
+            remote: false,
+          }),
+          async prepare(scope) {
             referenceDirectories.push(scope.references);
             const ports = new Set<number>();
-            return {
-              async exposePort(port) {
+            const env = {
+              async exposePort(port: number) {
                 if (!ports.has(port)) throw new Error('unknown sandbox port');
                 return {
                   host: '127.0.0.1',
@@ -8984,15 +9383,20 @@ test(
               async readFile() {
                 return new Uint8Array();
               },
-              async run(_cmd, { backgroundPort }) {
-                if (backgroundPort) ports.add(backgroundPort);
-                return { exitCode: null, stdout: '', stderr: '' };
-              },
-              async stop() {
-                controller.abort();
-              },
               async writeFile() {},
             };
+            services.set(env, ports);
+            return env;
+          },
+          async run(env, { backgroundPort }) {
+            if (backgroundPort) services.get(env)!.add(backgroundPort);
+            return { exitCode: null, stdout: '', stderr: '' };
+          },
+          async stop() {
+            controller.abort();
+          },
+          async discard() {
+            controller.abort();
           },
         },
       ],
@@ -14239,8 +14643,8 @@ test('wildcard operator confirmation lists the expanded grant and cancellation l
   assert.deepEqual(prompt.text.split('\n').slice(1), [
     'Target: Alice Example (alice)',
     'Scope: This chat',
-    'Items: /compact, /fast, /memory, /model, /parallel, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /webhook, approvals, memory, schedules',
-    'Requires confirmation: /add, /cancel, /login, /preview, /previews, /webhook',
+    'Items: /compact, /fast, /memory, /model, /parallel, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /sandbox, /webhook, approvals, memory, sandbox, schedules',
+    'Requires confirmation: /add, /cancel, /login, /preview, /previews, /sandbox, /webhook',
   ]);
   assert.deepEqual(
     prompt.buttons?.map(({ label }) => label),
@@ -14513,6 +14917,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
           '/operator remove 9176769336',
           'rules',
           'approvals',
+          'sandbox',
           'memory',
           'schedules',
           '*',

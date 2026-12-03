@@ -1077,7 +1077,6 @@ export class GuidedSetup {
                 previewHomes(workspace),
                 webhookHomes(workspace),
               ],
-              network: 'none',
             },
             signal,
             tools: [],

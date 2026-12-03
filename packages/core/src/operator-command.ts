@@ -48,7 +48,7 @@ const messages = {
     missing: 'No matching grant in the selected scope.',
     saved: 'Operator grants saved.',
     targets: `Use a native user ID, @ followed by a numeric ID, a name mention, a name and ID copied from the list, @username unique in this chat, or ${c('all')} for this chat. You can also reply to a message and omit the target.\nFor example, use ${c('/operator remove 9176769336')}.`,
-    items: `Use ${c('rules')} for chat rules and skills, ${c('approvals')} for approval buttons, ${c('memory')} to view or edit other people’s memory, ${c('schedules')} for schedules, a delegable command, or ${c('*')} for all items.`,
+    items: `Use ${c('rules')} for chat rules and skills, ${c('approvals')} for other approval buttons, ${c('sandbox')} for sandbox network approval buttons, ${c('memory')} to view or edit other people’s memory, ${c('schedules')} for schedules, a delegable command, or ${c('*')} for all items.`,
     usage: usage('target', 'items'),
   },
   'zh-TW': {
@@ -69,7 +69,7 @@ const messages = {
     missing: '指定範圍內沒有符合的授權。',
     saved: '已儲存代理操作權限。',
     targets: `可使用平台使用者 ID、@ 加數字 ID、姓名提及、從清單複製的姓名與 ID、在此聊天室有唯一對應的 @使用者名稱，或以 ${c('all')} 指定此聊天室的所有成員。也可以回覆訊息並省略對象。\n例如可使用 ${c('/operator remove 9176769336')}。`,
-    items: `${c('rules')} 可編輯聊天室規則與技能，${c('approvals')} 可使用核准按鈕，${c('memory')} 可查看或編輯他人的記憶，${c('schedules')} 可管理排程。也可指定可授權的指令，或用 ${c('*')} 指定所有項目。`,
+    items: `${c('rules')} 可編輯聊天室規則與技能，${c('approvals')} 可使用其他核准按鈕，${c('sandbox')} 可核准或拒絕沙箱網路請求，${c('memory')} 可查看或編輯他人的記憶，${c('schedules')} 可管理排程。也可指定可授權的指令，或用 ${c('*')} 指定所有項目。`,
     usage: usage('對象', '項目'),
   },
 };

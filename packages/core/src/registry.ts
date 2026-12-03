@@ -1,16 +1,16 @@
 import type { PluginKinds } from '@tsugimori/config';
 import type {
   AgentFactory,
-  ExecBackend,
   PlatformFactory,
   PluginDefinition,
+  SandboxBackend,
   WebhookProvider,
 } from '@tsugimori/plugin-sdk';
 
 export class PluginRegistry implements PluginKinds {
   readonly #webhooks = new Map<string, WebhookProvider>();
   readonly #platforms = new Map<string, PlatformFactory>();
-  readonly #exec = new Map<string, ExecBackend>();
+  readonly #exec = new Map<string, SandboxBackend>();
   readonly #agents = new Map<string, AgentFactory>();
   readonly plugins: readonly PluginDefinition[];
 

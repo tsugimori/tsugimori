@@ -7,8 +7,9 @@ import type {
   TextEntity,
   TextRange,
 } from '@tsugimori/plugin-sdk';
-import type { Store } from '@tsugimori/storage';
+import type { ApprovalRecord, Store } from '@tsugimori/storage';
 
+import { approvalCallbackId } from '@tsugimori/auth';
 import {
   recurringScheduleTime,
   scheduleCadence,
@@ -19,7 +20,9 @@ import {
 import { basename, isAbsolute, relative, sep } from 'node:path';
 
 import { chatDirectory } from './content-write.ts';
+import { sandboxApprovalOptions, sandboxReview } from './executions.ts';
 import { conversationId } from './outbound.ts';
+import { systemMessages } from './system-messages.ts';
 
 const catalogs = {
   en: {
@@ -215,6 +218,57 @@ export function approvalDecisionText(
     notice:
       decision === 'expired' ? messages.expired : messages.decisions[decision],
     decisionText: messages.decisions[decision],
+  };
+}
+
+export function approvalButtons(
+  approval: ApprovalRecord,
+  locale: Config['locale'],
+) {
+  const review = sandboxReview(approval);
+  const { buttons } = approvalMessages(locale);
+  const labels = systemMessages(locale).sandbox.options;
+  const options = review
+    ? sandboxApprovalOptions(review.capabilities)
+    : (['once', 'deny'] as const);
+  return options.flatMap((option) => {
+    if (option === 'chat' || option === 'all') return [];
+    const decision = option === 'once' ? 'approve' : 'deny';
+    return [
+      {
+        id: approvalCallbackId(approval.id, decision),
+        label: review ? labels[option] : buttons[decision],
+      },
+    ];
+  });
+}
+
+export function sandboxApprovalPrompt(
+  review: NonNullable<ReturnType<typeof sandboxReview>>,
+  locale: Config['locale'],
+  useButtons: boolean,
+) {
+  const m = systemMessages(locale).sandbox;
+  const separator = approvalMessages(locale).separator;
+  const argv = JSON.stringify(review.args.cmd);
+  const future = sandboxApprovalOptions(review.capabilities)
+    .filter((option) => option === 'chat' || option === 'all')
+    .map((option) => m.options[option]);
+  const prefix = [
+    m.title,
+    m.reason + separator + review.args.reason,
+    ...(future.length
+      ? [m.future(future.join(approvalMessages(locale).names))]
+      : []),
+    ...(useButtons ? [] : [m.reply]),
+    m.argv + separator.trimEnd(),
+    '',
+  ].join('\n');
+  const pre = { offset: prefix.length, length: argv.length };
+  return {
+    text: prefix + argv,
+    pre,
+    entities: [{ ...pre, type: 'pre' as const }],
   };
 }
 

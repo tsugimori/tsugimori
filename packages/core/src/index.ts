@@ -80,7 +80,11 @@ import type { WebImageNetwork } from './web-image.ts';
 import { untilAborted } from './abort.ts';
 import { adminReader } from './admin.ts';
 import { acceptsServiceTier, formatServiceTier } from './agent-settings.ts';
-import { approvalDecisionText, approvalMessages } from './approval-messages.ts';
+import {
+  approvalButtons,
+  approvalDecisionText,
+  approvalMessages,
+} from './approval-messages.ts';
 import { BackgroundMemory } from './background-memory.ts';
 import { BrowserRouteTunnels } from './browser-route-tunnel.ts';
 import { ChatChoices, supportsChoices } from './chat-choices.ts';
@@ -96,7 +100,12 @@ import {
   rulesWriteAction,
   rulesWriteTool,
 } from './content-write.ts';
-import { Executions, sandboxScope } from './executions.ts';
+import {
+  Executions,
+  sandboxRequestAction,
+  sandboxReview,
+  sandboxSpec,
+} from './executions.ts';
 import { guideTools } from './guides.ts';
 import { historyTools } from './history.ts';
 import { HookRunner, logToStderr } from './hooks.ts';
@@ -181,7 +190,7 @@ interface GatewayDependencies {
 
 type LinkedApproval = Exclude<
   NonNullable<ReturnType<Auth['resolveApproval']>>,
-  { decision: 'expired' }
+  { decision: 'expired' | 'owner-required' }
 > & {
   contentOutcome?: Promise<ContentWriteOutcome>;
   live: boolean;
@@ -489,7 +498,7 @@ export class Gateway {
         ? registry.execution(this.#runtime.config.exec.kind ?? 'local-sandbox')
         : undefined;
     const scope = (workdir: string) =>
-      sandboxScope(
+      sandboxSpec(
         workspace,
         workdir,
         this.#runtime.config.exec?.denyRead,
@@ -505,6 +514,7 @@ export class Gateway {
       );
     this.#execution = new Executions({
       backend,
+      locale: () => this.#runtime.config.locale,
       scope,
       store,
       invalidateSession: (chat) => this.#tasks.invalidateSession(chat),
@@ -757,7 +767,7 @@ export class Gateway {
           this.#trace,
         ),
         ...this.#execution.workspaceTools(),
-        ...(registry.execution('local-sandbox') ? this.#execution.tools() : []),
+        ...this.#execution.tools(),
       ],
     });
     this.#backgroundMemory = new BackgroundMemory({
@@ -1748,7 +1758,7 @@ export class Gateway {
   ) {
     if (this.#isStopping()) return;
     const { log, store } = this.#deps;
-    const { buttons } = approvalMessages(this.#runtime.config.locale);
+    const { locale } = this.#runtime.config;
     for (const adapter of adapters) {
       for (const approval of store.listMigratedApprovalPrompts(
         adapter.id,
@@ -1756,6 +1766,7 @@ export class Gateway {
       )) {
         const { id, chatId, migratedPrompt, promptFormat } = approval;
         if (!migratedPrompt || this.#migratedPrompts.has(id)) continue;
+        const buttons = approvalButtons(approval, locale);
         const source = store.getTask(approval.taskId);
         const incognitoThreadId =
           source &&
@@ -1778,15 +1789,13 @@ export class Gateway {
               entities:
                 promptFormat?.entities ??
                 (promptFormat?.pre && [{ ...promptFormat.pre, type: 'pre' }]),
-              buttons: adapter.capabilities.inlineButtons
-                ? [
-                    {
-                      id: approvalCallbackId(id, 'approve'),
-                      label: buttons.approve,
-                    },
-                    { id: approvalCallbackId(id, 'deny'), label: buttons.deny },
-                  ]
-                : undefined,
+              buttons:
+                adapter.capabilities.inlineButtons &&
+                (!sandboxReview(approval) ||
+                  buttons.length <=
+                    (adapter.capabilities.maxInlineButtons ?? Infinity))
+                  ? buttons
+                  : undefined,
             },
             {
               incognitoThreadId,
@@ -1921,12 +1930,23 @@ export class Gateway {
           chatId: event.chatId,
           messageId: event.messageId,
           queryId: event.queryId,
-          decision: result?.decision,
+          decision:
+            result?.decision === 'owner-required'
+              ? undefined
+              : result?.decision,
           ...(result && 'record' in result
             ? result.record.promptFormat
             : undefined),
         },
-        result?.decision !== 'expired',
+        {
+          edit: result?.decision !== 'expired',
+          ownerRequired: result?.decision === 'owner-required',
+          sandbox:
+            result &&
+            'record' in result &&
+            result.record.action === sandboxRequestAction,
+          threadId: event.threadId,
+        },
       );
       if (result && 'record' in result)
         await this.#approvalOutcome(adapter, result);
@@ -2141,21 +2161,41 @@ export class Gateway {
     }
 
     if (replyId && command?.name !== 'stop') {
-      const result = this.#resolveApproval(adapter, {
-        ...chat,
-        userId: event.userId,
-        replyTo: replyId,
-        text: event.text,
-      });
+      const result = this.#resolveApproval(
+        adapter,
+        {
+          ...chat,
+          userId: event.userId,
+          replyTo: replyId,
+          text: event.text,
+        },
+        event.botMessage,
+      );
       if (result) {
         recordDecision('command', true, stored.seq);
-        if ('record' in result) {
-          await this.#approvalFeedback(adapter, chat, {
-            chatId: event.chatId,
-            messageId: replyId,
-            decision: result.decision,
-            ...result.record.promptFormat,
-          });
+        if (result.decision === 'owner-required') {
+          await this.#outbound.send(
+            adapter,
+            reply(
+              message,
+              systemMessages(this.#runtime.config.locale).sandbox.ownerRequired,
+            ),
+          );
+        } else if ('record' in result) {
+          await this.#approvalFeedback(
+            adapter,
+            chat,
+            {
+              chatId: event.chatId,
+              messageId: replyId,
+              decision: result.decision,
+              ...result.record.promptFormat,
+            },
+            {
+              sandbox: result.record.action === sandboxRequestAction,
+              threadId: event.threadId,
+            },
+          );
           await this.#approvalOutcome(adapter, result, message);
         }
         return;
@@ -2570,7 +2610,8 @@ export class Gateway {
   #resolveApproval(
     adapter: PlatformAdapter,
     input: Parameters<Auth['resolveApproval']>[0],
-  ): LinkedApproval | { decision: 'expired' } | undefined {
+    botMessage = false,
+  ): LinkedApproval | { decision: 'expired' | 'owner-required' } | undefined {
     this.#tasks.revokeAuthority();
     const { store } = this.#deps;
     const result = this.#trace.span(
@@ -2617,6 +2658,8 @@ export class Gateway {
           },
           (approval) => this.#operatorCanApprove(input, approval),
           (approval) => {
+            if (approval.action === sandboxRequestAction)
+              return this.#tasks.hasLiveApproval(approval.id);
             if (approval.action === workspaceEditAction)
               return this.#canApplyWorkspaceEdit(approval);
             return (
@@ -2631,10 +2674,23 @@ export class Gateway {
               )
             );
           },
+          (approval) => {
+            if (approval.action !== sandboxRequestAction) return;
+            if (botMessage || input.userId === adapter.botIdentity?.id)
+              return false;
+            if (this.#auth.isOwner(input)) return true;
+            const review = sandboxReview(approval);
+            return Boolean(
+              review &&
+              this.#operators.has(approval, input.userId, 'sandbox') &&
+              !this.#execution.requiresOwner(review),
+            );
+          },
         ),
     );
     if (!result) return;
-    if (result.decision === 'expired') return result;
+    if (result.decision === 'expired' || result.decision === 'owner-required')
+      return result;
     const record = store.getApproval(result.id);
     if (!record) return;
     const source = store.getTask(record.taskId);
@@ -2754,15 +2810,24 @@ export class Gateway {
           if (!adapter) return;
           const address = store.deliveryAddress(chat);
           if (address && promptMessageId)
-            await this.#approvalFeedback(adapter, chat, {
-              ...promptFormat,
-              chatId: address.chatId,
-              messageId: promptMessageId,
-              decision: 'expired',
-            });
+            await this.#approvalFeedback(
+              adapter,
+              chat,
+              {
+                ...promptFormat,
+                chatId: address.chatId,
+                messageId: promptMessageId,
+                decision: 'expired',
+              },
+              {
+                sandbox: record.action === sandboxRequestAction,
+                threadId: address.threadId,
+              },
+            );
           const source = store.getTask(taskId);
           if (!source || record.action === deploymentAction) return;
           await this.#outbound.reactToApproval(adapter, source, 'expired');
+          if (record.action === sandboxRequestAction) return;
           const m = approvalMessages(this.#runtime.config.locale).outcomes;
           const continuation = record.continuation;
           const text =
@@ -2805,7 +2870,12 @@ export class Gateway {
     const { store, log } = this.#deps;
     const { record, approved, scheduleApplied } = result;
     const source = store.getTask(record.taskId);
-    if (!source || record.action === deploymentAction) return;
+    if (
+      !source ||
+      record.action === deploymentAction ||
+      record.action === sandboxRequestAction
+    )
+      return;
     const { locale } = this.#runtime.config;
     const m = approvalMessages(locale).outcomes;
     if (result.contentOutcome) {
@@ -2923,9 +2993,37 @@ export class Gateway {
     adapter: PlatformAdapter,
     chat: ChatRef,
     feedback: Omit<ApprovalFeedback, 'decisionText' | 'notice' | 'prompt'>,
-    edit = true,
+    {
+      edit = true,
+      ownerRequired = false,
+      sandbox = false,
+      threadId,
+    }: {
+      edit?: boolean;
+      ownerRequired?: boolean;
+      sandbox?: boolean;
+      threadId?: string;
+    } = {},
   ) {
-    if (!adapter.respondToApproval) return;
+    const { locale } = this.#runtime.config;
+    const m = systemMessages(locale).sandbox;
+    const decisionText =
+      sandbox && feedback.decision
+        ? { approve: m.approved, deny: m.denied, expired: m.expired }[
+            feedback.decision
+          ]
+        : undefined;
+    if (!adapter.respondToApproval) {
+      const text = ownerRequired ? m.ownerRequired : decisionText;
+      if (text)
+        await this.#outbound.send(adapter, {
+          chatId: feedback.chatId,
+          threadId,
+          replyTo: feedback.messageId,
+          text,
+        });
+      return;
+    }
     const prompt =
       edit && feedback.decision
         ? this.#deps.store.getMessage(chat, feedback.messageId, '')?.text
@@ -2934,10 +3032,9 @@ export class Gateway {
       await this.#trace.span('approval.feedback', { ...chat }, () =>
         adapter.respondToApproval?.({
           ...feedback,
-          ...approvalDecisionText(
-            this.#runtime.config.locale,
-            feedback.decision,
-          ),
+          ...approvalDecisionText(locale, feedback.decision),
+          ...(decisionText && { notice: decisionText, decisionText }),
+          ...(ownerRequired && { notice: m.ownerRequired }),
           ...(!edit ? { decisionText: undefined } : undefined),
           prompt,
         }),
@@ -4202,6 +4299,17 @@ export class Gateway {
         });
         break;
       }
+      case 'sandbox':
+        if (finish) await finish(selectedCommand);
+        await this.#outbound.send(
+          adapter,
+          {
+            ...reply(message, this.#execution.status(chat, locale)),
+            parseTextMentions: false,
+          },
+          { incognitoThreadId },
+        );
+        break;
     }
   }
 }

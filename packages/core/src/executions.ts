@@ -1,13 +1,19 @@
+import type { Config } from '@tsugimori/config';
 import type {
   AgentInstanceConfig,
   ChatRef,
-  ExecBackend,
-  ExecScope,
-  ExecSession,
+  SandboxBackend,
+  SandboxCapabilities,
+  SandboxEnvironment,
+  SandboxSpec,
   ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
-import type { Store, WorkspaceSettings } from '@tsugimori/storage';
+import type {
+  ApprovalRecord,
+  Store,
+  WorkspaceSettings,
+} from '@tsugimori/storage';
 
 import {
   agentHome,
@@ -24,28 +30,70 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { permissionsFilename } from './operators.ts';
+import { systemMessages } from './system-messages.ts';
 import { writeWorkspaceSettings } from './workspace-files.ts';
 
 const string = { type: 'string', minLength: 1 };
 const setting = { ...string, maxLength: 128 };
 const file = { ...string, maxLength: 1024 };
 const port = { type: 'integer', minimum: 1, maximum: 65_535 };
+const command = {
+  type: 'array',
+  minItems: 1,
+  maxItems: 128,
+  items: { type: 'string', maxLength: 4096 },
+};
+const timeout = { type: 'integer', minimum: 1, maximum: 300_000 };
+
+export const sandboxRequestAction = 'exec.request';
+export const sandboxApprovalTtlMs = 120_000;
+
+export interface SandboxRequest {
+  cmd: string[];
+  reason: string;
+  timeoutMs?: number;
+}
+
+export function sandboxReview({ action, continuation }: ApprovalRecord) {
+  if (
+    action === sandboxRequestAction &&
+    continuation?.kind === 'tool' &&
+    continuation.name === action &&
+    continuation.sandbox
+  )
+    return {
+      ...continuation.sandbox,
+      args: continuation.args as SandboxRequest,
+    };
+}
+
+export function sandboxApprovalOptions({ packages }: SandboxCapabilities) {
+  return [
+    'once',
+    ...(packages ? (['chat', 'all'] as const) : []),
+    'deny',
+  ] as const;
+}
+
+export function sandboxDeniedResult(locale: Config['locale']) {
+  return { denied: true, message: systemMessages(locale).sandbox.deniedResult };
+}
+
 function object(properties: Record<string, unknown>, required: string[]) {
   return { type: 'object', additionalProperties: false, properties, required };
 }
 
-export function sandboxScope(
+export function sandboxSpec(
   workspace: string,
   workdir: string,
   denyRead: string[] = [],
   agents: readonly AgentInstanceConfig[] = [],
   pluginPaths: readonly string[] = [],
-): ExecScope {
+): SandboxSpec {
   const home = homedir();
   return {
     workdir,
     writable: [workdir],
-    network: 'none',
     references: join(workspace, 'references'),
     denyRead: [
       ...['.ssh', '.cloudflared', '.codex', '.claude', '.aws'].map((name) =>
@@ -83,23 +131,26 @@ export function sandboxScope(
 }
 
 interface Dependencies {
-  backend(): ExecBackend | undefined;
+  backend(): SandboxBackend | undefined;
   invalidateSession(chat: ChatRef): void;
+  locale(): Config['locale'];
   recordWorkspace(): boolean;
-  scope(workdir: string): ExecScope;
+  scope(workdir: string): SandboxSpec;
   store: Store;
   workdir(chat: ChatRef): Promise<string>;
 }
 
-type SessionEntry = {
+type EnvironmentEntry = {
   adapterId: string;
-  scope: ExecScope;
-  session: Promise<ExecSession>;
+  backend: SandboxBackend;
+  env: Promise<SandboxEnvironment>;
+  spec: SandboxSpec;
+  stopping?: Promise<void>;
 };
 
 export class Executions {
   readonly #deps: Dependencies;
-  readonly #sessions = new Map<string, SessionEntry>();
+  readonly #environments = new Map<string, EnvironmentEntry>();
   #closed = false;
 
   constructor(deps: Dependencies) {
@@ -110,51 +161,113 @@ export class Executions {
     return Boolean(this.#deps.backend());
   }
 
-  async #get(chat: ChatRef, signal: AbortSignal) {
+  requiresOwner(review: NonNullable<ReturnType<typeof sandboxReview>>) {
+    const backend = this.#deps.backend();
+    if (backend?.id !== review.backendId) return true;
+    return [review.capabilities, backend.capabilities()].some(
+      ({ remote, cost }) => remote || cost !== undefined,
+    );
+  }
+
+  status(chat: ChatRef, locale: Config['locale'], now = Date.now()) {
+    const m = systemMessages(locale).sandbox;
+    const backend = this.#deps.backend();
+    const pending = this.#deps.store
+      .listPendingApprovals(chat)
+      .flatMap((record) => {
+        const review = sandboxReview(record);
+        if (
+          !review ||
+          record.chatId !== chat.chatId ||
+          record.adapterId !== chat.adapterId ||
+          !record.promptMessageId ||
+          (record.expiresAt ?? 0) <= now
+        )
+          return [];
+        const { cmd, reason } = review.args;
+        const name = this.#deps.store.getUserDisplay({
+          ...chat,
+          userId: record.requester,
+        });
+        const requester = name
+          ? `${name} (${record.requester})`
+          : record.requester;
+        const seconds = Math.max(
+          0,
+          Math.floor((now - (record.requestedAt ?? now)) / 1000),
+        );
+        return [m.request(JSON.stringify(cmd), reason, requester, seconds)];
+      });
+    return [
+      backend ? m.backend(backend.id, backend.capabilities()) : m.disabled,
+      // Phase 2 can show the effective package manifest here.
+      m.pending,
+      pending.join('\n\n') || m.empty,
+    ].join('\n\n');
+  }
+
+  async #get(
+    chat: ChatRef,
+    signal: AbortSignal,
+  ): Promise<{ backend: SandboxBackend; env: SandboxEnvironment }> {
     signal.throwIfAborted();
     if (this.#closed) throw new ToolFailure('Execution is stopping');
-    const backend = this.#deps.backend();
-    if (!backend) throw new ToolFailure('No execution backend is configured');
     const workdir = await this.#deps.workdir(chat);
     signal.throwIfAborted();
     if (this.#closed) throw new ToolFailure('Execution is stopping');
     // Mount the reserved directories even if the first memory write happens later.
     for (const name of ['.git', chatMemoryDirectory])
       await mkdir(join(workdir, name), { recursive: true, mode: 0o700 });
-    const scope = this.#deps.scope(workdir);
+    const spec = this.#deps.scope(workdir);
     const key = JSON.stringify([chat.adapterId, chat.chatId]);
-    const current = this.#sessions.get(key);
+    signal.throwIfAborted();
+    if (this.#closed) throw new ToolFailure('Execution is stopping');
+    const backend = this.#deps.backend();
+    if (!backend) throw new ToolFailure('No execution backend is configured');
+    const current = this.#environments.get(key);
     if (current) {
-      if (JSON.stringify(current.scope) !== JSON.stringify(scope))
+      if (current.stopping) {
+        await current.stopping;
+        return this.#get(chat, signal);
+      }
+      if (
+        current.backend !== backend ||
+        JSON.stringify(current.spec) !== JSON.stringify(spec)
+      )
         throw new ToolFailure(
           'Sandbox permissions changed. Stop this chat execution session first.',
         );
-      return current.session;
+      return { backend, env: await current.env };
     }
-    const session = backend.start(scope);
-    this.#sessions.set(key, { adapterId: chat.adapterId, scope, session });
+    const env = backend.prepare(spec, signal);
+    this.#environments.set(key, {
+      adapterId: chat.adapterId,
+      backend,
+      spec,
+      env,
+    });
     try {
-      return await session;
+      return { backend, env: await env };
     } catch (error) {
-      if (this.#sessions.get(key)?.session === session)
-        this.#sessions.delete(key);
+      if (this.#environments.get(key)?.env === env)
+        this.#environments.delete(key);
       throw error;
     }
   }
 
   async endpoint(chat: ChatRef, port: number) {
-    const found = this.#sessions.get(
+    const found = this.#environments.get(
       JSON.stringify([chat.adapterId, chat.chatId]),
     );
-    if (!found)
+    if (!found || found.stopping)
       throw new ToolFailure('No running execution session in this chat');
-    return (await found.session).exposePort(port);
+    return (await found.env).exposePort(port);
   }
 
   async stop(adapters?: ReadonlySet<string>) {
     if (!adapters) this.#closed = true;
     await Promise.allSettled(
-      [...this.#sessions.entries()]
+      [...this.#environments.entries()]
         .filter(([, entry]) => !adapters || adapters.has(entry.adapterId))
         .map(([key, entry]) => this.#stopEntry(key, entry)),
     );
@@ -162,7 +275,7 @@ export class Executions {
 
   async stopChat({ adapterId, chatId }: ChatRef) {
     const key = JSON.stringify([adapterId, chatId]);
-    const entry = this.#sessions.get(key);
+    const entry = this.#environments.get(key);
     if (!entry) return false;
     await this.#stopEntry(key, entry);
     return true;
@@ -174,21 +287,30 @@ export class Executions {
     taskOnly: boolean,
   ) {
     const key = JSON.stringify([adapterId, chatId]);
-    const entry = this.#sessions.get(key);
+    const entry = this.#environments.get(key);
     if (!entry) return;
-    const [session] = await Promise.allSettled([entry.session]);
-    if (session.status === 'fulfilled') {
-      if (session.value.stopTask) await session.value.stopTask(taskId);
-      // A chat-wide session shutdown would also stop other tasks.
+    const [env] = await Promise.allSettled([entry.env]);
+    if (env.status === 'fulfilled') {
+      if (env.value.stopTask) await env.value.stopTask(taskId);
+      // A chat-wide stop would also stop other tasks.
       else if (!taskOnly) await this.#stopEntry(key, entry);
     }
   }
 
-  async #stopEntry(key: string, entry: SessionEntry) {
-    if (this.#sessions.get(key) !== entry) return;
-    this.#sessions.delete(key);
-    const [session] = await Promise.allSettled([entry.session]);
-    if (session.status === 'fulfilled') await session.value.stop();
+  async #stopEntry(key: string, entry: EnvironmentEntry) {
+    if (this.#environments.get(key) !== entry) return;
+    entry.stopping ??= (async () => {
+      const [env] = await Promise.allSettled([entry.env]);
+      if (env.status === 'fulfilled') await entry.backend.stop(env.value);
+    })()
+      .then(() => {
+        if (this.#environments.get(key) === entry)
+          this.#environments.delete(key);
+      })
+      .finally(() => {
+        entry.stopping = undefined;
+      });
+    await entry.stopping;
   }
 
   workspaceTools(): ToolDefinition[] {
@@ -232,21 +354,17 @@ export class Executions {
   }
 
   tools(): ToolDefinition[] {
-    const session = (task: ToolContext) => this.#get(task.chat, task.signal);
+    const environment = (task: ToolContext) =>
+      this.#get(task.chat, task.signal);
     return [
       {
         name: 'exec.run',
         description:
-          'Run a command in the chat sandbox. /references holds read-only shared reference files listed in AGENTS.md. Supply backgroundPort to start a persistent HTTP service listening on that port inside the sandbox. Use argv instead of a shell command string.',
+          'Run a command in the chat sandbox without network access. Use exec.request when a command needs network access. /references holds read-only shared reference files listed in AGENTS.md. Supply backgroundPort to start a persistent HTTP service listening on that port inside the sandbox. Use argv instead of a shell command string.',
         schema: object(
           {
-            cmd: {
-              type: 'array',
-              minItems: 1,
-              maxItems: 128,
-              items: { type: 'string', maxLength: 4096 },
-            },
-            timeoutMs: { type: 'integer', minimum: 1, maximum: 300_000 },
+            cmd: command,
+            timeoutMs: timeout,
             backgroundPort: port,
           },
           ['cmd'],
@@ -257,9 +375,45 @@ export class Executions {
             cmd: string[];
             timeoutMs?: number;
           };
-          return (await session(task)).run(cmd, {
+          const { backend, env } = await environment(task);
+          return backend.run(env, {
+            argv: cmd,
+            network: 'none',
             timeoutMs,
             backgroundPort,
+            signal: task.signal,
+            taskId: task.taskId,
+          });
+        },
+      },
+      {
+        name: sandboxRequestAction,
+        description:
+          'Ask for approval to run one command with network access in the chat sandbox. Supply the full argv and a reason of at most 300 characters.',
+        schema: object(
+          {
+            cmd: command,
+            reason: { type: 'string', maxLength: 300 },
+            timeoutMs: timeout,
+          },
+          ['cmd', 'reason'],
+        ),
+        permission: {
+          action: sandboxRequestAction,
+          resource: (_args, { chat }) => ({ type: 'chat', ...chat }),
+        },
+        run: async (args, task) => {
+          if (!task.approvalCurrent?.())
+            return sandboxDeniedResult(this.#deps.locale());
+          const { cmd, timeoutMs } = args as SandboxRequest;
+          const { backend, env } = await environment(task);
+          task.signal.throwIfAborted();
+          if (!task.approvalCurrent())
+            return sandboxDeniedResult(this.#deps.locale());
+          return backend.run(env, {
+            argv: cmd,
+            network: 'egress',
+            timeoutMs,
             signal: task.signal,
             taskId: task.taskId,
           });
@@ -270,12 +424,14 @@ export class Executions {
         description:
           'Read a UTF-8 file in the conversation workspace, including skill files.',
         schema: object({ path: file }, ['path']),
-        run: async (args, task) =>
-          Buffer.from(
-            await (
-              await session(task)
-            ).readFile((args as { path: string }).path, task),
-          ).toString('utf8'),
+        run: async (args, task) => {
+          const { env } = await environment(task);
+          const data = await env.readFile(
+            (args as { path: string }).path,
+            task,
+          );
+          return Buffer.from(data).toString('utf8');
+        },
       },
       {
         name: 'exec.write',
@@ -287,14 +443,14 @@ export class Executions {
         ),
         run: async (args, task) => {
           const { path, text } = args as { path: string; text: string };
-          await (await session(task)).writeFile(path, Buffer.from(text), task);
+          const { env } = await environment(task);
+          await env.writeFile(path, Buffer.from(text), task);
           return { path };
         },
       },
       {
         name: 'exec.stop',
-        description:
-          'Stop this chat’s execution session and its background services.',
+        description: 'Stop this chat’s sandbox and its background services.',
         schema: object({}, []),
         run: async (_args, task) => ({
           stopped: await this.stopChat(task.chat),

@@ -1,5 +1,5 @@
 import type { SummaryProvider } from '@tsugimori/context';
-import type { ChatRef, ExecScope } from '@tsugimori/plugin-sdk';
+import type { ChatRef, SandboxSpec } from '@tsugimori/plugin-sdk';
 import type { MessageRecord, RemovalTarget, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
@@ -27,7 +27,7 @@ import type { ToolDetails } from './tool-details.ts';
 interface SummaryDependencies {
   log: Logger;
   runtime: Runtime;
-  scope(workdir: string): ExecScope;
+  scope(workdir: string): SandboxSpec;
   store: Store;
   toolDetails: ToolDetails;
   trace: Tracer;

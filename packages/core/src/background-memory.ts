@@ -443,7 +443,7 @@ export class BackgroundMemory {
             purpose: 'memory',
             ephemeral: true,
             workdir,
-            sandbox: { workdir, denyRead: [], writable: [], network: 'none' },
+            sandbox: { workdir, denyRead: [], writable: [] },
             signal,
             tools,
           },

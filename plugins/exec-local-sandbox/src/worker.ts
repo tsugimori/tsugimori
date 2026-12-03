@@ -45,7 +45,8 @@ async function readOrWrite(mode: string, path: string) {
 }
 
 async function expose(port: number, command: string, args: string[]) {
-  const child = spawn(command, args, { stdio: 'ignore' });
+  const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'ignore'] });
+  void pipeline(stdin, child.stdin).catch(() => {});
   child.on('error', () => process.exit(1));
   child.on('exit', (status) => process.exit(status ?? 1));
   const dest = { host: '127.0.0.1', port };
