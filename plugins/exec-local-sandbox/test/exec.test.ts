@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import {
   mkdir,
@@ -12,6 +13,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -19,9 +21,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import localSandboxPlugin, { LocalSandbox } from '../src/index.ts';
 
-const namespaceArgs = ['--unshare-all', '--unshare-user', '--disable-userns'];
+const namespaceArgs = [
+  '--unshare-all',
+  '--unshare-net',
+  '--unshare-user',
+  '--disable-userns',
+];
 
-test('runs share the same mounts and environment across network modes', async (t) => {
+test('proxy runs retain isolation and mount only their proxy socket', async (t) => {
   const workdir = await realpath(
     await mkdtemp(join(tmpdir(), 'tsugimori-exec-network-')),
   );
@@ -46,7 +53,7 @@ test('runs share the same mounts and environment across network modes', async (t
     packages: false,
     persistent: false,
     fork: false,
-    network: 'per-run',
+    network: 'proxy',
     remote: false,
   });
   const env = await sandbox.prepare(
@@ -60,7 +67,13 @@ test('runs share the same mounts and environment across network modes', async (t
   );
   t.after(() => sandbox.discard(env));
   const run = { argv: ['cat'], cwd: 'subdir', stdin: 'input' };
-  for (const network of ['none', 'egress', 'none'] as const) {
+  const offlineNetwork = { mode: 'none' } as const;
+  const proxyNetwork = {
+    mode: 'proxy',
+    domains: ['example.test'],
+    socketPath: '/tmp/test-egress.sock',
+  } as const;
+  for (const network of [offlineNetwork, proxyNetwork, offlineNetwork]) {
     assert.deepEqual(await sandbox.run(env, { ...run, network }), {
       exitCode: 0,
       stdout: 'input',
@@ -70,11 +83,42 @@ test('runs share the same mounts and environment across network modes', async (t
   const [offline, egress, offlineAgain] = launches;
   assert.ok(offline && egress);
   assert.deepEqual(offline, offlineAgain);
-  assert.ok(egress.includes('--share-net'));
-  assert.deepEqual(
-    egress.filter((arg) => arg !== '--share-net'),
-    offline,
-  );
+  for (const args of launches) {
+    assert.ok(args.includes('--unshare-net'));
+    assert.ok(!args.includes('--share-net'));
+  }
+  const extra = egress.indexOf(proxyNetwork.socketPath) - 1;
+  assert.deepEqual(egress.slice(0, extra), offline.slice(0, -2));
+  const url = 'http://127.0.0.1:3128';
+  assert.deepEqual(egress.slice(extra), [
+    '--ro-bind',
+    proxyNetwork.socketPath,
+    '/run/tsugimori-egress.sock',
+    '--setenv',
+    'HTTP_PROXY',
+    url,
+    '--setenv',
+    'HTTPS_PROXY',
+    url,
+    '--setenv',
+    'http_proxy',
+    url,
+    '--setenv',
+    'https_proxy',
+    url,
+    '--setenv',
+    'ALL_PROXY',
+    url,
+    '--setenv',
+    'NO_PROXY',
+    '',
+    '--',
+    '/run/bin/node',
+    '/run/tsugimori-worker.ts',
+    'proxy',
+    '3128',
+    'cat',
+  ]);
   assert.ok(!egress.includes('/etc/hosts'));
   const mask = egress.indexOf('/workspace/private');
   assert.deepEqual(egress.slice(mask - 2, mask + 1), [
@@ -85,13 +129,16 @@ test('runs share the same mounts and environment across network modes', async (t
   assert.equal(egress[egress.indexOf('--chdir') + 1], '/workspace/subdir');
   await sandbox.stop(env);
   assert.equal(
-    (await sandbox.run(env, { ...run, network: 'none' })).exitCode,
+    (await sandbox.run(env, { ...run, network: { mode: 'none' } })).exitCode,
     0,
   );
   await sandbox.discard(env);
-  await assert.rejects(sandbox.run(env, { ...run, network: 'none' }), {
-    name: 'AbortError',
-  });
+  await assert.rejects(
+    sandbox.run(env, { ...run, network: { mode: 'none' } }),
+    {
+      name: 'AbortError',
+    },
+  );
 });
 
 test('sandbox binds the config directory read-only before files exist and across atomic replacements', async (t) => {
@@ -119,7 +166,8 @@ test('sandbox binds the config directory read-only before files exist and across
   t.after(() => sandbox.discard(env));
   await assert.rejects(stat(config), { code: 'ENOENT' });
   assert.equal(
-    (await sandbox.run(env, { argv: ['true'], network: 'none' })).exitCode,
+    (await sandbox.run(env, { argv: ['true'], network: { mode: 'none' } }))
+      .exitCode,
     0,
   );
   const dir = await stat(config);
@@ -131,7 +179,8 @@ test('sandbox binds the config directory read-only before files exist and across
   assert.notEqual((await stat(file)).ino, original.ino);
   assert.equal((await stat(config)).ino, dir.ino);
   assert.equal(
-    (await sandbox.run(env, { argv: ['true'], network: 'none' })).exitCode,
+    (await sandbox.run(env, { argv: ['true'], network: { mode: 'none' } }))
+      .exitCode,
     0,
   );
   for (const args of launches) {
@@ -173,6 +222,63 @@ test('sandbox binds the config directory read-only before files exist and across
   assert.equal(launches.length, 2);
   assert.equal(await readFile(file, 'utf8'), 'updated');
 });
+
+test(
+  'bubblewrap bridges HTTP to the mounted proxy in its isolated namespace',
+  { timeout: 15_000 },
+  async (t) => {
+    const probe = spawnSync('bwrap', [
+      ...namespaceArgs,
+      '--ro-bind',
+      '/',
+      '/',
+      '--',
+      '/bin/true',
+    ]);
+    if (probe.status !== 0) {
+      t.skip('bubblewrap with user namespaces is unavailable');
+      return;
+    }
+    const directory = await realpath(
+      await mkdtemp(join(tmpdir(), 'tsugimori-exec-proxy-')),
+    );
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const socketPath = join(directory, 'egress.sock');
+    const proxy = createServer((req, res) => res.end(req.url));
+    proxy.listen(socketPath);
+    t.after(() => void proxy.close());
+    await once(proxy, 'listening');
+    const direct = createServer((_req, res) => res.end('unexpected'));
+    direct.listen(0, '127.0.0.1');
+    t.after(() => void direct.close());
+    await once(direct, 'listening');
+    const address = direct.address();
+    assert.ok(address && typeof address !== 'string');
+    const workdir = join(directory, 'chat');
+    await mkdir(workdir);
+    const sandbox = new LocalSandbox();
+    const env = await sandbox.prepare(
+      { workdir, writable: [workdir], denyRead: [] },
+      t.signal,
+    );
+    t.after(() => sandbox.discard(env));
+    const script = `
+    const http = require('node:http');
+    http.get(new URL(process.env.HTTP_PROXY), { path: 'http://example.test/asset' }, (response) => {
+      response.pipe(process.stdout);
+    });
+    http.get('http://127.0.0.1:${address.port}', () => { process.exitCode = 1; })
+      .on('error', (error) => { if (error.code !== 'ECONNREFUSED') process.exitCode = 1; });
+  `;
+    assert.deepEqual(
+      await sandbox.run(env, {
+        argv: ['/run/bin/node', '-e', script],
+        network: { mode: 'proxy', domains: ['example.test'], socketPath },
+      }),
+      { exitCode: 0, stdout: 'http://example.test/asset', stderr: '' },
+    );
+  },
+);
 
 test(
   'a running bubblewrap sandbox sees config replaced by the owner and still cannot write it',
@@ -224,7 +330,7 @@ test(
     if mv -f staged "$file"; then exit 1; fi
   `,
       ],
-      network: 'none',
+      network: { mode: 'none' },
       signal: t.signal,
       timeoutMs: 10_000,
     });
@@ -262,13 +368,16 @@ test('the bubblewrap probe and command both explicitly unshare the user namespac
     },
     workspace: workdir,
   });
-  assert.deepEqual(probes[1]?.slice(0, 4), ['bwrap', ...namespaceArgs]);
+  assert.deepEqual(probes[1]?.slice(0, namespaceArgs.length + 1), [
+    'bwrap',
+    ...namespaceArgs,
+  ]);
 
   const sandbox = new LocalSandbox({
     platform: 'linux',
     spawn(command, args) {
       assert.equal(command, 'bwrap');
-      assert.deepEqual(args?.slice(0, 3), namespaceArgs);
+      assert.deepEqual(args.slice(0, namespaceArgs.length), namespaceArgs);
       return spawn(process.execPath, ['-e', ''], { stdio: 'pipe' });
     },
   });
@@ -282,7 +391,8 @@ test('the bubblewrap probe and command both explicitly unshare the user namespac
   );
   t.after(() => sandbox.discard(env));
   assert.equal(
-    (await sandbox.run(env, { argv: ['true'], network: 'none' })).exitCode,
+    (await sandbox.run(env, { argv: ['true'], network: { mode: 'none' } }))
+      .exitCode,
     0,
   );
 });
@@ -320,18 +430,18 @@ test('reference mounts use only the canonical workspace directory and refuse esc
   );
   t.after(() => sandbox.discard(env));
 
-  await sandbox.run(env, { argv: ['true'], network: 'none' });
+  await sandbox.run(env, { argv: ['true'], network: { mode: 'none' } });
   assert.ok(!launches[0]?.includes('/references'));
 
   await symlink(outside, references);
   await assert.rejects(
-    sandbox.run(env, { argv: ['true'], network: 'none' }),
+    sandbox.run(env, { argv: ['true'], network: { mode: 'none' } }),
     /references directory must be local/,
   );
   await rm(references);
   await mkdir(references);
 
-  await sandbox.run(env, { argv: ['true'], network: 'none' });
+  await sandbox.run(env, { argv: ['true'], network: { mode: 'none' } });
   const args = launches[1]!;
   const target = args.indexOf('/references');
   assert.ok(target >= 2);
@@ -345,7 +455,7 @@ test('reference mounts use only the canonical workspace directory and refuse esc
   await mkdir(join(references, 'nested'));
   await symlink(outside, join(references, 'nested', 'escape'));
   await assert.rejects(
-    sandbox.run(env, { argv: ['true'], network: 'none' }),
+    sandbox.run(env, { argv: ['true'], network: { mode: 'none' } }),
     /reference links must stay inside/,
   );
   assert.equal(launches.length, 2);
@@ -402,13 +512,13 @@ test('bubblewrap shares read-only references between chats and masks denied file
 
     const contents = await sandbox.run(env, {
       argv: ['/bin/cat', '/references/index.tsv'],
-      network: 'none',
+      network: { mode: 'none' },
     });
     assert.equal(contents.exitCode, 0);
     assert.equal(contents.stdout, captions);
     const write = await sandbox.run(env, {
       argv: ['/bin/sh', '-c', 'printf changed > /references/captions.tsv'],
-      network: 'none',
+      network: { mode: 'none' },
     });
     assert.notEqual(write.exitCode, 0);
     const masked = await sandbox.run(env, {
@@ -417,7 +527,7 @@ test('bubblewrap shares read-only references between chats and masks denied file
         '/references/hidden.tsv',
         '/references/hidden-link.tsv',
       ],
-      network: 'none',
+      network: { mode: 'none' },
     });
     assert.equal(masked.stdout, '');
     const inaccessible = await sandbox.run(env, {
@@ -433,7 +543,7 @@ test('bubblewrap shares read-only references between chats and masks denied file
         '/references/data/internal',
         rootFile,
       ],
-      network: 'none',
+      network: { mode: 'none' },
     });
     assert.equal(inaccessible.exitCode, 0);
   }
@@ -464,7 +574,7 @@ test('execution fails closed when bubblewrap is unavailable and cannot expose an
   await assert.rejects(env.exposePort(8787), /no running service/);
   await assert.rejects(env.readFile('../other-chat'), /outside/);
   await assert.rejects(
-    sandbox.run(env, { argv: ['true'], network: 'none' }),
+    sandbox.run(env, { argv: ['true'], network: { mode: 'none' } }),
     /bubblewrap.*required/,
   );
 });
@@ -496,13 +606,13 @@ test(
     t.after(() => sandbox.discard(env));
     await sandbox.run(env, {
       argv: ['serve'],
-      network: 'none',
+      network: { mode: 'none' },
       backgroundPort: 8000,
       taskId: 'previous',
     });
     await sandbox.run(env, {
       argv: ['serve'],
-      network: 'none',
+      network: { mode: 'none' },
       backgroundPort: 8001,
       taskId: 'active',
     });
@@ -544,7 +654,10 @@ test('a missing command is reported as not found instead of a sandbox failure', 
   );
   t.after(() => sandbox.discard(env));
   await assert.rejects(
-    sandbox.run(env, { argv: ['tsugimori-no-such-command'], network: 'none' }),
+    sandbox.run(env, {
+      argv: ['tsugimori-no-such-command'],
+      network: { mode: 'none' },
+    }),
     /Command not found in the chat sandbox: tsugimori-no-such-command/,
   );
 });

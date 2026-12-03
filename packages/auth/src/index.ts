@@ -36,7 +36,9 @@ function digest(code: string) {
   return createHash('sha256').update(code).digest('hex');
 }
 
-function replyDecision(text: string): ApprovalDecision | undefined {
+type ApprovalChoice = ApprovalDecision | 'chat' | 'all';
+
+function replyDecision(text: string): ApprovalChoice | undefined {
   switch (text.trim().toLowerCase()) {
     case 'yes':
     case 'ok':
@@ -56,14 +58,20 @@ function replyDecision(text: string): ApprovalDecision | undefined {
     case '不':
     case '拒絕':
       return 'deny';
+    case 'this chat':
+    case '此聊天室':
+      return 'chat';
+    case 'all chats':
+    case '所有聊天室':
+      return 'all';
   }
 }
 
 export function approvalCallbackId(
   approvalId: string,
-  decision: ApprovalDecision,
+  decision: ApprovalChoice,
 ) {
-  return `approval:${decision === 'approve' ? 'once' : 'deny'}:${approvalId}`;
+  return `approval:${decision === 'approve' ? 'once' : decision}:${approvalId}`;
 }
 
 function matchesResource(scope: StoredGrant['scope'], resource: ResourceRef) {
@@ -199,23 +207,26 @@ export class Auth {
     canOperate?: (approval: ApprovalRecord) => boolean | string,
     canApprove?: (approval: ApprovalRecord) => boolean,
     /** Override who may approve or deny this card, or use normal authority. */
-    canDecide?: (approval: ApprovalRecord) => boolean | undefined,
+    canDecide?: (
+      approval: ApprovalRecord,
+      choice: ApprovalChoice,
+    ) => boolean | undefined,
   ) {
     let approval: ApprovalRecord | undefined;
-    let decision: ApprovalDecision | undefined;
+    let choice: ApprovalChoice | undefined;
     if ('callbackId' in input) {
       const [, action, approvalId] =
-        /^approval:(once|deny):([\w-]+)$/.exec(input.callbackId) ?? [];
-      if (!approvalId) return;
-      decision = action === 'once' ? 'approve' : 'deny';
+        /^approval:(once|chat|all|deny):([\w-]+)$/.exec(input.callbackId) ?? [];
+      if (!approvalId || !action) return;
+      choice = action === 'once' ? 'approve' : (action as ApprovalChoice);
       approval = this.#store.getApproval(approvalId);
       if (approval?.promptMessageId !== input.messageId) return;
     } else if (input.replyTo) {
-      decision = replyDecision(input.text);
+      choice = replyDecision(input.text);
       approval = this.#store.findApprovalByPrompt(input, input.replyTo);
     }
     if (
-      !decision ||
+      !choice ||
       approval?.adapterId !== input.adapterId ||
       approval.chatId !== input.chatId
     )
@@ -223,7 +234,9 @@ export class Auth {
 
     const owner = this.isOwner(input);
     const operatorAuthority = !owner && approval.approverId !== input.userId;
-    const authority = canDecide?.(approval);
+    const authority = canDecide?.(approval, choice);
+    const standing = choice === 'chat' || choice === 'all' ? choice : undefined;
+    if (standing && authority === undefined) return;
     if (authority === false) {
       if (
         approval.status === 'pending' &&
@@ -246,7 +259,8 @@ export class Auth {
       return { id: approval.id, decision: 'expired' as const };
     if (approval.status !== 'pending') return;
 
-    const approved = decision === 'approve';
+    const approved = choice !== 'deny';
+    const decision: ApprovalDecision = approved ? 'approve' : 'deny';
     if (approved && canApprove?.(approval) === false) return;
     const grant: StoredGrant | undefined =
       approved && !operatorAuthority
@@ -294,6 +308,7 @@ export class Auth {
         id: approval.id,
         approved,
         decision,
+        ...(standing && { standing }),
         ...(operatorAuthority && { operatorAuthority }),
         ...(failureReason && { failureReason }),
         ...changed,

@@ -20,7 +20,7 @@ import {
 import { basename, isAbsolute, relative, sep } from 'node:path';
 
 import { chatDirectory } from './content-write.ts';
-import { sandboxApprovalOptions, sandboxReview } from './executions.ts';
+import { sandboxReview } from './executions.ts';
 import { conversationId } from './outbound.ts';
 import { systemMessages } from './system-messages.ts';
 
@@ -229,17 +229,17 @@ export function approvalButtons(
   const { buttons } = approvalMessages(locale);
   const labels = systemMessages(locale).sandbox.options;
   const options = review
-    ? sandboxApprovalOptions(review.capabilities)
+    ? (['once', 'chat', 'all', 'deny'] as const)
     : (['once', 'deny'] as const);
-  return options.flatMap((option) => {
-    if (option === 'chat' || option === 'all') return [];
+  return options.map((option) => {
     const decision = option === 'once' ? 'approve' : 'deny';
-    return [
-      {
-        id: approvalCallbackId(approval.id, decision),
-        label: review ? labels[option] : buttons[decision],
-      },
-    ];
+    return {
+      id: approvalCallbackId(
+        approval.id,
+        option === 'once' ? 'approve' : option,
+      ),
+      label: review ? labels[option] : buttons[decision],
+    };
   });
 }
 
@@ -251,15 +251,11 @@ export function sandboxApprovalPrompt(
   const m = systemMessages(locale).sandbox;
   const separator = approvalMessages(locale).separator;
   const argv = JSON.stringify(review.args.cmd);
-  const future = sandboxApprovalOptions(review.capabilities)
-    .filter((option) => option === 'chat' || option === 'all')
-    .map((option) => m.options[option]);
   const prefix = [
     m.title,
     m.reason + separator + review.args.reason,
-    ...(future.length
-      ? [m.future(future.join(approvalMessages(locale).names))]
-      : []),
+    m.domains + separator + review.args.domains.join(', '),
+    m.newDomains + separator + review.newDomains.join(', '),
     ...(useButtons ? [] : [m.reply]),
     m.argv + separator.trimEnd(),
     '',

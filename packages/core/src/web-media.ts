@@ -33,13 +33,10 @@ import type { BrowseTask } from './web-browse.ts';
 import type { MediaFrameLayout, MediaFrameOptions } from './web-media-files.ts';
 
 import { untilAborted } from './abort.ts';
-import {
-  browserSiteFor,
-  matchesBrowserDomain,
-  startBrowserProxy,
-} from './browser-network.ts';
+import { browserSiteFor, matchesBrowserDomain } from './browser-network.ts';
 import { safeExtension } from './download-file.ts';
 import { findFfmpeg } from './media.ts';
+import { startBrowserProxy } from './public-egress-proxy.ts';
 import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
 import { browserRedactor } from './web-browse.ts';
 import { browserMediaExtractor } from './web-media-browser.ts';

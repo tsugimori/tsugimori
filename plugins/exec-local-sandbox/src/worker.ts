@@ -1,7 +1,10 @@
+import type { Socket } from 'node:net';
+
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { stdin, stdout } from 'node:process';
 import { pipeline } from 'node:stream/promises';
@@ -9,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const workspace = '/workspace';
 const control = '/run/tsugimori-control.sock';
+const proxySocket = '/run/tsugimori-egress.sock';
 
 async function readOrWrite(mode: string, path: string) {
   const target = resolve(workspace, path);
@@ -80,12 +84,41 @@ async function expose(port: number, command: string, args: string[]) {
   stdout.write('ready\n');
 }
 
+async function runWithProxy(port: number, command: string, args: string[]) {
+  const clients = new Set<Socket>();
+  const server = createServer((client) => {
+    clients.add(client);
+    const upstream = connect(proxySocket);
+    client.on('error', () => client.destroy());
+    upstream.on('error', () => upstream.destroy());
+    client.once('close', () => {
+      clients.delete(client);
+      upstream.destroy();
+    });
+    upstream.once('close', () => client.destroy());
+    client.pipe(upstream).pipe(client);
+  });
+  try {
+    // Bubblewrap brings up loopback when it creates the network namespace.
+    server.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+    const child = spawn(command, args, { stdio: 'inherit' });
+    const [code] = (await once(child, 'exit')) as [number | null];
+    process.exitCode = code ?? 1;
+  } finally {
+    server.close();
+    for (const client of clients) client.destroy();
+  }
+}
+
 const [action, value, command, ...args] = process.argv.slice(2);
 try {
   if ((action === 'read' || action === 'write') && value)
     await readOrWrite(action, value);
   else if (action === 'serve' && value && command)
     await expose(Number(value), command, args);
+  else if (action === 'proxy' && value && command)
+    await runWithProxy(Number(value), command, args);
   else throw new Error('Invalid sandbox worker arguments');
 } catch {
   process.stderr.write('Sandbox operation failed\n');

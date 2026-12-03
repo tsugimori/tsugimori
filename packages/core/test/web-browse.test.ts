@@ -13,7 +13,6 @@ import { chromium, errors } from 'playwright-core';
 import type { Logger } from '../src/index.ts';
 
 import { BrowserDownloads } from '../src/browser-downloads.ts';
-import { startBrowserProxy } from '../src/browser-network.ts';
 import {
   browserPostTarget,
   extractEmbeddedXPosts,
@@ -25,6 +24,7 @@ import {
   TaskBrowserSession,
 } from '../src/browser-session.ts';
 import { Gateway } from '../src/index.ts';
+import { startBrowserProxy } from '../src/public-egress-proxy.ts';
 import { resolvePublicWebAddresses } from '../src/public-web.ts';
 import {
   browseWebPage,

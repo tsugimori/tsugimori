@@ -1171,7 +1171,7 @@ test('runtime isolates agent and execution failures and keeps owner-visible chat
             packages: false,
             persistent: false,
             fork: false,
-            network: 'per-run',
+            network: 'proxy',
             remote: false,
           }),
           async prepare() {

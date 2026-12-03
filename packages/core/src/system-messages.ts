@@ -233,15 +233,19 @@ const messages = {
       title: 'Run this command with network access?',
       argv: 'Command (argv)',
       reason: 'Reason',
+      domains: 'Requested domains',
+      newDomains: 'Domains without standing approval',
       options: {
         once: 'This time only',
         chat: 'This chat',
         all: 'All chats',
         deny: 'Deny',
       },
-      future: (options: string) => `Options for a future release: ${options}`,
-      reply: 'Reply directly to this message with “yes” or “no”.',
+      reply: 'Reply directly with “yes”, “this chat”, “all chats”, or “no”.',
       approved: 'Approved for this run.',
+      granted: (scope: 'chat' | 'all') =>
+        `Approved for this run and saved for ${scope === 'chat' ? 'this chat' : 'all chats'}.`,
+      grantFailed: 'Could not save the standing domain approval.',
       denied: 'Denied. You can reply to this message to explain why.',
       expired: 'Expired and denied.',
       ownerRequired: 'This option requires owner approval.',
@@ -250,13 +254,26 @@ const messages = {
       disabled: 'No sandbox backend is enabled.',
       pending: 'Pending network requests',
       empty: 'No pending requests in this chat.',
+      standing: 'Standing egress domains',
+      chatDomains: (domains: string) => `This chat: ${domains}`,
+      globalDomains: (domains: string) => `All chats: ${domains}`,
+      noDomains: 'none',
+      removeUsage:
+        'Use /sandbox remove <domain> or /sandbox remove --global <domain>.',
+      removedDomain: (domain: string) =>
+        `Removed standing approval for ${domain}.`,
+      missingDomain: (domain: string) =>
+        `No standing approval for ${domain} in that scope.`,
+      deniedHosts: (hosts: string) =>
+        `Proxy denied ${hosts}. Use exec.request with those domains if needed.`,
       request: (
         argv: string,
         reason: string,
+        domains: string,
         requester: string,
         seconds: number,
       ) =>
-        `Command (argv): ${argv}\nReason: ${reason}\nRequested by: ${requester}\nAge: ${seconds} s`,
+        `Command (argv): ${argv}\nReason: ${reason}\nRequested domains: ${domains}\nRequested by: ${requester}\nAge: ${seconds} s`,
       backend: (id: string, capabilities: SandboxCapabilities) => {
         const { packages, persistent, fork, network, remote, cost } =
           capabilities;
@@ -266,7 +283,7 @@ const messages = {
           `Packages: ${yesNo(packages)}`,
           `Persistent: ${yesNo(persistent)}`,
           `Fork: ${yesNo(fork)}`,
-          `Network: ${network === 'per-run' ? 'per run' : 'per environment'}`,
+          `Network: ${network === 'proxy' ? 'per-run domain proxy' : 'none'}`,
           `Remote: ${yesNo(remote)}`,
           `Cost: ${cost ? `${cost.amount} ${cost.currency} / ${cost.unit}` : 'none'}`,
         ].join('\n');
@@ -581,15 +598,19 @@ const messages = {
       title: '要用網路執行這個指令嗎？',
       argv: '指令（argv）',
       reason: '原因',
+      domains: '請求的網域',
+      newDomains: '尚未取得長期核准的網域',
       options: {
         once: '這次就好',
         chat: '此聊天室',
         all: '所有聊天室',
         deny: '拒絕',
       },
-      future: (options: string) => `未來版本的選項：${options}`,
-      reply: '請直接回覆這則訊息，輸入「yes」或「no」。',
+      reply: '請直接回覆「yes」、「此聊天室」、「所有聊天室」或「no」。',
       approved: '已核准這次執行。',
+      granted: (scope: 'chat' | 'all') =>
+        `已核准這次執行，並為${scope === 'chat' ? '此聊天室' : '所有聊天室'}儲存網域。`,
+      grantFailed: '無法儲存長期網域核准。',
       denied: '已拒絕。可以回覆這則訊息說明原因。',
       expired: '已逾時，視同拒絕。',
       ownerRequired: '這個選項需要擁有者核准。',
@@ -598,13 +619,24 @@ const messages = {
       disabled: '目前沒有啟用的沙箱後端。',
       pending: '等待核准的網路執行請求',
       empty: '此聊天室沒有待核准的請求。',
+      standing: '長期核准的網域',
+      chatDomains: (domains: string) => `此聊天室：${domains}`,
+      globalDomains: (domains: string) => `所有聊天室：${domains}`,
+      noDomains: '無',
+      removeUsage:
+        '請使用 /sandbox remove <網域> 或 /sandbox remove --global <網域>。',
+      removedDomain: (domain: string) => `已移除 ${domain} 的長期核准。`,
+      missingDomain: (domain: string) => `這個範圍沒有 ${domain} 的長期核准。`,
+      deniedHosts: (hosts: string) =>
+        `代理伺服器已拒絕 ${hosts}。如有需要，請在 exec.request 中加入這些網域。`,
       request: (
         argv: string,
         reason: string,
+        domains: string,
         requester: string,
         seconds: number,
       ) =>
-        `指令（argv）：${argv}\n原因：${reason}\n請求者：${requester}\n已等待：${seconds} 秒`,
+        `指令（argv）：${argv}\n原因：${reason}\n請求的網域：${domains}\n請求者：${requester}\n已等待：${seconds} 秒`,
       backend: (id: string, capabilities: SandboxCapabilities) => {
         const { packages, persistent, fork, network, remote, cost } =
           capabilities;
@@ -614,7 +646,7 @@ const messages = {
           `支援套件：${yesNo(packages)}`,
           `保留環境：${yesNo(persistent)}`,
           `可複製環境：${yesNo(fork)}`,
-          `網路：${network === 'per-run' ? '每次執行設定' : '依環境設定'}`,
+          `網路：${network === 'proxy' ? '每次執行的網域代理伺服器' : '無'}`,
           `遠端後端：${yesNo(remote)}`,
           `費用：${cost ? `${cost.amount} ${cost.currency} / ${cost.unit}` : '無'}`,
         ].join('\n');

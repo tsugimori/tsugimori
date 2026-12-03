@@ -45,7 +45,6 @@ import {
   browserSiteFor,
   routeBrowserRead,
   routeBrowserSocket,
-  startBrowserProxy,
   withBrowserRouteFailures,
 } from './browser-network.ts';
 import {
@@ -69,6 +68,7 @@ import {
   BrowserOwnerBusy,
   CurrentBrowserTabUnavailable,
 } from './persistent-browser.ts';
+import { startBrowserProxy } from './public-egress-proxy.ts';
 import { parsePublicWebUrl, resolvePublicWebAddresses } from './public-web.ts';
 import {
   escapeRegExp,

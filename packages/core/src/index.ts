@@ -196,6 +196,7 @@ type LinkedApproval = Exclude<
   live: boolean;
   reaction?: Promise<boolean>;
   record: ApprovalRecord;
+  sandboxGrant?: 'chat' | 'all' | 'failed';
 };
 
 type CommandSend = (
@@ -520,6 +521,7 @@ export class Gateway {
       invalidateSession: (chat) => this.#tasks.invalidateSession(chat),
       recordWorkspace: () => !this.#runtime.disabled('workspace.record'),
       workdir: (chat) => context.workdir(chat),
+      workspace,
     });
     this.#stickers = new StickerIndex({
       scope,
@@ -671,6 +673,7 @@ export class Gateway {
       },
       persistentBrowser: () => this.#persistentBrowser,
       runtime: this.#runtime,
+      sandboxEgress: this.#execution.egress,
       stickers: this.#stickers,
       stopExec: (chat, taskId, taskOnly) =>
         this.#execution.stopTask(chat, taskId, taskOnly),
@@ -1945,6 +1948,8 @@ export class Gateway {
             result &&
             'record' in result &&
             result.record.action === sandboxRequestAction,
+          sandboxGrant:
+            result && 'record' in result ? result.sandboxGrant : undefined,
           threadId: event.threadId,
         },
       );
@@ -2193,6 +2198,7 @@ export class Gateway {
             },
             {
               sandbox: result.record.action === sandboxRequestAction,
+              sandboxGrant: result.sandboxGrant,
               threadId: event.threadId,
             },
           );
@@ -2659,7 +2665,10 @@ export class Gateway {
           (approval) => this.#operatorCanApprove(input, approval),
           (approval) => {
             if (approval.action === sandboxRequestAction)
-              return this.#tasks.hasLiveApproval(approval.id);
+              return Boolean(
+                sandboxReview(approval) &&
+                this.#tasks.hasLiveApproval(approval.id),
+              );
             if (approval.action === workspaceEditAction)
               return this.#canApplyWorkspaceEdit(approval);
             return (
@@ -2674,11 +2683,12 @@ export class Gateway {
               )
             );
           },
-          (approval) => {
+          (approval, choice) => {
             if (approval.action !== sandboxRequestAction) return;
             if (botMessage || input.userId === adapter.botIdentity?.id)
               return false;
             if (this.#auth.isOwner(input)) return true;
+            if (choice === 'all') return false;
             const review = sandboxReview(approval);
             return Boolean(
               review &&
@@ -2695,6 +2705,15 @@ export class Gateway {
     if (!record) return;
     const source = store.getTask(record.taskId);
     const call = record.continuation;
+    let sandboxGrant: LinkedApproval['sandboxGrant'] = result.standing;
+    if (sandboxGrant) {
+      try {
+        const review = sandboxReview(record)!;
+        this.#execution.egress.grant(record, sandboxGrant, review.args.domains);
+      } catch {
+        sandboxGrant = 'failed';
+      }
+    }
     const operator = 'operatorAuthority' in result && result.operatorAuthority;
     if (operator)
       this.#trace.record(
@@ -2726,7 +2745,9 @@ export class Gateway {
         ? this.#outbound.reactToApproval(
             adapter,
             source,
-            result.approved ? 'approved' : 'denied',
+            result.approved && sandboxGrant !== 'failed'
+              ? 'approved'
+              : 'denied',
           )
         : undefined;
     const live = this.#tasks.resolveApproval(result.id, {
@@ -2734,8 +2755,9 @@ export class Gateway {
       contentOutcome,
       decidedBy: record.decidedBy ?? undefined,
       reaction,
+      sandboxGrantFailed: sandboxGrant === 'failed',
     });
-    return { ...result, live, contentOutcome, reaction, record };
+    return { ...result, live, contentOutcome, reaction, record, sandboxGrant };
   }
 
   #canApplyWorkspaceEdit(record: ApprovalRecord) {
@@ -2997,22 +3019,28 @@ export class Gateway {
       edit = true,
       ownerRequired = false,
       sandbox = false,
+      sandboxGrant,
       threadId,
     }: {
       edit?: boolean;
       ownerRequired?: boolean;
       sandbox?: boolean;
+      sandboxGrant?: LinkedApproval['sandboxGrant'];
       threadId?: string;
     } = {},
   ) {
     const { locale } = this.#runtime.config;
     const m = systemMessages(locale).sandbox;
     const decisionText =
-      sandbox && feedback.decision
-        ? { approve: m.approved, deny: m.denied, expired: m.expired }[
-            feedback.decision
-          ]
-        : undefined;
+      sandboxGrant === 'failed'
+        ? m.grantFailed
+        : sandboxGrant
+          ? m.granted(sandboxGrant)
+          : sandbox && feedback.decision
+            ? { approve: m.approved, deny: m.denied, expired: m.expired }[
+                feedback.decision
+              ]
+            : undefined;
     if (!adapter.respondToApproval) {
       const text = ownerRequired ? m.ownerRequired : decisionText;
       if (text)
@@ -4299,17 +4327,29 @@ export class Gateway {
         });
         break;
       }
-      case 'sandbox':
+      case 'sandbox': {
+        if (!isCurrentAuthorized()) return;
+        const text = args
+          ? isCurrentOwner()
+            ? this.#execution.removeDomain(chat, args, locale)
+            : m.sandbox.ownerRequired
+          : [
+              this.#execution.status(chat, locale),
+              ...(isCurrentOwner()
+                ? [this.#execution.standingDomains(chat, locale)]
+                : []),
+            ].join('\n\n');
         if (finish) await finish(selectedCommand);
         await this.#outbound.send(
           adapter,
           {
-            ...reply(message, this.#execution.status(chat, locale)),
+            ...reply(message, text),
             parseTextMentions: false,
           },
           { incognitoThreadId },
         );
         break;
+      }
     }
   }
 }

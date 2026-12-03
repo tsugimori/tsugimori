@@ -3,7 +3,6 @@ import type {
   AgentInstanceConfig,
   ChatRef,
   SandboxBackend,
-  SandboxCapabilities,
   SandboxEnvironment,
   SandboxSpec,
   ToolContext,
@@ -25,11 +24,19 @@ import {
   webhookHomes,
 } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { permissionsFilename } from './operators.ts';
+import { startSandboxProxy } from './public-egress-proxy.ts';
+import {
+  coversSandboxDomain,
+  normalizeSandboxDomain,
+  sandboxDomains,
+  SandboxEgress,
+  sandboxEgressFilename,
+} from './sandbox-egress.ts';
 import { systemMessages } from './system-messages.ts';
 import { writeWorkspaceSettings } from './workspace-files.ts';
 
@@ -50,6 +57,7 @@ export const sandboxApprovalTtlMs = 120_000;
 
 export interface SandboxRequest {
   cmd: string[];
+  domains: string[];
   reason: string;
   timeoutMs?: number;
 }
@@ -59,20 +67,15 @@ export function sandboxReview({ action, continuation }: ApprovalRecord) {
     action === sandboxRequestAction &&
     continuation?.kind === 'tool' &&
     continuation.name === action &&
-    continuation.sandbox
+    continuation.sandbox &&
+    Array.isArray(
+      (continuation.args as Partial<SandboxRequest> | null)?.domains,
+    )
   )
     return {
       ...continuation.sandbox,
       args: continuation.args as SandboxRequest,
     };
-}
-
-export function sandboxApprovalOptions({ packages }: SandboxCapabilities) {
-  return [
-    'once',
-    ...(packages ? (['chat', 'all'] as const) : []),
-    'deny',
-  ] as const;
 }
 
 export function sandboxDeniedResult(locale: Config['locale']) {
@@ -102,6 +105,7 @@ export function sandboxSpec(
       join(workspace, '.env'),
       join(workspace, chatMemoryDirectory),
       join(workspace, permissionsFilename),
+      join(workspace, sandboxEgressFilename),
       join(workspace, 'data', '.remove'),
       join(workspace, 'data', 'backups'),
       join(workspace, 'agents'),
@@ -138,6 +142,7 @@ interface Dependencies {
   scope(workdir: string): SandboxSpec;
   store: Store;
   workdir(chat: ChatRef): Promise<string>;
+  workspace: string;
 }
 
 type EnvironmentEntry = {
@@ -149,12 +154,14 @@ type EnvironmentEntry = {
 };
 
 export class Executions {
+  readonly egress: SandboxEgress;
   readonly #deps: Dependencies;
   readonly #environments = new Map<string, EnvironmentEntry>();
   #closed = false;
 
   constructor(deps: Dependencies) {
     this.#deps = deps;
+    this.egress = new SandboxEgress(deps.workspace);
   }
 
   get enabled() {
@@ -184,7 +191,7 @@ export class Executions {
           (record.expiresAt ?? 0) <= now
         )
           return [];
-        const { cmd, reason } = review.args;
+        const { cmd, reason, domains } = review.args;
         const name = this.#deps.store.getUserDisplay({
           ...chat,
           userId: record.requester,
@@ -196,7 +203,15 @@ export class Executions {
           0,
           Math.floor((now - (record.requestedAt ?? now)) / 1000),
         );
-        return [m.request(JSON.stringify(cmd), reason, requester, seconds)];
+        return [
+          m.request(
+            JSON.stringify(cmd),
+            reason,
+            domains.join(', '),
+            requester,
+            seconds,
+          ),
+        ];
       });
     return [
       backend ? m.backend(backend.id, backend.capabilities()) : m.disabled,
@@ -204,6 +219,27 @@ export class Executions {
       m.pending,
       pending.join('\n\n') || m.empty,
     ].join('\n\n');
+  }
+
+  standingDomains(chat: ChatRef, locale: Config['locale']) {
+    const m = systemMessages(locale).sandbox;
+    const { chat: local, global } = this.egress.domains(chat);
+    return [
+      m.standing,
+      m.chatDomains(local.join(', ') || m.noDomains),
+      m.globalDomains(global.join(', ') || m.noDomains),
+    ].join('\n');
+  }
+
+  removeDomain(chat: ChatRef, args: string, locale: Config['locale']) {
+    const m = systemMessages(locale).sandbox;
+    const match = /^remove\s+(?:(--global)\s+)?(\S+)$/.exec(args);
+    if (!match) return m.removeUsage;
+    const [, global, requested] = match;
+    const domain = normalizeSandboxDomain(requested!);
+    return this.egress.remove(chat, global ? 'all' : 'chat', domain)
+      ? m.removedDomain(domain)
+      : m.missingDomain(domain);
   }
 
   async #get(
@@ -378,7 +414,7 @@ export class Executions {
           const { backend, env } = await environment(task);
           return backend.run(env, {
             argv: cmd,
-            network: 'none',
+            network: { mode: 'none' },
             timeoutMs,
             backgroundPort,
             signal: task.signal,
@@ -389,34 +425,81 @@ export class Executions {
       {
         name: sandboxRequestAction,
         description:
-          'Ask for approval to run one command with network access in the chat sandbox. Supply the full argv and a reason of at most 300 characters.',
+          'Run one command in the chat sandbox through a proxy for the requested domains. Domains without standing approval require approval. Supply the full argv, a reason of at most 300 characters, and 1–20 hostnames or domain wildcards such as *.example.com.',
         schema: object(
           {
             cmd: command,
+            domains: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 20,
+              items: { type: 'string', minLength: 1, maxLength: 256 },
+            },
             reason: { type: 'string', maxLength: 300 },
             timeoutMs: timeout,
           },
-          ['cmd', 'reason'],
+          ['cmd', 'reason', 'domains'],
         ),
         permission: {
           action: sandboxRequestAction,
+          preflight: (args) => {
+            sandboxDomains((args as SandboxRequest).domains);
+            if (this.#deps.backend()?.capabilities().network !== 'proxy')
+              throw new ToolFailure(
+                'The sandbox backend does not support an egress proxy',
+              );
+            return undefined;
+          },
           resource: (_args, { chat }) => ({ type: 'chat', ...chat }),
         },
         run: async (args, task) => {
           if (!task.approvalCurrent?.())
             return sandboxDeniedResult(this.#deps.locale());
-          const { cmd, timeoutMs } = args as SandboxRequest;
+          const { cmd, timeoutMs, domains: requested } = args as SandboxRequest;
+          const domains = sandboxDomains(requested);
           const { backend, env } = await environment(task);
           task.signal.throwIfAborted();
           if (!task.approvalCurrent())
             return sandboxDeniedResult(this.#deps.locale());
-          return backend.run(env, {
-            argv: cmd,
-            network: 'egress',
-            timeoutMs,
-            signal: task.signal,
-            taskId: task.taskId,
-          });
+          if (backend.capabilities().network !== 'proxy')
+            throw new ToolFailure(
+              'The sandbox backend does not support an egress proxy',
+            );
+          const directory = await mkdtemp(join(tmpdir(), 'tsugimori-egress-'));
+          const socketPath = join(directory, 'proxy.sock');
+          const denied = new Set<string>();
+          let proxy: Awaited<ReturnType<typeof startSandboxProxy>> | undefined;
+          try {
+            proxy = await startSandboxProxy(task.signal, {
+              allows: (host) =>
+                domains.some((domain) => coversSandboxDomain(domain, host)),
+              deny: (host) => {
+                if (denied.size < 10) denied.add(host.replace(/\.$/u, ''));
+              },
+              socketPath,
+            });
+            task.signal.throwIfAborted();
+            if (!task.approvalCurrent())
+              return sandboxDeniedResult(this.#deps.locale());
+            const result = await backend.run(env, {
+              argv: cmd,
+              network: { mode: 'proxy', domains, socketPath },
+              timeoutMs,
+              signal: task.signal,
+              taskId: task.taskId,
+            });
+            return denied.size
+              ? {
+                  ...result,
+                  message: systemMessages(
+                    this.#deps.locale(),
+                  ).sandbox.deniedHosts([...denied].join(', ')),
+                }
+              : result;
+          } finally {
+            proxy?.close();
+            await rm(directory, { recursive: true, force: true });
+          }
         },
       },
       {

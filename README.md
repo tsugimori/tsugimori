@@ -330,6 +330,8 @@ Turning incognito off starts another fresh session and restores ordinary history
 
 `/status` uses the workspace locale and time zone. The header shows health, build information when available, and uptime. **This chat** shows the agent implementation and effective model, effort, and speed. When available, it adds context usage, session age, cached quota, last compaction and count, summary coverage, running or queued work, approvals, and schedules. **System** lists platform and agent states, the rich message setting for each Telegram instance, sandbox availability, and the count of failed environment checks. The card uses cached provider information and local state, and shows today's timestamps without a date.
 
+Sandbox commands run with an isolated network. To reach external hosts, use `exec.request` with the domains the command needs. The approval card lists those domains and lets authorized users approve them for one run or save standing approval. Owners can manage standing domains with `/sandbox`. [Local sandbox tools and limits](plugins/exec-local-sandbox/README.md#tools-and-limits)
+
 ### Delegated operators
 
 Use `/operator add [--global] [<target|all>] <items...>`, `/operator remove [--global] [<target|all>] [items...]`, and `/operator list`. The list shows the native user ID and, when known, the display name. Copy the ID or the `Name (ID)` label into an add or remove command. You can also paste a full list row after `/operator remove` to remove the listed grant items in the selected scope.

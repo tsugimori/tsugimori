@@ -17,9 +17,9 @@ import { BrowserEgress, trackBrowserSecret } from './browser-egress.ts';
 import {
   browserSiteFor,
   browserSiteForHostname,
-  startBrowserProxy,
   withBrowserRouteFailures,
 } from './browser-network.ts';
+import { startBrowserProxy } from './public-egress-proxy.ts';
 
 export function isInternalBrowserUrl(url: string) {
   return /^(?:chrome-extension|chrome|devtools):/iu.test(url);

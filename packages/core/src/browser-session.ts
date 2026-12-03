@@ -6,7 +6,7 @@ import { access } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 
 import { untilAborted } from './abort.ts';
-import { startBrowserProxy } from './browser-network.ts';
+import { startBrowserProxy } from './public-egress-proxy.ts';
 
 const maxBrowsers = 2;
 const browserLifetimeMs = 10 * 60_000;

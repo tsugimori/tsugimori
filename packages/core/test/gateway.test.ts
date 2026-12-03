@@ -53,9 +53,11 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
+import { text as streamText } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
@@ -2978,7 +2980,7 @@ test(
                   packages: false,
                   persistent: false,
                   fork: false,
-                  network: 'per-run',
+                  network: 'proxy',
                   remote: false,
                 }),
                 async prepare() {
@@ -4098,6 +4100,7 @@ async function sandboxFixture(
   t: TestContext,
   capabilities: Partial<SandboxCapabilities> = {},
   locale: Config['locale'] = 'en',
+  deniedHosts: readonly string[] = [],
 ) {
   const preparations: SandboxSpec[] = [];
   const runs: SandboxRun[] = [];
@@ -4109,13 +4112,64 @@ async function sandboxFixture(
     t,
     async function* (request) {
       const prompt = request.context.at(-1)?.content;
-      if (prompt === 'Network request') {
+      if (typeof prompt === 'string' && prompt.startsWith('Network request')) {
         const tool = request.tools.find(({ name }) => name === 'exec.request')!;
-        await assert.rejects(
-          tool.run({ cmd, reason: 'x'.repeat(301) }),
-          /Invalid tool arguments/,
-        );
-        results.push(await tool.run({ cmd, reason, timeoutMs: 1_234 }));
+        const domains = prompt
+          .slice('Network request'.length)
+          .trim()
+          .split(',')
+          .filter(Boolean);
+        if (prompt === 'Network request validation') {
+          await assert.rejects(
+            tool.run({ cmd, reason }),
+            /Invalid tool arguments/,
+          );
+          await assert.rejects(
+            tool.run({
+              cmd,
+              reason: 'x'.repeat(301),
+              domains: ['example.com'],
+            }),
+            /Invalid tool arguments/,
+          );
+          for (const domains of [[], Array(21).fill('example.com')])
+            await assert.rejects(
+              tool.run({ cmd, reason, domains }),
+              /Invalid tool arguments/,
+            );
+          for (const domain of [
+            '127.0.0.1',
+            '[::1]',
+            '0x7f.1',
+            '93.184.216.34',
+            'example.com:443',
+            'https://example.com',
+            'example.com/path',
+            'example.com?test',
+            'example.com@host.test',
+            '*',
+            '*.com',
+            'localhost',
+          ])
+            await assert.rejects(
+              tool.run({ cmd, reason, domains: [domain] }),
+              /Expected a hostname or a domain wildcard/,
+            );
+        } else if (capabilities.network === 'none') {
+          await assert.rejects(
+            tool.run({ cmd, reason, domains: ['example.com'] }),
+            /does not support an egress proxy/,
+          );
+        } else {
+          results.push(
+            await tool.run({
+              cmd,
+              reason,
+              domains: domains.length ? domains : ['example.com'],
+              timeoutMs: 1_234,
+            }),
+          );
+        }
       } else if (prompt === 'Offline command') {
         const tool = request.tools.find(({ name }) => name === 'exec.run')!;
         assert.match(tool.description, /without network access.*exec\.request/);
@@ -4138,7 +4192,7 @@ async function sandboxFixture(
                 packages: false,
                 persistent: false,
                 fork: false,
-                network: 'per-run',
+                network: 'proxy',
                 remote: false,
                 ...capabilities,
               }),
@@ -4157,6 +4211,18 @@ async function sandboxFixture(
               },
               async run(_env, options) {
                 runs.push(options);
+                if (options.network.mode === 'proxy') {
+                  for (const host of deniedHosts) {
+                    const socket = createConnection(options.network.socketPath);
+                    socket.write(
+                      `GET http://${host}/ HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`,
+                    );
+                    assert.match(
+                      await streamText(socket),
+                      /^HTTP\/1\.1 403 Forbidden/,
+                    );
+                  }
+                }
                 return { exitCode: 0, stdout: 'Fetched', stderr: '' };
               },
               async stop() {},
@@ -4168,9 +4234,21 @@ async function sandboxFixture(
       ],
     },
   );
-  const open = async (id: string, overrides?: Partial<InboundMessage>) => {
+  const request = (
+    id: string,
+    domains = '',
+    overrides?: Partial<InboundMessage>,
+  ) =>
+    f.platform.emit(
+      inbound(id, `Network request ${domains}`.trim(), overrides),
+    );
+  const open = async (
+    id: string,
+    overrides?: Partial<InboundMessage>,
+    domains?: string,
+  ) => {
     const lastCard = f.platform.sent.findLast(({ approval }) => approval);
-    await f.platform.emit(inbound(id, 'Network request', overrides));
+    await request(id, domains, overrides);
     await until(
       t,
       () => f.platform.sent.findLast(({ approval }) => approval) !== lastCard,
@@ -4210,6 +4288,7 @@ async function sandboxFixture(
     replies,
     open,
     press,
+    request,
   };
 }
 
@@ -4227,9 +4306,10 @@ test(
     assert.ok(card.text.includes(f.reason));
     assert.deepEqual(
       card.buttons?.map(({ label }) => label),
-      ['This time only', 'Deny'],
+      ['This time only', 'This chat', 'All chats', 'Deny'],
     );
-    assert.doesNotMatch(card.text, /This chat|All chats/);
+    assert.match(card.text, /Requested domains: example\.com/);
+    assert.match(card.text, /Domains without standing approval: example\.com/);
 
     await f.platform.emit(
       inbound('list-other', '/sandbox', { chatId: 'elsewhere' }),
@@ -4243,7 +4323,7 @@ test(
     assert.match(report, /Sandbox backend: local-sandbox/);
     assert.match(
       report,
-      /Packages: no\nPersistent: no\nFork: no\nNetwork: per run\nRemote: no\nCost: none/,
+      /Packages: no\nPersistent: no\nFork: no\nNetwork: per-run domain proxy\nRemote: no\nCost: none/,
     );
     assert.ok(report.includes(JSON.stringify(f.cmd)));
     assert.ok(report.includes(f.reason));
@@ -4267,12 +4347,12 @@ test(
     assert.deepEqual(
       f.runs.map(({ argv, network, timeoutMs }) => ({
         argv,
-        network,
+        network: network.mode,
         timeoutMs,
       })),
       [
         { argv: f.cmd, network: 'none', timeoutMs: undefined },
-        { argv: f.cmd, network: 'egress', timeoutMs: 1_234 },
+        { argv: f.cmd, network: 'proxy', timeoutMs: 1_234 },
       ],
     );
     assert.deepEqual(f.results, [
@@ -4285,6 +4365,170 @@ test(
     );
   },
 );
+
+test(
+  'sandbox standing grants cover only the requested domains and selected chats',
+  { timeout: 5_000 },
+  async (t) => {
+    const f = await sandboxFixture(t);
+    const other = { chatId: 'elsewhere' };
+    await f.platform.emit(inbound('allow-sandbox', '/allow'));
+    await f.platform.emit(
+      inbound('grant-sandbox', '/operator add helper sandbox'),
+    );
+
+    const local = await f.open('local', undefined, '*.example.com');
+    await f.press(local, 'helper', 2);
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, local.messageId)?.status,
+      'pending',
+    );
+    assert.equal(
+      f.platform.feedback.at(-1)?.notice,
+      'This option requires owner approval.',
+    );
+    await f.press(local, 'helper', 1);
+    await f.gateway.idle();
+    assert.match(
+      f.platform.feedback.at(-1)?.decisionText ?? '',
+      /saved for this chat/,
+    );
+
+    const countCards = () =>
+      f.platform.sent.filter(({ approval }) => approval).length;
+    const opened = countCards();
+    await f.request('covered', 'example.com,api.example.com,*.sub.example.com');
+    await f.gateway.idle();
+    assert.equal(countCards(), opened);
+    assert.equal(f.runs.length, 2);
+    const coveredRun = f.runs[1]!.network;
+    assert.equal(coveredRun.mode, 'proxy');
+    assert.deepEqual(coveredRun.domains, [
+      'example.com',
+      'api.example.com',
+      '*.sub.example.com',
+    ]);
+
+    const mixed = await f.open(
+      'mixed',
+      undefined,
+      'api.example.com,other.test',
+    );
+    assert.match(
+      mixed.text,
+      /Requested domains: api\.example\.com, other\.test/,
+    );
+    assert.match(
+      mixed.text,
+      /Domains without standing approval: other\.test\n/,
+    );
+    await f.press(mixed, 'owner', 3);
+    await f.gateway.idle();
+
+    f.platform.platform.capabilities.maxInlineButtons = 2;
+    const global = await f.open(
+      'other-chat',
+      other,
+      'api.example.com,download.other.test',
+    );
+    assert.equal(global.buttons, undefined);
+    await f.platform.emit(
+      inbound('global-grant', 'all chats', {
+        ...other,
+        replyTo: { id: global.messageId },
+      }),
+    );
+    await f.gateway.idle();
+    assert.match(
+      f.platform.feedback.at(-1)?.decisionText ?? '',
+      /saved for all chats/,
+    );
+    const allGranted = countCards();
+    await f.request('global-covered', 'api.example.com', { chatId: 'third' });
+    await f.gateway.idle();
+    await f.request('both-scopes', 'jobs.example.com,download.other.test');
+    await f.gateway.idle();
+    assert.equal(countCards(), allGranted);
+    assert.equal(f.runs.length, 5);
+
+    const wider = await f.open('wider', other, '*.example.com');
+    assert.match(
+      wider.text,
+      /Domains without standing approval: \*\.example\.com/,
+    );
+    await f.platform.emit(
+      inbound('deny-wider', 'no', {
+        ...other,
+        replyTo: { id: wider.messageId },
+      }),
+    );
+    await f.gateway.idle();
+
+    await f.platform.emit(inbound('list', '/sandbox'));
+    assert.match(
+      f.platform.sent.at(-1)!.text,
+      /This chat: \*\.example\.com\nAll chats: api\.example\.com, download\.other\.test/,
+    );
+    await f.platform.emit(
+      inbound('helper-remove', '/sandbox remove *.example.com', {
+        userId: 'helper',
+      }),
+    );
+    await f.platform.emit(inbound('list-again', '/sandbox'));
+    assert.match(f.platform.sent.at(-1)!.text, /This chat: \*\.example\.com/);
+    await f.platform.emit(
+      inbound('remove-chat', '/sandbox remove *.example.com'),
+    );
+    await f.platform.emit(
+      inbound('remove-global', '/sandbox remove --global api.example.com'),
+    );
+    await f.platform.emit(
+      inbound(
+        'remove-download',
+        '/sandbox remove --global download.other.test',
+      ),
+    );
+    await f.platform.emit(inbound('list-after-removal', '/sandbox'));
+    assert.match(
+      f.platform.sent.at(-1)!.text,
+      /This chat: none\nAll chats: none/,
+    );
+    const removed = await f.open('removed', undefined, 'api.example.com');
+    await f.platform.emit(
+      inbound('deny-removed', 'no', { replyTo: { id: removed.messageId } }),
+    );
+  },
+);
+
+test('sandbox rejects invalid domains and backends without proxy support before opening a card', async (t) => {
+  const f = await sandboxFixture(t, { network: 'none' });
+  await f.request('invalid', 'validation');
+  await f.request('unsupported');
+  await f.gateway.idle();
+  assert.equal(f.runs.length, 0);
+  assert.equal(f.preparations.length, 0);
+  assert.equal(
+    f.platform.sent.some(({ approval }) => approval),
+    false,
+  );
+  assert.equal(f.platform.sent.filter(({ text }) => text === 'Done').length, 2);
+});
+
+test('sandbox results report up to ten distinct denied hostnames', async (t) => {
+  const denied = Array.from({ length: 11 }, (_, i) => `blocked${i}.test`);
+  const f = await sandboxFixture(t, {}, 'en', [denied[0]!, ...denied]);
+  const card = await f.open('network');
+  await f.press(card, 'owner');
+  await f.gateway.idle();
+  assert.deepEqual(f.results, [
+    {
+      exitCode: 0,
+      stdout: 'Fetched',
+      stderr: '',
+      message: `Proxy denied ${denied.slice(0, 10).join(', ')}. Use exec.request with those domains if needed.`,
+    },
+  ]);
+});
 
 test(
   'sandbox grants are checked at each press, including after revoke',
@@ -4318,7 +4562,7 @@ test(
     await f.platform.emit(
       inbound('grant-sandbox', '/operator add helper sandbox'),
     );
-    await f.press(card, 'helper', 1);
+    await f.press(card, 'helper', 3);
     await f.gateway.idle();
     assert.equal(
       f.platform.feedback.at(-1)?.decisionText,
@@ -4346,7 +4590,7 @@ test(
 
     const pending = await f.open('before-revoke');
     await f.platform.emit(inbound('revoke', '/operator remove helper sandbox'));
-    await f.press(pending, 'helper', 1);
+    await f.press(pending, 'helper', 3);
     assert.equal(
       f.platform.feedback.at(-1)?.notice,
       'This option requires owner approval.',
@@ -4392,11 +4636,9 @@ for (const [kind, capabilities] of [
       assert.match(card.text, /^要用網路執行這個指令嗎？/);
       assert.deepEqual(
         card.buttons?.map(({ label }) => label),
-        ['這次就好', '拒絕'],
+        ['這次就好', '此聊天室', '所有聊天室', '拒絕'],
       );
-      if (kind === 'paid') assert.match(card.text, /此聊天室、所有聊天室/);
-      else assert.doesNotMatch(card.text, /此聊天室|所有聊天室/);
-      for (const index of [0, 1]) {
+      for (const index of [0, 1, 2, 3]) {
         await f.press(card, 'helper', index);
         assert.equal(
           f.platform.feedback.at(-1)?.notice,
@@ -4407,7 +4649,7 @@ for (const [kind, capabilities] of [
           'pending',
         );
       }
-      await f.press(card, 'owner', kind === 'remote' ? 0 : 1);
+      await f.press(card, 'owner', kind === 'remote' ? 0 : 3);
       await f.gateway.idle();
       assert.equal(f.runs.length, kind === 'remote' ? 1 : 0);
     },
@@ -4425,7 +4667,7 @@ test(
     await f.platform.emit(inbound('grant', '/operator add helper sandbox'));
     const yes = await f.open('fallback-yes');
     assert.equal(yes.buttons, undefined);
-    assert.match(yes.text, /“yes” or “no”/);
+    assert.match(yes.text, /“yes”, “this chat”, “all chats”, or “no”/);
     await f.platform.emit(
       inbound('agent-yes', 'yes', {
         userId: 'helper',
@@ -9365,7 +9607,7 @@ test(
             packages: false,
             persistent: false,
             fork: false,
-            network: 'per-run',
+            network: 'proxy',
             remote: false,
           }),
           async prepare(scope) {

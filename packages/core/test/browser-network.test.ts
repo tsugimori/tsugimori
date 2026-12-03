@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
-import { startBrowserProxy } from '../src/browser-network.ts';
 import { connectBrowserSocks5 } from '../src/browser-socks5.ts';
+import {
+  startBrowserProxy,
+  startSandboxProxy,
+} from '../src/public-egress-proxy.ts';
+import { coversSandboxDomain } from '../src/sandbox-egress.ts';
 
 const host = 'public.example.test';
 const ipv6 = '2606:4700::1111';
@@ -302,3 +309,108 @@ test('routed browser proxy blocks private targets before using the route', async
       '',
     );
 });
+
+test(
+  'sandbox proxy checks HTTP and CONNECT domains and pins only public addresses',
+  { timeout: 5_000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'tsugimori-proxy-test-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const socketPath = join(directory, 'proxy.sock');
+    const resolved: string[] = [];
+    const dialed: string[] = [];
+    const denied: string[] = [];
+    const lookup = t.mock.method(dns, 'lookup', async (name: string) => {
+      resolved.push(name);
+      return name === 'private.example.test'
+        ? [
+            { address: ipv4, family: 4 },
+            { address: '127.0.0.1', family: 4 },
+          ]
+        : [{ address: ipv4, family: 4 }];
+    });
+    const dial = t.mock.method(
+      net,
+      'connect',
+      ({ host, port }: net.TcpNetConnectOpts) => {
+        dialed.push(host!);
+        return new net.Socket().connect({ host: '127.0.0.1', port });
+      },
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      lookup.mock.restore();
+      dial.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const httpPort = await listen(
+      t,
+      createServer((incoming, outgoing) => outgoing.end(incoming.headers.host)),
+    );
+    const tcpPort = await listen(
+      t,
+      net.createServer((socket) =>
+        socket.once('data', (bytes) => socket.end(bytes)),
+      ),
+    );
+    const domains = ['exact.test', '*.example.test'];
+    const proxy = await startSandboxProxy(t.signal, {
+      socketPath,
+      allows: (host) =>
+        domains.some((domain) => coversSandboxDomain(domain, host)),
+      deny: (host) => denied.push(host),
+    });
+    t.after(proxy.close);
+    const send = (line: string, body = '') => {
+      const socket = new net.Socket().connect(socketPath);
+      t.after(() => void socket.destroy());
+      socket.once('connect', () =>
+        socket.write(
+          `${line} HTTP/1.1\r\nHost: unrelated.test\r\nConnection: close\r\n\r\n${body}`,
+        ),
+      );
+      return text(socket);
+    };
+    for (const host of [
+      'exact.test',
+      'example.test',
+      'deep.sub.example.test',
+    ]) {
+      const response = await send(`GET http://${host}:${httpPort}/`);
+      assert.match(response, /^HTTP\/1\.1 200 OK/);
+      assert.ok(response.includes(`${host}:${httpPort}`));
+    }
+    assert.equal(
+      await send(`CONNECT sub.example.test:${tcpPort}`, 'ping'),
+      'HTTP/1.1 200 Connection Established\r\n\r\nping',
+    );
+    for (const host of [
+      'sub.exact.test',
+      'notexample.test',
+      'private.example.test',
+    ]) {
+      assert.match(
+        await send(`GET http://${host}:${httpPort}/`),
+        /^HTTP\/1\.1 403 Forbidden/,
+      );
+      assert.equal(await send(`CONNECT ${host}:${tcpPort}`), '');
+    }
+    assert.deepEqual(resolved, [
+      'exact.test',
+      'example.test',
+      'deep.sub.example.test',
+      'sub.example.test',
+      'private.example.test',
+      'private.example.test',
+    ]);
+    assert.deepEqual(dialed, Array(4).fill(ipv4));
+    assert.deepEqual(denied, [
+      'sub.exact.test',
+      'sub.exact.test',
+      'notexample.test',
+      'notexample.test',
+      'private.example.test',
+      'private.example.test',
+    ]);
+  },
+);

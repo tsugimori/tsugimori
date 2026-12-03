@@ -235,7 +235,11 @@ export type ApprovalContinuation =
       args: unknown;
       kind: 'tool';
       name: string;
-      sandbox?: { backendId: string; capabilities: SandboxCapabilities };
+      sandbox?: {
+        backendId: string;
+        capabilities: SandboxCapabilities;
+        newDomains: readonly string[];
+      };
       workspaceEdit?: WorkspaceEditReview;
     };
 

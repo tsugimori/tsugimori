@@ -38,7 +38,7 @@ import type { PageSourceResult } from '../src/web-page-source.ts';
 
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
-import { browserSiteFor, startBrowserProxy } from '../src/browser-network.ts';
+import { browserSiteFor } from '../src/browser-network.ts';
 import { BrowserRouteTunnels } from '../src/browser-route-tunnel.ts';
 import {
   browserStartupWarning,
@@ -48,6 +48,7 @@ import {
   BrowserOwnerBusy,
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
+import { startBrowserProxy } from '../src/public-egress-proxy.ts';
 import { TaskRecorder } from '../src/task-recorder.ts';
 import { ToolDetails } from '../src/tool-details.ts';
 import { consequentialBrowserControl, webActTool } from '../src/web-act.ts';

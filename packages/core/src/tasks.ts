@@ -103,6 +103,7 @@ import { describeError } from './errors.ts';
 import {
   sandboxApprovalTtlMs,
   sandboxDeniedResult,
+  type SandboxRequest,
   sandboxRequestAction,
   sandboxReview,
 } from './executions.ts';
@@ -115,6 +116,7 @@ import {
   Outbound,
   ownerDirectMessage,
 } from './outbound.ts';
+import { sandboxDomains, SandboxEgress } from './sandbox-egress.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
 import { Supplements } from './supplements.ts';
 import { systemMessages } from './system-messages.ts';
@@ -165,6 +167,7 @@ interface TaskDependencies {
     grantId?: string,
   ): string | undefined;
   runtime: Runtime;
+  sandboxEgress: SandboxEgress;
   scope(workdir: string): SandboxSpec;
   stickers: StickerIndex;
   stopExec(chat: ChatRef, taskId: string, taskOnly: boolean): Promise<void>;
@@ -268,6 +271,7 @@ type ApprovalAnswer =
       decidedBy?: string;
       failureReason?: string;
       reaction?: Promise<boolean>;
+      sandboxGrantFailed?: boolean;
       scheduleApplied?: boolean;
     }
   | 'expired'
@@ -3352,19 +3356,28 @@ export class Tasks {
         continuation.name !== sandboxRequestAction
       )
         return false;
-      if (!backend) return denied();
+      if (backend?.capabilities().network !== 'proxy') return denied();
       const { args } = continuation;
       const reviewedArgs = structuredClone(args);
       const capabilities = structuredClone(backend.capabilities());
-      continuation = {
-        ...continuation,
-        args: reviewedArgs,
-        sandbox: { backendId: backend.id, capabilities },
-      };
-      sandboxApprovalCurrent = () =>
+      const domains = sandboxDomains((reviewedArgs as SandboxRequest).domains);
+      const newDomains = this.#deps.sandboxEgress.uncovered(work.chat, domains);
+      const current = () =>
         this.#deps.backend() === backend &&
         isDeepStrictEqual(backend.capabilities(), capabilities) &&
         isDeepStrictEqual(args, reviewedArgs);
+      if (!newDomains.length)
+        return {
+          current: () =>
+            current() &&
+            !this.#deps.sandboxEgress.uncovered(work.chat, domains).length,
+        };
+      continuation = {
+        ...continuation,
+        args: reviewedArgs,
+        sandbox: { backendId: backend.id, capabilities, newDomains },
+      };
+      sandboxApprovalCurrent = current;
     }
     const rules = request.action === rulesWriteAction;
     if (request.action === workspaceEditAction) {
@@ -3413,6 +3426,10 @@ export class Tasks {
       if (!result || typeof result === 'string' || !result.approved)
         return denied();
       await result.reaction;
+      if (result.sandboxGrantFailed)
+        throw new ToolFailure(
+          systemMessages(this.#deps.runtime.config.locale).sandbox.grantFailed,
+        );
       return { current: sandboxApprovalCurrent };
     }
     if (result === 'pending') {

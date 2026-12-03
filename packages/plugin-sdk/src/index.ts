@@ -764,7 +764,10 @@ export interface SandboxRun {
   backgroundPort?: number;
   /** Working directory inside the sandbox. Defaults to the chat workdir. */
   cwd?: string;
-  network: 'none' | 'egress';
+  /** Network stays isolated. For a proxy run, bridge sandbox loopback to the host Unix socket. */
+  network:
+    | { mode: 'none' }
+    | { domains: readonly string[]; mode: 'proxy'; socketPath: string };
   signal?: AbortSignal;
   stdin?: Uint8Array | string;
   /** Identifies the task that started the process. */
@@ -802,7 +805,8 @@ export interface SandboxEnvironment {
 export interface SandboxCapabilities {
   cost?: { amount: number; currency: string; unit: string };
   fork: boolean;
-  network: 'per-run' | 'per-env';
+  /** Whether the backend can bridge an isolated run to a host-side egress proxy. */
+  network: 'none' | 'proxy';
   packages: boolean;
   persistent: boolean;
   remote: boolean;

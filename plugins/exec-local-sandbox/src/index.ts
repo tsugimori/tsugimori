@@ -33,6 +33,8 @@ const sandboxReferences = '/references';
 const node = '/run/bin/node';
 const worker = '/run/tsugimori-worker.ts';
 const control = '/run/tsugimori-control.sock';
+const proxySocket = '/run/tsugimori-egress.sock';
+const proxyPort = '3128';
 const system = [
   '/usr',
   '/bin',
@@ -47,6 +49,7 @@ const resolverFiles = ['/etc/resolv.conf', '/etc/hosts', '/etc/nsswitch.conf'];
 const maxOutput = 1024 * 1024;
 const namespaceArgs = [
   '--unshare-all',
+  '--unshare-net',
   '--unshare-user',
   '--disable-userns',
 ] as const;
@@ -144,7 +147,7 @@ export class LocalSandbox implements SandboxBackend {
       packages: false,
       persistent: false,
       fork: false,
-      network: 'per-run',
+      network: 'proxy',
       remote: false,
     };
   }
@@ -262,7 +265,7 @@ class Environment implements SandboxEnvironment {
     const result = await this.#run({
       ...opts,
       argv: [node, worker, 'read', this.#path(path)],
-      network: 'none',
+      network: { mode: 'none' },
     });
     if (result.exitCode !== 0)
       throw new ToolFailure('Could not read the chat file');
@@ -279,7 +282,7 @@ class Environment implements SandboxEnvironment {
     const result = await this.#run({
       ...opts,
       argv: [node, worker, 'write', this.#path(path, true)],
-      network: 'none',
+      network: { mode: 'none' },
       stdin: data,
     });
     if (result.exitCode !== 0)
@@ -355,7 +358,6 @@ class Environment implements SandboxEnvironment {
       )
         args.push('--ro-bind-try', source, path);
     }
-    if (network === 'egress') args.push('--share-net');
     for (const name of ['rules', 'skills']) {
       const path = join(workdir, name);
       await mkdir(path, { recursive: true });
@@ -388,6 +390,19 @@ class Environment implements SandboxEnvironment {
         throw new ToolFailure('Sandbox deny paths must not be symbolic links');
     }
     if (relay) args.push('--ro-bind', relay.path, control);
+    if (network.mode === 'proxy') {
+      args.push('--ro-bind', network.socketPath, proxySocket);
+      const url = `http://127.0.0.1:${proxyPort}`;
+      for (const name of [
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'ALL_PROXY',
+      ])
+        args.push('--setenv', name, url);
+      args.push('--setenv', 'NO_PROXY', '');
+    }
     return args;
   }
 
@@ -398,9 +413,13 @@ class Environment implements SandboxEnvironment {
     signal.throwIfAborted();
     const args = await this.#args(opts, relay);
     signal.throwIfAborted();
+    const argv =
+      opts.network.mode === 'proxy'
+        ? [node, worker, 'proxy', proxyPort, ...opts.argv]
+        : opts.argv;
     const child = (this.#deps.spawn ?? spawn)(
       this.#deps.command ?? 'bwrap',
-      [...args, '--', ...opts.argv],
+      [...args, '--', ...argv],
       { stdio: 'pipe' },
     );
     const done = Promise.withResolvers<number | null>();
@@ -476,7 +495,7 @@ class Environment implements SandboxEnvironment {
       !Number.isInteger(port) ||
       port < 1 ||
       port > 65535 ||
-      opts.network !== 'none'
+      opts.network.mode !== 'none'
     )
       throw new ToolFailure(
         'Preview services require an isolated sandbox and a valid port',
@@ -505,7 +524,7 @@ class Environment implements SandboxEnvironment {
         {
           argv: [node, worker, 'serve', String(port), ...opts.argv],
           cwd: opts.cwd,
-          network: 'none',
+          network: { mode: 'none' },
           taskId: opts.taskId,
         },
         relay,

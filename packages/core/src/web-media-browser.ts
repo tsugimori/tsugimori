@@ -22,10 +22,10 @@ import {
   browserSiteFor,
   routeBrowserRead,
   routeBrowserSocket,
-  startBrowserProxy,
 } from './browser-network.ts';
 import { anonymousBrowserProfile } from './browser-profile.ts';
 import { safeExtension } from './download-file.ts';
+import { startBrowserProxy } from './public-egress-proxy.ts';
 import { resolvePublicWebAddresses } from './public-web.ts';
 import { clipMedia, downloadMedia, MediaSizeLimit } from './web-media-files.ts';
 

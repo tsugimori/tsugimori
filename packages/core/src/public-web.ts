@@ -77,6 +77,8 @@ function hostname(url: URL) {
   return url.hostname.replace(/^\[|\]$/g, '');
 }
 
+export class BlockedPublicWebAddress extends ToolFailure {}
+
 export function parsePublicWebUrl(
   source: string,
   kind: string,
@@ -108,7 +110,9 @@ export async function resolvePublicWebAddresses(
     : await untilAborted(signal, () => resolve(host));
   signal.throwIfAborted();
   if (addresses.some((address) => !publicAddress(address)))
-    throw new ToolFailure(`${kind} URL points to a blocked address`);
+    throw new BlockedPublicWebAddress(
+      `${kind} URL points to a blocked address`,
+    );
   const [first, ...rest] = addresses;
   if (!first) throw new ToolFailure(`${kind} host could not be resolved`);
   return [first, ...rest] as const;
