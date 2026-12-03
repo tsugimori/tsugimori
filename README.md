@@ -468,22 +468,66 @@ The gateway shares one loopback listener for webhook platforms. The default is `
 
 ## Self-update
 
-The updater fetches the configured branch when someone asks the agent to check for an update or GitHub sends a verified push. It runs the frozen-lockfile install, build, and repository checks in a new release directory. The owner receives a private approval card with both revisions, the commit subjects, and whether the release includes migration changes. A denial or expiry keeps the checked release ready for a later request. After approval the updater checks for queued or running tasks and active setup runs every 30 seconds for up to 30 minutes.
+The updater fetches the configured branch into `app/repo.git` when someone asks the agent to check for an update or GitHub sends a verified push. It runs the frozen-lockfile install, build, and repository checks in the inactive worktree slot. Each slot has its own dependencies and build output. The owner receives a private approval card with both revisions, the commit subjects, and whether the release includes migration changes. A denial or expiry keeps the checked slot ready for a later request. After approval the updater checks for queued or running tasks and active setup runs every 30 seconds for up to 30 minutes.
 
-Install the updater from a built checkout at `/opt/tsugimori/updater`, outside the directories the updater deploys. Run `corepack pnpm install --frozen-lockfile` and `corepack pnpm -s build` in that checkout. The node and corepack executables must be available to the updater service user. Use the same service user for the gateway and updater. Their sockets live in the workspace's private `data/.update` directory. The updater service takes its own environment file and needs no platform credentials.
+Use the same service user for the gateway and updater. Give that user write access to `/opt/tsugimori/app` and `/opt/tsugimori/ws/data`, Git fetch access to the remote, and access to the node and corepack executables. Their sockets live in the workspace's private `data/.update` directory. The updater service takes its own environment file and needs no platform credentials.
+
+For a first install, run these commands as the service user in a writable app directory. Use a branch with a revision that includes the slot-based updater.
+
+```sh
+(
+  set -e
+  cd /opt/tsugimori/app
+  git clone --bare https://github.com/tsugimori/tsugimori.git repo.git
+  git --git-dir=repo.git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+  git --git-dir=repo.git fetch origin
+  sha=$(git --git-dir=repo.git rev-parse --verify 'refs/remotes/origin/main^{commit}')
+  git --git-dir=repo.git worktree add --detach slots/a "$sha"
+  git --git-dir=repo.git worktree add --detach slots/b "$sha"
+  (
+    cd slots/a
+    corepack pnpm install --frozen-lockfile
+    corepack pnpm -s build
+    corepack pnpm -s check
+    printf '%s\n' "$sha" > DEPLOYED_COMMIT
+  )
+  ln -s slots/a current
+)
+```
+
+The recommended setup runs the updater from a third worktree of the same bare clone. The operator maintains this worktree by hand.
+
+```sh
+(
+  set -e
+  cd /opt/tsugimori/app
+  git --git-dir=repo.git worktree add --detach updater "$(cat slots/a/DEPLOYED_COMMIT)"
+  cd updater
+  corepack pnpm install --frozen-lockfile
+  corepack pnpm -s build
+)
+```
 
 Set the updater's environment in `/etc/tsugimori/updater.env`.
 
 ```ini
 TSUGIMORI_UPDATE_WORKSPACE=/opt/tsugimori/ws
 TSUGIMORI_UPDATE_APP=/opt/tsugimori/app
-TSUGIMORI_UPDATE_REPOSITORY=/opt/tsugimori/updater
 TSUGIMORI_UPDATE_REMOTE=origin
 TSUGIMORI_UPDATE_BRANCH=main
 TSUGIMORI_UPDATE_UNIT=tsugimori.service
 ```
 
-The Git repository must have the deployed commit and fetch access to the configured remote. Prepare the initial release by building a revision that includes self-update, placing it in `app/releases/<full-sha>/`, writing its full Git SHA to `DEPLOYED_COMMIT` in that directory, and pointing `app/current` at the release. The service user needs write access to `app`, the Git fetch repository, and `ws/data`. Set the gateway unit's working directory and executable paths through `app/current`. With the example layout, the gateway can run `/usr/bin/node /opt/tsugimori/app/current/packages/cli/dist/cli.js start /opt/tsugimori/ws` with `NODE_OPTIONS=--conditions=production`. Set `TSUGIMORI_UPDATE_ENABLED=1` and the same `TSUGIMORI_UPDATE_BRANCH` in the gateway service environment.
+Point the gateway unit at `app/current` and use the same `TSUGIMORI_UPDATE_BRANCH` as the updater.
+
+```ini
+[Service]
+WorkingDirectory=/opt/tsugimori/app/current
+ExecStart=/usr/bin/node /opt/tsugimori/app/current/packages/cli/dist/cli.js start /opt/tsugimori/ws
+Environment=NODE_OPTIONS=--conditions=production
+Environment=TSUGIMORI_UPDATE_ENABLED=1
+Environment=TSUGIMORI_UPDATE_BRANCH=main
+```
 
 Grant the service user permission to stop and start only the configured gateway unit. For the example unit name, install this entry with `visudo -f /etc/sudoers.d/tsugimori-updater`.
 
@@ -491,11 +535,11 @@ Grant the service user permission to stop and start only the configured gateway 
 tsugimori ALL=(root) NOPASSWD: /usr/bin/systemctl stop tsugimori.service, /usr/bin/systemctl start tsugimori.service
 ```
 
-Copy [the example updater unit](deploy/tsugimori-updater.service) to `/etc/systemd/system/`, adjust the account and paths for your host, then run `sudo systemctl daemon-reload` and `sudo systemctl enable --now tsugimori-updater.service`. Use `journalctl -u tsugimori-updater.service` for update logs. If the service can read the gateway's systemd journal, health failures include a gateway log tail in the rollback notice. Deploy updater changes manually by rebuilding the separate updater checkout and restarting `tsugimori-updater.service` after any current update finishes.
+Copy [the example updater unit](deploy/tsugimori-updater.service) to `/etc/systemd/system/`, adjust the account and paths for your host, then run `sudo systemctl daemon-reload` and `sudo systemctl enable --now tsugimori-updater.service`. Use `journalctl -u tsugimori-updater.service` for update logs. If the service can read the gateway's systemd journal, health failures include a gateway log tail in the rollback notice. After any in-progress update finishes, deploy updater changes manually by fetching into `repo.git`, checking out the desired revision in `app/updater`, running the frozen-lockfile install and build there, and restarting `tsugimori-updater.service`.
 
 To enable push triggers, set `TSUGIMORI_UPDATE_WEBHOOK_SECRET_FILE` in the gateway unit to a private file containing the shared secret. In the GitHub repository, send JSON push events to `<public webhook base URL>/webhooks/github/update` and supply the same secret. A branch push starts a check. The agent's `system.check_update` tool also works without a GitHub webhook.
 
-The updater stops the idle gateway, backs up SQLite to `ws/data/backups/<approval-id>/before.db`, switches the `app/current` symlink, and starts the gateway. It keeps three release directories, including the active release. The new gateway has two minutes to come up with every enabled platform and agent attached and the release's migrations applied. On failure, the updater saves the failed database in the same backup directory, restores the earlier database and release, and checks them again. The failed SHA is excluded from future approvals. If the rollback fails its health checks too, the updater logs the failure and halts updates. Inspect the gateway and updater journals and recover the gateway before clearing `ws/data/.update/deployment.json` and restarting the updater.
+The updater stops the idle gateway, backs up SQLite to `ws/data/backups/<approval-id>/before.db`, switches the `app/current` symlink, and starts the gateway. The previous release stays built in the other slot until the next build, so an operator can still switch back manually. The new gateway has two minutes to come up with every enabled platform and agent attached and the release's migrations applied. On failure, the updater saves the failed database in the same backup directory, restores the earlier database, points `app/current` back to the previous slot, and checks the gateway again. The failed SHA is excluded from future approvals. If the rollback fails its health checks too, the updater logs the failure and halts updates. Inspect the gateway and updater journals and recover the gateway before clearing `ws/data/.update/deployment.json` and restarting the updater.
 
 ## Plugins
 

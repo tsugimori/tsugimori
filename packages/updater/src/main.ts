@@ -17,7 +17,6 @@ function required(name: string) {
 
 const workspace = resolve(required('TSUGIMORI_UPDATE_WORKSPACE'));
 const app = resolve(required('TSUGIMORI_UPDATE_APP'));
-const repository = resolve(required('TSUGIMORI_UPDATE_REPOSITORY'));
 const remote = process.env.TSUGIMORI_UPDATE_REMOTE ?? 'origin';
 const branch = process.env.TSUGIMORI_UPDATE_BRANCH ?? defaultUpdateBranch;
 const unit = process.env.TSUGIMORI_UPDATE_UNIT ?? 'tsugimori.service';
@@ -54,7 +53,7 @@ const updater = new Updater({
       updateRequest(directory, 'gateway', '/admin/status', undefined, signal),
   },
   log: (event, fields) => console.log(JSON.stringify({ event, ...fields })),
-  releases: new Releases(app, repository, remote, branch),
+  releases: new Releases(app, remote, branch),
   service: {
     active: async (signal) => {
       await command(

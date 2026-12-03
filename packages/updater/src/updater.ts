@@ -47,7 +47,7 @@ interface Dependencies {
   log(event: string, fields: Record<string, unknown>): void;
   releases: Pick<
     Releases,
-    'activate' | 'build' | 'current' | 'describe' | 'latest' | 'retain'
+    'activate' | 'build' | 'current' | 'describe' | 'latest'
   >;
   service: Service;
   timing?: {
@@ -157,7 +157,6 @@ export class Updater {
       }
       log('update.check', { from, to, result: 'update available' });
       await releases.build(to);
-      await releases.retain(from, to);
       const proposal = {
         ...(await releases.describe(from, to)),
         requesterTask,

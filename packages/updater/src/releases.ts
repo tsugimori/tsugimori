@@ -4,7 +4,6 @@ import {
   chmod,
   copyFile,
   mkdir,
-  readdir,
   readFile,
   realpath,
   rename,
@@ -12,7 +11,7 @@ import {
   stat,
   symlink,
 } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 
 import type { UpdateProposal } from './local.ts';
@@ -80,25 +79,29 @@ export class Releases {
   readonly #remote: string;
   readonly #branch: string;
 
-  constructor(app: string, repository: string, remote: string, branch: string) {
+  constructor(app: string, remote: string, branch: string) {
     this.#app = app;
-    this.#repository = repository;
+    this.#repository = join(app, 'repo.git');
     this.#remote = remote;
     this.#branch = branch;
   }
 
-  release(sha: string) {
-    if (!isSha(sha)) throw new Error('Invalid release commit');
-    return join(this.#app, 'releases', sha);
+  async #slots() {
+    const slots = join(await realpath(this.#app), 'slots');
+    return [join(slots, 'a'), join(slots, 'b')] as const;
+  }
+
+  async #currentSlot(slots: readonly string[]) {
+    const path = await realpath(join(this.#app, 'current'));
+    if (!slots.includes(path))
+      throw new Error('app/current must point to slots/a or slots/b');
+    return path;
   }
 
   async current() {
-    const path = await realpath(join(this.#app, 'current'));
-    const sha = (await readFile(join(path, deployedCommit), 'utf8')).trim();
-    if (path !== (await realpath(this.release(sha))))
-      throw new Error(
-        'app/current must point to the release named by DEPLOYED_COMMIT',
-      );
+    const slot = await this.#currentSlot(await this.#slots());
+    const sha = (await readFile(join(slot, deployedCommit), 'utf8')).trim();
+    if (!isSha(sha)) throw new Error('Invalid release commit');
     return sha;
   }
 
@@ -133,90 +136,74 @@ export class Releases {
   }
 
   #git(args: string[]) {
-    return command('git', args, this.#repository, {
+    return command('git', ['--git-dir=.', ...args], this.#repository, {
       capture: true,
       signal: AbortSignal.timeout(120_000),
     });
   }
 
   async build(sha: string) {
-    const release = this.release(sha);
-    const marker = join(release, deployedCommit);
-    if ((await readOptional(() => readFile(marker, 'utf8')))?.trim() === sha)
-      return;
-    await rm(release, { recursive: true, force: true });
-    await mkdir(release, { recursive: true });
+    if (!isSha(sha)) throw new Error('Invalid release commit');
+    let marker: string | undefined;
     let step = 'checkout';
     try {
-      await command('git', ['init', '--quiet'], release);
+      const slots = await this.#slots();
+      const slot =
+        (await this.#currentSlot(slots)) === slots[0] ? slots[1] : slots[0];
+      if ((await realpath(slot)) !== slot)
+        throw new Error('Invalid build slot: ' + slot);
+      const path = join(slot, deployedCommit);
+      if ((await readOptional(() => readFile(path, 'utf8')))?.trim() === sha)
+        return;
+      await rm(path, { force: true });
+      marker = path;
+      const worktree = ['--git-dir=.git', '--work-tree=.'];
       await command(
         'git',
-        ['fetch', '--no-tags', '--', this.#repository, sha],
-        release,
+        [...worktree, 'checkout', '--detach', '--force', sha],
+        slot,
       );
-      await command(
-        'git',
-        [
-          '-c',
-          'advice.detachedHead=false',
-          'checkout',
-          '--detach',
-          'FETCH_HEAD',
-        ],
-        release,
-      );
+      step = 'clean';
+      await command('git', [...worktree, 'clean', '-ffdx'], slot);
       for (const [name, args] of [
         ['install', ['pnpm', 'install', '--frozen-lockfile']],
         ['build', ['pnpm', '-s', 'build']],
         ['check', ['pnpm', '-s', 'check']],
       ] as const) {
         step = name;
-        await command('corepack', [...args], release, {
+        await command('corepack', [...args], slot, {
           signal: AbortSignal.timeout(30 * 60_000),
         });
       }
       step = deployedCommit;
       await atomicWrite(marker, sha + '\n');
     } catch (error) {
-      await rm(release, { recursive: true, force: true });
+      if (marker)
+        await rm(marker, { force: true }).catch((error: unknown) => {
+          throw new BuildFailure(deployedCommit, error);
+        });
       throw new BuildFailure(step, error);
     }
   }
 
   async activate(sha: string) {
-    if (
-      (
-        await readFile(join(this.release(sha), deployedCommit), 'utf8')
-      ).trim() !== sha
-    )
-      throw new Error('Release marker does not match ' + sha);
-    const pointer = join(this.#app, '.current-' + randomUUID());
-    try {
-      await symlink(join('releases', sha), pointer);
-      await rename(pointer, join(this.#app, 'current'));
-    } finally {
-      await rm(pointer, { force: true });
+    if (!isSha(sha)) throw new Error('Invalid release commit');
+    for (const slot of await this.#slots()) {
+      if ((await readOptional(() => realpath(slot))) !== slot) continue;
+      const marker = await readOptional(() =>
+        readFile(join(slot, deployedCommit), 'utf8'),
+      );
+      if (marker?.trim() !== sha) continue;
+      const pointer = join(this.#app, '.current-' + randomUUID());
+      try {
+        await symlink(join('slots', basename(slot)), pointer);
+        await rename(pointer, join(this.#app, 'current'));
+      } finally {
+        await rm(pointer, { force: true });
+      }
+      return;
     }
-  }
-
-  async retain(...protectedShas: string[]) {
-    const entries = await readdir(join(this.#app, 'releases'), {
-      withFileTypes: true,
-    });
-    const releases = await Promise.all(
-      entries
-        .filter((entry) => entry.isDirectory() && isSha(entry.name))
-        .map(async ({ name }) => ({
-          name,
-          created: (await stat(this.release(name))).mtimeMs,
-        })),
-    );
-    const keep = new Set(protectedShas);
-    for (const { name } of releases.sort((a, b) => b.created - a.created)) {
-      if (keep.size < 3) keep.add(name);
-      if (!keep.has(name))
-        await rm(this.release(name), { recursive: true, force: true });
-    }
+    throw new Error('Release marker does not match ' + sha);
   }
 }
 

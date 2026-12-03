@@ -8,10 +8,10 @@ Type=simple
 User=tsugimori
 Group=tsugimori
 UMask=0077
-WorkingDirectory=/opt/tsugimori/updater
+WorkingDirectory=/opt/tsugimori/app/updater
 Environment=CI=1
 EnvironmentFile=/etc/tsugimori/updater.env
-ExecStart=/usr/bin/node /opt/tsugimori/updater/packages/updater/dist/main.js
+ExecStart=/usr/bin/node /opt/tsugimori/app/updater/packages/updater/dist/main.js
 Restart=on-failure
 
 [Install]
