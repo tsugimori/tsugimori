@@ -1288,6 +1288,66 @@ test('Claude sends tool images as MCP content and omits them for text-only model
   }
 });
 
+test('Claude permits gateway tools through canUseTool without setting allowedTools', async (t) => {
+  const workdir = await mkdtemp(join(tmpdir(), 'tsugimori-claude-tools-'));
+  t.after(() => rm(workdir, { recursive: true, force: true }));
+  const agent = turnAgent(
+    {
+      async *query({ options }) {
+        assert.ok(options?.canUseTool);
+        assert.equal('allowedTools' in options, false);
+        const toolName = 'mcp__tsugimori__web_fetch';
+        const input = { url: 'https://example.com/' };
+        const permissions = {
+          requestId: 'request',
+          signal: t.signal,
+          toolUseID: 'gateway-tool',
+        };
+        assert.deepEqual(
+          await options.canUseTool(toolName, input, permissions),
+          { behavior: 'allow', updatedInput: input },
+        );
+        const hook = options.hooks?.PreToolUse?.[0]?.hooks[0];
+        assert.ok(hook);
+        assert.deepEqual(
+          await hook(
+            {
+              hook_event_name: 'PreToolUse',
+              session_id: 'claude-native',
+              transcript_path: '',
+              cwd: workdir,
+              tool_name: toolName,
+              tool_input: input,
+              tool_use_id: permissions.toolUseID,
+            },
+            permissions.toolUseID,
+            { signal: t.signal },
+          ),
+          {},
+        );
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  await collect(
+    agent.run(
+      {
+        ...request(workdir),
+        tools: [agentWebFetchFixture],
+        web: { search: false, fetch: true },
+      },
+      {
+        ...io,
+        async requestApproval() {
+          assert.fail('Gateway tools should never request host approval');
+        },
+      },
+    ),
+  );
+});
+
 function* claudeWebSearchFrames() {
   const { callId, durationMs, query, url } = agentWebSearchSample;
   yield frame({
@@ -1317,6 +1377,34 @@ function* claudeWebSearchFrames() {
   });
 }
 
+async function listGatewayTools(
+  options: NonNullable<Parameters<ClaudeQuery>[0]['options']>,
+) {
+  const config = options.mcpServers?.tsugimori;
+  if (!config) return [];
+  assert.ok(config.type === 'sdk' && 'instance' in config);
+  const { instance } = config;
+  type Transport = Parameters<typeof instance.connect>[0];
+  type Message = Parameters<NonNullable<Transport['onmessage']>>[0];
+  const response = Promise.withResolvers<Message>();
+  const transport: Transport = {
+    async start() {},
+    async close() {},
+    async send(message) {
+      response.resolve(message);
+    },
+  };
+  await instance.connect(transport);
+  try {
+    transport.onmessage?.({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const message = await response.promise;
+    assert.ok('result' in message && Array.isArray(message.result.tools));
+    return message.result.tools.map((tool: { name: string }) => tool.name);
+  } finally {
+    await instance.close();
+  }
+}
+
 test(
   'Claude SDK conforms to the agent contract',
   { timeout: 5000 },
@@ -1342,22 +1430,13 @@ test(
               if (!options.sandbox) {
                 assert.ok(Array.isArray(options.tools));
                 const nativeSearch = options.tools.includes('WebSearch');
-                const gateway = options.allowedTools ?? [];
-                const gatewayFetch = gateway.includes(
-                  'mcp__tsugimori__web_fetch',
-                );
-                const gatewayBrowse = gateway.includes(
-                  'mcp__tsugimori__web_browse',
-                );
+                const gateway = await listGatewayTools(options);
+                const gatewayFetch = gateway.includes('web_fetch');
+                const gatewayBrowse = gateway.includes('web_browse');
                 offered = { nativeSearch, gatewayBrowse, gatewayFetch };
                 assert.deepEqual(
                   gateway,
-                  gatewayFetch
-                    ? [
-                        'mcp__tsugimori__web_fetch',
-                        'mcp__tsugimori__web_browse',
-                      ]
-                    : [],
+                  gatewayFetch ? ['web_fetch', 'web_browse'] : [],
                 );
                 assert.deepEqual(
                   options.tools.filter((name) => name.startsWith('Web')),
@@ -1598,7 +1677,7 @@ test('Claude asks for host approval for unscoped native web tools', async () => 
     {
       async *query({ options }) {
         assert.ok(Array.isArray(options?.tools));
-        assert.deepEqual(options.allowedTools, ['mcp__tsugimori__web_fetch']);
+        assert.deepEqual(await listGatewayTools(options), ['web_fetch']);
         assert.deepEqual(
           options.tools.filter((name) => name.startsWith('Web')),
           ['WebFetch', 'WebSearch'],

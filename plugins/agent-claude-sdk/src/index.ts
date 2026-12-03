@@ -591,9 +591,10 @@ export class ClaudeAgent implements AgentConnector {
               !/^claude-(?:[12]|instant)(?:[.-]|$)/i.test(activeModel ?? ''),
           )
         : undefined;
+      const gatewayNames = new Set(registered?.names);
       const options: Options = {
         ...this.#baseQueryOptions(request.model, request.serviceTier),
-        ...registered,
+        ...(registered && { mcpServers: registered.mcpServers }),
         abortController,
         cwd: workdir,
         maxTurns: command ? 1 : undefined,
@@ -620,7 +621,7 @@ export class ClaudeAgent implements AgentConnector {
               workdir,
               io,
               signal,
-              new Set(registered?.allowedTools),
+              gatewayNames,
               request.sandbox?.denyRead,
               {
                 search: !web.search
@@ -640,7 +641,7 @@ export class ClaudeAgent implements AgentConnector {
                 async (input, id, ctx) => {
                   if (
                     input.hook_event_name === 'PreToolUse' &&
-                    registered?.allowedTools?.includes(input.tool_name)
+                    gatewayNames.has(input.tool_name)
                   )
                     return {};
                   return askThroughHost(input, id, ctx);

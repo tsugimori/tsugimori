@@ -1,7 +1,4 @@
-import type {
-  createSdkMcpServer,
-  Options,
-} from '@anthropic-ai/claude-agent-sdk';
+import type { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentTool } from '@tsugimori/plugin-sdk';
 
 import {
@@ -17,7 +14,7 @@ export function gatewayTools(
   createServer: typeof createSdkMcpServer,
   tools: readonly AgentTool[],
   supportsImages: () => boolean,
-): Pick<Options, 'allowedTools' | 'mcpServers'> {
+) {
   const names = new Map(tools.map((tool) => [toolWireName(tool.name), tool]));
   if (names.size !== tools.length)
     throw new Error('Conflicting Claude tool names');
@@ -124,6 +121,6 @@ export function gatewayTools(
   };
   return {
     mcpServers: { tsugimori: config },
-    allowedTools: [...names.keys()].map((name) => `mcp__tsugimori__${name}`),
+    names: [...names.keys()].map((name) => `mcp__tsugimori__${name}`),
   };
 }

@@ -11,7 +11,7 @@ test('Claude SDK MCP bridge lists framework schemas and dispatches trusted tool 
     properties: { id: { type: 'string' } },
     required: ['id'],
   };
-  const options = gatewayTools(
+  const { mcpServers, names } = gatewayTools(
     createSdkMcpServer,
     [
       {
@@ -34,13 +34,11 @@ test('Claude SDK MCP bridge lists framework schemas and dispatches trusted tool 
     ],
     () => true,
   );
-  assert.deepEqual(options.allowedTools, [
+  assert.deepEqual(names, [
     'mcp__tsugimori__preview_close',
     'mcp__tsugimori__web_handoff',
   ]);
-  const config = options.mcpServers?.tsugimori;
-  assert.ok(config?.type === 'sdk' && 'instance' in config);
-  const { instance } = config;
+  const { instance } = mcpServers.tsugimori;
   type Transport = Parameters<typeof instance.connect>[0];
   type Message = Parameters<NonNullable<Transport['onmessage']>>[0];
   let result = Promise.withResolvers<Message>();
