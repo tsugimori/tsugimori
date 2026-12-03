@@ -327,6 +327,9 @@ importers:
       '@tsugimori/trace':
         specifier: workspace:*
         version: link:../trace
+      '@tsugimori/updater':
+        specifier: workspace:*
+        version: link:../updater
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -376,6 +379,8 @@ importers:
       '@tsugimori/storage':
         specifier: workspace:*
         version: link:../storage
+
+  packages/updater: {}
 
   plugins/agent-claude-sdk:
     dependencies:

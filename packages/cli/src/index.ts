@@ -469,6 +469,7 @@ async function startGateway(
     );
   });
 
+  let adminReady = false;
   const gateway = new Gateway({
     store,
     workspace,
@@ -476,6 +477,14 @@ async function startGateway(
     setup: deps,
     namedPreview,
     previews: { quick },
+    updates:
+      process.env.TSUGIMORI_UPDATE_ENABLED === '1'
+        ? {
+            branch: process.env.TSUGIMORI_UPDATE_BRANCH,
+            ready: () => adminReady,
+            webhookSecretFile: process.env.TSUGIMORI_UPDATE_WEBHOOK_SECRET_FILE,
+          }
+        : undefined,
   });
   const access =
     config?.accessAud && config.accessTeam
@@ -513,6 +522,7 @@ async function startGateway(
   try {
     await gateway.start(snapshot);
     await admin?.start();
+    adminReady = true;
     ready(gateway);
     await terminated.promise;
   } finally {

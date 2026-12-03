@@ -26,6 +26,13 @@ import type {
   Store,
   TaskRecord,
 } from '@tsugimori/storage';
+import type {
+  ApprovalState,
+  DrainResult,
+  UpdateNotice,
+  UpdateProposal,
+  UpdateStatus,
+} from '@tsugimori/updater';
 
 import { approvalCallbackId, Auth } from '@tsugimori/auth';
 import {
@@ -51,7 +58,19 @@ import {
   scheduleRecordTime,
 } from '@tsugimori/scheduler';
 import { Tracer } from '@tsugimori/trace';
-import { resolve } from 'node:path';
+import {
+  defaultUpdateBranch,
+  deploymentAction,
+  githubUpdatePath,
+  listenForUpdates,
+  readUpdateFile,
+  updateDirectory,
+  updateRequest,
+} from '@tsugimori/updater';
+import { randomUUID } from 'node:crypto';
+import { watch as watchDirectory } from 'node:fs';
+import { readFile, unlink } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type {
@@ -127,6 +146,7 @@ import {
   canTrigger as shouldTrigger,
   triggerModes,
 } from './trigger.ts';
+import { updateWebhook } from './update-webhook.ts';
 import { browserStartupWarning } from './web-browse.ts';
 import {
   cleanupStaleMedia,
@@ -153,6 +173,7 @@ interface GatewayDependencies {
   store: Store;
   summary?: SummaryProvider;
   trace?: Tracer;
+  updates?: { branch?: string; ready?(): boolean; webhookSecretFile?: string };
   webImageNetwork?: WebImageNetwork;
   workspace: string;
 }
@@ -260,6 +281,15 @@ export class Gateway {
   #startup?: StartupState;
   #startupNotice?: Promise<void>;
   #startupNoticeOutcome?: StartupNoticeOutcome;
+  #updateDirectory?: string;
+  #closeUpdateSocket?: () => Promise<void>;
+  #updatePending = false;
+  #updateDrainUntil = 0;
+  #updateDrainTimer?: NodeJS.Timeout;
+  readonly #updateInbound: {
+    adapter: PlatformAdapter;
+    event: PlatformInboundEvent;
+  }[] = [];
   #stopping?: Promise<void>;
   #startedAt = 0;
   readonly admin: AdminReader;
@@ -276,10 +306,11 @@ export class Gateway {
     namedPreview,
     now = () => Date.now(),
     webImageNetwork,
+    updates,
     setup = {},
     log = logToStderr,
   }: GatewayDependencies) {
-    this.#deps = { store, workspace, log, namedPreview, setup };
+    this.#deps = { store, workspace, log, namedPreview, setup, updates };
     this.#browserRoutes = new BrowserRouteTunnels(log);
     this.#now = now;
     this.#memory = new Memory({
@@ -532,7 +563,7 @@ export class Gateway {
             });
       },
       attachedAdapters: () =>
-        this.#isStopping() || this.#runtime.transition
+        this.#isStopping() || this.#updatesBlocked() || this.#runtime.transition
           ? []
           : this.#runtime.adapterIds.filter(
               (id) => !this.#removingPlatform(id),
@@ -685,6 +716,30 @@ export class Gateway {
       tools: [
         ...registry.plugins.flatMap((plugin) => [...(plugin.tools ?? [])]),
         ...this.#scheduler.tools(),
+        ...(updates
+          ? [
+              {
+                name: 'system.check_update',
+                description:
+                  'Check the configured branch for a framework update. The gateway reports the result and sends any deployment approval to the owner.',
+                schema: {
+                  type: 'object',
+                  properties: {},
+                  additionalProperties: false,
+                },
+                run: async (_args, { taskId }) => {
+                  if (!this.#updateDirectory)
+                    throw new Error('The updater is unavailable.');
+                  return updateRequest(
+                    this.#updateDirectory,
+                    'updater',
+                    '/check',
+                    { requesterTask: taskId },
+                  );
+                },
+              } satisfies import('@tsugimori/plugin-sdk').ToolDefinition,
+            ]
+          : []),
         ...historyTools({
           store,
           timezone: () => this.#runtime.config.timezone,
@@ -702,6 +757,7 @@ export class Gateway {
     });
     this.#backgroundMemory = new BackgroundMemory({
       auth: this.#auth,
+      canStart: () => !this.#updatesBlocked(),
       hooks: this.#hooks,
       log,
       memory: this.#memory,
@@ -728,6 +784,10 @@ export class Gateway {
         return '';
       }),
     };
+    if (this.#deps.updates) {
+      this.#updateDirectory = await updateDirectory(workspace);
+      this.#updatePending = await this.#readUpdatePending();
+    }
     const browserWarning = await browserStartupWarning();
     if (this.#isStopping()) return;
     if (browserWarning)
@@ -780,6 +840,12 @@ export class Gateway {
           reason: error instanceof ConfigError ? error.message : undefined,
         }),
     });
+    if (this.#updateDirectory) await this.#startUpdates(this.#updateDirectory);
+    if (this.#isStopping()) {
+      await this.#closeUpdateSocket?.();
+      this.#closeUpdateSocket = undefined;
+      return;
+    }
     this.#state = 'running';
     this.#scheduleRecordPrune(60_000);
     this.#scheduler.start();
@@ -788,9 +854,11 @@ export class Gateway {
     if (this.#previews) this.#previews.start();
     else store.closePreviewsOnRestart(Date.now());
     log({ level: 'info', event: 'gateway.started' });
+    if (!this.#updatePending && this.#updateInbound.length)
+      this.#resumeUpdates();
     this.#reportPlatformNotices();
     await this.#reportStartupNotice();
-    await this.#reportFailures();
+    if (!this.#updatePending) await this.#reportFailures();
   }
 
   #scheduleRecordPrune(delay: number) {
@@ -818,6 +886,8 @@ export class Gateway {
   }
 
   async activateLogin(target: RemovalTarget, signal?: AbortSignal) {
+    if (this.#updatesBlocked())
+      throw new SetupError('A framework update is in progress.');
     if (!(await this.#reload(undefined, { target, signal })))
       throw new SetupError(
         systemMessages(this.#runtime.config.locale).setup.loginActivationFailed,
@@ -1009,7 +1079,11 @@ export class Gateway {
   }
 
   removeInstance(plan: RemovalPlan, actor?: string, adapterId?: string) {
-    if (this.#activeRemoval || this.#state !== 'running')
+    if (
+      this.#activeRemoval ||
+      this.#updatesBlocked() ||
+      this.#state !== 'running'
+    )
       throw new SetupError(removalMessages(plan.locale).busy);
     const work = this.removal
       .execute(plan, {
@@ -1071,18 +1145,323 @@ export class Gateway {
     );
   }
 
+  #updatesBlocked() {
+    return this.#updatePending || this.#updateDrainUntil > Date.now();
+  }
+
+  async #readUpdatePending() {
+    const state = await readUpdateFile<{ phase?: string }>(
+      join(this.#updateDirectory!, 'deployment.json'),
+    );
+    return state !== undefined && state.phase !== 'rollback_failed';
+  }
+
+  async #startUpdates(directory: string) {
+    const { updates } = this.#deps;
+    if (updates?.webhookSecretFile) {
+      const secret = (await readFile(updates.webhookSecretFile, 'utf8')).trim();
+      if (!secret) throw new Error('The update webhook secret is empty');
+      await this.#webhooks.register(
+        githubUpdatePath,
+        updateWebhook(updates.branch ?? defaultUpdateBranch, secret, () =>
+          updateRequest(directory, 'updater', '/check', {}),
+        ),
+        this.#startupUpdates.signal,
+      );
+    }
+    if (this.#updatePending) {
+      // The outcome can land while the updater or the gateway is restarting.
+      const watcher = watchDirectory(
+        directory,
+        { signal: this.#startupUpdates.signal },
+        (_event, name) => {
+          if (name === 'deployment.json' || !name)
+            void this.#refreshUpdate().catch(() =>
+              this.#logStartupNotice('failed'),
+            );
+        },
+      );
+      watcher.on('error', () => this.#logStartupNotice('failed'));
+      this.#updatePending = await this.#readUpdatePending();
+    }
+    this.#closeUpdateSocket = await listenForUpdates(directory, 'gateway', {
+      '/admin/status': () => this.#updateStatus(),
+      '/approval': (proposal) => this.#proposeUpdate(proposal),
+      '/approval/status': ({ id }) => this.#updateApproval(id),
+      '/drain': ({ id, sha }) => this.#drainUpdate(id, sha),
+      '/report': ({ requesterTask, text, approvalId }) =>
+        this.#reportUpdate(text, requesterTask, approvalId),
+      '/resume': () => this.#refreshUpdate(),
+    });
+  }
+
+  async #refreshUpdate() {
+    this.#updatePending = await this.#readUpdatePending();
+    if (this.#state !== 'running') return;
+    this.#resumeUpdates();
+    this.#reportPlatformNotices();
+    void this.#reportStartupNotice();
+    void this.#reportFailures();
+  }
+
+  #updateStatus(): UpdateStatus {
+    if (this.#state !== 'running' || this.#deps.updates?.ready?.() === false)
+      throw new Error('Gateway is still starting');
+    const { platforms, agents } = this.#runtime.config;
+    return {
+      agents: agents
+        .filter(({ enabled }) => enabled !== false)
+        .map(({ id }) => ({
+          id,
+          attached: Boolean(this.#runtime.getAgent(id)),
+        })),
+      platforms: platforms
+        .filter(({ enabled }) => enabled !== false)
+        .map(({ id }) => ({
+          id,
+          attached: Boolean(this.#runtime.getAdapter(id)),
+        })),
+      schemaMatches: this.#deps.store.deploymentSchemaMatches(),
+      sha: this.#startup?.revision ?? '',
+    };
+  }
+
+  #updateApproval(id: string): ApprovalState {
+    const approval = this.#deps.store.getApproval(id);
+    if (approval?.action !== deploymentAction) return { status: 'ended' };
+    if (
+      approval.status === 'approved' &&
+      approval.decidedAt !== null &&
+      approval.decidedBy === this.#auth.owner(approval.adapterId)
+    )
+      return { status: 'approved', decidedAt: approval.decidedAt };
+    if (approval.status === 'pending' && (approval.expiresAt ?? 0) > Date.now())
+      return { status: 'pending' };
+    return { status: 'ended' };
+  }
+
+  #drainUpdate(id: string, sha: string): DrainResult {
+    const { store } = this.#deps;
+    if (
+      this.#state !== 'running' ||
+      this.#startup?.revision !== sha ||
+      this.#updateApproval(id).status !== 'approved'
+    )
+      throw new Error('The update approval or deployed revision changed');
+    if (
+      this.#updatePending ||
+      this.#activeRemoval ||
+      this.#tasks.busy ||
+      this.#scheduler.busy ||
+      this.#inbound.size ||
+      this.#applyingConfig ||
+      store.deploymentBusy(Date.now())
+    )
+      return { busy: true };
+    const database = store.deploymentDatabase();
+    if (!isAbsolute(database))
+      throw new Error('Updates require a file-backed database');
+    const lease = 3 * 60_000;
+    this.#updateDrainUntil = Date.now() + lease;
+    clearTimeout(this.#updateDrainTimer);
+    this.#updateDrainTimer = setTimeout(
+      () => this.#resumeUpdates(),
+      lease,
+    ).unref();
+    return { database };
+  }
+
+  #resumeUpdates() {
+    clearTimeout(this.#updateDrainTimer);
+    this.#updateDrainUntil = 0;
+    if (this.#updatePending || this.#isStopping()) return;
+    for (const { adapter, event } of this.#updateInbound.splice(0)) {
+      if (this.#runtime.getAdapter(adapter.id) === adapter)
+        void this.#receive(adapter, event);
+    }
+    this.#scheduler.tick();
+  }
+
+  async #proposeUpdate({ from, to, subjects, migrations }: UpdateProposal) {
+    if (
+      this.#state !== 'running' ||
+      this.#updatesBlocked() ||
+      this.#startup?.revision !== from
+    )
+      throw new Error('The running gateway revision changed');
+    const route = this.#startupNoticeRoute(new Set());
+    if (!route)
+      throw new Error(
+        'No owner direct message is available for the update approval',
+      );
+    const { adapter, address } = route;
+    const { store } = this.#deps;
+    const chat = { adapterId: adapter.id, chatId: conversationId(address) };
+    const owner = this.#auth.owner(adapter.id)!;
+    const taskId = randomUUID();
+    const now = Date.now();
+    store.createTask({
+      ...chat,
+      id: taskId,
+      agentId: null,
+      createdAt: now,
+      startedAt: null,
+      finishedAt: now,
+      model: null,
+      status: 'completed',
+      sourceMessageId: '',
+    });
+    const approval = this.#auth.createApproval(chat, taskId, owner, {
+      action: deploymentAction,
+      resource: { type: 'global' },
+    });
+    const { buttons } = approvalMessages(this.#runtime.config.locale);
+    const useButtons = adapter.capabilities.inlineButtons === true;
+    const text = [
+      'Deploy framework update?',
+      from + ' → ' + to,
+      'Migrations: ' + (migrations ? 'yes' : 'no'),
+      ...subjects.map((subject) => '• ' + subject),
+      ...(useButtons ? [] : ['Reply yes to approve or no to deny.']),
+    ].join('\n');
+    try {
+      await this.#outbound.send(
+        adapter,
+        {
+          chatId: address.chatId,
+          threadId: address.threadId,
+          text,
+          approval: true,
+          parseTextMentions: false,
+          buttons: useButtons
+            ? [
+                {
+                  id: approvalCallbackId(approval.id, 'approve'),
+                  label: buttons.approve,
+                },
+                {
+                  id: approvalCallbackId(approval.id, 'deny'),
+                  label: buttons.deny,
+                },
+              ]
+            : undefined,
+        },
+        {
+          onReceipt: ({ messageId }) =>
+            store.linkApproval(approval.id, messageId, {}),
+        },
+      );
+    } catch (error) {
+      store.cancelApproval(approval.id, Date.now());
+      throw error;
+    }
+    return { id: approval.id, expiresAt: approval.expiresAt! };
+  }
+
+  #updateApprovalRoute(id: string) {
+    const { store } = this.#deps;
+    const approval = store.getApproval(id);
+    if (approval?.action !== deploymentAction || !approval.promptMessageId)
+      return;
+    const adapter = this.#runtime.getAdapter(approval.adapterId);
+    const address = store.deliveryAddress(approval);
+    if (adapter && address)
+      return { adapter, address, replyTo: approval.promptMessageId };
+  }
+
+  async #reportUpdate(text: string, taskId?: string, approvalId?: string) {
+    const { store } = this.#deps;
+    if (approvalId || !taskId) {
+      const route = approvalId
+        ? this.#updateApprovalRoute(approvalId)
+        : this.#startupNoticeRoute(new Set());
+      if (route)
+        await this.#outbound.send(route.adapter, {
+          chatId: route.address.chatId,
+          threadId: route.address.threadId,
+          replyTo:
+            'replyTo' in route && typeof route.replyTo === 'string'
+              ? route.replyTo
+              : undefined,
+          parseTextMentions: false,
+          text,
+        });
+      return;
+    }
+    const source = store.getTask(taskId);
+    if (!source) return;
+    const chat = store.resolveChat(source);
+    const adapter = this.#runtime.getAdapter(chat.adapterId);
+    const address = store.deliveryAddress(chat);
+    if (!adapter || !address) return;
+    await this.#outbound.send(adapter, {
+      chatId: address.chatId,
+      threadId: address.threadId,
+      replyTo: source.sourceChatId ? undefined : source.sourceMessageId,
+      parseTextMentions: false,
+      text,
+    });
+  }
+
+  async #deliverUpdateNotice(startup: StartupState, directory: string) {
+    const path = join(directory, 'notice.json');
+    const notice = await readUpdateFile<UpdateNotice>(path);
+    const route =
+      notice?.sha === startup.revision
+        ? this.#updateApprovalRoute(notice.approvalId)
+        : undefined;
+    if (!notice || !route) {
+      // Restarts outside the updater still announce themselves once.
+      if (
+        this.#startupNoticeOutcome !== 'sent' &&
+        this.#startupNoticeOutcome !== 'delivery_unknown'
+      )
+        await this.#deliverStartupNotice(startup);
+      return;
+    }
+    const { adapter, address, replyTo } = route;
+    const adapterId = adapter.id;
+    // Claim the notice before sending so a process crash cannot send a second reply.
+    await unlink(path);
+    try {
+      const text =
+        notice.outcome === 'deployed'
+          ? 'updated to ' + notice.sha
+          : 'rolled back to ' + notice.sha + '\n' + notice.reason;
+      await this.#outbound.send(adapter, {
+        chatId: address.chatId,
+        threadId: address.threadId,
+        replyTo,
+        text,
+        parseTextMentions: false,
+      });
+      this.#logStartupNotice('sent', adapterId);
+    } catch (error) {
+      this.#logStartupNotice(
+        deliveryMayHaveSucceeded(error) ? 'delivery_unknown' : 'failed',
+        adapterId,
+      );
+    }
+  }
+
   #reportStartupNotice(): Promise<void> | undefined {
     const startup = this.#startup;
+    if (this.#updatesBlocked()) return;
     if (
       !startup ||
       this.#state !== 'running' ||
-      this.#startupNoticeOutcome === 'sent' ||
-      this.#startupNoticeOutcome === 'delivery_unknown'
+      (!this.#updateDirectory &&
+        (this.#startupNoticeOutcome === 'sent' ||
+          this.#startupNoticeOutcome === 'delivery_unknown'))
     )
       return;
     if (this.#startupNotice)
       return this.#startupNotice.then(() => this.#reportStartupNotice());
-    this.#startupNotice = this.#deliverStartupNotice(startup)
+    this.#startupNotice = (
+      this.#updateDirectory
+        ? this.#deliverUpdateNotice(startup, this.#updateDirectory)
+        : this.#deliverStartupNotice(startup)
+    )
       .catch(() => this.#logStartupNotice('failed'))
       .finally(() => {
         this.#startupNotice = undefined;
@@ -1113,7 +1492,7 @@ export class Gateway {
           chatId,
           threadId,
           text: systemMessages(locale).startup(
-            startup.revision,
+            startup.revision.slice(0, 7),
             startup.previousStop,
           ),
         });
@@ -1163,7 +1542,11 @@ export class Gateway {
   }
 
   #reportFailures() {
-    if (this.#environmentNotification || this.#isStopping())
+    if (
+      this.#environmentNotification ||
+      this.#isStopping() ||
+      this.#updatesBlocked()
+    )
       return this.#environmentNotification;
     const { locale } = this.#runtime.config;
     const failures = failureText(this.#runtime.environmentReports, locale);
@@ -1187,7 +1570,8 @@ export class Gateway {
   }
 
   #reportPlatformNotices() {
-    if (this.#isStopping() || this.#applyingConfig) return;
+    if (this.#isStopping() || this.#applyingConfig || this.#updatesBlocked())
+      return;
     const active = this.#runtime.adapterIds;
     for (const id of this.#runtime.pendingPlatformNotices) {
       if (this.#platformNotifications.has(id)) continue;
@@ -1289,6 +1673,8 @@ export class Gateway {
     this.#startupUpdates.abort();
     const routesStopped = this.#browserRoutes.close();
     clearTimeout(this.#recordsTimer);
+    clearTimeout(this.#updateDrainTimer);
+    this.#updateInbound.length = 0;
     await Promise.allSettled(
       this.#activeRemoval ? [this.#activeRemoval.work] : [],
     );
@@ -1309,6 +1695,7 @@ export class Gateway {
         await this.#backgroundMemory.stop();
         await this.#expiry;
         await this.#runtime.stop();
+        await this.#closeUpdateSocket?.();
         await this.#webhooks.stop();
         await this.idle();
         await this.#scheduler.idle();
@@ -1337,6 +1724,10 @@ export class Gateway {
   #receive(adapter: PlatformAdapter, event: PlatformInboundEvent) {
     if (this.#isStopping() || this.#removingPlatform(adapter.id))
       return Promise.resolve();
+    if (this.#updatesBlocked()) {
+      this.#updateInbound.push({ adapter, event });
+      return Promise.resolve();
+    }
     const work = this.#process(adapter, event);
     this.#inbound.set(work, adapter.id);
     void work.then(
@@ -2273,12 +2664,13 @@ export class Gateway {
           )
         : undefined;
     const reaction =
-      source &&
-      this.#outbound.reactToApproval(
-        adapter,
-        source,
-        result.approved ? 'approved' : 'denied',
-      );
+      source && record.action !== deploymentAction
+        ? this.#outbound.reactToApproval(
+            adapter,
+            source,
+            result.approved ? 'approved' : 'denied',
+          )
+        : undefined;
     const live = this.#tasks.resolveApproval(result.id, {
       ...result,
       contentOutcome,
@@ -2350,7 +2742,7 @@ export class Gateway {
               decision: 'expired',
             });
           const source = store.getTask(taskId);
-          if (!source) return;
+          if (!source || record.action === deploymentAction) return;
           await this.#outbound.reactToApproval(adapter, source, 'expired');
           const m = approvalMessages(this.#runtime.config.locale).outcomes;
           const continuation = record.continuation;
@@ -2394,7 +2786,7 @@ export class Gateway {
     const { store, log } = this.#deps;
     const { record, approved, scheduleApplied } = result;
     const source = store.getTask(record.taskId);
-    if (!source) return;
+    if (!source || record.action === deploymentAction) return;
     const { locale } = this.#runtime.config;
     const m = approvalMessages(locale).outcomes;
     if (result.contentOutcome) {

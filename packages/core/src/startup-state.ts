@@ -32,7 +32,7 @@ export async function deployedRevision() {
       new URL('../../../DEPLOYED_COMMIT', import.meta.url),
       'utf8',
     );
-    return sha.trim().slice(0, 7);
+    return sha.trim();
   } catch (error) {
     if (!missing(error)) throw error;
     return '';

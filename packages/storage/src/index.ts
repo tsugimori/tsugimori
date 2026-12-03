@@ -577,6 +577,9 @@ export interface Store {
   ):
     | (ScheduleAddress & { kind: ChatRecord['kind']; userId: string })
     | undefined;
+  deploymentBusy(now: number): boolean;
+  deploymentDatabase(): string;
+  deploymentSchemaMatches(): boolean;
   dueSchedules(now: number, adapterIds: readonly string[]): ScheduleRecord[];
   expireApprovals(now: number, adapterIds: readonly string[]): ApprovalRecord[];
   findApprovalByPrompt(

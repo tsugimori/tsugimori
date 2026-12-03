@@ -1,8 +1,17 @@
-import type { OutboundMessage, PlatformAdapter } from '@tsugimori/plugin-sdk';
+import type {
+  AdapterContext,
+  OutboundMessage,
+  PlatformAdapter,
+} from '@tsugimori/plugin-sdk';
 
 import { Auth } from '@tsugimori/auth';
 import { SendFailure } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
+import {
+  atomicWrite,
+  updateDirectory,
+  updateRequest,
+} from '@tsugimori/updater';
 import assert from 'node:assert/strict';
 import fs, { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -16,7 +25,7 @@ const owner = '79';
 const fallback = 'fake:owner';
 const telegram = 'telegram:owner';
 
-async function fixture(t: TestContext, sha?: string) {
+async function fixture(t: TestContext, sha?: string, managed = false) {
   const load = fs.readFile;
   const mock = t.mock.method(
     fs,
@@ -41,7 +50,12 @@ async function fixture(t: TestContext, sha?: string) {
   });
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-startup-notice-'));
   const marker = join(workspace, 'data', 'gateway', 'clean-shutdown');
-  const store = new SqliteStore(':memory:');
+  const directory = managed ? await updateDirectory(workspace) : undefined;
+  const store = new SqliteStore(
+    directory ? join(workspace, 'data', 'test.db') : ':memory:',
+  );
+  const outbound: OutboundMessage[] = [];
+  let ownerContext: AdapterContext | undefined;
   const gateways: Gateway[] = [];
   const logs: Parameters<Logger>[0][] = [];
   const sent: { adapterId: string; chatId: string; text: string }[] = [];
@@ -49,11 +63,17 @@ async function fixture(t: TestContext, sha?: string) {
   const adapter = (id: string, kind: string): PlatformAdapter => ({
     id,
     kind,
-    capabilities: { outboundPush: kind === 'fake' ? 'metered' : 'free' },
-    async start() {},
+    capabilities: {
+      outboundPush: kind === 'fake' ? 'metered' : 'free',
+      inlineButtons: managed,
+    },
+    async start(context) {
+      if (id === telegram) ownerContext = context;
+    },
     async stop() {},
-    async send({ chatId, text }: OutboundMessage) {
-      sent.push({ adapterId: id, chatId, text });
+    async send(message: OutboundMessage) {
+      outbound.push(message);
+      sent.push({ adapterId: id, chatId: message.chatId, text: message.text });
       return { messageId: `sent-${sent.length}` };
     },
   });
@@ -104,6 +124,10 @@ async function fixture(t: TestContext, sha?: string) {
       );
     },
     delivered: delivered.promise,
+    directory,
+    emit: (event: Parameters<AdapterContext['emit']>[0]) =>
+      ownerContext!.emit(event),
+    outbound,
     marker,
     outcomes: () =>
       logs
@@ -143,6 +167,7 @@ async function fixture(t: TestContext, sha?: string) {
         workspace,
         registry,
         store,
+        updates: managed ? {} : undefined,
         log: (entry) => {
           logs.push(entry);
           if (
@@ -261,4 +286,82 @@ test('falls back to a paired owner’s DM when Telegram definitively rejects del
     { adapterId: fallback, chatId: 'fallback-dm', text: 'Gateway started.' },
   ]);
   assert.deepEqual(f.outcomes(), ['sent']);
+});
+
+test('managed startup replies once to the owner-only approval after a healthy restart', async (t) => {
+  const sha = 'a'.repeat(40);
+  const f = await fixture(t, sha, true);
+  f.record(telegram, owner);
+  await f.configure({ startup: false });
+  const gateway = await f.start();
+  assert.equal(f.sent.length, 0);
+  const directory = f.directory!;
+  assert.deepEqual(
+    await updateRequest(directory, 'gateway', '/admin/status', undefined),
+    {
+      agents: [],
+      platforms: [
+        { id: fallback, attached: true },
+        { id: telegram, attached: true },
+      ],
+      schemaMatches: true,
+      sha,
+    },
+  );
+  const { id } = await updateRequest(directory, 'gateway', '/approval', {
+    from: sha,
+    to: 'b'.repeat(40),
+    migrations: true,
+    subjects: ['fix: deploy'],
+  });
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0]?.chatId, owner);
+  assert.match(f.sent[0]!.text, /Migrations: yes\n• fix: deploy/);
+  const callback = {
+    type: 'callback' as const,
+    chatId: owner,
+    messageId: 'sent-1',
+    callbackId: f.outbound[0]!.buttons![0]!.id,
+  };
+  await f.emit({ ...callback, userId: 'other-user' });
+  assert.deepEqual(
+    await updateRequest(directory, 'gateway', '/approval/status', { id }),
+    { status: 'pending' },
+  );
+  await f.emit({ ...callback, userId: owner });
+  assert.equal(
+    (await updateRequest(directory, 'gateway', '/approval/status', { id }))
+      .status,
+    'approved',
+  );
+  assert.ok(
+    'database' in
+      (await updateRequest(directory, 'gateway', '/drain', { id, sha })),
+  );
+  await atomicWrite(join(directory, 'deployment.json'), '{}');
+  await gateway.stop();
+
+  const restarted = await f.start();
+  assert.equal(f.sent.length, 1);
+  await atomicWrite(
+    join(directory, 'notice.json'),
+    JSON.stringify({
+      approvalId: id,
+      outcome: 'rolled_back',
+      reason: 'Health checks failed: platform unavailable',
+      sha,
+    }),
+  );
+  await unlink(join(directory, 'deployment.json'));
+  await updateRequest(directory, 'gateway', '/resume', undefined);
+  await f.delivered;
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.outbound[1]?.replyTo, 'sent-1');
+  assert.match(
+    f.sent[1]!.text,
+    /^rolled back to .*\nHealth checks failed: platform unavailable$/,
+  );
+  await restarted.stop();
+  await f.start();
+  assert.equal(f.sent.length, 2);
 });

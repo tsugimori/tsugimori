@@ -72,6 +72,7 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
 import { migrate } from 'drizzle-orm/node-sqlite/migrator';
 import { timingSafeEqual } from 'node:crypto';
@@ -541,6 +542,7 @@ function saveUser(
 export class SqliteStore implements Store {
   readonly #db;
   readonly #sqlite;
+  readonly #path: string;
   readonly #adminListeners = new Set<(event: AdminEvent) => void>();
 
   subscribeAdmin(listener: (event: AdminEvent) => void) {
@@ -1240,7 +1242,41 @@ export class SqliteStore implements Store {
       .run();
   }
 
+  deploymentBusy(now: number) {
+    return Boolean(
+      this.#db
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(inArray(tasks.status, ['queued', 'running', 'sending']))
+        .get() ||
+      this.#db
+        .select({ id: setupRuns.id })
+        .from(setupRuns)
+        .where(
+          and(eq(setupRuns.status, 'pending'), gt(setupRuns.leaseUntil, now)),
+        )
+        .get(),
+    );
+  }
+
+  deploymentDatabase() {
+    return this.#path;
+  }
+
+  deploymentSchemaMatches() {
+    const expected = readMigrationFiles({ migrationsFolder });
+    const actual = this.#sqlite
+      .prepare('SELECT name, hash FROM __drizzle_migrations')
+      .all();
+    const hashes = new Map(actual.map(({ name, hash }) => [name, hash]));
+    return (
+      actual.length === expected.length &&
+      expected.every(({ hash, name }) => hashes.get(name!) === hash)
+    );
+  }
+
   constructor(path: string) {
+    this.#path = path;
     const { db, sqlite } = createDatabase(path);
     this.#db = db;
     this.#sqlite = sqlite;

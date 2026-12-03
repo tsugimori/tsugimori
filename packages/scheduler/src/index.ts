@@ -249,6 +249,10 @@ export class Scheduler {
     this.#wake.abort();
   }
 
+  get busy() {
+    return this.#active.size > 0;
+  }
+
   async idle(adapterId?: string) {
     const work = [...this.#active]
       .filter(([, id]) => adapterId === undefined || id === adapterId)

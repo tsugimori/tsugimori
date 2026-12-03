@@ -8,7 +8,13 @@ import type { TestContext } from 'node:test';
 import { loadConfig, loadSettings } from '@tsugimori/config';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
+import {
+  githubUpdatePath,
+  listenForUpdates,
+  updateDirectory,
+} from '@tsugimori/updater';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import {
   mkdir,
   mkdtemp,
@@ -613,4 +619,59 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   await save(config);
   await until(() => gateway.webhookInfo('other').attached);
   assert.equal(await (await forward(listen, url)).text(), 'new publication');
+});
+
+test('GitHub update ingress rejects invalid signatures and ignores pushes on other branches', async (t) => {
+  const listen = await freeAddress();
+  const workspace = await workspaceWith(t, {
+    webhooks: { provider: 'manual', publicBaseUrl: publicUrl, listen },
+  });
+  const secret = 'update-secret';
+  const webhookSecretFile = join(workspace, 'update-webhook-secret');
+  await writeFile(webhookSecretFile, secret, { mode: 0o600 });
+  let checks = 0;
+  const close = await listenForUpdates(
+    await updateDirectory(workspace),
+    'updater',
+    {
+      '/check': () => {
+        checks++;
+        return { status: 'checking' };
+      },
+    },
+  );
+  const store = new SqliteStore(':memory:');
+  const gateway = new Gateway({
+    workspace,
+    store,
+    updates: { branch: 'release/main', webhookSecretFile },
+    log: () => {},
+  });
+  t.after(async () => {
+    await gateway.stop();
+    await close();
+    store.close();
+  });
+  await gateway.start();
+  const send = async (ref: string, key: string, event = 'push') => {
+    const body = JSON.stringify({ ref });
+    const digest = createHmac('sha256', key).update(body).digest('hex');
+    return fetch('http://' + listen + githubUpdatePath, {
+      body,
+      headers: {
+        'x-github-event': event,
+        'x-hub-signature-256': 'sha256=' + digest,
+      },
+      method: 'POST',
+    });
+  };
+  assert.equal((await send('refs/heads/release/main', 'wrong')).status, 401);
+  assert.equal((await send('refs/heads/main', secret)).status, 204);
+  assert.equal(
+    (await send('refs/heads/release/main', secret, 'ping')).status,
+    204,
+  );
+  assert.equal(checks, 0);
+  assert.equal((await send('refs/heads/release/main', secret)).status, 202);
+  assert.equal(checks, 1);
 });

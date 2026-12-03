@@ -824,6 +824,10 @@ export class Tasks {
       );
   }
 
+  get busy() {
+    return this.#work.size > 0;
+  }
+
   activeRecordRefs(): readonly ActiveTaskRefs[] {
     const active: ActiveTaskRefs[] = [];
     for (const { chat, id, recorder } of this.#work.values())

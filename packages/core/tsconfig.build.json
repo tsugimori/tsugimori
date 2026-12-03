@@ -21,6 +21,9 @@
     },
     {
       "path": "../scheduler/tsconfig.build.json"
+    },
+    {
+      "path": "../updater/tsconfig.build.json"
     }
   ]
 }

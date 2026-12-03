@@ -1,0 +1,18 @@
+[Unit]
+Description=Tsugimori framework updater
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tsugimori
+Group=tsugimori
+UMask=0077
+WorkingDirectory=/opt/tsugimori/updater
+Environment=CI=1
+EnvironmentFile=/etc/tsugimori/updater.env
+ExecStart=/usr/bin/node /opt/tsugimori/updater/packages/updater/dist/main.js
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

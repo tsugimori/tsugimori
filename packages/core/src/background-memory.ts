@@ -30,6 +30,7 @@ const maxFailures = 2;
 
 interface Dependencies {
   auth: Pick<Auth, 'isAllowlisted' | 'isOwner'>;
+  canStart(): boolean;
   hooks: HookRunner;
   log: Logger;
   memory: Memory;
@@ -191,8 +192,8 @@ export class BackgroundMemory {
   async #check(chat: ChatRef) {
     clearTimeout(this.#timers.get(key(chat)));
     this.#timers.delete(key(chat));
-    const { now, route, runtime, store } = this.#deps;
-    if (!runtime.getAdapter(chat.adapterId)) return;
+    const { canStart, now, route, runtime, store } = this.#deps;
+    if (!canStart() || !runtime.getAdapter(chat.adapterId)) return;
     const record = store.getChat(chat);
     if (!record || !this.#eligible(record)) return;
     let throughSeq = record.memoryThroughSeq;
