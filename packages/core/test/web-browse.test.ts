@@ -414,7 +414,8 @@ test('the browser proxy refuses unchecked HTTP requests and HTTPS tunnels', asyn
 
 test(
   'anonymous Chromium uses its route for the page and cross-host subresources and reports route failures',
-  { timeout: 15_000 },
+  // The page has little text, so browsing waits the full 8 s settle limit twice.
+  { timeout: 60_000 },
   async (t) => {
     const warning = await browserStartupWarning();
     if (warning) return t.skip(warning);
