@@ -132,6 +132,7 @@ async function fixture(t: TestContext) {
   let unavailable = false;
   let corrupt = false;
   const ctx: CheckContext = {
+    runtimeDir: runtimePath(workspace),
     arch: 'x64',
     platform: 'linux',
     workspace,
@@ -183,7 +184,7 @@ test('yt-dlp verifies SHA-256, installs atomically, retains the previous version
     plugin.install!(ctx, { upgrade: true }),
     /checksum did not match/u,
   );
-  assert.equal(await latestKnown(ctx.workspace), '2026.12.02');
+  assert.equal(await latestKnown(ctx.runtimeDir), '2026.12.02');
   assert.equal((await installedYtDlp(ctx))?.version, '2026.12.01');
   assert.equal((await plugin.checks!(ctx))[0]?.status, 'warn');
   setRelease({ unavailable: true });
@@ -245,7 +246,7 @@ test('yt-dlp skips oversized media before transfer and stops an oversized partia
   `,
     { mode: 0o700 },
   );
-  const extractor = createYtDlpExtractor(ctx.workspace);
+  const extractor = createYtDlpExtractor(ctx.runtimeDir);
   const head = await mkdtemp(join(ctx.workspace, 'info-'));
   const run = { ...context, outputDirectory: head };
   const capped = { ...request, maxBytes: 100 };

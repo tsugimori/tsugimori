@@ -435,7 +435,7 @@ export function browserCredentials(
             );
             return {
               ...result,
-              url: browserRedactor(task.redactions)(page.url()),
+              url: browserRedactor(task.redactions, task.redact)(page.url()),
             };
           },
           { noRetryOnTakeover: true },

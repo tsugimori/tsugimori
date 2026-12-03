@@ -1,5 +1,6 @@
 import type {
   BrowserCredentialContext,
+  ServiceLookup,
   ToolContext,
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
@@ -47,7 +48,8 @@ async function fixture(t: TestContext) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   const workspace = join(directory, 'ws');
   await mkdir(workspace);
-  const binary = managedBinary(workspace, version);
+  const runtimeDir = runtimePath(workspace);
+  const binary = managedBinary(runtimeDir, version);
   await mkdir(dirname(binary), { recursive: true, mode: 0o700 });
   await writeFile(
     binary,
@@ -146,13 +148,13 @@ setTimeout(() => {
   );
   const credentials = namedCredentialStore(workspace, 'plugin', 'bitwarden');
   const warnings: string[] = [];
-  const data = join(runtimePath(workspace), 'data');
+  const data = join(runtimeDir, 'data');
   const options = { server: 'https://vault.example.com', version };
   const warn = (step: string, reason: string) =>
     warnings.push(step + ' ' + reason);
   return {
     credentials,
-    options: { ...options, warn },
+    options: { ...options, runtimeDir, warn },
     warnings,
     workspace,
     async moveBinaryToPath() {
@@ -173,16 +175,34 @@ setTimeout(() => {
     async set(name: string) {
       await writeFile(join(data, name), '');
     },
-    tools(browser = true) {
+    tools(webAllowed = true, provider = true) {
       return bitwarden.createTools!({
-        browser,
+        hasService: (name) => provider && name === 'browser.credentials',
         options,
+        runtimeDir,
         warn,
+        webAllowed,
         workspace,
       });
     },
   };
 }
+
+function browserService(browser: BrowserCredentialContext): ServiceLookup {
+  return <T>(name: string) =>
+    (name === 'browser.credentials' ? browser : undefined) as T | undefined;
+}
+
+test('Bitwarden reports why its tools are unavailable without a browser service', async (t) => {
+  const f = await fixture(t);
+  await f.credentials.save(saved);
+  assert.deepEqual(await f.tools(true, false), []);
+  assert.match(f.warnings[0]!, /requires? the browser\.credentials service/u);
+  assert.deepEqual(
+    (await f.tools()).map(({ name }) => name),
+    ['web.login', 'web.signup'],
+  );
+});
 
 test('web.login uses a single queued CLI session and fills only after account selection', async (t) => {
   const f = await fixture(t);
@@ -206,7 +226,7 @@ test('web.login uses a single queued CLI session and fills only after account se
     },
   };
   const task = {
-    browser,
+    getService: browserService(browser),
     chat: { adapterId: 'test', chatId: 'chat' },
     principal: { adapterId: 'test', userId: 'owner' },
     signal: AbortSignal.timeout(10_000),
@@ -215,7 +235,13 @@ test('web.login uses a single queued CLI session and fills only after account se
   await assert.rejects(
     tool!.run(
       {},
-      { ...task, browser: { ...browser, current: async () => undefined } },
+      {
+        ...task,
+        getService: browserService({
+          ...browser,
+          current: async () => undefined,
+        }),
+      },
     ),
     /configured HTTPS site/,
   );
@@ -293,7 +319,7 @@ test('web.login fills the selected item’s TOTP and sanitizes failures', async 
   const [tool] = await f.tools();
   const filled: string[] = [];
   const task = {
-    browser: {
+    getService: browserService({
       checkNewPassword: async () => assert.fail('Unexpected signup check'),
       current: async () => ({ origin, site: 'example.com' }),
       async fillCredentials(values, { getTotp, signal, submit }) {
@@ -308,7 +334,7 @@ test('web.login fills the selected item’s TOTP and sanitizes failures', async 
       redact(values) {
         assert.deepEqual(values, [selected.password, other.password]);
       },
-    },
+    }),
     chat: { adapterId: 'test', chatId: 'chat' },
     principal: { adapterId: 'test', userId: 'owner' },
     signal: AbortSignal.timeout(10_000),
@@ -361,13 +387,13 @@ async function signupFixture(
   const tool = (await f.tools()).find(({ name }) => name === 'web.signup');
   assert.ok(tool);
   const task: ToolContext = {
-    browser: {
+    getService: browserService({
       checkNewPassword: async () => {},
       current: async () => ({ origin, site: 'example.com' }),
       fillCredentials: async () => assert.fail('Unexpected fill'),
       redact: () => {},
       ...overrides,
-    },
+    }),
     chat: { adapterId: 'test', chatId: 'chat' },
     principal: { adapterId: 'test', userId: 'owner' },
     signal: AbortSignal.timeout(10_000),
@@ -561,12 +587,12 @@ test('web.login falls back to bw on PATH when the pinned binary is missing', asy
     await tool!.run(
       {},
       {
-        browser: {
+        getService: browserService({
           checkNewPassword: async () => assert.fail('Unexpected signup check'),
           current: async () => ({ origin, site: 'example.com' }),
           fillCredentials: async () => assert.fail('Unexpected fill'),
           redact() {},
-        },
+        }),
         chat: { adapterId: 'test', chatId: 'chat' },
         principal: { adapterId: 'test', userId: 'owner' },
         signal: AbortSignal.timeout(10_000),

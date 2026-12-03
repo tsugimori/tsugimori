@@ -4,6 +4,7 @@ import type {
   ApprovalRequest,
   ContextBlock,
   SupplementGate,
+  ToolMetadata,
 } from '@tsugimori/plugin-sdk';
 
 import {
@@ -32,12 +33,12 @@ const approvalMethods = new Set([
   'item/permissions/requestApproval',
 ]);
 
-const toolNames: Record<string, string> = {
-  commandExecution: 'command',
-  fileChange: 'file_change',
-  webSearch: webSearchTraceName,
-  imageView: 'image_view',
-  imageGeneration: 'image_generation',
+const nativeTools: Readonly<Record<string, { name: string } & ToolMetadata>> = {
+  commandExecution: { name: 'command' },
+  fileChange: { name: 'file_change' },
+  webSearch: { name: webSearchTraceName, readOnly: true },
+  imageView: { name: 'image_view', readOnly: true },
+  imageGeneration: { name: 'image_generation' },
 };
 
 const toolItems = new Set([
@@ -220,18 +221,20 @@ export class TurnOutput {
     return this.#final !== undefined;
   }
 
-  nativeToolName(item: Record<string, unknown>) {
+  nativeTool(item: Record<string, unknown>) {
     if (typeof item.type !== 'string') return;
+    const native = Object.hasOwn(nativeTools, item.type)
+      ? nativeTools[item.type]
+      : undefined;
     const name =
-      toolNames[item.type] ??
+      native?.name ??
       (typeof item.tool === 'string' ? item.tool : undefined) ??
       (toolItems.has(item.type) ? item.type : undefined);
     if (
-      item.type !== 'dynamicToolCall' ||
-      !name ||
-      !this.#frameworkTools.has(name)
+      name &&
+      (item.type !== 'dynamicToolCall' || !this.#frameworkTools.has(name))
     )
-      return name;
+      return native ?? { name };
   }
 
   events({ method, params }: ServerFrame, knownWindow?: number): AgentEvent[] {
@@ -290,7 +293,7 @@ export class TurnOutput {
     const item = asRecord(params.item);
     if (typeof item.type !== 'string' || typeof item.id !== 'string') return [];
     const callId = item.id;
-    const name = this.nativeToolName(item);
+    const tool = this.nativeTool(item);
     const webSearch = item.type === 'webSearch';
     const started = this.#items.get(callId);
     const data = toolData(item);
@@ -307,12 +310,12 @@ export class TurnOutput {
             }
           : item,
       );
-      return name
+      return tool
         ? [
             {
               type: 'tool.started',
               callId,
-              name,
+              ...tool,
               ...(args === undefined ? {} : { args }),
             },
           ]
@@ -348,7 +351,7 @@ export class TurnOutput {
     )
       return [{ type: 'text.delta', text: item.text }];
     this.#streamedText.delete(callId);
-    if (!name) return [];
+    if (!tool) return [];
     const failed =
       item.status === 'failed' ||
       item.status === 'cancelled' ||
@@ -365,7 +368,7 @@ export class TurnOutput {
       {
         type: 'tool.finished',
         callId,
-        name,
+        ...tool,
         status,
         ...(args === undefined ? {} : { args }),
         ...(result === undefined ? {} : { result }),
@@ -393,7 +396,7 @@ export class TurnOutput {
     this.#completed.add(id);
     if (
       toolItems.has(type) ||
-      Object.hasOwn(toolNames, type) ||
+      Object.hasOwn(nativeTools, type) ||
       type === 'functionCallOutput'
     )
       this.toolResult();

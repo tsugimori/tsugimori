@@ -18,6 +18,7 @@ import type {
   SandboxRun,
   SandboxSpec,
   SetupDependencies,
+  ToolDefinition,
   TunnelProvider,
 } from '@tsugimori/plugin-sdk';
 import type { ScheduleRecord, TraceSpan } from '@tsugimori/storage';
@@ -55,7 +56,7 @@ import {
 import { syncBuiltinESMExports } from 'node:module';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { text as streamText } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
@@ -86,6 +87,8 @@ import {
   BrowserOwnerBusy,
   PersistentBrowser,
 } from '../src/persistent-browser.ts';
+import { webActTool } from '../src/web-act.ts';
+import { webHandoffTool } from '../src/web-handoff.ts';
 import { connectWebSocket } from './fixtures/public-web.ts';
 
 const adapterId = 'fake:main';
@@ -204,6 +207,7 @@ async function fixture(
     onScopedTool?: (args: unknown, userId: string) => void;
     outboundPush?: PlatformCapabilities['outboundPush'];
     platformKind?: string;
+    pluginOptions?: Config['plugins'];
     plugins?: PluginDefinition[];
     presence?: {
       capability?: PlatformCapabilities['presence'];
@@ -317,6 +321,7 @@ async function fixture(
   const { context: contextSettings } = options;
   const {
     locale,
+    pluginOptions,
     web: fixtureWeb,
     agentOptions,
     browser,
@@ -334,6 +339,7 @@ async function fixture(
       model?: string;
       owner?: string;
       platform?: boolean;
+      plugins?: Config['plugins'];
     } = {},
   ) {
     return writeFile(
@@ -369,6 +375,7 @@ async function fixture(
         browser,
         locale,
         notifications: { startup: false },
+        plugins: options.plugins ?? pluginOptions,
         web: fixtureWeb,
         stickers: stickerSettings,
       }),
@@ -408,6 +415,492 @@ async function fixture(
     },
   };
 }
+
+function sdkTool(name: string): ToolDefinition {
+  return {
+    name,
+    description: 'Plugin fixture tool',
+    schema: { type: 'object' },
+    run: async () => ({}),
+  };
+}
+
+test('disabled plugins contribute no tools, checks, extractors, services or hooks', async (t) => {
+  const unexpected = t.mock.fn(() => []);
+  const { gateway, platform } = await fixture(
+    t,
+    async function* ({ tools }) {
+      assert.ok(!tools.some(({ name }) => name.startsWith('disabled.')));
+      const probe = tools.find(({ name }) => name === 'fixture.probe');
+      assert.equal(await probe?.run({}), false);
+      yield { type: 'text.final', text: 'Checked plugin enablement.' };
+    },
+    true,
+    {
+      plugins: [
+        {
+          name: 'disabled',
+          configSchema: { type: 'object', additionalProperties: false },
+          tools: [sdkTool('disabled.static')],
+          createTools: async () => unexpected(),
+          createTaskTools: () => ({ tools: unexpected() }),
+          mediaExtractors: unexpected,
+          checks: unexpected,
+          hooks: {
+            'config.applied': {
+              mode: 'async',
+              run: () => {
+                unexpected();
+              },
+            },
+            'gateway.started': {
+              mode: 'async',
+              run: () => {
+                unexpected();
+              },
+            },
+            'gateway.stopping': {
+              mode: 'async',
+              run: () => {
+                unexpected();
+              },
+            },
+            'inbound.received': {
+              mode: 'async',
+              run: () => {
+                unexpected();
+              },
+            },
+          },
+          services: { 'fixture.disabled': () => true },
+        },
+        {
+          name: 'probe',
+          tools: [
+            {
+              ...sdkTool('fixture.probe'),
+              run: async (_args, ctx) =>
+                ctx.getService?.('fixture.disabled') !== undefined,
+            },
+          ],
+        },
+      ],
+      pluginOptions: { disabled: { enabled: false } },
+    },
+  );
+  await platform.emit(inbound('disabled-plugin', 'Which tools are available?'));
+  await gateway.idle();
+  assert.equal(platform.sent.at(-1)?.text, 'Checked plugin enablement.');
+  await gateway.doctor();
+  await gateway.stop();
+  assert.equal(unexpected.mock.callCount(), 0);
+});
+
+test('a tool plugin startup failure appears in status and rechecks restore all its tools', async (t) => {
+  let healthy = false;
+  const checked: boolean[] = [];
+  const offered: string[][] = [];
+  const { gateway, logs, path, platform, configure } = await fixture(
+    t,
+    async function* ({ tools }) {
+      offered.push(
+        tools
+          .map(({ name }) => name)
+          .filter((name) => name.startsWith('health.')),
+      );
+      yield { type: 'text.final', text: 'Checked tool health.' };
+    },
+    true,
+    {
+      locale: 'en',
+      pluginOptions: { health: { setting: 'fixture' } },
+      plugins: [
+        {
+          name: 'health',
+          checks({ entry, runtimeDir, startup, workspace }) {
+            assert.equal(
+              runtimeDir,
+              resolve(workspace, '..', 'runtime', 'health'),
+            );
+            assert.equal(entry.options?.setting, 'fixture');
+            checked.push(startup === true);
+            return [
+              {
+                id: 'binary',
+                title: 'Fixture binary',
+                detail: 'Fixture binary needs repair',
+                status: healthy ? 'ok' : 'fail',
+                startup: true,
+                fix: { command: ['fixture', 'repair'] },
+              },
+              {
+                id: 'optional',
+                title: 'Optional feature',
+                detail: 'Optional feature disabled',
+                status: 'fail',
+              },
+            ];
+          },
+          tools: [sdkTool('health.static')],
+          async createTools({ options, runtimeDir, workspace }) {
+            assert.equal(options.setting, 'fixture');
+            assert.equal(
+              runtimeDir,
+              resolve(workspace, '..', 'runtime', 'health'),
+            );
+            return [sdkTool('health.workspace')];
+          },
+          createTaskTools: () => ({ tools: [sdkTool('health.task')] }),
+        },
+      ],
+    },
+  );
+  const message = async (id: string, text = 'Check the tools') => {
+    await platform.emit(inbound(id, text));
+    await gateway.idle();
+    return platform.sent.at(-1)?.text ?? '';
+  };
+  await message('blocked');
+  await message('still-blocked');
+  const status = await message('status', '/status');
+  assert.match(
+    status,
+    /health.*Fixture binary.*Fixture binary needs repair.*fixture repair/u,
+  );
+  assert.equal(
+    logs.filter(({ event }) => event === 'plugin.tools_unavailable').length,
+    1,
+  );
+  assert.deepEqual(offered, [[], []]);
+  assert.equal(checked[0], true);
+  healthy = true;
+  await gateway.doctor();
+  assert.equal(checked.at(-1), false);
+  await message('doctor-restored');
+  assert.doesNotMatch(
+    await message('status-restored', '/status'),
+    /fixture repair/u,
+  );
+  healthy = false;
+  await gateway.doctor();
+  await message('doctor-blocked');
+  healthy = true;
+  await configure(true, { plugins: { health: { setting: 'fixture' } } });
+  await gateway.activateLogin({ category: 'agent', id: 'test' });
+  assert.equal(checked.at(-1), true, path);
+  await message('config-restored');
+  const tools = ['health.static', 'health.workspace', 'health.task'];
+  assert.deepEqual(offered, [[], [], tools, [], tools]);
+});
+
+test(
+  'gateway hooks receive current options in order and shutdown waits with a deadline',
+  { timeout: 5_000 },
+  async (t) => {
+    const events: string[] = [];
+    const closing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    t.after(() => release.resolve());
+    const { gateway, configure, logs } = await fixture(
+      t,
+      async function* () {},
+      true,
+      {
+        pluginOptions: { lifecycle: { value: 'initial' } },
+        plugins: [
+          {
+            name: 'lifecycle',
+            hooks: {
+              'config.applied': {
+                mode: 'async',
+                async run({ options, runtimeDir, workspace }) {
+                  await setImmediate();
+                  assert.equal(
+                    runtimeDir,
+                    resolve(workspace, '..', 'runtime', 'lifecycle'),
+                  );
+                  events.push(`applied ${options.value}`);
+                },
+              },
+              'gateway.started': {
+                mode: 'async',
+                run: ({ options }) => {
+                  events.push(`started ${options.value}`);
+                },
+              },
+              'gateway.stopping': {
+                mode: 'async',
+                async run({ options }) {
+                  events.push(`stopping ${options.value}`);
+                  closing.resolve();
+                  await release.promise;
+                  events.push('released');
+                },
+              },
+            },
+          },
+          {
+            name: 'timeout',
+            hooks: {
+              'gateway.stopping': {
+                mode: 'sync',
+                timeoutMs: 20,
+                run(_event, signal) {
+                  signal.addEventListener(
+                    'abort',
+                    () => events.push('timed out'),
+                    { once: true },
+                  );
+                  return new Promise<void>(() => {});
+                },
+              },
+            },
+          },
+        ],
+      },
+    );
+    await configure(true, { plugins: { lifecycle: { value: 'updated' } } });
+    await gateway.activateLogin({ category: 'agent', id: 'test' });
+    assert.deepEqual(events.slice(0, 3), [
+      'applied initial',
+      'started initial',
+      'applied updated',
+    ]);
+    let stopped = false;
+    const shutdown = gateway.stop().then(() => {
+      stopped = true;
+    });
+    await closing.promise;
+    assert.equal(stopped, false);
+    release.resolve();
+    await shutdown;
+    assert.ok(
+      events.includes('stopping updated') &&
+        events.includes('released') &&
+        events.includes('timed out'),
+    );
+    assert.ok(
+      logs.some(
+        ({ event, kind, step }) =>
+          event === 'hook.failed' &&
+          kind === 'timeout' &&
+          step === 'gateway.stopping',
+      ),
+    );
+  },
+);
+
+test(
+  'task factories get a scoped context and dispose on success, error and stop',
+  { timeout: 10_000 },
+  async (t) => {
+    const contexts = new Map<string, { path: string; signal: AbortSignal }>();
+    const disposed: string[] = [];
+    const entered = Promise.withResolvers<void>();
+    const sample = 'fixture-private-value';
+    let mode = 'success';
+    let retried = false;
+    const { gateway, platform, store } = await fixture(
+      t,
+      async function* ({ tools, signal }) {
+        const tool = tools.find(({ name }) => name === 'task.fixture');
+        assert.ok(tool && tool.readOnly);
+        if (mode === 'success' && !retried) {
+          retried = true;
+          assert.equal(await tool.run({}), 'fixture service');
+          yield {
+            type: 'error',
+            error: new AgentFailure('refusal', 'Retry fixture'),
+          };
+          return;
+        }
+        if (mode === 'stop') {
+          entered.resolve();
+          await new Promise<void>((done) =>
+            signal.addEventListener('abort', () => done(), { once: true }),
+          );
+          return;
+        }
+        if (mode === 'failure') throw new Error('Fixture failure');
+        assert.equal(await tool.run({ reason: sample }), 'fixture service');
+        yield { type: 'text.final', text: 'Completed the fixture.' };
+      },
+      true,
+      {
+        locale: 'en',
+        pluginOptions: { 'task-fixture': { sample: 'option' } },
+        plugins: [
+          {
+            name: 'task-service',
+            services: {
+              'fixture.scoped': ({ taskId }) => ({
+                taskId,
+                value: 'fixture service',
+              }),
+            },
+          },
+          {
+            name: 'task-fixture',
+            async createTaskTools(ctx) {
+              const {
+                chat: current,
+                getService,
+                locale,
+                options,
+                runtimeDir,
+                sendAllowed,
+                signal,
+                taskId,
+                webAllowed,
+                workspace,
+              } = ctx;
+              assert.deepEqual(current, chat);
+              assert.equal(locale, 'en');
+              assert.equal(options.sample, 'option');
+              assert.equal(
+                runtimeDir,
+                resolve(workspace, '..', 'runtime', 'task-fixture'),
+              );
+              assert.ok(sendAllowed && webAllowed && !signal.aborted);
+              assert.equal(contexts.has(taskId), false);
+              assert.equal(
+                getService<{ taskId: string }>('fixture.scoped')?.taskId,
+                taskId,
+              );
+              const path = join(await ctx.workdir(current), 'task-fixture.tmp');
+              await writeFile(path, 'fixture');
+              ctx.registerTemporaryFile(path);
+              ctx.registerRedactor((text) =>
+                text.replaceAll(sample, '[redacted]'),
+              );
+              contexts.set(taskId, { path, signal });
+              return {
+                tools: [
+                  {
+                    ...sdkTool('task.fixture'),
+                    readOnly: true,
+                    details: { input: 'browserHandoff' },
+                    async run(args, toolCtx) {
+                      if ((args as { reason?: string }).reason) {
+                        await ctx.sendMessage('Fixture chat message');
+                        await ctx.notifyOwner('Fixture owner notice');
+                      }
+                      return toolCtx.getService?.<{ value: string }>(
+                        'fixture.scoped',
+                      )?.value;
+                    },
+                  },
+                ],
+                dispose() {
+                  assert.equal(signal.aborted, true);
+                  disposed.push(taskId);
+                },
+              };
+            },
+          },
+        ],
+      },
+    );
+    for (const kind of ['success', 'failure', 'stop']) {
+      mode = kind;
+      await platform.emit(inbound(kind, `Run ${kind} fixture`));
+      if (kind === 'stop') {
+        await entered.promise;
+        await platform.emit(inbound('stop-command', '/stop'));
+      }
+      await gateway.idle();
+    }
+    assert.equal(contexts.size, 3);
+    assert.deepEqual(disposed, [...contexts.keys()]);
+    for (const { path, signal } of contexts.values()) {
+      assert.equal(signal.aborted, true);
+      await assert.rejects(readFile(path), { code: 'ENOENT' });
+    }
+    const calls = store.taskToolCalls([...contexts.keys()]);
+    assert.ok(
+      calls.some(
+        ({ name, args }) =>
+          name === 'task.fixture' && /\[redacted\]/u.test(args ?? ''),
+      ),
+    );
+    assert.ok(
+      platform.sent.some(({ text }) => text === 'Fixture chat message'),
+    );
+    assert.ok(
+      platform.sent.some(({ text }) => text.includes('Fixture owner notice')),
+    );
+  },
+);
+
+test('gateway read-only and web reader metadata matches the previous tool lists', async (t) => {
+  let agentTools: readonly Pick<
+    ToolDefinition,
+    'name' | 'readOnly' | 'webReader'
+  >[] = [];
+  const { gateway, platform } = await fixture(
+    t,
+    async function* ({ tools }) {
+      agentTools = tools;
+      yield { type: 'text.final', text: 'Checked metadata.' };
+    },
+    true,
+    { downloadAttachment: async () => assert.fail('Unexpected download') },
+  );
+  platform.platform.editMessage = async () => {};
+  platform.platform.deleteMessage = async () => {};
+  await platform.emit(inbound('metadata', 'Check tool metadata'));
+  await gateway.idle();
+  const persistent = {
+    browser: () => undefined,
+    sites: () => [],
+    redactions: new Set<string>(),
+    task: new AbortController().signal,
+  };
+  const tools = [
+    ...agentTools,
+    webActTool(persistent, async () => assert.fail()),
+    webHandoffTool({
+      controlUrl: () => 'https://browser.example.test',
+      locale: () => 'en',
+      notify: async () => {},
+      persistent,
+      redact: (text) => text,
+    })!,
+  ];
+  assert.deepEqual(
+    tools
+      .filter(({ readOnly }) => readOnly)
+      .map(({ name }) => name)
+      .sort(),
+    [
+      'attachment.get',
+      'guide.read',
+      'history.read',
+      'history.search',
+      'memory.view',
+      'schedule.list',
+      'send.progress',
+      'web.browse',
+      'web.download',
+      'web.fetch',
+      'web.media',
+    ],
+  );
+  assert.deepEqual(
+    tools
+      .filter(({ webReader }) => webReader)
+      .map(({ name }) => name)
+      .sort(),
+    [
+      'web.act',
+      'web.browse',
+      'web.download',
+      'web.fetch',
+      'web.handoff',
+      'web.media',
+    ],
+  );
+});
 
 test('adapter recent chats use the latest recorded message within the requested window', async (t) => {
   const since = Date.UTC(2026, 10, 26);
@@ -10801,7 +11294,8 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
               name: 'fixture.redact',
               description: 'Register a test value for browser redaction',
               schema: { type: 'object' },
-              async run(_args, { browser }) {
+              async run(_args, { getService }) {
+                const browser = getService?.('browser.credentials');
                 assert.ok(browser);
                 browser.redact([secret]);
                 return {};

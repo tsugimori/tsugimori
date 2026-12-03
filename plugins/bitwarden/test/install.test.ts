@@ -116,6 +116,7 @@ async function fixture(t: TestContext) {
       return bitwarden.install!(
         {
           arch,
+          runtimeDir: runtimePath(workspace),
           credential: () => assert.fail('Install accessed a credential'),
           entry: {
             id: 'bitwarden',

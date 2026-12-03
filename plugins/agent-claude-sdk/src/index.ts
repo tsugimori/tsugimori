@@ -33,7 +33,6 @@ import {
   ensureChatConfigDirectory,
   finalAgentText,
   imageLimits,
-  isGatewayWebReader,
   isStableInstruction,
   nativeCompactionLimit,
   renderStableInstructions,
@@ -88,6 +87,13 @@ interface SessionSlot {
 
 const effortLevels = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 const modelListDeadlineMs = 1_500;
+const nativeToolMetadata = new Map<string, { readOnly: true }>([
+  ['Glob', { readOnly: true }],
+  ['Grep', { readOnly: true }],
+  ['Read', { readOnly: true }],
+  ['WebFetch', { readOnly: true }],
+  ['WebSearch', { readOnly: true }],
+]);
 const defaultImageLimits: ImageLimits = {
   sourceMaxBytes: 32 * 1024 * 1024,
   maxEdge: 1568,
@@ -579,7 +585,7 @@ export class ClaudeAgent implements AgentConnector {
       const web = agentWebPolicy(request);
       const tools = web.fetch
         ? request.tools
-        : request.tools.filter(({ name }) => !isGatewayWebReader(name));
+        : request.tools.filter(({ webReader }) => !webReader);
       let activeModel =
         request.model === 'default' ? this.#defaultModel : request.model;
       const registered = tools.length
@@ -868,6 +874,7 @@ export class ClaudeAgent implements AgentConnector {
               type: 'tool.started',
               callId,
               name: search ? webSearchTraceName : name,
+              ...nativeToolMetadata.get(name),
               args: search ? searchArgs(input) : input,
             };
           }
@@ -909,6 +916,7 @@ export class ClaudeAgent implements AgentConnector {
               type: 'tool.started',
               callId: block.id,
               name: search ? webSearchTraceName : block.name,
+              ...nativeToolMetadata.get(block.name),
               args,
             };
           }
@@ -935,6 +943,7 @@ export class ClaudeAgent implements AgentConnector {
             type: 'tool.finished',
             callId,
             name: search ? webSearchTraceName : tool.name,
+            ...nativeToolMetadata.get(tool.name),
             status,
             ...(args?.query !== undefined && { args }),
             result:

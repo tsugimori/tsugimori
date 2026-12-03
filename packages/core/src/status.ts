@@ -553,6 +553,20 @@ export function statusCard(
     if (entry.state !== 'running')
       text += `\n${name} ${attachmentState(entry, m, locale, date, now, operator)}`;
   }
+  for (const {
+    target,
+    startup,
+    status,
+    title,
+    detail,
+    fix,
+    localized,
+  } of runtime.environmentReports) {
+    if (!target.startsWith('plugin/') || !startup || status !== 'fail')
+      continue;
+    const translation = locale === 'zh-TW' ? localized?.[locale] : undefined;
+    text += `\n${[target.slice('plugin/'.length), translation?.title ?? title, translation?.detail ?? detail, fix?.command?.join(' ') ?? translation?.hint ?? fix?.hint].filter(Boolean).join(separator)}`;
+  }
   for (const platform of runtime.config.platforms) {
     if (platform.kind === 'telegram')
       text += `\n${platform.id}${separator}${m.richMessages(platform.richMessages === true)}`;

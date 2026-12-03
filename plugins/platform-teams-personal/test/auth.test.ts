@@ -123,6 +123,7 @@ test('setup shows only the verification URL and user code and saves a confirmed 
   const context = {
     entry: config,
     workspace,
+    runtimeDir: join(workspace, 'runtime', 'platform-teams-personal'),
     fetch,
     arch: 'x64',
     platform: 'linux',

@@ -225,7 +225,10 @@ export async function runSetup(
       continue;
     }
     try {
-      const version = await plugin.install(checks.context(agent), { upgrade });
+      const version = await plugin.install(
+        checks.context(agent, undefined, plugin.name),
+        { upgrade },
+      );
       if (!version) continue;
       if (agent.version !== version)
         await updateSettings(workspace, registry, (config) => {
@@ -249,7 +252,7 @@ export async function runSetup(
   }
   for (const plugin of registry.workspacePlugins) {
     const options = snapshot.config.plugins?.[plugin.name];
-    if (!options || !plugin.install) continue;
+    if (!options || options.enabled === false || !plugin.install) continue;
     try {
       const version = await plugin.install(
         checks.context({ id: plugin.name, kind: plugin.name, options }),

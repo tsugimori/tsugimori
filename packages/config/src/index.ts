@@ -179,13 +179,22 @@ export function parseConfig(
     const schema = kinds.pluginConfigSchemas?.get(name);
     if (schema === undefined)
       throw new ConfigError(`Unknown workspace plugin: ${name}`);
+    const { enabled, ...settings } = options;
+    if (enabled !== undefined && typeof enabled !== 'boolean')
+      throw new ConfigError(
+        `Invalid tsugimori.json: /plugins/${name}/enabled must be a boolean`,
+      );
     const check = ajv.compile(schema);
-    if (!check(options)) {
+    if (!check(settings)) {
       const details = check.errors?.map(
         (error) => `/plugins/${name}${error.instancePath} ${error.keyword}`,
       );
       throw new ConfigError(`Invalid tsugimori.json: ${details?.join(', ')}`);
     }
+    value.plugins![name] = {
+      ...settings,
+      ...(enabled !== undefined && { enabled }),
+    };
   }
   const routes = value.web?.routes ?? {};
   for (const [name, route] of Object.entries(routes)) {

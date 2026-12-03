@@ -38,11 +38,11 @@ function binaryName(platform: NodeJS.Platform) {
 }
 
 export function managedBinary(
-  workspace: string,
+  runtimeDir: string,
   version: string,
   platform = process.platform,
 ) {
-  return join(runtimePath(workspace), version, binaryName(platform));
+  return join(runtimeDir, version, binaryName(platform));
 }
 
 export function pinnedVersion(version: unknown) {
@@ -137,7 +137,7 @@ export async function installBitwarden(
   ctx: CheckContext,
   { signal, upgrade }: { signal?: AbortSignal; upgrade: boolean },
 ) {
-  const { arch, platform, workspace } = ctx;
+  const { arch, platform, runtimeDir: runtime } = ctx;
   const os =
     platform === 'darwin'
       ? 'macos'
@@ -156,7 +156,7 @@ export async function installBitwarden(
     : pinnedVersion(ctx.entry.options?.version);
   if (
     pinned &&
-    (await installedBinary(managedBinary(workspace, pinned, platform)))
+    (await installedBinary(managedBinary(runtime, pinned, platform)))
   )
     return pinned;
   const timeout = (ms: number) =>
@@ -184,7 +184,7 @@ export async function installBitwarden(
       `Could not find the official Bitwarden CLI archive for ${target} on GitHub.`,
     );
 
-  const binary = managedBinary(workspace, version, platform);
+  const binary = managedBinary(runtime, version, platform);
   if (await installedBinary(binary)) return version;
   const digest =
     typeof asset.digest === 'string'
@@ -202,7 +202,6 @@ export async function installBitwarden(
 
   const executable = await extractBinary(archive, binaryName(platform));
   signal?.throwIfAborted();
-  const runtime = runtimePath(workspace);
   const directory = dirname(binary);
   try {
     await mkdir(runtime, { recursive: true, mode: 0o700 });

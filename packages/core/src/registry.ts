@@ -1,26 +1,66 @@
-import type { PluginKinds } from '@tsugimori/config';
+import type { Config, PluginKinds } from '@tsugimori/config';
 import type {
   AgentFactory,
   PlatformFactory,
   PluginDefinition,
   SandboxBackend,
+  ServiceContext,
+  ServiceFactory,
+  ServiceLookup,
   WebhookProvider,
 } from '@tsugimori/plugin-sdk';
 
+import { resolve } from 'node:path';
+
+export function pluginRuntimeDir(workspace: string, name: string) {
+  return resolve(workspace, '..', 'runtime', name);
+}
+
+export function pluginEnabled(config: Pick<Config, 'plugins'>, name: string) {
+  return config.plugins?.[name]?.enabled !== false;
+}
+
+export function contributesTools(plugin: PluginDefinition) {
+  return Boolean(
+    plugin.tools?.length || plugin.createTools || plugin.createTaskTools,
+  );
+}
+
+export function serviceLookup(
+  services: ReadonlyMap<string, ServiceFactory>,
+  { chat, signal, taskId }: ServiceContext,
+): ServiceLookup {
+  return <T>(name: string) =>
+    services.get(name)?.({ chat: { ...chat }, signal, taskId }) as
+      T | undefined;
+}
+
 export class PluginRegistry implements PluginKinds {
-  readonly #webhooks = new Map<string, WebhookProvider>();
+  readonly #webhooks = new Map<
+    string,
+    { plugin: string; provider: WebhookProvider }
+  >();
   readonly #platforms = new Map<string, PlatformFactory>();
   readonly #exec = new Map<string, SandboxBackend>();
   readonly #agents = new Map<string, AgentFactory>();
+  readonly #services = new Map<
+    string,
+    { factory: ServiceFactory; plugin: string }
+  >();
   readonly plugins: readonly PluginDefinition[];
 
   constructor(plugins: readonly PluginDefinition[] = []) {
     this.plugins = [...plugins];
     for (const plugin of plugins) {
+      for (const [name, factory] of Object.entries(plugin.services ?? {})) {
+        if (this.#services.has(name))
+          throw new Error(`Duplicate plugin service: ${name}`);
+        this.#services.set(name, { factory, plugin: plugin.name });
+      }
       for (const provider of plugin.webhookProviders ?? []) {
         if (provider.id === 'manual' || this.#webhooks.has(provider.id))
           throw new Error(`Duplicate webhook provider: ${provider.id}`);
-        this.#webhooks.set(provider.id, provider);
+        this.#webhooks.set(provider.id, { plugin: plugin.name, provider });
       }
       for (const backend of plugin.execBackends ?? []) {
         if (this.#exec.has(backend.id))
@@ -51,11 +91,23 @@ export class PluginRegistry implements PluginKinds {
 
   get pluginConfigSchemas() {
     return new Map(
-      this.workspacePlugins.map(({ configSchema, name }) => [
+      this.plugins.map(({ configSchema, name }) => [
         name,
         configSchema ?? true,
       ]),
     );
+  }
+
+  enabled(config: Pick<Config, 'plugins'>) {
+    return this.plugins.filter(({ name }) => pluginEnabled(config, name));
+  }
+
+  services(config: Config, builtins: PluginDefinition['services']) {
+    const services = new Map(Object.entries(builtins ?? {}));
+    for (const [name, { factory, plugin }] of this.#services) {
+      if (pluginEnabled(config, plugin)) services.set(name, factory);
+    }
+    return services;
   }
 
   forInstance(category: 'agent' | 'platform', kind: string) {
@@ -75,8 +127,9 @@ export class PluginRegistry implements PluginKinds {
     );
   }
 
-  webhookProvider(id: string) {
-    return this.#webhooks.get(id);
+  webhookProvider(id: string, config: Pick<Config, 'plugins'> = {}) {
+    const entry = this.#webhooks.get(id);
+    if (entry && pluginEnabled(config, entry.plugin)) return entry.provider;
   }
 
   requiresWebhook(kind: string) {

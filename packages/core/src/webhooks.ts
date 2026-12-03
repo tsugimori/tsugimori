@@ -110,7 +110,7 @@ export class Webhooks implements WebhookIngress {
   provider(id: string) {
     return id === 'manual'
       ? manualProvider
-      : this.#deps.registry.webhookProvider(id);
+      : this.#deps.registry.webhookProvider(id, this.#snapshot?.config);
   }
 
   async configure(

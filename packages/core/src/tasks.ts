@@ -14,6 +14,7 @@ import type {
   OutboundMessage,
   OutboundPart,
   PlatformAdapter,
+  PluginDefinition,
   PrincipalRef,
   QueuedMedia,
   SandboxBackend,
@@ -21,7 +22,9 @@ import type {
   ScheduleApproval,
   ScheduleApprovalRequest,
   SendPart,
+  ServiceFactory,
   TaskOutcome,
+  TaskToolContext,
   ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
@@ -43,7 +46,6 @@ import {
   isStableInstruction,
   pendingApprovalResult,
   ToolFailure,
-  webSearchTraceName,
 } from '@tsugimori/plugin-sdk';
 import { containsMention, scheduleReplyStyle } from '@tsugimori/scheduler';
 import { createHash, randomUUID } from 'node:crypto';
@@ -116,6 +118,7 @@ import {
   Outbound,
   ownerDirectMessage,
 } from './outbound.ts';
+import { serviceLookup } from './registry.ts';
 import { sandboxDomains, SandboxEgress } from './sandbox-egress.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
 import { Supplements } from './supplements.ts';
@@ -123,7 +126,7 @@ import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
 import { canTrigger } from './trigger.ts';
-import { browserActionApproval, webActTool } from './web-act.ts';
+import { webActTool } from './web-act.ts';
 import { browserRedactor, webBrowseTool } from './web-browse.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
@@ -150,7 +153,14 @@ interface TaskDependencies {
   canCompact(chat: ChatRef, userId: string): boolean;
   canManageMemory(chat: ChatRef, userId: string): boolean;
   context: ContextAssembler;
-  createTools(browser: boolean): Promise<readonly ToolDefinition[]>;
+  createTaskTools(
+    ctx: Omit<TaskToolContext, 'options' | 'runtimeDir'>,
+    registerDispose: (dispose: () => void | Promise<void>) => void,
+  ): Promise<readonly ToolDefinition[]>;
+  createTools(
+    hasService: (name: string) => boolean,
+    webAllowed: boolean,
+  ): Promise<readonly ToolDefinition[]>;
   hooks: HookRunner;
   log: Logger;
   mediaExtractors(): readonly MediaExtractor[];
@@ -160,6 +170,8 @@ interface TaskDependencies {
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
   persistentBrowser(): PersistentBrowser | undefined;
+  pluginsReady(): Promise<void>;
+  pluginTools(): readonly ToolDefinition[];
   revision: string;
   rulesGrant(
     chat: ChatRef,
@@ -169,6 +181,7 @@ interface TaskDependencies {
   runtime: Runtime;
   sandboxEgress: SandboxEgress;
   scope(workdir: string): SandboxSpec;
+  services(builtins: PluginDefinition['services']): Map<string, ServiceFactory>;
   stickers: StickerIndex;
   stopExec(chat: ChatRef, taskId: string, taskOnly: boolean): Promise<void>;
   store: Store;
@@ -236,6 +249,13 @@ type Work = {
   stopExec?: Promise<void>;
   storedSession?: AgentSession;
   supplements: Supplements;
+  taskTools?: {
+    definitions: Promise<readonly ToolDefinition[]>;
+    disposers: (() => void | Promise<void>)[];
+    lifetime: AbortController;
+    redactors: ((text: string) => string)[];
+    temporaryFiles: Set<string>;
+  };
   temporaryFiles: Set<string>;
   transientAgentRetries: number;
   web?: BrowseTask & {
@@ -292,24 +312,6 @@ const transientFailures = new Set([
   'server_error',
   'unknown',
 ]);
-const readOnlyTools = new Set([
-  'attachment.get',
-  'guide.read',
-  'memory.view',
-  'schedule.list',
-  'send.progress',
-  'web.fetch',
-  'web.browse',
-  'web.download',
-  'web.media',
-  webSearchTraceName,
-  'Glob',
-  'Grep',
-  'Read',
-  'WebFetch',
-  'image_view',
-]);
-
 function resetsSession(error: unknown): error is AgentFailure {
   return (
     error instanceof AgentFailure &&
@@ -1131,6 +1133,7 @@ export class Tasks {
         name === call.name && permission?.action === approval.action,
     );
     if (!tool) return false;
+    const signal = AbortSignal.timeout(120_000);
     const task: ToolContext = {
       ...(approval.decidedBy && {
         approval: {
@@ -1141,8 +1144,13 @@ export class Tasks {
       }),
       approvalCurrent,
       chat,
+      getService: serviceLookup(this.#services(false), {
+        chat,
+        signal,
+        taskId: source.id,
+      }),
       principal: { adapterId, userId: approval.requester },
-      signal: AbortSignal.timeout(120_000),
+      signal,
       taskId: source.id,
     };
     const [guarded] = protectTools(
@@ -1207,6 +1215,26 @@ export class Tasks {
       recorder.finish(outcome);
     } finally {
       clearTimeout(work.sourceTimer);
+      const taskTools = work.taskTools;
+      if (taskTools) {
+        taskTools.lifetime.abort();
+        await Promise.all(
+          taskTools.disposers.map(async (dispose) => {
+            try {
+              await dispose();
+            } catch {
+              log({
+                level: 'warn',
+                event: 'plugin.task_tools_dispose_failed',
+                taskId: id,
+              });
+            }
+          }),
+        );
+        await removeTemporaryFiles(taskTools.temporaryFiles, () =>
+          log({ level: 'error', event: 'media.cleanup_failed', taskId: id }),
+        );
+      }
       await finishMediaDirectories(
         work.mediaDirectories,
         id,
@@ -1888,6 +1916,85 @@ export class Tasks {
     };
   }
 
+  #services(webAllowed: boolean, work?: Work) {
+    const { persistentBrowser, runtime, services } = this.#deps;
+    const providers = services(
+      webAllowed && persistentBrowser() && runtime.config.browser?.sites.length
+        ? {
+            'browser.credentials': ({ signal }) =>
+              work
+                ? browserCredentials(work.web?.persistent, signal, () =>
+                    this.#checkTaskAuthority(work),
+                  )
+                : undefined,
+          }
+        : undefined,
+    );
+    if (!webAllowed) providers.delete('browser.credentials');
+    return providers;
+  }
+
+  #registeredRedactor(work: Work) {
+    return (text: string) =>
+      work.taskTools?.redactors.reduce(
+        (value, redact) => redact(value),
+        text,
+      ) ?? text;
+  }
+
+  #createTaskTools(
+    work: Work,
+    sendAllowed: boolean,
+    webAllowed: boolean,
+    workdir: TaskToolContext['workdir'],
+  ) {
+    const { adapter, chat, id } = work;
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([work.cancel.signal, lifetime.signal]);
+    const disposers: NonNullable<Work['taskTools']>['disposers'] = [];
+    const redactors: NonNullable<Work['taskTools']>['redactors'] = [];
+    const temporaryFiles = new Set<string>();
+    return {
+      lifetime,
+      disposers,
+      redactors,
+      temporaryFiles,
+      definitions: this.#deps.createTaskTools(
+        {
+          chat: { ...chat },
+          getService: serviceLookup(this.#services(webAllowed, work), {
+            chat,
+            signal,
+            taskId: id,
+          }),
+          locale: this.#deps.runtime.config.locale,
+          notifyOwner: async (text) => {
+            signal.throwIfAborted();
+            await this.#deps.notifyOwner(adapter, text);
+          },
+          registerRedactor: (redact) => redactors.push(redact),
+          registerTemporaryFile: (path) => temporaryFiles.add(path),
+          sendAllowed,
+          sendMessage: async (text) => {
+            signal.throwIfAborted();
+            if (!sendAllowed)
+              throw new ToolFailure(
+                'This task cannot send messages to its chat',
+              );
+            this.#checkTaskAuthority(work);
+            await this.#sendMessage(work, text, work.abort.signal);
+          },
+          signal,
+          taskId: id,
+          webAllowed,
+          workdir,
+          workspace: this.#deps.workspace,
+        },
+        (dispose) => disposers.push(dispose),
+      ),
+    };
+  }
+
   async #toolDefinitions(
     adapter: PlatformAdapter,
     incognito: boolean,
@@ -1941,6 +2048,7 @@ export class Tasks {
       work.web = {
         browser: new TaskBrowserSession(scope),
         downloads: new BrowserDownloads(scope),
+        redact: this.#registeredRedactor(work),
         lifetime,
         persistent: {
           browser: () => {
@@ -1949,6 +2057,7 @@ export class Tasks {
             return browser;
           },
           redactions,
+          redact: this.#registeredRedactor(work),
           sites: () => this.#deps.runtime.config.browser?.sites ?? [],
           task: scope,
         },
@@ -1978,10 +2087,22 @@ export class Tasks {
         persistent: web.persistent,
         redact: (text) =>
           toolDetails.redactor()(
-            browserRedactor(web.persistent?.redactions)(text),
+            browserRedactor(web.persistent?.redactions, web.redact)(text),
           ),
       });
-    const pluginTools = await this.#deps.createTools(persistentConfigured);
+    const services = this.#services(webFetch, work);
+    const pluginTools = await this.#deps.createTools(
+      (name) => services.has(name),
+      webFetch,
+    );
+    if (work)
+      work.taskTools ??= this.#createTaskTools(
+        work,
+        sendAllowed,
+        webFetch,
+        webWorkdir,
+      );
+    const taskTools = (await work?.taskTools?.definitions) ?? [];
     const memorySource =
       work &&
       message &&
@@ -2047,8 +2168,14 @@ export class Tasks {
           }
         : undefined;
     return [
-      ...[...this.#deps.tools, ...pluginTools].filter(
-        ({ name }) =>
+      ...[
+        ...this.#deps.pluginTools(),
+        ...this.#deps.tools,
+        ...pluginTools,
+        ...taskTools,
+      ].filter(
+        ({ name, webReader }) =>
+          (webFetch || !webReader) &&
           (!incognito ||
             (!name.startsWith('history.') &&
               name !== 'schedule.create' &&
@@ -2476,6 +2603,7 @@ export class Tasks {
     const tracksSession = !ephemeral && !input.scheduled;
     const btw = sessionCommand?.mode === 'btw';
     const { signal } = abort;
+    await untilAborted(signal, this.#deps.pluginsReady);
     const approvalPending = work.endForApproval.signal;
     const { model } = settings;
     const visibleReply = (message: TaskInput['message']) =>
@@ -3017,9 +3145,8 @@ export class Tasks {
         // Let the tool result settle before interrupting the connector.
         setImmediate(() => pass.abort());
       };
-      const onSideEffect = (name: string) => {
-        if (!readOnlyTools.has(name) && !name.startsWith('history.'))
-          attempt.blocked = true;
+      const onSideEffect = ({ readOnly }: Pick<ToolDefinition, 'readOnly'>) => {
+        if (!readOnly) attempt.blocked = true;
       };
       const requestApproval = (
         request: ApprovalRequest,
@@ -3054,7 +3181,10 @@ export class Tasks {
           redactBrowserText: (text) => {
             const persistent = work.web?.persistent;
             persistent?.browser();
-            return browserRedactor(persistent?.redactions)(text);
+            return browserRedactor(
+              persistent?.redactions,
+              this.#registeredRedactor(work),
+            )(text);
           },
           recorder,
           onInvoke: onSideEffect,
@@ -3070,11 +3200,10 @@ export class Tasks {
           },
           task: {
             ...task,
-            browser: browserCredentials(
-              web.fetch ? work.web?.persistent : undefined,
-              toolSignal,
-              () => this.#checkTaskAuthority(work),
-            ),
+            getService: serviceLookup(this.#services(web.fetch, work), {
+              ...task,
+              signal: toolSignal,
+            }),
             requestApproval: async (request, caller) =>
               (await requestApproval(request, undefined, undefined, caller)) ===
               true,
@@ -3554,14 +3683,15 @@ export class Tasks {
             chatId: conversationId(address),
           }
         : chat;
-      const reuseGrant = schedule
-        ? schedule.reuseGrant
-        : request.resource.type !== 'schedule' &&
-          request.action !== browserActionApproval &&
-          request.action !== browserSiteAddAction &&
-          !sandbox &&
-          !workspaceEdit &&
-          !isContentWrite(request.action);
+      const reuseGrant =
+        !request.liveAction &&
+        (schedule
+          ? schedule.reuseGrant
+          : request.resource.type !== 'schedule' &&
+            request.action !== browserSiteAddAction &&
+            !sandbox &&
+            !workspaceEdit &&
+            !isContentWrite(request.action));
       if (reuseGrant) {
         const requester = input.message.userId;
         for (const approver of new Set([schedule?.approverId, owner])) {
@@ -3595,10 +3725,7 @@ export class Tasks {
       };
       const cancel = () => {
         cleanup();
-        if (
-          request.action === browserActionApproval ||
-          (sandbox && signal.aborted)
-        )
+        if (request.liveAction || (sandbox && signal.aborted))
           store.cancelApproval(approval.id, Date.now());
         answer.resolve(
           signal.aborted ? undefined : sandbox ? 'expired' : 'pending',

@@ -1272,6 +1272,7 @@ test('Claude sends tool images as MCP content and omits them for text-only model
           tools: [
             {
               name: 'web.download',
+              webReader: true,
               description: 'Download a file',
               schema: { type: 'object' },
               async run() {
@@ -1376,6 +1377,38 @@ function* claudeWebSearchFrames() {
     },
   });
 }
+
+test('Claude native read-only metadata matches the previous tool list', async () => {
+  const names = ['Glob', 'Grep', 'Read', 'WebFetch', 'WebSearch', 'Bash'];
+  const agent = turnAgent(
+    {
+      async *query() {
+        yield frame({
+          type: 'assistant',
+          parent_tool_use_id: null,
+          message: {
+            content: names.map((name) => ({
+              type: 'tool_use',
+              id: name,
+              name,
+              input: {},
+            })),
+          },
+        });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  const events = await collect(agent.run(request(tmpdir()), io));
+  assert.deepEqual(
+    events.flatMap((event) =>
+      event.type === 'tool.started' && event.readOnly ? [event.name] : [],
+    ),
+    ['Glob', 'Grep', 'Read', 'WebFetch', 'web_search'],
+  );
+});
 
 async function listGatewayTools(
   options: NonNullable<Parameters<ClaudeQuery>[0]['options']>,

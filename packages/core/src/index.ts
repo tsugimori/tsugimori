@@ -129,7 +129,7 @@ import { pairingContact } from './pairing.ts';
 import { PersistentBrowser } from './persistent-browser.ts';
 import { Previews } from './previews.ts';
 import { buildPromptReport, platformPromptSizes } from './prompt-report.ts';
-import { PluginRegistry } from './registry.ts';
+import { pluginEnabled, PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
 import { Runtime } from './runtime.ts';
@@ -288,6 +288,9 @@ export class Gateway {
   #environmentNotification?: Promise<void>;
   #expiry?: Promise<void>;
   #initialApply?: Promise<void>;
+  readonly #startupHooksDone = Promise.withResolvers<void>();
+  #configHooksDone?: Promise<void>;
+  #pluginsConfigured = false;
   readonly #startupUpdates = new AbortController();
   #startup?: StartupState;
   #startupNotice?: Promise<void>;
@@ -398,7 +401,13 @@ export class Gateway {
         await this.#execution.stop(adapters);
       },
     });
-    this.#hooks = new HookRunner({ registry, trace: this.#trace, log });
+    this.#hooks = new HookRunner({
+      registry,
+      trace: this.#trace,
+      log,
+      workspace,
+      options: () => this.#runtime.pluginOptions,
+    });
     this.#outbound = new Outbound({
       log,
       store,
@@ -672,26 +681,37 @@ export class Gateway {
         return [webRequestSiteTool(options), webRemoveSiteTool(options)];
       },
       persistentBrowser: () => this.#persistentBrowser,
+      pluginsReady: async () => {
+        await this.#startupHooksDone.promise;
+        await this.#configHooksDone;
+      },
       runtime: this.#runtime,
       sandboxEgress: this.#execution.egress,
       stickers: this.#stickers,
       stopExec: (chat, taskId, taskOnly) =>
         this.#execution.stopTask(chat, taskId, taskOnly),
       log,
-      createTools: async (browser) => {
-        const config = this.#runtime.config.plugins;
+      services: (builtins) => registry.services(this.#runtime.config, builtins),
+      pluginTools: () =>
+        registry
+          .enabled(this.#runtime.config)
+          .flatMap((plugin) =>
+            this.#runtime.pluginToolsEnabled(plugin.name)
+              ? (plugin.tools ?? [])
+              : [],
+          ),
+      createTools: async (hasService, webAllowed) => {
+        const config = this.#runtime.config;
         const results = await Promise.all(
-          registry.plugins.map(async (plugin) => {
-            if (
-              !config ||
-              !Object.hasOwn(config, plugin.name) ||
-              !plugin.createTools
-            )
-              return [];
+          registry.enabled(config).map(async (plugin) => {
+            if (!this.#runtime.pluginToolsEnabled(plugin.name)) return [];
+            const options = config.plugins?.[plugin.name];
+            if (!options || !plugin.createTools) return [];
             try {
               return await plugin.createTools({
-                browser,
-                options: config[plugin.name]!,
+                hasService,
+                options,
+                runtimeDir: pluginRuntimeDir(workspace, plugin.name),
                 warn: (step, reason) =>
                   log({
                     level: 'warn',
@@ -701,6 +721,7 @@ export class Gateway {
                     reason,
                   }),
                 workspace,
+                webAllowed,
               });
             } catch {
               log({
@@ -714,11 +735,40 @@ export class Gateway {
         );
         return results.flat();
       },
+      createTaskTools: async (ctx, registerDispose) => {
+        const config = this.#runtime.config;
+        const results = await Promise.all(
+          registry.enabled(config).map(async (plugin) => {
+            if (
+              !plugin.createTaskTools ||
+              !this.#runtime.pluginToolsEnabled(plugin.name)
+            )
+              return [];
+            try {
+              const contribution = await plugin.createTaskTools({
+                ...ctx,
+                options: config.plugins?.[plugin.name] ?? {},
+                runtimeDir: pluginRuntimeDir(workspace, plugin.name),
+              });
+              if (contribution.dispose)
+                registerDispose(contribution.dispose.bind(contribution));
+              return contribution.tools;
+            } catch {
+              log({
+                level: 'warn',
+                event: 'plugin.task_tools_unavailable',
+                kind: plugin.name,
+              });
+              return [];
+            }
+          }),
+        );
+        return results.flat();
+      },
       mediaExtractors: () =>
-        registry.plugins.flatMap((plugin) => {
+        registry.enabled(this.#runtime.config).flatMap((plugin) => {
           const options = this.#runtime.config.plugins?.[plugin.name];
-          if (!options || options.enabled === false || !plugin.mediaExtractors)
-            return [];
+          if (!options || !plugin.mediaExtractors) return [];
           try {
             return [...plugin.mediaExtractors({ options, workspace })];
           } catch {
@@ -731,7 +781,6 @@ export class Gateway {
           }
         }),
       tools: [
-        ...registry.plugins.flatMap((plugin) => [...(plugin.tools ?? [])]),
         ...this.#scheduler.tools(),
         ...(updates?.connection.connected
           ? [
@@ -866,6 +915,12 @@ export class Gateway {
     if (this.#previews) this.#previews.start();
     else store.closePreviewsOnRestart(Date.now());
     log({ level: 'info', event: 'gateway.started' });
+    const started = this.#hooks
+      .lifecycle('gateway.started')
+      .finally(this.#startupHooksDone.resolve);
+    this.#configUpdates = started;
+    await started;
+    if (this.#isStopping()) return;
     await this.#checkUpdatesAtBoot();
     await this.#completeExpiredApprovals(expiredUpdates);
     this.#reportPlatformNotices();
@@ -963,6 +1018,8 @@ export class Gateway {
   ) {
     const previous =
       this.#state === 'running' ? this.#runtime.config : undefined;
+    const hooksDone = Promise.withResolvers<void>();
+    this.#configHooksDone = hooksDone.promise;
     this.#applyingConfig = true;
     this.#platformAttachedDuringApply = false;
     try {
@@ -997,7 +1054,17 @@ export class Gateway {
         );
         await this.#previews?.configureNamed(provider);
       }
+      if (previous)
+        await this.#hooks.lifecycle(
+          'gateway.stopping',
+          previous.plugins ?? {},
+          (name) => !pluginEnabled(config, name),
+        );
+      this.#pluginsConfigured = true;
+      await this.#hooks.lifecycle('config.applied');
     } finally {
+      hooksDone.resolve();
+      this.#configHooksDone = undefined;
       this.#applyingConfig = false;
     }
     if (this.#state === 'running') {
@@ -1050,6 +1117,21 @@ export class Gateway {
       attached:
         platformId !== undefined && !!this.#runtime.getAdapter(platformId),
     };
+  }
+
+  doctor() {
+    const work = this.#configUpdates.then(async () => {
+      if (this.#state !== 'running')
+        throw new SetupError('The gateway is not ready.');
+      const reports = await this.#runtime.doctor();
+      this.#notifyAdminReload();
+      return reports;
+    });
+    this.#configUpdates = work.then(
+      () => {},
+      () => {},
+    );
+    return work;
   }
 
   async promptReport() {
@@ -1711,9 +1793,11 @@ export class Gateway {
         await this.#previews?.stop();
         await this.#execution.stop();
       } finally {
+        await this.#hooks.stop();
+        if (this.#pluginsConfigured)
+          await this.#hooks.lifecycle('gateway.stopping');
         await this.#persistentBrowser?.close();
         await routesStopped;
-        await this.#hooks.stop();
         await this.#trace.flush();
       }
     }

@@ -69,6 +69,7 @@ function setupCase(fetch: typeof globalThis.fetch, selected?: string) {
     arch: process.arch,
     platform: process.platform,
     workspace: '/unused',
+    runtimeDir: '/runtime/tunnel-cloudflare',
     signal: new AbortController().signal,
     fetch,
     credential: (name) => credentials.get(name),

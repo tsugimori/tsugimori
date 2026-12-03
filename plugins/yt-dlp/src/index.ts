@@ -16,7 +16,6 @@ export default definePlugin({
     type: 'object',
     additionalProperties: false,
     properties: {
-      enabled: { type: 'boolean' },
       version: { type: 'string', pattern: versionPattern.source },
     },
   },
@@ -35,11 +34,13 @@ export default definePlugin({
   ],
   updateOnStartup: true,
   managedRuntimePaths: (workspace) => [runtimePath(workspace)],
-  mediaExtractors: ({ workspace }) => [createYtDlpExtractor(workspace)],
+  mediaExtractors: ({ workspace }) => [
+    createYtDlpExtractor(runtimePath(workspace)),
+  ],
   async checks(ctx) {
     if (ctx.entry.options?.enabled === false) return [];
     const installed = await installedYtDlp(ctx);
-    const latest = await latestKnown(ctx.workspace);
+    const latest = await latestKnown(ctx.runtimeDir);
     return [
       {
         id: 'yt-dlp',

@@ -294,6 +294,7 @@ export class Scheduler {
       },
       {
         name: 'schedule.list',
+        readOnly: true,
         description:
           'List schedules created in this conversation. Operators can see timing and status for deliveries outside this chat. Relay the readable list and use its six-character references for management. ' +
           scheduleReplyStyle,

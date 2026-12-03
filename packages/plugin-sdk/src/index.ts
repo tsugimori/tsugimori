@@ -607,6 +607,8 @@ export interface ApprovalRequest {
   action: string;
   /** Render structured file paths with the card's workspace-relative formatter. */
   description?: string | ((displayPath: (path: string) => string) => string);
+  /** Requires a live approval. A saved grant cannot authorize this action. */
+  liveAction?: true;
   resource: ResourceRef;
 }
 
@@ -671,12 +673,25 @@ export interface BrowserCredentialContext {
   redact(values: readonly string[]): void;
 }
 
+export type ServiceContext = Pick<ToolContext, 'chat' | 'signal' | 'taskId'>;
+
+export interface PluginServices {
+  'browser.credentials': BrowserCredentialContext;
+}
+
+export interface ServiceLookup {
+  <K extends keyof PluginServices>(name: K): PluginServices[K] | undefined;
+  <T = unknown>(name: string): T | undefined;
+}
+
+export type ServiceFactory = (ctx: ServiceContext) => unknown;
+
 export interface ToolContext {
   approval?: { approverId: string; id?: string; resource: ResourceRef };
   /** Recheck a linked approval immediately before a deferred write. */
   approvalCurrent?(): boolean;
-  browser?: BrowserCredentialContext;
   chat: ChatRef;
+  getService?: ServiceLookup;
   principal: PrincipalRef;
   requestApproval?(
     request: ApprovalRequest,
@@ -728,7 +743,20 @@ export function toolResultText(result: ToolResult, imagesOmitted = false) {
     : text;
 }
 
-export interface ToolDefinition<A = unknown> {
+export interface ToolMetadata {
+  /** Controls how sensitive browser input and output are recorded. */
+  details?: {
+    input?: 'browserAction' | 'browserHandoff';
+    redactResultUrls?: true;
+    result?: 'browserSnapshot' | 'browserScreenshot' | 'omit';
+  };
+  /** A call does not block retrying an interrupted agent turn. */
+  readOnly?: true;
+  /** Only offer this gateway tool when fetching from the web is allowed. */
+  webReader?: true;
+}
+
+export interface ToolDefinition<A = unknown> extends ToolMetadata {
   /** Whether a tool with task-specific prerequisites can currently be used. */
   available?(): boolean;
   description: string;
@@ -832,16 +860,17 @@ export interface SandboxBackend {
   ): Promise<void>;
 }
 
-export type AgentTool = Pick<
-  ToolDefinition,
-  'available' | 'description' | 'name' | 'returnsImages' | 'schema'
-> & {
-  run(
-    args: unknown,
-    context?: ToolContext,
-    callId?: string,
-  ): Promise<ToolResult>;
-};
+export type AgentTool = ToolMetadata &
+  Pick<
+    ToolDefinition,
+    'available' | 'description' | 'name' | 'returnsImages' | 'schema'
+  > & {
+    run(
+      args: unknown,
+      context?: ToolContext,
+      callId?: string,
+    ): Promise<ToolResult>;
+  };
 
 export class ToolFailure extends Error {}
 
@@ -857,17 +886,6 @@ export const webMediaToolName = 'web.media';
 export const webDownloadToolName = 'web.download';
 export const webHandoffToolName = 'web.handoff';
 export const webHandoffTimeoutMs = 15 * 60_000;
-
-export function isGatewayWebReader(name: string) {
-  return (
-    name === webFetchToolName ||
-    name === webBrowseToolName ||
-    name === webActToolName ||
-    name === webDownloadToolName ||
-    name === webMediaToolName ||
-    name === webHandoffToolName
-  );
-}
 
 export const webSearchTraceName = 'web_search';
 
@@ -943,7 +961,7 @@ export interface AgentIO {
   contextSupplements?(signal: AbortSignal): AsyncIterable<ContextSupplement>;
   reportCompaction?(event: AgentCompactionEvent): void;
   /** Report native tool effects observed before their events can be yielded. */
-  reportToolActivity?(name: string): void;
+  reportToolActivity?(tool: { name: string } & ToolMetadata): void;
   reportToolDenial?(callId: string): void;
   requestApproval(
     request: ApprovalRequest,
@@ -1085,16 +1103,21 @@ export type AgentEvent =
   | { model: string; reasoning?: string; type: 'model' }
   | { text: string; type: 'text.delta' }
   | { text: string; type: 'text.final' }
-  | { args?: unknown; callId: string; name: string; type: 'tool.started' }
+  | ({
+      args?: unknown;
+      callId: string;
+      name: string;
+      type: 'tool.started';
+    } & ToolMetadata)
   | { args: unknown; callId: string; type: 'tool.input' }
-  | {
+  | ({
       args?: unknown;
       callId: string;
       name: string;
       result?: unknown;
       status: 'ok' | 'error' | 'denied';
       type: 'tool.finished';
-    }
+    } & ToolMetadata)
   | { request: ApprovalRequest; type: 'approval.requested' }
   | { error: Error; type: 'error' }
   | AgentCompactionEvent
@@ -1244,9 +1267,18 @@ export interface AgentFactory {
   implementation?: string;
 }
 
+export interface PluginRuntimeContext {
+  options: Readonly<Record<string, unknown>>;
+  runtimeDir: string;
+  workspace: string;
+}
+
 export interface HookEvents {
   'agent.before': { agentId: string; model: string; task: ToolContext };
+  'config.applied': PluginRuntimeContext;
   'context.assembled': { context: readonly ContextBlock[]; task: ToolContext };
+  'gateway.started': PluginRuntimeContext;
+  'gateway.stopping': PluginRuntimeContext;
   'inbound.received': { chat: ChatRef; message: InboundMessage };
   'outbound.before': { chat: ChatRef; message: OutboundMessage };
   'outbound.sent': {
@@ -1275,11 +1307,27 @@ export type Hook<T extends HookName> = (
 
 export type Hooks = { [T in HookName]?: Hook<T> };
 
-export interface WorkspaceToolContext {
-  browser: boolean;
-  options: Readonly<Record<string, unknown>>;
+export interface WorkspaceToolContext extends PluginRuntimeContext {
+  hasService(name: string): boolean;
   warn(step: string, reason: string): void;
-  workspace: string;
+  webAllowed: boolean;
+}
+
+export interface TaskToolContext extends PluginRuntimeContext, ServiceContext {
+  getService: ServiceLookup;
+  locale: 'en' | 'zh-TW';
+  notifyOwner(text: string): Promise<void>;
+  registerRedactor(redact: (text: string) => string): void;
+  registerTemporaryFile(path: string): void;
+  sendAllowed: boolean;
+  sendMessage(text: string): Promise<void>;
+  webAllowed: boolean;
+  workdir(chat: ChatRef): Promise<string>;
+}
+
+export interface TaskTools {
+  dispose?(): void | Promise<void>;
+  tools: readonly ToolDefinition[];
 }
 
 export interface PluginDefinition {
@@ -1289,6 +1337,7 @@ export interface PluginDefinition {
     ctx: CheckContext,
   ): readonly CheckItem[] | Promise<readonly CheckItem[]>;
   configSchema?: JSONSchema;
+  createTaskTools?(ctx: TaskToolContext): TaskTools | Promise<TaskTools>;
   createTools?(ctx: WorkspaceToolContext): Promise<readonly ToolDefinition[]>;
   credentialNames?(entry: PluginInstanceConfig): readonly string[];
   execBackends?: readonly SandboxBackend[];
@@ -1309,6 +1358,7 @@ export interface PluginDefinition {
     ctx: Pick<WorkspaceToolContext, 'options' | 'workspace'>,
   ): readonly MediaExtractor[];
   name: string;
+  services?: Readonly<Record<string, ServiceFactory>>;
   setupComplete?: SetupCompletion;
   setupSteps?: readonly SetupStep[];
   supportsStagedInstall?: true;

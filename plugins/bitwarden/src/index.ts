@@ -13,6 +13,7 @@ import {
 } from './install.ts';
 
 const clients = new Map<string, Bitwarden>();
+const missingProvider = new WeakSet<Bitwarden>();
 const setupQuestions = {
   client_id: {
     text: 'Enter the Bitwarden API client_id.',
@@ -70,6 +71,7 @@ const setupSteps: SetupStep[] = [
 function loginTool(client: Bitwarden, vault: VaultOptions): ToolDefinition {
   return {
     name: 'web.login',
+    details: { redactResultUrls: true },
     description:
       'Submit a Bitwarden login on the configured HTTPS site in this task’s current persistent browser tab. Open the sign-in page with web.browse first. If the site has no saved login, stop and tell the owner the site is not signed in. Offer sign-up (web.signup), handoff (web.handoff), or removal if not needed (web.remove_site). Use web.signup only if the owner chooses it. Do not retry the site in any task until the owner answers. If multiple usernames are returned, call again with one of them. Call again on the next page if sign-in uses two steps. Call again on the two-factor page to fill the TOTP code when the vault item has one. Pass the same username again if multiple items match.',
     schema: {
@@ -77,11 +79,12 @@ function loginTool(client: Bitwarden, vault: VaultOptions): ToolDefinition {
       properties: { username: { type: 'string' } },
       additionalProperties: false,
     },
-    async run(args, { browser, signal: parent }) {
+    async run(args, { getService, signal: parent }) {
       const { username } = args as { username?: string };
+      const browser = getService?.('browser.credentials');
       if (!browser)
         throw new ToolFailure(
-          'Open a persistent browser tab with web.browse first',
+          'Bitwarden requires the browser.credentials service',
         );
       const signal = AbortSignal.any([parent, AbortSignal.timeout(40_000)]);
       try {
@@ -143,11 +146,12 @@ function signupTool(client: Bitwarden, vault: VaultOptions): ToolDefinition {
       required: ['username'],
       additionalProperties: false,
     },
-    async run(args, { browser, signal: parent }) {
+    async run(args, { getService, signal: parent }) {
       const { username } = args as { username: string };
+      const browser = getService?.('browser.credentials');
       if (!browser)
         throw new ToolFailure(
-          'Open a persistent browser tab with web.browse first',
+          'Bitwarden requires the browser.credentials service',
         );
       const signal = AbortSignal.any([parent, AbortSignal.timeout(40_000)]);
       let saved = false;
@@ -215,15 +219,34 @@ export default definePlugin({
         ? '已儲存 Bitwarden 憑證。'
         : 'Bitwarden credentials saved.',
   },
-  async createTools({ browser, options, warn, workspace }) {
-    if (!browser) return [];
+  async createTools({
+    hasService,
+    options,
+    runtimeDir,
+    warn,
+    webAllowed,
+    workspace,
+  }) {
+    if (!webAllowed) return [];
     let client = clients.get(workspace);
     if (!client) {
       client = new Bitwarden(workspace);
       clients.set(workspace, client);
     }
     if (!(await client.configured())) return [];
+    if (!hasService('browser.credentials')) {
+      if (!missingProvider.has(client)) {
+        missingProvider.add(client);
+        warn(
+          'browser.credentials',
+          'Bitwarden tools require the browser.credentials service',
+        );
+      }
+      return [];
+    }
+    missingProvider.delete(client);
     const vault = {
+      runtimeDir,
       server: typeof options.server === 'string' ? options.server : undefined,
       version: pinnedVersion(options.version),
       warn,

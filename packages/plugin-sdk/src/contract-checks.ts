@@ -499,6 +499,8 @@ export const agentWebSearchSample = {
 
 export const agentWebFetchFixture: AgentTool = {
   name: webFetchToolName,
+  readOnly: true,
+  webReader: true,
   description: 'Read a public web page',
   schema: {
     type: 'object',
@@ -624,11 +626,18 @@ async function checkAgentWeb(
       assert.partialDeepStrictEqual(
         trace,
         [
-          { type: 'tool.started', callId, name: webSearchTraceName, args },
+          {
+            type: 'tool.started',
+            callId,
+            name: webSearchTraceName,
+            args,
+            readOnly: true,
+          },
           {
             type: 'tool.finished',
             callId,
             name: webSearchTraceName,
+            readOnly: true,
             args,
             status: 'ok',
             result,

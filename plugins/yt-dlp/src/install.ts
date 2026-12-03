@@ -21,7 +21,7 @@ const latestRelease =
   'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest';
 export const versionPattern = /^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$/;
 
-type Target = Pick<CheckContext, 'arch' | 'platform' | 'workspace'>;
+type Target = Pick<CheckContext, 'arch' | 'platform' | 'runtimeDir'>;
 
 export function runtimePath(workspace: string) {
   return resolve(workspace, '..', 'runtime', 'yt-dlp');
@@ -63,18 +63,17 @@ async function executable(path: string) {
 export async function installedYtDlp(target: Target) {
   const asset = assetName(target);
   if (!asset) return;
-  const root = runtimePath(target.workspace);
+  const root = target.runtimeDir;
   for (const version of await versions(root)) {
     const path = join(root, version, asset);
     if (await executable(path)) return { path, version };
   }
 }
 
-export async function latestKnown(workspace: string) {
-  const value = await readFile(
-    join(runtimePath(workspace), 'latest'),
-    'utf8',
-  ).catch(() => '');
+export async function latestKnown(runtimeDir: string) {
+  const value = await readFile(join(runtimeDir, 'latest'), 'utf8').catch(
+    () => '',
+  );
   return versionPattern.test(value) ? value : undefined;
 }
 
@@ -140,7 +139,7 @@ export async function installYtDlp(
     version.localeCompare(installed.version, 'en', { numeric: true }) < 0
   )
     return installed.version;
-  const root = runtimePath(ctx.workspace);
+  const root = ctx.runtimeDir;
   await mkdir(root, { recursive: true, mode: 0o700 });
   const info = await lstat(root);
   const uid = process.getuid?.();

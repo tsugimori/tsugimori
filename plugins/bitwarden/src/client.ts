@@ -8,7 +8,7 @@ import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { installedBinary, managedBinary, runtimePath } from './install.ts';
+import { installedBinary, managedBinary } from './install.ts';
 
 export const credentialNames = [
   'client_id',
@@ -28,6 +28,7 @@ interface VaultLogin {
 }
 
 export interface VaultOptions {
+  runtimeDir: string;
   server?: string;
   version?: string;
   warn(step: string, reason: string): void;
@@ -186,7 +187,7 @@ export class Bitwarden {
   }
 
   #withSession<T>(
-    { server, version: cliVersion, warn }: VaultOptions,
+    { runtimeDir: directory, server, version: cliVersion, warn }: VaultOptions,
     signal: AbortSignal,
     execute: (command: VaultCommand, unlock: () => Promise<void>) => Promise<T>,
     failure: string,
@@ -208,7 +209,6 @@ export class Bitwarden {
         )
           throw new ToolFailure('Bitwarden is not set up');
         const { version } = stored;
-        const directory = runtimePath(this.#workspace);
         await mkdir(resolve(directory, '..'), { recursive: true, mode: 0o700 });
         const home = await credentialDirectory(
           this.#workspace,
@@ -218,7 +218,7 @@ export class Bitwarden {
           this.#workspace,
           join(home, 'data'),
         )(true);
-        const local = cliVersion && managedBinary(this.#workspace, cliVersion);
+        const local = cliVersion && managedBinary(directory, cliVersion);
         const binary = local && (await installedBinary(local)) ? local : 'bw';
         const run = (args: string[], env = {}, input?: string) =>
           this.#run(binary, data, args, env, warn, signal, input);

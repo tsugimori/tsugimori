@@ -359,6 +359,7 @@ export class Memory {
       },
       {
         name: 'memory.view',
+        readOnly: true,
         description:
           'View stored memory. Anyone can use global scope to read notes about the agent’s identity, character details, and standing global defaults. Person scope defaults to the sender. Use scope chat for the shared notes and list: true for a file listing. Listing chat files or reading another person’s entries requires the memory grant or owner. The owner may specify another chat.',
         schema: schema({

@@ -141,3 +141,63 @@ test('CLI removal in a running workspace waits for the gateway to stop the adapt
     await daemon;
   }
 });
+
+test('CLI doctor rechecks startup tool health through the running gateway', async (t) => {
+  const root = await workspace(t, 'fake');
+  const started = Promise.withResolvers<void>();
+  const checked: boolean[] = [];
+  let healthy = false;
+  const registry = new PluginRegistry([
+    {
+      name: 'fake',
+      adapters: {
+        fake: ({ id }) => ({
+          capabilities: {},
+          id,
+          kind: 'fake',
+          async start() {},
+          async stop() {},
+          async send() {
+            return { messageId: 'fake' };
+          },
+        }),
+      },
+    },
+    {
+      name: 'doctor-fixture',
+      createTaskTools: () => ({ tools: [] }),
+      checks({ startup }) {
+        checked.push(startup === true);
+        return [
+          {
+            id: 'fixture',
+            title: 'Doctor fixture',
+            detail: 'Fake check',
+            startup: true,
+            status: healthy ? 'ok' : 'fail',
+          },
+        ];
+      },
+      hooks: {
+        'gateway.started': { mode: 'async', run: () => started.resolve() },
+      },
+    },
+  ]);
+  const log = t.mock.method(console, 'log', () => {});
+  const daemon = main(['start', root], registry, {
+    runCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+  });
+  try {
+    await Promise.race([started.promise, daemon]);
+    healthy = true;
+    assert.equal(await main(['doctor', root, '--json'], registry), 0);
+    assert.deepEqual(checked, [true, false]);
+    assert.match(
+      String(log.mock.calls.at(-1)?.arguments[0]),
+      /plugin\/doctor-fixture/u,
+    );
+  } finally {
+    process.emit('SIGTERM', 'SIGTERM');
+    await daemon;
+  }
+});

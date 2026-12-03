@@ -52,6 +52,7 @@ export interface CheckContext extends PluginFactoryContext {
   fetch: typeof globalThis.fetch;
   platform: NodeJS.Platform;
   runCommand: CommandRunner;
+  runtimeDir: string;
   /** Startup checks can leave network probes to the adapter's start method. */
   startup?: boolean;
   webhooks?: Readonly<WebhookConfig>;
@@ -64,6 +65,8 @@ export interface CheckItem {
   id: string;
   localized?: { 'zh-TW'?: { detail?: string; hint: string; title: string } };
   login?: 'signed-in' | 'required';
+  /** A failure hides the workspace plugin's tools until a recheck passes. */
+  startup?: true;
   status: 'ok' | 'warn' | 'fail';
   title: string;
 }

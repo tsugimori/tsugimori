@@ -1,5 +1,77 @@
 # Plugin SDK
 
+## Plugin enablement and checks
+
+Set `plugins.<name>.enabled` to `false` to disable a registered plugin. The
+gateway skips its tools, task factories, extractors, services, and hooks. The
+gateway calls `createTools` and `mediaExtractors` for configured plugins.
+
+At startup, on config apply, and during `tsugimori doctor`, the gateway runs
+`checks` for enabled plugins that contribute tools. Return `startup: true` on
+a check item whose failure should hide the plugin's tools. `/status` shows
+the failed check and its fix command when one is supplied. A successful
+recheck restores the tools. Running doctor in a gateway workspace updates
+the running gateway's tool health. Use public diagnostics in check titles,
+details, and fixes.
+
+`checks`, `install`, `createTools`, and `createTaskTools` receive `runtimeDir`,
+the plugin's path at `<root>/runtime/<plugin-name>`. The runtime directory
+is a sibling of the workspace directory. The plugin creates its directory
+when it needs it.
+
+## Gateway lifecycle
+
+- `config.applied` runs after the initial config and each reload. Use the
+  plugin's current `options` to configure its resources.
+- `gateway.started` runs once after the initial configuration and gateway
+  startup. Start gateway-wide work here.
+- `gateway.stopping` runs during shutdown and when config disables an active
+  plugin. Close resources here. On disable, the hook receives its last enabled
+  options.
+
+The gateway awaits lifecycle hooks in both hook modes. Sync hooks use their
+declared deadline. Async lifecycle hooks get five seconds. Stopping hooks
+run concurrently with a five-second maximum. Honor the hook's abort signal
+when its deadline expires. Lifecycle events include `workspace` and
+`runtimeDir` alongside `options`.
+
+## Task tools and services
+
+`createTaskTools(ctx)` runs once when the gateway first builds tools for a
+chat task. Return `{ tools, dispose }`, with `dispose` optional. The task
+signal covers the task lifetime, including agent retries. The gateway aborts
+the signal and awaits disposal when the task finishes, fails, or is stopped.
+
+`TaskToolContext` carries `chat`, `taskId`, `signal`, `locale`, `options`,
+`workspace`, and `runtimeDir`. Use `workdir(chat)` to open the chat's workdir,
+`registerTemporaryFile(path)` to remove a file at task end, and
+`registerRedactor(fn)` to redact text in browser output and browser tool
+details. `sendAllowed` and `webAllowed` describe the task's capabilities.
+`sendMessage(text)` sends to the task's chat using its delivery rules, and
+`notifyOwner(text)` sends an owner notice.
+
+Publish services under unique names in `PluginDefinition.services`. A
+factory receives the current `chat`, `taskId`, and `signal`. Tools and task
+factories resolve a service with `getService(name)`. A workspace tool factory
+can check for a provider with `hasService(name)` and consult `webAllowed`
+before offering its tools. Handle an unavailable service before doing work.
+For example, Bitwarden resolves `browser.credentials` when a login or signup
+tool runs.
+
+## Tool metadata and approvals
+
+- `readOnly: true` marks tools that can run without precluding an automatic
+  retry of the agent turn. Native connector tool events and activity reports
+  can carry the same metadata.
+- `webReader: true` makes a gateway tool subject to the agent's web-fetch
+  policy and removes URL queries and fragments from recorded tool details.
+- `details.redactResultUrls: true` applies the same result URL redaction
+  independently of the fetch policy. Browser tools can also select how
+  browser action input, snapshots, screenshots, and handoffs are recorded
+  through `details.input` and `details.result`.
+- `ApprovalRequest.liveAction: true` requires a live approval and cancels a
+  pending approval when the action ends or times out.
+
 ## Agent usage events
 
 An agent's `usage` event reports `inputTokens` as total processed input, including tokens read from or written to the provider prompt cache. `cachedInputTokens` counts cache reads and `cacheWriteTokens` counts cache writes (Claude only). Divide `cachedInputTokens` by `inputTokens` when both are known and input is positive to get the prompt cache hit ratio. Leave unreported counters undefined and report zero when the provider supplies zero.

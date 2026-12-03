@@ -29,6 +29,8 @@ export function webHandoffTool({
         persistent.browser()?.hasTab(persistent.task),
       ),
     name: webHandoffToolName,
+    webReader: true,
+    details: { input: 'browserHandoff', result: 'omit' },
     description:
       'Ask the owner to take control of the current persistent browser tab for a step you cannot do, such as a CAPTCHA or a code you do not have, then wait until they hand it back.',
     schema: {

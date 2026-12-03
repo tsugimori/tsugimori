@@ -490,6 +490,7 @@ export class GuidedSetup {
         category,
         config,
         webhook ? kind : id,
+        plugin?.name,
       );
       if (webhook) ctx.webhooks = run.draft.webhooks;
       return {

@@ -2526,9 +2526,14 @@ test('signup entry prefers new-password autocomplete and fills same-form confirm
     store,
   });
   details
-    .begin(taskId, 'web.signup')
+    .begin(taskId, { name: 'web.signup' })
     ?.finish('ok', { filled: filled.filled, saved: true });
-  details.begin(taskId, 'web.browse')?.finish('ok', result);
+  details
+    .begin(
+      taskId,
+      webBrowseTool(async () => assert.fail()),
+    )
+    ?.finish('ok', result);
   const calls = store.taskToolCalls([taskId]);
   assert.equal(calls.length, 2);
   assert.equal(JSON.stringify(calls).includes(newPassword), false);
@@ -2697,8 +2702,15 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
     snapshot: () => ({ config: parseConfig('{"platforms":[],"agents":[]}') }),
     store,
   });
-  details.begin(taskId, 'web.login')?.finish('ok', filled);
-  details.begin(taskId, 'web.browse')?.finish('ok', result);
+  details
+    .begin(taskId, { name: 'web.login', details: { redactResultUrls: true } })
+    ?.finish('ok', filled);
+  details
+    .begin(
+      taskId,
+      webBrowseTool(async () => assert.fail()),
+    )
+    ?.finish('ok', result);
   const calls = store.taskToolCalls([taskId]);
   assert.equal(calls.length, 2);
   assert.match(

@@ -299,13 +299,13 @@ const fileMimes: Readonly<Record<string, string>> = {
   webm: 'video/webm',
 };
 
-export function createYtDlpExtractor(workspace: string): MediaExtractor {
+export function createYtDlpExtractor(runtimeDir: string): MediaExtractor {
   return {
     name: 'yt-dlp',
     supports: (url) => url.protocol === 'https:' || url.protocol === 'http:',
     async extract(request, context) {
       const binary = await installedYtDlp({
-        workspace,
+        runtimeDir,
         platform: process.platform,
         arch: process.arch,
       });

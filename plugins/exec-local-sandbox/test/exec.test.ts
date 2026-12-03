@@ -367,6 +367,7 @@ test('the bubblewrap probe and command both explicitly unshare the user namespac
       return { exitCode: 0, stdout: '', stderr: '' };
     },
     workspace: workdir,
+    runtimeDir: join(workdir, 'runtime', 'exec-local-sandbox'),
   });
   assert.deepEqual(probes[1]?.slice(0, namespaceArgs.length + 1), [
     'bwrap',

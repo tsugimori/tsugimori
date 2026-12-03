@@ -18,6 +18,11 @@ import { dirname, resolve } from 'node:path';
 import type { PluginRegistry } from './registry.ts';
 
 import { runCommand } from './commands.ts';
+import {
+  contributesTools,
+  pluginEnabled,
+  pluginRuntimeDir,
+} from './registry.ts';
 import { systemMessages } from './system-messages.ts';
 import { webhookCheckItem, Webhooks } from './webhooks.ts';
 
@@ -40,7 +45,11 @@ export class EnvironmentChecks {
     this.#webhooks = webhooks;
   }
 
-  context(entry: PluginInstanceConfig, config?: Config): CheckContext {
+  context(
+    entry: PluginInstanceConfig,
+    config?: Config,
+    pluginName = entry.kind,
+  ): CheckContext {
     return {
       entry,
       workspace: this.#workspace,
@@ -49,6 +58,7 @@ export class EnvironmentChecks {
       arch: this.#deps.arch ?? process.arch,
       fetch: this.#deps.fetch ?? globalThis.fetch,
       runCommand: this.#deps.runCommand ?? runCommand,
+      runtimeDir: pluginRuntimeDir(this.#workspace, pluginName),
       webhookIngress: this.#webhooks,
       webhooks: config?.webhooks,
     };
@@ -59,8 +69,9 @@ export class EnvironmentChecks {
     category: 'agent' | 'platform' | 'webhook' | 'preview' | 'plugin',
     config?: Config,
     id = entry.id,
+    pluginName = entry.kind,
   ): Promise<CheckContext> {
-    const ctx = this.context(entry, config);
+    const ctx = this.context(entry, config, pluginName);
     const saved = await namedCredentialStore(
       this.#workspace,
       category,
@@ -145,7 +156,12 @@ export class EnvironmentChecks {
   ): Promise<CheckReport[]> {
     try {
       const context = await ctx;
-      return ((await plugin?.checks?.(context)) ?? []).map((item) => ({
+      return (
+        (await plugin?.checks?.({
+          ...context,
+          runtimeDir: pluginRuntimeDir(this.#workspace, plugin.name),
+        })) ?? []
+      ).map((item) => ({
         ...item,
         target,
       }));
@@ -162,6 +178,9 @@ export class EnvironmentChecks {
             'zh-TW': { title: '插件檢查', hint: '請檢查插件設定後重試。' },
           },
           capabilities: [capability],
+          ...(target.startsWith('plugin/') &&
+            plugin &&
+            contributesTools(plugin) && { startup: true }),
         },
       ];
     }
@@ -195,13 +214,17 @@ export class EnvironmentChecks {
     );
   }
 
-  features(snapshot: WorkspaceConfig, registry: PluginRegistry) {
+  features(
+    snapshot: WorkspaceConfig,
+    registry: PluginRegistry,
+    startup = false,
+  ) {
     const { config } = snapshot;
     const exec = config.exec?.kind ?? 'local-sandbox';
     const sandbox = registry.forFeature('exec', exec);
     const preview = registry.forFeature('preview', 'tunnel-cloudflare');
     const checks: Promise<CheckReport[]>[] = [];
-    if (sandbox && config.exec)
+    if (sandbox && config.exec && pluginEnabled(config, sandbox.name))
       checks.push(
         this.plugin(
           sandbox,
@@ -210,7 +233,7 @@ export class EnvironmentChecks {
           'exec',
         ),
       );
-    if (preview && config.preview)
+    if (preview && config.preview && pluginEnabled(config, preview.name))
       checks.push(
         this.plugin(
           preview,
@@ -226,17 +249,21 @@ export class EnvironmentChecks {
           'preview.quick',
         ),
       );
-    for (const plugin of registry.workspacePlugins) {
+    for (const plugin of registry.enabled(config)) {
       const options = config.plugins?.[plugin.name];
-      if (!options || options.enabled === false || !plugin.checks) continue;
+      if (
+        !plugin.checks ||
+        (!contributesTools(plugin) && (!plugin.workspaceSetup || !options))
+      )
+        continue;
       checks.push(
         this.plugin(
           plugin,
           this.instance(
-            { id: plugin.name, kind: plugin.name, options },
+            { id: plugin.name, kind: plugin.name, options: options ?? {} },
             'plugin',
             config,
-          ),
+          ).then((context) => ({ ...context, startup })),
           `plugin/${plugin.name}`,
           plugin.name,
         ),
@@ -245,11 +272,7 @@ export class EnvironmentChecks {
     return Promise.all(checks).then((items) => items.flat());
   }
 
-  async all(
-    snapshot: WorkspaceConfig,
-    registry: PluginRegistry,
-    liveWebhook?: WebhookStatus,
-  ) {
+  async all(snapshot: WorkspaceConfig, registry: PluginRegistry) {
     const items = await this.core(snapshot);
     items.push(...(await this.features(snapshot, registry)));
     const { locale } = snapshot.config;
@@ -261,13 +284,8 @@ export class EnvironmentChecks {
     let status: WebhookStatus;
     try {
       await ingress.configure(snapshot);
-      status =
-        liveWebhook ?? this.#webhooks?.status() ?? (await ingress.check());
-      if (
-        !liveWebhook &&
-        !this.#webhooks &&
-        status.reasonCode === 'listen_in_use'
-      ) {
+      status = this.#webhooks?.status() ?? (await ingress.check());
+      if (!this.#webhooks && status.reasonCode === 'listen_in_use') {
         status = {
           ...status,
           state: 'checking',
@@ -289,10 +307,14 @@ export class EnvironmentChecks {
       ['platform', snapshot.config.platforms],
     ] as const) {
       for (const entry of entries) {
-        if (entry.enabled !== false)
+        const plugin = registry.forInstance(category, entry.kind);
+        if (
+          entry.enabled !== false &&
+          (!plugin || pluginEnabled(snapshot.config, plugin.name))
+        )
           items.push(
             ...(await this.plugin(
-              registry.forInstance(category, entry.kind),
+              plugin,
               this.instance(entry, category, snapshot.config).then(
                 (context) => ({
                   ...context,

@@ -29,6 +29,7 @@ import type { PluginRegistry } from './registry.ts';
 import { untilAborted } from './abort.ts';
 import { failureText } from './checks.ts';
 import { describeError } from './errors.ts';
+import { contributesTools, pluginEnabled } from './registry.ts';
 
 type AgentConfig = Config['agents'][number];
 type AgentEntry = {
@@ -131,6 +132,10 @@ export class Runtime {
     return this.snapshot.config;
   }
 
+  get pluginOptions() {
+    return this.#snapshot?.config.plugins ?? {};
+  }
+
   get transition() {
     return this.#transition;
   }
@@ -146,7 +151,12 @@ export class Runtime {
     const platforms = this.config.platforms.map(
       ({ enabled, id, kind }): PlatformAttachmentStatus => {
         const identity = { id, label: this.#deps.registry.platformLabel(kind) };
-        if (enabled === false) return { ...identity, state: 'disabled' };
+        const plugin = this.#deps.registry.forInstance('platform', kind);
+        if (
+          enabled === false ||
+          (plugin && !pluginEnabled(this.config, plugin.name))
+        )
+          return { ...identity, state: 'disabled' };
         const entry = this.#adapters.get(id);
         if (entry?.state === 'active') {
           if (entry.adapter.login !== 'required')
@@ -192,7 +202,12 @@ export class Runtime {
           entry?.agent.implementation ||
           this.#deps.registry.agentImplementation(kind);
         const identity = { id, implementation, kind };
-        if (enabled === false) return { ...identity, state: 'disabled' };
+        const plugin = this.#deps.registry.forInstance('agent', kind);
+        if (
+          enabled === false ||
+          (plugin && !pluginEnabled(this.config, plugin.name))
+        )
+          return { ...identity, state: 'disabled' };
         if (entry) return { ...identity, state: 'running' };
         return {
           ...identity,
@@ -311,7 +326,45 @@ export class Runtime {
     return this.#reports;
   }
 
+  pluginToolsEnabled(name: string) {
+    return (
+      pluginEnabled(this.config, name) &&
+      !this.#reports.some(
+        (item) =>
+          item.target === `plugin/${name}` &&
+          item.startup &&
+          item.status === 'fail',
+      )
+    );
+  }
+
+  async doctor() {
+    const { checks, registry } = this.#deps;
+    const snapshot = this.snapshot;
+    const reports = await checks.all(snapshot, registry);
+    const targets = new Set(
+      registry
+        .enabled(snapshot.config)
+        .filter(contributesTools)
+        .map(({ name }) => `plugin/${name}`),
+    );
+    this.#recordReports([
+      ...this.#reports.filter(({ target }) => !targets.has(target)),
+      ...reports.filter(({ target }) => targets.has(target)),
+    ]);
+    return reports;
+  }
+
   disabled(capability: string) {
+    const { config } = this;
+    const { registry } = this.#deps;
+    const plugin =
+      capability === 'exec'
+        ? registry.forFeature('exec', config.exec?.kind ?? 'local-sandbox')
+        : capability.startsWith('preview.')
+          ? registry.forFeature('preview', 'tunnel-cloudflare')
+          : undefined;
+    if (plugin && !pluginEnabled(config, plugin.name)) return true;
     return this.#reports.some(
       (item) =>
         item.status === 'fail' && item.capabilities?.includes(capability),
@@ -367,7 +420,9 @@ export class Runtime {
     if (conflicts.length) throw new ConfigError(failureText(conflicts));
     await configureWebhooks?.();
     reports.push(
-      ...(await measure('features', () => checks.features(current, registry))),
+      ...(await measure('features', () =>
+        checks.features(current, registry, true),
+      )),
     );
     const readSecrets = async (
       category: 'agent' | 'platform' | 'webhook' | 'preview' | 'plugin',
@@ -457,6 +512,8 @@ export class Runtime {
           }
           continue;
         }
+        const plugin = registry.forInstance('agent', entry.kind);
+        if (plugin && !pluginEnabled(config, plugin.name)) continue;
         const old = this.#agents.get(entry.id);
         if (
           old &&
@@ -490,9 +547,13 @@ export class Runtime {
           }
         }
       }
-      for (const entry of config.platforms.filter(
-        (entry) => entry.enabled !== false,
-      )) {
+      for (const entry of config.platforms.filter((entry) => {
+        const plugin = registry.forInstance('platform', entry.kind);
+        return (
+          entry.enabled !== false &&
+          (!plugin || pluginEnabled(config, plugin.name))
+        );
+      })) {
         const old = this.#adapters.get(entry.id);
         if (
           old &&
@@ -656,21 +717,7 @@ export class Runtime {
       Object.values(entry ?? {}),
     );
     this.#snapshot = current;
-    for (const item of reports) {
-      if (
-        item.status === 'ok' ||
-        this.#reports.some((old) => isDeepStrictEqual(old, item))
-      )
-        continue;
-      this.#deps.log({
-        level: 'warn',
-        event: 'environment.check',
-        target: item.target,
-        check: item.id,
-        reason: item.detail,
-      });
-    }
-    this.#reports = reports;
+    this.#recordReports(reports);
     this.#adapters = nextAdapters;
     this.#agents = nextAgents;
     this.#transition = undefined;
@@ -685,6 +732,57 @@ export class Runtime {
     );
     if (removalStopFailed)
       throw new Error('Removed plugin did not stop cleanly');
+  }
+
+  #recordReports(reports: CheckReport[]) {
+    const blocked = (items: CheckReport[]) =>
+      new Map(
+        items.flatMap((item) =>
+          item.target.startsWith('plugin/') &&
+          item.startup &&
+          item.status === 'fail'
+            ? [[item.target, item.id] as const]
+            : [],
+        ),
+      );
+    const previous = blocked(this.#reports);
+    const current = blocked(reports);
+    for (const [target, check] of current) {
+      if (!previous.has(target))
+        this.#deps.log({
+          level: 'warn',
+          event: 'plugin.tools_unavailable',
+          target,
+          check,
+        });
+    }
+    for (const target of previous.keys()) {
+      if (
+        !current.has(target) &&
+        pluginEnabled(this.config, target.slice('plugin/'.length))
+      )
+        this.#deps.log({
+          level: 'warn',
+          event: 'plugin.tools_restored',
+          target,
+        });
+    }
+    for (const item of reports) {
+      if (
+        item.status === 'ok' ||
+        (item.startup && item.target.startsWith('plugin/')) ||
+        this.#reports.some((old) => isDeepStrictEqual(old, item))
+      )
+        continue;
+      this.#deps.log({
+        level: 'warn',
+        event: 'environment.check',
+        target: item.target,
+        check: item.id,
+        reason: item.detail,
+      });
+    }
+    this.#reports = reports;
   }
 
   #resume(entry: AdapterEntry, startup?: LoginStartup) {

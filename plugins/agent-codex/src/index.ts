@@ -21,7 +21,6 @@ import {
   defaultCompactAt,
   definePlugin,
   imageLimits,
-  isGatewayWebReader,
   renderTurnContext,
   splitToolResult,
   SupplementGate,
@@ -844,7 +843,7 @@ export class CodexAgent implements AgentConnector {
     const web = agentWebPolicy(request);
     const tools = web.fetch
       ? request.tools
-      : request.tools.filter(({ name }) => !isGatewayWebReader(name));
+      : request.tools.filter(({ webReader }) => !webReader);
     const mode = searchMode(request);
     const dynamicTools = describeTools(tools);
     const stamp = sessionPrefix(dynamicTools, mode);
@@ -920,8 +919,8 @@ export class CodexAgent implements AgentConnector {
         (!turnId || frame.params.turnId === turnId)
       ) {
         const item = asRecord(frame.params.item);
-        const name = output.nativeToolName(item);
-        if (name && item.status !== 'declined') io.reportToolActivity?.(name);
+        const tool = output.nativeTool(item);
+        if (tool && item.status !== 'declined') io.reportToolActivity?.(tool);
       }
       if (turnId) observeSupplementFrame(gate, turnId, frame);
       else earlyFrames.push(frame);

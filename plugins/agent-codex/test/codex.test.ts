@@ -538,6 +538,7 @@ test(
             tools: [
               {
                 name: 'web.download',
+                webReader: true,
                 description: 'Download a file',
                 returnsImages: true,
                 schema: { type: 'object' },
@@ -963,6 +964,7 @@ for (const scenario of compactionCases) {
       }
 
       const ctx: CheckContext = {
+        runtimeDir: '/tmp/runtime/agent-codex',
         arch: process.arch,
         platform: process.platform,
         workspace: '/tmp/work',

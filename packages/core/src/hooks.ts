@@ -1,9 +1,19 @@
-import type { HookEvents, HookName } from '@tsugimori/plugin-sdk';
+import type { Config } from '@tsugimori/config';
+import type {
+  Hook,
+  HookEvents,
+  HookName,
+  PluginDefinition,
+} from '@tsugimori/plugin-sdk';
 import type { Tracer } from '@tsugimori/trace';
 
 import type { PluginRegistry } from './registry.ts';
 
 import { untilAborted } from './abort.ts';
+import { pluginRuntimeDir } from './registry.ts';
+
+type LifecycleHook = 'config.applied' | 'gateway.started' | 'gateway.stopping';
+const lifecycleTimeoutMs = 5_000;
 
 export type Logger = (entry: {
   adapterId?: string;
@@ -47,6 +57,8 @@ export class HookRunner {
   readonly #registry: PluginRegistry;
   readonly #trace: Tracer;
   readonly #log: Logger;
+  readonly #options: () => NonNullable<Config['plugins']>;
+  readonly #workspace: string;
   readonly #background = new Set<Promise<void>>();
   readonly #shutdown = new AbortController();
 
@@ -54,62 +66,109 @@ export class HookRunner {
     registry,
     trace,
     log,
+    options,
+    workspace,
   }: {
     log: Logger;
+    options(): NonNullable<Config['plugins']>;
     registry: PluginRegistry;
     trace: Tracer;
+    workspace: string;
   }) {
     this.#registry = registry;
     this.#trace = trace;
     this.#log = log;
+    this.#options = options;
+    this.#workspace = workspace;
   }
 
-  async emit<N extends HookName>(name: N, event: HookEvents[N]) {
-    for (const plugin of this.#registry.plugins) {
+  #run<N extends HookName>(
+    name: N,
+    plugin: PluginDefinition,
+    hook: Hook<N>,
+    event: HookEvents[N],
+    timeoutMs?: number,
+  ) {
+    return this.#trace
+      .span('hook.run', { hook: name, plugin: plugin.name }, async () => {
+        if (timeoutMs === undefined) {
+          const { signal } = this.#shutdown;
+          await untilAborted(signal, async () => hook.run(event, signal));
+          return;
+        }
+        const timeout = new AbortController();
+        const expired = new Error('Hook timed out');
+        const deadline = performance.now() + timeoutMs;
+        const timer = setTimeout(() => timeout.abort(expired), timeoutMs);
+        try {
+          await untilAborted(timeout.signal, async () =>
+            hook.run(event, timeout.signal),
+          );
+          if (performance.now() > deadline) throw expired;
+        } finally {
+          clearTimeout(timer);
+          timeout.abort();
+        }
+      })
+      .catch(() => {
+        if (timeoutMs !== undefined || !this.#shutdown.signal.aborted)
+          this.#log({
+            level: 'error',
+            event: 'hook.failed',
+            kind: plugin.name,
+            step: name,
+          });
+      });
+  }
+
+  async emit<N extends Exclude<HookName, LifecycleHook>>(
+    name: N,
+    event: HookEvents[N],
+  ) {
+    if (this.#shutdown.signal.aborted) return;
+    for (const plugin of this.#registry.enabled({ plugins: this.#options() })) {
       const hook = plugin.hooks?.[name];
       if (!hook) continue;
-      const run = () =>
-        this.#trace
-          .span('hook.run', { hook: name, plugin: plugin.name }, async () => {
-            if (hook.mode === 'async') {
-              const { signal } = this.#shutdown;
-              await untilAborted(signal, async () => hook.run(event, signal));
-              return;
-            }
-            const timeout = new AbortController();
-            const expired = new Error('Hook timed out');
-            const deadline = performance.now() + hook.timeoutMs;
-            const timer = setTimeout(
-              () => timeout.abort(expired),
-              hook.timeoutMs,
-            );
-            try {
-              await untilAborted(timeout.signal, async () =>
-                hook.run(event, timeout.signal),
-              );
-              if (performance.now() > deadline) throw expired;
-            } finally {
-              clearTimeout(timer);
-              timeout.abort();
-            }
-          })
-          .catch(() => {
-            if (!this.#shutdown.signal.aborted)
-              this.#log({ level: 'error', event: 'hook.failed' });
-          });
-
       if (hook.mode === 'sync') {
-        await run();
+        await this.#run(name, plugin, hook, event, hook.timeoutMs);
       } else {
         const pending = new Promise<void>((resolve, reject) => {
           setImmediate(() => {
-            void run().then(resolve, reject);
+            void this.#run(name, plugin, hook, event).then(resolve, reject);
           });
         });
         this.#background.add(pending);
         void pending.finally(() => this.#background.delete(pending));
       }
     }
+  }
+
+  async lifecycle(
+    name: LifecycleHook,
+    options = this.#options(),
+    include: (plugin: string) => boolean = () => true,
+  ) {
+    await Promise.all(
+      this.#registry.enabled({ plugins: options }).map(async (plugin) => {
+        const hook = plugin.hooks?.[name];
+        if (!hook || !include(plugin.name)) return;
+        const timeout =
+          hook.mode === 'sync' ? hook.timeoutMs : lifecycleTimeoutMs;
+        await this.#run(
+          name,
+          plugin,
+          hook,
+          {
+            options: options[plugin.name] ?? {},
+            workspace: this.#workspace,
+            runtimeDir: pluginRuntimeDir(this.#workspace, plugin.name),
+          },
+          name === 'gateway.stopping'
+            ? Math.min(timeout, lifecycleTimeoutMs)
+            : timeout,
+        );
+      }),
+    );
   }
 
   async stop() {

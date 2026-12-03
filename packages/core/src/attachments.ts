@@ -76,6 +76,7 @@ export function attachmentTool(
 ): ToolDefinition {
   return {
     name: 'attachment.get',
+    readOnly: true,
     description:
       'Download an attachment from this conversation into the chat workspace. Use a message ID and attachment index from chat history. Image files are available until the task ends.',
     schema: {

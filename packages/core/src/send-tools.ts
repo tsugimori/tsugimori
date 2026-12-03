@@ -166,6 +166,7 @@ export function sendTools(
   if (canShowProgress(adapter)) {
     tools.push({
       name: 'send.progress',
+      readOnly: true,
       description:
         'Show or update one short status line so the user sees what you are doing during long work. ' +
         'Use it whenever the work needs more than two tool calls or a slow command: ' +

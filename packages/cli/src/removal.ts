@@ -21,9 +21,11 @@ import { terminalIO } from './setup.ts';
 
 type WebhookInfo = ReturnType<Gateway['webhookInfo']>;
 type PromptReport = Awaited<ReturnType<Gateway['promptReport']>>;
+type DoctorReport = Awaited<ReturnType<Gateway['doctor']>>;
 
 interface Controller {
   activateLogin?(target: RemovalTarget, restoring: boolean): Promise<void>;
+  doctor?(): Promise<DoctorReport>;
   execute(plan: RemovalPlan): Promise<string>;
   plan(target: RemovalTarget): Promise<RemovalPlan>;
   promptReport?(): Promise<PromptReport>;
@@ -33,6 +35,7 @@ interface Controller {
 type Response =
   | { locale: RemovalPlan['locale']; plan: string }
   | { error: string }
+  | { doctor: DoctorReport }
   | { promptReport: PromptReport }
   | { result: string }
   | { webhook: WebhookInfo }
@@ -134,6 +137,16 @@ async function serve(socket: Socket, controller: Controller) {
       socket.end(
         JSON.stringify({ webhook: await controller.webhookInfo(id) }) + '\n',
       );
+      return;
+    }
+    if (
+      payload &&
+      typeof payload === 'object' &&
+      'action' in payload &&
+      payload.action === 'doctor' &&
+      controller.doctor
+    ) {
+      socket.end(JSON.stringify({ doctor: await controller.doctor() }) + '\n');
       return;
     }
     if (
@@ -338,6 +351,16 @@ export async function readGatewayWebhook(
   throw new SetupError(
     'Could not read webhook status from the running gateway.',
   );
+}
+
+export async function runGatewayDoctor(workspace: string) {
+  const response = await requestGateway(
+    workspace,
+    { action: 'doctor' },
+    600_000,
+  );
+  if (!response || 'doctor' in response) return response?.doctor;
+  throw new SetupError('Could not run doctor through the running gateway.');
 }
 
 export async function readGatewayPromptReport(workspace: string) {

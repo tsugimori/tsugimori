@@ -10,6 +10,7 @@ import type {
   ToolCallStatus,
   ToolContext,
   ToolDefinition,
+  ToolMetadata,
 } from '@tsugimori/plugin-sdk';
 import type { ApprovalContinuation, TraceSpan } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
@@ -18,7 +19,6 @@ import {
   agentConnectionFailure,
   agentWebPolicy,
   finalAgentText,
-  isGatewayWebReader,
   renderContextLine,
   renderStableInstructions,
 } from '@tsugimori/plugin-sdk';
@@ -42,7 +42,7 @@ interface AgentRunDependencies {
   /** Text the model wrote right before it started a tool call. */
   onCommentary?(text: string): void;
   onSession?(sessionId: string): void;
-  onSideEffect?(name: string): void;
+  onSideEffect?(tool: ToolMetadata): void;
   recorder?: TaskRecorder;
   scopeChatId?: string | null;
   scopeModel?: string;
@@ -173,7 +173,7 @@ export async function runAgent(
     web,
     tools: web.fetch
       ? request.tools
-      : request.tools.filter(({ name }) => !isGatewayWebReader(name)),
+      : request.tools.filter(({ webReader }) => !webReader),
   };
   const attrs = {
     taskId,
@@ -260,9 +260,9 @@ export async function runAgent(
       string,
       {
         attrs: TraceSpan['attrs'];
+        definition: { name: string } & ToolMetadata;
         detail?: ToolDetail;
         end: ReturnType<Tracer['begin']>;
-        name: string;
         timed?: () => void;
       }
     >();
@@ -294,9 +294,15 @@ export async function runAgent(
     let iterator: AsyncIterator<AgentEvent> | undefined;
     let outcome: 'ok' | 'error' | 'aborted' | 'pending-approval' = 'ok';
     const firstTextAttrs: TraceSpan['attrs'] = { ...attrs };
-    const startTool = (callId: string, name: string, args: unknown) => {
+    const definitions = new Map(request.tools.map((tool) => [tool.name, tool]));
+    const startTool = (
+      callId: string,
+      event: { args?: unknown; name: string } & ToolMetadata,
+    ) => {
       toolCalls++;
-      const detail = toolDetails?.begin(taskId, name, args, callId);
+      const { name, args } = event;
+      const definition = definitions.get(name) ?? event;
+      const detail = toolDetails?.begin(taskId, definition, args, callId);
       const approval = approvals.get(callId);
       if (approval) {
         detail?.pending(approval.id);
@@ -311,7 +317,7 @@ export async function runAgent(
       const tool = {
         attrs: toolAttrs,
         detail,
-        name,
+        definition,
         timed: recorder?.timing('toolsMs'),
         end: trace.begin('agent.tool', toolAttrs),
       };
@@ -325,11 +331,11 @@ export async function runAgent(
     ) => {
       if (status !== 'ok') toolErrors++;
       const tool = tools.get(callId);
-      if (tool && status !== 'denied') onSideEffect?.(tool.name);
+      if (tool && status !== 'denied') onSideEffect?.(tool.definition);
       if (tool) {
         tool.timed?.();
         tool.detail?.finish(status, result);
-        const recorded = toolDetails?.traceResult(tool.name, result);
+        const recorded = toolDetails?.traceResult(tool.definition, result);
         if (recorded !== undefined) tool.attrs.result = recorded;
         tool.end(
           status === 'ok' || status === 'pending-approval' ? 'ok' : 'error',
@@ -445,7 +451,7 @@ export async function runAgent(
           case 'tool.started':
             flushCommentary(event.name);
             if (tools.has(event.callId)) finishTool(event.callId, 'error');
-            startTool(event.callId, event.name, event.args);
+            startTool(event.callId, event);
             break;
           case 'tool.input':
             tools.get(event.callId)?.detail?.input(event.args);
@@ -454,7 +460,7 @@ export async function runAgent(
             const existing = tools.get(event.callId);
             if (!existing) {
               flushCommentary(event.name);
-              startTool(event.callId, event.name, event.args);
+              startTool(event.callId, event);
             } else if (event.args !== undefined)
               existing.detail?.input(event.args);
             finishTool(
@@ -465,7 +471,7 @@ export async function runAgent(
             break;
           }
           case 'approval.requested':
-            onSideEffect?.('approval');
+            onSideEffect?.({});
             trace.begin('agent.approval_requested', attrs)();
             break;
           case 'usage': {
@@ -574,7 +580,7 @@ export async function runAgent(
         const closed = Promise.resolve()
           .then(() => iterator?.return?.())
           .catch(() => {
-            onSideEffect?.('iterator.close');
+            onSideEffect?.({});
             log({
               level: 'error',
               event: 'agent.iterator_close_failed',
@@ -584,7 +590,7 @@ export async function runAgent(
         if (waitForClose?.() || (onSideEffect && outcome === 'error')) {
           await untilAborted(AbortSignal.timeout(5_000), () => closed).catch(
             () => {
-              onSideEffect?.('iterator.close');
+              onSideEffect?.({});
               log({
                 level: 'warn',
                 event: 'agent.iterator_close_timeout',
@@ -616,7 +622,7 @@ export function protectTools(
   }: {
     checkAuthority?(): void;
     hooks: HookRunner;
-    onInvoke?(name: string): void;
+    onInvoke?(tool: ToolDefinition): void;
     onResult?(result: unknown): void;
     recorder?: TaskRecorder;
     redactBrowserText?(text: string): string;
@@ -646,14 +652,17 @@ export function protectTools(
       ...(tool.available && { available: tool.available }),
       name: tool.name,
       description: tool.description,
+      ...(tool.details && { details: tool.details }),
+      ...(tool.readOnly && { readOnly: tool.readOnly }),
       ...(tool.returnsImages && { returnsImages: tool.returnsImages }),
       schema: tool.schema,
+      ...(tool.webReader && { webReader: tool.webReader }),
       async run(args, _context, callId) {
         const { signal, taskId } = task;
         const { name } = tool;
         const detail = toolDetails?.begin(
           taskId,
-          name,
+          tool,
           args,
           callId,
           redactBrowserText,
@@ -729,7 +738,7 @@ export function protectTools(
               detail && toolDetails
                 ? toolDetails.associate(authorizedTask, detail)
                 : authorizedTask;
-            onInvoke?.(name);
+            onInvoke?.(tool);
             result = await tool.run(args, invocation);
           }
           status = isPendingApproval(result) ? 'pending-approval' : 'ok';
@@ -739,7 +748,7 @@ export function protectTools(
         } finally {
           timed?.();
           detail?.finish(status, result);
-          const recorded = toolDetails?.traceResult(name, result);
+          const recorded = toolDetails?.traceResult(tool, result);
           if (recorded !== undefined) attrs.result = recorded;
           const traceStatus =
             status === 'ok' || status === 'pending-approval' ? 'ok' : 'error';

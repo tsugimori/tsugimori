@@ -45,6 +45,7 @@ import {
   listenForRemoval,
   readGatewayPromptReport,
   readGatewayWebhook,
+  runGatewayDoctor,
   runRemoval,
 } from './removal.ts';
 import {
@@ -212,8 +213,9 @@ export async function main(
     case 'doctor': {
       const checks = new EnvironmentChecks(deps, workspace);
       const snapshot = await loadConfig(workspace, registry);
-      const liveWebhook = await readGatewayWebhook(workspace);
-      const items = await checks.all(snapshot, registry, liveWebhook?.status);
+      const items =
+        (await runGatewayDoctor(workspace)) ??
+        (await checks.all(snapshot, registry));
       await systemInstallPlan(
         checks.context({ id: 'core', kind: 'core' }),
         items,
@@ -547,6 +549,7 @@ async function start(
           restoring ? undefined : AbortSignal.timeout(20_000),
         ),
       promptReport: async () => (await gateway()).promptReport(),
+      doctor: async () => (await gateway()).doctor(),
     });
     try {
       await startGateway(

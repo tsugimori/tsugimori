@@ -22,6 +22,7 @@ export function guideTools({
   return [
     {
       name: 'guide.read',
+      readOnly: true,
       description:
         'Read a listed skill or a supporting file under skills/<name>/. If the current chat has that skill, read from the chat copy.',
       schema: {

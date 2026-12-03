@@ -1,14 +1,12 @@
 import type { WorkspaceConfig } from '@tsugimori/config';
-import type { ToolCallStatus, ToolContext } from '@tsugimori/plugin-sdk';
+import type {
+  ToolCallStatus,
+  ToolContext,
+  ToolMetadata,
+} from '@tsugimori/plugin-sdk';
 import type { Store, ToolCallRecord } from '@tsugimori/storage';
 
-import {
-  isGatewayWebReader,
-  splitToolResult,
-  webActToolName,
-  webBrowseToolName,
-  webHandoffToolName,
-} from '@tsugimori/plugin-sdk';
+import { splitToolResult } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
@@ -77,21 +75,26 @@ function redactToolUrls(args: unknown) {
   return clean;
 }
 
-function recordedResult(name: string, value: unknown, imagesOnly = false) {
-  if (name === webHandoffToolName) return;
+function recordedResult(
+  { details, webReader }: ToolMetadata,
+  value: unknown,
+  imagesOnly = false,
+) {
+  if (details?.result === 'omit') return;
   const { result, images } = splitToolResult(value);
   if (imagesOnly && !images.length) return;
   if (
-    (name === webBrowseToolName || name === webActToolName) &&
+    (details?.result === 'browserSnapshot' ||
+      details?.result === 'browserScreenshot') &&
     result &&
     typeof result === 'object' &&
     'screenshot' in result &&
     typeof result.screenshot === 'string'
   )
     return { screenshot: result.screenshot };
-  if (name === webActToolName) return;
+  if (details?.result === 'browserScreenshot') return;
   const browseResult =
-    name === webBrowseToolName &&
+    details?.result === 'browserSnapshot' &&
     result &&
     typeof result === 'object' &&
     'controls' in result
@@ -100,8 +103,7 @@ function recordedResult(name: string, value: unknown, imagesOnly = false) {
         )
       : result;
   const normal =
-    (isGatewayWebReader(name) || name === 'web.login') &&
-    !(result instanceof Error)
+    (webReader || details?.redactResultUrls) && !(result instanceof Error)
       ? redactToolUrls(browseResult)
       : browseResult;
   return images.length
@@ -240,8 +242,8 @@ export class ToolDetails {
     return serializer(this.#deps.snapshot(), this.#deps.secrets?.()).redact;
   }
 
-  traceResult(name: string, value: unknown) {
-    const result = recordedResult(name, value, true);
+  traceResult(tool: ToolMetadata, value: unknown) {
+    const result = recordedResult(tool, value, true);
     if (result !== undefined)
       return serializer(this.#deps.snapshot(), this.#deps.secrets?.()).field(
         result,
@@ -250,11 +252,12 @@ export class ToolDetails {
 
   begin(
     taskId: string,
-    name: string,
+    tool: { name: string } & ToolMetadata,
     args?: unknown,
     callId?: string,
     redactBrowserText?: (text: string) => string,
   ): ToolDetail | undefined {
+    const { name, details, webReader } = tool;
     const { log, snapshot, store } = this.#deps;
     const current = snapshot();
     const options = current.config.web?.toolDetails;
@@ -283,13 +286,13 @@ export class ToolDetails {
             : undefined,
         });
       }
-      if (name === webHandoffToolName) {
+      if (details?.input === 'browserHandoff') {
         const reason = (args as { reason?: unknown } | null)?.reason;
         if (typeof reason !== 'string') return null;
         const text = reason.trim();
         return format.field({ reason: redactBrowserText?.(text) ?? text });
       }
-      if (name === webActToolName) {
+      if (details?.input === 'browserAction') {
         if (!args || typeof args !== 'object') return null;
         const { action, humanize, ref, screenshot, value } = args as Record<
           string,
@@ -312,9 +315,7 @@ export class ToolDetails {
         });
       }
       return format.field(
-        name === 'send.image' ||
-          name === 'send.audio' ||
-          isGatewayWebReader(name)
+        name === 'send.image' || name === 'send.audio' || webReader
           ? redactToolUrls(args)
           : args,
       );
@@ -355,7 +356,7 @@ export class ToolDetails {
         update({
           status: denied && status === 'error' ? 'denied' : status,
           endedAt: Date.now(),
-          result: format.field(recordedResult(name, result), resultLimit),
+          result: format.field(recordedResult(tool, result), resultLimit),
         }),
       input: (args) => update({ args: input(args) }),
       pending: (approvalId) =>

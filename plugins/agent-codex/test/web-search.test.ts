@@ -118,6 +118,7 @@ test('records additional web search fields if the server supplies them', () => {
     {
       type: 'tool.finished',
       name: 'web_search',
+      readOnly: true,
       callId: 'find',
       status: 'error',
       args: {
@@ -136,4 +137,25 @@ test('records additional web search fields if the server supplies them', () => {
       },
     },
   ]);
+});
+
+test('Codex native read-only metadata matches the previous tool list', () => {
+  const output = new TurnOutput();
+  const events = [
+    'webSearch',
+    'imageView',
+    'commandExecution',
+    'fileChange',
+  ].flatMap((type) =>
+    output.events({
+      method: 'item/started',
+      params: { item: { id: type, type } },
+    }),
+  );
+  assert.deepEqual(
+    events.flatMap((event) =>
+      event.type === 'tool.started' && event.readOnly ? [event.name] : [],
+    ),
+    ['web_search', 'image_view'],
+  );
 });
