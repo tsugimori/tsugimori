@@ -31,7 +31,6 @@ import { browserMedia } from '../src/web-media-browser.ts';
 import {
   clipMedia,
   downloadMedia,
-  frameTimestamps,
   inspectMedia,
   MediaSizeLimit,
 } from '../src/web-media-files.ts';
@@ -421,7 +420,10 @@ test('ffmpeg clips a direct media URL through the supplied HTTP proxy', async (t
   assert.ok(requests.every((request) => new URL(request).href === target.href));
 });
 
-test('web.media returns twelve timed JPEGs for video and a hint without ffmpeg', async (t) => {
+async function mediaSampler(
+  t: TestContext,
+  source = 'color=c=red:s=640x320:r=2:d=24',
+) {
   const workdir = await directory(t);
   const command = await findFfmpeg();
   const fixture = join(workdir, 'fixture.mp4');
@@ -433,18 +435,21 @@ test('web.media returns twelve timed JPEGs for video and a hint without ffmpeg',
       '-f',
       'lavfi',
       '-i',
-      'color=c=red:s=640x320:r=2:d=24',
+      source,
       '-c:v',
       'mpeg4',
       '-threads',
       '1',
       fixture,
     ]);
-  const sample = async (ffmpegCommand: typeof findFfmpeg) => {
+  const sample = async (
+    args: Record<string, unknown> = {},
+    options: Partial<Parameters<typeof webMediaTool>[0]> = {},
+  ) => {
     const tool = webMediaTool({
       workdir: async () => workdir,
       task: task(),
-      ffmpegCommand,
+      ffmpegCommand: async () => command,
       extractors: [
         {
           name: 'test',
@@ -460,28 +465,234 @@ test('web.media returns twelve timed JPEGs for video and a hint without ffmpeg',
           },
         },
       ],
+      ...options,
     });
-    return splitToolResult(
-      await tool.run({ url, extractor: 'test', range: '90-114' }, context),
+    const { result, images } = splitToolResult(
+      await tool.run(
+        { url, extractor: 'test', range: '90-114', ...args },
+        context,
+      ),
     );
+    return {
+      images,
+      result: result as {
+        frames: { label: string; timestamp: number }[];
+        frameSelection: {
+          every?: number;
+          hint?: string;
+          mode: string;
+          note?: string;
+          threshold?: number;
+        };
+        hint: string;
+        layout: string;
+        sheetNote?: string;
+        sheets: { frames: number[]; label: string }[];
+      },
+    };
   };
-  const missing = await sample(async () => undefined);
-  assert.match((missing.result as { hint: string }).hint, /ffmpeg is missing/u);
+  return { command, sample, workdir };
+}
+
+function jpegSize(image: { data: string; mime: string }) {
+  assert.equal(image.mime, 'image/jpeg');
+  const jpeg = Buffer.from(image.data, 'base64');
+  assert.equal(jpeg.readUInt16BE(0), 0xffd8);
+  for (let offset = 2; offset < jpeg.length;) {
+    const marker = jpeg.readUInt16BE(offset);
+    if (marker === 0xffc0)
+      return {
+        width: jpeg.readUInt16BE(offset + 7),
+        height: jpeg.readUInt16BE(offset + 5),
+        bytes: jpeg.length,
+      };
+    offset += 2 + jpeg.readUInt16BE(offset + 2);
+  }
+  assert.fail('JPEG has no baseline frame header');
+}
+
+async function ffmpegWrapper(workdir: string, command: string, code: string) {
+  const path = join(workdir, 'ffmpeg-fixture');
+  await writeFile(
+    path,
+    `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+${code}
+process.exit(spawnSync(${JSON.stringify(command)}, args, { stdio: 'inherit' }).status ?? 1);
+`,
+    { mode: 0o700 },
+  );
+  return async () => path;
+}
+
+test('web.media defaults to one timed sheet and keeps the single JPEG layout', async (t) => {
+  const { command, sample } = await mediaSampler(t);
+  const missing = await sample({}, { ffmpegCommand: async () => undefined });
+  assert.match(missing.result.hint, /ffmpeg is missing/u);
   assert.equal(missing.images.length, 0);
   if (!command) return;
-  const { images, result } = await sample(async () => command);
-  assert.equal(images.length, 12);
+  const times = [91, 93, 95, 97, 99, 101, 103, 105, 107, 109, 111, 113];
+  const sheet = await sample();
+  assert.equal(sheet.result.layout, 'sheet');
+  assert.deepEqual(sheet.result.frameSelection, { mode: 'even' });
+  assert.deepEqual(sheet.result.sheets, [
+    { label: 'Sheet 1: 01:31.0–01:53.0', frames: times },
+  ]);
+  assert.equal(sheet.images.length, 1);
+  assert.equal(jpegSize(sheet.images[0]!).width, 1536);
+  assert.equal(jpegSize(sheet.images[0]!).height, 1152);
+
+  const single = await sample({ layout: 'single', frames: { count: 48 } });
+  assert.equal(single.result.layout, 'single');
+  assert.equal(single.images.length, 12);
   assert.ok(
-    images.every(
-      ({ mime, data }) =>
-        mime === 'image/jpeg' && Buffer.from(data, 'base64')[0] === 0xff,
-    ),
+    single.images.every((image) => {
+      const { width, height } = jpegSize(image);
+      return width === 512 && height === 256;
+    }),
   );
-  const frames = (result as { frames: { timestamp: number }[] }).frames;
   assert.deepEqual(
-    frames.map(({ timestamp }) => timestamp),
-    frameTimestamps(24).map((value) => 90 + value),
+    single.result.frames.map(({ timestamp }) => timestamp),
+    times,
   );
+  assert.equal(single.result.frames[0]?.label, 'Frame 1 at 01:31.000');
+});
+
+test('web.media samples fixed intervals and widens them at each layout cap', async (t) => {
+  const { command, sample } = await mediaSampler(t);
+  if (!command) return t.skip('ffmpeg is unavailable');
+  const fixed = await sample({ frames: { mode: 'interval', every: 5 } });
+  assert.deepEqual(fixed.result.frameSelection, { mode: 'interval', every: 5 });
+  assert.deepEqual(fixed.result.sheets, [
+    { label: 'Sheet 1: 01:30.0–01:50.0', frames: [90, 95, 100, 105, 110] },
+  ]);
+  assert.equal(jpegSize(fixed.images[0]!).height, 768);
+
+  for (const [layout, cap] of [
+    ['sheet', 48],
+    ['single', 12],
+  ] as const) {
+    const { result, images } = await sample({
+      layout,
+      frames: { mode: 'interval', every: 0.1 },
+    });
+    const every = 24 / cap;
+    assert.equal(result.frameSelection.every, every);
+    assert.match(
+      result.frameSelection.hint ?? '',
+      /narrow `range` for denser frames/iu,
+    );
+    const times = Array.from({ length: cap }, (_, i) => 90 + i * every);
+    if (layout === 'sheet') {
+      assert.equal(images.length, 4);
+      assert.deepEqual(
+        result.sheets.map(({ frames }) => frames.length),
+        [12, 12, 12, 12],
+      );
+      assert.deepEqual(
+        result.sheets.flatMap(({ frames }) => frames),
+        times,
+      );
+      assert.equal(result.sheets[3]?.label, 'Sheet 4: 01:48.0–01:53.5');
+    } else {
+      assert.equal(images.length, 12);
+      assert.deepEqual(
+        result.frames.map(({ timestamp }) => timestamp),
+        times,
+      );
+    }
+  }
+});
+
+test('web.media includes the first frame and strongest scene cuts in time order', async (t) => {
+  const { command, sample, workdir } = await mediaSampler(t);
+  if (!command) return t.skip('ffmpeg is unavailable');
+  const ffmpegCommand = await ffmpegWrapper(
+    workdir,
+    command,
+    `
+if (args.some((arg) => arg.includes("gt(scene,0.5)"))) {
+  for (let i = 1; i <= 15; i++) {
+    process.stdout.write('frame:' + (i - 1) + ' pts:' + (i * 1000000) + ' pts_time:' + i +
+      '\\nlavfi.scene_score=' + (0.51 + (i % 11) * 0.04).toFixed(2) + '\\n');
+  }
+  process.stdout.write('frame:15 pts:25000000 pts_time:25\\nlavfi.scene_score=1.0\\n');
+  process.exit();
+}
+`,
+  );
+  const { result } = await sample(
+    { layout: 'single', frames: { mode: 'scene', threshold: 0.5 } },
+    { ffmpegCommand },
+  );
+  assert.deepEqual(result.frameSelection, { mode: 'scene', threshold: 0.5 });
+  assert.deepEqual(
+    result.frames.map(({ timestamp }) => timestamp),
+    [90, 92, 93, 94, 95, 96, 97, 98, 99, 100, 104, 105],
+  );
+});
+
+test('web.media tops up when scene detection finds too few frames', async (t) => {
+  const { command, sample } = await mediaSampler(
+    t,
+    "color=c=black:s=640x320:r=2:d=24,drawbox=color=white:t=fill:enable='gte(t,5)*lt(t,10)'",
+  );
+  if (!command) return t.skip('ffmpeg is unavailable');
+  const { images, result } = await sample({ frames: { mode: 'scene' } });
+  assert.equal(result.frameSelection.mode, 'scene');
+  assert.equal(result.frameSelection.threshold, 0.3);
+  assert.match(result.frameSelection.note ?? '', /Added evenly spaced frames/u);
+  assert.deepEqual(result.sheets[0]?.frames, [90, 95, 100, 102]);
+  assert.equal(jpegSize(images[0]!).height, 384);
+});
+
+test('web.media shrinks sheets to fit image limits and falls back to text labels', async (t) => {
+  const { command, sample, workdir } = await mediaSampler(t);
+  if (!command) return t.skip('ffmpeg is unavailable');
+  const ffmpegCommand = await ffmpegWrapper(
+    workdir,
+    command,
+    `
+if (args.some((arg) => arg.includes('drawtext='))) process.exit(1);
+`,
+  );
+  const args = { range: '3600-3624', frames: { count: 5 } };
+  const limits = { maxEdge: 480, maxPixels: 18_000, maxBytes: 600 };
+  const { result, images } = await sample(args, {
+    ffmpegCommand,
+    imageLimits: limits,
+  });
+  assert.equal(images.length, 1);
+  assert.match(result.sheetNote ?? '', /shown in the result text/u);
+  assert.deepEqual(result.sheets, [
+    {
+      label: 'Sheet 1: 1:00:02–1:00:21',
+      frames: [3602.4, 3607.2, 3612, 3616.8, 3621.6],
+    },
+  ]);
+  const { width, height, bytes } = jpegSize(images[0]!);
+  assert.equal(width, 2 * height);
+  assert.ok(
+    width <= limits.maxEdge &&
+      width * height <= limits.maxPixels &&
+      bytes <= limits.maxBytes,
+  );
+  assert.ok(
+    width < 4 * Math.floor(Math.sqrt(limits.maxPixels / 8)),
+    'byte limit shrinks the cells further',
+  );
+
+  const labelled = await sample(args, {
+    imageLimits: { maxEdge: 480, maxBytes: 10_000 },
+  });
+  const unlabelled = await sample(args, {
+    ffmpegCommand,
+    imageLimits: { maxEdge: 480, maxBytes: 10_000 },
+  });
+  assert.equal(jpegSize(labelled.images[0]!).width, 480);
+  if (!labelled.result.sheetNote)
+    assert.notEqual(labelled.images[0]?.data, unlabelled.images[0]?.data);
 });
 
 test('web.media exports only approved scoped cookies privately and removes them on success and failure', async (t) => {
