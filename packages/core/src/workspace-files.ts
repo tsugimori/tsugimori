@@ -3,18 +3,19 @@ import {
   type ChatRef,
   ensureChatConfigDirectory,
 } from '@tsugimori/plugin-sdk';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   lstatSync,
   openSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { promisify } from 'node:util';
 
 const git = promisify(execFile);
@@ -44,6 +45,27 @@ const environment = {
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_TERMINAL_PROMPT: '0',
 };
+
+const gitOptions = [
+  '--literal-pathspecs',
+  '-c',
+  'core.hooksPath=/dev/null',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'commit.gpgsign=false',
+];
+
+function gitAuthor(userId: string) {
+  const name = encodeURIComponent(userId);
+  return {
+    ...environment,
+    GIT_AUTHOR_NAME: name,
+    GIT_AUTHOR_EMAIL: `native+${name}@tsugimori.invalid`,
+    GIT_COMMITTER_NAME: 'Tsugimori',
+    GIT_COMMITTER_EMAIL: 'workspace@tsugimori.invalid',
+  };
+}
 
 async function repository(workdir: string) {
   const gitdir = join(workdir, '.git');
@@ -99,29 +121,10 @@ export async function recordWorkspace(
   const run = (...args: string[]) =>
     git(
       'git',
-      [
-        '--literal-pathspecs',
-        '--git-dir',
-        gitdir,
-        '--work-tree',
-        workdir,
-        '-c',
-        'core.hooksPath=/dev/null',
-        '-c',
-        'core.fsmonitor=false',
-        '-c',
-        'commit.gpgsign=false',
-        ...args,
-      ],
+      [...gitOptions, '--git-dir', gitdir, '--work-tree', workdir, ...args],
       {
         cwd: workdir,
-        env: {
-          ...environment,
-          GIT_AUTHOR_NAME: encodeURIComponent(userId),
-          GIT_AUTHOR_EMAIL: `native+${encodeURIComponent(userId)}@tsugimori.invalid`,
-          GIT_COMMITTER_NAME: 'Tsugimori',
-          GIT_COMMITTER_EMAIL: 'workspace@tsugimori.invalid',
-        },
+        env: gitAuthor(userId),
       },
     );
   const pending = await run(
@@ -164,6 +167,118 @@ export async function recordWorkspace(
       '--',
       file,
     );
+}
+
+export function recordWorkspaceEdit(
+  workdir: string,
+  userId: string,
+  summary: string,
+  paths: readonly string[],
+) {
+  if (
+    !paths.length ||
+    !lstatSync(join(workdir, '.git'), { throwIfNoEntry: false })
+  )
+    return;
+  const execute = (args: string[], input?: string) =>
+    execFileSync('git', [...gitOptions, ...args], {
+      cwd: workdir,
+      env: gitAuthor(userId),
+      encoding: 'utf8',
+      input,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  const run = (...args: string[]) => execute(args);
+  try {
+    if (
+      realpathSync(
+        run('rev-parse', '--show-toplevel').replace(/\r?\n$/u, ''),
+      ) !== workdir
+    )
+      return;
+  } catch (error) {
+    if (isMissingGit(error)) return;
+    throw error;
+  }
+  const head =
+    run('rev-parse', '--revs-only', 'HEAD').trim() ||
+    run(
+      'hash-object',
+      '-t',
+      'tree',
+      process.platform === 'win32' ? 'NUL' : '/dev/null',
+    ).trim();
+  const scope = new Set(paths);
+  const parents = new Set<string>();
+  for (const file of paths)
+    for (
+      let parent = posix.dirname(file);
+      parent !== '.';
+      parent = posix.dirname(parent)
+    )
+      parents.add(parent);
+  const selectors = [...scope, ...parents];
+  const tracked = new Set(
+    run('ls-files', '-z', '--', ...selectors).split('\0'),
+  );
+  const headFiles = run(
+    'ls-tree',
+    '-r',
+    '--name-only',
+    '-z',
+    head,
+    '--',
+    ...selectors,
+  ).split('\0');
+  // Git pathspecs can match directory entries. Protect the rest of the index
+  // and tree before adding a file or committing its path.
+  for (const file of [...tracked, ...headFiles]) {
+    if (
+      !scope.has(file) &&
+      (parents.has(file) || paths.some((path) => file.startsWith(path + '/')))
+    )
+      throw new Error('The workspace edit overlaps other Git paths');
+  }
+  const untracked = paths.filter(
+    (path) =>
+      !tracked.has(path) &&
+      lstatSync(join(workdir, path), { throwIfNoEntry: false })?.isFile(),
+  );
+  try {
+    if (untracked.length)
+      run('add', '--intent-to-add', '--force', '--', ...untracked);
+    const changed = run(
+      'diff',
+      '--no-renames',
+      '--name-only',
+      '-z',
+      head,
+      '--',
+      ...paths,
+    )
+      .split('\0')
+      .filter(Boolean);
+    if (!changed.length) return;
+    if (changed.some((path) => !scope.has(path)))
+      throw new Error('The workspace edit overlaps other Git paths');
+    execute(
+      [
+        'commit',
+        '--quiet',
+        '--only',
+        '--cleanup=verbatim',
+        '--file=-',
+        '--',
+        ...changed,
+      ],
+      `docs(workspace): ${summary}\n`,
+    );
+  } catch (error) {
+    if (untracked.length)
+      run('update-index', '--force-remove', '--', ...untracked);
+    throw error;
+  }
+  return run('rev-parse', 'HEAD').trim();
 }
 
 export async function writeWorkspaceSettings(

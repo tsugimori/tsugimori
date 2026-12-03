@@ -39,6 +39,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import {
   mkdir,
   mkdtemp,
@@ -14748,6 +14749,464 @@ test('rules writes use the sender grant in the current chat and record the reque
       ).trim(),
       'alice',
     );
+});
+
+test('workspace.edit reviews one batch, records only its paths, and refreshes stable instructions', async (t) => {
+  const requests: AgentRequest[] = [];
+  const results: unknown[] = [];
+  const reference = 'review detail\n'.repeat(1_000) + 'End of the diff\n';
+  const f = await fixture(t, async function* (request) {
+    requests.push(request);
+    yield { type: 'sessionId', sessionId: 'workspace-edit-' + requests.length };
+    if (request.context.at(-1)?.content === 'Update workspace guidelines') {
+      results.push(
+        await request.tools
+          .find(({ name }) => name === 'workspace.edit')!
+          .run({
+            summary: 'Refresh workspace guidelines',
+            changes: [
+              { path: 'AGENTS.md', text: 'Follow the new workspace policy.\n' },
+              {
+                path: 'SOUL.md',
+                edits: [
+                  { old: 'Plain', new: 'Direct' },
+                  { old: 'Direct style', new: 'Warm style' },
+                ],
+              },
+              { path: 'WORDING.md', delete: true },
+              {
+                path: 'skills/formatting/SKILL.md',
+                text: '---\nname: formatting\ndescription: Format replies.\n---\nUse headings.\n',
+              },
+              { path: 'references/team/guide', text: reference },
+            ],
+          }),
+      );
+    }
+    yield { type: 'text.final', text: 'Ready' };
+  });
+  const root = dirname(f.path);
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', root, ...args], {
+      encoding: 'utf8',
+    }).trim();
+  await writeFile(join(root, 'SOUL.md'), 'Plain style\n');
+  await writeFile(join(root, 'WORDING.md'), 'Old wording\n');
+  git('init', '-q');
+  git('add', 'SOUL.md', 'WORDING.md');
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.test',
+    'commit',
+    '-qm',
+    'Initial guidelines',
+  );
+  await writeFile(join(root, 'unrelated.txt'), 'Keep staged\n');
+  git('add', 'unrelated.txt');
+
+  await f.platform.emit(inbound('previous', 'Hello'));
+  await f.gateway.idle();
+  await f.platform.emit(
+    inbound('workspace-edit', 'Update workspace guidelines'),
+  );
+  await f.gateway.idle();
+  assert.equal((results[0] as { pending: boolean }).pending, true);
+  assert.equal(requests[1]?.resumeSessionId, 'workspace-edit-1');
+  const cards = f.platform.sent.filter(({ approval }) => approval);
+  assert.equal(cards.length, 1);
+  const [card] = cards;
+  assert.ok(card?.buttons);
+  assert.match(card.text, /Refresh workspace guidelines/);
+  assert.match(card.text, /--- \/dev\/null\n\+\+\+ b\/AGENTS\.md/);
+  assert.match(card.text, /-Plain style\n\+Warm style/);
+  assert.match(card.text, /--- a\/WORDING\.md\n\+\+\+ \/dev\/null/);
+  assert.match(card.text, /… \d+ more lines$/m);
+  assert.equal(await readFile(join(root, 'SOUL.md'), 'utf8'), 'Plain style\n');
+  await assert.rejects(readFile(join(root, 'AGENTS.md')), { code: 'ENOENT' });
+  const [approval] = f.store.listApprovals();
+  assert.ok(approval);
+  const task = await f.gateway.admin.task(approval.taskId);
+  assert.match(
+    task?.task.tools.find(({ name }) => name === 'workspace.edit')?.diff ?? '',
+    /\+End of the diff$/,
+  );
+
+  await f.platform.emit(
+    inbound('before-approval', 'Another turn before approval'),
+  );
+  await f.gateway.idle();
+  assert.ok(f.store.getSession(chat, 'test')?.instructionsHash);
+
+  await f.platform.emit({
+    type: 'callback',
+    chatId: card.chatId,
+    callbackId: card.buttons[0]!.id,
+    messageId: card.messageId,
+    userId: 'owner',
+  });
+  await f.gateway.idle();
+  assert.equal(
+    await readFile(join(root, 'AGENTS.md'), 'utf8'),
+    'Follow the new workspace policy.\n',
+  );
+  assert.equal(await readFile(join(root, 'SOUL.md'), 'utf8'), 'Warm style\n');
+  assert.equal(
+    await readFile(join(root, 'references/team/guide'), 'utf8'),
+    reference,
+  );
+  assert.match(
+    await readFile(join(root, 'skills/formatting/SKILL.md'), 'utf8'),
+    /Use headings/,
+  );
+  await assert.rejects(readFile(join(root, 'WORDING.md')), { code: 'ENOENT' });
+  assert.equal(f.platform.sent.at(-1)?.text, 'The action is complete.');
+  assert.equal(
+    git('show', '-s', '--format=%s%n%an%n%ae'),
+    'docs(workspace): Refresh workspace guidelines\nowner\nnative+owner@tsugimori.invalid',
+  );
+  assert.deepEqual(git('show', '--format=', '--name-only').split('\n'), [
+    'AGENTS.md',
+    'SOUL.md',
+    'WORDING.md',
+    'references/team/guide',
+    'skills/formatting/SKILL.md',
+  ]);
+  assert.equal(git('diff', '--cached', '--name-only'), 'unrelated.txt');
+  const span = f.trace.recent.find(({ name }) => name === 'workspace.edit');
+  assert.equal(span?.attrs.approvalId, approval.id);
+  assert.equal(span?.attrs.commitSha, git('rev-parse', 'HEAD'));
+  assert.match(String(span?.attrs.paths), /AGENTS\.md/);
+  assert.doesNotMatch(JSON.stringify(span), /Warm style|End of the diff/);
+
+  await f.platform.emit(inbound('next', 'Next turn'));
+  await f.gateway.idle();
+  assert.equal(requests.at(-1)?.resumeSessionId, undefined);
+  assert.match(
+    requests
+      .at(-1)
+      ?.context.filter(isStableInstruction)
+      .map(({ content }) => content)
+      .join('\n') ?? '',
+    /Follow the new workspace policy/,
+  );
+  assert.ok(
+    f.trace.recent.some(
+      ({ name, attrs }) =>
+        name === 'session.reset' && attrs.reason === 'instructions_changed',
+    ),
+  );
+});
+
+test('workspace.edit rejects members, global operators, and invalid changes before sending a card', async (t) => {
+  const runChecks = async (request: AgentRequest) => {
+    const tool = request.tools.find(({ name }) => name === 'workspace.edit')!;
+    const invoke = (changes: unknown[], summary = 'Update guidelines') =>
+      tool.run({ changes, summary });
+    const message = request.context.at(-1)?.content;
+    if (message === 'Request an edit') {
+      await invoke([{ path: 'AGENTS.md', text: 'Proposed guidelines' }]);
+      return;
+    }
+    if (message === 'Try to edit') {
+      await assert.rejects(
+        tool.run({}),
+        (error) =>
+          error instanceof ToolFailure && /Only the owner/.test(error.message),
+      );
+      await assert.rejects(
+        invoke([{ path: 'AGENTS.md', text: 'Changed' }]),
+        /Only the owner/,
+      );
+      return;
+    }
+    for (const path of [
+      '/AGENTS.md',
+      'references/../AGENTS.md',
+      'references/./guide',
+      'references/.guide',
+      'tsugimori.json',
+      '.config/permissions.json',
+      'data/file',
+      'chats/file',
+      'agents/file',
+      'memory/file',
+      'runtime/file',
+      'platforms/instance/guide.md',
+      'platforms/file.txt',
+      '.gitignore',
+      '.git/config',
+      'rules/global.md',
+      'references/link/guide',
+      'references/symlink',
+      'references/non-utf8',
+      'references/oversized',
+    ]) {
+      await assert.rejects(
+        invoke([{ path, text: 'New' }]),
+        (error) => error instanceof ToolFailure && error.message.includes(path),
+      );
+    }
+    await assert.rejects(
+      invoke([{ path: 'AGENTS.md', text: 'é'.repeat(500_001) }]),
+      /1 MB/,
+    );
+    await assert.rejects(
+      invoke([{ path: 'skills/example/SKILL.md', text: 'No frontmatter' }]),
+      /YAML frontmatter/,
+    );
+    await assert.rejects(
+      invoke([{ path: 'SOUL.md', edits: [{ old: 'bright', new: 'new' }] }]),
+      /SOUL\.md.*edit 1.*more than once/,
+    );
+    await assert.rejects(
+      invoke([
+        {
+          path: 'SOUL.md',
+          edits: [
+            { old: 'bright bright', new: 'short' },
+            { old: 'bright', new: 'new' },
+          ],
+        },
+      ]),
+      /SOUL\.md.*edit 2.*not found/,
+    );
+    await assert.rejects(
+      invoke([
+        { path: 'AGENTS.md', text: 'New' },
+        { path: 'AGENTS.md', delete: true },
+      ]),
+      /Duplicate.*AGENTS\.md/,
+    );
+    await assert.rejects(
+      invoke([{ path: 'AGENTS.md', text: 'New', delete: true }]),
+      /Invalid tool arguments/,
+    );
+    await assert.rejects(
+      invoke([{ path: 'AGENTS.md', text: 'New' }], 'Two\nlines'),
+      /one-line summary/,
+    );
+  };
+  let checked = 0;
+  const f = await fixture(t, async function* (request) {
+    await runChecks(request);
+    checked++;
+    yield { type: 'text.final', text: 'Checked' };
+  });
+  const root = dirname(f.path);
+  await writeFile(join(root, 'SOUL.md'), 'bright bright\n');
+  await mkdir(join(root, 'references'));
+  await symlink(root, join(root, 'references/link'));
+  await symlink(join(root, 'SOUL.md'), join(root, 'references/symlink'));
+  await writeFile(join(root, 'references/non-utf8'), Buffer.from([0xff]));
+  await writeFile(join(root, 'references/oversized'), 'a'.repeat(1_000_001));
+
+  const group = {
+    chatKind: 'group' as const,
+    chatId: 'edit-room',
+    mentionsBot: true,
+  };
+  await f.platform.emit(inbound('allow-edit-group', '/allow', group));
+  await f.platform.emit(
+    inbound('try-member', 'Try to edit', { ...group, userId: 'alice' }),
+  );
+  await f.gateway.idle();
+  await f.platform.emit(
+    inbound(
+      'grant-edit',
+      '/operator add --global alice rules approvals',
+      group,
+    ),
+  );
+  await f.platform.emit(
+    inbound('try-operator', 'Try to edit', { ...group, userId: 'alice' }),
+  );
+  await f.gateway.idle();
+  await f.platform.emit(inbound('try-invalid', 'Try invalid changes'));
+  await f.gateway.idle();
+  assert.equal(checked, 3);
+  assert.equal(
+    f.platform.sent.some(({ approval }) => approval),
+    false,
+  );
+  assert.deepEqual(f.store.listApprovals(), []);
+
+  await f.platform.emit(inbound('owner-edit', 'Request an edit', group));
+  await f.gateway.idle();
+  const card = f.platform.sent.find(({ approval }) => approval);
+  assert.ok(card?.buttons);
+  assert.equal(card.chatId, chat.chatId);
+  await f.platform.emit({
+    type: 'callback',
+    chatId: card.chatId,
+    messageId: card.messageId,
+    callbackId: card.buttons[0]!.id,
+    userId: 'alice',
+  });
+  assert.equal(
+    f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+    'pending',
+  );
+  await assert.rejects(readFile(join(root, 'AGENTS.md')), { code: 'ENOENT' });
+});
+
+test('workspace.edit applies only fresh approvals, including after restart, without initializing Git', async (t) => {
+  const f = await fixture(
+    t,
+    async function* (request) {
+      await request.tools
+        .find(({ name }) => name === 'workspace.edit')!
+        .run({
+          summary: 'Update workspace guidelines',
+          changes: [
+            { path: 'SOUL.md', text: 'New soul\n' },
+            { path: 'references/nested/guide', text: 'New reference\n' },
+          ],
+        });
+    },
+    true,
+    { durable: true },
+  );
+  const root = dirname(f.path);
+  const request = async (id: string) => {
+    await f.platform.emit(inbound(id, 'Update guides'));
+    await f.gateway.idle();
+    const card = f.platform.sent.findLast(({ approval }) => approval);
+    assert.ok(card?.buttons);
+    return card;
+  };
+  const press = (
+    card: Awaited<ReturnType<typeof request>>,
+    approve: boolean,
+    platform = f.platform,
+    userId = 'owner',
+  ) =>
+    platform.emit({
+      type: 'callback',
+      chatId: card.chatId,
+      callbackId: card.buttons![approve ? 0 : 1]!.id,
+      messageId: card.messageId,
+      userId,
+    });
+  const unchanged = async () => {
+    assert.equal(await readFile(join(root, 'SOUL.md'), 'utf8'), 'Old soul\n');
+    assert.equal(
+      await readFile(join(root, 'references/nested/guide'), 'utf8'),
+      'Hand edited\n',
+    );
+  };
+
+  await writeFile(join(root, 'SOUL.md'), 'Old soul\n');
+  const stale = await request('stale-edit');
+  await mkdir(join(root, 'references/nested'), { recursive: true });
+  await writeFile(join(root, 'references/nested/guide'), 'Hand edited\n');
+  await press(stale, true);
+  await f.gateway.idle();
+  await unchanged();
+  assert.match(
+    f.platform.sent.at(-1)?.text ?? '',
+    /stale.*references\/nested\/guide/,
+  );
+
+  const denied = await request('denied-edit');
+  await press(denied, false);
+  await f.gateway.idle();
+  await unchanged();
+  assert.equal(
+    f.store.findApprovalByPrompt(chat, denied.messageId)?.status,
+    'denied',
+  );
+
+  const pending = await request('restart-edit');
+  await press(pending, true, f.platform, 'member');
+  assert.equal(
+    f.store.findApprovalByPrompt(chat, pending.messageId)?.status,
+    'pending',
+  );
+  await f.gateway.stop();
+  const store = new SqliteStore(f.dbPath);
+  const platform = createPlatform('restarted');
+  const gateway = new Gateway({
+    log: () => {},
+    registry: new PluginRegistry([
+      { name: 'test', adapters: { fake: () => platform.platform } },
+    ]),
+    store,
+    workspace: root,
+  });
+  try {
+    await f.configure(false);
+    await gateway.start();
+    await press(pending, true, platform);
+    await gateway.idle();
+    assert.equal(await readFile(join(root, 'SOUL.md'), 'utf8'), 'New soul\n');
+    assert.equal(
+      await readFile(join(root, 'references/nested/guide'), 'utf8'),
+      'New reference\n',
+    );
+    assert.equal(platform.sent.at(-1)?.text, 'The action is complete.');
+    await assert.rejects(realpath(join(root, '.git')), { code: 'ENOENT' });
+  } finally {
+    await gateway.stop();
+    store.close();
+  }
+});
+
+test('workspace.edit rolls back files already changed when a later rename fails', async (t) => {
+  const f = await fixture(t, async function* (request) {
+    await request.tools
+      .find(({ name }) => name === 'workspace.edit')!
+      .run({
+        summary: 'Edit two guidelines',
+        changes: [
+          { path: 'AGENTS.md', delete: true },
+          { path: 'SOUL.md', text: 'New soul\n' },
+          { path: 'references/new/guide', text: 'New guide\n' },
+        ],
+      });
+  });
+  const root = dirname(f.path);
+  await writeFile(join(root, 'AGENTS.md'), 'Old instructions\n');
+  await writeFile(join(root, 'SOUL.md'), 'Old soul\n');
+  await f.platform.emit(inbound('rollback-edit', 'Edit guidelines'));
+  await f.gateway.idle();
+  const card = f.platform.sent.find(({ approval }) => approval);
+  assert.ok(card?.buttons);
+  const rename = fs.renameSync;
+  const fault = t.mock.method(
+    fs,
+    'renameSync',
+    (...args: Parameters<typeof fs.renameSync>) => {
+      if (String(args[1]).endsWith('/guide'))
+        throw new Error('Simulated rename failure');
+      return rename(...args);
+    },
+  );
+  try {
+    await f.platform.emit({
+      type: 'callback',
+      chatId: card.chatId,
+      callbackId: card.buttons[0]!.id,
+      messageId: card.messageId,
+      userId: 'owner',
+    });
+    await f.gateway.idle();
+  } finally {
+    fault.mock.restore();
+  }
+  assert.equal(
+    await readFile(join(root, 'AGENTS.md'), 'utf8'),
+    'Old instructions\n',
+  );
+  assert.equal(await readFile(join(root, 'SOUL.md'), 'utf8'), 'Old soul\n');
+  await assert.rejects(realpath(join(root, 'references/new')), {
+    code: 'ENOENT',
+  });
+  assert.equal(
+    f.platform.sent.at(-1)?.text,
+    'The action could not be completed.',
+  );
 });
 
 test('rules approval buttons require both items and revocation cancels the requester’s pending rule write', async (t) => {

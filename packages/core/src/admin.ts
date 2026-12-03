@@ -28,6 +28,7 @@ import type { Tasks } from './tasks.ts';
 import { agentTiming } from './agent-timing.ts';
 import { reconstructContext } from './record-context.ts';
 import { capToolDetail } from './tool-details.ts';
+import { workspaceEditAction } from './workspace-edit.ts';
 
 interface Dependencies {
   agentInfo(id: string): {
@@ -40,6 +41,7 @@ interface Dependencies {
   config(): Config;
   globalMemory(): Promise<readonly string[]>;
   platforms(): readonly AdminPlatform[];
+  redact?(text: string): string;
   reloadListeners: Set<(event: AdminEvent) => void>;
   route: Tasks['route'];
   store: Store;
@@ -265,16 +267,31 @@ export function adminReader({
   globalMemory,
   reloadListeners,
   platforms,
+  redact,
   webhook,
   route,
   store,
   workspace,
 }: Dependencies): AdminReader {
-  function showTool({ args, result, ...tool }: AdminToolCall): AdminToolCall {
+  function showTool({
+    approvalId,
+    args,
+    result,
+    ...tool
+  }: AdminToolCall & { approvalId?: string | null }): AdminToolCall {
     const limit = config().web?.toolDetails?.maxChars ?? 4000;
+    const continuation =
+      tool.name === workspaceEditAction && approvalId
+        ? store.getApproval(approvalId)?.continuation
+        : undefined;
+    const diff =
+      continuation?.kind === 'tool'
+        ? continuation.workspaceEdit?.diffs.join('\n\n')
+        : undefined;
     return {
       ...tool,
       args: args === null ? null : capToolDetail(args, limit),
+      ...(diff !== undefined && { diff: redact?.(diff) ?? diff }),
       result: result === null ? null : capToolDetail(result, limit),
     };
   }
@@ -556,9 +573,19 @@ export function adminReader({
     toolCall: (taskId, seq) => {
       const record = store.adminToolCall(taskId, seq);
       if (!record) return;
-      const { name, args, result, status, callId, startedAt, endedAt } = record;
+      const {
+        name,
+        args,
+        result,
+        status,
+        callId,
+        startedAt,
+        endedAt,
+        approvalId,
+      } = record;
       return showTool({
         name,
+        approvalId,
         args,
         result,
         status,

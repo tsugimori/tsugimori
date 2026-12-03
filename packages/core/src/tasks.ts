@@ -99,7 +99,12 @@ import { describeError } from './errors.ts';
 import { asksForScheduling, promisedFollowUp } from './follow-through.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
-import { conversationId, DeliveryError, Outbound } from './outbound.ts';
+import {
+  conversationId,
+  DeliveryError,
+  Outbound,
+  ownerDirectMessage,
+} from './outbound.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
 import { Supplements } from './supplements.ts';
 import { systemMessages } from './system-messages.ts';
@@ -117,6 +122,12 @@ import {
 } from './web-media-storage.ts';
 import { webMediaTool } from './web-media.ts';
 import { browserSiteAddAction } from './web-request-site.ts';
+import {
+  prepareWorkspaceEdit,
+  workspaceEditAction,
+  workspaceEditCard,
+  workspaceEditOwnerOnly,
+} from './workspace-edit.ts';
 import { prepareWorkspace } from './workspace-files.ts';
 
 interface TaskDependencies {
@@ -1101,6 +1112,13 @@ export class Tasks {
     );
     if (!tool) return false;
     const task: ToolContext = {
+      ...(approval.decidedBy && {
+        approval: {
+          approverId: approval.decidedBy,
+          id: approval.id,
+          resource: approval.resource,
+        },
+      }),
       approvalCurrent,
       chat,
       principal: { adapterId, userId: approval.requester },
@@ -3301,6 +3319,24 @@ export class Tasks {
     const { auth, workspace, rulesGrant } = this.#deps;
     const requester = work.input.message.userId;
     const rules = request.action === rulesWriteAction;
+    if (request.action === workspaceEditAction) {
+      if (
+        work.input.scheduled ||
+        !auth.isOwner({ ...work.chat, userId: requester })
+      )
+        throw new ToolFailure(workspaceEditOwnerOnly);
+      if (
+        continuation?.kind !== 'tool' ||
+        continuation.name !== workspaceEditAction
+      )
+        return false;
+      const review = prepareWorkspaceEdit(workspace, continuation.args);
+      continuation = { ...continuation, workspaceEdit: review };
+      request = {
+        ...request,
+        description: workspaceEditCard(continuation.args, review),
+      };
+    }
     if (rules && !work.input.scheduled) {
       const owner = () => auth.isOwner({ ...work.chat, userId: requester });
       const grant = rulesGrant(work.chat, requester);
@@ -3330,6 +3366,8 @@ export class Tasks {
       const action = request.action;
       let summary = messages.pending;
       if (rules) summary = messages.rulesPending;
+      else if (action === workspaceEditAction)
+        summary = messages.workspaceEditPending;
       else if (action === contentWriteAction)
         summary = messages.workspaceWritePending;
       else if (action === 'workspace.configure')
@@ -3428,10 +3466,20 @@ export class Tasks {
       signal.throwIfAborted();
       const owner = auth.owner(chat.adapterId);
       if (!owner && !schedule?.approverId) return;
-      const approvalChat = schedule
+      const workspaceEdit = request.action === workspaceEditAction;
+      const ownerAddress =
+        workspaceEdit && owner
+          ? ownerDirectMessage(store, chat.adapterId, owner)
+          : undefined;
+      const address =
+        schedule?.address ??
+        (ownerAddress && conversationId(ownerAddress) !== chat.chatId
+          ? { chatId: ownerAddress.chatId, threadId: ownerAddress.threadId }
+          : undefined);
+      const approvalChat = address
         ? {
             adapterId: chat.adapterId,
-            chatId: conversationId(schedule.address),
+            chatId: conversationId(address),
           }
         : chat;
       const reuseGrant = schedule
@@ -3439,6 +3487,7 @@ export class Tasks {
         : request.resource.type !== 'schedule' &&
           request.action !== browserActionApproval &&
           request.action !== browserSiteAddAction &&
+          !workspaceEdit &&
           !isContentWrite(request.action);
       if (reuseGrant) {
         const requester = input.message.userId;
@@ -3473,7 +3522,7 @@ export class Tasks {
           store.cancelApproval(approval.id, Date.now());
         answer.resolve(signal.aborted ? undefined : 'pending');
       };
-      const deferred = request.action === rulesWriteAction;
+      const deferred = workspaceEdit || request.action === rulesWriteAction;
       if (!deferred) {
         this.#approvals.set(approval.id, {
           resolve: answer.resolve,
@@ -3517,9 +3566,7 @@ export class Tasks {
         const receipt = await outbound.send(
           adapter,
           {
-            ...(schedule
-              ? { ...schedule.address, text }
-              : reply(input.message, text)),
+            ...(address ? { ...address, text } : reply(input.message, text)),
             approval: true,
             parseTextMentions: false,
             entities: entities.length ? entities : undefined,

@@ -10,7 +10,6 @@ import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs, { constants, lstatSync, realpathSync } from 'node:fs';
-import { open } from 'node:fs/promises';
 import {
   basename,
   dirname,
@@ -109,11 +108,15 @@ function rulePath(workdir: string, path: string) {
   }
 }
 
-const maxBytes = 1_000_000;
+export const maxContentBytes = 1_000_000;
 type WriteAction = typeof contentWriteAction | typeof rulesWriteAction;
 type WriteArgs =
   { path: string; text: string } | { delete: true; path: string };
-export type ContentWriteOutcome = { error: string } | { path: string };
+export type ContentWriteOutcome =
+  | { error: string }
+  | { path: string }
+  | { commitSha?: string; paths: string[] }
+  | { stale: string };
 
 export function isContentWrite(action: string): action is WriteAction {
   return action === contentWriteAction || action === rulesWriteAction;
@@ -141,7 +144,8 @@ function writeTarget(
     !path ||
     path.length > 1024 ||
     (typeof text === 'string'
-      ? removing !== undefined || (rules && Buffer.byteLength(text) > maxBytes)
+      ? removing !== undefined ||
+        (rules && Buffer.byteLength(text) > maxContentBytes)
       : !rules || text !== undefined || removing !== true)
   )
     return;
@@ -154,13 +158,22 @@ function writeTarget(
     rules &&
     parts[0] === 'skills' &&
     parts.at(-1) === 'SKILL.md' &&
-    typeof text === 'string' &&
-    (parts.length !== 3 || !skillDescription(text, parts[1]!))
-  )
-    throw new ToolFailure(
-      'Use skills/<name>/SKILL.md with YAML frontmatter containing the lowercase-hyphenated folder name and a one-line description',
-    );
+    typeof text === 'string'
+  ) {
+    if (parts.length !== 3) throw skillFrontmatterError();
+    checkSkillFrontmatter(text, parts[1]!);
+  }
   return { path, target, workdir, lookup, text: text as string | undefined };
+}
+
+function skillFrontmatterError() {
+  return new ToolFailure(
+    'Use skills/<name>/SKILL.md with YAML frontmatter containing the lowercase-hyphenated folder name and a one-line description',
+  );
+}
+
+export function checkSkillFrontmatter(text: string, name: string) {
+  if (!skillDescription(text, name)) throw skillFrontmatterError();
 }
 
 export function contentWriteApproval(
@@ -184,18 +197,63 @@ export function contentWriteApproval(
   }
 }
 
-function replaceContent(
-  anchor: string,
-  target: string,
-  text: string,
-  current: () => boolean,
-) {
-  const unauthorized = () => new Error('Content write is no longer authorized');
-  if (!current()) throw unauthorized();
-  const suffix = randomUUID();
-  const pending = join(anchor, `.tsugimori-${suffix}.new`);
-  const backup = join(anchor, `.tsugimori-${suffix}.previous`);
-  const destination = join(anchor, basename(target));
+function sameFile(a: fs.Stats | undefined, b: fs.Stats | undefined) {
+  return a?.dev === b?.dev && a?.ino === b?.ino;
+}
+
+export function stageContent(path: string, text: string | undefined) {
+  const original = lstatSync(path, { throwIfNoEntry: false });
+  if (original && !original.isFile())
+    throw new Error('Expected a plain content file');
+  const temporary = join(dirname(path), `.tsugimori-${randomUUID()}`);
+  const pending = `${temporary}.new`;
+  const backup = `${temporary}.previous`;
+  let replacement: fs.Stats | undefined;
+  let backedUp = false;
+  let applied = false;
+  const clean = () => {
+    if (replacement) fs.rmSync(pending, { force: true });
+    if (backedUp) fs.rmSync(backup, { force: true });
+  };
+  try {
+    if (text !== undefined) replacement = writeTemporaryContent(pending, text);
+    if (original && replacement) {
+      fs.linkSync(path, backup);
+      backedUp = true;
+      if (!sameFile(original, lstatSync(backup)))
+        throw new Error('Content file changed during the write');
+    }
+  } catch (error) {
+    clean();
+    throw error;
+  }
+  return {
+    apply() {
+      if (!sameFile(original, lstatSync(path, { throwIfNoEntry: false })))
+        throw new Error('Content file changed during the write');
+      if (replacement) {
+        const staged = lstatSync(pending);
+        if (!sameFile(staged, replacement) || staged.nlink !== 1)
+          throw new Error('Expected a plain content file');
+        fs.renameSync(pending, path);
+      } else if (original) {
+        fs.renameSync(path, backup);
+        backedUp = true;
+      }
+      applied = true;
+    },
+    rollback() {
+      if (!applied) return;
+      if (!sameFile(replacement, lstatSync(path, { throwIfNoEntry: false })))
+        throw new Error('Content file changed during rollback');
+      if (backedUp) fs.renameSync(backup, path);
+      else if (replacement) fs.unlinkSync(path);
+    },
+    clean,
+  };
+}
+
+function writeTemporaryContent(pending: string, text: string) {
   const fd = fs.openSync(
     pending,
     constants.O_WRONLY |
@@ -204,67 +262,14 @@ function replaceContent(
       constants.O_NOFOLLOW,
     0o600,
   );
-  let backedUp = false;
   try {
-    if (!current()) throw unauthorized();
     fs.writeFileSync(fd, text);
-    if (!current()) throw unauthorized();
-    const previous = lstatSync(destination, { throwIfNoEntry: false });
-    if (previous) {
-      if (!previous.isFile())
-        throw new Error('Expected a plain content file in this chat');
-      fs.linkSync(destination, backup);
-      backedUp = true;
-    }
-    if (!current()) throw unauthorized();
-    const staged = fs.fstatSync(fd);
-    const replacement = lstatSync(pending);
-    if (
-      replacement.dev !== staged.dev ||
-      replacement.ino !== staged.ino ||
-      replacement.nlink !== 1
-    )
-      throw new Error('Expected a plain content file in this chat');
-    fs.renameSync(pending, destination);
-    let verified = false;
-    try {
-      if (!current()) throw unauthorized();
-      verified = true;
-    } finally {
-      if (!verified) {
-        const installed = lstatSync(destination, { throwIfNoEntry: false });
-        if (
-          installed?.dev === replacement.dev &&
-          installed.ino === replacement.ino
-        ) {
-          if (backedUp) fs.renameSync(backup, destination);
-          else fs.unlinkSync(destination);
-        }
-      }
-    }
+    return fs.fstatSync(fd);
+  } catch (error) {
+    fs.rmSync(pending, { force: true });
+    throw error;
   } finally {
     fs.closeSync(fd);
-    fs.rmSync(pending, { force: true });
-    if (backedUp) fs.rmSync(backup, { force: true });
-  }
-}
-
-function deleteContent(anchor: string, target: string, current: () => boolean) {
-  if (!current()) throw new Error('Content write is no longer authorized');
-  const destination = join(anchor, basename(target));
-  const previous = lstatSync(destination, { throwIfNoEntry: false });
-  if (!previous) return;
-  if (!previous.isFile())
-    throw new Error('Expected a Markdown file in this chat');
-  const backup = join(anchor, `.tsugimori-${randomUUID()}.previous`);
-  fs.renameSync(destination, backup);
-  try {
-    if (!current()) throw new Error('Content write is no longer authorized');
-    fs.unlinkSync(backup);
-  } catch (error) {
-    if (!lstatSync(destination, { throwIfNoEntry: false }))
-      fs.renameSync(backup, destination);
-    throw error;
   }
 }
 
@@ -274,8 +279,21 @@ function changeFile(
   text: string | undefined,
   current: () => boolean,
 ) {
-  if (text === undefined) deleteContent(anchor, target, current);
-  else replaceContent(anchor, target, text, current);
+  const check = () => {
+    if (!current()) throw new Error('Content write is no longer authorized');
+  };
+  check();
+  const staged = stageContent(join(anchor, basename(target)), text);
+  try {
+    check();
+    staged.apply();
+    check();
+  } catch (error) {
+    staged.rollback();
+    throw error;
+  } finally {
+    staged.clean();
+  }
 }
 
 // The subprocess uses its working directory as the anchor on systems
@@ -297,51 +315,45 @@ export function writeContentFromCwd(
   );
 }
 
-async function applyLinuxChange(
-  parent: string,
-  target: string,
-  text: string | undefined,
-  createParents: boolean,
+export function withLinuxContentDirectories<T>(
+  workdir: string,
   current: () => boolean,
+  change: (anchor: (path: string, create?: boolean) => string) => T,
 ) {
-  const directories: Awaited<ReturnType<typeof open>>[] = [];
+  const directories = new Map<string, number>();
   const created: string[] = [];
-  const anchorDirectory = async (path: string): Promise<string> => {
+  const anchorDirectory = (path: string, create = false): string => {
+    const cached = directories.get(path);
+    if (cached !== undefined) return `/proc/self/fd/${cached}`;
     const flags = constants.O_DIRECTORY | constants.O_NOFOLLOW;
+    const parent = dirname(path);
+    const anchor =
+      path === workdir ? undefined : anchorDirectory(parent, create);
+    const entry = anchor ? join(anchor, basename(path)) : path;
+    if (!current() || (anchor && realpathSync(anchor) !== parent))
+      throw new Error('Content write is no longer authorized');
     let directory;
     try {
-      directory = await open(path, flags);
+      directory = fs.openSync(entry, flags);
     } catch (error) {
       if (
-        !createParents ||
+        !create ||
+        !anchor ||
         !(error instanceof Error) ||
         !('code' in error) ||
         error.code !== 'ENOENT'
       )
         throw error;
-      const parent = dirname(path);
-      if (parent === path || !current())
-        throw new Error('Content write is no longer authorized');
-      const anchor = await anchorDirectory(parent);
-      if (!current() || realpathSync(anchor) !== parent)
-        throw new Error('Content write is no longer authorized');
-      const entry = join(anchor, basename(path));
       fs.mkdirSync(entry);
       created.push(entry);
-      directory = await open(entry, flags);
+      directory = fs.openSync(entry, flags);
     }
-    directories.push(directory);
-    return `/proc/self/fd/${directory.fd}`;
+    directories.set(path, directory);
+    return `/proc/self/fd/${directory}`;
   };
 
   try {
-    const anchor = await anchorDirectory(parent);
-    changeFile(
-      anchor,
-      target,
-      text,
-      () => current() && realpathSync(anchor) === parent,
-    );
+    return change(anchorDirectory);
   } catch (error) {
     for (const path of created.reverse()) {
       try {
@@ -352,12 +364,12 @@ async function applyLinuxChange(
     }
     throw error;
   } finally {
-    await Promise.all(directories.map((directory) => directory.close()));
+    for (const directory of directories.values()) fs.closeSync(directory);
   }
 }
 
 const pathSchema = { type: 'string', minLength: 1, maxLength: 1024 };
-const textSchema = { type: 'string', maxLength: maxBytes };
+const textSchema = { type: 'string', maxLength: maxContentBytes };
 
 function writeTool(
   workspace: string,
@@ -425,7 +437,15 @@ function writeTool(
           return;
         const createParents = rules && text !== undefined;
         if (process.platform === 'linux') {
-          await applyLinuxChange(parent, target, text, createParents, current);
+          withLinuxContentDirectories(workdir, current, (anchorDirectory) => {
+            const anchor = anchorDirectory(parent, createParents);
+            changeFile(
+              anchor,
+              target,
+              text,
+              () => current() && realpathSync(anchor) === parent,
+            );
+          });
         } else {
           if (createParents) fs.mkdirSync(parent, { recursive: true });
           const result = spawnSync(

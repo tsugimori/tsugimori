@@ -154,6 +154,11 @@ import {
 } from './web-media-storage.ts';
 import { webRemoveSiteTool, webRequestSiteTool } from './web-request-site.ts';
 import { Webhooks } from './webhooks.ts';
+import {
+  isWorkspaceEditApproval,
+  workspaceEditAction,
+  workspaceEditTool,
+} from './workspace-edit.ts';
 
 export { decideTrigger, EnvironmentChecks, PluginRegistry, shouldTrigger };
 export { runCommand } from './commands.ts';
@@ -330,6 +335,7 @@ export class Gateway {
       config: () => this.#runtime.config,
       agentInfo: (id) => this.#runtime.adminAgentInfo(id),
       platforms: () => this.#runtime.adminPlatforms(),
+      redact: (text) => toolDetails.redactor()(text),
       reloadListeners: this.#adminReload,
       webhook: () => this.#webhooks.status(),
       route: (chat, current) => this.#tasks.route(chat, current),
@@ -750,6 +756,12 @@ export class Gateway {
         rulesWriteTool(
           workspace,
           () => !this.#runtime.disabled('workspace.record'),
+        ),
+        workspaceEditTool(
+          workspace,
+          (principal) => this.#auth.isOwner(principal),
+          store,
+          this.#trace,
         ),
         ...this.#execution.workspaceTools(),
         ...(registry.execution('local-sandbox') ? this.#execution.tools() : []),
@@ -2620,16 +2632,21 @@ export class Gateway {
               return this.#runtime.config.scheduler?.maxActivePerUser ?? 20;
           },
           (approval) => this.#operatorCanApprove(input, approval),
-          (approval) =>
-            !isContentWrite(approval.action) ||
-            Boolean(
-              contentWriteApproval(
-                this.#deps.workspace,
-                input,
-                approval,
-                approval.continuation,
-              ),
-            ),
+          (approval) => {
+            if (approval.action === workspaceEditAction)
+              return this.#canApplyWorkspaceEdit(approval);
+            return (
+              !isContentWrite(approval.action) ||
+              Boolean(
+                contentWriteApproval(
+                  this.#deps.workspace,
+                  input,
+                  approval,
+                  approval.continuation,
+                ),
+              )
+            );
+          },
         ),
     );
     if (!result) return;
@@ -2654,7 +2671,8 @@ export class Gateway {
       );
     const contentOutcome =
       result.approved &&
-      isContentWrite(record.action) &&
+      (isContentWrite(record.action) ||
+        record.action === workspaceEditAction) &&
       call?.kind === 'tool' &&
       call.name === record.action
         ? this.#applyContentApproval(adapter, source, record, () =>
@@ -2680,6 +2698,16 @@ export class Gateway {
     return { ...result, live, contentOutcome, reaction, record };
   }
 
+  #canApplyWorkspaceEdit(record: ApprovalRecord) {
+    return (
+      isWorkspaceEditApproval(record) &&
+      this.#auth.isOwner({
+        adapterId: record.adapterId,
+        userId: record.requester,
+      })
+    );
+  }
+
   async #applyContentApproval(
     adapter: PlatformAdapter,
     source: TaskRecord | undefined,
@@ -2691,12 +2719,14 @@ export class Gateway {
         source &&
         this.#canCompleteApproval(source, record.requester) &&
         this.#runtime.getAdapter(record.adapterId) === adapter &&
-        contentWriteApproval(
-          this.#deps.workspace,
-          record,
-          record,
-          record.continuation,
-        ) &&
+        (record.action === workspaceEditAction
+          ? this.#canApplyWorkspaceEdit(record)
+          : contentWriteApproval(
+              this.#deps.workspace,
+              record,
+              record,
+              record.continuation,
+            )) &&
         authorized(),
       );
     try {
@@ -2794,7 +2824,11 @@ export class Gateway {
       await this.#notifyApproval(
         adapter,
         source,
-        'error' in outcome ? m.failed : m.completed,
+        'error' in outcome
+          ? m.failed
+          : 'stale' in outcome
+            ? m.workspaceEditStale(outcome.stale)
+            : m.completed,
         message,
       );
       return;

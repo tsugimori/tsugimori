@@ -230,7 +230,18 @@ export type ApprovalPromptFormat = Pick<ApprovalFeedback, 'entities' | 'pre'>;
 
 export type ApprovalContinuation =
   | { change: ScheduleChange; kind: 'schedule' }
-  | { args: unknown; kind: 'tool'; name: string };
+  | {
+      args: unknown;
+      kind: 'tool';
+      name: string;
+      workspaceEdit?: WorkspaceEditReview;
+    };
+
+export interface WorkspaceEditReview {
+  diffs: string[];
+  hashes: (string | null)[];
+  root: string;
+}
 
 export interface SetupRun {
   category: 'agent' | 'platform' | 'plugin' | 'webhook';

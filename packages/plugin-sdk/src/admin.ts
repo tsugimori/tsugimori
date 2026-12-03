@@ -32,6 +32,7 @@ export interface AdminToolCall {
   args: string | null;
   argsPreview?: string;
   callId: string | null;
+  diff?: string;
   endedAt: number | null;
   name: string;
   result: string | null;

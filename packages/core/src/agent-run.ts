@@ -672,6 +672,7 @@ export function protectTools(
         try {
           checkAuthority?.();
           signal.throwIfAborted();
+          tool.permission?.authorize?.(task);
           if (!validate(args)) throw new Error('Invalid tool arguments');
           await hooks.emit('tool.before', { task, name });
           before = true;
@@ -706,7 +707,11 @@ export function protectTools(
                 if ('approvedBy' in approval)
                   authorizedTask = {
                     ...task,
-                    approval: { approverId: approval.approvedBy, resource },
+                    approval: {
+                      ...task.approval,
+                      approverId: approval.approvedBy,
+                      resource,
+                    },
                   };
                 else if ('current' in approval)
                   authorizedTask = {

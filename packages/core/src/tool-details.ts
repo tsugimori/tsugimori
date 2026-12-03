@@ -12,6 +12,8 @@ import {
 
 import type { Logger } from './hooks.ts';
 
+import { workspaceEditAction } from './workspace-edit.ts';
+
 const redacted = '[redacted]';
 const sensitive = /token|secret|password|api[_-]?key|authorization/i;
 const references = /env$/i;
@@ -267,6 +269,20 @@ export class ToolDetails {
     const format = save(() => serializer(current, this.#deps.secrets?.()));
     if (!format) return;
     const input = (args: unknown) => {
+      if (name === workspaceEditAction) {
+        const { summary, changes } = (args ?? {}) as {
+          changes?: { path?: unknown }[];
+          summary?: unknown;
+        };
+        return format.field({
+          summary: typeof summary === 'string' ? summary : undefined,
+          paths: Array.isArray(changes)
+            ? changes.flatMap((change) =>
+                typeof change?.path === 'string' ? [change.path] : [],
+              )
+            : undefined,
+        });
+      }
       if (name === webHandoffToolName) {
         const reason = (args as { reason?: unknown } | null)?.reason;
         if (typeof reason !== 'string') return null;

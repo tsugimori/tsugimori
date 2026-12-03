@@ -672,7 +672,7 @@ export interface BrowserCredentialContext {
 }
 
 export interface ToolContext {
-  approval?: { approverId: string; resource: ResourceRef };
+  approval?: { approverId: string; id?: string; resource: ResourceRef };
   /** Recheck a linked approval immediately before a deferred write. */
   approvalCurrent?(): boolean;
   browser?: BrowserCredentialContext;
@@ -735,6 +735,8 @@ export interface ToolDefinition<A = unknown> {
   name: string;
   permission?: {
     action: string;
+    /** Check caller authority before validating the tool arguments. */
+    authorize?(ctx: ToolContext): void;
     describe?(args: A, ctx: ToolContext): Promise<string> | string;
     /** Validate the request or return a result that needs no approval. */
     preflight?(args: A, ctx: ToolContext): { result: ToolResult } | undefined;
