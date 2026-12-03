@@ -1,6 +1,12 @@
+import type { Config } from '@tsugimori/config';
 import type { CheckContext } from '@tsugimori/plugin-sdk';
 
+import { fileURLToPath } from 'node:url';
+
 import type { CheckReport } from './checks.ts';
+
+import { resolveAgentWeb } from './agent-web.ts';
+import { browserStartupWarning } from './browser-session.ts';
 
 const packageManagers = [
   { executable: 'apt-get', install: ['install', '-y'], sudo: true },
@@ -60,7 +66,35 @@ export async function systemInstallPlan(
           sudo,
         };
     }
-    return { command, missing };
+    return { command, missing, sudo };
   }
   return { missing };
+}
+
+export async function chromiumInstallPlan(config: Config, ctx: CheckContext) {
+  const browsing = config.agents.some(
+    (agent) =>
+      agent.enabled !== false && resolveAgentWeb(config, agent, false).fetch,
+  );
+  const plan: { command: [string, ...string[]]; sudo: boolean }[] = [];
+  if (!browsing && !config.browser) return plan;
+
+  const cli = fileURLToPath(
+    new URL('../node_modules/playwright-core/cli.js', import.meta.url),
+  );
+  const playwright = [process.execPath, cli] as const;
+  if (ctx.platform === 'linux') {
+    const deps = [...playwright, 'install-deps', 'chromium'] as const;
+    const result = await ctx
+      .runCommand([...deps, '--dry-run'])
+      .catch(() => undefined);
+    if (result?.exitCode !== 0)
+      plan.push({ command: [...deps], sudo: process.getuid?.() !== 0 });
+  }
+  if (browsing && (await browserStartupWarning()))
+    plan.push({
+      command: [...playwright, 'install', 'chromium', '--only-shell'],
+      sudo: false,
+    });
+  return plan;
 }

@@ -4,13 +4,17 @@ Tsugimori is a self-hosted chat agent framework. The gateway routes messages, en
 
 ## Quick start
 
-Install Node.js 24 or later, Git, and Corepack. Run the installer with this command.
+Run the installer as the user who will run the gateway. On Debian or Ubuntu (x64 or arm64), have `curl` and access to `sudo`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh
 ```
 
-The installer puts Tsugimori in `~/tsugimori`, runs workspace setup from your terminal, and starts a systemd user service when available. If setup or service startup needs a manual step, the installer prints the command. To configure Telegram and Codex, have your bot token and numeric Telegram user ID ready. The Codex wizard downloads a managed release and opens a device sign-in flow. [Telegram setup](plugins/platform-telegram/README.md) · [Codex setup](plugins/agent-codex/README.md)
+The installer puts Tsugimori in `~/tsugimori`. It uses Node.js 24 or later with Corepack from your `PATH` when available. Otherwise it downloads Node.js 24 with Corepack from nodejs.org, verifies the archive checksum, and installs it under `~/tsugimori/runtime`. It offers to install Git if it is missing.
+
+Have your Telegram bot token and numeric Telegram user ID ready. The installer offers Telegram setup first, then asks you to choose an agent. The Codex wizard downloads a managed release and starts device sign-in. After configuration, setup installs missing packages for the local sandbox and enabled web browsing. The installer asks before running commands that need `sudo` on a terminal. [Telegram setup](plugins/platform-telegram/README.md) · [Codex setup](plugins/agent-codex/README.md)
+
+When systemd is available, the installer starts a user service and offers to enable linger so the service survives logout. You can skip either wizard or decline the linger prompt. The final summary reports the active revision and service state and prints commands for any remaining steps. An unattended installation prints the commands for any missing platform or agent and for enabling linger. Re-run the installer to resume setup using the same workspace.
 
 Send `/status` to the bot in a direct message, then send a message to start a conversation. A workspace can also start with zero platforms or zero agents. With a platform and zero agents, the gateway still records ordinary incoming messages and tells the owner when a triggered message has no agent.
 
@@ -150,13 +154,14 @@ By default, enabled [yt-dlp](plugins/yt-dlp/README.md) runs first, followed by t
 
 The gateway removes expired media from finished tasks when it starts. Each completed task schedules one cleanup for its own files.
 
-On the production host, run this command from the deployment directory as the service user after installing the app dependencies.
+The installer runs `setup <workspace> --yes` after configuring the workspace. Setup checks for Chromium headless shell and its Linux system libraries when web browsing is enabled. For a manual installation, use the Node executable selected for the gateway and run these commands from the deployment directory as the service user after installing the app dependencies.
 
 ```sh
+node app/current/packages/core/node_modules/playwright-core/cli.js install-deps chromium
 node app/current/packages/core/node_modules/playwright-core/cli.js install chromium --only-shell
 ```
 
-Install the Chromium system libraries from the same directory with `sudo node app/current/packages/core/node_modules/playwright-core/cli.js install-deps chromium`. The Chromium sandbox on Linux needs unprivileged user namespaces. Use the same `HOME` for installation and the gateway service, or set `PLAYWRIGHT_BROWSERS_PATH` to the same browser cache in both environments. At startup the gateway logs a warning if `playwright-core` or the Chromium headless shell is unavailable. In that case `web.browse` returns an error with installation guidance.
+Playwright uses `sudo` to install the system libraries on Linux when available to the service user. The Chromium sandbox on Linux needs unprivileged user namespaces. Use the same `HOME` for installation and the gateway service, or set `PLAYWRIGHT_BROWSERS_PATH` to the same browser cache in both environments. At startup the gateway logs a warning if `playwright-core` or the Chromium headless shell is unavailable. In that case `web.browse` returns an error with installation guidance.
 
 #### Logged-in browsing
 
@@ -473,6 +478,7 @@ app/slots/b        detached Git worktree
 app/current        relative symlink to the active slot
 app/switch.json    handoff record during an update
 app/failed/<sha>   reason an update failed its health check
+runtime/bin/      installer-managed Node.js and Corepack, when needed
 ws/                workspace config, SQLite database, and backups
 ```
 
@@ -482,7 +488,7 @@ The bootloader runs the active slot's launcher, which runs the gateway. You can 
 curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --dir /opt/tsugimori
 ```
 
-For a system-wide service, adjust the account and paths in [the example unit](deploy/tsugimori.service). To run directly, use `node ~/tsugimori/bootloader.mjs`. The bootloader accepts `--app` and `--workspace` for separate directories and `--branch` and `--remote` for a different Git source.
+For a system-wide service, adjust the account, `ExecStart`, and `PATH` in the example unit so both Node.js and Corepack are available. With an installer-managed runtime in the default location, run `PATH="$HOME/tsugimori/runtime/bin:$PATH" "$HOME/tsugimori/runtime/bin/node" "$HOME/tsugimori/bootloader.mjs"` to start the gateway directly. With Node.js and Corepack on `PATH`, run `node ~/tsugimori/bootloader.mjs`. The bootloader accepts `--app` and `--workspace` for separate directories and `--branch` and `--remote` for a different Git source. [Example systemd unit](deploy/tsugimori.service)
 
 The gateway checks for updates at boot. You can also ask the agent to check with `system.check_update`. The owner receives the old and new revisions, commit subjects, migration status, and approve and deny controls in their DM. A boot check includes these controls in the startup notice. The launcher builds and checks the inactive slot while the owner reviews the update. After an approval and a successful build, the launcher waits up to 30 minutes for the gateway to become idle.
 
@@ -510,6 +516,6 @@ When the startup notice says the bootloader changed, re-run the installer with y
 - **Health checks**. `corepack pnpm exec tsugimori doctor [dir] [--json]` checks Node.js, the database path, Git, configured listener conflicts, and enabled plugin capabilities. It exits with status 1 on failure. Startup logs failed checks and disables affected capabilities where it can. Startup failure notices go to an owner DM when a free-push channel is available.
 - **Logs**. Capture stderr for structured gateway events, and use `/status` or the admin UI for persisted task traces and chat state.
 - **Backups**. For a file copy, stop the service first and back up the workspace, including `data/tsugimori.db` (or your configured path) and any SQLite sidecar files still present. Include configured agent homes outside the workspace. Protect the backup as it can contain chat history and private credential homes.
-- **Upgrades**. Managed installations use the [self-update approval flow](#self-update). `corepack pnpm exec tsugimori setup [dir] [--yes] [--upgrade]` prints commands for missing system packages and runs them with `--yes`. Setup also installs managed Codex releases and records their pins. Use `--upgrade` to update those pins.
+- **Upgrades**. Managed installations use the self-update approval flow. `corepack pnpm exec tsugimori setup [dir] [--yes] [--upgrade]` prints commands for missing platform or agent configuration and system packages. Pass `--yes` to run the package installation commands. Setup also installs managed Codex releases and records their pins. Use `--upgrade` to update those pins. [Self-update](#self-update)
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development commands, or [LICENSE](LICENSE) for license terms.

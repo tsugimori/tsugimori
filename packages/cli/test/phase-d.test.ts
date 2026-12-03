@@ -51,6 +51,24 @@ test('CLI init does not create a workspace environment file', async (t) => {
   await assert.rejects(readFile(join(workspace, '.env')), { code: 'ENOENT' });
 });
 
+test('setup prints the guided platform and registered agent commands for an empty workspace', async (t) => {
+  const workspace = join(await fixture(t), "owner's workspace");
+  const logs = t.mock.method(console, 'log', () => {});
+  assert.equal(
+    await main(['setup', workspace], undefined, { runCommand: async () => ok }),
+    0,
+  );
+  const lines = logs.mock.calls.map(({ arguments: [line] }) => line);
+  const path = "'" + workspace.replaceAll("'", "'\\''") + "'";
+  assert.deepEqual(lines, [
+    'No platform is configured.',
+    `  tsugimori setup platform telegram --dir ${path}`,
+    'No agent is configured. Choose one of these commands.',
+    `  tsugimori setup agent codex --dir ${path}`,
+    `  tsugimori setup agent claude-sdk --dir ${path}`,
+  ]);
+});
+
 test('CLI pair issues a 24-hour code and replaces the previous one', async (t) => {
   const workspace = await fixture(t, { storage: { path: 'state.db' } });
   const logs = t.mock.method(console, 'log', () => {});
@@ -414,6 +432,7 @@ test('terminal setup saves the Bitwarden CLI version and preserves plugin option
 
 test('setup prints package installs, verifies Codex archives and bumps pins only on upgrade', async (t) => {
   const workspace = await fixture(t, {
+    agentWeb: { fetch: false },
     exec: {},
     agents: [
       { id: 'bot', kind: 'codex', version: '1.2.3' },
@@ -541,6 +560,7 @@ test('managed Codex setup rejects unsafe archive members and invalid manifests',
     },
   ]) {
     const workspace = await fixture(t, {
+      agentWeb: { fetch: false },
       agents: [{ id: 'bot', kind: 'codex', version: '1.2.3' }],
     });
     const logs = t.mock.method(console, 'log', () => {});
@@ -571,6 +591,7 @@ test('managed Codex setup rejects unsafe archive members and invalid manifests',
 
 test('managed Codex setup selects the Windows package and reports when it is missing', async (t) => {
   const workspace = await fixture(t, {
+    agentWeb: { fetch: false },
     agents: [{ id: 'bot', kind: 'codex' }],
   });
   const logs = t.mock.method(console, 'log', () => {});

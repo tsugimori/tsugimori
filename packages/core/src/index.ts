@@ -4321,7 +4321,7 @@ export type { RemovalPlan } from './removal.ts';
 export type { RemovalTarget } from '@tsugimori/storage';
 export type { SetupIO, SetupRequest } from './setup.ts';
 
-export { systemInstallPlan } from './system-setup.ts';
+export { chromiumInstallPlan, systemInstallPlan } from './system-setup.ts';
 
 export { plainSetupText, SetupError } from '@tsugimori/plugin-sdk';
 export type { SetupDependencies } from '@tsugimori/plugin-sdk';

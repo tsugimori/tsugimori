@@ -19,7 +19,7 @@ Add the top-level `exec` section in `tsugimori.json`.
 
 ## Setup, checks, and status
 
-Install `bwrap` and enable unprivileged user namespaces on the Linux host. `corepack pnpm exec tsugimori setup [dir]` prints the package-manager command when bubblewrap is missing and a supported manager is present. Add `--yes` to run it. This plugin is configured in JSON.
+The one-shot installer enables the local sandbox in new Linux workspaces and offers to install bubblewrap after guided setup. The host also needs unprivileged user namespaces. For a manually configured workspace, `corepack pnpm exec tsugimori setup [dir]` prints the package-manager command when bubblewrap is missing and a supported manager is present. Add `--yes` to run it.
 
 `tsugimori doctor` checks the host platform, bubblewrap availability, and whether bubblewrap can create isolated namespaces. Host namespace policy or AppArmor can block that check. If these checks fail, the gateway disables its shell and file tools while chat remains available. The **System** section of `/status` shows sandbox availability.
 

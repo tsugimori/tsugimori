@@ -47,10 +47,16 @@ import {
   readGatewayWebhook,
   runRemoval,
 } from './removal.ts';
-import { doctorText, runSetup, terminalIO } from './setup.ts';
+import {
+  doctorText,
+  guideWorkspace,
+  hasTerminal,
+  runSetup,
+  terminalIO,
+} from './setup.ts';
 
 const usage =
-  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | setup [dir] [--yes] [--upgrade] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes]';
+  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | setup [dir] [--yes] [--upgrade] [--guided] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes]';
 
 class UsageError extends Error {}
 
@@ -109,7 +115,12 @@ export async function main(
           : command === 'doctor' || command === 'prompt-report'
             ? { json: { type: 'boolean' } }
             : command === 'setup'
-              ? { yes: { type: 'boolean' }, upgrade: { type: 'boolean' } }
+              ? {
+                  yes: { type: 'boolean' },
+                  upgrade: { type: 'boolean' },
+                  guided: { type: 'boolean' },
+                  'remaining-file': { type: 'string' },
+                }
               : command === 'add'
                 ? { id: { type: 'string' }, dir: { type: 'string' } }
                 : command === 'remove'
@@ -182,54 +193,7 @@ export async function main(
     const workspace = resolve(
       typeof parsed.values.dir === 'string' ? parsed.values.dir : '.',
     );
-    const store = await openStore(
-      workspace,
-      await loadSettings(workspace, registry),
-    );
-    const io = terminalIO();
-    try {
-      const requiresWebhook =
-        request.mode === 'add' &&
-        request.category === 'platform' &&
-        registry.requiresWebhook(request.kind);
-      const webhook = requiresWebhook
-        ? cliWebhookSetup(workspace, registry, deps, io.signal)
-        : undefined;
-      const setup = new GuidedSetup({
-        ...deps,
-        registry,
-        store,
-        workspace,
-        webhookIngress: webhook?.ingress,
-      });
-      const result = await setup.run(request, {
-        ...io,
-        webhookStatus: webhook?.status,
-        waitForAttach: webhook?.waitForAttach,
-        activateLogin: (target, signal) =>
-          activateGatewayLogin(workspace, target, signal),
-      });
-      console.log(
-        plainSetupText(
-          [
-            result.category === 'plugin'
-              ? result.summary
-                ? undefined
-                : `Saved ${result.id}.`
-              : `Saved ${result.id}. A running gateway will attach it after reloading the workspace.`,
-            result.summary,
-          ]
-            .filter(Boolean)
-            .join('\n'),
-        ),
-      );
-    } catch (error) {
-      if (!(error instanceof SetupCancelled)) throw error;
-      console.log(error.message);
-    } finally {
-      io.close();
-      store.close();
-    }
+    await runGuidedSetup(workspace, registry, deps, request);
     return;
   }
   if (parsed.positionals.length > 1) throw new UsageError(usage);
@@ -261,7 +225,14 @@ export async function main(
       );
       return items.some(({ status }) => status === 'fail') ? 1 : 0;
     }
-    case 'setup':
+    case 'setup': {
+      const guided = parsed.values.guided === true;
+      const remainingFile = parsed.values['remaining-file'];
+      if (
+        remainingFile !== undefined &&
+        (!guided || typeof remainingFile !== 'string')
+      )
+        throw new UsageError(usage);
       await access(join(workspace, configFilename)).catch(
         async (error: unknown) => {
           if (!(
@@ -270,14 +241,54 @@ export async function main(
             error.code === 'ENOENT'
           ))
             throw error;
-          await initialize(workspace, registry);
+          await initialize(
+            workspace,
+            registry,
+            guided &&
+              (deps.platform ?? process.platform) === 'linux' &&
+              registry.execution('local-sandbox') !== undefined,
+          );
         },
       );
-      return runSetup(deps, workspace, registry, {
+      const remaining = new Set<string>();
+      if (guided && hasTerminal())
+        await guideWorkspace(workspace, registry, async (request) => {
+          try {
+            await runGuidedSetup(workspace, registry, deps, request);
+          } catch (error) {
+            reportError(error);
+          }
+        });
+      const status = await runSetup(deps, workspace, registry, {
         yes: parsed.values.yes === true,
         upgrade: parsed.values.upgrade === true,
         print: console.log,
+        installer: guided
+          ? {
+              prefix:
+                remainingFile === undefined
+                  ? ['tsugimori']
+                  : [
+                      process.execPath,
+                      '--conditions=production',
+                      process.argv[1]!,
+                    ],
+              remaining: (command) => remaining.add(command),
+            }
+          : undefined,
       });
+      if (remainingFile !== undefined)
+        await writeFile(
+          remainingFile,
+          [...remaining].map((command) => command + '\n').join(''),
+        );
+      else if (remaining.size)
+        console.log(
+          'Remaining steps\n' +
+            [...remaining].map((command) => '  ' + command).join('\n'),
+        );
+      return status;
+    }
     case 'init':
       await initialize(workspace, registry);
       console.log('Workspace initialized.');
@@ -334,6 +345,62 @@ export async function main(
   }
 }
 
+async function runGuidedSetup(
+  workspace: string,
+  registry: PluginRegistry,
+  deps: SetupDependencies,
+  request: SetupRequest,
+) {
+  const store = await openStore(
+    workspace,
+    await loadSettings(workspace, registry),
+  );
+  const io = terminalIO();
+  try {
+    const requiresWebhook =
+      request.mode === 'add' &&
+      request.category === 'platform' &&
+      registry.requiresWebhook(request.kind);
+    const webhook = requiresWebhook
+      ? cliWebhookSetup(workspace, registry, deps, io.signal)
+      : undefined;
+    const setup = new GuidedSetup({
+      ...deps,
+      registry,
+      store,
+      workspace,
+      webhookIngress: webhook?.ingress,
+    });
+    const result = await setup.run(request, {
+      ...io,
+      webhookStatus: webhook?.status,
+      waitForAttach: webhook?.waitForAttach,
+      activateLogin: (target, signal) =>
+        activateGatewayLogin(workspace, target, signal),
+    });
+    console.log(
+      plainSetupText(
+        [
+          result.category === 'plugin'
+            ? result.summary
+              ? undefined
+              : `Saved ${result.id}.`
+            : `Saved ${result.id}. A running gateway will attach it after reloading the workspace.`,
+          result.summary,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      ),
+    );
+  } catch (error) {
+    if (!(error instanceof SetupCancelled)) throw error;
+    console.log(error.message);
+  } finally {
+    io.close();
+    store.close();
+  }
+}
+
 function cliWebhookSetup(
   workspace: string,
   registry: PluginRegistry,
@@ -386,7 +453,11 @@ function cliWebhookSetup(
   };
 }
 
-async function initialize(workspace: string, registry: PluginRegistry) {
+async function initialize(
+  workspace: string,
+  registry: PluginRegistry,
+  localSandbox = false,
+) {
   for (const dir of ['data', 'rules', 'platforms', 'chats']) {
     await mkdir(join(workspace, dir), { recursive: true });
   }
@@ -397,6 +468,7 @@ async function initialize(workspace: string, registry: PluginRegistry) {
     platforms: [],
     agents: [],
     context: { recentMessages: 30 },
+    ...(localSandbox ? { exec: {} } : {}),
   };
   await createFile(
     join(workspace, configFilename),
