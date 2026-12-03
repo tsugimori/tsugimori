@@ -29,6 +29,7 @@ import {
   renderMarkdown,
   SendFailure,
   splitToolResult,
+  ToolFailure,
 } from '@tsugimori/plugin-sdk';
 import { taskTraceLimit } from '@tsugimori/storage';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
@@ -1061,7 +1062,14 @@ test('/btw forks the current session and makes both messages available by explic
   );
   assert.doesNotMatch(JSON.stringify(requests[2]?.context), /Side answer/);
   assert.deepEqual(
-    store.historyMessages(chat, { query: 'Side', limit: 10 }),
+    store.historyMessages(chat, { terms: ['Side'], match: 'any', limit: 10 }),
+    [],
+  );
+  assert.deepEqual(
+    store.historyMessages(chat, {
+      seqs: ['side', sideReply].map((id) => store.getMessage(chat, id)!.seq),
+      limit: 10,
+    }),
     [],
   );
   assert.ok(
@@ -1111,7 +1119,8 @@ test('/btw forks the current session and makes both messages available by explic
     sideThread,
   );
   const history = store.historyMessages(chat, {
-    query: 'side question',
+    terms: ['side question'],
+    match: 'any',
     limit: 10,
   });
   assert.deepEqual(
@@ -1547,6 +1556,17 @@ test('/incognito limits context and tools across turns, model changes, compactio
       JSON.stringify(range),
       /incognito-only|private\.pdf|private-sticker/i,
     );
+    const publicSeq = store.getMessage(chat, 'regular')!.seq;
+    const batch = (await read.run({ seqs: [publicSeq, hiddenSeq] })) as {
+      messages: { seq: number }[];
+      missing: number[];
+    };
+    assert.deepEqual(
+      batch.messages.map(({ seq }) => seq),
+      [publicSeq],
+    );
+    assert.deepEqual(batch.missing, [hiddenSeq]);
+    assert.doesNotMatch(JSON.stringify(batch), /incognito-only|private\.pdf/);
     await get.run({ messageId: 'private-first', index: 0 });
     for (const messageId of [
       'private-sticker',
@@ -2140,7 +2160,11 @@ test('incognito explicit replies expose only the quoted thread and its attachmen
   );
   assert.equal(recent[0]?.metadata?.replyTo?.replyChain?.length, 4);
   assert.deepEqual(
-    store.historyMessages(chat, { query: 'Earlier window text', limit: 10 }),
+    store.historyMessages(chat, {
+      terms: ['Earlier window text'],
+      match: 'any',
+      limit: 10,
+    }),
     [],
   );
   assert.deepEqual(store.messageAlbum(chat, 'old-album', ''), []);
@@ -7497,7 +7521,7 @@ test(
     });
     const room = { chatId: '-1001', chatKind: 'group', threadId: '7' } as const;
     const topic = { adapterId, chatId: '-1001_7' };
-    const original = `${'x'.repeat(6_000)} NeedLE%_ at the end`;
+    const original = `${'x'.repeat(6_000)} NeedLE%_ at the end ${'y'.repeat(450)} VARIANT`;
     const oversized = '😀"\n'.repeat(13_000);
     const firstTime = Date.UTC(2026, 0, 1, 17);
     let now = firstTime;
@@ -7561,6 +7585,11 @@ test(
     const large = f.store.getMessage(topic, 'large')!.seq;
     const literal = f.store.getMessage(topic, 'literal')!.seq;
     const sent = f.store.getMessage(topic, 'sent')!.seq;
+    const deleted = f.store.getMessage(topic, 'deleted')!.seq;
+    const otherChat = f.store.getMessage(
+      { adapterId, chatId: '-1002_7' },
+      'other-chat',
+    )!.seq;
     const verify = async (request: AgentRequest) => {
       const search = request.tools.find(
         ({ name }) => name === 'history.search',
@@ -7568,16 +7597,24 @@ test(
       const read = request.tools.find(({ name }) => name === 'history.read');
       assert.ok(search && read);
       interface Page {
+        continuation?: { offset: number; seq: number };
         messages: {
           direction: string;
           displayName: string | null;
+          matched?: string[];
           seq: number;
           text: string;
           textOffset?: number;
           time: string;
           userId: string | null;
         }[];
-        next?: Record<string, number>;
+        missing?: number[];
+        next?: {
+          beforeSeq?: number;
+          offset?: number;
+          seq?: number;
+          seqs?: number[];
+        };
         truncated: boolean;
         trust: string;
       }
@@ -7588,6 +7625,7 @@ test(
       assert.equal(newest.messages[0]?.seq, sent);
       assert.equal(newest.messages[0]?.direction, 'outbound');
       assert.equal(newest.messages[0]?.userId, null);
+      assert.deepEqual(newest.messages[0]?.matched, ['needle%_']);
       assert.ok(newest.next);
       const older = (await search.run({ ...query, ...newest.next })) as Page;
       assert.equal(older.next, undefined);
@@ -7596,6 +7634,7 @@ test(
         [first],
       );
       assert.match(older.messages[0]!.text, /NeedLE%_ at the end/);
+      assert.deepEqual(older.messages[0]?.matched, ['needle%_']);
       const bySender = (await search.run({
         query: 'needle%_',
         userId: 'member',
@@ -7615,6 +7654,43 @@ test(
         search.run({ ...query, chatId: room.chatId }),
         /Invalid tool arguments/,
       );
+      const terms = ['variant', 'needle%_', 'PUNCTUATION'];
+      const any = (await search.run({ query: terms, limit: 2 })) as Page;
+      assert.deepEqual(
+        any.messages.map(({ seq, matched }) => [seq, matched]),
+        [
+          [sent, ['needle%_']],
+          [literal, ['PUNCTUATION']],
+        ],
+      );
+      assert.deepEqual(any.next, { beforeSeq: literal });
+      const anyOlder = (await search.run({
+        query: terms,
+        ...any.next,
+      })) as Page;
+      assert.deepEqual(
+        anyOlder.messages.map(({ seq, matched }) => [seq, matched]),
+        [[first, ['variant', 'needle%_']]],
+      );
+      assert.equal(anyOlder.next, undefined);
+      const all = (await search.run({
+        query: ['variant', 'NEEDLE%_'],
+        match: 'all',
+      })) as Page;
+      assert.deepEqual(
+        all.messages.map(({ seq, matched, text }) => [seq, matched, text]),
+        [[first, ['variant', 'NEEDLE%_'], original.slice(5_921, 6_321)]],
+      );
+      const longTerm = (await search.run({ query: oversized })) as Page;
+      assert.deepEqual(
+        longTerm.messages.map(({ seq, matched, text }) => [seq, matched, text]),
+        [[large, [oversized], [...oversized].slice(0, 400).join('')]],
+      );
+      for (const invalid of [[], [''], Array<string>(11).fill('needle%_')])
+        await assert.rejects(
+          search.run({ query: invalid }),
+          /Invalid tool arguments/,
+        );
 
       const found = (await read.run({ seq: first })) as Page;
       assert.deepEqual(found.messages, [
@@ -7639,6 +7715,79 @@ test(
       await assert.rejects(
         read.run({ seq: first, threadId: '8' }),
         /Invalid tool arguments/,
+      );
+      const batch = (await read.run({
+        seqs: [
+          sent,
+          deleted,
+          foreign.seq,
+          first,
+          otherChat,
+          Number.MAX_SAFE_INTEGER,
+        ],
+      })) as Page;
+      assert.deepEqual(
+        batch.messages.map(({ seq }) => seq),
+        [first, sent],
+      );
+      assert.deepEqual(batch.missing, [
+        deleted,
+        foreign.seq,
+        otherChat,
+        Number.MAX_SAFE_INTEGER,
+      ]);
+      assert.equal(batch.next, undefined);
+      for (const invalid of [
+        { seq: first, seqs: [sent] },
+        { throughSeq: sent, seqs: [first] },
+        { offset: 0, seqs: [first] },
+        {},
+      ])
+        await assert.rejects(read.run(invalid), ToolFailure);
+      for (const invalid of [[], [0], Array<number>(21).fill(first)])
+        await assert.rejects(
+          read.run({ seqs: invalid }),
+          /Invalid tool arguments/,
+        );
+
+      const full = (await read.run({ seqs: [sent, first, large] })) as Page;
+      assert.deepEqual(
+        full.messages.map(({ seq }) => seq),
+        [first],
+      );
+      assert.deepEqual(full.missing, []);
+      assert.equal(full.truncated, true);
+      assert.deepEqual(full.next, { seqs: [large, sent] });
+      const cut = (await read.run(full.next!)) as Page;
+      assert.deepEqual(
+        cut.messages.map(({ seq }) => seq),
+        [large],
+      );
+      assert.equal(cut.truncated, true);
+      assert.ok(JSON.stringify(cut).length <= 40_000);
+      assert.deepEqual(cut.next, { seqs: [sent] });
+      const part = cut.messages[0]!.text;
+      assert.ok(part.length > 0 && part.isWellFormed());
+      assert.equal(part, oversized.slice(0, part.length));
+      assert.deepEqual(cut.continuation, { seq: large, offset: part.length });
+      const standalone = (await read.run({ seqs: [large] })) as Page;
+      assert.deepEqual(standalone.next, cut.continuation);
+      const unavailable = Array.from(
+        { length: 19 },
+        (_, i) => Number.MAX_SAFE_INTEGER - i,
+      );
+      const largestBatch = (await read.run({
+        seqs: [large, ...unavailable],
+      })) as Page;
+      assert.deepEqual(largestBatch.missing, unavailable);
+      assert.ok(JSON.stringify(largestBatch).length <= 40_000);
+      const remainder = (await read.run(cut.continuation!)) as Page;
+      assert.equal(remainder.messages[0]?.textOffset, part.length);
+      assert.equal(part + remainder.messages[0]?.text, oversized);
+      const last = (await read.run(cut.next!)) as Page;
+      assert.deepEqual(
+        last.messages.map(({ seq }) => seq),
+        [sent],
       );
 
       const range = (await read.run({ seq: first, throughSeq: sent })) as Page;

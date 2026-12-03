@@ -3640,31 +3640,46 @@ export class SqliteStore implements Store {
   historyMessages(ref: ChatRef, options: HistoryQuery) {
     ref = this.resolveChat(ref);
     const incognitoId = this.getChat(ref)?.incognitoId ?? null;
-    const search = 'query' in options ? options : undefined;
-    const match = search
-      ? sql<number>`instr(lower(${messages.text}), lower(${search.query}))`
-      : undefined;
+    const search = 'terms' in options ? options : undefined;
+    const positions =
+      search?.terms.map(
+        (term) => sql<number>`instr(lower(${messages.text}), lower(${term}))`,
+      ) ?? [];
+    const earliest =
+      positions.length > 1
+        ? sql<number>`min(${sql.join(
+            positions.map(
+              (position) =>
+                sql`coalesce(nullif(${position}, 0), ${Number.MAX_SAFE_INTEGER})`,
+            ),
+            sql`, `,
+          )})`
+        : positions[0];
     const filter =
       'fromSeq' in options
         ? and(
             gte(messages.seq, options.fromSeq),
             lte(messages.seq, options.throughSeq),
           )
-        : and(
-            gt(match!, 0),
-            options.beforeSeq === undefined
-              ? undefined
-              : lt(messages.seq, options.beforeSeq),
-            options.fromTime === undefined
-              ? undefined
-              : gte(messages.recordedAt, options.fromTime),
-            options.toTime === undefined
-              ? undefined
-              : lte(messages.recordedAt, options.toTime),
-            options.userId === undefined
-              ? undefined
-              : eq(messages.userId, options.userId),
-          );
+        : 'seqs' in options
+          ? inArray(messages.seq, options.seqs)
+          : and(
+              (options.match === 'all' ? and : or)(
+                ...positions.map((position) => gt(position, 0)),
+              ) ?? sql`0`,
+              options.beforeSeq === undefined
+                ? undefined
+                : lt(messages.seq, options.beforeSeq),
+              options.fromTime === undefined
+                ? undefined
+                : gte(messages.recordedAt, options.fromTime),
+              options.toTime === undefined
+                ? undefined
+                : lte(messages.recordedAt, options.toTime),
+              options.userId === undefined
+                ? undefined
+                : eq(messages.userId, options.userId),
+            );
     return this.#db
       .select({
         seq: messages.seq,
@@ -3677,8 +3692,13 @@ export class SqliteStore implements Store {
         recordedAt: messages.recordedAt,
         userId: messages.userId,
         displayName: users.display,
-        text: match
-          ? sql<string>`substr(${messages.text}, max(1, ${match} - 80), 400)`
+        matchPositions: search
+          ? sql`json_array(${sql.join(positions, sql`, `)})`.mapWith(
+              (json) => JSON.parse(String(json)) as number[],
+            )
+          : sql<null>`null`,
+        text: earliest
+          ? sql<string>`substr(${messages.text}, max(1, ${earliest} - 80), 400)`
           : messages.text,
       })
       .from(messages)
@@ -3701,8 +3721,21 @@ export class SqliteStore implements Store {
       .orderBy(search ? desc(messages.seq) : asc(messages.seq))
       .limit(options.limit)
       .all()
-      .map((row) =>
-        this.#redactMessageReply(ref, row, incognitoId, 'background'),
+      .map(({ matchPositions, ...row }) =>
+        this.#redactMessageReply(
+          ref,
+          {
+            ...row,
+            ...(search &&
+              matchPositions && {
+                matched: search.terms.filter(
+                  (_, i) => (matchPositions[i] ?? 0) > 0,
+                ),
+              }),
+          },
+          incognitoId,
+          'background',
+        ),
       );
   }
 

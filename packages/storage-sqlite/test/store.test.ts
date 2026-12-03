@@ -70,7 +70,8 @@ test('upgrades old chat rows and carries settings through group migration', asyn
     assert.equal(migrated?.thinking, 'xhigh');
     assert.equal(migrated?.parallelLimit, 7);
     const history = reopened.historyMessages(chat, {
-      query: 'Legacy',
+      terms: ['Legacy'],
+      match: 'any',
       limit: 1,
     });
     assert.equal(history[0]?.text, 'Legacy message');
@@ -78,7 +79,8 @@ test('upgrades old chat rows and carries settings through group migration', asyn
     assert.equal(migrated?.memoryThroughSeq, history[0]?.seq);
     assert.deepEqual(
       reopened.historyMessages(chat, {
-        query: 'Legacy',
+        terms: ['Legacy'],
+        match: 'any',
         fromTime: 0,
         limit: 1,
       }),
@@ -230,6 +232,7 @@ test('migrates an open fixBD window and hides legacy messages and cached quotes 
     store.recentMessages(chat, { throughSeq }),
     store.summaryMessages(chat, 0, throughSeq, 10),
     store.historyMessages(chat, { fromSeq: 1, throughSeq, limit: 10 }),
+    store.historyMessages(chat, { seqs: [throughSeq, 3, 2, 1], limit: 10 }),
   ]) {
     assert.deepEqual(
       rows.map(({ text }) => text),

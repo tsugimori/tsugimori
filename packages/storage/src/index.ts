@@ -113,10 +113,12 @@ export type AlbumMessage = MessageRecord & { attachmentOffset: number };
 
 export type HistoryQuery = { limit: number } & (
   | { fromSeq: number; throughSeq: number }
+  | { seqs: number[] }
   | {
       beforeSeq?: number;
       fromTime?: number;
-      query: string;
+      match: 'any' | 'all';
+      terms: string[];
       toTime?: number;
       userId?: string;
     }
@@ -134,7 +136,7 @@ export type HistoryMessage = Pick<
   | 'seq'
   | 'text'
   | 'userId'
-> & { displayName: string | null };
+> & { displayName: string | null; matched?: string[] };
 
 export interface ChatSummary extends ChatRef {
   revision: number;
