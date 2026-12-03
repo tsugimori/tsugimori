@@ -593,6 +593,11 @@ export interface Store {
   deploymentSchemaMatches(): boolean;
   dueSchedules(now: number, adapterIds: readonly string[]): ScheduleRecord[];
   expireApprovals(now: number, adapterIds: readonly string[]): ApprovalRecord[];
+  expirePendingApprovals(
+    action: string,
+    now: number,
+    id?: string,
+  ): ApprovalRecord[];
   findApprovalByPrompt(
     ref: ChatRef,
     promptMessageId: string,

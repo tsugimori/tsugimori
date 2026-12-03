@@ -148,6 +148,7 @@ interface TaskDependencies {
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
   persistentBrowser(): PersistentBrowser | undefined;
+  revision: string;
   rulesGrant(
     chat: ChatRef,
     userId: string,
@@ -1143,7 +1144,14 @@ export class Tasks {
     const { store, log, toolDetails, workspace } = this.#deps;
     const { id } = work;
     const recorder = new TaskRecorder(
-      { store, log, redact: toolDetails.redactor(), taskId: id, workspace },
+      {
+        store,
+        log,
+        redact: toolDetails.redactor(),
+        revision: this.#deps.revision,
+        taskId: id,
+        workspace,
+      },
       Math.max(0, work.progress.startedAt - work.createdAt),
     );
     work.recorder = recorder;

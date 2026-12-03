@@ -13,6 +13,7 @@ import {
   loadSettings,
 } from '@tsugimori/config';
 import {
+  connectToLauncher,
   EnvironmentChecks,
   Gateway,
   GuidedSetup,
@@ -32,9 +33,10 @@ import { SqliteStore } from '@tsugimori/storage-sqlite';
 import tunnel, { NamedTunnel, QuickTunnel } from '@tsugimori/tunnel-cloudflare';
 import { AdminServer, createAccessVerifier } from '@tsugimori/web';
 import ytDlp from '@tsugimori/yt-dlp';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 import { formatPromptReport } from './prompt-report.ts';
@@ -260,6 +262,17 @@ export async function main(
       return items.some(({ status }) => status === 'fail') ? 1 : 0;
     }
     case 'setup':
+      await access(join(workspace, configFilename)).catch(
+        async (error: unknown) => {
+          if (!(
+            error instanceof Error &&
+            'code' in error &&
+            error.code === 'ENOENT'
+          ))
+            throw error;
+          await initialize(workspace, registry);
+        },
+      );
       return runSetup(deps, workspace, registry, {
         yes: parsed.values.yes === true,
         upgrade: parsed.values.upgrade === true,
@@ -422,28 +435,68 @@ async function start(
   deps: SetupDependencies,
 ) {
   const ready = Promise.withResolvers<Gateway | undefined>();
+  const terminated = Promise.withResolvers<void>();
+  const stop = () => terminated.resolve();
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  const updates = await connectToLauncher();
+  const writeStderr = process.stderr.write;
+  if (updates) {
+    process.on('disconnect', stop);
+    process.stderr.write = (
+      chunk,
+      encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+      callback?: (error?: Error | null) => void,
+    ) => {
+      const text =
+        typeof chunk === 'string'
+          ? chunk.slice(-2_500)
+          : Buffer.from(chunk).subarray(-2_500).toString();
+      updates.notify({ type: 'stderr', text });
+      return typeof encodingOrCallback === 'function'
+        ? writeStderr.call(process.stderr, chunk, undefined, encodingOrCallback)
+        : writeStderr.call(process.stderr, chunk, encodingOrCallback, callback);
+    };
+    if (!updates.connected) stop();
+  }
   const gateway = async () => {
     const active = await ready.promise;
     if (!active) throw new SetupError('The gateway is not running.');
     return active;
   };
-  const close = await listenForRemoval(workspace, {
-    plan: async (target) => (await gateway()).removal.plan(target),
-    execute: async (plan) => (await gateway()).removeInstance(plan),
-    webhookInfo: async (id) => (await gateway()).webhookInfo(id),
-    activateLogin: async (target, restoring) =>
-      (await gateway()).activateLogin(
-        target,
-        restoring ? undefined : AbortSignal.timeout(20_000),
-      ),
-
-    promptReport: async () => (await gateway()).promptReport(),
-  });
   try {
-    await startGateway(workspace, registry, deps, ready.resolve);
+    const close = await listenForRemoval(workspace, {
+      plan: async (target) => (await gateway()).removal.plan(target),
+      execute: async (plan) => (await gateway()).removeInstance(plan),
+      webhookInfo: async (id) => (await gateway()).webhookInfo(id),
+      activateLogin: async (target, restoring) =>
+        (await gateway()).activateLogin(
+          target,
+          restoring ? undefined : AbortSignal.timeout(20_000),
+        ),
+      promptReport: async () => (await gateway()).promptReport(),
+    });
+    try {
+      await startGateway(
+        workspace,
+        registry,
+        deps,
+        ready.resolve,
+        terminated.promise,
+        updates,
+      );
+    } finally {
+      ready.resolve(undefined);
+      await close();
+    }
   } finally {
-    ready.resolve(undefined);
-    await close();
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+    if (updates) {
+      process.off('disconnect', stop);
+      process.stderr.write = writeStderr;
+      updates.close();
+    }
   }
 }
 
@@ -452,6 +505,8 @@ async function startGateway(
   registry: PluginRegistry,
   deps: SetupDependencies,
   ready: (gateway: Gateway) => void,
+  terminated: Promise<void>,
+  updates: Awaited<ReturnType<typeof connectToLauncher>>,
 ) {
   const snapshot = await loadConfig(workspace, registry);
   const verify = createAccessVerifier();
@@ -477,14 +532,9 @@ async function startGateway(
     setup: deps,
     namedPreview,
     previews: { quick },
-    updates:
-      process.env.TSUGIMORI_UPDATE_ENABLED === '1'
-        ? {
-            branch: process.env.TSUGIMORI_UPDATE_BRANCH,
-            ready: () => adminReady,
-            webhookSecretFile: process.env.TSUGIMORI_UPDATE_WEBHOOK_SECRET_FILE,
-          }
-        : undefined,
+    updates: updates
+      ? { connection: updates, ready: () => adminReady }
+      : undefined,
   });
   const access =
     config?.accessAud && config.accessTeam
@@ -515,19 +565,13 @@ async function startGateway(
           },
         )
       : undefined;
-  const terminated = Promise.withResolvers<void>();
-  const stop = () => terminated.resolve();
-  process.once('SIGTERM', stop);
-  process.once('SIGINT', stop);
   try {
     await gateway.start(snapshot);
     await admin?.start();
     adminReady = true;
     ready(gateway);
-    await terminated.promise;
+    await terminated;
   } finally {
-    process.off('SIGTERM', stop);
-    process.off('SIGINT', stop);
     try {
       try {
         await admin?.stop();
@@ -615,4 +659,18 @@ export function reportError(error: unknown) {
   console.error(
     JSON.stringify({ level: 'error', event: 'cli.failed', reason }),
   );
+}
+
+if (
+  import.meta.main ??
+  (process.argv[1] &&
+    (await realpath(process.argv[1]).catch(() => undefined)) ===
+      fileURLToPath(import.meta.url))
+) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (error) {
+    reportError(error);
+    process.exitCode = 1;
+  }
 }

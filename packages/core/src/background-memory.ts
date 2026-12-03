@@ -35,6 +35,7 @@ interface Dependencies {
   log: Logger;
   memory: Memory;
   now(): number;
+  revision: string;
   route: Tasks['route'];
   runtime: Runtime;
   store: Store;
@@ -309,6 +310,7 @@ export class BackgroundMemory {
       {
         log,
         redact: toolDetails.redactor(),
+        revision: this.#deps.revision,
         store,
         taskId,
         workspace,

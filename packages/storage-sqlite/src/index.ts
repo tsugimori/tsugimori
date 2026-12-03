@@ -4528,6 +4528,23 @@ export class SqliteStore implements Store {
     return changed;
   }
 
+  expirePendingApprovals(action: string, now: number, id?: string) {
+    const changed = this.#db
+      .update(approvals)
+      .set({ status: 'expired', decidedAt: now })
+      .where(
+        and(
+          eq(approvals.status, 'pending'),
+          eq(approvals.action, action),
+          id === undefined ? undefined : eq(approvals.id, id),
+        ),
+      )
+      .returning()
+      .all();
+    for (const approval of changed) this.#publishApproval(approval);
+    return changed;
+  }
+
   insertGrant(grant: StoredGrant) {
     this.#db.insert(grants).values(grant).run();
   }

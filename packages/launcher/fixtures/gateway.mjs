@@ -1,0 +1,98 @@
+import { appendFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const workspace = process.argv[3];
+const fixture = join(workspace, '..');
+const log = (event, fields = {}) => {
+  appendFileSync(
+    join(fixture, 'events'),
+    JSON.stringify({ event, ...fields }) + '\n',
+  );
+};
+const flag = (name) => existsSync(join(fixture, name));
+const send = (message) => {
+  if (process.connected) process.send(message, () => {});
+};
+let hello;
+let drains = 0;
+process.on('SIGTERM', () => {
+  log('stop', { sha: hello?.sha });
+  process.exit(0);
+});
+process.on('disconnect', () => process.exit(0));
+process.on('message', ({ id, type, body, ok }) => {
+  if (type === 'hello') return;
+  if (ok !== undefined) {
+    log('response', { id, body });
+    return;
+  }
+  const reply = (body) => send({ id, ok: true, body });
+  switch (type) {
+    case 'propose':
+      log('propose', { body });
+      reply({ id: 'card', expiresAt: Date.now() + 30_000 });
+      break;
+    case 'approval':
+      log(body.end ? 'end' : 'approval');
+      if (body.end || flag('deny')) reply({ status: 'ended' });
+      else if (flag('approve'))
+        reply({ status: 'approved', decidedAt: Date.now() });
+      else reply({ status: 'pending' });
+      break;
+    case 'drain':
+      log('drain');
+      reply(
+        flag('busy') && drains++ === 0
+          ? { busy: true }
+          : {
+              database: join(
+                workspace,
+                'data',
+                flag('backup-error') ? 'absent.db' : 'test.db',
+              ),
+            },
+      );
+      break;
+    case 'status':
+      log('status');
+      reply({
+        sha: hello.sha,
+        schemaMatches: !flag('unhealthy'),
+        agents: [],
+        platforms: [],
+      });
+      break;
+    case 'report':
+      log('report', { body });
+      reply();
+      break;
+    case 'resume':
+      log('resume');
+      reply();
+      break;
+  }
+});
+
+process.on('message', (message) => {
+  if (message.type !== 'hello') return;
+  hello = message;
+  log('hello', { body: hello });
+  if (flag('damage')) {
+    const db = new DatabaseSync(join(workspace, 'data', 'test.db'));
+    db.exec("UPDATE sample SET value = 'new'");
+    db.close();
+  }
+  if (flag('unhealthy')) {
+    process.stderr.write('fake gateway warning\n');
+    send({ type: 'stderr', text: 'fake gateway warning\n' });
+  }
+  send({ id: 'boot', type: 'bootCheck' });
+  const check = join(fixture, 'request-check');
+  setInterval(() => {
+    if (!existsSync(check)) return;
+    const requesterTask = readFileSync(check, 'utf8');
+    unlinkSync(check);
+    send({ id: 'check', type: 'check', body: { requesterTask } });
+  }, 25).unref();
+});

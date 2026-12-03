@@ -1,0 +1,553 @@
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay, setImmediate } from 'node:timers/promises';
+
+import type { UpdateProposal, UpdateStatus } from './protocol.ts';
+import type { Slot, SwitchState } from './state.ts';
+
+import { Gateway } from './gateway.ts';
+import {
+  backupDatabase,
+  BuildFailure,
+  Releases,
+  restoreDatabase,
+  saveFailedDatabase,
+} from './releases.ts';
+import {
+  activate,
+  atomicWrite,
+  currentSlot,
+  errorMessage,
+  readOptional,
+  readSwitch,
+} from './state.ts';
+
+interface Options {
+  app: string;
+  branch: string;
+  remote: string;
+  root: string;
+  signal: AbortSignal;
+  workspace: string;
+}
+
+interface PendingApproval extends UpdateProposal {
+  expiresAt: number;
+  id: string;
+}
+
+const defaultTiming = {
+  approvalPoll: 2_000,
+  idle: 30 * 60_000,
+  idlePoll: 30_000,
+  health: 120_000,
+  healthPoll: 2_000,
+};
+
+export class Launcher {
+  readonly #options: Options;
+  readonly #timing;
+  readonly #releases: Releases;
+  readonly #switchFile: string;
+  readonly #exit = Promise.withResolvers<number>();
+  #gateway!: Gateway;
+  #slot!: Slot;
+  #sha!: string;
+  #recovering = true;
+  #job?: Promise<void>;
+  #checkQueued = false;
+  #lastFetched?: string;
+  #built?: { sha: string; slot: Slot };
+
+  constructor(options: Options, timing = defaultTiming) {
+    this.#options = options;
+    this.#timing = timing;
+    this.#releases = new Releases(
+      options.app,
+      options.remote,
+      options.branch,
+      options.signal,
+    );
+    this.#switchFile = join(options.app, 'switch.json');
+  }
+
+  async run() {
+    const { app, root, signal, workspace } = this.#options;
+    const stopped = () => this.#exit.resolve(0);
+    signal.addEventListener('abort', stopped, { once: true });
+    try {
+      this.#slot = await currentSlot(app);
+      const slot = join(app, 'slots', this.#slot);
+      const hash = async (path: string) =>
+        createHash('sha256')
+          .update(await readFile(path))
+          .digest('hex');
+      const [sha, installed, expected] = await Promise.all([
+        this.#releases.revision(this.#slot),
+        hash(join(root, 'bootloader.mjs')),
+        hash(join(slot, 'packages/launcher/bootloader.mjs')),
+      ]);
+      signal.throwIfAborted();
+      this.#sha = sha;
+      this.#gateway = new Gateway(
+        slot,
+        workspace,
+        {
+          sha,
+          bootloaderOutdated: installed !== expected,
+        },
+        {
+          bootCheck: () => this.#bootCheck(),
+          check: ({ requesterTask }) => {
+            this.#check(requesterTask);
+            return { status: 'checking' };
+          },
+        },
+      );
+      this.#gateway.onExit = (reason) => {
+        this.#log('gateway.exited', { reason });
+        if (!this.#recovering) this.#gateway.restartAfterExit();
+      };
+      await this.#start();
+      return await this.#exit.promise;
+    } finally {
+      signal.removeEventListener('abort', stopped);
+      await this.#gateway?.shutdown();
+      await this.#job;
+    }
+  }
+
+  async #start() {
+    const state = await readSwitch(this.#switchFile).catch(
+      async (error: unknown) => {
+        if (!(error instanceof SyntaxError)) throw error;
+        this.#log('update.invalid_switch', { reason: error.message });
+        await rm(this.#switchFile, { force: true });
+      },
+    );
+    this.#options.signal.throwIfAborted();
+    if (state?.phase === 'switching' && state.to === this.#slot) {
+      const failure = await this.#startAndCheck(state.toSha);
+      if (failure) {
+        const reason = 'Health checks failed: ' + failure + this.#logTail();
+        await this.#gateway.stop();
+        this.#options.signal.throwIfAborted();
+        await this.#restore(state, reason);
+        await this.#save({ ...state, phase: 'rolling_back', reason });
+        await activate(this.#options.app, state.from);
+        this.#log('update.rollback', {
+          from: state.toSha,
+          to: state.fromSha,
+          reason,
+        });
+        this.#exit.resolve(75);
+        return;
+      }
+      await this.#finish(
+        state.from,
+        state.approvalId,
+        'Updated to ' + state.toSha,
+      );
+    } else if (state?.phase === 'rolling_back' && state.from === this.#slot) {
+      const reason = state.reason ?? 'Update failed';
+      if (!(await this.#failed(state.toSha)))
+        await this.#restore(state, reason);
+      const failure = await this.#startAndCheck(state.fromSha);
+      if (failure) {
+        const text = 'Rollback unhealthy: ' + failure + this.#logTail();
+        this.#log('update.rollback_failed', { reason: text });
+        await this.#report(text, undefined, state.approvalId);
+        await rm(this.#switchFile, { force: true });
+      } else {
+        await this.#finish(
+          state.to,
+          state.approvalId,
+          'Rolled back to ' + state.fromSha + ': ' + reason,
+        );
+      }
+    } else if (state) {
+      this.#log('update.invalid_switch', {
+        phase: state.phase,
+        slot: this.#slot,
+      });
+      await rm(this.#switchFile, { force: true });
+    }
+    this.#recovering = false;
+    if (this.#gateway.current) {
+      await this.#gateway
+        .request('resume', undefined, this.#timeout())
+        .catch(() => {});
+    } else {
+      this.#gateway.start();
+    }
+    if (this.#checkQueued) {
+      this.#checkQueued = false;
+      this.#check();
+    }
+  }
+
+  async #finish(slot: Slot, approvalId: string, text: string) {
+    await rm(this.#switchFile, { force: true });
+    try {
+      await this.#releases.clean(slot);
+    } catch (error) {
+      this.#log('update.clean_failed', { slot, reason: errorMessage(error) });
+    }
+    await this.#report(text, undefined, approvalId);
+  }
+
+  async #restore(state: SwitchState, reason: string) {
+    await saveFailedDatabase(
+      state.database,
+      join(dirname(state.backup), 'failed.db'),
+    );
+    await restoreDatabase(state.database, state.backup);
+    const failed = join(this.#options.app, 'failed');
+    await mkdir(failed, { recursive: true, mode: 0o700 });
+    await atomicWrite(join(failed, state.toSha), reason);
+  }
+
+  #failed(sha: string) {
+    return readOptional(() => stat(join(this.#options.app, 'failed', sha)));
+  }
+
+  #save(state: SwitchState) {
+    return atomicWrite(this.#switchFile, JSON.stringify(state));
+  }
+
+  #log(event: string, fields: Record<string, unknown>) {
+    console.log(JSON.stringify({ event, ...fields }));
+  }
+
+  #logTail() {
+    return this.#gateway.logs ? '\n' + this.#gateway.logs : '';
+  }
+
+  async #startAndCheck(sha: string) {
+    const running = this.#gateway.start();
+    const exited = new AbortController();
+    void running.exited.then((reason) => exited.abort(new Error(reason)));
+    const signal = AbortSignal.any([this.#options.signal, exited.signal]);
+    const deadline = Date.now() + this.#timing.health;
+    let reason = 'gateway health check timed out';
+    try {
+      while (Date.now() < deadline) {
+        try {
+          const status = await this.#gateway.request(
+            'status',
+            undefined,
+            AbortSignal.any([
+              signal,
+              AbortSignal.timeout(
+                Math.max(1, Math.min(5_000, deadline - Date.now())),
+              ),
+            ]),
+          );
+          const failure = healthFailure(sha, status);
+          if (!failure && Date.now() <= deadline && !signal.aborted) return;
+          if (failure) reason = failure;
+        } catch (error) {
+          reason = errorMessage(error);
+        }
+        await delay(
+          Math.min(this.#timing.healthPoll, Math.max(0, deadline - Date.now())),
+          undefined,
+          { signal },
+        );
+      }
+      return reason;
+    } catch {
+      this.#options.signal.throwIfAborted();
+      return errorMessage(exited.signal.reason);
+    }
+  }
+
+  #run(work: () => Promise<void>) {
+    this.#job = work()
+      .catch((error: unknown) => {
+        if (!this.#options.signal.aborted)
+          this.#log('update.error', { reason: errorMessage(error) });
+      })
+      .finally(() => {
+        this.#job = undefined;
+        if (this.#checkQueued) {
+          this.#checkQueued = false;
+          this.#check(undefined, this.#lastFetched);
+        }
+      });
+  }
+
+  async #bootCheck(): Promise<{ update?: UpdateProposal }> {
+    if (this.#recovering || this.#options.signal.aborted) return {};
+    await this.#gateway.request('resume', undefined, this.#timeout());
+    if (this.#job) return {};
+    const response = Promise.withResolvers<{ update?: UpdateProposal }>();
+    const session = this.#gateway.current;
+    this.#run(async () => {
+      try {
+        const update = await this.#findUpdate();
+        response.resolve(update ? { update } : {});
+        await setImmediate();
+        if (update && this.#gateway.current === session)
+          await this.#propose(update, true);
+      } finally {
+        response.resolve({});
+      }
+    });
+    return response.promise;
+  }
+
+  #check(requesterTask?: string, skipSha?: string) {
+    if (this.#options.signal.aborted) return;
+    if (this.#recovering || this.#job) {
+      if (requesterTask)
+        void this.#report(
+          'An update check is already in progress.',
+          requesterTask,
+        );
+      else this.#checkQueued = true;
+      return;
+    }
+    this.#run(async () => {
+      try {
+        const update = await this.#findUpdate(requesterTask, skipSha);
+        if (update) await this.#propose(update);
+      } catch (error) {
+        await this.#report(errorMessage(error), requesterTask);
+        throw error;
+      }
+    });
+  }
+
+  async #findUpdate(
+    requesterTask?: string,
+    skipSha?: string,
+  ): Promise<UpdateProposal | undefined> {
+    const from = this.#sha;
+    const to = await this.#releases.latest();
+    this.#lastFetched = to;
+    if (from === to) {
+      this.#log('update.check', { from, to, result: 'up to date' });
+      await this.#report('up to date', requesterTask);
+    } else if (skipSha !== to) {
+      if (await this.#failed(to)) {
+        this.#log('update.check', { from, to, result: 'previously failed' });
+        await this.#report(
+          'Update ' + to + ' previously failed health checks.',
+          requesterTask,
+        );
+      } else {
+        this.#log('update.check', { from, to, result: 'update available' });
+        return { ...(await this.#releases.describe(from, to)), requesterTask };
+      }
+    }
+  }
+
+  async #report(text: string, requesterTask?: string, approvalId?: string) {
+    if ((!requesterTask && !approvalId) || this.#options.signal.aborted) return;
+    await this.#gateway
+      .request(
+        'report',
+        { requesterTask, text, approvalId },
+        this.#timeout(30_000),
+      )
+      .catch((error: unknown) =>
+        this.#log('update.report_failed', { reason: errorMessage(error) }),
+      );
+  }
+
+  #timeout(ms = 5_000) {
+    return AbortSignal.any([this.#options.signal, AbortSignal.timeout(ms)]);
+  }
+
+  async #propose(update: UpdateProposal, boot = false) {
+    const { expiresAt, id } = await this.#gateway.request(
+      'propose',
+      { ...update, boot },
+      this.#timeout(120_000),
+    );
+    this.#log('update.approval_requested', {
+      from: update.from,
+      to: update.to,
+      approvalId: id,
+    });
+    const pending = { ...update, expiresAt, id };
+    const slot = this.#slot === 'a' ? 'b' : 'a';
+    const approval = new AbortController();
+    const decided = this.#awaitApproval(
+      pending,
+      AbortSignal.any([approval.signal, this.#options.signal]),
+    );
+    const build = this.#build(slot, update.to);
+    void this.#report(
+      'Update ' + update.to + ' is awaiting owner approval.',
+      update.requesterTask,
+    );
+    try {
+      const [decision] = await Promise.all([decided, build]);
+      if (decision) await this.#drain(pending, slot);
+    } catch (error) {
+      if (!(error instanceof BuildFailure)) throw error;
+      if (this.#options.signal.aborted) return;
+      this.#log('update.build_failed', {
+        from: update.from,
+        to: update.to,
+        step: error.step,
+        logTail: error.tail,
+      });
+      await this.#gateway
+        .request('approval', { id, end: true }, this.#timeout())
+        .catch(() => {});
+      await this.#report(error.message, undefined, id);
+    } finally {
+      approval.abort();
+    }
+  }
+
+  async #build(slot: Slot, sha: string) {
+    if (
+      this.#built?.slot === slot &&
+      this.#built.sha === sha &&
+      (await this.#releases.revision(slot)) === sha
+    )
+      return;
+    this.#built = undefined;
+    await this.#releases.build(slot, sha);
+    this.#built = { slot, sha };
+  }
+
+  async #awaitApproval(pending: PendingApproval, signal: AbortSignal) {
+    for (;;) {
+      const decision = await this.#gateway
+        .request(
+          'approval',
+          { id: pending.id },
+          AbortSignal.any([signal, this.#timeout()]),
+        )
+        .catch(() => undefined);
+      if (decision?.status === 'ended') return;
+      if (decision?.status === 'approved') return decision;
+      if (Date.now() >= pending.expiresAt || signal.aborted) return;
+      await delay(this.#timing.approvalPoll, undefined, { signal });
+    }
+  }
+
+  async #drain(pending: PendingApproval, slot: Slot) {
+    const deadline = Date.now() + this.#timing.idle;
+    const { app, signal } = this.#options;
+    while (Date.now() < deadline) {
+      signal.throwIfAborted();
+      if (
+        (await currentSlot(app)) !== this.#slot ||
+        (await this.#releases.revision(this.#slot)) !== pending.from
+      ) {
+        await this.#report(
+          'The deployed revision changed after approval.',
+          pending.requesterTask,
+          pending.id,
+        );
+        return;
+      }
+      const result = await this.#gateway
+        .request(
+          'drain',
+          { id: pending.id, sha: pending.from },
+          this.#timeout(),
+        )
+        .catch(() => undefined);
+      if (result && 'database' in result) {
+        try {
+          await this.#deploy(pending, slot, result.database);
+        } catch (error) {
+          await this.#report(errorMessage(error), undefined, pending.id);
+          throw error;
+        } finally {
+          if (this.#gateway.current)
+            await this.#gateway
+              .request('resume', undefined, this.#timeout())
+              .catch(() => {});
+        }
+        return;
+      }
+      await delay(
+        Math.min(this.#timing.idlePoll, Math.max(0, deadline - Date.now())),
+        undefined,
+        { signal },
+      );
+    }
+    this.#log('update.idle_timeout', { from: pending.from, to: pending.to });
+    await this.#report(
+      'Update stopped after waiting 30 minutes for the gateway to become idle.',
+      undefined,
+      pending.id,
+    );
+  }
+
+  async #deploy(pending: PendingApproval, to: Slot, database: string) {
+    const { app, signal, workspace } = this.#options;
+    signal.throwIfAborted();
+    if ((await this.#releases.revision(to)) !== pending.to)
+      throw new Error('The built revision changed before deployment');
+    const state: SwitchState = {
+      from: this.#slot,
+      to,
+      fromSha: pending.from,
+      toSha: pending.to,
+      approvalId: pending.id,
+      database,
+      phase: 'switching',
+      deadline: Date.now() + 5 * 60_000,
+      backup: join(workspace, 'data', 'backups', pending.id, 'before.db'),
+    };
+    await this.#save(state);
+    let step = 'Database backup';
+    try {
+      await this.#gateway.stop();
+      signal.throwIfAborted();
+      await backupDatabase(database, state.backup);
+      signal.throwIfAborted();
+      step = 'Slot switch';
+      await activate(app, to);
+    } catch (error) {
+      await rm(this.#switchFile, { force: true });
+      if (signal.aborted) return;
+      this.#gateway.start();
+      const deadline = Date.now() + 30_000;
+      while (!signal.aborted && Date.now() < deadline) {
+        const ready = await this.#gateway
+          .request('status', undefined, this.#timeout())
+          .then(
+            () => true,
+            () => false,
+          );
+        if (ready) break;
+        await delay(this.#timing.healthPoll, undefined, { signal });
+      }
+      await this.#report(
+        step + ' failed\n' + errorMessage(error),
+        undefined,
+        pending.id,
+      );
+      return;
+    }
+    this.#recovering = true;
+    this.#log('update.switching', { from: state.fromSha, to: state.toSha });
+    this.#exit.resolve(75);
+  }
+}
+
+function healthFailure(sha: string, status: UpdateStatus) {
+  if (status.sha !== sha) return 'gateway revision does not match ' + sha;
+  if (!status.schemaMatches)
+    return 'database schema does not match the release';
+  const unattached = [
+    ...status.platforms
+      .filter(({ attached }) => !attached)
+      .map(({ id }) => 'platform/' + id),
+    ...status.agents
+      .filter(({ attached }) => !attached)
+      .map(({ id }) => 'agent/' + id),
+  ];
+  if (unattached.length) return 'unattached: ' + unattached.join(', ');
+}

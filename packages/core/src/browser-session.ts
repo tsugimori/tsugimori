@@ -13,7 +13,7 @@ const browserLifetimeMs = 10 * 60_000;
 const require = createRequire(import.meta.url);
 
 export const chromiumUnavailable =
-  'Chromium headless shell is missing or inaccessible. Run runtime/bin/node app/node_modules/playwright-core/cli.js install chromium --only-shell as the gateway service user.';
+  'Chromium headless shell is missing or inaccessible. Run node app/current/packages/core/node_modules/playwright-core/cli.js install chromium --only-shell as the gateway service user.';
 
 async function loadBrowserRuntime() {
   let playwright: typeof import('playwright-core');

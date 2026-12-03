@@ -23,7 +23,7 @@
       "path": "../scheduler/tsconfig.build.json"
     },
     {
-      "path": "../updater/tsconfig.build.json"
+      "path": "../launcher/tsconfig.build.json"
     }
   ]
 }

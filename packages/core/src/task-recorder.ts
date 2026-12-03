@@ -20,7 +20,6 @@ import type { Logger } from './hooks.ts';
 
 import { describeError, describeTaskError } from './errors.ts';
 import { ruleReferences } from './record-context.ts';
-import { buildInfo } from './version.ts';
 
 type EventEntry<T = TaskEvent> = T extends TaskEvent
   ? Omit<T, 'seq' | 'at'>
@@ -33,6 +32,7 @@ type Delivery = NonNullable<TaskOutcome['delivery']>;
 interface Dependencies {
   log: Logger;
   redact(text: string): string;
+  revision?: string;
   store: Store;
   taskId: string;
   workspace: string;
@@ -68,12 +68,7 @@ export class TaskRecorder {
   readonly #timing: TaskTiming;
   readonly #input: ContextBlock[] = [];
   readonly #supplements: TaskSupplement[] = [];
-  readonly #refs: TaskRefs = {
-    tsugimori: { commit: buildInfo.commit, dirty: buildInfo.dirty },
-    history: {},
-    session: { mode: 'new' },
-    order: [],
-  };
+  readonly #refs: TaskRefs;
   #seq = 0;
   #run?: {
     at: number;
@@ -101,6 +96,12 @@ export class TaskRecorder {
 
   constructor(deps: Dependencies, queuedMs: number) {
     this.#deps = deps;
+    this.#refs = {
+      tsugimori: { commit: deps.revision || 'unknown' },
+      history: {},
+      session: { mode: 'new' },
+      order: [],
+    };
     this.#timing = {
       queuedMs,
       contextMs: 0,

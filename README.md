@@ -4,20 +4,15 @@ Tsugimori is a self-hosted chat agent framework. The gateway routes messages, en
 
 ## Quick start
 
-From this repository, use Node.js 24 or later and Corepack. Obtain a Telegram bot token and your numeric Telegram user ID, then follow the two terminal wizards. The Codex wizard downloads a managed release and opens a device sign-in flow. [Telegram setup](plugins/platform-telegram/README.md) · [Codex setup](plugins/agent-codex/README.md)
+Install Node.js 24 or later, Git, and Corepack. Run the installer with this command.
 
 ```sh
-corepack pnpm install
-corepack pnpm exec tsugimori init ./ws
-corepack pnpm exec tsugimori add platform telegram --dir ./ws
-corepack pnpm exec tsugimori add agent codex --dir ./ws
-corepack pnpm exec tsugimori doctor ./ws
-corepack pnpm exec tsugimori start ./ws
+curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh
 ```
 
-Send `/status` to the bot in a direct message, then send a message to start a conversation. A workspace can also start with zero platforms or zero agents. With a platform and zero agents, the gateway still records ordinary incoming messages and tells the owner when a triggered message has no agent.
+The installer puts Tsugimori in `~/tsugimori`, runs workspace setup from your terminal, and starts a systemd user service when available. If setup or service startup needs a manual step, the installer prints the command. To configure Telegram and Codex, have your bot token and numeric Telegram user ID ready. The Codex wizard downloads a managed release and opens a device sign-in flow. [Telegram setup](plugins/platform-telegram/README.md) · [Codex setup](plugins/agent-codex/README.md)
 
-Build the [live admin console](plugins/web/README.md) with `corepack pnpm --filter @tsugimori/web build`.
+Send `/status` to the bot in a direct message, then send a message to start a conversation. A workspace can also start with zero platforms or zero agents. With a platform and zero agents, the gateway still records ordinary incoming messages and tells the owner when a triggered message has no agent.
 
 ## Workspace and conversations
 
@@ -95,7 +90,7 @@ The console also shows raw Telegram and LINE message payloads when available. Pr
 
 `records.maxBytes` defaults to 2 GiB (2,147,483,648 bytes). The gateway checks usage one minute after startup and hourly thereafter. When usage exceeds the cap, it prunes the oldest transcripts and task input/output, then raw message payloads, then unreferenced guideline blobs and summary versions. It aims for 90% of the cap and keeps task outcomes, message text, and tool-call metadata. Records have no age limit.
 
-The build writes `packages/core/dist/build-info.json` with the source commit, dirty state, and build time when Git metadata is available. The gateway reads it at startup and attaches the source revision to task context references.
+A managed gateway includes its release commit in task context references.
 
 Owners are identified by native platform user ID. Set `owner` by adapter ID or platform kind, with the adapter ID taking precedence. When an owner adds a platform from chat, the gateway sends its pairing code privately once the unowned platform attaches. An owner can also DM `/pair new <id>` to a bot they own to replace the code. For the first owner, run `corepack pnpm exec tsugimori pair ./ws --adapter <id>`. Send the resulting `/pair <code>` line to the new bot in a DM within 24 hours. Issuing a new code for the same adapter replaces the previous code. Pairing or configuring an owner invalidates any pending code. Owners trigger the agent in a DM or by mentioning the bot. In an allowlisted chat, members can trigger it by mentioning or replying to the bot. Ordinary messages can enter chat history even when they do not trigger a turn.
 
@@ -158,14 +153,14 @@ The gateway removes expired media from finished tasks when it starts. Each compl
 On the production host, run this command from the deployment directory as the service user after installing the app dependencies.
 
 ```sh
-runtime/bin/node app/node_modules/playwright-core/cli.js install chromium --only-shell
+node app/current/packages/core/node_modules/playwright-core/cli.js install chromium --only-shell
 ```
 
-Install the Chromium system libraries from the same directory with `sudo runtime/bin/node app/node_modules/playwright-core/cli.js install-deps chromium`. The Chromium sandbox on Linux needs unprivileged user namespaces. Use the same `HOME` for installation and the gateway service, or set `PLAYWRIGHT_BROWSERS_PATH` to the same browser cache in both environments. At startup the gateway logs a warning if `playwright-core` or the Chromium headless shell is unavailable. In that case `web.browse` returns an error with installation guidance.
+Install the Chromium system libraries from the same directory with `sudo node app/current/packages/core/node_modules/playwright-core/cli.js install-deps chromium`. The Chromium sandbox on Linux needs unprivileged user namespaces. Use the same `HOME` for installation and the gateway service, or set `PLAYWRIGHT_BROWSERS_PATH` to the same browser cache in both environments. At startup the gateway logs a warning if `playwright-core` or the Chromium headless shell is unavailable. In that case `web.browse` returns an error with installation guidance.
 
 #### Logged-in browsing
 
-Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anonymous browsers. Set `display` to the local X display provisioned for the gateway. If the display uses X authentication, give the gateway service user access to it and set `XAUTHORITY` in the service environment. The browser window fills a 1920×1080 display, so run the display at that size (for example `Xvfb :99 -screen 0 1920x1080x24`) and lock the viewers to it (Selkies `--manual-width 1920 --manual-height 1080`) so they keep the aspect ratio. The service user needs the full Chromium build in its Playwright cache, which it can install with `runtime/bin/node app/node_modules/playwright-core/cli.js install chromium --no-shell`.
+Add `browser` to `tsugimori.json` to start a headed Chromium alongside the anonymous browsers. Set `display` to the local X display provisioned for the gateway. If the display uses X authentication, give the gateway service user access to it and set `XAUTHORITY` in the service environment. The browser window fills a 1920×1080 display, so run the display at that size (for example `Xvfb :99 -screen 0 1920x1080x24`) and lock the viewers to it (Selkies `--manual-width 1920 --manual-height 1080`) so they keep the aspect ratio. The service user needs the full Chromium build in its Playwright cache, which it can install with `node app/current/packages/core/node_modules/playwright-core/cli.js install chromium --no-shell`.
 
 ```json
 {
@@ -425,7 +420,7 @@ See the [JSON Schema](schema/tsugimori.schema.json) and an [example workspace](e
 
 The gateway watches `tsugimori.json` and can attach or detach platforms and agents without restart. The database path and admin web server configuration take effect at startup. Give the admin web listener, named preview router, and webhook listener distinct addresses. `doctor` reports address conflicts and the gateway rejects conflicting configuration.
 
-Startup notices prefer Telegram when the gateway has a recorded owner DM there. The notice includes the short revision when the app directory contains `DEPLOYED_COMMIT` and reports how the previous run stopped when there was one. An undelivered notice can still be sent when a platform attaches or a config reload makes an owner DM reachable. With self-update enabled, the gateway sends the deployment outcome as a reply to the owner's approval card and stays quiet on ordinary restarts.
+Startup notices prefer Telegram when the gateway has a recorded owner DM there. A managed gateway includes the short revision and reports how the previous run stopped when there was one. An undelivered notice can still be sent when a platform attaches or a config reload makes an owner DM reachable. If a startup check finds an update, the notice includes its approval card.
 
 `web.routes` configures SOCKS5 routes for `web.browse` and works without a headed browser. For example, the endpoint map `{"tpe": {"socks5": "127.0.0.1:18080"}}` needs a `command` for `tpe`, as in this complete `web.routes` example.
 
@@ -468,78 +463,32 @@ The gateway shares one loopback listener for webhook platforms. The default is `
 
 ## Self-update
 
-The updater fetches the configured branch into `app/repo.git` when someone asks the agent to check for an update or GitHub sends a verified push. It runs the frozen-lockfile install, build, and repository checks in the inactive worktree slot. Each slot has its own dependencies and build output. The owner receives a private approval card with both revisions, the commit subjects, and whether the release includes migration changes. A denial or expiry keeps the checked slot ready for a later request. After approval the updater checks for queued or running tasks and active setup runs every 30 seconds for up to 30 minutes.
+The installer creates this layout under the installation root.
 
-Use the same service user for the gateway and updater. Give that user write access to `/opt/tsugimori/app` and `/opt/tsugimori/ws/data`, Git fetch access to the remote, and access to the node and corepack executables. Their sockets live in the workspace's private `data/.update` directory. The updater service takes its own environment file and needs no platform credentials.
+```text
+bootloader.mjs     starts the active slot's launcher
+app/repo.git       shared bare Git repository
+app/slots/a        detached Git worktree
+app/slots/b        detached Git worktree
+app/current        relative symlink to the active slot
+app/switch.json    handoff record during an update
+app/failed/<sha>   reason an update failed its health check
+ws/                workspace config, SQLite database, and backups
+```
 
-For a first install, run these commands as the service user in a writable app directory. Use a branch with a revision that includes the slot-based updater.
+The bootloader runs the active slot's launcher, which runs the gateway. You can select an installation root, repository, or branch with the installer and skip service creation with `--no-service`.
 
 ```sh
-(
-  set -e
-  cd /opt/tsugimori/app
-  git clone --bare https://github.com/tsugimori/tsugimori.git repo.git
-  git --git-dir=repo.git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-  git --git-dir=repo.git fetch origin
-  sha=$(git --git-dir=repo.git rev-parse --verify 'refs/remotes/origin/main^{commit}')
-  git --git-dir=repo.git worktree add --detach slots/a "$sha"
-  git --git-dir=repo.git worktree add --detach slots/b "$sha"
-  (
-    cd slots/a
-    corepack pnpm install --frozen-lockfile
-    corepack pnpm -s build
-    corepack pnpm -s check
-    printf '%s\n' "$sha" > DEPLOYED_COMMIT
-  )
-  ln -s slots/a current
-)
+curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --dir /opt/tsugimori
 ```
 
-The recommended setup runs the updater from a third worktree of the same bare clone. The operator maintains this worktree by hand.
+For a system-wide service, adjust the account and paths in [the example unit](deploy/tsugimori.service). To run directly, use `node ~/tsugimori/bootloader.mjs`. The bootloader accepts `--app` and `--workspace` for separate directories and `--branch` and `--remote` for a different Git source.
 
-```sh
-(
-  set -e
-  cd /opt/tsugimori/app
-  git --git-dir=repo.git worktree add --detach updater "$(cat slots/a/DEPLOYED_COMMIT)"
-  cd updater
-  corepack pnpm install --frozen-lockfile
-  corepack pnpm -s build
-)
-```
+The gateway checks for updates at boot. You can also ask the agent to check with `system.check_update`. The owner receives the old and new revisions, commit subjects, migration status, and approve and deny controls in their DM. A boot check includes these controls in the startup notice. The launcher builds and checks the inactive slot while the owner reviews the update. After an approval and a successful build, the launcher waits up to 30 minutes for the gateway to become idle.
 
-Set the updater's environment in `/etc/tsugimori/updater.env`.
+The launcher stops the gateway, backs up SQLite to `ws/data/backups/<approval-id>/before.db`, and switches slots. The new gateway has two minutes to report the new revision, the expected database schema, and every enabled platform and agent attached. A failed health check restores the backup, restarts the previous slot, and excludes the failed revision from future proposals. The launcher replies to the original approval with the outcome and clears the inactive slot's build files after a healthy switch or rollback.
 
-```ini
-TSUGIMORI_UPDATE_WORKSPACE=/opt/tsugimori/ws
-TSUGIMORI_UPDATE_APP=/opt/tsugimori/app
-TSUGIMORI_UPDATE_REMOTE=origin
-TSUGIMORI_UPDATE_BRANCH=main
-TSUGIMORI_UPDATE_UNIT=tsugimori.service
-```
-
-Point the gateway unit at `app/current` and use the same `TSUGIMORI_UPDATE_BRANCH` as the updater.
-
-```ini
-[Service]
-WorkingDirectory=/opt/tsugimori/app/current
-ExecStart=/usr/bin/node /opt/tsugimori/app/current/packages/cli/dist/cli.js start /opt/tsugimori/ws
-Environment=NODE_OPTIONS=--conditions=production
-Environment=TSUGIMORI_UPDATE_ENABLED=1
-Environment=TSUGIMORI_UPDATE_BRANCH=main
-```
-
-Grant the service user permission to stop and start only the configured gateway unit. For the example unit name, install this entry with `visudo -f /etc/sudoers.d/tsugimori-updater`.
-
-```sudoers
-tsugimori ALL=(root) NOPASSWD: /usr/bin/systemctl stop tsugimori.service, /usr/bin/systemctl start tsugimori.service
-```
-
-Copy [the example updater unit](deploy/tsugimori-updater.service) to `/etc/systemd/system/`, adjust the account and paths for your host, then run `sudo systemctl daemon-reload` and `sudo systemctl enable --now tsugimori-updater.service`. Use `journalctl -u tsugimori-updater.service` for update logs. If the service can read the gateway's systemd journal, health failures include a gateway log tail in the rollback notice. After any in-progress update finishes, deploy updater changes manually by fetching into `repo.git`, checking out the desired revision in `app/updater`, running the frozen-lockfile install and build there, and restarting `tsugimori-updater.service`.
-
-To enable push triggers, set `TSUGIMORI_UPDATE_WEBHOOK_SECRET_FILE` in the gateway unit to a private file containing the shared secret. In the GitHub repository, send JSON push events to `<public webhook base URL>/webhooks/github/update` and supply the same secret. A branch push starts a check. The agent's `system.check_update` tool also works without a GitHub webhook.
-
-The updater stops the idle gateway, backs up SQLite to `ws/data/backups/<approval-id>/before.db`, switches the `app/current` symlink, and starts the gateway. The previous release stays built in the other slot until the next build, so an operator can still switch back manually. The new gateway has two minutes to come up with every enabled platform and agent attached and the release's migrations applied. On failure, the updater saves the failed database in the same backup directory, restores the earlier database, points `app/current` back to the previous slot, and checks the gateway again. The failed SHA is excluded from future approvals. If the rollback fails its health checks too, the updater logs the failure and halts updates. Inspect the gateway and updater journals and recover the gateway before clearing `ws/data/.update/deployment.json` and restarting the updater.
+When the startup notice says the bootloader changed, re-run the installer with your installation options to refresh the bootloader from the current slot.
 
 ## Plugins
 
@@ -561,6 +510,6 @@ The updater stops the idle gateway, backs up SQLite to `ws/data/backups/<approva
 - **Health checks**. `corepack pnpm exec tsugimori doctor [dir] [--json]` checks Node.js, the database path, Git, configured listener conflicts, and enabled plugin capabilities. It exits with status 1 on failure. Startup logs failed checks and disables affected capabilities where it can. Startup failure notices go to an owner DM when a free-push channel is available.
 - **Logs**. Capture stderr for structured gateway events, and use `/status` or the admin UI for persisted task traces and chat state.
 - **Backups**. For a file copy, stop the service first and back up the workspace, including `data/tsugimori.db` (or your configured path) and any SQLite sidecar files still present. Include configured agent homes outside the workspace. Protect the backup as it can contain chat history and private credential homes.
-- **Upgrades**. Stop the service and back up the workspace, update the checkout, run `corepack pnpm install`, then run `doctor` and restart. The gateway applies SQLite migrations when it opens the database. `corepack pnpm exec tsugimori setup [dir] [--yes] [--upgrade]` prints commands for missing system packages and runs them with `--yes`. Setup also installs managed Codex releases and records their pins. Use `--upgrade` to update those pins.
+- **Upgrades**. Managed installations use the [self-update approval flow](#self-update). `corepack pnpm exec tsugimori setup [dir] [--yes] [--upgrade]` prints commands for missing system packages and runs them with `--yes`. Setup also installs managed Codex releases and records their pins. Use `--upgrade` to update those pins.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development commands, or [LICENSE](LICENSE) for license terms.

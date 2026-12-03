@@ -62,7 +62,7 @@
       "path": "./plugins/yt-dlp/tsconfig.build.json"
     },
     {
-      "path": "./packages/updater/tsconfig.build.json"
+      "path": "./packages/launcher/tsconfig.build.json"
     }
   ]
 }

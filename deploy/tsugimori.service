@@ -1,0 +1,18 @@
+[Unit]
+Description=Tsugimori gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tsugimori
+Group=tsugimori
+UMask=0077
+ExecStart=/usr/bin/node /opt/tsugimori/bootloader.mjs
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

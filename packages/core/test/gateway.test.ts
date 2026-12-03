@@ -752,6 +752,9 @@ test('ordinary turns reuse the session as messages, summaries, and tools change'
 
   assert.equal(requests.length, 2);
   assert.equal(requests[1]?.resumeSessionId, original.sessionId);
+  assert.ok(
+    requests[0]?.tools.every(({ name }) => name !== 'system.check_update'),
+  );
   assert.ok(requests[1]?.tools.some(({ name }) => name === 'test.extra'));
   assert.equal(
     store.getSession(chat, 'test')?.instructionsHash,

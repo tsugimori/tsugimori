@@ -1,24 +1,21 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import {
   chmod,
   copyFile,
   mkdir,
-  readFile,
   realpath,
   rename,
   rm,
   stat,
-  symlink,
 } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 
-import type { UpdateProposal } from './local.ts';
+import type { UpdateProposal } from './protocol.ts';
+import type { Slot } from './state.ts';
 
-import { atomicWrite, isSha, readOptional } from './local.ts';
+import { errorMessage, isSha, readOptional } from './state.ts';
 
-const deployedCommit = 'DEPLOYED_COMMIT';
 const migrationsPath = 'packages/storage-sqlite/drizzle';
 const sqliteFiles = ['', '-wal', '-shm', '-journal'];
 
@@ -34,10 +31,6 @@ export class BuildFailure extends Error {
   }
 }
 
-export function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export function command(
   program: string,
   args: string[],
@@ -47,6 +40,7 @@ export function command(
   return new Promise<string>((resolve, reject) => {
     const child = spawn(program, args, {
       cwd,
+      env: { ...process.env, CI: '1' },
       signal,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -78,31 +72,37 @@ export class Releases {
   readonly #repository: string;
   readonly #remote: string;
   readonly #branch: string;
+  readonly #signal: AbortSignal;
 
-  constructor(app: string, remote: string, branch: string) {
+  constructor(
+    app: string,
+    remote: string,
+    branch: string,
+    signal: AbortSignal,
+  ) {
     this.#app = app;
     this.#repository = join(app, 'repo.git');
     this.#remote = remote;
     this.#branch = branch;
+    this.#signal = signal;
   }
 
-  async #slots() {
-    const slots = join(await realpath(this.#app), 'slots');
-    return [join(slots, 'a'), join(slots, 'b')] as const;
-  }
-
-  async #currentSlot(slots: readonly string[]) {
-    const path = await realpath(join(this.#app, 'current'));
-    if (!slots.includes(path))
-      throw new Error('app/current must point to slots/a or slots/b');
-    return path;
-  }
-
-  async current() {
-    const slot = await this.#currentSlot(await this.#slots());
-    const sha = (await readFile(join(slot, deployedCommit), 'utf8')).trim();
+  async revision(slot: Slot) {
+    const sha = await command(
+      'git',
+      ['-C', this.#slot(slot), 'rev-parse', 'HEAD'],
+      undefined,
+      {
+        capture: true,
+        signal: this.#signal,
+      },
+    );
     if (!isSha(sha)) throw new Error('Invalid release commit');
     return sha;
+  }
+
+  #slot(slot: Slot) {
+    return join(this.#app, 'slots', slot);
   }
 
   async latest() {
@@ -138,72 +138,55 @@ export class Releases {
   #git(args: string[]) {
     return command('git', ['--git-dir=.', ...args], this.#repository, {
       capture: true,
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.any([this.#signal, AbortSignal.timeout(120_000)]),
     });
   }
 
-  async build(sha: string) {
+  async build(slot: Slot, sha: string) {
     if (!isSha(sha)) throw new Error('Invalid release commit');
-    let marker: string | undefined;
-    let step = 'checkout';
+    const path = this.#slot(slot);
+    let step = 'fetch';
     try {
-      const slots = await this.#slots();
-      const slot =
-        (await this.#currentSlot(slots)) === slots[0] ? slots[1] : slots[0];
-      if ((await realpath(slot)) !== slot)
-        throw new Error('Invalid build slot: ' + slot);
-      const path = join(slot, deployedCommit);
-      if ((await readOptional(() => readFile(path, 'utf8')))?.trim() === sha)
-        return;
-      await rm(path, { force: true });
-      marker = path;
-      const worktree = ['--git-dir=.git', '--work-tree=.'];
+      if ((await realpath(path)) !== path)
+        throw new Error('Invalid build slot: ' + path);
+      // The check already fetched the proposal. Fetch again before building the worktree.
+      await this.latest();
+      step = 'checkout';
       await command(
         'git',
-        [...worktree, 'checkout', '--detach', '--force', sha],
-        slot,
+        ['-C', path, 'checkout', '--detach', '--force', sha],
+        undefined,
+        {
+          signal: this.#signal,
+        },
       );
       step = 'clean';
-      await command('git', [...worktree, 'clean', '-ffdx'], slot);
+      await this.clean(slot);
       for (const [name, args] of [
         ['install', ['pnpm', 'install', '--frozen-lockfile']],
         ['build', ['pnpm', '-s', 'build']],
         ['check', ['pnpm', '-s', 'check']],
       ] as const) {
         step = name;
-        await command('corepack', [...args], slot, {
-          signal: AbortSignal.timeout(30 * 60_000),
+        await command('corepack', [...args], path, {
+          signal: AbortSignal.any([
+            this.#signal,
+            AbortSignal.timeout(30 * 60_000),
+          ]),
         });
       }
-      step = deployedCommit;
-      await atomicWrite(marker, sha + '\n');
     } catch (error) {
-      if (marker)
-        await rm(marker, { force: true }).catch((error: unknown) => {
-          throw new BuildFailure(deployedCommit, error);
-        });
       throw new BuildFailure(step, error);
     }
   }
 
-  async activate(sha: string) {
-    if (!isSha(sha)) throw new Error('Invalid release commit');
-    for (const slot of await this.#slots()) {
-      if ((await readOptional(() => realpath(slot))) !== slot) continue;
-      const marker = await readOptional(() =>
-        readFile(join(slot, deployedCommit), 'utf8'),
-      );
-      if (marker?.trim() !== sha) continue;
-      const pointer = join(this.#app, '.current-' + randomUUID());
-      try {
-        await symlink(join('slots', basename(slot)), pointer);
-        await rename(pointer, join(this.#app, 'current'));
-      } finally {
-        await rm(pointer, { force: true });
-      }
-      return;
-    }
-    throw new Error('Release marker does not match ' + sha);
+  async clean(slot: Slot) {
+    const path = this.#slot(slot);
+    if ((await realpath(path)) !== path)
+      throw new Error('Invalid slot: ' + path);
+    await command('git', ['-C', path, 'clean', '-ffdx'], undefined, {
+      signal: this.#signal,
+    });
   }
 }
 

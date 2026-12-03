@@ -1,4 +1,4 @@
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export type PreviousStop = 'clean' | 'first' | 'unexpected';
@@ -24,17 +24,4 @@ export async function readStartupState(workspace: string) {
     previousStop,
     markCleanShutdown: () => writeFile(marker, ''),
   };
-}
-
-export async function deployedRevision() {
-  try {
-    const sha = await readFile(
-      new URL('../../../DEPLOYED_COMMIT', import.meta.url),
-      'utf8',
-    );
-    return sha.trim();
-  } catch (error) {
-    if (!missing(error)) throw error;
-    return '';
-  }
 }

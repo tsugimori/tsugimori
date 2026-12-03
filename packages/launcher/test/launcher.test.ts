@@ -1,0 +1,456 @@
+import assert from 'node:assert/strict';
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import type { SwitchState } from '../src/state.ts';
+
+import { Launcher } from '../src/launcher.ts';
+import { backupDatabase } from '../src/releases.ts';
+
+const from = 'a'.repeat(40);
+const to = 'b'.repeat(40);
+const timing = {
+  approvalPoll: 20,
+  idle: 5_000,
+  idlePoll: 25,
+  health: 800,
+  healthPoll: 20,
+};
+
+interface Event {
+  body?: {
+    approvalId?: string;
+    boot?: boolean;
+    bootloaderOutdated?: boolean;
+    requesterTask?: string;
+    text?: string;
+    update?: {
+      from: string;
+      migrations: boolean;
+      subjects: string[];
+      to: string;
+    };
+  };
+  event: string;
+  id?: string;
+  slot?: string;
+}
+
+async function fixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'tsugimori-launcher-'));
+  const app = join(root, 'app');
+  const workspace = join(root, 'ws');
+  const database = join(workspace, 'data', 'test.db');
+  const backups = join(workspace, 'data', 'backups', 'card');
+  const backup = join(backups, 'before.db');
+  const current = join(app, 'current');
+  const switchPath = join(app, 'switch.json');
+  const bin = join(root, 'bin');
+  const b = join(app, 'slots/b');
+  await mkdir(bin);
+  await mkdir(dirname(database), { recursive: true });
+  await mkdir(join(app, 'repo.git'), { recursive: true });
+  const db = new DatabaseSync(database);
+  db.exec("CREATE TABLE sample(value); INSERT INTO sample VALUES ('before')");
+  db.close();
+  for (const slot of ['a', 'b']) {
+    const dir = join(app, 'slots', slot);
+    const cli = join(dir, 'packages/cli/dist/index.js');
+    const bootloader = join(dir, 'packages/launcher/bootloader.mjs');
+    await mkdir(dirname(cli), { recursive: true });
+    await mkdir(dirname(bootloader), { recursive: true });
+    await writeFile(join(dir, 'package.json'), '{"type":"module"}');
+    await writeFile(join(dir, 'head'), slot === 'a' ? from : to);
+    await writeFile(
+      bootloader,
+      slot === 'a' ? 'old bootloader' : 'new bootloader',
+    );
+    await copyFile(new URL('../fixtures/gateway.mjs', import.meta.url), cli);
+  }
+  await copyFile(
+    join(app, 'slots/a/packages/launcher/bootloader.mjs'),
+    join(root, 'bootloader.mjs'),
+  );
+  await symlink('slots/a', current);
+  for (const program of ['git', 'corepack']) {
+    const path = join(bin, program);
+    await copyFile(new URL('../fixtures/runner.mjs', import.meta.url), path);
+    // A no-extension script outside a package uses syntax detection on Node 24.
+    await chmod(path, 0o755);
+  }
+  const previousPath = process.env.PATH;
+  process.env.PATH = bin + ':' + previousPath;
+  process.env.LAUNCHER_FIXTURE = root;
+  const stops: (() => Promise<number>)[] = [];
+  t.after(async () => {
+    for (const stop of stops) await stop().catch(() => {});
+    process.env.PATH = previousPath;
+    delete process.env.LAUNCHER_FIXTURE;
+    await rm(root, { recursive: true, force: true });
+  });
+  async function events(): Promise<Event[]> {
+    const text = await readFile(join(root, 'events'), 'utf8').catch(() => '');
+    return text
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  }
+  return {
+    app,
+    b,
+    backup,
+    backups,
+    current,
+    events,
+    switchPath,
+    flag: (name: string, value = '') => writeFile(join(root, name), value),
+    clear: (name: string) => rm(join(root, name), { force: true }),
+    launch() {
+      const controller = new AbortController();
+      const done = new Launcher(
+        {
+          app,
+          workspace,
+          root,
+          signal: controller.signal,
+          branch: 'main',
+          remote: 'origin',
+        },
+        timing,
+      )
+        .run()
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return 0;
+          throw error;
+        });
+      const stop = () => {
+        controller.abort();
+        return done;
+      };
+      stops.push(stop);
+      return { done, stop };
+    },
+    async until<T>(
+      select: (rows: Event[]) => T | undefined | false,
+    ): Promise<T> {
+      const deadline = Date.now() + 4_000;
+      do {
+        const value = select(await events());
+        if (value) return value;
+        await delay(10);
+      } while (Date.now() < deadline);
+      assert.fail('Event not reached: ' + JSON.stringify(await events()));
+    },
+    async switching(phase: SwitchState['phase']) {
+      await backupDatabase(database, backup);
+      const handoff: SwitchState = {
+        from: 'a',
+        to: 'b',
+        fromSha: from,
+        toSha: to,
+        approvalId: 'card',
+        phase,
+        database,
+        backup,
+        deadline: Date.now() + 300_000,
+        ...(phase === 'rolling_back'
+          ? { reason: 'launcher exited with 9' }
+          : {}),
+      };
+      await writeFile(switchPath, JSON.stringify(handoff));
+      if (phase === 'switching') {
+        await rm(current);
+        await symlink('slots/b', current);
+      } else {
+        const db = new DatabaseSync(database);
+        db.exec("UPDATE sample SET value = 'new'");
+        db.close();
+      }
+    },
+    contents(path = database) {
+      const db = new DatabaseSync(path, { readOnly: true });
+      try {
+        return db.prepare('SELECT value FROM sample').get()?.value;
+      } finally {
+        db.close();
+      }
+    },
+  };
+}
+
+test(
+  'boot check proposes, builds during approval, then drains and switches',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('hold-build');
+    await f.flag('busy');
+    const launcher = f.launch();
+    const response = await f.until((events) =>
+      events.find(({ id }) => id === 'boot'),
+    );
+    assert.deepEqual(response.body?.update, {
+      from,
+      to,
+      migrations: true,
+      subjects: ['fix: update test fixture'],
+    });
+    const proposal = await f.until((events) =>
+      events.find(({ event }) => event === 'propose'),
+    );
+    assert.equal(proposal.body?.boot, true);
+    await f.until(
+      (events) =>
+        events.some(({ event }) => event === 'approval') &&
+        events.some(({ event }) => event === 'build'),
+    );
+    await f.flag('approve');
+    await delay(70);
+    assert.equal(await readlink(f.current), 'slots/a');
+    assert.ok(!(await f.events()).some(({ event }) => event === 'drain'));
+    await f.clear('hold-build');
+    assert.equal(await launcher.done, 75);
+    assert.equal(await readlink(f.current), 'slots/b');
+    const state: SwitchState = JSON.parse(await readFile(f.switchPath, 'utf8'));
+    assert.deepEqual(
+      [
+        state.phase,
+        state.from,
+        state.to,
+        state.fromSha,
+        state.toSha,
+        state.approvalId,
+        state.backup,
+      ],
+      ['switching', 'a', 'b', from, to, 'card', f.backup],
+    );
+    assert.ok(state.deadline > Date.now());
+    assert.equal(f.contents(state.backup), 'before');
+    const events = await f.events();
+    assert.equal(events.filter(({ event }) => event === 'drain').length, 2);
+    assert.ok(
+      events.findIndex(({ event }) => event === 'check') <
+        events.findIndex(({ event }) => event === 'drain'),
+    );
+  },
+);
+
+test(
+  'build failure ends the approval and replies with the step and tail',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('build-error');
+    const launcher = f.launch();
+    const result = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.equal(result.body?.approvalId, 'card');
+    assert.match(result.body!.text!, /build failed\nexpected build log tail/);
+    assert.ok((await f.events()).some(({ event }) => event === 'end'));
+    await assert.rejects(readFile(join(f.app, 'failed', to)), {
+      code: 'ENOENT',
+    });
+    await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'a backup failure clears the handoff and reports after restarting the gateway',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('approve');
+    await f.flag('backup-error');
+    const launcher = f.launch();
+    const result = await f.until((events) =>
+      events.find(
+        ({ event, body }) =>
+          event === 'report' &&
+          body?.text?.startsWith('Database backup failed'),
+      ),
+    );
+    assert.equal(result.body?.approvalId, 'card');
+    assert.equal(await readlink(f.current), 'slots/a');
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'hello').length,
+      2,
+    );
+    await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(f.app, 'failed', to)), {
+      code: 'ENOENT',
+    });
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'healthy new launcher removes the handoff, cleans the old slot and replies',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.switching('switching');
+    const launcher = f.launch();
+    const result = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.equal(result.body?.text, 'Updated to ' + to);
+    assert.ok(
+      (await f.events()).some(
+        ({ event, slot }) => event === 'clean' && slot === 'a',
+      ),
+    );
+    assert.equal(
+      (await f.events()).find(({ event }) => event === 'hello')?.body
+        ?.bootloaderOutdated,
+      true,
+    );
+    await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'failed health check saves the failed DB, restores the original and switches back',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.switching('switching');
+    await f.flag('unhealthy');
+    await f.flag('damage');
+    const launcher = f.launch();
+    assert.equal(await launcher.done, 75);
+    assert.equal(await readlink(f.current), 'slots/a');
+    const state: SwitchState = JSON.parse(await readFile(f.switchPath, 'utf8'));
+    assert.equal(state.phase, 'rolling_back');
+    assert.match(state.reason!, /database schema.*\nfake gateway warning/);
+    assert.equal(
+      await readFile(join(f.app, 'failed', to), 'utf8'),
+      state.reason,
+    );
+    assert.equal(f.contents(), 'before');
+    assert.equal(f.contents(join(f.backups, 'failed.db')), 'new');
+  },
+);
+
+test(
+  'bootloader-initiated rollback restores the database and cleans the bad slot after health passes',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.switching('rolling_back');
+    const launcher = f.launch();
+    const result = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.equal(
+      result.body?.text,
+      'Rolled back to ' + from + ': launcher exited with 9',
+    );
+    assert.ok(
+      (await f.events()).some(
+        ({ event, slot }) => event === 'clean' && slot === 'b',
+      ),
+    );
+    assert.equal(
+      await readFile(join(f.app, 'failed', to), 'utf8'),
+      'launcher exited with 9',
+    );
+    assert.equal(f.contents(), 'before');
+    await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'an on-request check reports a known failed revision without proposing it',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await mkdir(join(f.app, 'failed'));
+    await writeFile(join(f.app, 'failed', to), 'health error');
+    const launcher = f.launch();
+    await f.until((events) => events.some(({ id }) => id === 'boot'));
+    await f.flag('request-check', 'task');
+    const result = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.equal(result.body?.requesterTask, 'task');
+    assert.match(result.body!.text!, /previously failed health checks/);
+    assert.ok(!(await f.events()).some(({ event }) => event === 'propose'));
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'an unhealthy rollback reports its stderr tail and leaves the gateway running',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.switching('rolling_back');
+    await f.flag('unhealthy');
+    const launcher = f.launch();
+    const result = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.match(
+      result.body!.text!,
+      /^Rollback unhealthy:.*\nfake gateway warning/,
+    );
+    assert.ok(!(await f.events()).some(({ event }) => event === 'stop'));
+    assert.equal(await launcher.stop(), 0);
+    await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
+  },
+);
+
+test(
+  'new launcher rebuilds a previously checked idle slot after restart',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('deny');
+    const first = f.launch();
+    await f.until((events) => events.some(({ event }) => event === 'check'));
+    // A second proposal can only start after the first build finishes.
+    await delay(100);
+    await f.flag('request-check', 'task');
+    await f.until(
+      (events) =>
+        events.filter(({ event }) => event === 'propose').length === 2,
+    );
+    const later = (await f.events())
+      .filter(({ event }) => event === 'propose')
+      .at(-1);
+    assert.equal(later?.body?.boot, false);
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'build').length,
+      1,
+    );
+    assert.equal(await first.stop(), 0);
+    await f.clear('deny');
+    await f.flag('approve');
+    const second = f.launch();
+    assert.equal(await second.done, 75);
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'build').length,
+      2,
+    );
+    assert.equal(await readlink(f.current), 'slots/b');
+  },
+);

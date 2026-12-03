@@ -1,0 +1,15 @@
+{
+  "name": "@tsugimori/launcher",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./protocol": {
+      "production": "./dist/protocol.js",
+      "default": "./src/protocol.ts"
+    }
+  }
+}
