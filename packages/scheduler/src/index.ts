@@ -105,6 +105,7 @@ interface SchedulerDependencies {
     scheduleId: string,
     operation: string,
   ): void;
+  withdrawApproval?(approvalId: string): Promise<void>;
 }
 
 const text = { type: 'string', minLength: 1, maxLength: 10_000 };
@@ -580,6 +581,7 @@ export class Scheduler {
       if (status !== 'cancelled')
         throw new Error('This schedule is still being arranged');
       this.#deps.store.cancelApproval(pending.approvalId, this.#now());
+      await this.#deps.withdrawApproval?.(pending.approvalId);
     } else if (!this.#deps.store.updateSchedule(next, existing, Infinity)) {
       throw new Error('Schedule changed while the request was running');
     }

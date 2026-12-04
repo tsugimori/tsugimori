@@ -1135,8 +1135,12 @@ test('schedule summaries and short references use the current chat, locale, and 
     finishedAt: null,
   });
   let waitForDecision = false;
+  const withdrawn: string[] = [];
   const scheduler = new Scheduler({
     attachedAdapters: () => ['fake'],
+    withdrawApproval: async (id) => {
+      withdrawn.push(id);
+    },
     approve: async (task, request, change) => {
       if (!waitForDecision) return { approvedBy: '20' };
       auth.createApproval(
@@ -1252,6 +1256,7 @@ test('schedule summaries and short references use the current chat, locale, and 
     'cancelled',
   );
   assert.equal(store.listApprovals()[0]?.status, 'cancelled');
+  assert.deepEqual(withdrawn, [store.listApprovals()[0]?.id]);
   assert.ok(
     store.listSchedules(chat).every(({ id }) => !id.startsWith(pending.ref)),
   );

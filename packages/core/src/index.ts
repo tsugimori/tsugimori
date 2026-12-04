@@ -618,6 +618,7 @@ export class Gateway {
         this.#auth.isAllowlisted(chat),
       deliver: (schedule, run, delayed) =>
         this.#fireSchedule(schedule, run, delayed),
+      withdrawApproval: (id) => this.#closeWithdrawnApproval(id),
       expireApprovals: (now, adapterIds) => {
         this.#chatChoices.revokeOperators();
         this.#tasks.revokeAuthority();
@@ -3070,6 +3071,32 @@ export class Gateway {
     }
   }
 
+  // Remove the buttons from a card whose request was withdrawn before anyone
+  // answered it.
+  async #closeWithdrawnApproval(id: string) {
+    const { store } = this.#deps;
+    const record = store.getApproval(id);
+    if (record?.status !== 'cancelled') return;
+    this.#tasks.resolveApproval(id);
+    if (!record.promptMessageId) return;
+    const { adapterId, chatId, promptMessageId, promptFormat } = record;
+    const chat = { adapterId, chatId };
+    const adapter = this.#runtime.getAdapter(adapterId);
+    const address = store.deliveryAddress(chat);
+    if (!adapter || !address) return;
+    await this.#approvalFeedback(
+      adapter,
+      chat,
+      {
+        ...promptFormat,
+        chatId: address.chatId,
+        messageId: promptMessageId,
+        decision: 'cancelled',
+      },
+      { threadId: address.threadId },
+    );
+  }
+
   #canCompleteApproval(chat: ChatRef, requester: string) {
     return (
       Boolean(this.#deps.store.getChat(chat)) &&
@@ -3253,9 +3280,12 @@ export class Gateway {
             : sandboxGrant
               ? m.granted(sandboxGrant)
               : sandbox && feedback.decision
-                ? { approve: m.approved, deny: m.denied, expired: m.expired }[
-                    feedback.decision
-                  ]
+                ? {
+                    approve: m.approved,
+                    deny: m.denied,
+                    expired: m.expired,
+                    cancelled: undefined,
+                  }[feedback.decision]
                 : undefined;
     if (!adapter.respondToApproval) {
       const text = ownerRequired ? m.ownerRequired : decisionText;

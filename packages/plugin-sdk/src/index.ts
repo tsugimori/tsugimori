@@ -401,7 +401,7 @@ export class PlatformStartError extends Error {
 
 export interface ApprovalFeedback {
   chatId: string;
-  decision?: ApprovalDecision | 'expired';
+  decision?: ApprovalDecision | 'expired' | 'cancelled';
   decisionText?: string;
   entities?: readonly TextEntity[];
   messageId: string;

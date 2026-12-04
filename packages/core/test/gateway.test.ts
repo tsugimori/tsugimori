@@ -16051,6 +16051,44 @@ test('operator content approval rechecks the symlink and grant as the write runs
   );
 });
 
+test('withdrawing a pending schedule closes its approval card', async (t) => {
+  const f = await fixture(t, async function* (request) {
+    const action = request.context.at(-1)?.content;
+    const tool = (name: string) =>
+      request.tools.find((entry) => entry.name === name)!;
+    if (action === 'new schedule')
+      await tool('schedule.create').run({
+        action: { kind: 'message', text: 'Recurring group reminder' },
+        trigger: { kind: 'interval', at: Date.now() + 60_000, minutes: 30 },
+      });
+    else if (action === 'withdraw')
+      await tool('schedule.cancel').run({ id: withdrawId });
+  });
+  let withdrawId = '';
+  const group = { chatKind: 'group' as const };
+  const member = { ...group, userId: 'creator', mentionsBot: true };
+  await f.platform.emit(inbound('allow-withdraw', '/allow', group));
+  await f.platform.emit(inbound('create-withdraw', 'new schedule', member));
+  await until(t, () => f.platform.sent.some(({ approval }) => approval));
+  const card = f.platform.sent.find(({ approval }) => approval)!;
+  await until(t, () =>
+    Boolean(f.store.findApprovalByPrompt(chat, card.messageId)),
+  );
+  const pending = f.store.findApprovalByPrompt(chat, card.messageId)!;
+  assert.equal(pending.continuation?.kind, 'schedule');
+  if (pending.continuation?.kind === 'schedule')
+    withdrawId = pending.continuation.change.schedule.id;
+  await f.platform.emit(inbound('cancel-withdraw', 'withdraw', member));
+  await f.gateway.idle();
+  assert.equal(f.store.getApproval(pending.id)?.status, 'cancelled');
+  const closed = f.platform.feedback.find(
+    ({ messageId }) => messageId === card.messageId,
+  );
+  assert.equal(closed?.decision, 'cancelled');
+  assert.equal(closed?.decisionText, '🚫 Withdrawn');
+  assert.equal(f.store.listSchedules(chat).length, 0);
+});
+
 test('schedule cards use current grants and revocation follows the grant used to approve', async (t) => {
   const f = await fixture(t, async function* (request) {
     const action = request.context.at(-1)?.content;

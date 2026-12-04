@@ -58,6 +58,7 @@ const catalogs = {
       approve: '✅ Approved',
       deny: '❌ Denied',
       expired: '⌛ Expired',
+      cancelled: '🚫 Withdrawn',
     },
     expired: 'Expired',
     pendingReply:
@@ -134,6 +135,7 @@ const catalogs = {
       approve: '✅ 已同意',
       deny: '❌ 已拒絕',
       expired: '⌛ 已逾時',
+      cancelled: '🚫 已撤回',
     },
     outcomes: {
       denied: '這次先不處理喔，有需要的話可以調整一下再跟我說～',

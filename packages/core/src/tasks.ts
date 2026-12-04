@@ -1083,7 +1083,7 @@ export class Tasks {
       );
   }
 
-  resolveApproval(id: string, result: ApprovalAnswer) {
+  resolveApproval(id: string, result?: ApprovalAnswer) {
     const approval = this.#approvals.get(id);
     if (!approval || approval.signal.aborted) return false;
     approval.resolve(result);
