@@ -889,6 +889,27 @@ export class Scheduler {
         if (ownerReviewDestination) checkPush();
         return save(priorApprover, deliveryGrant);
       }
+      // A requester who could approve this card applies it directly, unless
+      // the agent asked for a review. Records match a card they approved.
+      if (!input.needsApproval) {
+        if (userId === ownerId) {
+          signal.throwIfAborted();
+          schedule.operatorMutation = editor
+            ? { editedBy: editor, editApprovedByOwner: true }
+            : undefined;
+          return save(ownerId);
+        }
+        if (
+          grant &&
+          !ownerOnly &&
+          !approverId &&
+          targetScope.chatId === chat.chatId &&
+          (!previous || !this.#crossChat(previous))
+        ) {
+          signal.throwIfAborted();
+          return save(userId, grant);
+        }
+      }
       if (ownerReviewDestination && !ownerId) throw unavailable();
       if (ownerReviewDestination && !reasons.includes('crossChat'))
         reasons.push('crossChat');

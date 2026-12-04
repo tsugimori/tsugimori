@@ -380,11 +380,11 @@ test('operators cannot mutate existing deliveries in another chat', async (t) =>
 
   await run('pause', {}, 'member');
   assert.equal(store.getSchedule(schedule.id)?.status, 'paused');
-  await assert.rejects(
-    async () => run('update', { ...edit, trigger: schedule.trigger }, 'owner'),
-    /The schedule could not be saved/,
-  );
-  assert.equal(changes[0]?.operatorApproval, false);
+  // The owner could approve this card, so their own edit applies directly.
+  await run('update', { ...edit, trigger: schedule.trigger }, 'owner');
+  assert.deepEqual(requests, []);
+  assert.deepEqual(changes, []);
+  assert.equal(store.getSchedule(schedule.id)?.deliveryApprovedBy, 'owner');
   await run('update', edit, 'owner');
   assert.deepEqual(store.getSchedule(schedule.id)?.target, original.target);
 });
@@ -575,24 +575,34 @@ test('members keep recurring cross-chat reminder approval for edits in the appro
   assert.deepEqual(store.getSchedule(schedule.id), agent);
 });
 
-test('an operator editing their own recurring reminder cannot reuse owner approval', async (t) => {
+test('an operator editing their own recurring reminder applies it under their own grant', async (t) => {
   const { original, requests, store, task, tools } = delegatedSchedules(t);
   assert.ok(store.createSchedule(original, 20));
-  await assert.rejects(
+  const update = (needsApproval?: boolean) =>
     tools.get('schedule.update')!.run(
       {
         id: original.id,
         action: { ...original.action, text: 'Changed reminder' },
         trigger: original.trigger,
+        ...(needsApproval && { needsApproval, reason: 'Check the wording' }),
       },
       task,
-    ),
-    /The schedule could not be saved/,
-  );
+    );
+  // An agent-requested review still needs a card, and the owner decides it.
+  await assert.rejects(update(true), /The schedule could not be saved/);
   assert.equal(requests.length, 1);
-  assert.equal(requests[0]?.reuseGrant, false);
-  assert.equal(requests[0]?.content, 'Changed reminder');
+  assert.equal(requests[0]?.approverId, undefined);
   assert.deepEqual(store.getSchedule(original.id), original);
+  await update();
+  assert.equal(requests.length, 1);
+  const saved = store.getSchedule(original.id);
+  assert.deepEqual(saved?.action, {
+    ...original.action,
+    text: 'Changed reminder',
+  });
+  assert.equal(saved?.deliveryApprovedBy, 'operator');
+  assert.equal(saved?.operatorDeliveryApproval, 'approved');
+  assert.equal(saved?.operatorMutation?.deliveryGrant, 'local');
 });
 
 test('operator schedule listing redacts destinations outside the current chat', async (t) => {
@@ -1028,7 +1038,7 @@ test('one-time group delivery checks native IDs, user links, and usernames indep
     logError: (event) => assert.fail(event),
     model: () => 'test',
     now: () => 0,
-    owner: () => '10',
+    owner: () => 'owner',
     settings: () => ({ timezone: 'UTC' }),
     store,
   });
@@ -1064,6 +1074,17 @@ test('one-time group delivery checks native IDs, user links, and usernames indep
     task,
   );
   assert.equal(store.listSchedules(chat).length, 1);
+  // The owner's own request would come back to them, so it skips the card.
+  await create.run(
+    {
+      action: { kind: 'message', text: 'Reminder' },
+      mentions: ['20'],
+      trigger: { kind: 'once', at: 60_000 },
+    },
+    { ...task, principal: { ...principal, userId: 'owner' } },
+  );
+  assert.equal(reasons.length, 3);
+  assert.equal(store.listSchedules(chat).length, 2);
 });
 
 test('schedule summaries and short references use the current chat, locale, and permissions', async (t) => {
@@ -1139,7 +1160,7 @@ test('schedule summaries and short references use the current chat, locale, and 
     logError: (event) => assert.fail(event),
     model: () => 'test',
     now: () => now,
-    owner: () => '10',
+    owner: () => 'owner',
     settings: () => ({ locale, timezone: 'Asia/Taipei' }),
     store,
   });

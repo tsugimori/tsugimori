@@ -16223,7 +16223,7 @@ test('operator status counts pending approvals by task origin instead of prompt 
 });
 
 test(
-  'operator edits require fresh schedule approval and run with the editor’s member trust',
+  'operator edits apply under their grant or owner review and run with the editor’s member trust',
   { timeout: 5_000 },
   async (t) => {
     t.mock.timers.enable({ apis: ['setInterval'] });
@@ -16242,9 +16242,9 @@ test(
         assert.equal(request.resumeSessionId, undefined);
         yield { type: 'sessionId', sessionId: 'scheduled-session' };
         yield { type: 'text.final', text: 'Scheduled reply' };
-      } else if (message.content.startsWith('edit ')) {
+      } else if (/^(edit|review) /.test(message.content)) {
         yield { type: 'sessionId', sessionId: 'chat-session' };
-        const id = message.content.slice('edit '.length);
+        const [command, id] = message.content.split(' ');
         await request.tools
           .find(({ name }) => name === 'schedule.update')!
           .run({
@@ -16255,6 +16255,10 @@ test(
               model: 'first',
             },
             trigger,
+            ...(command === 'review' && {
+              needsApproval: true,
+              reason: 'Check the new prompt',
+            }),
           });
       }
     });
@@ -16284,25 +16288,30 @@ test(
     };
     const second = { ...original, id: '00000200-0000-4000-8000-000000000000' };
     const cards = () => f.platform.sent.filter(({ approval }) => approval);
+    // Alice's plain edit applies under her grant; an edit the agent flags for
+    // review waits for the owner.
     for (const [index, existing] of [original, second].entries()) {
       assert.ok(f.store.createSchedule(existing, 20));
       await f.platform.emit(
-        inbound(`edit-${index}`, `edit ${existing.id}`, {
-          ...group,
-          userId: 'alice',
-          mentionsBot: true,
-        }),
+        inbound(
+          `edit-${index}`,
+          `${index === 0 ? 'edit' : 'review'} ${existing.id}`,
+          { ...group, userId: 'alice', mentionsBot: true },
+        ),
       );
-      await until(t, () => cards().length === index + 1);
-      assert.deepEqual(f.store.getSchedule(existing.id), existing);
-      const card = cards().at(-1)!;
-      await f.platform.emit({
-        type: 'callback',
-        chatId: card.chatId,
-        messageId: card.messageId,
-        callbackId: card.buttons![0]!.id,
-        userId: index === 0 ? 'alice' : 'owner',
-      });
+      if (index === 0) assert.equal(cards().length, 0);
+      else {
+        await until(t, () => cards().length === 1);
+        assert.deepEqual(f.store.getSchedule(existing.id), existing);
+        const card = cards().at(-1)!;
+        await f.platform.emit({
+          type: 'callback',
+          chatId: card.chatId,
+          messageId: card.messageId,
+          callbackId: card.buttons![0]!.id,
+          userId: 'owner',
+        });
+      }
       await f.gateway.idle();
       const edited = f.store.getSchedule(existing.id)!;
       assert.deepEqual(edited.action, {
