@@ -11,7 +11,6 @@ import type {
   PlatformCapabilities,
   PluginDefinition,
   SetupDependencies,
-  TunnelProvider,
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
@@ -138,6 +137,7 @@ export async function fixture(
     downloadAttachment?: PlatformAdapter['downloadAttachment'];
     durable?: boolean;
     imageLimits?: ImageLimits;
+    ingress?: Config['ingress'];
     isolatedRuntime?: boolean;
     listModels?: AgentConnector['listModels'];
     locale?: 'en' | 'zh-TW';
@@ -151,7 +151,7 @@ export async function fixture(
       capability?: PlatformCapabilities['presence'];
       set: NonNullable<PlatformAdapter['setPresence']>;
     };
-    previews?: { named?: TunnelProvider; quick: TunnelProvider };
+    preview?: Config['preview'];
     reactions?: true | PlatformAdapter['setApprovalReaction'];
     setup?: SetupDependencies;
     stickers?: Config['stickers'];
@@ -252,13 +252,14 @@ export async function fixture(
     registry,
     trace,
     setup: options.setup,
-    previews: options.previews,
     webImageNetwork: options.webImageNetwork,
     log: (entry) => logs.push(entry),
   });
   const { context: contextSettings } = options;
   const {
     locale,
+    ingress,
+    preview,
     pluginOptions,
     web: fixtureWeb,
     agentOptions,
@@ -309,6 +310,8 @@ export async function fixture(
         defaultAgent: 'test',
         context: options.context ?? contextSettings,
         exec,
+        ingress,
+        preview,
         locale,
         notifications: { startup: false },
         plugins: options.plugins ?? pluginOptions,

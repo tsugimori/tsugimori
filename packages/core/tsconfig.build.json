@@ -27,6 +27,9 @@
     },
     {
       "path": "../launcher/tsconfig.build.json"
+    },
+    {
+      "path": "../ingress/tsconfig.build.json"
     }
   ]
 }

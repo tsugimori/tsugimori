@@ -277,7 +277,7 @@ test(
         '隱私：無痕模式已關閉',
         '',
         '🖥 系統',
-        'Webhook：未設定',
+        '入口 · Webhook 探測：未設定',
         'test、Claude Agent SDK 運作中',
         '沙箱已停用 · 環境檢查正常',
       ].join('\n'),

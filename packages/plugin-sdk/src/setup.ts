@@ -7,7 +7,7 @@ import type {
   PluginInstanceConfig,
   RunResult,
 } from './index.ts';
-import type { WebhookConfig } from './webhooks.ts';
+import type { IngressConfig } from './ingress.ts';
 
 import { pathWithin } from './workspace.ts';
 
@@ -50,12 +50,12 @@ export interface CheckContext extends PluginFactoryContext {
   configuredPlatforms?: readonly Readonly<PlatformInstanceConfig>[];
   entry: Readonly<PluginInstanceConfig>;
   fetch: typeof globalThis.fetch;
+  ingress?: Readonly<IngressConfig>;
   platform: NodeJS.Platform;
   runCommand: CommandRunner;
   runtimeDir: string;
   /** Startup checks can leave network probes to the adapter's start method. */
   startup?: boolean;
-  webhooks?: Readonly<WebhookConfig>;
 }
 
 export interface CheckItem {
@@ -67,14 +67,14 @@ export interface CheckItem {
   login?: 'signed-in' | 'required';
   /** A failure hides the plugin's tools and task services until a recheck passes. */
   startup?: true;
-  status: 'ok' | 'warn' | 'fail';
+  status: 'ok' | 'warn' | 'fail' | 'info';
   title: string;
 }
 
 export interface SetupPatch {
   entry?: Partial<PluginInstanceConfig> & Record<string, unknown>;
+  ingress?: Partial<IngressConfig>;
   ownerId?: string;
-  webhooks?: Partial<WebhookConfig>;
 }
 
 export interface PromptChoice {

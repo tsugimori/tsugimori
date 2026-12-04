@@ -5,13 +5,13 @@ import type {
   ChoiceUpdate,
   ContextBlock,
   InboundMessage,
+  IngressProvider,
   OutboundMessage,
   PluginDefinition,
   SandboxCapabilities,
   SandboxRun,
   SandboxSpec,
   ToolDefinition,
-  TunnelProvider,
 } from '@tsugimori/plugin-sdk';
 import type { ScheduleRecord, TraceSpan } from '@tsugimori/storage';
 
@@ -39,6 +39,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -3479,7 +3480,7 @@ test('/help formats the commands available to the sender without buttons', async
   const ownerHelp = await help('owner-help', group);
   assert.match(ownerHelp, /^\/deny · 將這個對話移出允許清單$/m);
   assert.match(ownerHelp, /^\/sandbox · 查看此聊天室的沙箱與待核准的請求$/m);
-  assert.match(ownerHelp, /^\/webhook · /m);
+  assert.match(ownerHelp, /^\/ingress · /m);
   assert.match(
     ownerHelp,
     /^\/parallel · 查看或設定這個聊天室同時處理幾個任務$/m,
@@ -9652,29 +9653,42 @@ test(
   'preview selection uses the platform owner and requires a port from that chat execution',
   { timeout: 5000 },
   async (t) => {
-    let next = 0;
-    const opened: { id: string; provider: string; ttlMs: number }[] = [];
+    const opened: { audience: string; name: string }[] = [];
     const closed: string[] = [];
     const referenceDirectories: (string | undefined)[] = [];
-    function provider(id: string): TunnelProvider {
-      return {
-        id,
-        async open({ ttlMs }) {
-          const preview = {
-            id: `preview-${++next}`,
-            provider: id,
-            expiresAt: new Date(Date.now() + ttlMs),
-            url: `https://${id}.example.test/?token=credential`,
-          };
-          opened.push({ id: preview.id, provider: id, ttlMs });
-          return preview;
-        },
-        async reconcile() {},
-        async close(previewId) {
-          closed.push(previewId);
-        },
-      };
-    }
+    const provider: IngressProvider = {
+      id: 'cloudflare',
+      audiences: () => ['link', 'restricted'],
+      async start() {},
+      async stop() {},
+      async checks() {
+        return [];
+      },
+      setupSteps: [],
+      async verify() {
+        return { email: 'owner@example.test' };
+      },
+      async openLink({ name, audience }) {
+        opened.push({ name, audience });
+        return { url: 'https://quick.example.test' };
+      },
+      async ensure({ name, audience, hostname }) {
+        opened.push({ name, audience });
+        return { url: 'https://' + hostname };
+      },
+      async closeLink({ name }) {
+        closed.push(name);
+      },
+      async remove({ name }) {
+        closed.push(name);
+      },
+    };
+    const reservation = createServer();
+    await new Promise<void>((resolve) =>
+      reservation.listen(0, '127.0.0.1', resolve),
+    );
+    const ingressPort = (reservation.address() as { port: number }).port;
+    await new Promise<void>((resolve) => reservation.close(() => resolve()));
     const controller = new AbortController();
     const services = new WeakMap<object, Set<number>>();
     const plugin: PluginDefinition = {
@@ -9736,8 +9750,17 @@ test(
       },
       true,
       {
-        plugins: [plugin],
-        previews: { quick: provider('quick'), named: provider('named') },
+        plugins: [
+          plugin,
+          { name: 'fixture-ingress', ingressProviders: [provider] },
+        ],
+        ingress: {
+          provider: 'cloudflare',
+          listen: '127.0.0.1:' + ingressPort,
+          owner: { email: 'owner@example.test' },
+          cloudflare: { previewDomain: 'example.test' },
+        },
+        preview: {},
       },
     );
     await f.platform.emit(inbound('allow', '/allow'));
@@ -9755,35 +9778,43 @@ test(
       join(dirname(f.path), 'references'),
     ]);
     assert.deepEqual(
-      opened.map(({ provider, ttlMs }) => [provider, ttlMs]),
-      [
-        ['quick', 3600000],
-        ['named', 3600000],
-      ],
+      opened.map(({ audience }) => audience),
+      ['link', 'restricted'],
     );
+    const ids = opened.map(({ name }) => name.slice('preview.'.length));
     assert.ok(
-      f.store.listPreviews().every(({ url }) => !url.includes('token')),
+      f.store
+        .listPreviews()
+        .every(
+          ({ url, expiresAt, createdAt }) =>
+            !url.includes('token') &&
+            expiresAt - createdAt <= 3600000 &&
+            expiresAt - createdAt >= 3599000,
+        ),
     );
     await f.platform.emit(inbound('owner-preview-close', '/preview', group));
     const menu = f.platform.sent.at(-1);
     assert.ok(menu?.buttons?.length);
-    assert.deepEqual(menu.buttons.map(({ label }) => label).sort(), [
-      'preview-1',
-      'preview-2',
-    ]);
+    assert.deepEqual(
+      menu.buttons.map(({ label }) => label).sort(),
+      [...ids].sort(),
+    );
     await f.platform.emit({
       type: 'callback',
       chatId: chat.chatId,
       messageId: menu.messageId,
-      callbackId: menu.buttons.find(({ label }) => label === 'preview-1')!.id,
+      callbackId: menu.buttons.find(({ label }) => label === ids[0])!.id,
       queryId: 'close-preview',
       userId: 'owner',
     });
     assert.equal(f.platform.feedback.at(-1)?.decisionText, 'Preview closed.');
-    assert.deepEqual(closed, ['preview-1']);
+    assert.deepEqual(closed, [opened[0]!.name]);
     controller.abort();
     await until(t, () => f.store.listPreviews().length === 0);
-    assert.deepEqual(closed, ['preview-1', 'preview-2']);
+    assert.deepEqual(
+      closed,
+      opened.map(({ name }) => name),
+    );
   },
 );
 
@@ -14101,8 +14132,8 @@ test('wildcard operator confirmation lists the expanded grant and cancellation l
   assert.deepEqual(prompt.text.split('\n').slice(1), [
     'Target: Alice Example (alice)',
     'Scope: This chat',
-    'Items: /compact, /fast, /memory, /model, /parallel, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /sandbox, /webhook, approvals, memory, sandbox, schedules',
-    'Requires confirmation: /add, /cancel, /login, /preview, /previews, /sandbox, /webhook',
+    'Items: /compact, /fast, /memory, /model, /parallel, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /sandbox, approvals, memory, sandbox, schedules',
+    'Requires confirmation: /add, /cancel, /login, /preview, /previews, /sandbox',
   ]);
   assert.deepEqual(
     prompt.buttons?.map(({ label }) => label),
@@ -14398,8 +14429,8 @@ for (const locale of ['en', 'zh-TW'] as const) {
       ['/login', ['/login'], ['/login <id>']],
       ['/preview unknown', ['/preview close'], ['/preview close <id>']],
       [
-        '/webhook unknown',
-        ['/webhook', '/webhook setup', '/webhook check'],
+        '/ingress unknown',
+        ['/ingress', '/ingress setup', '/ingress check'],
         [],
       ],
       ['/pair new', ['/pair new'], ['/pair new <adapterId>']],

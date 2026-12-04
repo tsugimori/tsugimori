@@ -3,13 +3,13 @@ import type {
   AdminAgentRun,
   AdminChat,
   AdminEvent,
+  AdminOverview,
   AdminPlatform,
   AdminReader,
   AdminTask,
   AdminToolCall,
   ChatRef,
   TaskEvent,
-  WebhookStatus,
 } from '@tsugimori/plugin-sdk';
 import type {
   ChatRecord,
@@ -40,12 +40,12 @@ interface Dependencies {
   };
   config(): Config;
   globalMemory(): Promise<readonly string[]>;
+  ingress(): AdminOverview['ingress'];
   platforms(): readonly AdminPlatform[];
   redact?(text: string): string;
   reloadListeners: Set<(event: AdminEvent) => void>;
   route: Tasks['route'];
   store: Store;
-  webhook(): WebhookStatus;
   workspace: string;
 }
 
@@ -268,7 +268,7 @@ export function adminReader({
   reloadListeners,
   platforms,
   redact,
-  webhook,
+  ingress,
   route,
   store,
   workspace,
@@ -445,7 +445,7 @@ export function adminReader({
             chatDetails(chat, now, currentRoute),
           ),
         platforms: platforms(),
-        webhook: webhook(),
+        ingress: ingress(),
         records: {
           ...store.recordUsage(),
           maxBytes: config().records?.maxBytes ?? defaultRecordsMaxBytes,

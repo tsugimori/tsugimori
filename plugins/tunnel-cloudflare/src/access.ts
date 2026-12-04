@@ -1,6 +1,10 @@
-import type { AccessRole, VerifyAccess } from '@tsugimori/plugin-sdk';
+import type { VerifiedIdentity } from '@tsugimori/plugin-sdk';
 import type { KeyObject } from 'node:crypto';
 
+import {
+  ingressEmailPattern,
+  serviceTokenPattern,
+} from '@tsugimori/plugin-sdk';
 import { createPublicKey, verify } from 'node:crypto';
 
 const maxAge = 300_000;
@@ -34,7 +38,7 @@ function decode(encoded: string | undefined) {
 export function createAccessVerifier({
   fetch = globalThis.fetch,
   now = Date.now,
-}: { fetch?: typeof globalThis.fetch; now?: () => number } = {}): VerifyAccess {
+}: { fetch?: typeof globalThis.fetch; now?: () => number } = {}) {
   const cache = new Map<string, KeyCache>();
 
   async function refresh(issuer: string, entry: KeyCache) {
@@ -91,23 +95,26 @@ export function createAccessVerifier({
     if (now() - entry.fetchedAt < maxAge) return entry.keys.get(kid);
   }
 
-  return async (token, identity) => {
+  return async (
+    token: string,
+    team: string,
+    aud: string,
+  ): Promise<VerifiedIdentity | undefined> => {
     if (
       !token ||
       token.length > 16_384 ||
-      !/^[a-z0-9][a-z0-9-]{0,62}$/.test(identity.team) ||
-      !identity.aud ||
-      (!identity.ownerEmail && !identity.ownerSub)
+      !/^[a-z0-9][a-z0-9-]{0,62}$/.test(team) ||
+      !aud
     )
-      return false;
+      return;
     try {
       const parts = token.split('.');
-      if (parts.length !== 3) return false;
+      if (parts.length !== 3) return;
       const [header, body, signature] = parts;
       const headers = decode(header);
       const claims = decode(body);
       const sig = segment(signature);
-      const issuer = `https://${identity.team}.cloudflareaccess.com`;
+      const issuer = `https://${team}.cloudflareaccess.com`;
       const current = () => Math.floor(now() / 1000);
       if (
         headers?.alg !== 'RS256' ||
@@ -117,8 +124,8 @@ export function createAccessVerifier({
         claims?.iss !== issuer ||
         // Service token JWTs carry a single audience string.
         !(Array.isArray(claims.aud)
-          ? claims.aud.includes(identity.aud)
-          : claims.aud === identity.aud) ||
+          ? claims.aud.includes(aud)
+          : claims.aud === aud) ||
         typeof claims.exp !== 'number' ||
         !Number.isSafeInteger(claims.exp) ||
         claims.exp <= current() ||
@@ -127,45 +134,35 @@ export function createAccessVerifier({
             !Number.isSafeInteger(claims.nbf) ||
             claims.nbf > current()))
       )
-        return false;
-      const { email } = claims;
-      let role: AccessRole;
-      if (
-        (!identity.ownerEmail ||
-          (typeof email === 'string' &&
-            email.toLowerCase() === identity.ownerEmail.toLowerCase())) &&
-        (!identity.ownerSub || claims.sub === identity.ownerSub)
-      )
-        role = 'owner';
-      else if (
-        typeof email === 'string' &&
-        typeof claims.sub === 'string' &&
-        claims.sub !== '' &&
-        claims.common_name === undefined &&
-        identity.viewerEmails?.some(
-          (viewerEmail) => viewerEmail.toLowerCase() === email.toLowerCase(),
-        )
-      )
-        role = 'viewer';
-      // Access issues service token JWTs with the client ID in common_name
-      // and no user identity.
-      else if (
-        typeof claims.common_name === 'string' &&
-        claims.email === undefined &&
-        (claims.sub === undefined || claims.sub === '') &&
-        identity.viewerServiceTokens?.includes(claims.common_name)
-      )
-        role = 'viewer';
-      else return false;
+        return;
       const key = await keyFor(issuer, headers.kid);
-      return key &&
-        claims.exp > current() &&
-        verify('RSA-SHA256', Buffer.from(`${header}.${body}`), key, sig)
-        ? role
-        : false;
+      if (
+        !key ||
+        claims.exp <= current() ||
+        !verify('RSA-SHA256', Buffer.from(`${header}.${body}`), key, sig)
+      )
+        return;
+      const { common_name, email, sub } = claims;
+      if (typeof common_name === 'string') {
+        if (
+          serviceTokenPattern.test(common_name) &&
+          (email === undefined || email === '') &&
+          (sub === undefined || sub === '')
+        )
+          return { serviceToken: common_name };
+        return;
+      }
+      const identity = {
+        email:
+          typeof email === 'string' && ingressEmailPattern.test(email)
+            ? email
+            : undefined,
+        sub: typeof sub === 'string' && sub ? sub : undefined,
+      };
+      if (identity.email || identity.sub) return identity;
     } catch {
       // Malformed tokens and unavailable verification keys both fail closed.
-      return false;
+      return;
     }
   };
 }

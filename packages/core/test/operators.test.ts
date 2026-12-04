@@ -48,7 +48,6 @@ test('operator permissions expand wildcard exclusions within each grant and reje
       '/previews',
       '/sandbox',
       '/status',
-      '/webhook',
       'memory',
       'rules',
       'sandbox',

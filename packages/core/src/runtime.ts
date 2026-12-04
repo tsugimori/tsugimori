@@ -104,7 +104,6 @@ export class Runtime {
   #agents = new Map<string, AgentEntry>();
   #snapshot?: WorkspaceConfig;
   #namedSecrets: readonly string[] = [];
-  #previewSecrets?: Record<string, string>;
   #reports: CheckReport[] = [];
   #stopping = false;
   #transition?: Promise<void>;
@@ -120,12 +119,6 @@ export class Runtime {
 
   get credentialValues() {
     return this.#namedSecrets;
-  }
-
-  get previewCredential() {
-    const secrets = this.#previewSecrets;
-    return (name: string) =>
-      secrets && Object.hasOwn(secrets, name) ? secrets[name] : undefined;
   }
 
   get config() {
@@ -361,9 +354,7 @@ export class Runtime {
     const plugin =
       capability === 'exec'
         ? registry.forFeature('exec', config.exec?.kind ?? 'local-sandbox')
-        : capability.startsWith('preview.')
-          ? registry.forFeature('preview', 'tunnel-cloudflare')
-          : undefined;
+        : undefined;
     if (plugin && !pluginEnabled(config, plugin.name)) return true;
     return this.#reports.some(
       (item) =>
@@ -425,7 +416,7 @@ export class Runtime {
       )),
     );
     const readSecrets = async (
-      category: 'agent' | 'platform' | 'webhook' | 'preview' | 'plugin',
+      category: 'agent' | 'platform' | 'ingress' | 'plugin',
       id: string,
     ) => {
       try {
@@ -434,10 +425,9 @@ export class Runtime {
         // Plugin checks report an unreadable credential store.
       }
     };
-    const [previewSecrets, ...instanceSecrets] = await Promise.all([
-      config.preview?.named ? readSecrets('preview', 'cloudflare') : undefined,
-      config.webhooks
-        ? readSecrets('webhook', config.webhooks.provider)
+    const instanceSecrets = await Promise.all([
+      config.ingress
+        ? readSecrets('ingress', config.ingress.provider)
         : undefined,
       ...Object.keys(config.plugins ?? {}).map((id) =>
         readSecrets('plugin', id),
@@ -712,8 +702,7 @@ export class Runtime {
         await this.#stop(stop);
       }
     }
-    this.#previewSecrets = previewSecrets;
-    this.#namedSecrets = [previewSecrets, ...instanceSecrets].flatMap((entry) =>
+    this.#namedSecrets = instanceSecrets.flatMap((entry) =>
       Object.values(entry ?? {}),
     );
     this.#snapshot = current;

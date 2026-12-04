@@ -23,7 +23,8 @@
     "@tsugimori/scheduler": "workspace:*",
     "@tsugimori/storage": "workspace:*",
     "@tsugimori/trace": "workspace:*",
-    "ajv": "8.20.0"
+    "ajv": "8.20.0",
+    "@tsugimori/ingress": "workspace:*"
   },
   "devDependencies": {
     "@tsugimori/storage-sqlite": "workspace:*"

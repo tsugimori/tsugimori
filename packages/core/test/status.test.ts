@@ -36,7 +36,7 @@ const fullSnapshots = {
     'Schedules: 2 active, next 13:40 #abcdef *raw* 1234567890123456789012🙂…',
     '',
     '🖥 System',
-    'Webhook: Unconfigured',
+    'Ingress · webhook probe: Unconfigured',
     'telegram:main, Codex App Server running',
     'Sandbox enabled · checks passing',
   ],
@@ -57,7 +57,7 @@ const fullSnapshots = {
     '排程：2 項啟用，下次 13:40 #abcdef *raw* 1234567890123456789012🙂…',
     '',
     '🖥 系統',
-    'Webhook：未設定',
+    '入口 · Webhook 探測：未設定',
     'telegram:main、Codex App Server 運作中',
     '沙箱已啟用 · 環境檢查正常',
   ],
@@ -81,7 +81,7 @@ const labels = {
     'Approvals',
     'Schedules',
     'System',
-    'Webhook',
+    'Ingress · webhook probe',
   ],
   'zh-TW': [
     'tsugimori',
@@ -100,7 +100,7 @@ const labels = {
     '待核准',
     '排程',
     '系統',
-    'Webhook',
+    '入口 · Webhook 探測',
   ],
 };
 
@@ -235,7 +235,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
       zh
         ? [
             '🖥 系統',
-            'Webhook：未設定',
+            '入口 · Webhook 探測：未設定',
             'telegram:main、Codex App Server、claude · Claude Agent SDK 運作中',
             'telegram:backup 重試中（第 2 次），下次 13:40',
             'telegram:new 啟動中',
@@ -244,7 +244,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
           ]
         : [
             '🖥 System',
-            'Webhook: Unconfigured',
+            'Ingress · webhook probe: Unconfigured',
             'telegram:main, Codex App Server, claude · Claude Agent SDK running',
             'telegram:backup retrying (attempt 2), next retry 13:40',
             'telegram:new starting',
@@ -407,7 +407,7 @@ test('omits the empty chat section when running with no plugins', (t) => {
   assert.equal(
     statusCard({ ...deps, runtime, sandboxEnabled: false }, chat, target, now)
       .text,
-    '🟢 tsugimori c731004 · up 4m (started 13:29)\n\n🖥 System\nWebhook: Unconfigured\nSandbox disabled · checks passing',
+    '🟢 tsugimori c731004 · up 4m (started 13:29)\n\n🖥 System\nIngress · webhook probe: Unconfigured\nSandbox disabled · checks passing',
   );
 });
 

@@ -1,4 +1,4 @@
-import type { Config, WorkspaceConfig } from '@tsugimori/config';
+import type { Config } from '@tsugimori/config';
 import type { SetupDependencies, SetupRequest } from '@tsugimori/core';
 
 import claude from '@tsugimori/agent-claude-sdk';
@@ -28,18 +28,19 @@ import {
 import { plainSetupText, SetupError } from '@tsugimori/core';
 import sandbox from '@tsugimori/exec-local-sandbox';
 import handoffSelkies from '@tsugimori/handoff-selkies';
+import reverseProxy from '@tsugimori/ingress-reverse-proxy';
 import line from '@tsugimori/platform-line';
 import teamsPersonal from '@tsugimori/platform-teams-personal';
 import telegram from '@tsugimori/platform-telegram';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
-import tunnel, { NamedTunnel, QuickTunnel } from '@tsugimori/tunnel-cloudflare';
-import { AdminServer, createAccessVerifier } from '@tsugimori/web';
+import cloudflare from '@tsugimori/tunnel-cloudflare';
+import { AdminServer } from '@tsugimori/web';
 import ytDlp from '@tsugimori/yt-dlp';
 import { access, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { parseArgs } from 'node:util';
 
 import { formatPromptReport } from './prompt-report.ts';
 import {
@@ -71,7 +72,8 @@ export function defaultRegistry() {
     codex,
     claude,
     sandbox,
-    tunnel,
+    cloudflare(),
+    reverseProxy(),
     bitwarden,
     browserChromium(),
     handoffSelkies(),
@@ -588,15 +590,7 @@ async function startGateway(
   updates: Awaited<ReturnType<typeof connectToLauncher>>,
 ) {
   const snapshot = await loadConfig(workspace, registry);
-  const verify = createAccessVerifier();
   const config = snapshot.config.web;
-  const quick = new QuickTunnel({
-    logError: () =>
-      console.error(
-        JSON.stringify({ level: 'error', event: 'preview.quick_failed' }),
-      ),
-  });
-  const namedPreview = namedPreviewFactory(verify, deps.fetch);
   const store = await openStore(workspace, snapshot.config).catch(() => {
     throw new ConfigError(
       'Could not open the workspace SQLite database. Check its path and write permissions.',
@@ -609,36 +603,22 @@ async function startGateway(
     workspace,
     registry,
     setup: deps,
-    namedPreview,
-    previews: { quick },
     updates: updates
       ? { connection: updates, ready: () => adminReady }
       : undefined,
   });
-  const access =
-    config?.accessAud && config.accessTeam
-      ? {
-          aud: config.accessAud,
-          team: config.accessTeam,
-          ownerEmail: config.ownerEmail,
-          ownerSub: config.ownerSub,
-          viewerEmails: config.viewerEmails,
-          viewerServiceTokens: config.viewerServiceTokens,
-        }
-      : undefined;
   const admin =
     config && config.enabled !== false
       ? new AdminServer(
           {
             reader: gateway.admin,
-            verify,
+            ingress: gateway.ingress,
             logError: () =>
               console.error(
                 JSON.stringify({ level: 'error', event: 'web.request_failed' }),
               ),
           },
           {
-            access,
             allowLocalWithoutAccess: config.allowLocalWithoutAccess,
             listen: config.listen,
           },
@@ -661,63 +641,6 @@ async function startGateway(
       store.close();
     }
   }
-}
-
-function namedPreviewFactory(
-  verify: ReturnType<typeof createAccessVerifier>,
-  fetch?: typeof globalThis.fetch,
-) {
-  let previous: ConstructorParameters<typeof NamedTunnel>[1] | undefined;
-  let provider: NamedTunnel | undefined;
-  return (
-    snapshot?: WorkspaceConfig,
-    credential?: (name: string) => string | undefined,
-  ) => {
-    const named = snapshot?.config.preview?.named;
-    if (!named) {
-      previous = undefined;
-      provider = undefined;
-      return;
-    }
-    const config = snapshot?.config.web;
-    const tokenName = named.tokenEnv ?? 'CLOUDFLARE_API_TOKEN';
-    const token = credential?.(tokenName) ?? process.env[tokenName];
-    const team = named.accessTeam ?? config?.accessTeam;
-    const ownerEmail = named.ownerEmail ?? config?.ownerEmail;
-    const ownerSub = named.ownerSub ?? config?.ownerSub;
-    const port = Number((named.listen ?? '127.0.0.1:8788').split(':').at(-1));
-    if (
-      !token ||
-      !team ||
-      (!ownerEmail && !ownerSub) ||
-      port < 1 ||
-      port > 65535
-    )
-      return;
-    const options = {
-      domain: named.domain,
-      tunnelId: named.tunnelId,
-      zoneId: named.zoneId,
-      port,
-      token,
-      access: { aud: named.accessAud, team, ownerEmail, ownerSub },
-    };
-    if (!isDeepStrictEqual(previous, options) || !provider) {
-      previous = options;
-      provider = new NamedTunnel(
-        {
-          fetch,
-          verify,
-          logError: () =>
-            console.error(
-              JSON.stringify({ level: 'error', event: 'preview.dns_failed' }),
-            ),
-        },
-        options,
-      );
-    }
-    return provider;
-  };
 }
 
 export function reportError(error: unknown) {

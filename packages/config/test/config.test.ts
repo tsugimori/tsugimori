@@ -1,3 +1,4 @@
+import { credentialStore, namedCredentialStore } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -70,65 +71,51 @@ test('preserves per-agent compaction thresholds and rejects invalid counts', () 
     assert.throws(() => compactAt(invalid), /\/agents\/0\/compactAt/);
 });
 
-test('validates public webhook base URLs and maps legacy configurations to manual', () => {
-  const workspace = (publicBaseUrl: unknown) =>
-    parseConfig(JSON.stringify({ webhooks: { publicBaseUrl } }));
-  const config = workspace('https://webhooks.example.com');
-  assert.equal(config.webhooks?.publicBaseUrl, 'https://webhooks.example.com');
-  assert.equal(config.webhooks?.provider, 'manual');
+test('validates ingress loopback addresses, hostnames and allow entries', () => {
+  const config = parseConfig(
+    JSON.stringify({
+      ingress: {
+        provider: 'reverse-proxy',
+        webhookListen: '[::1]:8989',
+        endpoints: {
+          web: {
+            hostname: 'WEB.example.test',
+            allow: ['owner', 'Viewer@example.test', 'viewer@example.test'],
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(webhookListen(config), '[::1]:8989');
+  assert.deepEqual(config.ingress?.endpoints?.web, {
+    hostname: 'web.example.test',
+    allow: ['owner', 'viewer@example.test'],
+  });
+  for (const allow of [['alias'], ['a.access'], Array(33).fill('owner')])
+    assert.throws(
+      () =>
+        parseConfig(
+          JSON.stringify({
+            ingress: {
+              provider: 'reverse-proxy',
+              endpoints: { web: { allow } },
+            },
+          }),
+        ),
+      ConfigError,
+    );
+  for (const listen of ['0.0.0.0:8788', '127.0.0.1:65536'])
+    assert.throws(
+      () =>
+        parseConfig(
+          JSON.stringify({ ingress: { provider: 'cloudflare', listen } }),
+        ),
+      ConfigError,
+    );
   assert.throws(
     () => parseConfig('{"webhooks":{"provider":"manual"}}'),
-    /required/,
+    ConfigError,
   );
-  assert.throws(
-    () => parseConfig('{"webhooks":{"listen":"127.0.0.1:8789"}}'),
-    /required/,
-  );
-  assert.throws(
-    () =>
-      parseConfig(
-        '{"webhooks":{"provider":"cloudflare","listen":"127.0.0.1:65536"}}',
-      ),
-    /webhooks\/listen/,
-  );
-  for (const value of [
-    null,
-    'http://example.com',
-    'https:///prefix',
-    'https://example.com:99999',
-    'https://name@example.com',
-    'https://example.com/path?',
-    'https://example.com/path#',
-    'https://%00/path',
-  ]) {
-    assert.throws(() => workspace(value), /\/webhooks\/publicBaseUrl/);
-  }
-});
-
-test('warns about legacy LINE settings and adopts the first valid nondefault listener', () => {
-  const platforms = [
-    { kind: 'line', id: 'main', listen: '0.0.0.0:42', publicUrl: false },
-    { kind: 'line', id: 'team', listen: '[::1]:9876', publicUrl: 'invalid' },
-  ];
-  const kinds = { ...noPluginKinds, platformKinds: new Set(['line']) };
-  const warnings: string[] = [];
-  const load = (webhooks?: object) =>
-    parseConfig(JSON.stringify({ platforms, webhooks }), kinds, (warning) =>
-      warnings.push(warning),
-    );
-  assert.equal(webhookListen(load()), '[::1]:9876');
-  assert.deepEqual(warnings, [
-    'platforms/0/listen is ignored; use webhooks.listen',
-    'platforms/0/publicUrl is ignored; use webhooks.publicBaseUrl',
-    'platforms/1/listen is used as webhooks.listen for this release; move it to webhooks.listen',
-    'platforms/1/publicUrl is ignored; use webhooks.publicBaseUrl',
-  ]);
-  warnings.length = 0;
-  assert.equal(
-    webhookListen(load({ provider: 'cloudflare', listen: '127.0.0.1:12345' })),
-    '127.0.0.1:12345',
-  );
-  assert.ok(warnings.every((message) => message.includes('is ignored')));
 });
 
 test('validates and preserves optional per-agent service tiers', () => {
@@ -312,7 +299,7 @@ test('migrates the legacy browser block to an enabled plugin entry once', async 
   assert.equal(await readFile(path, 'utf8'), migrated);
 });
 
-test('moves the control URL to the enabled Selkies plugin exactly once', async (t) => {
+test('moves the legacy control URL to ingress and enables the Selkies plugin exactly once', async (t) => {
   const workspace = await mkdtemp(
     join(tmpdir(), 'tsugimori-handoff-migration-'),
   );
@@ -323,6 +310,7 @@ test('moves the control URL to the enabled Selkies plugin exactly once', async (
     pluginConfigSchemas: new Map([
       ['browser-chromium', true],
       ['handoff-selkies', true],
+      ['ingress-reverse-proxy', true],
     ]),
   };
   const controlUrl = 'https://control.example.test';
@@ -345,11 +333,15 @@ test('moves the control URL to the enabled Selkies plugin exactly once', async (
     );
     const { config } = await loadConfig(workspace, kinds);
     const migrated = await readFile(path, 'utf8');
+    assert.equal(
+      config.ingress?.endpoints?.['handoff.control']?.hostname,
+      'control.example.test',
+    );
     assert.deepEqual(JSON.parse(migrated).plugins, {
       'browser-chromium': browser,
+      'ingress-reverse-proxy': { enabled: true },
       'handoff-selkies': {
         ...existing,
-        controlUrl,
         display: browser.display,
         enabled: true,
       },
@@ -357,4 +349,142 @@ test('moves the control URL to the enabled Selkies plugin exactly once', async (
     assert.deepEqual((await loadConfig(workspace, kinds)).config, config);
     assert.equal(await readFile(path, 'utf8'), migrated);
   }
+});
+
+test('migrates Cloudflare ingress, named previews and web ownership only once', async (t) => {
+  const workspace = await mkdtemp(
+    join(tmpdir(), 'tsugimori-ingress-migration-'),
+  );
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const path = join(workspace, 'tsugimori.json');
+  const client = 'a'.repeat(32) + '.access';
+  const settings = {
+    accountId: 'a'.repeat(32),
+    zoneId: 'b'.repeat(32),
+    tunnelId: '12345678-1234-1234-1234-123456789012',
+  };
+  await writeFile(
+    path,
+    JSON.stringify({
+      webhooks: {
+        provider: 'cloudflare',
+        listen: '127.0.0.1:8989',
+        cloudflare: {
+          ...settings,
+          hostname: 'hooks.example.test',
+        },
+      },
+      preview: {
+        maxTtlMinutes: 12,
+        named: {
+          zoneId: settings.zoneId,
+          tunnelId: settings.tunnelId,
+          domain: 'preview.example.test',
+          listen: '[::1]:8988',
+          accessAud: 'old-audience',
+          accessTeam: 'test-team',
+          ownerEmail: 'old@example.test',
+          ownerSub: 'old-sub',
+          tokenEnv: 'PREVIEW_FAKE_TOKEN',
+        },
+      },
+      plugins: {
+        web: {
+          listen: '127.0.0.1:8987',
+          ownerEmail: 'owner@example.test',
+          ownerSub: 'web-sub',
+          viewerEmails: ['guest@example.test'],
+          viewerServiceTokens: [client],
+        },
+      },
+    }),
+  );
+  const { config, warnings } = await loadConfig(workspace, noPluginKinds);
+  assert.deepEqual(config.ingress, {
+    provider: 'cloudflare',
+    listen: '[::1]:8988',
+    webhookListen: '127.0.0.1:8989',
+    owner: { email: 'owner@example.test', sub: 'web-sub' },
+    endpoints: {
+      webhooks: { hostname: 'hooks.example.test' },
+      web: { allow: ['owner', 'guest@example.test', client] },
+    },
+    cloudflare: {
+      ...settings,
+      tokenEnv: 'CLOUDFLARE_API_TOKEN',
+      accessTeam: 'test-team',
+      previewDomain: 'preview.example.test',
+    },
+  });
+  assert.equal(config.web?.listen, '127.0.0.1:8987');
+  assert.deepEqual(config.preview, { maxTtlMinutes: 12 });
+  assert.equal(warnings?.length, 1);
+  assert.match(warnings![0]!, /Kept the web values/);
+  assert.doesNotMatch(warnings![0]!, /owner@example|old-sub|web-sub/);
+  const migrated = await readFile(path, 'utf8');
+  assert.deepEqual((await loadConfig(workspace, noPluginKinds)).config, config);
+  assert.equal(await readFile(path, 'utf8'), migrated);
+});
+
+test('migrates manual ingress and consolidates the Cloudflare credential files', async (t) => {
+  const workspace = await mkdtemp(
+    join(tmpdir(), 'tsugimori-ingress-credentials-'),
+  );
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const path = join(workspace, 'tsugimori.json');
+  await writeFile(
+    path,
+    JSON.stringify({
+      webhooks: {
+        provider: 'manual',
+        listen: '[::1]:9789',
+        publicBaseUrl: 'https://hooks.example.test/legacy',
+      },
+    }),
+  );
+  const makeLegacy = (kind: string) =>
+    credentialStore(
+      workspace,
+      join(workspace, 'data', kind, 'cloudflare', 'home'),
+      {
+        filename: 'credentials.json',
+        validate: (value: unknown) => value as Record<string, string>,
+      },
+    );
+  await makeLegacy('webhooks').save({ TOKEN: 'fake-webhook' });
+  await makeLegacy('previews').save({
+    TOKEN: 'fake-preview',
+    OTHER: 'fake-other',
+  });
+  const kinds = {
+    ...noPluginKinds,
+    pluginConfigSchemas: new Map([['ingress-reverse-proxy', true]]),
+  };
+  const { config, warnings } = await loadConfig(workspace, kinds);
+  assert.deepEqual(config.ingress, {
+    provider: 'reverse-proxy',
+    webhookListen: '[::1]:9789',
+    owner: {},
+    endpoints: { webhooks: { hostname: 'hooks.example.test' } },
+  });
+  assert.deepEqual(config.plugins?.['ingress-reverse-proxy'], {
+    enabled: true,
+  });
+  assert.match(warnings?.join(' ') ?? '', /Kept the webhook credential/);
+  assert.doesNotMatch(warnings?.join(' ') ?? '', /fake-/);
+  const store = namedCredentialStore(workspace, 'ingress', 'cloudflare');
+  const migrated = await store.readVersion();
+  assert.deepEqual(migrated?.value, {
+    TOKEN: 'fake-webhook',
+    OTHER: 'fake-other',
+  });
+  for (const kind of ['webhooks', 'previews'])
+    await assert.rejects(
+      readFile(
+        join(workspace, 'data', kind, 'cloudflare', 'home', 'credentials.json'),
+      ),
+      { code: 'ENOENT' },
+    );
+  assert.deepEqual((await loadConfig(workspace, kinds)).warnings, []);
+  assert.equal((await store.readVersion())?.version, migrated?.version);
 });

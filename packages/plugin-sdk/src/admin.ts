@@ -5,26 +5,9 @@ import type {
   ResourcePattern,
   ResourceRef,
 } from './index.ts';
+import type { PublicationStatus } from './ingress.ts';
+import type { CheckItem } from './setup.ts';
 import type { WebhookStatus } from './webhooks.ts';
-
-export interface AccessIdentity {
-  aud: string;
-  ownerEmail?: string;
-  ownerSub?: string;
-  team: string;
-  /** Access user email addresses granted read-only viewer access. */
-  viewerEmails?: readonly string[];
-  /** Access service token client IDs granted read-only viewer access. */
-  viewerServiceTokens?: readonly string[];
-}
-
-/** `owner` matches the configured owner. `viewer` matches a listed user or service token. */
-export type AccessRole = 'owner' | 'viewer';
-
-export type VerifyAccess = (
-  jwt: string | undefined,
-  identity: AccessIdentity,
-) => Promise<AccessRole | false>;
 
 export type ToolCallStatus = 'ok' | 'error' | 'denied' | 'pending-approval';
 
@@ -436,6 +419,11 @@ export interface AdminPlatform {
 
 export interface AdminOverview {
   chats: readonly AdminChat[];
+  ingress: {
+    checks?: readonly CheckItem[];
+    probe: WebhookStatus;
+    publications: readonly PublicationStatus[];
+  };
   platforms?: readonly AdminPlatform[];
   records: { bytes: number; maxBytes: number; oldestFullTaskAt?: number };
   totals: {
@@ -444,7 +432,6 @@ export interface AdminOverview {
     pendingApprovals: number;
     tasksToday: number;
   };
-  webhook: WebhookStatus;
 }
 
 export interface AdminSchedules {

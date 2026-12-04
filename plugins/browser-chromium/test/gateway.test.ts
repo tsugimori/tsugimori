@@ -187,7 +187,11 @@ test('gateway read-only and web reader metadata matches the previous tool lists'
     ...agentTools,
     webActTool(persistent, async () => assert.fail()),
     webHandoffTool({
-      controlUrl: () => 'https://browser.example.test',
+      available: () => true,
+      begin: async () => ({
+        url: 'https://browser.example.test',
+        async end() {},
+      }),
       locale: () => 'en',
       notify: async () => {},
       persistent,

@@ -3,7 +3,13 @@ import type { AdminWorkspace } from '@tsugimori/plugin-sdk';
 export type Locale = AdminWorkspace['locale'];
 
 const en = {
-  webhook: 'Webhook',
+  webhook: 'Ingress · webhook probe',
+  ingressState: {
+    unconfigured: 'Unconfigured',
+    ready: 'Ready',
+    published: 'Published',
+    failed: 'Failed',
+  },
   webhookState: {
     ok: 'OK',
     checking: 'Checking',
@@ -193,7 +199,13 @@ const en = {
 };
 
 const zh: typeof en = {
-  webhook: 'Webhook',
+  webhook: '入口 · Webhook 探測',
+  ingressState: {
+    unconfigured: '未設定',
+    ready: '就緒',
+    published: '已發布',
+    failed: '失敗',
+  },
   webhookState: {
     ok: '正常',
     checking: '檢查中',

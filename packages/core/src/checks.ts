@@ -6,11 +6,13 @@ import type {
   PluginInstanceConfig,
   SetupDependencies,
   WebhookIngress,
-  WebhookStatus,
 } from '@tsugimori/plugin-sdk';
 
 import { webhookListen } from '@tsugimori/config';
-import { namedCredentialStore } from '@tsugimori/plugin-sdk';
+import {
+  defaultIngressListen,
+  namedCredentialStore,
+} from '@tsugimori/plugin-sdk';
 import { constants } from 'node:fs';
 import { access, lstat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -23,8 +25,7 @@ import {
   pluginEnabled,
   pluginRuntimeDir,
 } from './registry.ts';
-import { systemMessages } from './system-messages.ts';
-import { webhookCheckItem, Webhooks } from './webhooks.ts';
+import { Webhooks } from './webhooks.ts';
 
 export interface CheckReport extends CheckItem {
   target: string;
@@ -60,13 +61,13 @@ export class EnvironmentChecks {
       runCommand: this.#deps.runCommand ?? runCommand,
       runtimeDir: pluginRuntimeDir(this.#workspace, pluginName),
       webhookIngress: this.#webhooks,
-      webhooks: config?.webhooks,
+      ingress: config?.ingress,
     };
   }
 
   async instance(
     entry: PluginInstanceConfig,
-    category: 'agent' | 'platform' | 'webhook' | 'preview' | 'plugin',
+    category: 'agent' | 'platform' | 'ingress' | 'plugin',
     config?: Config,
     id = entry.id,
     pluginName = entry.kind,
@@ -222,7 +223,6 @@ export class EnvironmentChecks {
     const { config } = snapshot;
     const exec = config.exec?.kind ?? 'local-sandbox';
     const sandbox = registry.forFeature('exec', exec);
-    const preview = registry.forFeature('preview', 'tunnel-cloudflare');
     const checks: Promise<CheckReport[]>[] = [];
     if (sandbox && config.exec && pluginEnabled(config, sandbox.name))
       checks.push(
@@ -231,22 +231,6 @@ export class EnvironmentChecks {
           this.context({ id: exec, kind: exec }),
           `exec/${exec}`,
           'exec',
-        ),
-      );
-    if (preview && config.preview && pluginEnabled(config, preview.name))
-      checks.push(
-        this.plugin(
-          preview,
-          this.instance(
-            {
-              id: 'cloudflare',
-              kind: 'cloudflare',
-              options: { named: config.preview.named, web: config.web },
-            },
-            'preview',
-          ),
-          'preview/cloudflare',
-          'preview.quick',
         ),
       );
     for (const plugin of registry.enabled(config)) {
@@ -276,33 +260,19 @@ export class EnvironmentChecks {
   async all(snapshot: WorkspaceConfig, registry: PluginRegistry) {
     const items = await this.core(snapshot);
     items.push(...(await this.features(snapshot, registry)));
-    const { locale } = snapshot.config;
-    const ingress = new Webhooks({
-      ...this.#deps,
-      registry,
-      workspace: this.#workspace,
-    });
-    let status: WebhookStatus;
-    try {
-      await ingress.configure(snapshot);
-      status = this.#webhooks?.status() ?? (await ingress.check());
-      if (!this.#webhooks && status.reasonCode === 'listen_in_use') {
-        status = {
-          ...status,
-          state: 'checking',
-          reason: systemMessages(locale).webhook.occupied,
-        };
-      }
-      items.push(
-        { ...webhookCheckItem(status), target: 'core' },
-        ...(await ingress.providerChecks(snapshot)).map((item) => ({
-          ...item,
-          target: 'webhook',
-        })),
-      );
-    } finally {
-      await ingress.stop();
-    }
+    const live =
+      this.#webhooks instanceof Webhooks ? this.#webhooks : undefined;
+    const ingress =
+      live ??
+      new Webhooks({ ...this.#deps, registry, workspace: this.#workspace });
+    if (!live) await ingress.inspect(snapshot);
+    const status = this.#webhooks?.status() ?? ingress.status();
+    items.push(
+      ...(await ingress.ingressChecks()).map((item) => ({
+        ...item,
+        target: 'ingress',
+      })),
+    );
     for (const [category, entries] of [
       ['agent', snapshot.config.agents],
       ['platform', snapshot.config.platforms],
@@ -350,14 +320,15 @@ export function listenerConflicts(config: Config): CheckReport[] {
   }
 
   if (config.web?.enabled !== false) add('web.listen', config.web?.listen);
-  add('preview.named.listen', config.preview?.named?.listen);
+  if (config.ingress)
+    add('ingress.listen', config.ingress.listen ?? defaultIngressListen);
   if (
-    config.webhooks ||
+    config.ingress?.endpoints?.webhooks?.hostname ||
     config.platforms.some(
       (entry) => entry.kind === 'line' && entry.enabled !== false,
     )
   )
-    add('webhooks.listen', webhookListen(config));
+    add('ingress.webhookListen', webhookListen(config));
 
   return [...listeners]
     .filter(

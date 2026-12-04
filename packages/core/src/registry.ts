@@ -1,13 +1,13 @@
 import type { Config, PluginKinds } from '@tsugimori/config';
 import type {
   AgentFactory,
+  IngressProvider,
   PlatformFactory,
   PluginDefinition,
   SandboxBackend,
   ServiceContext,
   ServiceFactory,
   ServiceLookup,
-  WebhookProvider,
   WorkspaceServiceLookup,
   WorkspaceServices,
 } from '@tsugimori/plugin-sdk';
@@ -46,9 +46,9 @@ export function serviceLookup(
 }
 
 export class PluginRegistry implements PluginKinds {
-  readonly #webhooks = new Map<
+  readonly #ingress = new Map<
     string,
-    { plugin: string; provider: WebhookProvider }
+    { plugin: string; provider: IngressProvider }
   >();
   readonly #platforms = new Map<string, PlatformFactory>();
   readonly #exec = new Map<string, SandboxBackend>();
@@ -70,10 +70,10 @@ export class PluginRegistry implements PluginKinds {
           throw new Error(`Duplicate plugin service: ${name}`);
         this.#services.set(name, { factory, plugin });
       }
-      for (const provider of plugin.webhookProviders ?? []) {
-        if (provider.id === 'manual' || this.#webhooks.has(provider.id))
-          throw new Error(`Duplicate webhook provider: ${provider.id}`);
-        this.#webhooks.set(provider.id, { plugin: plugin.name, provider });
+      for (const provider of plugin.ingressProviders ?? []) {
+        if (this.#ingress.has(provider.id))
+          throw new Error(`Duplicate ingress provider: ${provider.id}`);
+        this.#ingress.set(provider.id, { plugin: plugin.name, provider });
       }
       for (const backend of plugin.execBackends ?? []) {
         if (this.#exec.has(backend.id))
@@ -169,16 +169,20 @@ export class PluginRegistry implements PluginKinds {
     );
   }
 
-  forFeature(category: 'exec' | 'preview', id: string) {
+  forFeature(_category: 'exec', id: string) {
     return this.plugins.find((plugin) =>
-      category === 'exec'
-        ? plugin.execBackends?.some((backend) => backend.id === id)
-        : plugin.name === id,
+      plugin.execBackends?.some((backend) => backend.id === id),
     );
   }
 
-  webhookProvider(id: string, config: Pick<Config, 'plugins'> = {}) {
-    const entry = this.#webhooks.get(id);
+  ingressProviders(config: Pick<Config, 'plugins'> = {}) {
+    return [...this.#ingress.values()]
+      .filter(({ plugin }) => pluginEnabled(config, plugin))
+      .map(({ provider }) => provider.id);
+  }
+
+  ingressProvider(id: string, config: Pick<Config, 'plugins'> = {}) {
+    const entry = this.#ingress.get(id);
     if (entry && pluginEnabled(config, entry.plugin)) return entry.provider;
   }
 

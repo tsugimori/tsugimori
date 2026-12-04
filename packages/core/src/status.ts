@@ -1,8 +1,8 @@
 import type {
+  AdminOverview,
   AgentQuotaWindow,
   ChatRef,
   TextEntity,
-  WebhookStatus,
 } from '@tsugimori/plugin-sdk';
 import type { ScheduleAddress, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
@@ -267,6 +267,7 @@ export function contextCard(
 
 interface StatusDependencies {
   build?: { revision?: string; version: string };
+  ingress?: AdminOverview['ingress'];
   operator?: boolean;
   runtime: Pick<Runtime, 'attachments' | 'config' | 'environmentReports'>;
   sandboxEnabled: boolean;
@@ -278,7 +279,6 @@ interface StatusDependencies {
   >;
   tasks: Pick<Tasks, 'status'>;
   trace: Pick<Tracer, 'latestSessionSpan' | 'sessionHistory'>;
-  webhook?: WebhookStatus;
 }
 
 export function statusCard(
@@ -289,7 +289,7 @@ export function statusCard(
     operator = false,
     showRecentApproval,
     startedAt,
-    webhook = { state: 'unconfigured' },
+    ingress = { publications: [], probe: { state: 'unconfigured' } },
     store,
     tasks,
     trace,
@@ -350,9 +350,13 @@ export function statusCard(
     })),
     ...agents.map((entry) => ({ name: agentName(entry), entry })),
   ];
-  const ingress = webhookCheckItem(webhook);
+  const probe = webhookCheckItem(ingress.probe);
   const failures = [
-    ingress,
+    probe,
+    ...(ingress.checks ?? []),
+    ...ingress.publications.map(({ state }) => ({
+      status: state === 'failed' ? 'fail' : 'ok',
+    })),
     ...runtime.environmentReports.filter(
       ({ capabilities }) => !capabilities?.includes('webhook'),
     ),
@@ -534,16 +538,24 @@ export function statusCard(
   section('🖥', m.system);
   text += '\n';
   inlineField(
-    'Webhook',
+    locale === 'zh-TW' ? '入口 · Webhook 探測' : 'Ingress · webhook probe',
     [
       locale === 'zh-TW'
-        ? (ingress.localized?.[locale]?.detail ?? ingress.detail)
-        : ingress.detail,
-      webhook.baseUrl,
+        ? (probe.localized?.[locale]?.detail ?? probe.detail)
+        : probe.detail,
+      ingress.probe.baseUrl,
     ]
       .filter(Boolean)
       .join(separator),
   );
+  if (!operator) {
+    for (const { name, state, url, reason } of ingress.publications)
+      if (state !== 'unconfigured')
+        text +=
+          '\n' + [name, state, url, reason].filter(Boolean).join(separator);
+    for (const { title, status, detail } of ingress.checks ?? [])
+      if (status === 'fail') text += '\n' + [title, detail].join(separator);
+  }
   const runningNames = components
     .filter(({ entry }) => entry.state === 'running')
     .map(({ name }) => name);

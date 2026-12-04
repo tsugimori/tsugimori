@@ -48,6 +48,9 @@
     },
     {
       "path": "../../plugins/handoff-selkies/tsconfig.build.json"
+    },
+    {
+      "path": "../../plugins/ingress-reverse-proxy/tsconfig.build.json"
     }
   ]
 }

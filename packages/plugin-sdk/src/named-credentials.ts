@@ -4,12 +4,8 @@ import { dirname, join, resolve } from 'node:path';
 import { credentialStore } from './credential-store.ts';
 import { agentHome, platformHome, SetupError } from './setup.ts';
 
-export function webhookHomes(workspace: string) {
-  return resolve(workspace, 'data', 'webhooks');
-}
-
-export function previewHomes(workspace: string) {
-  return resolve(workspace, 'data', 'previews');
+export function ingressHomes(workspace: string) {
+  return resolve(workspace, 'data', 'ingress');
 }
 
 export function pluginHomes(workspace: string) {
@@ -18,7 +14,7 @@ export function pluginHomes(workspace: string) {
 
 export function namedCredentialStore(
   workspace: string,
-  category: 'agent' | 'platform' | 'webhook' | 'preview' | 'plugin',
+  category: 'agent' | 'platform' | 'ingress' | 'plugin',
   id: string,
 ) {
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(id))
@@ -30,13 +26,7 @@ export function namedCredentialStore(
         ? platformHome(workspace, id)
         : category === 'plugin'
           ? pluginHomes(workspace)
-          : join(
-              category === 'webhook'
-                ? webhookHomes(workspace)
-                : previewHomes(workspace),
-              id,
-              'home',
-            );
+          : join(ingressHomes(workspace), id, 'home');
   const filename = category === 'plugin' ? `${id}.json` : 'credentials.json';
   const store = credentialStore(workspace, home, {
     filename,

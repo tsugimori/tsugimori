@@ -78,7 +78,6 @@ test('migration transfers each configured plugin credential and retains unrelate
     ['ANTHROPIC_API_KEY', 'fixture-api-key'],
     ['CLAUDE_TOKEN', 'fixture-claude'],
     ['TUNNEL_TOKEN', 'fixture-tunnel'],
-    ['CLOUDFLARE_API_TOKEN', 'fixture-preview'],
   ]);
   const env = join(workspace, '.env');
   const untouched =
@@ -109,18 +108,7 @@ test('migration transfers each configured plugin credential and retains unrelate
     ],
     ['agent', 'key', 'agents/key/home', ['ANTHROPIC_API_KEY']],
     ['agent', 'token', 'agents/token/home', ['CLAUDE_TOKEN']],
-    [
-      'webhook',
-      'cloudflare',
-      'data/webhooks/cloudflare/home',
-      ['TUNNEL_TOKEN'],
-    ],
-    [
-      'preview',
-      'cloudflare',
-      'data/previews/cloudflare/home',
-      ['CLOUDFLARE_API_TOKEN'],
-    ],
+    ['ingress', 'cloudflare', 'data/ingress/cloudflare/home', ['TUNNEL_TOKEN']],
   ];
   for (const [category, id, home, keys] of locations) {
     const entry = await namedCredentialStore(
@@ -315,7 +303,7 @@ test('a keychain-only or symlinked login remains in place and reports no credent
   assert.ok((await readFile(path, 'utf8')) === 'private-test-fixture');
 });
 
-test('migration copies a shared webhook token to an independent named preview store', async (t) => {
+test('migration copies a shared Cloudflare token to the ingress store once', async (t) => {
   const workspace = await fixture(t, {
     webhooks: { provider: 'cloudflare', cloudflare: { tokenEnv: 'SHARED' } },
     preview: {
@@ -333,14 +321,10 @@ test('migration copies a shared webhook token to an independent named preview st
   const env = join(workspace, '.env');
   await writeFile(env, '# Legacy configuration\nSHARED=fixture-shared\n\n');
   assert.equal(migrate(workspace).status, 0);
-  const credentials = namedCredentialStore(workspace, 'webhook', 'cloudflare');
+  const credentials = namedCredentialStore(workspace, 'ingress', 'cloudflare');
   const first = await credentials.readVersion();
   assert.ok(first?.value.SHARED === 'fixture-shared');
   assert.equal(migrate(workspace).status, 0);
   assert.equal((await credentials.readVersion())?.version, first?.version);
-  assert.ok(
-    (await namedCredentialStore(workspace, 'preview', 'cloudflare').read())
-      ?.SHARED === 'fixture-shared',
-  );
   await assert.rejects(stat(env), { code: 'ENOENT' });
 });

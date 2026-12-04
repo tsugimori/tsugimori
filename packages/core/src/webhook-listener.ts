@@ -25,6 +25,7 @@ export class WebhookListener {
   #server?: { address: string; server: Server };
   #queue = Promise.resolve();
   #probes = 0;
+  #keepListening = false;
   #stopped = false;
 
   constructor({ now = Date.now }: { now?: () => number } = {}) {
@@ -37,6 +38,11 @@ export class WebhookListener {
 
   configure(address: string) {
     this.#address = address;
+    return this.#sync();
+  }
+
+  keepListening(enabled: boolean) {
+    this.#keepListening = enabled;
     return this.#sync();
   }
 
@@ -151,7 +157,8 @@ export class WebhookListener {
     const work = this.#queue.then(async () => {
       const address = this.#address;
       const needed =
-        !this.#stopped && (this.#routes.size > 0 || this.#probes > 0);
+        !this.#stopped &&
+        (this.#keepListening || this.#routes.size > 0 || this.#probes > 0);
       if (this.#server && (!needed || this.#server.address !== address)) {
         const { server } = this.#server;
         this.#server = undefined;

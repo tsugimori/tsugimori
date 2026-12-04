@@ -1,0 +1,440 @@
+import type {
+  IngressConfig,
+  IngressEndpoint,
+  IngressProviderContext,
+  SetupContext,
+} from '@tsugimori/plugin-sdk';
+import type { TestContext } from 'node:test';
+
+import { IngressProviderError } from '@tsugimori/plugin-sdk';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { cloudflareApi } from '../src/api.ts';
+import { cloudflareProvider } from '../src/provider.ts';
+import { probePermissions, tunnelEdit } from '../src/setup.ts';
+
+const accountId = 'a'.repeat(32);
+const zoneId = 'b'.repeat(32);
+const tunnelId = '12345678-1234-1234-1234-123456789012';
+const appId = 'abcd1234-1234-1234-1234-123456789012';
+const dnsId = 'c'.repeat(32);
+const serviceId = 'deadbeef-1234-1234-1234-123456789012';
+const clientId = 'd'.repeat(32) + '.access';
+const host = 'app.example.test';
+const account = '/accounts/' + accountId;
+const tunnel = account + '/cfd_tunnel/' + tunnelId;
+const dns = '/zones/' + zoneId + '/dns_records';
+const apps = account + '/access/apps';
+
+async function fixture(
+  t: TestContext,
+  appConflict = false,
+  previewDomain?: string,
+) {
+  const workspace = await mkdtemp(
+    join(tmpdir(), 'tsugimori-ingress-cloudflare-'),
+  );
+  t.after(() => rm(workspace, { force: true, recursive: true }));
+  const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = {
+    ...key.publicKey.export({ format: 'jwk' }),
+    kid: 'test-key',
+    alg: 'RS256',
+  };
+  const mutations: { method: string; path: string }[] = [];
+  const unrelatedRule = {
+    hostname: 'unrelated.example.test',
+    service: 'http://127.0.0.1:6000',
+  };
+  const fallback = { service: 'http_status:404' };
+  let rules = [unrelatedRule, fallback];
+  let records: Record<string, unknown>[] = previewDomain
+    ? [
+        {
+          id: dnsId,
+          name: 'pv-orphan.' + previewDomain,
+          comment: 'tsugimori',
+          type: 'CNAME',
+          content: tunnelId + '.cfargotunnel.com',
+          proxied: true,
+        },
+      ]
+    : [];
+  let applications: Record<string, unknown>[] = appConflict
+    ? [
+        {
+          id: appId,
+          domain: '*.example.test',
+          name: 'Other application',
+          aud: 'other',
+        },
+      ]
+    : [];
+  const success = (result: unknown) => Response.json({ success: true, result });
+  const context: IngressProviderContext = {
+    config: {
+      provider: 'cloudflare',
+      owner: { email: 'owner@example.test', serviceToken: clientId },
+      endpoints: {
+        web: { hostname: host, allow: ['owner', 'viewer@example.test'] },
+      },
+      cloudflare: {
+        accountId,
+        zoneId,
+        tunnelId,
+        accessTeam: 'test-team',
+        previewDomain,
+      },
+    },
+    signal: new AbortController().signal,
+    workspace,
+    listen: '127.0.0.1:8788',
+    credential: () => 'fake-api-token',
+    runCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'test-team.cloudflareaccess.com')
+        return Response.json({ keys: [jwk] });
+      assert.equal(url.hostname, 'api.cloudflare.com');
+      assert.equal(
+        new Headers(init?.headers).get('authorization'),
+        'Bearer fake-api-token',
+      );
+      const path = url.pathname.slice('/client/v4'.length);
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (method !== 'GET') mutations.push({ method, path });
+      if (path === tunnel)
+        return success({ remote_config: true, status: 'healthy' });
+      if (path === tunnel + '/configurations') {
+        if (method === 'PUT') rules = body.config.ingress;
+        return success({ config: { ingress: rules } });
+      }
+      if (path === dns && method === 'GET') return success(records);
+      if (path === dns && method === 'POST') {
+        const item = { ...body, id: dnsId };
+        records.push(item);
+        return success(item);
+      }
+      if (path === dns + '/' + dnsId && method === 'DELETE') {
+        records = records.filter(({ id }) => id !== dnsId);
+        return success({});
+      }
+      if (path === apps && method === 'GET') return success(applications);
+      if (
+        (path === apps && method === 'POST') ||
+        (path === apps + '/' + appId && method === 'PUT')
+      ) {
+        const app = { ...body, id: appId, aud: 'expected' };
+        applications = [app];
+        return success(app);
+      }
+      if (path === apps + '/' + appId && method === 'DELETE') {
+        applications = [];
+        return success({});
+      }
+      if (path === account + '/access/service_tokens')
+        return success([{ id: serviceId, client_id: clientId }]);
+      assert.fail('Unexpected Cloudflare API path ' + path);
+    },
+  };
+  const provider = cloudflareProvider();
+  await provider.start(context);
+  t.after(() => provider.stop());
+  const endpoint: IngressEndpoint = {
+    name: 'web',
+    hostname: host,
+    audience: 'restricted',
+    allow: ['owner', 'viewer@example.test'],
+    signal: context.signal,
+  };
+  const jwt = (
+    claims: Record<string, unknown> = {},
+    privateKey = key.privateKey,
+  ) => {
+    const encode = (value: object) =>
+      Buffer.from(JSON.stringify(value)).toString('base64url');
+    const token =
+      encode({ alg: 'RS256', kid: 'test-key' }) +
+      '.' +
+      encode({
+        aud: ['expected'],
+        iss: 'https://test-team.cloudflareaccess.com',
+        exp: Math.floor(Date.now() / 1000) + 60,
+        email: 'owner@example.test',
+        sub: 'owner',
+        ...claims,
+      });
+    return (
+      token +
+      '.' +
+      sign('RSA-SHA256', Buffer.from(token), privateKey).toString('base64url')
+    );
+  };
+  return {
+    provider,
+    endpoint,
+    mutations,
+    jwt,
+    unrelatedRule,
+    fallback,
+    apps: () => applications,
+    rules: () => rules,
+    dns: () => records,
+  };
+}
+
+test('Cloudflare manages marked Access policies, tunnel rules and DNS', async (t) => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.provider.ensure(f.endpoint), {
+    url: 'https://' + host,
+  });
+  const app = f.apps()[0]!;
+  assert.match(String(app.name), /^tsugimori ingress /);
+  assert.deepEqual(app.policies, [
+    {
+      name: 'tsugimori service tokens',
+      decision: 'non_identity',
+      include: [{ service_token: { token_id: serviceId } }],
+      precedence: 1,
+    },
+    {
+      name: 'tsugimori emails',
+      decision: 'allow',
+      include: [
+        { email: { email: 'owner@example.test' } },
+        { email: { email: 'viewer@example.test' } },
+      ],
+      precedence: 2,
+    },
+  ]);
+  assert.deepEqual(f.rules(), [
+    f.unrelatedRule,
+    { hostname: host, service: 'http://127.0.0.1:8788' },
+    f.fallback,
+  ]);
+  assert.match(String(f.dns()[0]?.comment), /^tsugimori ingress /);
+  const count = f.mutations.length;
+  await f.provider.ensure(f.endpoint);
+  assert.equal(f.mutations.length, count);
+  await f.provider.ensure({ ...f.endpoint, allow: ['invite@example.test'] });
+  assert.deepEqual(f.apps()[0]?.policies, [
+    {
+      name: 'tsugimori emails',
+      decision: 'allow',
+      include: [{ email: { email: 'invite@example.test' } }],
+      precedence: 1,
+    },
+  ]);
+  await f.provider.remove(f.endpoint);
+  assert.deepEqual(f.rules(), [f.unrelatedRule, f.fallback]);
+  assert.deepEqual(f.dns(), []);
+  assert.equal(f.apps().length, 1);
+  await f.provider.remove(f.endpoint, { unconfigured: true });
+  assert.deepEqual(f.apps(), []);
+});
+
+test('Cloudflare refuses overlapping unmanaged Access applications without mutations', async (t) => {
+  const f = await fixture(t, true);
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    (error) =>
+      error instanceof IngressProviderError &&
+      error.code === 'access_app_conflict',
+  );
+  assert.deepEqual(f.mutations, []);
+  assert.equal(f.apps()[0]?.name, 'Other application');
+});
+
+test('Cloudflare verifies Access JWT audience, signature, expiry and token identity', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  const verify = (jwt: string) => {
+    const req = new IncomingMessage(new Socket());
+    req.headers['cf-access-jwt-assertion'] = jwt;
+    return f.provider.verify!(req, f.endpoint);
+  };
+  assert.deepEqual(await verify(f.jwt()), {
+    email: 'owner@example.test',
+    sub: 'owner',
+  });
+  assert.deepEqual(
+    await verify(
+      f.jwt({
+        aud: 'expected',
+        common_name: clientId,
+        email: undefined,
+        sub: '',
+      }),
+    ),
+    { serviceToken: clientId },
+  );
+  const other = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  for (const invalid of [
+    f.jwt({ aud: 'unrelated' }),
+    f.jwt({ exp: 1 }),
+    f.jwt({ iss: 'https://different.cloudflareaccess.com' }),
+    f.jwt({}, other.privateKey),
+    f.jwt({ common_name: clientId }),
+  ])
+    assert.equal(await verify(invalid), undefined);
+});
+
+test('Cloudflare permission probes report every missing permission', async () => {
+  const fetch: typeof globalThis.fetch = async () =>
+    Response.json(
+      { success: false, errors: [{ code: 10000 }] },
+      { status: 403 },
+    );
+  const api = cloudflareApi('fake-api-token', fetch);
+  const signal = new AbortController().signal;
+  const settings = { accountId, zoneId, tunnelId };
+  const reports = await probePermissions(
+    api,
+    settings,
+    {
+      provider: 'cloudflare',
+      endpoints: { web: { allow: [clientId] } },
+    },
+    signal,
+  );
+  assert.deepEqual(
+    reports.map(({ title, status }) => [title, status]),
+    [
+      ['Zone Read', 'fail'],
+      ['Cloudflare Tunnel Edit', 'fail'],
+      ['DNS Edit', 'fail'],
+      ['Access: Apps and Policies Edit', 'fail'],
+      ['Access: Service Tokens Read', 'fail'],
+    ],
+  );
+  assert.equal((await tunnelEdit(api, settings, signal)).status, 'fail');
+});
+
+test('named previews share one Access app and reconcile orphaned DNS', async (t) => {
+  const domain = 'preview.example.test';
+  const f = await fixture(t, false, domain);
+  assert.deepEqual(f.dns(), []);
+  for (const id of ['first', 'second']) {
+    const endpoint = {
+      ...f.endpoint,
+      name: 'preview.' + id,
+      hostname: 'pv-' + id + '.' + domain,
+    };
+    await f.provider.ensure(endpoint);
+    assert.equal(f.apps()[0]?.domain, 'pv-*.' + domain);
+    assert.equal(f.dns()[0]?.name, endpoint.hostname);
+    await f.provider.remove(endpoint);
+    assert.deepEqual(f.dns(), []);
+  }
+  assert.equal(
+    f.mutations.filter(({ method, path }) => method === 'POST' && path === apps)
+      .length,
+    1,
+  );
+  assert.equal(f.apps().length, 1);
+});
+
+test('Cloudflare guided setup takes a private token and selects a remote tunnel', async () => {
+  const provider = cloudflareProvider();
+  const credentials = new Map<string, string>();
+  const prompts: { secret?: boolean; text: string }[] = [];
+  let config: IngressConfig = { provider: 'cloudflare' };
+  const other = '87654321-1234-1234-1234-123456789012';
+  const ok = (result: unknown) => Response.json({ success: true, result });
+  const ctx: SetupContext = {
+    arch: 'x64',
+    platform: 'linux',
+    workspace: '/fake',
+    runtimeDir: '/fake/runtime',
+    entry: { id: 'ingress', kind: 'cloudflare' },
+    signal: new AbortController().signal,
+    get ingress() {
+      return config;
+    },
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const path = url.pathname.slice('/client/v4'.length);
+      if (path === '/user/tokens/verify') return ok({ status: 'active' });
+      if (path === '/zones') {
+        const name = url.searchParams.get('name');
+        return ok(
+          name === 'example.test'
+            ? [{ name, id: zoneId, account: { id: accountId } }]
+            : [],
+        );
+      }
+      if (path === '/zones/' + zoneId) return ok({ id: zoneId });
+      if (path === account + '/cfd_tunnel')
+        return ok([
+          { id: tunnelId, name: 'First', status: 'healthy' },
+          { id: other, name: 'Second', status: 'healthy' },
+        ]);
+      if (path === account + '/cfd_tunnel/' + other)
+        return ok({ remote_config: true, status: 'healthy' });
+      if (init?.method === 'PUT' || init?.method === 'POST') {
+        assert.ok(
+          [
+            dns,
+            apps,
+            tunnel + '/configurations',
+            account + '/cfd_tunnel/' + other + '/configurations',
+          ].includes(path),
+        );
+        return Response.json({ success: false }, { status: 400 });
+      }
+      assert.fail('Unexpected setup API path ' + path);
+    },
+    credential: (name) => credentials.get(name),
+    async prompt({ text, secret, choices }) {
+      prompts.push({ text, secret });
+      if (secret) return 'fake-setup-token';
+      if (choices) {
+        assert.deepEqual(
+          choices.map(({ value }) => value),
+          [tunnelId, other],
+        );
+        return other;
+      }
+      return 'hooks.example.test';
+    },
+    async install() {},
+    recordCredential() {},
+    reportAccount() {},
+    async runCheck() {
+      assert.fail('Unexpected check');
+    },
+    async runCommand() {
+      assert.fail('Unexpected command');
+    },
+    async show() {},
+    stageLogin() {},
+    async testTurn() {},
+    writeConfig: (patch) => {
+      config = { ...config, ...patch.ingress };
+    },
+    writeCredential: (name, value) => {
+      credentials.set(name, value);
+    },
+  };
+  for (const step of provider.setupSteps) await step.run(ctx);
+  assert.deepEqual(
+    prompts.map(({ secret }) => Boolean(secret)),
+    [true, false, false],
+  );
+  assert.deepEqual([...credentials.keys()], ['CLOUDFLARE_API_TOKEN']);
+  assert.deepEqual(config.cloudflare, {
+    tokenEnv: 'CLOUDFLARE_API_TOKEN',
+    zoneId,
+    accountId,
+    tunnelId: other,
+  });
+  assert.equal(config.endpoints?.webhooks?.hostname, 'hooks.example.test');
+});

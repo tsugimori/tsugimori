@@ -11,40 +11,34 @@ Add the top-level `web` section in `tsugimori.json`.
   "web": {
     "enabled": true,
     "listen": "127.0.0.1:8787",
-    "accessTeam": "example-team",
-    "accessAud": "replace-with-admin-application-audience",
-    "ownerEmail": "owner@example.com",
-    "ownerSub": "replace-with-owner-subject",
-    "allowLocalWithoutAccess": false,
-    "viewerEmails": ["viewer@example.com"],
-    "viewerServiceTokens": ["replace-with-client-id.access"]
+    "allowLocalWithoutAccess": false
   }
 }
 ```
 
-| Key                       | Default and behavior                                                                                                                                |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                 | Defaults to `true` when `web` is present. Omit `web` or set this to `false` to disable the listener.                                                |
-| `listen`                  | Defaults to `127.0.0.1:8787`. Use `127.0.0.1` or `[::1]` and a port from 1–65,535. Assign a distinct address from LINE and named preview listeners. |
-| `accessTeam`, `accessAud` | Cloudflare Access team slug and admin application audience. Both are required for Access authentication.                                            |
-| `ownerEmail`, `ownerSub`  | Supply either the allowed email or JWT subject. If both are supplied, both must match. The email check is case-insensitive.                         |
-| `allowLocalWithoutAccess` | Defaults to `false`. Set to `true` for direct loopback access using a local Host without recognized proxy headers.                                  |
-| `viewerEmails`            | Defaults to none. Lists up to 16 Cloudflare Access user emails for read-only console access. Matching is case-insensitive.                          |
-| `viewerServiceTokens`     | Defaults to none. Lists Cloudflare Access service token client IDs that may open the console as read-only viewers. Up to 16 entries.                |
+| Key                       | Default and behavior                                                                                                                                       |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                 | Defaults to `true` when `web` is present. Omit `web` or set this to `false` to disable the listener.                                                       |
+| `listen`                  | Defaults to `127.0.0.1:8787`. Use `127.0.0.1` or `[::1]` and a port from 1–65,535. Assign a distinct address from the ingress router and webhook listener. |
+| `allowLocalWithoutAccess` | Defaults to `false`. Set to `true` for direct loopback access using a local Host without recognized proxy headers.                                         |
 
 Access settings are identifiers in JSON. The server requires no credential environment variables.
 
 ## Setup, checks, and status
 
-For remote access, configure an HTTPS hostname on a named Cloudflare Tunnel that forwards to the loopback admin listener. Configure the admin application's Access policy to allow the owner and each user listed in `viewerEmails`. The plugin verifies the Access JWT against the team's signing keys, issuer, audience, and validity time before granting access based on the configured identities. The owner retains the owner role if their email is also listed in `viewerEmails`.
+For remote access, configure `ingress.endpoints.web.hostname`. The
+`web` endpoint is restricted. It uses the workspace identity at
+`ingress.owner`, and `ingress.endpoints.web.allow` defaults to
+`["owner"]`. The console trusts the signed identity from the ingress
+router. The owner has full access. Other verified identities can load
+read-only pages and APIs, including conversations and tasks across all
+chats. See [Ingress](../../README.md#ingress).
 
-To let an automated maintainer read the console, create an Access service token, add a Service Auth policy for it on the admin application, and list its client ID in `viewerServiceTokens`. Access forwards a JWT whose `common_name` is the client ID and that has no user email. The plugin accepts it as a viewer only when that ID is listed. Revoke the token in Cloudflare to remove access.
-
-Viewers can load every read-only page and API, including conversations and tasks across all chats. Named previews and future write operations are reserved for the owner.
-
-For local development, use `allowLocalWithoutAccess: true` and open `http://127.0.0.1:8787/` with the default address. The listener and access settings take effect at startup. This plugin is configured in JSON.
-
-There is no web-specific `doctor` probe or dedicated `/status` row for the listener. Core checks report duplicate configured listener addresses, and a failure to bind the web port stops startup. After starting, open the admin URL to check routing and access.
+For local development, set `allowLocalWithoutAccess: true` and open
+`http://127.0.0.1:8787/` with the default address. A direct request using
+a loopback Host and no ingress identity is then treated as owner.
+The listener configuration takes effect at startup. `/status` and
+`doctor` show the publication state.
 
 ## Build and development
 
@@ -54,7 +48,7 @@ For development, run the gateway on loopback with `allowLocalWithoutAccess: true
 
 ## Views
 
-- **Overview** (`/`) shows agent state, sign-in, model and activity, recent tasks, webhook status, record usage, chat summaries and read-only global notes. Authorized owners and viewers can also read the notes at `GET /api/memory/global`.
+- **Overview** (`/`) shows agent state, sign-in, model and activity, recent tasks, ingress status, record usage, chat summaries and read-only global notes. Authorized owners and viewers can also read the notes at `GET /api/memory/global`.
 - **Tasks** (`/tasks`) filters tasks by status, agent, chat, platform, date and trigger text. The token column shows task totals and the prompt cache hit ratio when available. **Task details** (`/task/:taskId`) shows task totals and the final context size separately in the header. It also shows per-run input, cached input, cache writes, output, the hit ratio, and prompt composition alongside timing, context, transcript, tool calls, final output and trace.
 - **Chat** (`/chat/:adapter/:chatId[/:topic]`) opens the latest message window and can load older messages. The task timeline expands active tasks and refreshes them over Server-Sent Events. The Tasks tab and the details panel show related tasks, routing, summaries, approvals and schedules. Plain chat history also works with JavaScript disabled.
 - **Approvals and schedules** (`/ops`) shows pending and recently handled requests, grants and schedules. [Decisions go through the chat platform](../../README.md#approvals-and-schedules).

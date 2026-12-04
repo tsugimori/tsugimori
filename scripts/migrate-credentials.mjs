@@ -178,7 +178,6 @@ async function migrateEnv(workspace, config, registry) {
   const values = parseEnv(source);
   const moved = new Set();
   const retained = new Set();
-  const preview = config.preview?.named;
 
   async function transfer(category, id, names) {
     const pending = names.filter((name) => values.has(name));
@@ -216,19 +215,15 @@ async function migrateEnv(workspace, config, registry) {
       await transfer(category, entry.id, names);
     }
   }
-  if (config.webhooks) {
-    const { provider } = config.webhooks;
+  if (config.ingress) {
+    const { provider } = config.ingress;
     await transfer(
-      'webhook',
+      'ingress',
       provider,
-      registry.webhookProvider(provider)?.credentialNames?.(config.webhooks) ??
+      registry.ingressProvider(provider)?.credentialNames?.(config.ingress) ??
         [],
     );
   }
-  if (preview)
-    await transfer('preview', 'cloudflare', [
-      preview.tokenEnv ?? 'CLOUDFLARE_API_TOKEN',
-    ]);
 
   const migrated = new Set([...moved].filter((name) => !retained.has(name)));
   if (values.size && !migrated.size) return;

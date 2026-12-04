@@ -1,6 +1,9 @@
 import type {
   CheckContext,
+  Ingress,
   PluginLifecycleContext,
+  PublicationStatus,
+  WorkspaceServices,
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
@@ -66,7 +69,7 @@ async function eventually<T>(
   }
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, expose = true) {
   const root = await mkdtemp(join(tmpdir(), "tsugimori-selkies-'fixture-"));
   const runtimeDir = join(root, 'runtime', 'handoff-selkies');
   const bin = join(runtimeDir, 'fixture-bin');
@@ -89,9 +92,52 @@ async function fixture(t: TestContext) {
   const warnings: { event: string; reason: string }[] = [];
   const workspace = join(root, 'ws');
   const controlUrl = 'https://control.example.test';
+  const publications = new Map<string, PublicationStatus>();
+  const ingress: Ingress = {
+    onChange: () => () => {},
+    status: () =>
+      ['handoff.control', 'handoff.viewer'].map(
+        (name) =>
+          publications.get(name) ?? {
+            name,
+            state: 'ready',
+            audience: 'restricted',
+            allow: ['owner'],
+          },
+      ),
+    async publish(request) {
+      const { name, audience, signal } = request;
+      assert.equal(audience, 'restricted');
+      assert.deepEqual(request.defaultAllow, ['owner']);
+      if (signal.aborted) return;
+      const url =
+        name === 'handoff.control' ? controlUrl : 'https://view.example.test';
+      const closed = new AbortController();
+      const close = async () => {
+        closed.abort();
+        publications.delete(name);
+      };
+      publications.set(name, {
+        name,
+        state: 'published',
+        allow: ['owner'],
+        url,
+      });
+      signal.addEventListener('abort', () => void close(), { once: true });
+      return {
+        url,
+        audience,
+        allow: ['owner'],
+        close,
+        closed: closed.signal,
+        identity: () => undefined,
+      };
+    },
+  };
+  const services: Partial<WorkspaceServices> = expose ? { ingress } : {};
   const ctx: PluginLifecycleContext = {
-    getService: () => undefined,
-    options: { controlUrl },
+    getService: (name) => services[name],
+    options: {},
     runtimeDir,
     warn: (event, reason) => warnings.push({ event, reason }),
     workspace,
@@ -128,7 +174,7 @@ async function fixture(t: TestContext) {
   }
   return {
     apply: (options: PluginLifecycleContext['options']) => {
-      ctx.options = { controlUrl, ...options };
+      ctx.options = options;
       return hooks['config.applied']!.run(ctx, signal);
     },
     checks,
@@ -397,4 +443,40 @@ test('setup plans system packages and a pinned Selkies installation through the 
       sudo: false,
     },
   ]);
+});
+
+test('during-handoff publishes both streams and closes them on end or timeout', async (t) => {
+  const f = await fixture(t);
+  const available = await occupiedPort();
+  await available.close();
+  await f.apply({
+    exposure: 'during-handoff',
+    xvfb: false,
+    viewer: { port: available.port },
+  });
+  assert.equal(f.service.available(), true);
+  assert.equal(f.service.controlUrl(), undefined);
+  const first = await f.service.begin(new AbortController().signal);
+  assert.equal(first?.url, 'https://control.example.test');
+  await eventually(
+    f.service.viewerUrl,
+    (url) => url === 'https://view.example.test',
+  );
+  assert.ok(first);
+  await first.end();
+  assert.equal(f.service.controlUrl(), undefined);
+  assert.equal(f.service.viewerUrl(), undefined);
+  const timeout = new AbortController();
+  const second = await f.service.begin(timeout.signal);
+  assert.ok(second);
+  timeout.abort(new DOMException('Handoff timed out', 'TimeoutError'));
+  assert.equal(f.service.controlUrl(), undefined);
+});
+
+test('the handoff service has no URL or tool availability without ingress', async (t) => {
+  const f = await fixture(t, false);
+  await f.apply({ xvfb: false });
+  assert.equal(f.service.controlUrl(), undefined);
+  assert.equal(f.service.available(), false);
+  assert.equal(await f.service.begin(new AbortController().signal), undefined);
 });

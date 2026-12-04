@@ -12,23 +12,27 @@ import {
 const webHandoffToolName = 'web.handoff';
 
 export function webHandoffTool({
-  controlUrl,
+  available,
+  begin,
   locale,
   notify,
   persistent,
   redact,
 }: {
-  controlUrl(): string | undefined;
+  available(): boolean;
+  begin(
+    signal: AbortSignal,
+  ): Promise<{ end(): Promise<void>; url: string } | undefined>;
   locale(): TaskToolContext['locale'];
   notify(text: string, signal: AbortSignal): Promise<void>;
   persistent: NonNullable<BrowseTask['persistent']>;
   redact(reason: string): string;
 }): ToolDefinition | undefined {
-  if (!controlUrl()) return;
+  if (!available()) return;
   return {
     available: () =>
       Boolean(
-        controlUrl() &&
+        available() &&
         persistent.sites().length &&
         persistent.browser()?.hasTab(persistent.task),
       ),
@@ -51,8 +55,8 @@ export function webHandoffTool({
       additionalProperties: false,
     },
     run(args, { signal }) {
-      const url = controlUrl();
-      if (!url) throw new ToolFailure('Browser owner handoff is unavailable');
+      if (!available())
+        throw new ToolFailure('Browser owner handoff is unavailable');
       const reason = (args as { reason: string }).reason.trim();
       if (!reason || [...reason].length > 200)
         throw new ToolFailure('The reason must be 1–200 characters');
@@ -63,9 +67,19 @@ export function webHandoffTool({
         locale() === 'zh-TW'
           ? '需要你接手瀏覽器：'
           : 'I need you to take over the browser: ';
-      return browser.handoff(persistent.task, signal, (active) =>
-        notify(`${prefix}${redact(reason)}\n${url}`, active),
-      );
+      const handoff: { publication?: Awaited<ReturnType<typeof begin>> } = {};
+      return browser
+        .handoff(persistent.task, signal, async (active) => {
+          const session = await begin(active);
+          if (!session)
+            throw new ToolFailure('Browser owner handoff is unavailable');
+          handoff.publication = session;
+          active.throwIfAborted();
+          await notify(`${prefix}${redact(reason)}\n${session.url}`, active);
+        })
+        .finally(async () => {
+          await handoff.publication?.end();
+        });
     },
   };
 }

@@ -170,7 +170,7 @@ Set `display` to the gateway’s local X display and add at least one site under
       ]
     },
     "handoff-selkies": {
-      "controlUrl": "https://control.example.com"
+      "exposure": "during-handoff"
     }
   }
 }
@@ -204,7 +204,7 @@ The browser stores its profile in `runtime/browser-chromium/profile`, with `runt
 
 The gateway keeps task tabs open while the owner has control and waits to take screenshots until the owner releases the lock. Interrupted reads wait for release and resume on the same tab within their original deadline. If the owner keeps control past the 48-second deadline, `web.browse` reports that the browser is in use and the next call can reuse the tab. An interrupted sign-in or action stops so the agent can check the page before trying again.
 
-Set `plugins["handoff-selkies"].controlUrl` to the control viewer's HTTPS URL to enable `web.handoff` for tasks with an open persistent tab. Publish that URL only behind owner-only access. The tool brings the tab to the front and sends the reason and viewer link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
+Configure `ingress.endpoints["handoff.control"].hostname` to enable `web.handoff` for tasks with an open persistent tab. The stream is restricted to `owner` by default. The tool brings the tab to the front and sends the reason and viewer link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
 
 #### Bitwarden
 
@@ -306,7 +306,7 @@ The permissions in this table apply equally to human and bot senders.
 | `/preview close <id>`                                 | Owner or granted operator                       | Closes a preview on this adapter.                                                                           |
 | `/trigger [always\|mention\|off]`                     | Owner or granted operator                       | Shows or sets the group’s trigger mode.                                                                     |
 | `/memory` [on\|off]                                   | Allowlisted members, owner or granted operator  | Shows background consolidation status. The owner or a granted operator can change it.                       |
-| `/webhook [check\|setup]`                             | Owner or granted operator                       | Shows or verifies ingress. Setup requires the owner.                                                        |
+| `/ingress [check\|setup]`                             | Owner                                           | Lists publications, verifies ingress, or configures a provider.                                             |
 | `/operator add`, `/operator remove`, `/operator list` | Owner                                           | Manages and lists per-chat and global operator grants.                                                      |
 
 A requester’s `/stop` permission covers only the tasks they started, whether the requester is human or a bot. Owners and operators with a `/stop` grant can stop any task in the chat, including scheduled and background tasks.
@@ -341,9 +341,9 @@ A user target can also be a numeric ID with an `@` prefix or a platform mention 
 
 Operator messages retain member trust and ordinary messages follow the chat's usual trigger policy. The agent receives the sender's effective grants for that turn and treats them as already authorized by the owner. Separate tool approvals still apply.
 
-Chat commands that can be granted are `/stop`, `/compact`, `/trigger`, `/memory`, `/model`, `/thinking`, `/fast`, and `/parallel`. The following commands require confirmation because they provide access to adapter or gateway functions. They are `/status`, `/preview`, `/previews`, `/add`, `/login`, `/webhook`, and `/cancel`. The operator view of previews and chat details is confined to the conversation. The operator's `/status` shows cached account quota and rate-limit state. Counts are scoped to the originating chat. A grant to `all` also requires confirmation for `approvals`, `memory`, `rules`, or `schedules`. The owner must press **Confirm access** (**確認開放**) within ten minutes. A platform without choice buttons cannot confirm these changes in chat.
+Chat commands that can be granted are `/stop`, `/compact`, `/trigger`, `/memory`, `/model`, `/thinking`, `/fast`, and `/parallel`. The following commands require confirmation because they provide access to adapter or gateway functions. They are `/status`, `/preview`, `/previews`, `/add`, `/login`, and `/cancel`. The operator view of previews and chat details is confined to the conversation. The operator's `/status` shows cached account quota and rate-limit state. Counts are scoped to the originating chat. A grant to `all` also requires confirmation for `approvals`, `memory`, `rules`, or `schedules`. The owner must press **Confirm access** (**確認開放**) within ten minutes. A platform without choice buttons cannot confirm these changes in chat.
 
-Operators can run permitted guided setup, including signing in and entering credentials in a direct message. They can resume or cancel their own attempts. The owner approves the staged credentials and instance settings before setup applies them. Global webhook setup, pairing, instance removal, allowlist changes, operator grant management, and sticker controls are owner-only.
+Operators can run permitted guided setup, including signing in and entering credentials in a direct message. They can resume or cancel their own attempts. The owner approves the staged credentials and instance settings before setup applies them. Ingress setup, pairing, instance removal, allowlist changes, operator grant management, and sticker controls are owner-only.
 
 Owners can edit either permissions file directly. The following `.config/permissions.json` grants one Telegram user every delegable item except `/add` and `/login` and lets every chat member stop tasks.
 
@@ -391,7 +391,7 @@ Owners can rerun an interrupted `/add` with the same ID to resume from its saved
 
 During `/login`, the instance keeps its current credentials while sign-in and approval are pending. Setup installs the confirmed candidate in the instance’s private home, tests it, and restores the previous file if validation or startup fails. The confirmation shows both accounts when setup can identify them and they differ.
 
-Guided setup writes credential files with mode `0600` in private homes with mode `0700`. Telegram and LINE use `data/platforms/<id>/home/credentials.json`. Teams Personal uses `refresh-token.json` in the same home. Claude setup tokens and API keys use `agents/<id>/home/credentials.json`. The agent CLIs use `auth.json` (Codex) and `.credentials.json` (Claude) in their configured homes. An agent home under `chats/` is rejected. To use a home outside the workspace, configure an absolute path to a private directory owned by the service user. Setup can create it with mode `0700` under an existing parent. Cloudflare webhook setup uses `data/webhooks/cloudflare/home/credentials.json`.
+Guided setup writes credential files with mode `0600` in private homes with mode `0700`. Telegram and LINE use `data/platforms/<id>/home/credentials.json`. Teams Personal uses `refresh-token.json` in the same home. Claude setup tokens and API keys use `agents/<id>/home/credentials.json`. The agent CLIs use `auth.json` (Codex) and `.credentials.json` (Claude) in their configured homes. An agent home under `chats/` is rejected. To use a home outside the workspace, configure an absolute path to a private directory owned by the service user. Setup can create it with mode `0700` under an existing parent. Cloudflare ingress setup uses `data/ingress/cloudflare/home/credentials.json`.
 
 For a delegated `/add` or `/login`, setup sends an approval card to the owner’s DM when available and a short confirmation notice to the originating chat. If the DM is unavailable, setup posts the card in the originating chat. The card names the instance, the steps being saved, the account when available, and any new instance owner. The owner can approve or decline using the buttons or by replying directly with `yes` or `no` within ten minutes. Approval continues the usual validation and activation flow. Declining, letting the card expire, cancelling setup, or revoking the operator’s grant while it waits discards the candidate.
 
@@ -407,24 +407,24 @@ The gateway detaches the instance without a restart. Removal keeps credentials a
 
 See the [JSON Schema](schema/tsugimori.schema.json) and an [example workspace](examples/workspace/tsugimori.json).
 
-| Key                     | Purpose and defaults                                                                                                                                                                                       |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `$schema`               | Optional schema reference for editors.                                                                                                                                                                     |
-| `owner`                 | Native owner IDs keyed by adapter ID or kind. Defaults to an empty map.                                                                                                                                    |
-| `notifications.startup` | Send one startup notice to the owner's direct chat. Defaults to `true` and reloads while the gateway is running.                                                                                           |
-| `timezone`, `locale`    | Time zone for display and new schedules, default `Asia/Taipei`. Locale is `en` (default) or `zh-TW`.                                                                                                       |
-| `storage`               | SQLite storage. Relative paths resolve from the workspace. The default is `data/tsugimori.db`.                                                                                                             |
-| `plugins`               | Options for configured workspace plugins, keyed by plugin name.                                                                                                                                            |
-| `platforms`, `agents`   | Plugin instances, both empty by default. Entries have an `id`, `kind`, and optional `enabled` (default `true`). See the plugin guides for additional fields.                                               |
-| `defaultAgent`          | Default agent ID for chats with no selection. When omitted, the gateway normally uses the first available agent.                                                                                           |
-| `context`               | Recent message window and background summary settings. [Context and summaries](#context-and-summaries)                                                                                                     |
-| `scheduler`             | Approval thresholds and limits. `minIntervalMinutes` defaults to 15 (1–1,440), `maxActivePerUser` to 20 (1–1,000), and `highCostModels` to an empty list.                                                  |
-| `exec`                  | Omit to disable, or use `{}` to enable Linux local execution with the default read restrictions. [Local sandbox configuration](plugins/exec-local-sandbox/README.md#configuration)                         |
-| `web`                   | Omit to disable, or add a section to enable the loopback admin UI by default at `127.0.0.1:8787`. Direct local access requires explicit opt-in. [Web configuration](plugins/web/README.md#configuration)   |
-| `webhooks`              | Shared webhook ingress configuration. [Webhook ingress](#webhook-ingress)                                                                                                                                  |
-| `preview`               | Omit to disable, or use `{}` to enable Quick previews with a 60-minute TTL cap. A named router defaults to `127.0.0.1:8788`. [Cloudflare configuration](plugins/tunnel-cloudflare/README.md#configuration) |
+| Key                     | Purpose and defaults                                                                                                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`               | Optional schema reference for editors.                                                                                                                                                                   |
+| `owner`                 | Native owner IDs keyed by adapter ID or kind. Defaults to an empty map.                                                                                                                                  |
+| `notifications.startup` | Send one startup notice to the owner's direct chat. Defaults to `true` and reloads while the gateway is running.                                                                                         |
+| `timezone`, `locale`    | Time zone for display and new schedules, default `Asia/Taipei`. Locale is `en` (default) or `zh-TW`.                                                                                                     |
+| `storage`               | SQLite storage. Relative paths resolve from the workspace. The default is `data/tsugimori.db`.                                                                                                           |
+| `plugins`               | Options for configured workspace plugins, keyed by plugin name.                                                                                                                                          |
+| `platforms`, `agents`   | Plugin instances, both empty by default. Entries have an `id`, `kind`, and optional `enabled` (default `true`). See the plugin guides for additional fields.                                             |
+| `defaultAgent`          | Default agent ID for chats with no selection. When omitted, the gateway normally uses the first available agent.                                                                                         |
+| `context`               | Recent message window and background summary settings. [Context and summaries](#context-and-summaries)                                                                                                   |
+| `scheduler`             | Approval thresholds and limits. `minIntervalMinutes` defaults to 15 (1–1,440), `maxActivePerUser` to 20 (1–1,000), and `highCostModels` to an empty list.                                                |
+| `exec`                  | Omit to disable, or use `{}` to enable Linux local execution with the default read restrictions. [Local sandbox configuration](plugins/exec-local-sandbox/README.md#configuration)                       |
+| `web`                   | Omit to disable, or add a section to enable the loopback admin UI by default at `127.0.0.1:8787`. Direct local access requires explicit opt-in. [Web configuration](plugins/web/README.md#configuration) |
+| `ingress`               | Public hostnames, audiences, identities, and provider configuration. [Ingress](#ingress)                                                                                                                 |
+| `preview`               | Omit to disable, or use `{}` to enable time-limited previews with a 60-minute TTL cap.                                                                                                                   |
 
-The gateway watches `tsugimori.json` and can attach or detach platforms and agents without restart. The database path and admin web server configuration take effect at startup. Give the admin web listener, named preview router, and webhook listener distinct addresses. `doctor` reports address conflicts and the gateway rejects conflicting configuration.
+The gateway watches `tsugimori.json` and can attach or detach platforms and agents without restart. The database path and admin web server configuration take effect at startup. Give the admin web listener, ingress router, and webhook listener distinct addresses. `doctor` reports address conflicts and the gateway rejects conflicting configuration.
 
 Startup notices prefer Telegram when the gateway has a recorded owner DM there. A managed gateway includes the short revision and reports how the previous run stopped when there was one. An undelivered notice can still be sent when a platform attaches or a config reload makes an owner DM reachable. If a startup check finds an update, the notice includes its approval card.
 
@@ -457,15 +457,63 @@ Startup notices prefer Telegram when the gateway has a recorded owner DM there. 
 
 Route names use 1–32 lowercase letters, digits, or hyphens, start with a letter, and reserve `direct` for direct connections. Use a loopback SOCKS5 endpoint on `127.0.0.1` or `[::1]`. The command is an argument array that starts with an absolute executable path. The gateway starts it on first use and stops it after 10 minutes without connections, on shutdown, or when its route configuration changes. Reloads apply to new connections. DNS is resolved by the gateway, and route failures are reported by the browser tools.
 
-## Webhook ingress
+## Ingress
 
-The gateway shares one loopback listener for webhook platforms. The default is `127.0.0.1:8789`. Set `webhooks.listen` to another port on `127.0.0.1` or `[::1]` if needed.
+The gateway publishes loopback services through one ingress provider per
+workspace. Use `/ingress` in an owner chat to view the publications and
+the webhook probe. Use `/ingress setup` to select and configure a provider.
+Use `/ingress check` to re-ensure the endpoints and rerun the public probe.
+Changing the provider closes its publications before the new provider starts.
 
-- In an owner chat, use `/webhook` to see the current provider, URL, and verification result. Use `/webhook setup` to choose a provider and `/webhook check` to ensure its route and verify it again.
-- **Cloudflare Tunnel** configures a dedicated hostname on a remotely managed tunnel and creates its proxied DNS record. See the [Cloudflare provider guide](plugins/tunnel-cloudflare/README.md#webhook-ingress).
-- **Manual** uses a public HTTPS base URL that you route to the shared listener. Forward `/.well-known/tsugimori/probe/<nonce>` and platform paths such as `/line/<id>/` without an interactive login. If the public base URL includes a path prefix, strip that prefix before forwarding. For file-based configuration, set `"webhooks": { "provider": "manual", "publicBaseUrl": "https://hooks.example.com" }`.
-- Guided setup saves the webhook section after the public probe reaches this gateway. The probe path returns 404 outside an active challenge. The gateway rechecks after startup, on webhook configuration changes, and every 30 minutes. The result appears in `/status`, `doctor`, and the admin overview.
-- Adding LINE requires a successful ingress check. Existing instances stay configured during an ingress failure. A legacy workspace-level `webhooks.publicBaseUrl` without a provider selects Manual.
+Set `ingress.provider` to `cloudflare` or `reverse-proxy`. The loopback
+origin router defaults to `127.0.0.1:8788`. Set `ingress.listen` to
+change it. Set each publication's hostname under `ingress.endpoints`.
+
+| Endpoint          | Audience               | Service                             |
+| ----------------- | ---------------------- | ----------------------------------- |
+| `webhooks`        | `public`               | Shared platform webhook listener    |
+| `web`             | `restricted`           | Admin console                       |
+| `preview`         | `link` or `restricted` | Temporary previews of chat services |
+| `handoff.control` | `restricted`           | Control the browser's display       |
+| `handoff.viewer`  | `restricted`           | View the browser's display          |
+
+- **Public** accepts connections without an ingress login. LINE verifies
+  webhook request signatures at its own route.
+- **Link** redeems a one-time URL token for a host-only
+  `Secure; HttpOnly; SameSite=Lax` cookie. The redirect removes the
+  token from the address bar.
+- **Restricted** checks the verified identity against the endpoint's
+  `allow` list. It defaults to `["owner"]` and accepts up to 32 entries.
+  Set the workspace owner under `ingress.owner` with `email`, `sub`,
+  or a Cloudflare `serviceToken` client ID. Any configured owner
+  identifier can match. Other entries are literal emails or Cloudflare
+  client IDs in the form of 32 lowercase hexadecimal characters followed
+  by `.access`. The router signs the verified identity for the consumer,
+  which applies its own permissions. The web console grants read-only
+  access to verified identities outside the owner role.
+
+A public or restricted endpoint needs an explicit hostname, with
+`ingress.cloudflare.previewDomain` supplying the hostname pattern for
+Cloudflare named previews. An empty allow list, a missing owner on a
+restricted endpoint, or an audience the provider cannot enforce prevents
+publication. The status includes the reason.
+
+[Cloudflare setup and configuration](plugins/tunnel-cloudflare/README.md)
+and [reverse-proxy setup and nginx example](plugins/ingress-reverse-proxy/README.md)
+show the provider settings. Use `/previews` to list active previews and
+`/preview close <id>` to close one.
+
+The webhook listener defaults to `127.0.0.1:8789` and is configurable
+with `ingress.webhookListen`. The public probe at
+`/.well-known/tsugimori/probe/<nonce>` returns 404 outside an active
+challenge. The gateway checks after startup and every 30 minutes.
+Adding LINE prompts for the webhook hostname if needed and requires
+a successful probe. `/status`, `doctor`, and the admin overview show
+ingress health.
+
+On first load, legacy webhook, named-preview, web console access, and
+handoff settings migrate into `ingress`. Set
+`ingress.endpoints.web.hostname` to publish a migrated web console.
 
 ## Self-update
 
@@ -499,17 +547,18 @@ When the startup notice says the bootloader changed, re-run the installer with y
 
 ## Plugins
 
-| Plugin                                                      | Purpose                                                                                      |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [Telegram](plugins/platform-telegram/README.md)             | Telegram bots via long polling.                                                              |
-| [Teams Personal](plugins/platform-teams-personal/README.md) | Teams Free chat and media with reactions, typing, presence, and device-code login.           |
-| [LINE](plugins/platform-line/README.md)                     | LINE Messaging API via signed webhooks and metered push.                                     |
-| [Codex](plugins/agent-codex/README.md)                      | Agent connector for Codex App Server.                                                        |
-| [Claude Agent SDK](plugins/agent-claude-sdk/README.md)      | Agent connector for Claude through its bundled CLI.                                          |
-| [Bitwarden](plugins/bitwarden/README.md)                    | Vault-backed sign-in on configured HTTPS sites in the persistent browser.                    |
-| [Local sandbox](plugins/exec-local-sandbox/README.md)       | Linux command and file tools isolated per chat.                                              |
-| [Cloudflare Tunnel](plugins/tunnel-cloudflare/README.md)    | Time-limited Quick and named previews of chat services.                                      |
-| [Admin web UI](plugins/web/README.md)                       | Read-only overview, chat timelines, redacted tool details, traces, approvals, and schedules. |
+| Plugin                                                           | Purpose                                                                                      |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [Telegram](plugins/platform-telegram/README.md)                  | Telegram bots via long polling.                                                              |
+| [Teams Personal](plugins/platform-teams-personal/README.md)      | Teams Free chat and media with reactions, typing, presence, and device-code login.           |
+| [LINE](plugins/platform-line/README.md)                          | LINE Messaging API via signed webhooks and metered push.                                     |
+| [Codex](plugins/agent-codex/README.md)                           | Agent connector for Codex App Server.                                                        |
+| [Claude Agent SDK](plugins/agent-claude-sdk/README.md)           | Agent connector for Claude through its bundled CLI.                                          |
+| [Bitwarden](plugins/bitwarden/README.md)                         | Vault-backed sign-in on configured HTTPS sites in the persistent browser.                    |
+| [Local sandbox](plugins/exec-local-sandbox/README.md)            | Linux command and file tools isolated per chat.                                              |
+| [Cloudflare ingress](plugins/tunnel-cloudflare/README.md)        | Workspace endpoints on Cloudflare Tunnel and time-limited previews.                          |
+| [Reverse proxy ingress](plugins/ingress-reverse-proxy/README.md) | Workspace endpoints behind nginx or Caddy on the gateway host.                               |
+| [Admin web UI](plugins/web/README.md)                            | Read-only overview, chat timelines, redacted tool details, traces, approvals, and schedules. |
 
 ## Operations
 

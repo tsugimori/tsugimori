@@ -7,8 +7,8 @@ const defaultControlPort = 6080;
 
 export interface HandoffOptions {
   controlPort: number;
-  controlUrl?: string;
   display: string;
+  exposure: 'always' | 'during-handoff';
   viewer?: { port: number };
   xvfb: boolean;
 }
@@ -26,7 +26,7 @@ export const configSchema: JSONSchema = {
     },
     xvfb: { type: 'boolean', default: true },
     controlPort: { ...port, default: defaultControlPort },
-    controlUrl: { type: 'string', format: 'https-server-url' },
+    exposure: { enum: ['always', 'during-handoff'], default: 'always' },
     viewer: {
       type: 'object',
       additionalProperties: false,
@@ -41,12 +41,12 @@ export function handoffOptions(
 ): HandoffOptions {
   const {
     controlPort = defaultControlPort,
-    controlUrl,
+    exposure = 'always',
     display = defaultDisplay,
     viewer,
     xvfb = true,
   } = options as Partial<HandoffOptions>;
-  return { controlPort, controlUrl, display, viewer, xvfb };
+  return { controlPort, display, exposure, viewer, xvfb };
 }
 
 export function validateConfig(options: Record<string, unknown>) {

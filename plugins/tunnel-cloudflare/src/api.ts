@@ -1,4 +1,4 @@
-import { WebhookProviderError } from '@tsugimori/plugin-sdk';
+import { IngressProviderError } from '@tsugimori/plugin-sdk';
 
 export const defaultCloudflareTokenEnv = 'CLOUDFLARE_API_TOKEN';
 export const cloudflareId = /^[\da-f]{32}$/i;
@@ -43,7 +43,7 @@ export function cloudflareApi(
       });
     } catch {
       signal?.throwIfAborted();
-      throw new WebhookProviderError(
+      throw new IngressProviderError(
         'cloudflare_unreachable',
         'Could not reach the Cloudflare API.',
         '無法連線到 Cloudflare API。',
@@ -54,30 +54,26 @@ export function cloudflareApi(
     try {
       data = record(await response.json());
     } catch {
-      throw apiError(response.status);
+      throw new CloudflareApiError(response.status);
     }
     if (!response.ok || data.success !== true)
-      throw apiError(response.status, data.errors, token);
+      throw new CloudflareApiError(response.status, data.errors);
     return data;
   };
 }
 
-function apiError(status: number, errors?: unknown, token?: string) {
-  const first = record(Array.isArray(errors) ? errors[0] : undefined);
-  const code =
-    typeof first.code === 'number' ? String(first.code) : 'HTTP ' + status;
-  const message =
-    typeof first.message === 'string' && token
-      ? first.message
-          .split(token)
-          .join('[redacted]')
-          .replace(/\s+/gu, ' ')
-          .slice(0, 200)
-      : '';
-  const detail = [code, message].filter(Boolean).join(' ');
-  return new WebhookProviderError(
-    'cloudflare_api',
-    `Cloudflare API error (${detail}).`,
-    `Cloudflare API 錯誤（${detail}）。`,
-  );
+export class CloudflareApiError extends IngressProviderError {
+  readonly status: number;
+
+  constructor(status: number, errors?: unknown) {
+    const first = record(Array.isArray(errors) ? errors[0] : undefined);
+    const code =
+      typeof first.code === 'number' ? String(first.code) : 'HTTP ' + status;
+    super(
+      'cloudflare_api',
+      `Cloudflare API error (${code}).`,
+      `Cloudflare API 錯誤（${code}）。`,
+    );
+    this.status = status;
+  }
 }

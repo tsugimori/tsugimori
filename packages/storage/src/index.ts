@@ -9,6 +9,7 @@ import type {
   ChatRef,
   Grant,
   InboundMessage,
+  IngressConfig,
   PluginInstanceConfig,
   PreviewCloseReason,
   PrincipalRef,
@@ -20,7 +21,6 @@ import type {
   TaskRefs,
   TextRange,
   TriggerDecision,
-  WebhookConfig,
 } from '@tsugimori/plugin-sdk';
 
 export interface ChatRecord extends ChatRef {
@@ -250,13 +250,13 @@ export interface WorkspaceEditReview {
 }
 
 export interface SetupRun {
-  category: 'agent' | 'platform' | 'plugin' | 'webhook';
+  category: 'agent' | 'platform' | 'plugin' | 'ingress';
   draft: {
     delegated?: boolean;
     entry: PluginInstanceConfig & Record<string, unknown>;
+    ingress?: IngressConfig;
     ownerId?: string;
     startedBy?: { adapterId: string; userId: string };
-    webhooks?: WebhookConfig;
   };
   id: string;
   lease: string | null;

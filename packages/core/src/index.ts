@@ -21,7 +21,6 @@ import type {
   ScheduledInboundEvent,
   SetupDependencies,
   TriggerDecision,
-  TunnelProvider,
   WebhookStatus,
   WebRoutesService,
   WorkspaceServiceLookup,
@@ -78,7 +77,6 @@ import type {
 import type { Command } from './chat-commands.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Logger } from './hooks.ts';
-import type { PreviewProviders } from './previews.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
 import type { WebImageNetwork } from './web-image.ts';
@@ -173,12 +171,7 @@ export { connectToLauncher } from '@tsugimori/launcher/protocol';
 
 interface GatewayDependencies {
   log?: Logger;
-  namedPreview?(
-    snapshot?: WorkspaceConfig,
-    credential?: (name: string) => string | undefined,
-  ): TunnelProvider | undefined;
   now?: () => number;
-  previews?: PreviewProviders;
   registry?: PluginRegistry;
   setup?: SetupDependencies;
   store: Store;
@@ -217,7 +210,7 @@ function commandChoices(values: Iterable<string>): PromptChoice[] {
 }
 
 function webhookStatusLine(status: WebhookStatus, locale: Config['locale']) {
-  const m = systemMessages(locale).webhook;
+  const m = systemMessages(locale).ingress;
   const age = status.checkedAt
     ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(
         -Math.max(
@@ -228,7 +221,7 @@ function webhookStatusLine(status: WebhookStatus, locale: Config['locale']) {
       )
     : undefined;
   return [
-    m.heading + (locale === 'zh-TW' ? '：' : ': ') + m.states[status.state],
+    m.probe + ' · ' + m.states[status.state],
     status.provider,
     status.baseUrl,
     age && m.checked(age),
@@ -265,7 +258,7 @@ export class Gateway {
   readonly #stickers: StickerIndex;
   readonly #summaries: BackgroundSummaries;
   readonly #scheduler: Scheduler;
-  readonly #previews?: Previews;
+  readonly #previews: Previews;
   readonly #execution: Executions;
   readonly #memory: Memory;
   readonly #backgroundMemory: BackgroundMemory;
@@ -316,15 +309,13 @@ export class Gateway {
     registry = new PluginRegistry(),
     trace,
     summary,
-    previews,
-    namedPreview,
     now = () => Date.now(),
     webImageNetwork,
     updates,
     setup = {},
     log = logToStderr,
   }: GatewayDependencies) {
-    this.#deps = { store, workspace, log, namedPreview, setup, updates };
+    this.#deps = { store, workspace, log, setup, updates };
     this.#updateStartupHold = Boolean(updates?.connection.connected);
     this.#routes = new RouteTunnels(log);
     this.#now = now;
@@ -347,7 +338,7 @@ export class Gateway {
       platforms: () => this.#runtime.adminPlatforms(),
       redact: (text) => toolDetails.redactor()(text),
       reloadListeners: this.#adminReload,
-      webhook: () => this.#webhooks.status(),
+      ingress: () => this.#webhooks.overview(),
       route: (chat, current) => this.#tasks.route(chat, current),
     });
     this.#registry = registry;
@@ -397,7 +388,7 @@ export class Gateway {
         await this.#backgroundMemory.interrupt(adapters, agents);
         await this.#stickers.interrupt(adapters, agents);
         if (target) await this.#summaries.interrupt(target);
-        await this.#previews?.detach(adapters);
+        await this.#previews.detach(adapters);
         await this.#execution.stop(adapters);
       },
     });
@@ -426,7 +417,13 @@ export class Gateway {
     ) =>
       name === 'web.routes'
         ? (webRoutes as WorkspaceServices[K])
-        : registry.workspaceService(name, this.#runtime.config);
+        : name === 'ingress'
+          ? (
+              {
+                ingress: this.#webhooks.publications,
+              } as Partial<WorkspaceServices>
+            )[name]
+          : registry.workspaceService(name, this.#runtime.config);
     this.#hooks = new HookRunner({
       registry,
       trace: this.#trace,
@@ -646,23 +643,17 @@ export class Gateway {
         timezone: this.#runtime.config.timezone,
       }),
     });
-    if (previews)
-      this.#previews = new Previews({
-        auth: this.#auth,
-        hooks: this.#hooks,
-        log,
-        store,
-        trace: this.#trace,
-        providers: previews,
-        available: (kind) =>
-          (!registry.forFeature('preview', 'tunnel-cloudflare') ||
-            Boolean(this.#runtime.config.preview)) &&
-          !this.#runtime.disabled(`preview.${kind}`),
-        namedConfigured: () =>
-          Boolean(previews.named || this.#runtime.config.preview?.named),
-        endpoint: (chat, port) => this.#execution.endpoint(chat, port),
-        maxTtlMinutes: () => this.#runtime.config.preview?.maxTtlMinutes ?? 60,
-      });
+    this.#previews = new Previews({
+      auth: this.#auth,
+      hooks: this.#hooks,
+      log,
+      store,
+      trace: this.#trace,
+      ingress: this.#webhooks.publications,
+      available: () => Boolean(this.#runtime.config.preview),
+      endpoint: (chat, port) => this.#execution.endpoint(chat, port),
+      maxTtlMinutes: () => this.#runtime.config.preview?.maxTtlMinutes ?? 60,
+    });
     this.#tasks = new Tasks({
       revision: updates?.connection.hello.sha ?? '',
       now,
@@ -711,14 +702,18 @@ export class Gateway {
           (name) => this.#runtime.pluginToolsEnabled(name),
           getWorkspaceService,
         ),
-      pluginTools: () =>
-        registry
+      pluginTools: () => [
+        ...(this.#runtime.config.preview && this.#runtime.config.ingress
+          ? this.#previews.tools()
+          : []),
+        ...registry
           .enabled(this.#runtime.config)
           .flatMap((plugin) =>
             this.#runtime.pluginToolsEnabled(plugin.name)
               ? (plugin.tools ?? [])
               : [],
           ),
+      ],
       createTools: async (hasService, webAllowed) => {
         const config = this.#runtime.config;
         const results = await Promise.all(
@@ -845,7 +840,6 @@ export class Gateway {
           timezone: () => this.#runtime.config.timezone,
         }),
         ...guideTools({ context, log, workspace }),
-        ...(this.#previews?.tools() ?? []),
         contentWriteTool(workspace),
         rulesWriteTool(
           workspace,
@@ -944,8 +938,7 @@ export class Gateway {
     this.#scheduler.start();
     this.#backgroundMemory.start();
     this.#webhooks.start();
-    if (this.#previews) this.#previews.start();
-    else store.closePreviewsOnRestart(Date.now());
+    this.#previews.start();
     log({ level: 'info', event: 'gateway.started' });
     const started = this.#hooks
       .lifecycle('gateway.started')
@@ -1076,13 +1069,6 @@ export class Gateway {
       }
       this.#commandMenus.refresh();
       this.#restoreApprovalPrompts();
-      if (this.#deps.namedPreview) {
-        const provider = this.#deps.namedPreview(
-          this.#runtime.disabled('preview.named') ? undefined : snapshot,
-          this.#runtime.previewCredential,
-        );
-        await this.#previews?.configureNamed(provider);
-      }
       if (previous)
         await this.#hooks.lifecycle(
           'gateway.stopping',
@@ -1112,6 +1098,10 @@ export class Gateway {
       )
         void this.#reportStartupNotice();
     }
+  }
+
+  get ingress() {
+    return this.#webhooks.publications;
   }
 
   webhookInfo(platformId?: string) {
@@ -1791,10 +1781,10 @@ export class Gateway {
         await this.#backgroundMemory.stop();
         await this.#expiry;
         await this.#runtime.stop();
+        await this.#previews.stop();
         await this.#webhooks.stop();
         await this.idle();
         await this.#scheduler.idle();
-        await this.#previews?.stop();
         await this.#execution.stop();
       } finally {
         await this.#hooks.stop();
@@ -3797,31 +3787,55 @@ export class Gateway {
         );
         break;
       }
-      case 'webhook': {
-        const w = m.webhook;
-        if (!owner && /^setup(?:\s|$)/u.test(args)) {
-          await send(m.setup.ownerStep);
-        } else if (args === 'setup') {
-          await send(w.providers, [
-            ...(this.#webhooks.provider('cloudflare')
-              ? [{ value: 'setup cloudflare', label: 'Cloudflare Tunnel' }]
-              : []),
-            { value: 'setup manual', label: w.manual },
-          ]);
-        } else if (args === 'setup manual' || args === 'setup cloudflare') {
-          const kind = args.slice('setup '.length);
-          if (!this.#webhooks.provider(kind))
-            await send(w.missingProvider(kind));
-          else await setup({ mode: 'add', category: 'webhook', kind });
-        } else if (args === 'check') {
+      case 'ingress': {
+        const w = m.ingress;
+        const providers = this.#registry.ingressProviders(this.#runtime.config);
+        if (args === 'setup') {
           await send(
-            webhookStatusLine(await this.#webhooks.check(owner), locale),
+            w.providers,
+            providers.map((id) => ({
+              value: 'setup ' + id,
+              label:
+                id === 'cloudflare'
+                  ? 'Cloudflare Tunnel'
+                  : id === 'reverse-proxy'
+                    ? 'Reverse proxy'
+                    : id,
+            })),
           );
-        } else if (!args) {
-          await send(webhookStatusLine(this.#webhooks.status(), locale), [
-            ...(owner ? [{ value: 'setup', label: w.setup }] : []),
-            { value: 'check', label: w.check },
-          ]);
+        } else if (args.startsWith('setup ')) {
+          const kind = args.slice('setup '.length);
+          if (!providers.includes(kind)) await send(w.missingProvider(kind));
+          else await setup({ mode: 'add', category: 'ingress', kind });
+        } else if (args === 'check' || !args) {
+          if (args) await this.#webhooks.check(true);
+          await send(
+            [
+              ...this.ingress
+                .status()
+                .map(({ name, audience, allow, url, state, reason }) =>
+                  [
+                    name,
+                    audience,
+                    allow.length ? allow.join(', ') : '[]',
+                    url,
+                    state,
+                    reason,
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                ),
+              ...this.#webhooks
+                .overview()
+                .checks.filter(({ status }) => status === 'fail')
+                .map(({ title, detail }) => [title, detail].join(' · ')),
+              webhookStatusLine(this.#webhooks.status(), locale),
+            ].join('\n'),
+            [
+              { value: 'setup', label: w.setup },
+              { value: 'check', label: w.check },
+            ],
+          );
         } else await send(w.use);
         break;
       }
@@ -3870,7 +3884,7 @@ export class Gateway {
               args === 'platform' &&
               this.#registry.requiresWebhook(kind) &&
               this.#webhooks.status().state !== 'ok'
-                ? m.webhook.suffix
+                ? m.ingress.suffix
                 : '';
             return {
               value,
@@ -3895,32 +3909,6 @@ export class Gateway {
         if (!match?.[2]) {
           await send(m.addUsage);
           break;
-        }
-        if (
-          match[1] === 'platform' &&
-          this.#registry.requiresWebhook(match[2])
-        ) {
-          const status = this.#webhooks.status();
-          if (status.state !== 'ok') {
-            const w = m.webhook;
-            const state = status.reason
-              ? w.failed(status.reason)
-              : w.states[status.state];
-            await send(
-              w.blocked(match[2] === 'line' ? 'LINE' : match[2], state),
-              owner || canRunAsOperator('webhook')
-                ? [
-                    ...(owner
-                      ? [{ value: 'setup', label: w.setupWebhook }]
-                      : []),
-                    { value: 'check', label: w.check },
-                  ]
-                : [],
-              undefined,
-              { command: 'webhook' },
-            );
-            break;
-          }
         }
         await setup({
           mode: 'add',
@@ -4340,7 +4328,7 @@ export class Gateway {
       }
       case 'previews': {
         const open =
-          this.#previews?.list(
+          this.#previews.list(
             chat.adapterId,
             owner ? undefined : chat.chatId,
           ) ?? [];
@@ -4363,7 +4351,7 @@ export class Gateway {
       case 'preview': {
         if (!args || args === 'close') {
           const open =
-            this.#previews?.list(
+            this.#previews.list(
               chat.adapterId,
               owner ? undefined : chat.chatId,
             ) ?? [];
@@ -4378,7 +4366,7 @@ export class Gateway {
           await send(m.previewCloseUsage);
           break;
         }
-        const closed = await this.#previews?.ownerClose(
+        const closed = await this.#previews.ownerClose(
           chat.adapterId,
           match[1],
           owner ? undefined : chat.chatId,
@@ -4399,7 +4387,7 @@ export class Gateway {
               (adapter.capabilities.outboundPush ?? 'free') !== 'free',
             sandboxEnabled: this.#execution.enabled,
             startedAt: this.#startedAt,
-            webhook: this.#webhooks.status(),
+            ingress: this.#webhooks.overview(),
             store,
             tasks: this.#tasks,
             trace: this.#trace,

@@ -246,10 +246,14 @@ export default function browserChromium() {
     const handoff =
       ctx.sendAllowed &&
       webHandoffTool({
-        controlUrl: () =>
+        available: () =>
+          displayHandoff !== undefined &&
+          displayHandoff.display === settings.display &&
+          displayHandoff.available(),
+        begin: async (signal) =>
           displayHandoff && displayHandoff.display === settings.display
-            ? displayHandoff.controlUrl()
-            : undefined,
+            ? displayHandoff.begin(signal)
+            : Promise.resolve(undefined),
         locale: () => ctx.locale,
         notify: (text, signal) =>
           ctx.sendMessage(text, { immediate: true, signal }),

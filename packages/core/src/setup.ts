@@ -1,6 +1,7 @@
 import type { Config } from '@tsugimori/config';
 import type {
   AgentInstanceConfig,
+  IngressConfig,
   PlatformInstanceConfig,
   SetupContext,
   SetupDependencies,
@@ -8,7 +9,6 @@ import type {
   SetupStep,
   StagedInstall,
   StagedLogin,
-  WebhookConfig,
   WebhookIngress,
   WebhookStatus,
 } from '@tsugimori/plugin-sdk';
@@ -19,15 +19,14 @@ import {
   loadConfig,
   loadSettings,
   updateSettings,
-  webhookListen,
 } from '@tsugimori/config';
 import {
+  ingressHomes,
+  ingressHostnamePattern,
   namedCredentialStore,
   platformHomes,
-  previewHomes,
   SetupError,
   untilAborted,
-  webhookHomes,
 } from '@tsugimori/plugin-sdk';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -213,17 +212,19 @@ export class GuidedSetup {
       throw new SetupError(m.invalidId);
     const { category, kind } =
       mode === 'login' ? loginTarget(config, request.id, locale) : request;
-    const webhook = category === 'webhook';
+    const ingress = category === 'ingress';
     const singleton = category === 'plugin';
-    if ((webhook || singleton) && io.delegated)
+    if ((ingress || singleton) && io.delegated)
       throw new SetupError(m.ownerStep);
-    if (webhook) id = 'webhooks';
+    if (ingress) id = 'ingress';
     if (singleton) id = kind;
-    const provider = webhook ? webhooks?.provider(kind) : undefined;
+    const provider = ingress
+      ? registry.ingressProvider(kind, config)
+      : undefined;
     const plugin =
       category === 'plugin'
         ? registry.workspacePlugins.find(({ name }) => name === kind)
-        : category === 'webhook'
+        : category === 'ingress'
           ? undefined
           : registry.forInstance(category, kind);
     const steps = (provider?.setupSteps ?? plugin?.setupSteps ?? []).filter(
@@ -251,7 +252,7 @@ export class GuidedSetup {
       throw new SetupError(m.setupCannotStage);
     const requiresWebhook =
       category === 'platform' && registry.requiresWebhook(kind);
-    const webhookMessage = systemMessages(locale).webhook;
+    const webhookMessage = systemMessages(locale).ingress;
     const requireWebhook = async () => {
       if (!requiresWebhook) return;
       const status = webhooks?.status() ??
@@ -265,6 +266,55 @@ export class GuidedSetup {
         );
       }
     };
+    if (
+      requiresWebhook &&
+      mode === 'add' &&
+      kind === 'line' &&
+      !config.ingress?.endpoints?.webhooks?.hostname &&
+      !io.delegated
+    ) {
+      const signal = io.cancelSignal
+        ? AbortSignal.any([io.signal, io.cancelSignal])
+        : io.signal;
+      const hostname = (
+        await untilAborted(signal, () =>
+          prompt({ text: webhookMessage.askUrl }, ''),
+        )
+      )
+        .trim()
+        .toLowerCase();
+      if (!ingressHostnamePattern.test(hostname))
+        throw new SetupError(webhookMessage.invalidUrl);
+      const initial = await loadConfig(workspace, registry);
+      const settings = initial.config.ingress;
+      if (!settings || !webhooks) throw new SetupError(webhookMessage.use);
+      const candidate: IngressConfig = {
+        ...settings,
+        endpoints: {
+          ...settings.endpoints,
+          webhooks: { ...settings.endpoints?.webhooks, hostname },
+        },
+      };
+      const status = await webhooks.verifySetup(
+        candidate,
+        initial,
+        signal,
+        (verified) =>
+          updateSettings(workspace, registry, (current) => {
+            authorize(signal);
+            if (!isDeepStrictEqual(current.ingress, settings))
+              throw new SetupError(webhookMessage.changed);
+            current.ingress = verified;
+          }),
+      );
+      if (status.state !== 'ok')
+        throw new SetupError(
+          status.reason ?? webhookMessage.states[status.state],
+        );
+      config = await loadSettings(workspace, registry);
+    }
+    if (requiresWebhook && webhooks?.status().state !== 'ok')
+      await webhooks?.check();
     await requireWebhook();
     const completion = mode === 'add' ? plugin?.setupComplete : undefined;
     const nameQuestion = id === undefined;
@@ -287,7 +337,7 @@ export class GuidedSetup {
         : []),
       ...steps,
       ...(completion ? [completion] : []),
-      ...(webhook ? [{ title: webhookMessage.verify, asks: [] }] : []),
+      ...(ingress ? [{ title: webhookMessage.verify, asks: [] }] : []),
     ];
     const inputSignal = io.cancelSignal
       ? AbortSignal.any([io.signal, io.cancelSignal])
@@ -359,7 +409,7 @@ export class GuidedSetup {
     )
       throw new SetupError(m.busy);
     if (
-      !webhook &&
+      !ingress &&
       previous?.status === 'pending' &&
       previous.draft.entry.kind !== kind
     )
@@ -385,15 +435,9 @@ export class GuidedSetup {
       entry,
       delegated: io.delegated || undefined,
       startedBy: io.actor,
-      ...(webhook
+      ...(ingress
         ? {
-            webhooks: {
-              ...(config.webhooks?.provider === kind
-                ? config.webhooks
-                : undefined),
-              provider: kind as WebhookConfig['provider'],
-              listen: webhookListen(config),
-            },
+            ingress: { ...config.ingress, provider: kind },
           }
         : {}),
     };
@@ -489,10 +533,10 @@ export class GuidedSetup {
         entry,
         category,
         config,
-        webhook ? kind : id,
+        ingress ? kind : id,
         plugin?.name,
       );
-      if (webhook) ctx.webhooks = run.draft.webhooks;
+      if (ingress) ctx.ingress = run.draft.ingress;
       return {
         ...ctx,
         credential: (name) =>
@@ -517,7 +561,7 @@ export class GuidedSetup {
       } satisfies ReturnType<EnvironmentChecks['context']>;
     };
     const check = async (candidate = false) =>
-      webhook
+      ingress
         ? []
         : (
             await this.#checks.plugin(
@@ -556,8 +600,8 @@ export class GuidedSetup {
           get entry() {
             return installation ? current.entry : run.draft.entry;
           },
-          get webhooks() {
-            return webhook ? run.draft.webhooks : current.webhooks;
+          get ingress() {
+            return ingress ? run.draft.ingress : current.ingress;
           },
           signal,
           locale,
@@ -604,8 +648,8 @@ export class GuidedSetup {
             authorize(signal);
             changedSteps.add(title);
             run.draft.entry = { ...run.draft.entry, ...patch.entry, id, kind };
-            if (webhook && run.draft.webhooks && patch.webhooks)
-              run.draft.webhooks = { ...run.draft.webhooks, ...patch.webhooks };
+            if (ingress && run.draft.ingress && patch.ingress)
+              run.draft.ingress = { ...run.draft.ingress, ...patch.ingress };
             if (patch.ownerId !== undefined) run.draft.ownerId = patch.ownerId;
           },
           writeCredential(key, value) {
@@ -688,12 +732,12 @@ export class GuidedSetup {
         const credentialStore = namedCredentialStore(
           workspace,
           category,
-          webhook ? kind : id,
+          ingress ? kind : id,
         );
         const previous = (await credentialStore.read()) ?? {};
         const names =
-          webhook && run.draft.webhooks
-            ? provider?.credentialNames?.(run.draft.webhooks)
+          ingress && run.draft.ingress
+            ? provider?.credentialNames?.(run.draft.ingress)
             : plugin?.credentialNames?.(run.draft.entry);
         namedStage = credentialStore.stage({
           ...Object.fromEntries(
@@ -705,28 +749,22 @@ export class GuidedSetup {
         });
         rollback.push(await namedStage.activate(authorizeSave));
       };
-      if (webhook && webhooks && run.draft.webhooks) {
+      if (ingress && webhooks && run.draft.ingress) {
         const initial = await loadConfig(workspace, registry);
-        const candidate = {
-          ...run.draft.webhooks,
-          listen: webhookListen(initial.config),
-        };
+        const candidate = run.draft.ingress;
         const checkAddress = (config: Config) => {
           const conflicts = failureText(listenerConflicts(config), locale);
           if (conflicts) throw new SetupError(conflicts);
         };
-        checkAddress({ ...initial.config, webhooks: candidate });
+        checkAddress({ ...initial.config, ingress: candidate });
         await activateNamed();
         const verify = () =>
           webhooks.verifySetup(candidate, initial, signal, (verified) =>
             updateSettings(workspace, registry, (current) => {
               authorize(signal);
-              if (
-                !isDeepStrictEqual(current.webhooks, initial.config.webhooks) ||
-                webhookListen(current) !== verified.listen
-              )
+              if (!isDeepStrictEqual(current.ingress, initial.config.ingress))
                 throw new SetupError(webhookMessage.changed);
-              current.webhooks = verified;
+              current.ingress = verified;
               checkAddress(current);
             }),
           );
@@ -735,10 +773,10 @@ export class GuidedSetup {
           showStatus(m.stepMessage(progress, webhookMessage.verify), 'step'),
         );
         const status = await (io.measure
-          ? io.measure('webhook-check', verify)
+          ? io.measure('ingress-check', verify)
           : verify());
         authorize(signal);
-        if (status.state !== 'ok') {
+        if (candidate.endpoints?.webhooks?.hostname && status.state !== 'ok') {
           run.step = 0;
           run.draft = structuredClone(draft);
           run.status = 'cancelled';
@@ -752,7 +790,14 @@ export class GuidedSetup {
         checkpoint = structuredClone(run);
         save();
         saved = true;
-        return { category, id, enabled: true, summary: webhookMessage.saved };
+        return {
+          category,
+          id,
+          enabled: true,
+          summary: candidate.endpoints?.webhooks?.hostname
+            ? webhookMessage.saved
+            : webhookMessage.configured,
+        };
       }
       if (io.delegated) {
         if (!io.approveSave) throw new SetupError(m.ownerStep);
@@ -1075,8 +1120,9 @@ export class GuidedSetup {
                 join(workspace, '.env'),
                 join(workspace, 'agents'),
                 platformHomes(workspace),
-                previewHomes(workspace),
-                webhookHomes(workspace),
+                ingressHomes(workspace),
+                join(workspace, 'data', 'previews'),
+                join(workspace, 'data', 'webhooks'),
               ],
             },
             signal,

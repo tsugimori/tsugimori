@@ -28,7 +28,10 @@ export default function handoffSelkies() {
     get display() {
       return current?.options.display ?? defaultDisplay;
     },
+    available: () => current?.available() ?? false,
+    begin: async (signal) => current?.begin(signal),
     controlUrl: () => current?.controlUrl(),
+    viewerUrl: () => current?.viewerUrl(),
     ownerActive: () => current?.ownerActive() ?? false,
     onOwnerChange(listener) {
       listeners.add(listener);

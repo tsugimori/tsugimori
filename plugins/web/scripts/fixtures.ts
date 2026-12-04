@@ -321,7 +321,18 @@ const agents: AdminAgent[] = [
   },
 ];
 const overview: AdminOverview = {
-  webhook: { state: 'ok', baseUrl: 'https://console.example.test' },
+  ingress: {
+    publications: [
+      {
+        name: 'web',
+        audience: 'restricted',
+        allow: ['owner'],
+        state: 'published',
+        url: 'https://console.example.test',
+      },
+    ],
+    probe: { state: 'ok', baseUrl: 'https://hooks.example.test' },
+  },
   records: {
     bytes: 432_223_400,
     maxBytes: 1_073_741_824,

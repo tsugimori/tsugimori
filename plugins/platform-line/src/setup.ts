@@ -211,7 +211,7 @@ const messages = {
       `Connected. Webhook URL: ${url} (LINE test passed).`,
     reminder: 'Enable “Use webhook” in the LINE Developers Console.',
     saved: (reason: string) =>
-      `Saved, but the webhook is disconnected and cannot receive LINE messages: ${reason} Fix the issue, then run ${setupCode('/webhook check')} or verify the URL in the LINE Developers Console.`,
+      `Saved, but the webhook is disconnected and cannot receive LINE messages: ${reason} Fix the issue, then run ${setupCode('/ingress check')} or verify the URL in the LINE Developers Console.`,
   },
   'zh-TW': {
     secret: '請輸入 LINE 頻道密鑰。',
@@ -236,7 +236,7 @@ const messages = {
     passed: (url: string) => `已接上。Webhook 網址：${url} （LINE 測試通過）`,
     reminder: '請在 LINE Developers Console 啟用「Use webhook」。',
     saved: (reason: string) =>
-      `已儲存，但 webhook 還沒接通，現在收不到 LINE 訊息：${reason}修好後執行 ${setupCode('/webhook check')}，或在 LINE Developers Console 驗證網址。`,
+      `已儲存，但 webhook 還沒接通，現在收不到 LINE 訊息：${reason}修好後執行 ${setupCode('/ingress check')}，或在 LINE Developers Console 驗證網址。`,
   },
 };
 

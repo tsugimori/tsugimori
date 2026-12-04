@@ -4,6 +4,9 @@ export function fakeHandoff(controlUrl = 'https://browser.example.test') {
   let active = false;
   const listeners = new Set<() => void>();
   const service: DisplayHandoffService = {
+    available: () => true,
+    begin: async () => ({ url: controlUrl, async end() {} }),
+    viewerUrl: () => undefined,
     controlUrl: () => controlUrl,
     display: ':99',
     onOwnerChange(listener) {

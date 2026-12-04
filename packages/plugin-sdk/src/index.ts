@@ -71,10 +71,9 @@ export type {
 export { credentialDirectory, credentialStore } from './credential-store.ts';
 export { stageNativeLogin } from './native-login.ts';
 export {
+  ingressHomes,
   namedCredentialStore,
   pluginHomes,
-  previewHomes,
-  webhookHomes,
 } from './named-credentials.ts';
 export {
   agentHome,
@@ -87,21 +86,17 @@ export {
   SetupError,
   yesNoChoices,
 } from './setup.ts';
-import type { WebhookIngress, WebhookProvider } from './webhooks.ts';
+import type { Ingress, IngressProvider } from './ingress.ts';
+import type { WebhookIngress } from './webhooks.ts';
 
+export * from './ingress.ts';
 export {
   defaultWebhookListen,
-  parseWebhookBaseUrl,
   parseWebhookListen,
-  webhookBaseUrlPattern,
   webhookListenPattern,
-  WebhookProviderError,
 } from './webhooks.ts';
 export type {
-  WebhookConfig,
   WebhookIngress,
-  WebhookProvider,
-  WebhookProviderContext,
   WebhookRoute,
   WebhookStatus,
 } from './webhooks.ts';
@@ -714,10 +709,15 @@ export interface BrowserMediaCookieService {
 }
 
 export interface DisplayHandoffService {
+  available(): boolean;
+  begin(
+    signal: AbortSignal,
+  ): Promise<{ end(): Promise<void>; url: string } | undefined>;
   controlUrl(): string | undefined;
   readonly display: string;
   onOwnerChange(listener: () => void): () => void;
   ownerActive(): boolean;
+  viewerUrl(): string | undefined;
 }
 
 /** Size shared by the headed browser and its remote display. */
@@ -726,6 +726,7 @@ export const browserDisplaySize = { width: 1920, height: 1080 } as const;
 export interface WorkspaceServices {
   'browser.sites': () => readonly BrowserSite[];
   'display.handoff': DisplayHandoffService;
+  ingress: Ingress;
   'web.routes': WebRoutesService;
 }
 
@@ -1438,6 +1439,7 @@ export interface PluginDefinition {
   deferredTaskTools?: readonly string[];
   execBackends?: readonly SandboxBackend[];
   hooks?: Hooks;
+  ingressProviders?: readonly IngressProvider[];
   install?(
     ctx: CheckContext,
     options: {
@@ -1471,7 +1473,6 @@ export interface PluginDefinition {
     options: Record<string, unknown>,
     context: { webRouteNames: readonly string[] },
   ): string | void;
-  webhookProviders?: readonly WebhookProvider[];
   webReaderServices?: readonly string[];
   workspaceServices?: {
     [K in keyof WorkspaceServices]?: () => WorkspaceServices[K] | undefined;
@@ -1484,8 +1485,6 @@ export function definePlugin(plugin: PluginDefinition): PluginDefinition {
 }
 
 export type {
-  AccessIdentity,
-  AccessRole,
   AdminAgent,
   AdminAgentRun,
   AdminAgentTiming,
@@ -1520,7 +1519,6 @@ export type {
   ToolCallStatus,
   TriggerDecision,
   TriggerReason,
-  VerifyAccess,
 } from './admin.ts';
 
 export type PreviewCloseReason =
@@ -1536,22 +1534,6 @@ export interface Preview {
   id: string;
   provider: string;
   url: string;
-}
-
-export interface PreviewRequest {
-  endpoint: LocalEndpoint;
-  onClose?(reason: PreviewCloseReason): void;
-  openedBy: string;
-  signal: AbortSignal;
-  ttlMs: number;
-}
-
-export interface TunnelProvider {
-  close(id: string, reason: PreviewCloseReason): Promise<void>;
-  id: string;
-  open(request: PreviewRequest): Promise<Preview>;
-  reconcile(open: readonly Preview[]): Promise<void>;
-  stop?(): Promise<void>;
 }
 
 export * from './web-media.ts';

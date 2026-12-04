@@ -935,7 +935,7 @@ export class SqliteStore implements Store {
                 gt(setupRuns.leaseUntil, now),
                 run.mode === 'remove'
                   ? or(
-                      run.category === 'webhook' || run.category === 'plugin'
+                      run.category === 'ingress' || run.category === 'plugin'
                         ? undefined
                         : setupScope({
                             category: run.category,
@@ -974,7 +974,7 @@ export class SqliteStore implements Store {
           return;
         const claimed =
           existing?.status === 'pending' &&
-          (run.category !== 'webhook' ||
+          (run.category !== 'ingress' ||
             existing.draft.entry.kind === run.draft.entry.kind)
             ? {
                 ...existing,

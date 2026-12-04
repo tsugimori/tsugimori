@@ -354,7 +354,7 @@ test(
     const help = await f.delivery(({ replyToken }) => replyToken === helpToken);
     assert.equal(help.items, undefined);
     assert.match(help.text, /^\/help · 查看可用指令$/m);
-    assert.match(help.text, /^\/webhook · /m);
+    assert.match(help.text, /^\/ingress · /m);
     const sourceToken = await f.say('/model');
     const providers = await f.delivery(
       ({ replyToken, items }) => replyToken === sourceToken && !!items,

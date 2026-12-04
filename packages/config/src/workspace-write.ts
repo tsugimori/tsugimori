@@ -1,6 +1,11 @@
+import {
+  credentialStore,
+  namedCredentialStore,
+  parseWebhookListen,
+} from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import type { Config, PluginKinds } from './index.ts';
 
@@ -23,7 +28,21 @@ function isOptions(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function migrate(contents: string) {
+function options(value: unknown): Record<string, unknown> {
+  return isOptions(value) ? value : {};
+}
+
+function legacyHostname(value: unknown) {
+  const url = typeof value === 'string' ? URL.parse(value) : null;
+  return url?.protocol === 'https:' && !url.username && !url.password
+    ? url.hostname
+    : undefined;
+}
+
+function migrate(
+  contents: string,
+  warn = (message: string) => process.emitWarning(message),
+) {
   let value: unknown;
   try {
     value = JSON.parse(contents);
@@ -31,7 +50,7 @@ function migrate(contents: string) {
     return;
   }
   if (!isOptions(value)) return;
-  const { browser, plugins, ...rest } = value;
+  const { browser, plugins, webhooks, ...rest } = value;
   if (plugins !== undefined && !isOptions(plugins)) return;
 
   const entries = { ...plugins };
@@ -62,7 +81,160 @@ function migrate(contents: string) {
       ...handoff,
       enabled: true,
     };
-  } else if (!hasLegacyBrowser) return;
+  }
+
+  const legacyHooks = options(webhooks);
+  const preview = options(rest.preview);
+  const { named, ...previewOptions } = preview;
+  const legacyPreview = options(named);
+  const web = options(rest.web);
+  const pluginWeb = options(entries.web);
+  const accessKeys = [
+    'accessTeam',
+    'accessAud',
+    'ownerEmail',
+    'ownerSub',
+    'viewerEmails',
+    'viewerServiceTokens',
+  ];
+  const webAccess = Object.fromEntries(
+    accessKeys.map((key) => [key, pluginWeb[key] ?? web[key]]),
+  );
+  const migratedWeb = accessKeys.some(
+    (key) => Object.hasOwn(web, key) || Object.hasOwn(pluginWeb, key),
+  );
+  const handoff = options(entries[handoffName]);
+  const legacyControl = Object.hasOwn(handoff, 'controlUrl');
+  const platforms = Array.isArray(rest.platforms)
+    ? rest.platforms.map(options)
+    : [];
+  const legacyLine = platforms.filter(
+    (entry) =>
+      entry.kind === 'line' &&
+      (Object.hasOwn(entry, 'listen') || Object.hasOwn(entry, 'publicUrl')),
+  );
+  const legacyListen = legacyLine.find(
+    ({ listen }) =>
+      typeof listen === 'string' &&
+      listen !== '127.0.0.1:8789' &&
+      parseWebhookListen(listen),
+  )?.listen;
+  if (
+    !webhooks &&
+    !named &&
+    !migratedWeb &&
+    !legacyControl &&
+    legacyLine.length === 0
+  )
+    return hasLegacyBrowser
+      ? JSON.stringify({ ...rest, plugins: entries }, null, 2) + '\n'
+      : undefined;
+
+  if (named) rest.preview = previewOptions;
+  if (migratedWeb) {
+    const remaining = (source: Record<string, unknown>) =>
+      Object.fromEntries(
+        Object.entries(source).filter(([key]) => !accessKeys.includes(key)),
+      );
+    if (rest.web || entries.web)
+      rest.web = { ...remaining(pluginWeb), ...remaining(web) };
+    delete entries.web;
+  }
+  if (legacyControl) {
+    const remaining = { ...handoff };
+    delete remaining.controlUrl;
+    entries[handoffName] = remaining;
+  }
+  if (legacyLine.length)
+    rest.platforms = platforms.map((entry) => {
+      if (!legacyLine.includes(entry)) return entry;
+      const remaining = { ...entry };
+      delete remaining.listen;
+      delete remaining.publicUrl;
+      return remaining;
+    });
+
+  const existing = options(rest.ingress);
+  const { hostname: hookHostname, ...hookCloudflare } = options(
+    legacyHooks.cloudflare,
+  );
+  const hostname = hookHostname ?? legacyHostname(legacyHooks.publicBaseUrl);
+  const controlHostname = legacyHostname(handoff.controlUrl);
+  const endpoints = options(existing.endpoints);
+  const webAllow = [
+    'owner',
+    ...(Array.isArray(webAccess.viewerEmails) ? webAccess.viewerEmails : []),
+    ...(Array.isArray(webAccess.viewerServiceTokens)
+      ? webAccess.viewerServiceTokens
+      : []),
+  ];
+  const populated = (source: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(source).filter(([, value]) => value !== undefined),
+    );
+  if (hostname)
+    endpoints.webhooks = { hostname, ...options(endpoints.webhooks) };
+  if (controlHostname)
+    endpoints['handoff.control'] = {
+      hostname: controlHostname,
+      ...options(endpoints['handoff.control']),
+    };
+  if (migratedWeb)
+    endpoints.web = {
+      allow: [...new Set(webAllow)],
+      ...options(endpoints.web),
+    };
+  const cloudflare = populated({
+    zoneId: legacyPreview.zoneId,
+    tunnelId: legacyPreview.tunnelId,
+    previewDomain: legacyPreview.domain,
+    tokenEnv: legacyPreview.tokenEnv,
+    accessTeam: webAccess.accessTeam ?? legacyPreview.accessTeam,
+    ...hookCloudflare,
+    ...(legacyHooks.provider === 'cloudflare' && {
+      tokenEnv: hookCloudflare.tokenEnv ?? 'CLOUDFLARE_API_TOKEN',
+    }),
+    ...options(existing.cloudflare),
+  });
+  if (
+    (webAccess.ownerEmail || webAccess.ownerSub) &&
+    (legacyPreview.ownerEmail || legacyPreview.ownerSub) &&
+    (String(webAccess.ownerEmail ?? '').toLowerCase() !==
+      String(legacyPreview.ownerEmail ?? '').toLowerCase() ||
+      webAccess.ownerSub !== legacyPreview.ownerSub)
+  )
+    warn(
+      'Ingress owner identities differed in the web and preview configuration. Kept the web values.',
+    );
+  const owner = populated({
+    ...(webAccess.ownerEmail || webAccess.ownerSub
+      ? { email: webAccess.ownerEmail, sub: webAccess.ownerSub }
+      : { email: legacyPreview.ownerEmail, sub: legacyPreview.ownerSub }),
+    ...options(existing.owner),
+  });
+  const provider =
+    existing.provider ??
+    (legacyHooks.provider === 'cloudflare'
+      ? 'cloudflare'
+      : webhooks
+        ? 'reverse-proxy'
+        : named || rest.preview || webAccess.accessTeam
+          ? 'cloudflare'
+          : 'reverse-proxy');
+  if (
+    provider === 'reverse-proxy' &&
+    !Object.hasOwn(entries, 'ingress-reverse-proxy')
+  )
+    entries['ingress-reverse-proxy'] = { enabled: true };
+  rest.ingress = populated({
+    ...existing,
+    provider,
+    owner,
+    endpoints,
+    listen: existing.listen ?? legacyPreview.listen,
+    webhookListen: existing.webhookListen ?? legacyHooks.listen ?? legacyListen,
+    ...(Object.keys(cloudflare).length && { cloudflare }),
+  });
   return JSON.stringify({ ...rest, plugins: entries }, null, 2) + '\n';
 }
 
@@ -73,15 +245,20 @@ export async function readSettings(
 ) {
   const path = resolve(workspace, configFilename);
   const contents = await readFile(path, 'utf8');
-  if (!migrate(contents)) return parseConfig(contents, kinds, warn);
+  if (
+    !migrate(contents, () => {}) &&
+    !(await legacyCredentialsExist(workspace))
+  )
+    return parseConfig(contents, kinds);
   return queueUpdate(path, async () => {
     const current = await readFile(path, 'utf8');
-    const migrated = migrate(current);
-    const config = parseConfig(migrated ?? current, kinds, warn);
+    const migrated = migrate(current, warn);
+    const config = parseConfig(migrated ?? current, kinds);
     if (migrated) {
       await requireRegularFile(path);
       await replace(path, migrated);
     }
+    await migrateCredentials(workspace, warn);
     return config;
   });
 }
@@ -100,7 +277,10 @@ export async function updateSettings(
   await queueUpdate(path, async () => {
     await requireRegularFile(path);
     const contents = await readFile(path, 'utf8');
-    const migrated = migrate(contents);
+    const migrated = migrate(contents, (message) =>
+      process.emitWarning(message),
+    );
+    await migrateCredentials(workspace);
     const config = parseConfig(migrated ?? contents, kinds);
     if (update(config) === false) {
       if (migrated) await replace(path, migrated);
@@ -119,5 +299,78 @@ async function replace(path: string, text: string) {
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });
+  }
+}
+
+const legacyHomes = ['webhooks', 'previews'] as const;
+
+function legacyHome(workspace: string, category: (typeof legacyHomes)[number]) {
+  return join(workspace, 'data', category, 'cloudflare', 'home');
+}
+
+async function legacyCredentialsExist(workspace: string) {
+  for (const category of legacyHomes) {
+    try {
+      await lstat(join(legacyHome(workspace, category), 'credentials.json'));
+      return true;
+    } catch (error) {
+      if (!(
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'ENOENT'
+      ))
+        throw error;
+    }
+  }
+  return false;
+}
+
+async function migrateCredentials(
+  workspace: string,
+  warn = (message: string) => process.emitWarning(message),
+) {
+  if (!(await legacyCredentialsExist(workspace))) return;
+  const stores = legacyHomes.map((category) =>
+    credentialStore(workspace, legacyHome(workspace, category), {
+      filename: 'credentials.json',
+      validate(value) {
+        if (
+          !isOptions(value) ||
+          !Object.entries(value).every(
+            ([key, secret]) =>
+              /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) &&
+              typeof secret === 'string',
+          )
+        )
+          throw new ConfigError('Invalid legacy ingress credential file');
+        return value as Record<string, string>;
+      },
+    }),
+  );
+  const [webhook, preview] = await Promise.all(
+    stores.map((store) => store.read()),
+  );
+  const destination = namedCredentialStore(workspace, 'ingress', 'cloudflare');
+  const current = await destination.read();
+  if (
+    webhook &&
+    preview &&
+    Object.entries(webhook).some(([key, value]) =>
+      Object.hasOwn(preview, key)
+        ? preview[key] !== value
+        : !Object.values(preview).includes(value),
+    )
+  )
+    warn(
+      'Cloudflare ingress credentials differed. Kept the webhook credential in the consolidated store.',
+    );
+  const merged = { ...preview, ...webhook, ...current };
+  if (Object.keys(merged).length) await destination.save(merged);
+  for (const [index, saved] of [webhook, preview].entries()) {
+    if (saved)
+      await rm(
+        join(legacyHome(workspace, legacyHomes[index]!), 'credentials.json'),
+        { force: true },
+      );
   }
 }

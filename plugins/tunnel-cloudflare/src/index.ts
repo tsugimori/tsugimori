@@ -1,4 +1,10 @@
-export { NamedTunnel } from './named.ts';
-export { QuickTunnel } from './quick.ts';
+import { definePlugin } from '@tsugimori/plugin-sdk';
 
-export { default } from './checks.ts';
+import { cloudflareProvider } from './provider.ts';
+
+export default function cloudflare() {
+  return definePlugin({
+    name: 'tunnel-cloudflare',
+    ingressProviders: [cloudflareProvider()],
+  });
+}

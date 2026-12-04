@@ -1,4 +1,7 @@
-import type { PluginLifecycleContext } from '@tsugimori/plugin-sdk';
+import type {
+  PluginLifecycleContext,
+  Publication,
+} from '@tsugimori/plugin-sdk';
 
 import { browserDisplaySize, untilAborted } from '@tsugimori/plugin-sdk';
 import { lstatSync, rmSync } from 'node:fs';
@@ -48,6 +51,15 @@ const selkiesFlags = [
   String(browserDisplaySize.height),
 ] as const;
 
+interface HandoffSession {
+  abort: AbortController;
+  signal: AbortSignal;
+  viewer?: {
+    publication: Promise<Publication | undefined>;
+    signal: AbortSignal;
+  };
+}
+
 export class Supervisor {
   readonly #controller = new AbortController();
   readonly #initial = Promise.withResolvers<void>();
@@ -59,6 +71,8 @@ export class Supervisor {
   #monitor?: NodeJS.Timeout;
   #connected = false;
   #controlReady = false;
+  #viewerSignal?: AbortSignal;
+  #session?: HandoffSession;
   readonly options: HandoffOptions;
 
   constructor(
@@ -79,9 +93,118 @@ export class Supervisor {
     return this.#initial.promise;
   }
 
+  #url(name: 'handoff.control' | 'handoff.viewer') {
+    return this.#ctx
+      .getService('ingress')
+      ?.status()
+      .find((item) => item.name === name && item.state === 'published')?.url;
+  }
+
   controlUrl() {
     if (this.#controlReady && !this.#controller.signal.aborted)
-      return this.options.controlUrl;
+      return this.#url('handoff.control');
+  }
+
+  viewerUrl() {
+    if (this.#viewerSignal && !this.#viewerSignal.aborted)
+      return this.#url('handoff.viewer');
+  }
+
+  available() {
+    if (!this.#controlReady || this.#controller.signal.aborted) return false;
+    if (this.options.exposure === 'always') return Boolean(this.controlUrl());
+    return (
+      this.#ctx
+        .getService('ingress')
+        ?.status()
+        .some(
+          ({ name, state }) =>
+            name === 'handoff.control' &&
+            (state === 'ready' || state === 'published'),
+        ) ?? false
+    );
+  }
+
+  async #publish(
+    name: 'handoff.control' | 'handoff.viewer',
+    port: number,
+    signal: AbortSignal,
+  ) {
+    return this.#ctx.getService('ingress')?.publish({
+      name,
+      port,
+      audience: 'restricted',
+      defaultAllow: ['owner'],
+      signal,
+    });
+  }
+
+  #publishViewer(session: HandoffSession) {
+    const signal = this.#viewerSignal;
+    const viewer = this.options.viewer;
+    if (!signal || signal.aborted || !viewer || session.signal.aborted) return;
+    if (session.viewer?.signal !== signal)
+      session.viewer = {
+        signal,
+        publication: this.#publish(
+          'handoff.viewer',
+          viewer.port,
+          AbortSignal.any([signal, session.signal]),
+        ),
+      };
+    return session.viewer.publication;
+  }
+
+  async begin(signal: AbortSignal) {
+    if (!this.available() || signal.aborted) return;
+    if (this.options.exposure === 'always') {
+      const url = this.controlUrl();
+      if (url) return { url, async end() {} };
+      return;
+    }
+    if (this.#session) return;
+    const abort = new AbortController();
+    const lifetime = AbortSignal.any([
+      signal,
+      abort.signal,
+      this.#controller.signal,
+      AbortSignal.timeout(15 * 60_000),
+    ]);
+    const session: HandoffSession = { abort, signal: lifetime };
+    this.#session = session;
+    let control: Publication | undefined;
+    let ending: Promise<void> | undefined;
+    const end = () => {
+      if (ending) return ending;
+      if (this.#session === session) this.#session = undefined;
+      ending = Promise.allSettled([
+        control?.close(),
+        session.viewer?.publication.then((viewer) => viewer?.close()),
+      ]).then(() => {});
+      abort.abort();
+      return ending;
+    };
+    lifetime.addEventListener('abort', () => void end(), { once: true });
+    try {
+      control = await this.#publish(
+        'handoff.control',
+        this.options.controlPort,
+        lifetime,
+      );
+      if (control) await this.#publishViewer(session);
+      if (!control || lifetime.aborted || control.closed.aborted) {
+        await end();
+        return;
+      }
+      control.closed.addEventListener('abort', () => void end(), {
+        once: true,
+        signal: lifetime,
+      });
+      return { url: control.url, end };
+    } catch (error) {
+      await end();
+      throw error;
+    }
   }
 
   ownsPort(port: number) {
@@ -256,11 +379,20 @@ export class Supervisor {
         signal,
         async (active) => {
           this.#controlReady = true;
-          ready();
+          let publication: Publication | undefined;
           try {
+            if (this.options.exposure === 'always')
+              publication = await this.#publish(
+                'handoff.control',
+                this.options.controlPort,
+                active,
+              );
+            ready();
             await untilAborted(active, () => new Promise<void>(() => {}));
           } finally {
             this.#controlReady = false;
+            this.#session?.abort.abort();
+            await publication?.close();
           }
         },
       );
@@ -298,9 +430,14 @@ export class Supervisor {
         this.#ports.add(port);
         try {
           active.throwIfAborted();
+          this.#viewerSignal = active;
+          if (this.options.exposure === 'always')
+            await this.#publish('handoff.viewer', port, active);
+          else if (this.#session) await this.#publishViewer(this.#session);
           ready();
           await untilAborted(active, () => new Promise<void>(() => {}));
         } finally {
+          this.#viewerSignal = undefined;
           await proxy.close();
           this.#ports.delete(port);
         }

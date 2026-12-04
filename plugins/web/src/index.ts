@@ -1,33 +1,31 @@
 import type {
-  AccessIdentity,
   AdminReader,
-  VerifyAccess,
+  Ingress,
+  Publication,
+  PublicationRequest,
 } from '@tsugimori/plugin-sdk';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { ingressIdentityHeader } from '@tsugimori/plugin-sdk';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
-import { createAccessVerifier } from './access.ts';
 import { Assets } from './assets.ts';
 import { addHistoryLink, chatHistory } from './chat-history.ts';
 import { AdminEvents } from './events.ts';
 import { taskFilter, taskPage } from './tasks.ts';
 
-export { createAccessVerifier };
-
 interface WebDependencies {
+  ingress?: Ingress;
   logError?(): void;
   now?(): number;
   pingMs?: number;
   reader: AdminReader;
   uiDirectory?: string;
-  verify?: VerifyAccess;
 }
 
 interface WebOptions {
-  access?: AccessIdentity;
   allowLocalWithoutAccess?: boolean;
   listen?: string;
 }
@@ -68,10 +66,24 @@ function isLocal(request: IncomingMessage) {
     /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(
       request.headers.host ?? '',
     ) &&
-    !['cf-access-jwt-assertion', 'cf-ray', 'forwarded', 'x-forwarded-for'].some(
-      (key) => key in request.headers,
-    )
+    ![
+      ingressIdentityHeader,
+      'cf-access-jwt-assertion',
+      'cf-ray',
+      'forwarded',
+      'x-forwarded-for',
+    ].some((key) => key in request.headers)
   );
+}
+
+export function webRole(
+  request: IncomingMessage,
+  publication?: Pick<Publication, 'identity'>,
+  allowLocalWithoutAccess = false,
+) {
+  const identity = publication?.identity(request);
+  if (identity) return identity.id === 'owner' ? 'owner' : 'viewer';
+  if (allowLocalWithoutAccess && isLocal(request)) return 'owner';
 }
 
 function positiveInt(value: string | null) {
@@ -84,7 +96,9 @@ function positiveInt(value: string | null) {
 export class AdminServer {
   readonly #deps: WebDependencies;
   readonly #options: WebOptions;
-  readonly #verify: VerifyAccess;
+  #publication?: Publication;
+  #publishRequest?: PublicationRequest;
+  #ingressSignal?: AbortController;
   readonly #assets: Assets;
   readonly #events: AdminEvents;
   readonly #server;
@@ -94,7 +108,6 @@ export class AdminServer {
   constructor(deps: WebDependencies, options: WebOptions = {}) {
     this.#deps = deps;
     this.#options = options;
-    this.#verify = deps.verify ?? createAccessVerifier();
     this.#assets = new Assets(deps.uiDirectory ?? uiDirectory);
     this.#events = new AdminEvents(deps.pingMs);
     this.#server = createServer((request, response) => {
@@ -132,12 +145,30 @@ export class AdminServer {
     this.#unsubscribe = this.#deps.reader.subscribe((event) =>
       this.#events.publish(event),
     );
-    return this.#server.address() as AddressInfo;
+    const binding = this.#server.address() as AddressInfo;
+    if (this.#deps.ingress) {
+      this.#ingressSignal = new AbortController();
+      this.#publishRequest = {
+        name: 'web',
+        audience: 'restricted',
+        port: binding.port,
+        host: binding.address === '::1' ? '::1' : '127.0.0.1',
+        signal: this.#ingressSignal.signal,
+      };
+      this.#publication = await this.#deps.ingress.publish(
+        this.#publishRequest,
+      );
+    }
+    return binding;
   }
 
   async stop() {
     if (!this.#server.listening) return;
     this.#stopping = true;
+    this.#ingressSignal?.abort();
+    await this.#publication?.close();
+    this.#publication = undefined;
+    this.#publishRequest = undefined;
     this.#unsubscribe?.();
     this.#events.close();
     const closed = Promise.withResolvers<void>();
@@ -149,15 +180,23 @@ export class AdminServer {
   }
 
   async #handle(request: IncomingMessage, response: ServerResponse) {
-    const jwt = request.headers['cf-access-jwt-assertion'];
-    const { access, allowLocalWithoutAccess } = this.#options;
+    const { allowLocalWithoutAccess } = this.#options;
     const raw = request.url ?? '/';
     const path = raw.split('?', 1)[0]!;
     const api = path === '/api' || path.startsWith('/api/');
+    if (this.#publication?.closed.aborted) this.#publication = undefined;
     if (
-      !(allowLocalWithoutAccess && isLocal(request)) &&
-      !(access && typeof jwt === 'string' && (await this.#verify(jwt, access)))
-    ) {
+      !this.#publication &&
+      this.#publishRequest &&
+      this.#deps.ingress
+        ?.status()
+        .some(({ name, state }) => name === 'web' && state === 'published')
+    )
+      this.#publication = await this.#deps.ingress.publish(
+        this.#publishRequest,
+      );
+    const role = webRole(request, this.#publication, allowLocalWithoutAccess);
+    if (!role) {
       if (api) apiError(response, 403, 'forbidden');
       else respond(response, 403, 'Access denied.');
       return;

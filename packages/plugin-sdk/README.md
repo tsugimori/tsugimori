@@ -58,13 +58,44 @@ before offering its tools. Handle an unavailable service before doing work.
 For example, Bitwarden resolves `browser.credentials` when a login or signup
 tool runs.
 
+Resolve the `ingress` workspace service in lifecycle hooks to publish
+a loopback HTTP(S) or WebSocket service.
+
+```ts
+const publication = await ctx.getService('ingress')?.publish({
+  name: 'example',
+  port,
+  audience: 'restricted',
+  defaultAllow: ['owner'],
+  signal,
+});
+```
+
+A publication exposes `url`, `audience`, and `allow`.
+`publication.identity(req)` validates the origin router's signed
+identity for restricted requests and returns the verified identity or
+`undefined`. A publication ends when its signal aborts, its optional
+`until` expires, or `close()` is called. Use `status()` to see why
+a publication is unavailable and `onChange(listener)` to subscribe
+to status changes. Link publication URLs include a credential and
+must stay out of logs and status output.
+
+Provider plugins contribute `ingressProviders`. A provider declares
+its enforceable audiences and setup steps. The gateway calls
+`start(ctx)`, `ensure(endpoint)`, `remove(endpoint)`, and `stop()`
+to manage routes. A restricted provider verifies requester claims
+with `verify(req, endpoint)`. The router applies the allow list and
+sends the verified identity to the consumer. Implement `openLink`
+and `closeLink` for link endpoints with temporary hostnames. Provider
+errors can supply a stable code and a Traditional Chinese message
+using `IngressProviderError`.
+
 The Selkies plugin publishes `display.handoff` in `workspaceServices`.
-`display` identifies the X display. `controlUrl()` returns the owner's
-HTTPS control URL when available. `ownerActive()` reports whether a
-control client holds the display. `onOwnerChange(listener)` subscribes to
-ownership changes and returns an unsubscribe function. Resolve the
-service in lifecycle hooks to track ownership and in task factories
-to offer a handoff tool subject to the provider's startup checks.
+`display` identifies the X display. `controlUrl()` and `viewerUrl()`
+report the published streams. `begin(signal)` opens a handoff and
+returns its URL and `end()` action. `ownerActive()` reports whether a
+control client holds the display. `onOwnerChange(listener)` subscribes
+to ownership changes and returns an unsubscribe function.
 
 Web tools can resolve `web.routes` to use the gateway's configured egress.
 Call `resolve(hostname)` to select the current route for each connection

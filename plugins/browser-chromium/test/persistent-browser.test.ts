@@ -2981,12 +2981,17 @@ test('web.handoff enforces its prerequisites and reason length', async (t) => {
     redact: (text: string) => text,
   };
   assert.equal(
-    webHandoffTool({ ...options, controlUrl: () => undefined }),
+    webHandoffTool({
+      ...options,
+      available: () => false,
+      begin: async () => undefined,
+    }),
     undefined,
   );
   const tool = webHandoffTool({
     ...options,
-    controlUrl: () => 'https://browser.example.com',
+    available: () => true,
+    begin: async () => ({ url: 'https://browser.example.com', async end() {} }),
   });
   assert.ok(tool);
   const context = {

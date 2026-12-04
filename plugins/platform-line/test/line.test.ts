@@ -1620,7 +1620,7 @@ test('LINE completion confirms an endpoint change before setting and testing it'
     assert.equal(summary.includes('Use webhook'), scenario.reminder);
     if (!scenario.testSuccess) {
       assert.doesNotMatch(summary, /已接上/);
-      assert.match(summary, /已儲存.*\/webhook check/);
+      assert.match(summary, /已儲存.*\/ingress check/);
     }
     assert.deepEqual(
       api.calls.map(({ method }) => method),

@@ -43,6 +43,10 @@ const descriptions = {
     en: `Toggle incognito (on or off), or start a thread with ${c('/incognito')} <message>`,
     'zh-TW': `切換無痕模式（on 或 off），或用 ${c('/incognito')} <訊息> 開始無痕串`,
   },
+  ingress: {
+    en: 'Configure or check ingress',
+    'zh-TW': '設定或檢查入口',
+  },
   login: { en: 'Sign in to an agent or platform', 'zh-TW': '登入代理或平台' },
   memory: {
     en: 'Show or set background memory consolidation (on or off)',
@@ -95,10 +99,6 @@ const descriptions = {
     en: 'Show or set group message triggers (always, mention, off)',
     'zh-TW': '查看或設定群組訊息觸發模式（always、mention、off）',
   },
-  webhook: {
-    en: 'Configure or check webhook ingress',
-    'zh-TW': '設定或檢查 Webhook',
-  },
 };
 
 export type Command = { args: string; name: keyof typeof descriptions };
@@ -128,10 +128,10 @@ export const commandScopes = {
   previews: 'global',
   sandbox: 'global',
   status: 'global',
-  webhook: 'global',
   // Ownership, allowlist, grant management, removal and sticker controls.
   allow: 'owner',
   deny: 'owner',
+  ingress: 'owner',
   operator: 'owner',
   pair: 'owner',
   remove: 'owner',

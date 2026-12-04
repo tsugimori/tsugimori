@@ -1,264 +1,19 @@
 import type { AdminEvent, AdminReader } from '@tsugimori/plugin-sdk';
-import type { KeyObject } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer, get } from 'node:http';
+import { get, IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { NamedTunnel } from '../../tunnel-cloudflare/src/index.ts';
 import { createFixtureReader } from '../scripts/fixtures.ts';
-import { AdminServer, createAccessVerifier } from '../src/index.ts';
-
-function accessJwt(
-  key: KeyObject,
-  claims: Record<string, unknown> = {},
-  kid = 'first',
-) {
-  const encode = (value: object) =>
-    Buffer.from(JSON.stringify(value)).toString('base64url');
-  const header = encode({ alg: 'RS256', kid });
-  const body = encode({
-    aud: ['app'],
-    exp: 200,
-    iss: 'https://example.cloudflareaccess.com',
-    ...claims,
-  });
-  const data = `${header}.${body}`;
-  const signature = sign('RSA-SHA256', Buffer.from(data), key);
-  return `${data}.${signature.toString('base64url')}`;
-}
-
-test('Access JWTs require a valid key, audience, expiry, and owner identity', async () => {
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-  });
-  const second = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  let now = 100_000;
-  let requests = 0;
-  let jwk = {
-    ...publicKey.export({ format: 'jwk' }),
-    alg: 'RS256',
-    kid: 'first',
-  };
-  const verify = createAccessVerifier({
-    now: () => now,
-    fetch: async (url) => {
-      assert.equal(
-        url,
-        'https://example.cloudflareaccess.com/cdn-cgi/access/certs',
-      );
-      requests++;
-      return Response.json({ keys: [jwk] });
-    },
-  });
-  const identity = {
-    team: 'example',
-    aud: 'app',
-    ownerEmail: 'owner@example.test',
-  };
-  function token(
-    claims: Record<string, unknown> = {},
-    kid = 'first',
-    key = privateKey,
-  ) {
-    return accessJwt(key, { email: identity.ownerEmail, ...claims }, kid);
-  }
-  assert.equal(await verify(token(), identity), 'owner');
-  assert.equal(await verify(token({ aud: ['other'] }), identity), false);
-  assert.equal(
-    await verify(token({ email: 'other@example.test' }), identity),
-    false,
-  );
-  assert.equal(await verify(token({ exp: 99 }), identity), false);
-  assert.equal(
-    await verify(token({}, 'first', second.privateKey), identity),
-    false,
-  );
-  assert.equal(requests, 1);
-  now += 6000;
-  jwk = {
-    ...second.publicKey.export({ format: 'jwk' }),
-    alg: 'RS256',
-    kid: 'second',
-  };
-  assert.equal(
-    await verify(token({}, 'second', second.privateKey), identity),
-    'owner',
-  );
-  assert.equal(requests, 2);
-
-  // Service token JWTs carry the client ID in common_name and no email.
-  const service = (claims: Record<string, unknown> = {}) =>
-    token(
-      {
-        email: undefined,
-        sub: '',
-        type: 'app',
-        common_name: 'viewer.access',
-        ...claims,
-      },
-      'second',
-      second.privateKey,
-    );
-  const viewers = { ...identity, viewerServiceTokens: ['viewer.access'] };
-  assert.equal(await verify(service(), identity), false);
-  assert.equal(await verify(service(), viewers), 'viewer');
-  assert.equal(await verify(service({ aud: 'app' }), viewers), 'viewer');
-  assert.equal(await verify(service({ aud: 'other' }), viewers), false);
-  assert.equal(
-    await verify(service({ common_name: 'other.access' }), viewers),
-    false,
-  );
-  assert.equal(
-    await verify(service({ email: 'other@example.test' }), viewers),
-    false,
-  );
-  assert.equal(await verify(service({ sub: 'someone' }), viewers), false);
-  assert.equal(await verify(service({ aud: ['other'] }), viewers), false);
-  assert.equal(
-    await verify(token({}, 'second', second.privateKey), viewers),
-    'owner',
-  );
-});
-
-test('listed Access users can read the console while named previews require the owner', async (t) => {
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-  });
-  const otherKey = generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-  }).privateKey;
-  const jwk = {
-    ...publicKey.export({ format: 'jwk' }),
-    alg: 'RS256',
-    kid: 'first',
-  };
-  const verify = createAccessVerifier({
-    now: () => 100_000,
-    fetch: async () => Response.json({ keys: [jwk] }),
-  });
-  const access = {
-    aud: 'app',
-    team: 'example',
-    ownerEmail: 'owner@example.test',
-    viewerEmails: ['Viewer@Example.test', 'owner@example.test'],
-  };
-  const viewer = { email: 'vIeWeR@example.TEST', sub: 'viewer-id' };
-  const owner = { email: access.ownerEmail, sub: 'owner-id' };
-  const viewerJwt = accessJwt(privateKey, viewer);
-  assert.equal(await verify(viewerJwt, access), 'viewer');
-  assert.equal(await verify(accessJwt(privateKey, owner), access), 'owner');
-
-  const { reader } = createFixtureReader();
-  let errors = 0;
-  const admin = new AdminServer(
-    { reader, verify, logError: () => errors++ },
-    { access, listen: '127.0.0.1:0' },
-  );
-  const { port } = await admin.start();
-  t.after(() => admin.stop());
-  const read = (path: string, jwt: string, method = 'GET') =>
-    fetch(`http://127.0.0.1:${port}${path}`, {
-      headers: { 'Cf-Access-Jwt-Assertion': jwt },
-      method,
-    });
-  const chat = reader.chats()[0]!;
-  const query = new URLSearchParams({
-    adapter: chat.adapterId,
-    id: chat.chatId,
-  });
-  for (const path of [`/api/chat?${query}`, '/api/tasks']) {
-    const response = await read(path, viewerJwt);
-    assert.equal(response.status, 200);
-    await response.json();
-  }
-  assert.equal((await read('/api/tasks', viewerJwt, 'POST')).status, 405);
-
-  const denied = [
-    accessJwt(privateKey, { ...viewer, email: 'unlisted@example.test' }),
-    accessJwt(privateKey, { ...viewer, exp: 99 }),
-    accessJwt(privateKey, { ...viewer, nbf: 101 }),
-    accessJwt(privateKey, { ...viewer, aud: ['other'] }),
-    accessJwt(privateKey, {
-      ...viewer,
-      iss: 'https://other.cloudflareaccess.com',
-    }),
-    accessJwt(privateKey, { ...viewer, sub: undefined }),
-    accessJwt(privateKey, { ...viewer, sub: '' }),
-    accessJwt(privateKey, { ...viewer, common_name: 'viewer.access' }),
-    accessJwt(otherKey, viewer),
-  ];
-  for (const jwt of denied) {
-    const response = await read('/api/tasks', jwt);
-    assert.equal(response.status, 403);
-    assert.deepEqual(await response.json(), { error: 'forbidden' });
-  }
-  assert.equal(errors, 0);
-
-  const origin = createServer((_request, response) => response.end('preview'));
-  await once(origin.listen(0, '127.0.0.1'), 'listening');
-  t.after(() => origin[Symbol.asyncDispose]());
-  const named = new NamedTunnel(
-    {
-      verify,
-      fetch: async () =>
-        Response.json({ success: true, result: { id: 'a'.repeat(32) } }),
-    },
-    {
-      access: { ...access, aud: 'preview' },
-      domain: 'example.test',
-      port: 0,
-      token: 'test-token',
-      tunnelId: '01234567-0123-4567-89ab-0123456789ab',
-      zoneId: 'b'.repeat(32),
-    },
-  );
-  t.after(() => named.stop());
-  const preview = await named.open({
-    endpoint: {
-      host: '127.0.0.1',
-      port: (origin.address() as AddressInfo).port,
-    },
-    openedBy: 'owner',
-    signal: new AbortController().signal,
-    ttlMs: 60_000,
-  });
-  const previewPort = await named.start();
-  const openPreview = (claims: typeof viewer) =>
-    new Promise<number | undefined>((resolve, reject) => {
-      const request = get(
-        {
-          hostname: '127.0.0.1',
-          port: previewPort,
-          headers: {
-            Host: new URL(preview.url).host,
-            'Cf-Access-Jwt-Assertion': accessJwt(privateKey, {
-              ...claims,
-              aud: ['preview'],
-            }),
-          },
-        },
-        (response) => {
-          response.on('error', reject);
-          response.on('end', () => resolve(response.statusCode));
-          response.resume();
-        },
-      );
-      request.on('error', reject);
-    });
-  assert.equal(await openPreview(viewer), 403);
-  assert.equal(await openPreview(owner), 200);
-});
+import { AdminServer, webRole } from '../src/index.ts';
 
 const payload = '<script>alert(1)</script> "><img src=x onerror=alert(1)>';
 const ref = { adapterId: 'telegram:main', chatId: 'room' };
-const headers = { 'Cf-Access-Jwt-Assertion': 'trusted' };
+const headers = { 'X-Fixture-Identity': 'trusted' };
 const tool = {
   args: '{"name":"example"}',
   callId: 'call',
@@ -297,7 +52,7 @@ async function fixture() {
     agents: () => [],
     workspace: () => ({ locale: 'zh-TW', timezone: 'Asia/Taipei' }),
     overview: () => ({
-      webhook: { state: 'unconfigured' },
+      ingress: { publications: [], probe: { state: 'unconfigured' } },
       records: { bytes: 0, maxBytes: 2147483648 },
       chats: [chat],
       totals: { chats: 1, tasksToday: 4, failedToday: 2, pendingApprovals: 0 },
@@ -396,12 +151,28 @@ async function fixture() {
       reader,
       uiDirectory: directory,
       pingMs: 25,
-      verify: async (jwt) =>
-        jwt === 'trusted' ? 'owner' : jwt === 'viewer' ? 'viewer' : false,
+      ingress: {
+        onChange: () => () => {},
+        status: () => [],
+        async publish() {
+          return {
+            allow: ['owner', 'viewer@example.test'],
+            audience: 'restricted',
+            closed: new AbortController().signal,
+            url: 'https://web.example.test',
+            async close() {},
+            identity(req) {
+              const identity = req.headers['x-fixture-identity'];
+              if (identity === 'trusted') return { id: 'owner', kind: 'owner' };
+              if (identity === 'viewer')
+                return { id: 'viewer@example.test', kind: 'email' };
+            },
+          };
+        },
+      },
     },
     {
       listen: '127.0.0.1:0',
-      access: { aud: 'app', team: 'example', ownerSub: '123' },
     },
   );
   const { port } = await server.start();
@@ -419,6 +190,27 @@ async function fixture() {
     },
   };
 }
+
+test('web console distinguishes owner, verified viewer and direct loopback access', () => {
+  const socket = new Socket();
+  Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' });
+  const req = new IncomingMessage(socket);
+  req.headers.host = 'localhost:8787';
+  assert.equal(webRole(req), undefined);
+  assert.equal(webRole(req, undefined, true), 'owner');
+  req.headers['x-tsugimori-ingress-identity'] = 'forged';
+  assert.equal(webRole(req, undefined, true), undefined);
+  assert.equal(
+    webRole(req, { identity: () => ({ id: 'owner', kind: 'owner' }) }),
+    'owner',
+  );
+  assert.equal(
+    webRole(req, {
+      identity: () => ({ id: 'guest@example.test', kind: 'email' }),
+    }),
+    'viewer',
+  );
+});
 
 test('gates HTML, assets, API and SSE and serves only manifest assets', async (t) => {
   const f = await fixture();
@@ -463,7 +255,7 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
   ]) {
     for (const jwt of [undefined, 'invalid']) {
       const denied = await fetch(f.url + route, {
-        headers: jwt ? { 'Cf-Access-Jwt-Assertion': jwt } : {},
+        headers: jwt ? { 'X-Fixture-Identity': jwt } : {},
       });
       assert.equal(denied.status, 403);
       assert.notEqual(denied.headers.get('content-type'), 'text/event-stream');
@@ -472,12 +264,12 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
   }
   // Read-only viewers (listed Access service tokens) can load the console.
   const viewer = await fetch(f.url + '/api/workspace', {
-    headers: { 'Cf-Access-Jwt-Assertion': 'viewer' },
+    headers: { 'X-Fixture-Identity': 'viewer' },
   });
   assert.equal(viewer.status, 200);
   await viewer.text();
   const memory = await fetch(f.url + '/api/memory/global', {
-    headers: { 'Cf-Access-Jwt-Assertion': 'viewer' },
+    headers: { 'X-Fixture-Identity': 'viewer' },
   });
   assert.equal(memory.status, 200);
   assert.deepEqual(await memory.json(), {
@@ -769,7 +561,7 @@ test('task list authenticates viewers, validates filters, and returns opaque cur
   t.after(f.stop);
   const url = f.url + '/api/tasks';
   assert.equal((await fetch(url)).status, 403);
-  const viewer = { 'Cf-Access-Jwt-Assertion': 'viewer' };
+  const viewer = { 'X-Fixture-Identity': 'viewer' };
   const first = await fetch(url + '?limit=1', { headers: viewer });
   assert.equal(first.status, 200);
   assert.equal(first.headers.get('cache-control'), 'no-store');

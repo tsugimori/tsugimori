@@ -263,6 +263,9 @@ importers:
       '@tsugimori/handoff-selkies':
         specifier: workspace:*
         version: link:../../plugins/handoff-selkies
+      '@tsugimori/ingress-reverse-proxy':
+        specifier: workspace:*
+        version: link:../../plugins/ingress-reverse-proxy
       '@tsugimori/platform-line':
         specifier: workspace:*
         version: link:../../plugins/platform-line
@@ -324,6 +327,9 @@ importers:
       '@tsugimori/egress':
         specifier: workspace:*
         version: link:../egress
+      '@tsugimori/ingress':
+        specifier: workspace:*
+        version: link:../ingress
       '@tsugimori/launcher':
         specifier: workspace:*
         version: link:../launcher
@@ -348,6 +354,15 @@ importers:
         version: link:../storage-sqlite
 
   packages/egress:
+    dependencies:
+      '@tsugimori/config':
+        specifier: workspace:*
+        version: link:../config
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+
+  packages/ingress:
     dependencies:
       '@tsugimori/config':
         specifier: workspace:*
@@ -447,6 +462,12 @@ importers:
         version: link:../../packages/plugin-sdk
 
   plugins/handoff-selkies:
+    dependencies:
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
+  plugins/ingress-reverse-proxy:
     dependencies:
       '@tsugimori/plugin-sdk':
         specifier: workspace:*

@@ -226,6 +226,7 @@ test(
         'fast',
         'help',
         'incognito',
+        'ingress',
         'login',
         'memory',
         'model',
@@ -242,7 +243,6 @@ test(
         'stop',
         'thinking',
         'trigger',
-        'webhook',
       ],
     );
     assert.ok(

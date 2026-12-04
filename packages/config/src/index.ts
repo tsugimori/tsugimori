@@ -1,14 +1,13 @@
 import type {
   AgentInstanceConfig,
   AgentWebPolicy,
+  IngressConfig,
   JSONSchema,
   PlatformInstanceConfig,
-  WebhookConfig,
 } from '@tsugimori/plugin-sdk';
 
 import {
   defaultWebhookListen,
-  parseWebhookBaseUrl,
   parseWebhookListen,
 } from '@tsugimori/plugin-sdk';
 import { Ajv } from 'ajv';
@@ -62,6 +61,7 @@ export interface Config {
   };
   defaultAgent?: string;
   exec?: { denyRead?: string[]; kind?: 'local-sandbox' };
+  ingress?: IngressConfig;
   locale: 'en' | 'zh-TW';
   name?: string;
   notifications: { startup: boolean };
@@ -70,17 +70,6 @@ export interface Config {
   plugins?: Record<string, Record<string, unknown>>;
   preview?: {
     maxTtlMinutes?: number;
-    named?: {
-      accessAud: string;
-      accessTeam?: string;
-      domain: string;
-      listen?: string;
-      ownerEmail?: string;
-      ownerSub?: string;
-      tokenEnv?: string;
-      tunnelId: string;
-      zoneId: string;
-    };
   };
   records?: { maxBytes?: number };
   scheduler?: {
@@ -92,20 +81,13 @@ export interface Config {
   storage: { kind: 'sqlite'; path: string };
   timezone: string;
   web?: {
-    accessAud?: string;
-    accessTeam?: string;
     allowLocalWithoutAccess?: boolean;
     enabled?: boolean;
     listen?: string;
     media?: WebMediaConfig;
-    ownerEmail?: string;
-    ownerSub?: string;
     routes?: Record<string, WebRouteConfig>;
     toolDetails?: { enabled?: boolean; maxChars?: number };
-    viewerEmails?: string[];
-    viewerServiceTokens?: string[];
   };
-  webhooks?: WebhookConfig;
 }
 
 export interface PluginKinds {
@@ -151,7 +133,6 @@ const validate = ajv.compile<Config>(schema);
 export function parseConfig(
   contents: string,
   kinds: PluginKinds = noPluginKinds,
-  warn: (message: string) => void = () => {},
 ): Config {
   let value: unknown;
   try {
@@ -218,59 +199,27 @@ export function parseConfig(
     if (issue)
       throw new ConfigError(`Invalid tsugimori.json: /plugins/${name}${issue}`);
   }
-  if (value.webhooks) {
-    value.webhooks.provider ??= 'manual';
-    validateWebhookUrl(value.webhooks.publicBaseUrl, '/webhooks/publicBaseUrl');
-    if (!parseWebhookListen(value.webhooks.listen))
-      throw new ConfigError(
-        'Invalid tsugimori.json: /webhooks/listen must use 127.0.0.1 or [::1] and a valid port',
-      );
+  if (value.ingress) {
+    for (const key of ['listen', 'webhookListen'] as const) {
+      if (!parseWebhookListen(value.ingress[key]))
+        throw new ConfigError(
+          `Invalid tsugimori.json: /ingress/${key} must use 127.0.0.1 or [::1] and a valid port`,
+        );
+    }
+    for (const endpoint of Object.values(value.ingress.endpoints ?? {})) {
+      if (endpoint.hostname)
+        endpoint.hostname = endpoint.hostname.toLowerCase();
+      if (endpoint.allow)
+        endpoint.allow = [
+          ...new Set(endpoint.allow.map((id) => id.toLowerCase())),
+        ];
+    }
   }
-  const legacy = legacyWebhookListen(value);
-  for (const [index, entry] of value.platforms.entries()) {
-    if (entry.kind !== 'line') continue;
-    if (Object.hasOwn(entry, 'listen'))
-      warn(
-        index === legacy?.index
-          ? `platforms/${index}/listen is used as webhooks.listen for this release; move it to webhooks.listen`
-          : `platforms/${index}/listen is ignored; use webhooks.listen`,
-      );
-    if (Object.hasOwn(entry, 'publicUrl'))
-      warn(
-        `platforms/${index}/publicUrl is ignored; use webhooks.publicBaseUrl`,
-      );
-  }
-  if (legacy && value.webhooks) value.webhooks.listen = legacy.listen;
   return value;
 }
 
-function legacyWebhookListen(config: Config) {
-  if (config.webhooks?.listen !== undefined) return;
-  const fallback = parseWebhookListen(defaultWebhookListen)!;
-  for (const [index, entry] of config.platforms.entries()) {
-    if (entry.kind !== 'line' || typeof entry.listen !== 'string') continue;
-    const address = parseWebhookListen(entry.listen);
-    if (
-      address &&
-      (address.host !== fallback.host || address.port !== fallback.port)
-    )
-      return { index, listen: entry.listen };
-  }
-}
-
 export function webhookListen(config: Config) {
-  return (
-    config.webhooks?.listen ??
-    legacyWebhookListen(config)?.listen ??
-    defaultWebhookListen
-  );
-}
-
-function validateWebhookUrl(value: unknown, path: string) {
-  if (value !== undefined && !parseWebhookBaseUrl(value))
-    throw new ConfigError(
-      `Invalid tsugimori.json: ${path} must be an HTTPS base URL`,
-    );
+  return config.ingress?.webhookListen ?? defaultWebhookListen;
 }
 
 function checkEntries(

@@ -24,11 +24,10 @@ import {
 import {
   agentHome,
   chatMemoryDirectory,
+  ingressHomes,
   platformHomes,
   pluginHomes,
-  previewHomes,
   ToolFailure,
-  webhookHomes,
 } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -113,8 +112,9 @@ export function sandboxSpec(
       resolve(workspace, '..', 'runtime', 'browser'),
       platformHomes(workspace),
       pluginHomes(workspace),
-      previewHomes(workspace),
-      webhookHomes(workspace),
+      ingressHomes(workspace),
+      join(workspace, 'data', 'previews'),
+      join(workspace, 'data', 'webhooks'),
       ...agents.map(({ id }) => agentHome(workspace, id)),
       ...agents.flatMap((agent) =>
         ['codexHome', 'claudeHome'].flatMap((key) => {

@@ -143,7 +143,7 @@ export class ChatSetup {
         command !== 'remove' &&
         command !== 'sandbox' &&
         command !== 'status' &&
-        command !== 'webhook',
+        command !== 'ingress',
       ) ||
       /\b(?:\d{5,}:[A-Za-z0-9_-]{25,}|sk-ant-oat[A-Za-z0-9_-]{20,})\b/.test(
         message.text,
@@ -741,7 +741,7 @@ export class ChatSetup {
         if (cancel.signal.aborted) return;
         const finishText = (status?: string, pairingNote?: string) =>
           [status, result.summary, pairingNote].filter(Boolean).join('\n');
-        if (result.category === 'webhook') {
+        if (result.category === 'ingress') {
           if (result.summary) await show(result.summary);
           return;
         }

@@ -17,12 +17,14 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import reverseProxy from '../../../plugins/ingress-reverse-proxy/src/index.ts';
 import { Gateway, PluginRegistry } from '../src/index.ts';
 import { probePath, WebhookListener } from '../src/webhook-listener.ts';
 import { Webhooks } from '../src/webhooks.ts';
@@ -38,17 +40,55 @@ async function freeAddress() {
   return '127.0.0.1:' + address.port;
 }
 
-const publicUrl = 'https://hooks.example.com/forward';
+const publicUrl = 'https://hooks.example.com';
+function ingressConfig(
+  listen: string,
+  webhookListen: string,
+  configured = true,
+) {
+  return {
+    provider: 'reverse-proxy',
+    listen,
+    webhookListen,
+    ...(configured && {
+      endpoints: { webhooks: { hostname: new URL(publicUrl).hostname } },
+    }),
+  };
+}
 
 function forward(
   address: string,
   input: Parameters<typeof fetch>[0],
   init?: RequestInit,
 ) {
-  const path = new URL(String(input)).pathname.slice('/forward'.length);
-  return fetch('http://' + address + path, {
-    ...init,
-    headers: { connection: 'close' },
+  const url = new URL(String(input));
+  return new Promise<Response>((resolve, reject) => {
+    const req = request(
+      'http://' + address + url.pathname + url.search,
+      {
+        method: init?.method,
+        signal: init?.signal ?? undefined,
+        headers: { connection: 'close', host: url.host },
+      },
+      (res) => {
+        const headers = Object.entries(res.headers).flatMap(([name, value]) =>
+          (Array.isArray(value) ? value : [value]).flatMap((item) =>
+            item === undefined ? [] : [[name, item] as [string, string]],
+          ),
+        );
+        if (init?.method === 'HEAD') res.resume();
+        resolve(
+          new Response(
+            init?.method === 'HEAD'
+              ? null
+              : (Readable.toWeb(res) as ReadableStream),
+            { status: res.statusCode, headers },
+          ),
+        );
+      },
+    );
+    req.on('error', reject);
+    req.end();
   });
 }
 
@@ -93,21 +133,22 @@ test('webhook listener starts lazily, routes exact paths, and closes when idle',
 
 test('ingress probes require the pending nonce, classify failures, and release the listener', async (t) => {
   const listen = await freeAddress();
-  const registry = new PluginRegistry();
+  const registry = new PluginRegistry([reverseProxy()]);
   let response: typeof fetch = async () => new Response('other body');
   let timeout = new AbortController().signal;
   const logs: string[] = [];
+  const router = await freeAddress();
+  const workspace = await workspaceWith(t, {
+    ingress: ingressConfig(router, listen),
+  });
   const ingress = new Webhooks({
     registry,
-    workspace: '/unused',
+    workspace,
     timeout: () => timeout,
     fetch: (...args) => response(...args),
     log: ({ event }) => logs.push(event),
   });
   t.after(() => ingress.stop());
-  const workspace = await workspaceWith(t, {
-    webhooks: { provider: 'manual', publicBaseUrl: publicUrl, listen },
-  });
   await ingress.configure(await loadConfig(workspace, registry));
   assert.equal(ingress.status().state, 'checking');
   assert.equal((await ingress.check()).reasonCode, 'wrong_target');
@@ -138,13 +179,13 @@ test('ingress probes require the pending nonce, classify failures, and release t
     publicProbe = String(input);
     const nonce = new URL(publicProbe).pathname.split('/').at(-1)!;
     assert.equal(Buffer.from(nonce, 'base64url').length, 32);
-    const result = await forward(listen, input, init);
+    const result = await forward(router, input, init);
     assert.equal(result.headers.get('content-type'), 'text/plain');
-    assert.equal((await forward(listen, input, init)).status, 404);
+    assert.equal((await forward(router, input, init)).status, 404);
     return result;
   };
   assert.equal((await ingress.check(true)).state, 'ok');
-  assert.equal(logs.at(-1), 'webhook.check_ok');
+  assert.equal(logs.at(-1), 'ingress.webhook_probe_ok');
   assert.equal(ingress.url('/example/one/'), undefined);
   const release = await ingress.register(
     '/example/one/',
@@ -152,9 +193,10 @@ test('ingress probes require the pending nonce, classify failures, and release t
     new AbortController().signal,
   );
   assert.equal(ingress.url('/example/one/'), publicUrl + '/example/one/');
-  assert.equal((await forward(listen, publicProbe)).status, 404);
+  assert.equal((await forward(router, publicProbe)).status, 404);
   await release();
-  await assert.rejects(forward(listen, publicProbe));
+  await ingress.stop();
+  await assert.rejects(fetch('http://' + listen + probePath + 'closed'));
 });
 
 test('pending probe nonces expire after 60 seconds and the listener caps concurrent probes', async (t) => {
@@ -194,16 +236,14 @@ async function workspaceWith(t: TestContext, config: object) {
   return workspace;
 }
 
-test('owner webhook setup saves only after a successful probe and gates the LINE add flow', async (t) => {
+test('owner ingress setup and LINE prompt require a successful public probe', async (t) => {
   const listen = await freeAddress();
-  // The legacy address also applies when the webhook section has not been set up yet.
+  const router = await freeAddress();
   const workspace = await workspaceWith(t, {
     locale: 'zh-TW',
     owner: { chat: 'owner' },
-    platforms: [
-      { id: 'chat', kind: 'chat' },
-      { id: 'legacy', kind: 'line', enabled: false, listen },
-    ],
+    ingress: ingressConfig(router, listen, false),
+    platforms: [{ id: 'chat', kind: 'chat' }],
   });
   const store = new SqliteStore(':memory:');
   const sent: (OutboundMessage & { id: string })[] = [];
@@ -223,6 +263,7 @@ test('owner webhook setup saves only after a successful probe and gates the LINE
   });
   makeLine.requires = ['webhook'];
   const registry = new PluginRegistry([
+    reverseProxy(),
     {
       name: 'chat',
       adapters: {
@@ -261,7 +302,7 @@ test('owner webhook setup saves only after a successful probe and gates the LINE
       runCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
       fetch: (url, init) =>
         routed
-          ? forward(listen, url, init)
+          ? forward(router, url, init)
           : Promise.resolve(new Response(null, { status: 404 })),
     },
   });
@@ -282,25 +323,17 @@ test('owner webhook setup saves only after a successful probe and gates the LINE
       text,
       replyTo: replyTo ? { id: replyTo } : undefined,
     });
-  await receive('/webhook setup manual', undefined, 'other');
+  await receive('/ingress setup reverse-proxy', undefined, 'other');
   assert.equal(sent.length, 0);
-  await receive('/add platform');
+  await receive('/webhook');
+  assert.equal(sent.length, 0);
+  await receive('/ingress setup');
   assert.ok(
     sent
       .at(-1)
       ?.buttons?.flat()
-      .some(({ label }) => label === 'line（需先設定 webhook）'),
+      .some(({ label }) => label === 'Reverse proxy'),
   );
-  const key = JSON.stringify(['add', 'platform', 'new-line']);
-  await receive('/add platform line --id new-line');
-  const blocked = sent.at(-1);
-  assert.match(blocked?.text ?? '', /LINE 需要.*未設定/);
-  assert.deepEqual(
-    blocked?.buttons?.flat().map(({ label }) => label),
-    ['設定 webhook', '重新檢查'],
-  );
-  assert.equal(store.getSetupRun(key), undefined);
-
   const find = async (predicate: (value: (typeof sent)[number]) => boolean) => {
     const signal = AbortSignal.timeout(3000);
     for (;;) {
@@ -309,38 +342,44 @@ test('owner webhook setup saves only after a successful probe and gates the LINE
       await delay(5, undefined, { signal });
     }
   };
+  await receive('/ingress setup reverse-proxy');
+  const authentication = await find(({ text }) =>
+    text.includes('authenticate requests'),
+  );
+  await receive('no', authentication.id);
+  const confirm = await find(({ text }) => text.includes('preserves Host'));
+  await receive('yes', confirm.id);
+  await find(({ text }) => text.includes('入口服務已設定'));
+  const key = JSON.stringify(['add', 'platform', 'new-line']);
   const setup = async () => {
     const previous = sent.length;
-    await receive('/webhook setup manual');
+    await receive('/add platform line --id new-line');
     const prompt = await find(
       ({ id, text }) =>
-        Number(id) > previous && text.includes('會轉送到閘道器'),
+        Number(id) > previous && text.includes('公開的 Webhook 網域名稱'),
     );
-    await receive(publicUrl, prompt.id);
+    await receive(new URL(publicUrl).hostname, prompt.id);
   };
   await setup();
   await find(({ text }) => text.includes('HTTP 404'));
-  assert.equal((await loadSettings(workspace, registry)).webhooks, undefined);
+  assert.equal(
+    (await loadSettings(workspace, registry)).ingress?.endpoints,
+    undefined,
+  );
+  assert.equal(store.getSetupRun(key), undefined);
   routed = true;
   await setup();
-  await find(({ text }) => text.includes('公開路由驗證通過'));
-  assert.deepEqual((await loadSettings(workspace, registry)).webhooks, {
-    provider: 'manual',
-    listen,
-    publicBaseUrl: publicUrl,
-  });
-  assert.equal(gateway.admin.overview(Date.now()).webhook.state, 'ok');
-  await receive('/add platform');
-  assert.ok(
-    sent
-      .at(-1)
-      ?.buttons?.flat()
-      .some(({ label }) => label === 'line'),
-  );
-  await receive('/add platform line --id new-line');
   const attached = await find(({ text }) => text.includes('已接上'));
   assert.equal(attached.format, 'markdown');
   assert.match(attached.text, /^`new-line` 已接上。/);
+  assert.equal(
+    (await loadSettings(workspace, registry)).ingress?.endpoints?.webhooks
+      ?.hostname,
+    new URL(publicUrl).hostname,
+  );
+  assert.equal(gateway.admin.overview(Date.now()).ingress.probe.state, 'ok');
+  await receive('/ingress check');
+  assert.match(sent.at(-1)?.text ?? '', /webhooks.*published/);
   assert.equal(store.getSetupRun(key)?.status, 'complete');
 });
 
@@ -379,14 +418,15 @@ test('webhook ingress keeps descendant routes scoped to their registered prefix'
 
 test('hosted media enforces TTL, byte and file caps across restarts', async (t) => {
   const listen = await freeAddress();
-  const registry = new PluginRegistry();
+  const router = await freeAddress();
+  const registry = new PluginRegistry([reverseProxy()]);
   const workspace = await workspaceWith(t, {
-    webhooks: { provider: 'manual', publicBaseUrl: publicUrl, listen },
+    ingress: ingressConfig(router, listen),
   });
   const ingress = new Webhooks({
     registry,
     workspace,
-    fetch: (url, init) => forward(listen, url, init),
+    fetch: (url, init) => forward(router, url, init),
   });
   t.after(() => ingress.stop());
   await ingress.configure(await loadConfig(workspace, registry));
@@ -413,7 +453,7 @@ test('hosted media enforces TTL, byte and file caps across restarts', async (t) 
   );
   assert.equal((await ingress.check()).state, 'ok');
   const read = (url: string, method = 'GET') =>
-    forward(listen, url, { method });
+    forward(router, url, { method });
   const publish = (bytes: string, ttlMs = 4000) =>
     host.publish(Buffer.from(bytes), { mime: 'image/png', ttlMs });
   const expired = await publish('abc', 1000);
@@ -513,6 +553,7 @@ test('hosted media enforces TTL, byte and file caps across restarts', async (t) 
 
 test('gateway provisions instance media hosts and preserves previously issued LINE URLs', async (t) => {
   const listen = await freeAddress();
+  const router = await freeAddress();
   const workspace = await workspaceWith(t, {});
   const config = {
     platforms: [
@@ -520,7 +561,7 @@ test('gateway provisions instance media hosts and preserves previously issued LI
       { id: 'other', kind: 'example' },
       { id: 'plain', kind: 'plain' },
     ],
-    webhooks: { provider: 'manual', publicBaseUrl: publicUrl, listen },
+    ingress: ingressConfig(router, listen),
   };
   const legacyDir = join(
     workspace,
@@ -558,6 +599,7 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   make.requires = ['media-host'];
   const plain: PlatformFactory = (...args) => make(...args);
   const registry = new PluginRegistry([
+    reverseProxy(),
     { name: 'fixture', adapters: { line: make, example: make, plain } },
   ]);
   assert.equal(registry.requiresWebhook('example'), true);
@@ -569,7 +611,7 @@ test('gateway provisions instance media hosts and preserves previously issued LI
     log: () => {},
     setup: {
       runCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
-      fetch: (url, init) => forward(listen, url, init),
+      fetch: (url, init) => forward(router, url, init),
     },
   });
   t.after(async () => {
@@ -592,7 +634,7 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   );
   assert.equal(
     await (
-      await forward(listen, publicUrl + '/line/line%3Amain/media/' + token)
+      await forward(router, publicUrl + '/line/line%3Amain/media/' + token)
     ).text(),
     'previous publication',
   );
@@ -600,7 +642,7 @@ test('gateway provisions instance media hosts and preserves previously issued LI
     .get('other')!
     .publish(Buffer.from('new publication'), { mime: 'audio/mp4' });
   assert.match(url, /\/media\/adapter-other\//);
-  assert.equal(await (await forward(listen, url)).text(), 'new publication');
+  assert.equal(await (await forward(router, url)).text(), 'new publication');
 
   await save({
     ...config,
@@ -609,8 +651,8 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   await until(
     () => !gateway.webhookInfo().paths.includes('/media/adapter-other'),
   );
-  assert.equal((await forward(listen, url)).status, 404);
+  assert.equal((await forward(router, url)).status, 404);
   await save(config);
   await until(() => gateway.webhookInfo('other').attached);
-  assert.equal(await (await forward(listen, url)).text(), 'new publication');
+  assert.equal(await (await forward(router, url)).text(), 'new publication');
 });

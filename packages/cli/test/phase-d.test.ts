@@ -90,7 +90,13 @@ test('CLI pair issues a 24-hour code and replaces the previous one', async (t) =
 });
 
 test('guided setup sends localized plans before any prompts', async (t) => {
-  const workspace = await fixture(t, { locale: 'zh-TW' });
+  const workspace = await fixture(t, {
+    locale: 'zh-TW',
+    ingress: {
+      provider: 'reverse-proxy',
+      endpoints: { webhooks: { hostname: 'hooks.example.test' } },
+    },
+  });
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
   const registry = new PluginRegistry([line, claude, telegram]);
@@ -271,7 +277,17 @@ test('doctor reads only enabled checks, reports repairs and leaves the workspace
   const items = JSON.parse(String(logs.mock.calls[0]?.arguments[0]));
   assert.deepEqual(
     items.map((item: { id: string }) => item.id),
-    ['node', 'database', 'git', 'webhook-ingress'],
+    [
+      'node',
+      'database',
+      'git',
+      'ingress-web',
+      'ingress-webhooks',
+      'ingress-handoff.control',
+      'ingress-handoff.viewer',
+      'ingress-preview',
+      'ingress-webhook-probe',
+    ],
   );
   assert.equal(items[1].status, 'ok');
   assert.equal(items[2].status, 'fail');
@@ -286,17 +302,10 @@ test('doctor reads only enabled checks, reports repairs and leaves the workspace
 test('startup and doctor report configured listener conflicts and their addresses', async (t) => {
   const config = {
     web: { listen: '127.0.0.1:8789' },
-    preview: {
-      named: {
-        zoneId: '1'.repeat(32),
-        tunnelId: '11111111-1111-1111-1111-111111111111',
-        domain: 'example.com',
-        accessAud: 'preview-audience',
-      },
-    },
+    ingress: { provider: 'reverse-proxy', webhookListen: '127.0.0.1:8789' },
     platforms: [
       { id: 'line-main', kind: 'line' },
-      { id: 'line-duplicate', kind: 'line', listen: '127.0.0.1:08789' },
+      { id: 'line-duplicate', kind: 'line' },
     ],
   };
   const workspace = await fixture(t, config);
@@ -320,7 +329,7 @@ test('startup and doctor report configured listener conflicts and their addresse
       id: string;
       status: string;
     }[];
-  const collision = /127\.0\.0\.1:8789.*web\.listen.*webhooks\.listen/;
+  const collision = /127\.0\.0\.1:8789.*web\.listen.*ingress\.webhookListen/;
 
   assert.equal(await main(['doctor', workspace, '--json'], registry, deps), 1);
   const conflicts = reports().filter(({ id }) => id === 'listener-conflict');
@@ -343,7 +352,7 @@ test('startup and doctor report configured listener conflicts and their addresse
       platforms: [
         config.platforms[0],
         config.platforms[1],
-        { id: 'line-ipv6', kind: 'line', listen: '[::1]:8789' },
+        { id: 'line-ipv6', kind: 'line' },
       ],
     }),
   );
@@ -356,20 +365,20 @@ test('startup and doctor report configured listener conflicts and their addresse
   assert.equal(await main(['doctor', workspace, '--json'], registry, deps), 1);
   assert.match(
     reports().find(({ id }) => id === 'listener-conflict')!.detail,
-    /127\.0\.0\.1:8788.*web\.listen.*preview\.named\.listen/,
+    /127\.0\.0\.1:8788.*web\.listen.*ingress\.listen/,
   );
   await writeFile(
     join(workspace, 'tsugimori.json'),
     JSON.stringify({
       ...config,
       web: { enabled: false },
-      preview: { named: { ...config.preview.named, listen: '127.0.0.1:8789' } },
+      ingress: { ...config.ingress, listen: '127.0.0.1:8789' },
     }),
   );
   assert.equal(await main(['doctor', workspace, '--json'], registry, deps), 1);
   assert.match(
     reports().find(({ id }) => id === 'listener-conflict')!.detail,
-    /127\.0\.0\.1:8789.*preview\.named\.listen.*webhooks\.listen/,
+    /127\.0\.0\.1:8789.*ingress\.listen.*ingress\.webhookListen/,
   );
 });
 
@@ -379,8 +388,6 @@ test('doctor reports webhook ingress and the LINE endpoint check', async (t) => 
       {
         id: 'main',
         kind: 'line',
-        listen: 'unused legacy listener',
-        publicUrl: 'https://ignored.example.com/',
         secretEnv: 'TEST_LINE_SECRET',
         tokenEnv: 'TEST_LINE_TOKEN',
       },
@@ -406,8 +413,9 @@ test('doctor reports webhook ingress and the LINE endpoint check', async (t) => 
   assert.equal(await main(['doctor', workspace, '--json'], registry, deps), 1);
   const output = JSON.parse(String(logs.mock.calls.at(-1)?.arguments[0]));
   assert.equal(
-    output.find(({ id }: { id: string }) => id === 'webhook-ingress')?.status,
-    'warn',
+    output.find(({ id }: { id: string }) => id === 'ingress-webhook-probe')
+      ?.status,
+    'info',
   );
   assert.equal(
     output.find(({ id }: { id: string }) => id === 'line-webhook')?.status,
@@ -1421,17 +1429,19 @@ test('setup and doctor report the bundled Claude CLI and the agent home', async 
   assert.ok(!(await readdir(workspace)).includes('agents'));
 });
 
-test('doctor distinguishes bubblewrap namespaces from named and Quick Cloudflare preview checks', async (t) => {
+test('doctor distinguishes bubblewrap namespaces from Cloudflare ingress checks', async (t) => {
   const workspace = await fixture(t, {
     exec: {},
-    preview: {
-      named: {
+    preview: {},
+    ingress: {
+      provider: 'cloudflare',
+      owner: { email: 'owner@example.test' },
+      cloudflare: {
+        accountId: '1'.repeat(32),
         tunnelId: '12345678-1234-1234-1234-123456789012',
         zoneId: '0'.repeat(32),
-        domain: 'example.test',
-        accessAud: 'fake-expected-audience',
+        previewDomain: 'example.test',
         accessTeam: 'example',
-        ownerEmail: 'owner@example.test',
         tokenEnv: 'TEST_PHASE_D_CLOUDFLARE',
       },
     },
@@ -1456,7 +1466,7 @@ test('doctor distinguishes bubblewrap namespaces from named and Quick Cloudflare
       }
     },
     async fetch(url, options) {
-      assert.match(String(url), /api\.cloudflare\.com.*\/dns_records\?/);
+      assert.match(String(url), /api\.cloudflare\.com.*\/client\/v4\//);
       assert.equal(
         new Headers(options?.headers).get('authorization'),
         'Bearer fake-api-token',
@@ -1468,7 +1478,7 @@ test('doctor distinguishes bubblewrap namespaces from named and Quick Cloudflare
   const output = String(logs.mock.calls[0]?.arguments[0]);
   assert.match(output, /\[OK\].*Bubblewrap is available/);
   assert.match(output, /\[FAIL\].*Unprivileged user namespaces/);
-  assert.match(output, /\[FAIL\].*Cloudflare Tunnel CLI/);
-  assert.match(output, /\[OK\].*Cloudflare DNS credentials/);
+  assert.match(output, /\[WARN\].*Cloudflare Tunnel CLI/);
+  assert.match(output, /\[OK\].*DNS Edit/);
   assert.ok(!output.includes('fake-api-token'));
 });

@@ -203,17 +203,51 @@ function bytes(value: number) {
         <Tag
           class="state-tag"
           :class="
-            data.webhook.state === 'ok'
+            data.ingress.probe.state === 'ok'
               ? 'state-ok'
-              : data.webhook.state === 'failed'
+              : data.ingress.probe.state === 'failed'
                 ? 'state-err'
                 : 'state-idle'
           "
         >
-          {{ m.webhook }} · {{ m.webhookState[data.webhook.state] }}
+          {{ m.webhook }} · {{ m.webhookState[data.ingress.probe.state] }}
         </Tag>
-        <code v-if="data.webhook.baseUrl">{{ data.webhook.baseUrl }}</code>
-        <span v-if="data.webhook.reason">{{ data.webhook.reason }}</span>
+        <code v-if="data.ingress.probe.baseUrl">{{
+          data.ingress.probe.baseUrl
+        }}</code>
+        <span v-if="data.ingress.probe.reason">{{
+          data.ingress.probe.reason
+        }}</span>
+      </div>
+      <div
+        v-for="endpoint in data.ingress.publications"
+        :key="endpoint.name"
+        class="inline"
+      >
+        <Tag
+          class="state-tag"
+          :class="
+            endpoint.state === 'failed'
+              ? 'state-err'
+              : endpoint.state === 'published'
+                ? 'state-ok'
+                : 'state-idle'
+          "
+        >
+          {{ endpoint.name }} · {{ m.ingressState[endpoint.state] }}
+        </Tag>
+        <code v-if="endpoint.url">{{ endpoint.url }}</code>
+        <span v-if="endpoint.reason">{{ endpoint.reason }}</span>
+      </div>
+      <div
+        v-for="check in data.ingress.checks?.filter(
+          (item) => item.status === 'fail',
+        )"
+        :key="check.id"
+        class="inline"
+      >
+        <Tag class="state-tag state-err">{{ check.title }}</Tag>
+        <span>{{ check.detail }}</span>
       </div>
       <div class="inline">
         <Database :size="16" /> {{ m.records }}
