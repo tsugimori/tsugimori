@@ -11,7 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const workspace = '/workspace';
-const control = '/run/tsugimori-control.sock';
+const control = process.env.TSUGIMORI_CONTROL ?? '/run/tsugimori-control.sock';
 const proxySocket = '/run/tsugimori-egress.sock';
 
 async function readOrWrite(mode: string, path: string) {
@@ -99,7 +99,7 @@ async function runWithProxy(port: number, command: string, args: string[]) {
     client.pipe(upstream).pipe(client);
   });
   try {
-    // Bubblewrap brings up loopback when it creates the network namespace.
+    // The sandbox provides loopback in its isolated network namespace.
     server.listen(port, '127.0.0.1');
     await once(server, 'listening');
     const child = spawn(command, args, { stdio: 'inherit' });

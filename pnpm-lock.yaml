@@ -260,6 +260,9 @@ importers:
       '@tsugimori/exec-local-sandbox':
         specifier: workspace:*
         version: link:../../plugins/exec-local-sandbox
+      '@tsugimori/exec-podman':
+        specifier: workspace:*
+        version: link:../../plugins/exec-podman
       '@tsugimori/handoff-selkies':
         specifier: workspace:*
         version: link:../../plugins/handoff-selkies
@@ -453,6 +456,12 @@ importers:
         version: link:../../packages/storage-sqlite
 
   plugins/exec-local-sandbox:
+    dependencies:
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
+  plugins/exec-podman:
     dependencies:
       '@tsugimori/plugin-sdk':
         specifier: workspace:*

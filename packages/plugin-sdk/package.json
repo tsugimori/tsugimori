@@ -11,6 +11,10 @@
       "production": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./sandbox-local": {
+      "production": "./dist/sandbox-local.js",
+      "default": "./src/sandbox-local.ts"
+    },
     "./hosted-media": {
       "production": "./dist/hosted-media.js",
       "default": "./src/hosted-media.ts"

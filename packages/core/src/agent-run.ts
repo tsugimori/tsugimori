@@ -636,7 +636,11 @@ export function protectTools(
       | { approvedBy: string }
       | { pending: true; summary: string }
       | { result: unknown }
-      | { current: () => boolean; review?: ApprovalReview }
+      | {
+          current: () => boolean;
+          review?: ApprovalReview;
+          sandboxPackageScope?: ToolContext['sandboxPackageScope'];
+        }
     >;
     task: ToolContext;
     toolDetails?: ToolDetails;
@@ -731,6 +735,7 @@ export function protectTools(
                   authorizedTask = {
                     ...task,
                     approvalCurrent: approval.current,
+                    sandboxPackageScope: approval.sandboxPackageScope,
                   };
                   review = approval.review;
                 } else result = approval.result;

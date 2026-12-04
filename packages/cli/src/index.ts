@@ -28,6 +28,7 @@ import {
 } from '@tsugimori/core';
 import { plainSetupText, SetupError } from '@tsugimori/core';
 import sandbox from '@tsugimori/exec-local-sandbox';
+import podman from '@tsugimori/exec-podman';
 import handoffSelkies from '@tsugimori/handoff-selkies';
 import line from '@tsugimori/platform-line';
 import teamsPersonal from '@tsugimori/platform-teams-personal';
@@ -72,6 +73,7 @@ export function defaultRegistry() {
     codex,
     claude,
     sandbox,
+    podman,
     cloudflare(),
     bitwarden,
     browserChromium(),

@@ -610,6 +610,13 @@ export class Runtime {
         this.#snapshot &&
         (Boolean(this.config.exec) !== Boolean(config.exec) ||
           this.config.exec?.kind !== config.exec?.kind ||
+          (config.exec?.kind === 'podman' &&
+            (this.config.locale !== config.locale ||
+              this.config.exec?.idleMinutes !== config.exec.idleMinutes ||
+              !isDeepStrictEqual(
+                this.config.exec?.limits,
+                config.exec.limits,
+              ))) ||
           !isDeepStrictEqual(
             this.config.exec?.denyRead,
             config.exec?.denyRead,

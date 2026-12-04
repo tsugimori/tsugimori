@@ -87,6 +87,7 @@ import {
   approvalButtons,
   approvalDecisionText,
   approvalMessages,
+  sandboxApprovalOptions,
 } from './approval-messages.ts';
 import { BackgroundMemory } from './background-memory.ts';
 import { ChatChoices, supportsChoices } from './chat-choices.ts';
@@ -134,6 +135,7 @@ import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
 import { Runtime } from './runtime.ts';
+import { SandboxPackages } from './sandbox-packages.ts';
 import { GuidedSetup } from './setup.ts';
 import { readStartupState } from './startup-state.ts';
 import { contextCard, statusCard } from './status.ts';
@@ -355,10 +357,16 @@ export class Gateway {
       trace: this.#trace,
       onStatus: () => this.#notifyAdminReload(),
     });
+    const sandboxPackages = new SandboxPackages(workspace);
     this.#runtime = new Runtime({
       workspace,
       registry,
-      checks: new EnvironmentChecks(setup, workspace, this.#webhooks),
+      checks: new EnvironmentChecks(
+        setup,
+        workspace,
+        this.#webhooks,
+        sandboxPackages,
+      ),
       trace: this.#trace,
       store,
       log,
@@ -531,8 +539,8 @@ export class Gateway {
       this.#runtime.config.exec && !this.#runtime.disabled('exec')
         ? registry.execution(this.#runtime.config.exec.kind ?? 'local-sandbox')
         : undefined;
-    const scope = (workdir: string) =>
-      sandboxSpec(
+    const scope = (workdir: string) => ({
+      ...sandboxSpec(
         workspace,
         workdir,
         this.#runtime.config.exec?.denyRead,
@@ -545,11 +553,19 @@ export class Gateway {
               options: this.#runtime.config.plugins?.[plugin.name],
             }) ?? [],
         ),
-      );
+      ),
+      ...(this.#runtime.config.exec?.kind === 'podman' && {
+        idleMinutes: this.#runtime.config.exec.idleMinutes,
+        limits: this.#runtime.config.exec.limits,
+        locale: this.#runtime.config.locale,
+      }),
+    });
     this.#execution = new Executions({
       backend,
+      packages: sandboxPackages,
       locale: () => this.#runtime.config.locale,
       log,
+      idleMinutes: () => this.#runtime.config.exec?.idleMinutes,
       networkDefault: () => this.#runtime.config.exec?.network?.mode,
       scope,
       store,
@@ -2033,6 +2049,10 @@ export class Gateway {
             result.record.action === sandboxRequestAction,
           sandboxGrant:
             result && 'record' in result ? result.sandboxGrant : undefined,
+          sandboxPackages:
+            result &&
+            'record' in result &&
+            sandboxReview(result.record)?.packageApproval,
           threadId: event.threadId,
         },
       );
@@ -2282,6 +2302,7 @@ export class Gateway {
             {
               sandbox: result.record.action === sandboxRequestAction,
               sandboxGrant: result.sandboxGrant,
+              sandboxPackages: sandboxReview(result.record)?.packageApproval,
               threadId: event.threadId,
             },
           );
@@ -2770,13 +2791,15 @@ export class Gateway {
             if (approval.action !== sandboxRequestAction) return;
             if (botMessage || input.userId === adapter.botIdentity?.id)
               return false;
-            if (this.#auth.isOwner(input)) return true;
-            if (choice === 'all') return false;
             const review = sandboxReview(approval);
-            return Boolean(
-              review &&
-              this.#operators.has(approval, input.userId, 'sandbox') &&
-              !this.#execution.requiresOwner(review),
+            if (!review) return false;
+            const owner = this.#auth.isOwner(input);
+            const option = choice === 'approve' ? 'once' : choice;
+            return (
+              sandboxApprovalOptions(review, owner).includes(option) &&
+              (owner ||
+                (this.#operators.has(approval, input.userId, 'sandbox') &&
+                  !this.#execution.requiresOwner(review)))
             );
           },
         ),
@@ -2789,10 +2812,14 @@ export class Gateway {
     const source = store.getTask(record.taskId);
     const call = record.continuation;
     let sandboxGrant: LinkedApproval['sandboxGrant'] = result.standing;
-    if (sandboxGrant) {
+    const sandbox = sandboxReview(record);
+    if (sandboxGrant && sandbox?.newDomains.length) {
       try {
-        const review = sandboxReview(record)!;
-        this.#execution.egress.grant(record, sandboxGrant, review.args.domains);
+        this.#execution.egress.grant(
+          record,
+          sandboxGrant,
+          sandbox.args.domains ?? [],
+        );
       } catch {
         sandboxGrant = 'failed';
       }
@@ -2839,6 +2866,15 @@ export class Gateway {
       decidedBy: record.decidedBy ?? undefined,
       reaction,
       sandboxGrantFailed: sandboxGrant === 'failed',
+      sandboxAuthorized:
+        sandbox &&
+        (() =>
+          !this.#isStopping() &&
+          this.#runtime.getAdapter(adapter.id) === adapter &&
+          (this.#auth.isOwner(input) ||
+            (result.standing !== 'all' &&
+              !this.#execution.requiresOwner(sandbox) &&
+              this.#operators.has(record, input.userId, 'sandbox')))),
     });
     return { ...result, live, contentOutcome, reaction, record, sandboxGrant };
   }
@@ -3112,6 +3148,7 @@ export class Gateway {
       ownerRequired = false,
       sandbox = false,
       sandboxGrant,
+      sandboxPackages,
       sandboxStale = false,
       threadId,
     }: {
@@ -3119,6 +3156,7 @@ export class Gateway {
       ownerRequired?: boolean;
       sandbox?: boolean;
       sandboxGrant?: LinkedApproval['sandboxGrant'];
+      sandboxPackages?: boolean;
       sandboxStale?: boolean;
       threadId?: string;
     } = {},
@@ -3130,13 +3168,15 @@ export class Gateway {
         ? m.grantFailed
         : sandboxStale
           ? m.networkMode.stale
-          : sandboxGrant
-            ? m.granted(sandboxGrant)
-            : sandbox && feedback.decision
-              ? { approve: m.approved, deny: m.denied, expired: m.expired }[
-                  feedback.decision
-                ]
-              : undefined;
+          : sandboxPackages && feedback.decision === 'approve'
+            ? m.packages.approved
+            : sandboxGrant
+              ? m.granted(sandboxGrant)
+              : sandbox && feedback.decision
+                ? { approve: m.approved, deny: m.denied, expired: m.expired }[
+                    feedback.decision
+                  ]
+                : undefined;
     if (!adapter.respondToApproval) {
       const text = ownerRequired ? m.ownerRequired : decisionText;
       if (text)
@@ -3748,6 +3788,24 @@ export class Gateway {
       return;
     }
     const allowlisted = this.#auth.isAllowlisted(chat);
+    const packageArgs =
+      name === 'sandbox' &&
+      /^(?:base(?:\s|$)|remove\s+(?:apt|pip)(?:\s|$))/u.test(args);
+    if (packageArgs) {
+      const base = /^base(?:\s|$)/u.test(args);
+      const current = () =>
+        isCurrentOwner() ||
+        (!base &&
+          !this.#isStopping() &&
+          this.#runtime.getAdapter(adapter.id) === adapter &&
+          this.#operators.has(chat, message.userId, 'sandbox'));
+      await send(
+        current()
+          ? await this.#execution.editPackages(chat, args, locale, current)
+          : m.sandbox.ownerRequired,
+      );
+      return;
+    }
     const networkArgs =
       name === 'sandbox' && /^network(?:\s+([\s\S]+))?$/.exec(args);
     if (networkArgs) {
@@ -3773,6 +3831,10 @@ export class Gateway {
       !(name === 'stop' && allowlisted) &&
       !canRunCommand(name, owner, allowlisted) &&
       !holdsGrant(name, operatorGrant) &&
+      !(
+        name === 'sandbox' &&
+        this.#operators.has(chat, message.userId, 'sandbox')
+      ) &&
       !(name === 'memory' && !args && allowlisted)
     ) {
       if (finish) await finish(m.choices.unavailable);
@@ -4461,7 +4523,11 @@ export class Gateway {
         break;
       }
       case 'sandbox': {
-        if (!isCurrentAuthorized()) return;
+        if (
+          !isCurrentAuthorized() &&
+          !this.#operators.has(chat, message.userId, 'sandbox')
+        )
+          return;
         const text = args
           ? isCurrentOwner()
             ? this.#execution.removeDomain(chat, args, locale)

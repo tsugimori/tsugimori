@@ -25,6 +25,7 @@ interface ProxyAllowlist {
 interface UnixProxyOptions {
   allowlist: ProxyAllowlist;
   kind: string;
+  maxBytes?: number;
   resolveRoute?: never;
   shared?: never;
 }
@@ -32,6 +33,7 @@ interface UnixProxyOptions {
 interface TcpProxyOptions {
   allowlist?: never;
   kind: string;
+  maxBytes?: never;
   resolveRoute?: WebRouteResolver;
   shared?: boolean;
 }
@@ -79,6 +81,7 @@ export async function startEgressProxy(
   {
     allowlist,
     kind,
+    maxBytes = maxNetworkBytes,
     resolveRoute,
     shared = false,
   }: UnixProxyOptions | TcpProxyOptions,
@@ -104,7 +107,7 @@ export async function startEgressProxy(
     route?: string;
   }>();
   // Shared proxies leave byte limits to the callers that share them.
-  let remaining = shared ? Infinity : maxNetworkBytes;
+  let remaining = shared ? Infinity : maxBytes;
   const countBytes = (chunk: Buffer) => {
     remaining -= chunk.byteLength;
     if (remaining < 0) for (const socket of sockets) socket.destroy();

@@ -22,6 +22,7 @@ import { basename, isAbsolute, relative, sep } from 'node:path';
 import { chatDirectory } from './content-write.ts';
 import { sandboxReview } from './executions.ts';
 import { conversationId } from './outbound.ts';
+import { packageList, requestedPackages } from './sandbox-packages.ts';
 import { systemMessages } from './system-messages.ts';
 
 const catalogs = {
@@ -232,6 +233,26 @@ export function approvalDecisionText(
   };
 }
 
+export function sandboxApprovalOptions(
+  review: NonNullable<ReturnType<typeof sandboxReview>>,
+  owner = true,
+): readonly ('once' | 'chat' | 'all' | 'deny')[] {
+  if (!owner && (review.capabilities.remote || review.capabilities.cost))
+    return [];
+  const standing =
+    (review.capabilities.packages && review.packageApproval) ||
+    (review.capabilities.network === 'proxy' && review.newDomains.length > 0);
+  return [
+    'once',
+    ...(standing
+      ? owner
+        ? (['chat', 'all'] as const)
+        : (['chat'] as const)
+      : []),
+    'deny',
+  ];
+}
+
 export function approvalButtons(
   approval: ApprovalRecord,
   locale: Config['locale'],
@@ -240,7 +261,7 @@ export function approvalButtons(
   const { buttons } = approvalMessages(locale);
   const labels = systemMessages(locale).sandbox.options;
   const options = review
-    ? (['once', 'chat', 'all', 'deny'] as const)
+    ? sandboxApprovalOptions(review)
     : (['once', 'deny'] as const);
   return options.map((option) => {
     const decision = option === 'once' ? 'approve' : 'deny';
@@ -249,7 +270,11 @@ export function approvalButtons(
         approval.id,
         option === 'once' ? 'approve' : option,
       ),
-      label: review ? labels[option] : buttons[decision],
+      label: review
+        ? option === 'all' && review.packageApproval
+          ? systemMessages(locale).sandbox.packages.ownerAll
+          : labels[option]
+        : buttons[decision],
     };
   });
 }
@@ -264,14 +289,24 @@ export function sandboxApprovalPrompt(
   const { review: automaticReview, separator } = approvalMessages(locale);
   const argv = JSON.stringify(review.args.cmd);
   const prefix = [
-    m.title,
+    review.packageApproval ? m.packages.title : m.title,
     m.reason + separator + review.args.reason,
-    m.domains + separator + review.args.domains.join(', '),
-    m.newDomains + separator + review.newDomains.join(', '),
+    m.domains + separator + (review.args.domains?.join(', ') || m.noDomains),
+    m.newDomains + separator + (review.newDomains.join(', ') || m.noDomains),
+    ...(review.args.packages
+      ? [
+          m.packages.label +
+            separator +
+            (packageList(requestedPackages(review.args.packages)) ||
+              m.noDomains),
+        ]
+      : []),
     ...(reviewReason
       ? [automaticReview.label + separator + withoutPings(reviewReason)]
       : []),
-    ...(useButtons ? [] : [m.reply]),
+    ...(useButtons
+      ? []
+      : [review.packageApproval ? m.packages.reply : m.reply]),
     m.argv + separator.trimEnd(),
     '',
   ].join('\n');

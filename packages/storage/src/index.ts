@@ -239,6 +239,7 @@ export type ApprovalContinuation =
         backendId: string;
         capabilities: SandboxCapabilities;
         newDomains: readonly string[];
+        packageApproval: boolean;
       };
       workspaceEdit?: WorkspaceEditReview;
     };

@@ -35,6 +35,9 @@
       "path": "../../plugins/exec-local-sandbox/tsconfig.build.json"
     },
     {
+      "path": "../../plugins/exec-podman/tsconfig.build.json"
+    },
+    {
       "path": "../../plugins/web/tsconfig.build.json"
     },
     {

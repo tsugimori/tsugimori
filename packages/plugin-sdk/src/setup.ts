@@ -6,6 +6,7 @@ import type {
   PluginFactoryContext,
   PluginInstanceConfig,
   RunResult,
+  SandboxBackend,
 } from './index.ts';
 import type { IngressConfig } from './ingress.ts';
 
@@ -47,6 +48,7 @@ export interface SetupDependencies {
 
 export interface CheckContext extends PluginFactoryContext {
   arch: string;
+  buildSandboxBase?(backend: SandboxBackend): Promise<void>;
   configuredPlatforms?: readonly Readonly<PlatformInstanceConfig>[];
   entry: Readonly<PluginInstanceConfig>;
   fetch: typeof globalThis.fetch;

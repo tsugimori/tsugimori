@@ -261,6 +261,41 @@ const messages = {
       ownerRequired: 'This option requires owner approval.',
       deniedResult:
         'The network request was denied. Do not resend the same request. Try another approach or ask in chat.',
+      packages: {
+        title: 'Install packages and run this command?',
+        label: 'Requested packages',
+        requested: (packages: string) => `Requested packages: ${packages}`,
+        base: (packages: string, state: string) =>
+          `Base manifest (${state}): ${packages}`,
+        chat: (packages: string, state: string) =>
+          `Chat manifest (${state}): ${packages}`,
+        idle: (minutes: number) => `Idle timeout: ${minutes} min`,
+        status: {
+          unbuilt: 'not built',
+          building: 'building',
+          built: 'built',
+          failed: 'failed',
+        },
+        unsupported:
+          'This sandbox backend does not support package installation.',
+        invalid:
+          'Supply valid apt package names or pip names with an optional ==version. Use at most 20 per manager.',
+        invalidManifest: 'The sandbox package manifests could not be read.',
+        usage:
+          'Use /sandbox remove <apt|pip> <name> or /sandbox base <add|remove> <apt|pip> <name>.',
+        stale: 'This package request is no longer authorized.',
+        updated: 'The package manifest was updated and its image rebuilt.',
+        unchanged: 'The package manifest already matches this request.',
+        approved: 'Approved. The sandbox will build the image.',
+        denied: 'The package installation request was denied.',
+        deniedReason: (reason: string) =>
+          `The sandbox request was denied. Reason: ${reason}`,
+        buildFailed: (log: string) => `The sandbox image build failed.\n${log}`,
+        tool: 'Supply packages.apt or packages.pip to request package installation. Omit domains for an offline command with packages. Package installation requires a standing manifest entry or approval.',
+        ownerAll: 'All chats (owner only)',
+        reply:
+          'Reply with “yes”, “this chat”, “all chats” (owner only), or “no: reason”.',
+      },
       networkMode: {
         current: (mode: SandboxNetworkMode, source: string) =>
           `Network mode: ${mode} (${source})`,
@@ -290,7 +325,7 @@ const messages = {
           `The proxy blocked access to ${hosts}.`,
       },
       disabled: 'No sandbox backend is enabled.',
-      pending: 'Pending network requests',
+      pending: 'Pending sandbox requests',
       empty: 'No pending requests in this chat.',
       standing: 'Standing egress domains',
       chatDomains: (domains: string) => `This chat: ${domains}`,
@@ -660,6 +695,39 @@ const messages = {
       ownerRequired: '這個選項需要擁有者核准。',
       deniedResult:
         '網路執行請求已遭拒絕。請勿重送相同的請求，請改用其他方法，或在聊天室詢問。',
+      packages: {
+        title: '要安裝套件並執行這個指令嗎？',
+        label: '請求的套件',
+        requested: (packages: string) => `請求的套件：${packages}`,
+        base: (packages: string, state: string) =>
+          `基礎套件清單（${state}）：${packages}`,
+        chat: (packages: string, state: string) =>
+          `聊天室套件清單（${state}）：${packages}`,
+        idle: (minutes: number) => `閒置逾時：${minutes} 分鐘`,
+        status: {
+          unbuilt: '尚未建置',
+          building: '建置中',
+          built: '已建置',
+          failed: '建置失敗',
+        },
+        unsupported: '此沙箱後端不支援安裝套件。',
+        invalid:
+          '請提供有效的 apt 套件名稱，或可附加 ==版本 的 pip 名稱。每種套件管理工具最多 20 個。',
+        invalidManifest: '無法讀取沙箱套件清單。',
+        usage:
+          '請使用 /sandbox remove <apt|pip> <名稱> 或 /sandbox base <add|remove> <apt|pip> <名稱>。',
+        stale: '此套件請求已失去授權。',
+        updated: '已更新套件清單並重新建置映像檔。',
+        unchanged: '套件清單已符合此請求。',
+        approved: '已核准。沙箱將建置映像檔。',
+        denied: '套件安裝請求遭拒絕。',
+        deniedReason: (reason: string) => `沙箱請求遭拒絕。原因：${reason}`,
+        buildFailed: (log: string) => `沙箱映像檔建置失敗。\n${log}`,
+        tool: '使用 packages.apt 或 packages.pip 請求安裝套件。若指令本身不需網路，請省略 domains。套件必須已列在清單中或獲得核准。',
+        ownerAll: '所有聊天室（僅限擁有者）',
+        reply:
+          '請回覆「yes」、「此聊天室」、「所有聊天室」（僅限擁有者）或「拒絕：原因」。',
+      },
       networkMode: {
         current: (mode: SandboxNetworkMode, source: string) =>
           `網路模式：${mode}（${source}）`,
@@ -688,7 +756,7 @@ const messages = {
         blockedHosts: (hosts: string) => `代理伺服器已封鎖對 ${hosts} 的連線。`,
       },
       disabled: '目前沒有啟用的沙箱後端。',
-      pending: '等待核准的網路執行請求',
+      pending: '等待核准的沙箱請求',
       empty: '此聊天室沒有待核准的請求。',
       standing: '長期核准的網域',
       chatDomains: (domains: string) => `此聊天室：${domains}`,

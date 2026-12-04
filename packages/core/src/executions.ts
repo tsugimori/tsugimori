@@ -36,9 +36,20 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import type { Logger } from './hooks.ts';
+import type { Manager, SandboxPackages } from './sandbox-packages.ts';
 
 import { permissionsFilename } from './operators.ts';
 import { SandboxEgress, sandboxEgressFilename } from './sandbox-egress.ts';
+import {
+  baseManifestFilename,
+  chatManifestsFilename,
+  defaultIdleMinutes,
+  hasPackages,
+  packageList,
+  packageName,
+  packageRequestSchema,
+  requestedPackages,
+} from './sandbox-packages.ts';
 import { systemMessages } from './system-messages.ts';
 import { writeWorkspaceSettings } from './workspace-files.ts';
 
@@ -60,6 +71,7 @@ export const sandboxApprovalTtlMs = 120_000;
 export interface SandboxRequest {
   cmd: string[];
   domains?: string[];
+  packages?: { apt?: string[]; pip?: string[] };
   reason: string;
   timeoutMs?: number;
 }
@@ -69,14 +81,11 @@ export function sandboxReview({ action, continuation }: ApprovalRecord) {
     action === sandboxRequestAction &&
     continuation?.kind === 'tool' &&
     continuation.name === action &&
-    continuation.sandbox &&
-    Array.isArray(
-      (continuation.args as Partial<SandboxRequest> | null)?.domains,
-    )
+    continuation.sandbox
   )
     return {
       ...continuation.sandbox,
-      args: continuation.args as SandboxRequest & { domains: string[] },
+      args: continuation.args as SandboxRequest,
     };
 }
 
@@ -84,6 +93,8 @@ export function sandboxDeniedResult(
   locale: Config['locale'],
   mode: SandboxNetworkMode,
   stale = false,
+  reason?: string,
+  install = false,
 ) {
   const m = systemMessages(locale).sandbox;
   return {
@@ -91,9 +102,13 @@ export function sandboxDeniedResult(
     mode,
     message: stale
       ? m.networkMode.stale
-      : mode === 'strict'
-        ? m.networkMode.strict
-        : m.deniedResult,
+      : reason
+        ? m.packages.deniedReason(reason)
+        : install
+          ? m.packages.denied
+          : mode === 'strict'
+            ? m.networkMode.strict
+            : m.deniedResult,
   };
 }
 
@@ -121,6 +136,8 @@ export function sandboxSpec(
       join(workspace, chatMemoryDirectory),
       join(workspace, permissionsFilename),
       join(workspace, sandboxEgressFilename),
+      join(workspace, baseManifestFilename),
+      join(workspace, chatManifestsFilename),
       join(workspace, 'data', '.remove'),
       join(workspace, 'data', 'backups'),
       join(workspace, 'agents'),
@@ -152,10 +169,12 @@ export function sandboxSpec(
 
 interface Dependencies {
   backend(): SandboxBackend | undefined;
+  idleMinutes(): number | undefined;
   invalidateSession(chat: ChatRef): void;
   locale(): Config['locale'];
   log: Logger;
   networkDefault(): SandboxNetworkMode | undefined;
+  packages: SandboxPackages;
   recordWorkspace(): boolean;
   scope(workdir: string): SandboxSpec;
   store: Store;
@@ -173,6 +192,7 @@ type EnvironmentEntry = {
 
 export class Executions {
   readonly egress: SandboxEgress;
+  readonly packages: SandboxPackages;
   readonly #deps: Dependencies;
   readonly #environments = new Map<string, EnvironmentEntry>();
   #closed = false;
@@ -180,6 +200,7 @@ export class Executions {
   constructor(deps: Dependencies) {
     this.#deps = deps;
     this.egress = new SandboxEgress(deps.workspace);
+    this.packages = deps.packages;
   }
 
   get enabled() {
@@ -248,7 +269,7 @@ export class Executions {
           (record.expiresAt ?? 0) <= now
         )
           return [];
-        const { cmd, reason, domains } = review.args;
+        const { cmd, reason, domains, packages } = review.args;
         const name = this.#deps.store.getUserDisplay({
           ...chat,
           userId: record.requester,
@@ -264,16 +285,44 @@ export class Executions {
           m.request(
             JSON.stringify(cmd),
             reason,
-            domains.join(', '),
+            domains?.join(', ') || m.noDomains,
             requester,
             seconds,
-          ),
+          ) +
+            (packages
+              ? '\n' +
+                m.packages.requested(
+                  packageList(requestedPackages(packages)) || m.noDomains,
+                )
+              : ''),
         ];
       });
+    let manifests: string[];
+    try {
+      const {
+        base,
+        chat: local,
+        baseStatus,
+        chatStatus,
+      } = this.packages.status(chat);
+      manifests = [
+        m.packages.base(
+          packageList(base) || m.noDomains,
+          m.packages.status[baseStatus],
+        ),
+        m.packages.chat(
+          packageList(local) || m.noDomains,
+          m.packages.status[chatStatus],
+        ),
+      ];
+    } catch {
+      manifests = [m.packages.invalidManifest];
+    }
     return [
       backend ? m.backend(backend.id, backend.capabilities()) : m.disabled,
       this.networkStatus(chat, locale),
-      // Phase 2 can show the effective package manifest here.
+      ...manifests,
+      m.packages.idle(this.#deps.idleMinutes() ?? defaultIdleMinutes),
       m.pending,
       pending.join('\n\n') || m.empty,
     ].join('\n\n');
@@ -298,6 +347,49 @@ export class Executions {
     return this.egress.remove(chat, global ? 'all' : 'chat', domain)
       ? m.removedDomain(domain)
       : m.missingDomain(domain);
+  }
+
+  async editPackages(
+    chat: ChatRef,
+    args: string,
+    locale: Config['locale'],
+    current: () => boolean,
+  ) {
+    const m = systemMessages(locale).sandbox.packages;
+    const match = /^(?:(base)\s+)?(add|remove)\s+(apt|pip)\s+(\S+)$/u.exec(
+      args,
+    );
+    if (!match || (!match[1] && match[2] === 'add')) return m.usage;
+    const [, base, action, manager, raw] = match as RegExpExecArray &
+      [string, string | undefined, 'add' | 'remove', Manager, string];
+    const backend = this.#deps.backend();
+    if (!backend?.capabilities().packages) return m.unsupported;
+    let name: string;
+    try {
+      name = packageName(manager, raw);
+    } catch {
+      return m.invalid;
+    }
+    try {
+      const result = await this.packages.edit(
+        backend,
+        chat,
+        base ? 'all' : 'chat',
+        action,
+        manager,
+        name,
+        () => current() && backend === this.#deps.backend(),
+      );
+      return result === 'stale'
+        ? m.stale
+        : result === 'unchanged'
+          ? m.unchanged
+          : m.updated;
+    } catch (error) {
+      return m.buildFailed(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
   }
 
   async #get(
@@ -449,7 +541,9 @@ export class Executions {
 
   tools(chat?: ChatRef): ToolDefinition[] {
     const { mode, source } = this.networkMode(chat);
-    const m = systemMessages(this.#deps.locale()).sandbox.networkMode;
+    const { networkMode: m, packages: pm } = systemMessages(
+      this.#deps.locale(),
+    ).sandbox;
     const environment = (task: ToolContext) =>
       this.#get(task.chat, task.signal);
     return [
@@ -472,14 +566,21 @@ export class Executions {
             timeoutMs?: number;
           };
           const { backend, env } = await environment(task);
-          return backend.run(env, {
-            argv: cmd,
-            network: { mode: 'none' },
-            timeoutMs,
-            backgroundPort,
-            signal: task.signal,
-            taskId: task.taskId,
-          });
+          return this.packages.useImage(
+            backend,
+            task.chat,
+            task.signal,
+            (image) =>
+              backend.run(env, {
+                argv: cmd,
+                image,
+                network: { mode: 'none' },
+                timeoutMs,
+                backgroundPort,
+                signal: task.signal,
+                taskId: task.taskId,
+              }),
+          );
         },
       },
       {
@@ -488,6 +589,7 @@ export class Executions {
           m.current(mode, m.source[source]),
           ...(mode === 'strict' ? [] : [m.tool]),
           m.description[mode],
+          ...(this.#deps.backend()?.capabilities().packages ? [pm.tool] : []),
         ].join(' '),
         schema: object(
           {
@@ -498,6 +600,7 @@ export class Executions {
               maxItems: 20,
               items: { type: 'string', minLength: 1, maxLength: 256 },
             },
+            packages: packageRequestSchema,
             reason: { type: 'string', maxLength: 300 },
             timeoutMs: timeout,
           },
@@ -505,10 +608,30 @@ export class Executions {
         ),
         permission: {
           action: sandboxRequestAction,
+          authorize: (args) => {
+            if (args && typeof args === 'object' && 'packages' in args) {
+              try {
+                requestedPackages(args.packages);
+              } catch {
+                throw new ToolFailure(pm.invalid);
+              }
+            }
+          },
           resource: (_args, { chat }) => ({ type: 'chat', ...chat }),
         },
         run: async (args, task) => {
           const { mode } = this.networkMode(task.chat);
+          const {
+            cmd,
+            timeoutMs,
+            domains: requested = [],
+            packages,
+          } = args as SandboxRequest;
+          const installs = requestedPackages(packages);
+          const install = hasPackages(installs);
+          const current = () =>
+            task.approvalCurrent?.() === true &&
+            mode === this.networkMode(task.chat).mode;
           const deniedResult = () => {
             const effective = this.networkMode(task.chat).mode;
             this.logNetworkDecision(task.chat, task.taskId, effective, 'stale');
@@ -516,60 +639,114 @@ export class Executions {
               this.#deps.locale(),
               effective,
               mode !== effective,
+              undefined,
+              install,
             );
           };
-          if (!task.approvalCurrent?.() || mode === 'strict')
+          if (
+            !current() ||
+            (mode === 'strict' && (!install || requested.length))
+          )
             return deniedResult();
-          const {
-            cmd,
-            timeoutMs,
-            domains: requested = [],
-          } = args as SandboxRequest;
           const domains = sandboxDomains(requested);
           const { backend, env } = await environment(task);
           task.signal.throwIfAborted();
-          if (!task.approvalCurrent()) return deniedResult();
-          const directory = await mkdtemp(join(tmpdir(), 'tsugimori-egress-'));
-          const socketPath = join(directory, 'proxy.sock');
-          const denied = new Set<string>();
-          let proxy: EgressProxy | undefined;
-          try {
-            proxy = await startEgressProxy(task.signal, {
-              kind: 'Sandbox egress',
-              allowlist: {
-                allows: (host) =>
-                  mode === 'open' ||
-                  domains.some((domain) => coversSandboxDomain(domain, host)),
-                deny: (host) => {
-                  if (denied.size < 10) denied.add(host.replace(/\.$/u, ''));
-                },
-                socketPath,
-              },
-            });
-            task.signal.throwIfAborted();
-            if (!task.approvalCurrent()) return deniedResult();
-            const result = await backend.run(env, {
+          if (!current()) return deniedResult();
+          const run = async (image?: string, ephemeral = false) => {
+            if (!current()) return deniedResult();
+            const options = {
               argv: cmd,
-              network: { mode: 'proxy', domains, socketPath },
+              image,
+              ephemeral:
+                ephemeral || (task.sandboxPackageScope === 'once' && install),
               timeoutMs,
               signal: task.signal,
               taskId: task.taskId,
-            });
-            const m = systemMessages(this.#deps.locale()).sandbox;
-            const hosts = [...denied].join(', ');
-            return {
-              ...result,
-              mode,
-              ...(denied.size && {
-                message:
-                  mode === 'open'
-                    ? m.networkMode.blockedHosts(hosts)
-                    : m.deniedHosts(hosts),
-              }),
             };
-          } finally {
-            proxy?.close();
-            await rm(directory, { recursive: true, force: true });
+            if (!domains.length && install) {
+              const result = await backend.run(env, {
+                ...options,
+                network: { mode: 'none' },
+              });
+              return { ...result, mode };
+            }
+            const directory = await mkdtemp(
+              join(tmpdir(), 'tsugimori-egress-'),
+            );
+            const socketPath = join(directory, 'proxy.sock');
+            const denied = new Set<string>();
+            let proxy: EgressProxy | undefined;
+            try {
+              proxy = await startEgressProxy(task.signal, {
+                kind: 'Sandbox egress',
+                allowlist: {
+                  allows: (host) =>
+                    mode === 'open' ||
+                    domains.some((domain) => coversSandboxDomain(domain, host)),
+                  deny: (host) => {
+                    if (denied.size < 10) denied.add(host.replace(/\.$/u, ''));
+                  },
+                  socketPath,
+                },
+              });
+              task.signal.throwIfAborted();
+              if (!current()) return deniedResult();
+              const result = await backend.run(env, {
+                ...options,
+                network: { mode: 'proxy', domains, socketPath },
+              });
+              const m = systemMessages(this.#deps.locale()).sandbox;
+              const hosts = [...denied].join(', ');
+              return {
+                ...result,
+                mode,
+                ...(denied.size && {
+                  message:
+                    mode === 'open'
+                      ? m.networkMode.blockedHosts(hosts)
+                      : m.deniedHosts(hosts),
+                }),
+              };
+            } finally {
+              proxy?.close();
+              await rm(directory, { recursive: true, force: true });
+            }
+          };
+          let running = false;
+          try {
+            return (
+              (await this.packages.useImage(
+                backend,
+                task.chat,
+                task.signal,
+                (image, ephemeral) => {
+                  running = true;
+                  return run(image, ephemeral);
+                },
+                {
+                  requested: installs,
+                  scope: task.sandboxPackageScope,
+                  current,
+                },
+              )) ?? deniedResult()
+            );
+          } catch (error) {
+            task.signal.throwIfAborted();
+            if (running) throw error;
+            this.logNetworkDecision(
+              task.chat,
+              task.taskId,
+              mode,
+              'build-failed',
+            );
+            return {
+              mode,
+              message: systemMessages(
+                this.#deps.locale(),
+              ).sandbox.packages.buildFailed(
+                error instanceof Error ? error.message : String(error),
+              ),
+            };
           }
         },
       },
@@ -579,12 +756,19 @@ export class Executions {
           'Read a UTF-8 file in the conversation workspace, including skill files.',
         schema: object({ path: file }, ['path']),
         run: async (args, task) => {
-          const { env } = await environment(task);
-          const data = await env.readFile(
-            (args as { path: string }).path,
-            task,
+          const { backend, env } = await environment(task);
+          return this.packages.useImage(
+            backend,
+            task.chat,
+            task.signal,
+            async (image) => {
+              const data = await env.readFile((args as { path: string }).path, {
+                ...task,
+                image,
+              });
+              return Buffer.from(data).toString('utf8');
+            },
           );
-          return Buffer.from(data).toString('utf8');
         },
       },
       {
@@ -597,8 +781,14 @@ export class Executions {
         ),
         run: async (args, task) => {
           const { path, text } = args as { path: string; text: string };
-          const { env } = await environment(task);
-          await env.writeFile(path, Buffer.from(text), task);
+          const { backend, env } = await environment(task);
+          await this.packages.useImage(
+            backend,
+            task.chat,
+            task.signal,
+            (image) =>
+              env.writeFile(path, Buffer.from(text), { ...task, image }),
+          );
           return { path };
         },
       },

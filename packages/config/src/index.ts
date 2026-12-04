@@ -76,7 +76,9 @@ export interface Config {
   defaultAgent?: string;
   exec?: {
     denyRead?: string[];
-    kind?: 'local-sandbox';
+    idleMinutes?: number;
+    kind?: 'local-sandbox' | 'podman';
+    limits?: { memoryMiB?: number; pids?: number };
     network?: { mode?: SandboxNetworkMode };
   };
   ingress?: IngressConfig;

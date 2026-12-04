@@ -15,7 +15,7 @@
     { "id": "claude", "kind": "claude-sdk" }
   ],
   "defaultAgent": "codex",
-  "exec": {},
+  "exec": { "kind": "podman", "idleMinutes": 10 },
   "preview": {},
   "context": { "recentMessages": 30 }
 }

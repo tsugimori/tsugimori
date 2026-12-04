@@ -16,7 +16,7 @@ Add the top-level `exec` section in `tsugimori.json`.
 }
 ```
 
-`"exec": {}` enables the backend with kind `local-sandbox` and an empty list of additional read restrictions. `denyRead` accepts up to 64 distinct paths. Relative paths resolve from the workspace, and `~/` resolves from the service user's home. Built-in restrictions cover workspace credentials, agent login directories, and private host and chat paths. The backend needs no credentials.
+`"exec": {}` enables the backend with kind `local-sandbox` and an empty list of additional read restrictions. `denyRead` accepts up to 64 distinct paths. Relative paths resolve from the workspace, and `~/` resolves from the service user's home. Built-in restrictions cover workspace credentials, agent login directories, and private host and chat paths. The backend needs no credentials. Bubblewrap refuses the `packages` field in `exec.request`. For apt and pip package approvals, select the [rootless Podman backend](../exec-podman/README.md).
 
 ## Setup, checks, and status
 
@@ -88,3 +88,5 @@ The gateway checks standing domain grants first. For an uncovered request, it se
 - `approvals.review.agent` 可指定已設定的代理程式 ID。預設使用聊天室的供應商。
 - `approvals.review.model` 可指定審核模型。Codex 預設使用模型目錄中的小型文字模型，Claude Agent SDK 預設使用 Haiku。
 - `approvals.review.timeoutMs` 是審核期限，單位為毫秒，預設為 30,000。
+
+Bubblewrap 不支援 `exec.request` 的 `packages` 欄位。若需要 apt 或 pip 套件核准，請選用[無根權限 Podman 後端](../exec-podman/README.md)。

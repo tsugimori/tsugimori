@@ -754,6 +754,7 @@ export interface ToolContext {
     request: ApprovalRequest,
     signal?: AbortSignal,
   ): Promise<boolean>;
+  sandboxPackageScope?: 'once' | 'chat' | 'all';
   signal: AbortSignal;
   taskId: string;
 }
@@ -838,10 +839,22 @@ export interface ToolDefinition<A = unknown> extends ToolMetadata {
   timeoutMs?: number;
 }
 
+export interface SandboxPackages {
+  apt: string[];
+  pip: string[];
+}
+
+export interface SandboxImageSpec {
+  base: SandboxPackages;
+  chat?: SandboxPackages;
+  temporary?: SandboxPackages;
+}
+
 export interface SandboxSpec {
   denyRead: string[];
-  /** Package manifest reserved for backends with package support. */
-  manifest?: unknown;
+  idleMinutes?: number;
+  limits?: { memoryMiB?: number; pids?: number };
+  locale?: 'en' | 'zh-TW';
   /** Host directory for the read-only /references mount. */
   references?: string;
   workdir: string;
@@ -853,6 +866,10 @@ export interface SandboxRun {
   backgroundPort?: number;
   /** Working directory inside the sandbox. Defaults to the chat workdir. */
   cwd?: string;
+  /** Run in a disposable container even without a proxy. */
+  ephemeral?: boolean;
+  /** Image prepared from the approved manifests. */
+  image?: string;
   /** Network stays isolated. For a proxy run, bridge sandbox loopback to the host Unix socket. */
   network:
     | { mode: 'none' }
@@ -880,14 +897,14 @@ export interface SandboxEnvironment {
   exposePort(port: number): Promise<LocalEndpoint>;
   readFile(
     path: string,
-    opts?: Pick<SandboxRun, 'signal' | 'taskId'>,
+    opts?: Pick<SandboxRun, 'image' | 'signal' | 'taskId'>,
   ): Promise<Uint8Array>;
   /** Stop this task's background processes and wait for its aborted commands. */
   stopTask?(taskId: string): Promise<void>;
   writeFile(
     path: string,
     data: Uint8Array,
-    opts?: Pick<SandboxRun, 'signal' | 'taskId'>,
+    opts?: Pick<SandboxRun, 'image' | 'signal' | 'taskId'>,
   ): Promise<void>;
 }
 
@@ -902,12 +919,22 @@ export interface SandboxCapabilities {
 }
 
 export interface SandboxBackend {
+  /** Build a cache image from the approved manifests using only the build proxy. */
+  buildImage?(
+    spec: SandboxImageSpec,
+    options: { signal: AbortSignal; socketPath: string },
+  ): Promise<string>;
   capabilities(): SandboxCapabilities;
   discard(env: SandboxEnvironment): Promise<void>;
   /** Required when capabilities().fork is true. */
   fork?(env: SandboxEnvironment): Promise<SandboxEnvironment>;
   id: string;
   prepare(spec: SandboxSpec, signal: AbortSignal): Promise<SandboxEnvironment>;
+  /** Remove images outside the manifest set, keeping images leased by running commands. */
+  pruneImages?(
+    specs: readonly SandboxImageSpec[],
+    leased: readonly string[],
+  ): Promise<void>;
   run(env: SandboxEnvironment, options: SandboxRun): Promise<RunResult>;
   /** Absolute POSIX path of the chat workdir inside the sandbox, without a trailing slash. */
   readonly sandboxRoot?: string;

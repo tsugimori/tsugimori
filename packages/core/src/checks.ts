@@ -25,6 +25,7 @@ import {
   pluginEnabled,
   pluginRuntimeDir,
 } from './registry.ts';
+import { SandboxPackages } from './sandbox-packages.ts';
 import { Webhooks } from './webhooks.ts';
 
 export interface CheckReport extends CheckItem {
@@ -35,15 +36,18 @@ export class EnvironmentChecks {
   readonly #workspace: string;
   readonly #deps: SetupDependencies;
   readonly #webhooks?: WebhookIngress;
+  readonly #sandboxPackages: SandboxPackages;
 
   constructor(
     deps: SetupDependencies,
     workspace: string,
     webhooks?: WebhookIngress,
+    sandboxPackages = new SandboxPackages(workspace),
   ) {
     this.#workspace = workspace;
     this.#deps = deps;
     this.#webhooks = webhooks;
+    this.#sandboxPackages = sandboxPackages;
   }
 
   context(
@@ -228,7 +232,14 @@ export class EnvironmentChecks {
       checks.push(
         this.plugin(
           sandbox,
-          this.context({ id: exec, kind: exec }),
+          {
+            ...this.context({ id: exec, kind: exec }),
+            buildSandboxBase: (backend) =>
+              this.#sandboxPackages.buildBase(
+                backend,
+                AbortSignal.timeout(15 * 60_000),
+              ),
+          },
           `exec/${exec}`,
           'exec',
         ),

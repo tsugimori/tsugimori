@@ -10,6 +10,7 @@ import type {
   OutboundMessage,
   PluginDefinition,
   SandboxCapabilities,
+  SandboxImageSpec,
   SandboxRun,
   SandboxSpec,
   ToolDefinition,
@@ -63,6 +64,7 @@ import { telegramMessageParts } from '../../../plugins/platform-telegram/src/mes
 import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
 import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { sessionScope } from '../src/agent-run.ts';
+import { sandboxApprovalOptions } from '../src/approval-messages.ts';
 import {
   decideTrigger,
   Gateway,
@@ -70,6 +72,7 @@ import {
   shouldTrigger,
 } from '../src/index.ts';
 import { OutboundRate } from '../src/outbound-rate.ts';
+import { requestedPackages } from '../src/sandbox-packages.ts';
 import {
   adapterId,
   chat,
@@ -4189,6 +4192,7 @@ async function sandboxFixture(
   deniedHosts: readonly string[] = [],
   settings: {
     beforePrepare?(): Promise<void>;
+    buildImage?(spec: SandboxImageSpec, socketPath: string): Promise<void>;
     mode?: SandboxNetworkMode;
     probeProxy?(socketPath: string): Promise<void>;
     review?: {
@@ -4199,6 +4203,8 @@ async function sandboxFixture(
 ) {
   const { mode, review } = settings;
   const preparations: SandboxSpec[] = [];
+  const builds: SandboxImageSpec[] = [];
+  const packageErrors: string[] = [];
   const runs: SandboxRun[] = [];
   const results: unknown[] = [];
   const descriptions: string[] = [];
@@ -4214,7 +4220,20 @@ async function sandboxFixture(
         return;
       }
       const prompt = request.context.at(-1)?.content;
-      if (typeof prompt === 'string' && prompt.startsWith('Network request')) {
+      if (typeof prompt === 'string' && prompt.startsWith('Install request ')) {
+        const tool = request.tools.find(({ name }) => name === 'exec.request')!;
+        const packages: unknown = JSON.parse(
+          prompt.slice('Install request '.length),
+        );
+        try {
+          results.push(await tool.run({ cmd, reason, packages }));
+        } catch (error) {
+          packageErrors.push((error as Error).message);
+        }
+      } else if (
+        typeof prompt === 'string' &&
+        prompt.startsWith('Network request')
+      ) {
         const tool = request.tools.find(({ name }) => name === 'exec.request')!;
         descriptions.push(tool.description);
         const domains = prompt
@@ -4304,6 +4323,11 @@ async function sandboxFixture(
                 remote: false,
                 ...capabilities,
               }),
+              async buildImage(spec, { socketPath }) {
+                builds.push(spec);
+                await settings.buildImage?.(spec, socketPath);
+                return JSON.stringify(spec);
+              },
               async prepare(spec, signal) {
                 signal.throwIfAborted();
                 await settings.beforePrepare?.();
@@ -4352,13 +4376,9 @@ async function sandboxFixture(
     f.platform.emit(
       inbound(id, `Network request ${domains}`.trim(), overrides),
     );
-  const open = async (
-    id: string,
-    overrides?: Partial<InboundMessage>,
-    domains?: string,
-  ) => {
+  const openCard = async (send: () => Promise<unknown>) => {
     const lastCard = f.platform.sent.findLast(({ approval }) => approval);
-    await request(id, domains, overrides);
+    await send();
     await until(
       t,
       () => f.platform.sent.findLast(({ approval }) => approval) !== lastCard,
@@ -4374,6 +4394,24 @@ async function sandboxFixture(
     );
     return card;
   };
+  const open = (
+    id: string,
+    overrides?: Partial<InboundMessage>,
+    domains?: string,
+  ) => openCard(() => request(id, domains, overrides));
+  const install = (
+    id: string,
+    packages: object,
+    overrides?: Partial<InboundMessage>,
+  ) =>
+    f.platform.emit(
+      inbound(id, 'Install request ' + JSON.stringify(packages), overrides),
+    );
+  const openInstall = (
+    id: string,
+    packages: object,
+    overrides?: Partial<InboundMessage>,
+  ) => openCard(() => install(id, packages, overrides));
   const press = (
     card: Awaited<ReturnType<typeof open>>,
     userId: string,
@@ -4394,6 +4432,10 @@ async function sandboxFixture(
     descriptions,
     reason,
     preparations,
+    builds,
+    packageErrors,
+    install,
+    openInstall,
     results,
     runs,
     replies,
@@ -4402,6 +4444,227 @@ async function sandboxFixture(
     request,
   };
 }
+
+test('package names reject options, URLs, shell syntax, and unsupported pip selectors', () => {
+  assert.deepEqual(
+    requestedPackages({
+      apt: ['libstdc++6', 'foo.bar', 'p7zip-full'],
+      pip: ['Rich_Ext==1.2.3', 'requests', 'Example==1!2.0rc1+cpu'],
+    }),
+    {
+      apt: ['foo.bar', 'libstdc++6', 'p7zip-full'],
+      pip: ['example==1!2.0rc1+cpu', 'requests', 'rich-ext==1.2.3'],
+    },
+  );
+  for (const apt of ['--help', 'git;sh', 'curl=1', 'Apt', 'git\n', '../curl'])
+    assert.throws(() => requestedPackages({ apt: [apt] }));
+  for (const pip of [
+    '-rrequirements',
+    'foo[extra]',
+    'foo>=1',
+    'foo==banana',
+    'foo;python_version',
+    'foo @ https://example.com',
+    'foo==1.*',
+  ])
+    assert.throws(() => requestedPackages({ pip: [pip] }));
+  assert.throws(() => requestedPackages({ apt: Array(21).fill('git') }));
+  assert.throws(() => requestedPackages({ pip: ['foo==1', 'FOO==2'] }));
+});
+
+test('sandbox capability and role determine package choices', () => {
+  const capabilities: SandboxCapabilities = {
+    fork: false,
+    network: 'none',
+    packages: true,
+    persistent: true,
+    remote: false,
+  };
+  const review = {
+    backendId: 'podman',
+    capabilities,
+    newDomains: [],
+    packageApproval: true,
+    args: { cmd: ['true'], reason: 'Install', packages: { apt: ['git'] } },
+  };
+  assert.deepEqual(sandboxApprovalOptions(review), [
+    'once',
+    'chat',
+    'all',
+    'deny',
+  ]);
+  assert.deepEqual(sandboxApprovalOptions(review, false), [
+    'once',
+    'chat',
+    'deny',
+  ]);
+  assert.deepEqual(
+    sandboxApprovalOptions({
+      ...review,
+      capabilities: { ...capabilities, packages: false },
+    }),
+    ['once', 'deny'],
+  );
+  assert.deepEqual(
+    sandboxApprovalOptions(
+      { ...review, capabilities: { ...capabilities, remote: true } },
+      false,
+    ),
+    [],
+  );
+});
+
+test(
+  'sandbox persists this-chat packages, isolates this-time installs, and keeps manifests on build failure',
+  { timeout: 10_000 },
+  async (t) => {
+    let fail = false;
+    const f = await sandboxFixture(
+      t,
+      { packages: true, persistent: true },
+      'en',
+      [],
+      {
+        mode: 'strict',
+        async buildImage(_spec, socketPath) {
+          const socket = createConnection(socketPath);
+          socket.write(
+            'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n',
+          );
+          assert.match(await streamText(socket), /^HTTP\/1\.1 403 Forbidden/);
+          if (fail) throw new Error('final build log line');
+        },
+      },
+    );
+    await f.platform.emit(inbound('allow-package', '/allow'));
+    await f.platform.emit(
+      inbound('grant-package', '/operator add helper sandbox'),
+    );
+    const card = await f.openInstall('once-package', { pip: ['rich==14.2.0'] });
+    assert.match(card.text, /Requested packages: pip rich==14.2.0/);
+    assert.deepEqual(
+      card.buttons?.map(({ label }) => label),
+      ['This time only', 'This chat', 'All chats (owner only)', 'Deny'],
+    );
+    await f.press(card, 'helper', 2);
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+      'pending',
+    );
+    await f.press(card, 'helper', 0);
+    await f.gateway.idle();
+    assert.equal(f.runs[0]?.ephemeral, true);
+    assert.equal(f.runs[0]?.network.mode, 'none');
+    assert.deepEqual(f.builds[0]?.temporary, {
+      apt: [],
+      pip: ['rich==14.2.0'],
+    });
+
+    const local = await f.openInstall('local-package', {
+      pip: ['rich==14.2.0'],
+    });
+    await f.press(local, 'helper', 1);
+    await f.gateway.idle();
+    assert.equal(f.runs[1]?.ephemeral, false);
+    assert.deepEqual(f.builds[1]?.chat, { apt: [], pip: ['rich==14.2.0'] });
+    await f.install('standing-package', { pip: ['rich'] });
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 3);
+
+    const failed = await f.openInstall('failed-package', { apt: ['htop'] });
+    fail = true;
+    await f.press(failed, 'owner', 1);
+    await f.gateway.idle();
+    assert.match(
+      JSON.stringify(f.results.at(-1)),
+      /build failed.*final build log line/,
+    );
+    assert.equal(f.runs.length, 3);
+    await f.platform.emit(
+      inbound('report-packages', '/sandbox', { userId: 'helper' }),
+    );
+    const report = f.platform.sent.at(-1)!.text;
+    assert.match(report, /Chat manifest \(failed\): pip rich==14.2.0/);
+    assert.match(report, /Idle timeout: 10 min/);
+    assert.doesNotMatch(report, /htop/);
+    fail = false;
+    await f.platform.emit(
+      inbound('remove-package', '/sandbox remove pip rich', {
+        userId: 'helper',
+      }),
+    );
+    assert.match(f.platform.sent.at(-1)!.text, /manifest was updated/);
+    const denied = await f.openInstall('removed-package', { pip: ['rich'] });
+    await f.platform.emit(
+      inbound('deny-package', 'no: Use standard output.', {
+        userId: 'helper',
+        repliesToBot: true,
+        replyTo: { id: denied.messageId },
+      }),
+    );
+    await f.gateway.idle();
+    assert.match(JSON.stringify(f.results.at(-1)), /Use standard output/);
+  },
+);
+
+test(
+  'package requests use reviewer only in auto-approve mode and all-chats approval updates the base',
+  { timeout: 10_000 },
+  async (t) => {
+    let reviews = 0;
+    const settings = {
+      review: {
+        async *run() {
+          reviews++;
+          yield {
+            type: 'text.final' as const,
+            text: '{"verdict":"approve","reason":"Approved once."}',
+          };
+        },
+      },
+    };
+    const open = await sandboxFixture(t, { packages: true }, 'zh-TW', [], {
+      ...settings,
+      mode: 'open',
+    });
+    const card = await open.openInstall('base-package', { apt: ['htop'] });
+    assert.match(card.text, /請求的套件：apt htop/);
+    await open.press(card, 'owner', 2);
+    await open.gateway.idle();
+    assert.ok(open.builds[0]?.base.apt.includes('htop'));
+    assert.deepEqual(open.builds[0]?.chat, { apt: [], pip: [] });
+    await open.install(
+      'another-chat',
+      { apt: ['htop'] },
+      { chatId: 'elsewhere' },
+    );
+    await open.gateway.idle();
+    assert.equal(open.runs.length, 2);
+    assert.equal(reviews, 0);
+
+    const auto = await sandboxFixture(t, { packages: true }, 'en', [], {
+      ...settings,
+      mode: 'auto-approve',
+    });
+    await auto.install('reviewed-package', { apt: ['htop'] });
+    await auto.gateway.idle();
+    assert.equal(reviews, 1);
+    assert.equal(auto.runs[0]?.ephemeral, true);
+    assert.deepEqual(auto.builds[0]?.temporary, { apt: ['htop'], pip: [] });
+    assert.equal(
+      auto.platform.sent.filter(({ approval }) => approval).length,
+      0,
+    );
+  },
+);
+
+test('bubblewrap refuses package installs with a localized result', async (t) => {
+  const f = await sandboxFixture(t, {}, 'zh-TW');
+  await f.install('unsupported', { apt: ['curl'] });
+  await f.gateway.idle();
+  assert.match(f.packageErrors[0] ?? '', /不支援安裝套件/);
+  assert.equal(f.platform.sent.filter(({ approval }) => approval).length, 0);
+});
 
 test('strict network mode refuses immediately and leaves offline execution available', async (t) => {
   const f = await sandboxFixture(t, {}, 'en', [], { mode: 'strict' });
@@ -4634,7 +4897,7 @@ test(
 
 test('automatic sandbox approval authorizes one run and keeps the reviewer session separate', async (t) => {
   const reviews: AgentRequest[] = [];
-  const f = await sandboxFixture(t, { remote: true }, 'en', [], {
+  const f = await sandboxFixture(t, {}, 'en', [], {
     mode: 'auto-approve',
     review: {
       async *run(request, io) {
@@ -5151,7 +5414,15 @@ for (const [kind, capabilities] of [
     `only owners can decide ${kind} sandbox requests`,
     { timeout: 5_000 },
     async (t) => {
-      const f = await sandboxFixture(t, capabilities, 'zh-TW');
+      let reviewed = false;
+      const f = await sandboxFixture(t, capabilities, 'zh-TW', [], {
+        mode: 'auto-approve',
+        review: {
+          async *run() {
+            reviewed = true;
+          },
+        },
+      });
       await f.platform.emit(inbound('grant', '/operator add helper *'));
       const grant = f.platform.sent.at(-1)!;
       await f.press(grant, 'owner');
@@ -5179,6 +5450,7 @@ for (const [kind, capabilities] of [
       await f.press(card, 'owner', kind === 'remote' ? 0 : 3);
       await f.gateway.idle();
       assert.equal(f.runs.length, kind === 'remote' ? 1 : 0);
+      assert.equal(reviewed, false);
     },
   );
 }

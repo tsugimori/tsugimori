@@ -214,6 +214,7 @@ export class Auth {
   ) {
     let approval: ApprovalRecord | undefined;
     let choice: ApprovalChoice | undefined;
+    let denialReason: string | undefined;
     if ('callbackId' in input) {
       const [, action, approvalId] =
         /^approval:(once|chat|all|deny):([\w-]+)$/.exec(input.callbackId) ?? [];
@@ -224,6 +225,19 @@ export class Auth {
     } else if (input.replyTo) {
       choice = replyDecision(input.text);
       approval = this.#store.findApprovalByPrompt(input, input.replyTo);
+      if (
+        !choice &&
+        approval?.continuation?.kind === 'tool' &&
+        approval.continuation.sandbox
+      ) {
+        const reason = /^(?:no|deny|拒絕|不)\s*[:：]\s*(.+)$/iu.exec(
+          input.text.trim(),
+        )?.[1];
+        if (reason) {
+          choice = 'deny';
+          denialReason = reason.slice(0, 300);
+        }
+      }
     }
     if (
       !choice ||
@@ -286,7 +300,7 @@ export class Auth {
         ? checkSchedule?.(approval, approval.continuation.change.schedule)
         : undefined;
     const failureReason =
-      typeof eligibility === 'string' ? eligibility : undefined;
+      typeof eligibility === 'string' ? eligibility : denialReason;
     const changed = this.#store.decideApproval(
       approval.id,
       {

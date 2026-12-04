@@ -13,20 +13,16 @@ import {
   ensureChatConfigDirectory,
   ToolFailure,
 } from '@tsugimori/plugin-sdk';
-import { spawn } from 'node:child_process';
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  sep,
-} from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-import { createRelay } from './relay.ts';
+  createRelay,
+  existing,
+  inside,
+  referenceMount,
+  workerFile,
+} from '@tsugimori/plugin-sdk/sandbox-local';
+import { spawn } from 'node:child_process';
+import { mkdir, realpath } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
 
 const sandboxRoot = '/workspace';
 const sandboxReferences = '/references';
@@ -53,74 +49,6 @@ const namespaceArgs = [
   '--unshare-user',
   '--disable-userns',
 ] as const;
-const workerFile = fileURLToPath(
-  new URL(
-    import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js',
-    import.meta.url,
-  ),
-);
-
-function inside(root: string, path: string) {
-  const child = relative(root, path);
-  return child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
-}
-
-async function existing(path: string) {
-  try {
-    return await lstat(path);
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !('code' in error) ||
-      !['ENOENT', 'ENOTDIR'].includes(String(error.code))
-    )
-      throw error;
-  }
-}
-
-async function checkReferenceLinks(
-  directory: string,
-  workspace: string,
-  denied: ReadonlySet<string>,
-) {
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (denied.has(path)) continue;
-    if (entry.isDirectory()) await checkReferenceLinks(path, workspace, denied);
-    else if (entry.isSymbolicLink()) {
-      const target = await realpath(path).catch(() => undefined);
-      if (!target || !inside(workspace, target))
-        throw new ToolFailure(
-          'Shared reference links must stay inside the workspace',
-        );
-    }
-  }
-}
-
-async function referenceMount(source: string, denyRead: string[]) {
-  const workspace = await realpath(dirname(source));
-  const path = join(workspace, basename(source));
-  if (denyRead.some((host) => inside(host, source) || inside(host, path)))
-    return;
-  const entry = await existing(path);
-  if (!entry) return;
-  if (!entry.isDirectory() || (await realpath(path)) !== path)
-    throw new ToolFailure('The shared references directory must be local');
-
-  const denied = denyRead.flatMap((host) => {
-    if (inside(source, host)) return [join(path, relative(source, host))];
-    return inside(path, host) ? [host] : [];
-  });
-  const masks = new Set(
-    denied.filter(
-      (host) =>
-        !denied.some((parent) => parent !== host && inside(parent, host)),
-    ),
-  );
-  await checkReferenceLinks(path, workspace, masks);
-  return { path, masks };
-}
-
 type Relay = Awaited<ReturnType<typeof createRelay>>;
 
 interface BackendDependencies {

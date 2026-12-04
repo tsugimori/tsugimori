@@ -20,8 +20,8 @@ async function listening(
   }
 }
 
-export async function createRelay() {
-  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-exec-'));
+export async function createRelay(parent = tmpdir()) {
+  const directory = await mkdtemp(join(parent, 'tsugimori-exec-'));
   const path = join(directory, 'relay.sock');
   const sockets = new Set<Socket>();
   const workers = new Set<Socket>();

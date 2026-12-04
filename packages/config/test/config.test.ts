@@ -83,6 +83,26 @@ test('validates approval reviewer settings', () => {
     assert.throws(() => review(invalid), /\/approvals\/review/);
 });
 
+test('validates Podman backend settings and preserves bubblewrap as the default', () => {
+  const sandbox = (exec: object) => parseConfig(JSON.stringify({ exec })).exec;
+  assert.equal(sandbox({})?.kind, 'local-sandbox');
+  assert.equal(sandbox({ kind: 'podman' })?.idleMinutes, 10);
+  assert.deepEqual(
+    sandbox({ kind: 'podman', idleMinutes: 8, limits: { pids: 64 } })?.limits,
+    {
+      pids: 64,
+      memoryMiB: 1024,
+    },
+  );
+  for (const exec of [
+    { kind: 'docker' },
+    { idleMinutes: 0 },
+    { limits: { pids: 0 } },
+    { limits: { memoryMiB: 0 } },
+  ])
+    assert.throws(() => sandbox(exec));
+});
+
 test('validates sandbox network modes and defaults to allowlist', () => {
   const network = (settings: unknown) =>
     parseConfig(JSON.stringify({ exec: { network: settings } })).exec?.network;

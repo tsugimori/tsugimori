@@ -61,7 +61,6 @@ test('proxy runs retain isolation and mount only their proxy socket', async (t) 
       workdir,
       writable: [workdir],
       denyRead: [denied, '/etc/hosts'],
-      manifest: { packages: ['ignored'] },
     },
     t.signal,
   );

@@ -24,6 +24,7 @@
     "@tsugimori/agent-codex": "workspace:*",
     "@tsugimori/agent-claude-sdk": "workspace:*",
     "@tsugimori/exec-local-sandbox": "workspace:*",
+    "@tsugimori/exec-podman": "workspace:*",
     "@tsugimori/web": "workspace:*",
     "@tsugimori/tunnel-cloudflare": "workspace:*",
     "@tsugimori/yt-dlp": "workspace:*",
