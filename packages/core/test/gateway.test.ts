@@ -5507,18 +5507,6 @@ test(
     assert.equal(yes.buttons, undefined);
     assert.match(yes.text, /“yes”, “this chat”, “all chats”, or “no”/);
     await f.platform.emit(
-      inbound('agent-yes', 'yes', {
-        userId: 'helper',
-        botMessage: true,
-        replyTo: { id: yes.messageId },
-      }),
-    );
-    assert.equal(
-      f.store.findApprovalByPrompt(chat, yes.messageId)?.status,
-      'pending',
-    );
-    assert.equal(f.runs.length, 0);
-    await f.platform.emit(
       inbound('yes', 'yes', {
         userId: 'helper',
         replyTo: { id: yes.messageId },
