@@ -4,6 +4,7 @@ import type {
   ApprovalState,
   DrainResult,
   GatewayConnection,
+  UpdateApproval,
   UpdateProposal,
   UpdateReport,
   UpdateStatus,
@@ -41,6 +42,7 @@ import {
   ConfigError,
   configuredOwner,
   defaultRecordsMaxBytes,
+  defaultUpdateCheckMinutes,
   loadConfig,
   updateSettings,
   watch,
@@ -899,10 +901,6 @@ export class Gateway {
       ...(await readStartupState(workspace)),
       revision: this.#deps.updates?.connection.hello.sha ?? '',
     };
-    const expiredUpdates = store.expirePendingApprovals(
-      deploymentAction,
-      Date.now(),
-    );
     this.#startUpdates();
     if (this.#isStopping()) return;
     this.#operators.migratePermissions(snapshot.config.platforms);
@@ -964,7 +962,6 @@ export class Gateway {
     await started;
     if (this.#isStopping()) return;
     await this.#checkUpdatesAtBoot();
-    await this.#completeExpiredApprovals(expiredUpdates);
     this.#reportPlatformNotices();
     await this.#reportStartupNotice();
     if (!this.#updatesBlocked()) await this.#reportFailures();
@@ -1112,6 +1109,16 @@ export class Gateway {
       this.#scheduler.tick();
       this.#reportPlatformNotices();
       const { config } = this.#runtime;
+      const checkMinutes = this.#updateCheckMinutes();
+      if (
+        checkMinutes !==
+        (previous?.update?.checkMinutes ?? defaultUpdateCheckMinutes)
+      )
+        void this.#deps.updates?.connection
+          .request('scheduleChecks', { checkMinutes })
+          .catch(() =>
+            this.#deps.log({ level: 'warn', event: 'update.schedule_failed' }),
+          );
       if (
         this.#platformAttachedDuringApply ||
         (previous &&
@@ -1259,6 +1266,12 @@ export class Gateway {
     return this.#updateStartupHold || this.#updateDrainUntil > Date.now();
   }
 
+  #updateCheckMinutes() {
+    return (
+      this.#runtime.config.update?.checkMinutes ?? defaultUpdateCheckMinutes
+    );
+  }
+
   #startUpdates() {
     const connection = this.#deps.updates?.connection;
     if (!connection) return;
@@ -1322,7 +1335,7 @@ export class Gateway {
     try {
       const { update } = await connection.request(
         'bootCheck',
-        undefined,
+        { checkMinutes: this.#updateCheckMinutes() },
         signal,
       );
       if (update) await approval.promise;
@@ -1365,12 +1378,16 @@ export class Gateway {
   #updateApproval(id: string): ApprovalState {
     const approval = this.#deps.store.getApproval(id);
     if (approval?.action !== deploymentAction) return { status: 'ended' };
+    const automatic =
+      approval.continuation?.kind === 'deployment' &&
+      approval.continuation.automatic;
     if (
       approval.status === 'approved' &&
       approval.decidedAt !== null &&
-      approval.decidedBy === this.#auth.owner(approval.adapterId)
+      approval.decidedBy ===
+        (automatic ? 'system' : this.#auth.owner(approval.adapterId))
     )
-      return { status: 'approved', decidedAt: approval.decidedAt };
+      return { status: 'approved', automatic, decidedAt: approval.decidedAt };
     if (approval.status === 'pending' && (approval.expiresAt ?? 0) > Date.now())
       return { status: 'pending' };
     return { status: 'ended' };
@@ -1418,25 +1435,53 @@ export class Gateway {
     this.#scheduler.tick();
   }
 
-  async #proposeUpdate(proposal: UpdateProposal & { boot?: boolean }) {
-    const { from, boot } = proposal;
+  async #proposeUpdate({
+    boot,
+    ...proposal
+  }: UpdateProposal & { boot?: boolean }): Promise<UpdateApproval> {
+    const { from, to } = proposal;
     if (
       this.#state !== 'running' ||
       this.#updatesBlocked() ||
       this.#startup?.revision !== from
     )
       throw new Error('The running gateway revision changed');
+    const { store } = this.#deps;
+    const automatic = store.autoUpdateEnabled();
+    const existing = store.findDeploymentApproval(deploymentAction, to);
+    if (existing) {
+      if (
+        existing.continuation?.kind === 'deployment' &&
+        existing.continuation.proposal.from === from
+      ) {
+        const state = this.#updateApproval(existing.id);
+        if (state.status === 'approved')
+          return {
+            id: existing.id,
+            status: 'approved',
+            automatic: state.automatic,
+          };
+        if (state.status === 'pending' && !automatic)
+          return {
+            id: existing.id,
+            status: 'pending',
+            expiresAt: existing.expiresAt!,
+          };
+      }
+      if (!automatic || existing.status === 'denied')
+        return { status: 'skipped' };
+    }
     const route = this.#startupNoticeRoute(new Set());
-    if (!route)
+    if (!route && !automatic)
       throw new Error(
         'No owner direct message is available for the update approval',
       );
-    const { adapter, address } = route;
-    const { store } = this.#deps;
-    const chat = { adapterId: adapter.id, chatId: conversationId(address) };
-    const owner = this.#auth.owner(adapter.id)!;
+    const chat = route
+      ? { adapterId: route.adapter.id, chatId: conversationId(route.address) }
+      : { adapterId: '', chatId: '' };
     const taskId = randomUUID();
     const now = Date.now();
+    const expired = store.expirePendingApprovals(deploymentAction, now);
     store.createTask({
       ...chat,
       id: taskId,
@@ -1448,10 +1493,37 @@ export class Gateway {
       status: 'completed',
       sourceMessageId: '',
     });
-    const approval = this.#auth.createApproval(chat, taskId, owner, {
-      action: deploymentAction,
-      resource: { type: 'global' },
-    });
+    const approval = this.#auth.createApproval(
+      chat,
+      taskId,
+      automatic ? 'system' : this.#auth.owner(chat.adapterId)!,
+      { action: deploymentAction, resource: { type: 'global' } },
+      { continuation: { kind: 'deployment', proposal, automatic } },
+    );
+    if (automatic) {
+      const decision = {
+        status: 'approved',
+        decidedBy: 'system',
+        decidedAt: now,
+      } as const;
+      if (!store.decideApproval(approval.id, decision))
+        throw new Error('The system could not record the update approval');
+      const audit = {
+        from,
+        to,
+        approvalId: approval.id,
+        decidedBy: decision.decidedBy,
+      };
+      this.#trace.record('update.auto_approved', audit, 0);
+      this.#deps.log({
+        level: 'info',
+        event: 'update.auto_approved',
+        ...audit,
+      });
+      await this.#completeExpiredApprovals(expired);
+      return { id: approval.id, status: 'approved', automatic };
+    }
+    const { adapter, address } = route!;
     const { locale } = this.#runtime.config;
     const { buttons } = approvalMessages(locale);
     const useButtons = adapter.capabilities.inlineButtons === true;
@@ -1460,6 +1532,7 @@ export class Gateway {
       updatePrompt(locale, proposal, useButtons),
     ].join('\n');
     try {
+      await this.#completeExpiredApprovals(expired);
       await this.#outbound.send(
         adapter,
         {
@@ -1493,14 +1566,16 @@ export class Gateway {
       throw error;
     }
     if (boot) this.#logStartupNotice('sent', adapter.id);
-    return { id: approval.id, expiresAt: approval.expiresAt! };
+    return {
+      id: approval.id,
+      expiresAt: approval.expiresAt!,
+      status: 'pending',
+    };
   }
 
-  #updateApprovalRoute(id: string) {
+  #updateApprovalRoute(approval: ApprovalRecord) {
     const { store } = this.#deps;
-    const approval = store.getApproval(id);
-    if (approval?.action !== deploymentAction || !approval.promptMessageId)
-      return;
+    if (!approval.promptMessageId) return;
     const adapter = this.#runtime.getAdapter(approval.adapterId);
     const address = store.deliveryAddress(approval);
     if (adapter && address)
@@ -1513,11 +1588,21 @@ export class Gateway {
     approvalId?: string,
   ) {
     const { store } = this.#deps;
-    const text = updateReportText(this.#runtime.config.locale, report);
+    const approval = approvalId ? store.getApproval(approvalId) : undefined;
+    if (approvalId && approval?.action !== deploymentAction) return;
+    const continuation = approval?.continuation;
+    const automatic =
+      continuation?.kind === 'deployment' && continuation.automatic;
+    const text = updateReportText(
+      this.#runtime.config.locale,
+      report,
+      automatic ? continuation.proposal : undefined,
+    );
     if (approvalId || !taskId) {
-      const route = approvalId
-        ? this.#updateApprovalRoute(approvalId)
-        : this.#startupNoticeRoute(new Set());
+      const route =
+        approval && !automatic
+          ? this.#updateApprovalRoute(approval)
+          : this.#startupNoticeRoute(new Set());
       if (route)
         await this.#outbound.send(route.adapter, {
           chatId: route.address.chatId,
@@ -3788,6 +3873,23 @@ export class Gateway {
       return;
     }
     const allowlisted = this.#auth.isAllowlisted(chat);
+    if (name === 'update') {
+      if (!isCurrentOwner()) return send(m.update.ownerRequired);
+      const setting = /^auto\s+(on|off)$/.exec(args)?.[1];
+      if (args && !setting) return send(m.update.usage);
+      if (setting) store.setAutoUpdate(setting === 'on');
+      await send(
+        m.update.settings(
+          store.autoUpdateEnabled(),
+          this.#updateCheckMinutes(),
+        ),
+      );
+      if (!args)
+        await this.#deps.updates?.connection
+          .request('check', {})
+          .catch(() => {});
+      return;
+    }
     const packageArgs =
       name === 'sandbox' &&
       /^(?:base(?:\s|$)|remove\s+(?:apt|pip)(?:\s|$))/u.test(args);

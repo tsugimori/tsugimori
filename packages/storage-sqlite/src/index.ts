@@ -103,6 +103,7 @@ import {
   owners,
   pairingCodes,
   previews,
+  runtimeSettings,
   scheduleRuns,
   schedules,
   sessionScope,
@@ -1257,6 +1258,24 @@ export class SqliteStore implements Store {
         )
         .get(),
     );
+  }
+
+  autoUpdateEnabled() {
+    return (
+      this.#db
+        .select({ enabled: runtimeSettings.enabled })
+        .from(runtimeSettings)
+        .where(eq(runtimeSettings.key, 'auto_update'))
+        .get()?.enabled ?? false
+    );
+  }
+
+  setAutoUpdate(enabled: boolean) {
+    this.#db
+      .insert(runtimeSettings)
+      .values({ key: 'auto_update', enabled })
+      .onConflictDoUpdate({ target: runtimeSettings.key, set: { enabled } })
+      .run();
   }
 
   deploymentDatabase() {
@@ -4349,6 +4368,21 @@ export class SqliteStore implements Store {
 
   getApproval(id: string) {
     return this.#db.select().from(approvals).where(eq(approvals.id, id)).get();
+  }
+
+  findDeploymentApproval(action: string, revision: string) {
+    return this.#db
+      .select()
+      .from(approvals)
+      .where(
+        and(
+          eq(approvals.action, action),
+          ne(approvals.status, 'cancelled'),
+          sql`json_extract(${approvals.continuation}, '$.proposal.to') = ${revision}`,
+        ),
+      )
+      .orderBy(desc(approvals.requestedAt), desc(sql`${approvals}.rowid`))
+      .get();
   }
 
   listMigratedApprovalPrompts(adapterId: string, now: number) {

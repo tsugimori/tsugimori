@@ -232,6 +232,18 @@ export type ApprovalPromptFormat = Pick<ApprovalFeedback, 'entities' | 'pre'>;
 export type ApprovalContinuation =
   | { change: ScheduleChange; kind: 'schedule' }
   | {
+      automatic: boolean;
+      kind: 'deployment';
+      proposal: {
+        commitCount: number;
+        commits: { sha: string; subject: string }[];
+        compareUrl?: string;
+        from: string;
+        migrations: boolean;
+        to: string;
+      };
+    }
+  | {
       args: unknown;
       kind: 'tool';
       name: string;
@@ -510,6 +522,7 @@ export interface Store {
     nextExpiry: number | null;
     total: number;
   };
+  autoUpdateEnabled(): boolean;
   backup(path: string): void;
   beginSummary(ref: ChatRef): ChatSummary;
   cancelApproval(id: string, now: number): void;
@@ -608,6 +621,10 @@ export interface Store {
   findApprovalByPrompt(
     ref: ChatRef,
     promptMessageId: string,
+  ): ApprovalRecord | undefined;
+  findDeploymentApproval(
+    action: string,
+    revision: string,
   ): ApprovalRecord | undefined;
   finishScheduleRun(run: ScheduleRun): void;
   getApproval(id: string): ApprovalRecord | undefined;
@@ -812,6 +829,7 @@ export interface Store {
   ): { description: string; emoji?: string; fileId: string }[];
   sessionHistory(scope: string): SessionHistory;
   setAllowlisted(ref: ChatRef, allowlisted: boolean): void;
+  setAutoUpdate(enabled: boolean): void;
   setChatRoute(
     ref: ChatRef,
     route: ChatRoute,

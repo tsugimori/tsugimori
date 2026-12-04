@@ -17,5 +17,6 @@
   "defaultAgent": "codex",
   "exec": { "kind": "podman", "idleMinutes": 10 },
   "preview": {},
+  "update": { "checkMinutes": 60 },
   "context": { "recentMessages": 30 }
 }

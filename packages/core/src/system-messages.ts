@@ -25,6 +25,10 @@ const messages = {
       }[previousStop],
     update: {
       title: 'Framework update available',
+      ownerRequired: 'Only the owner can manage updates.',
+      usage: `Use ${c('/update')}, ${c('/update auto on')}, or ${c('/update auto off')}.`,
+      settings: (enabled: boolean, minutes: number) =>
+        `Automatic updates are ${enabled ? 'on' : 'off'}. Checks run every ${minutes} minutes.`,
       versions: (from: string, to: string, count: number) =>
         `Current version ${from} → new version ${to} (${count} ${count === 1 ? 'commit' : 'commits'})`,
       more: (count: number) => `…and ${count} more`,
@@ -36,11 +40,14 @@ const messages = {
       reply: 'Reply yes to approve or no to deny.',
       upToDate: 'Already up to date.',
       previouslyFailed: (sha: string) =>
-        `Update ${sha} previously failed health checks.`,
+        `Update ${sha} previously failed and is skipped.`,
       awaitingApproval: (sha: string) =>
         `Update ${sha} is awaiting owner approval.`,
       checkInProgress: 'An update check is already in progress.',
       updated: (sha: string) => `Updated to ${sha}.`,
+      automaticallyUpdated: 'Framework automatically updated',
+      markedFailed: (sha: string) =>
+        `Revision ${sha} is marked as failed and will be skipped on future checks.`,
       rolledBack: (sha: string, reason: string) =>
         `Rolled back to ${sha}: ${reason}`,
       rollbackUnhealthy: (detail: string) => `Rollback unhealthy: ${detail}`,
@@ -477,6 +484,10 @@ const messages = {
       }[previousStop],
     update: {
       title: '有框架更新可用，要部署嗎？',
+      ownerRequired: '只有擁有者可以管理更新。',
+      usage: `請使用 ${c('/update')}、${c('/update auto on')} 或 ${c('/update auto off')}。`,
+      settings: (enabled: boolean, minutes: number) =>
+        `自動更新已${enabled ? '開啟' : '關閉'}。每 ${minutes} 分鐘檢查一次更新。`,
       versions: (from: string, to: string, count: number) =>
         `目前版本 ${from} → 新版本 ${to}（${count} 筆提交）`,
       more: (count: number) => `…還有 ${count} 筆提交`,
@@ -487,11 +498,13 @@ const messages = {
       compare: (url: string) => `在 GitHub 上比較版本：${url}`,
       reply: '回覆 yes 同意，no 拒絕。',
       upToDate: '已是最新版本。',
-      previouslyFailed: (sha: string) =>
-        `${sha} 之前沒通過健康檢查，不再提議。`,
+      previouslyFailed: (sha: string) => `更新 ${sha} 曾失敗，已略過。`,
       awaitingApproval: (sha: string) => `${sha} 正在等待擁有者核准。`,
       checkInProgress: '已經在檢查更新了。',
       updated: (sha: string) => `已更新到 ${sha}。`,
+      automaticallyUpdated: '框架已自動更新',
+      markedFailed: (sha: string) =>
+        `版本 ${sha} 已標記為失敗，之後檢查更新時會略過。`,
       rolledBack: (sha: string, reason: string) => `已退回 ${sha}：${reason}`,
       rollbackUnhealthy: (detail: string) => `退回後仍不健康：${detail}`,
       healthFailed: (detail: string) => `健康檢查沒通過：${detail}`,
@@ -894,29 +907,40 @@ export function updatePrompt(
   useButtons: boolean,
 ) {
   const m = systemMessages(locale).update;
-  const { from, to, commitCount, commits, migrations, compareUrl } = proposal;
+  return [
+    m.title,
+    ...updateSummary(m, proposal),
+    '',
+    m.approvalEffect,
+    ...(proposal.compareUrl ? ['', m.compare(proposal.compareUrl)] : []),
+    ...(useButtons ? [] : ['', m.reply]),
+  ].join('\n');
+}
+
+function updateSummary(
+  m: ReturnType<typeof systemMessages>['update'],
+  { from, to, commitCount, commits, migrations }: UpdateProposal,
+) {
   const listedCommits = commits.slice(0, updateCommitLimit);
   const more = commitCount - listedCommits.length;
   return [
-    m.title,
     m.versions(from.slice(0, 7), to.slice(0, 7), commitCount),
     ...listedCommits.map(
       ({ sha, subject }) => `• ${sha.slice(0, 7)} ${subject}`,
     ),
     ...(more > 0 ? [m.more(more)] : []),
     migrations ? m.migrations : m.noMigrations,
-    '',
-    m.approvalEffect,
-    ...(compareUrl ? ['', m.compare(compareUrl)] : []),
-    ...(useButtons ? [] : ['', m.reply]),
-  ].join('\n');
+  ];
 }
 
 export function updateReportText(
   locale: Config['locale'],
   report: UpdateReport,
+  automatic?: UpdateProposal,
 ): string {
   const m = systemMessages(locale).update;
+  const withFailedRevision = (text: string) =>
+    automatic ? `${text}\n${m.markedFailed(automatic.to.slice(0, 7))}` : text;
   switch (report.kind) {
     case 'up_to_date':
       return m.upToDate;
@@ -927,28 +951,44 @@ export function updateReportText(
     case 'check_in_progress':
       return m.checkInProgress;
     case 'updated':
-      return m.updated(report.sha.slice(0, 7));
+      return automatic
+        ? [
+            m.automaticallyUpdated,
+            ...updateSummary(m, automatic),
+            ...(automatic.compareUrl
+              ? ['', m.compare(automatic.compareUrl)]
+              : []),
+          ].join('\n')
+        : m.updated(report.sha.slice(0, 7));
     case 'rolled_back':
-      return m.rolledBack(
-        report.sha.slice(0, 7),
-        report.reason.kind === 'health_failed'
-          ? m.healthFailed(updateHealthText(m.health, report.reason.failure))
-          : m.launcherFailed(report.reason.detail),
+      return withFailedRevision(
+        m.rolledBack(
+          report.sha.slice(0, 7),
+          report.reason.kind === 'health_failed'
+            ? m.healthFailed(updateHealthText(m.health, report.reason.failure))
+            : m.launcherFailed(report.reason.detail),
+        ),
       );
     case 'rollback_unhealthy':
-      return m.rollbackUnhealthy(updateHealthText(m.health, report.failure));
+      return withFailedRevision(
+        m.rollbackUnhealthy(updateHealthText(m.health, report.failure)),
+      );
     case 'revision_changed':
       return m.revisionChanged;
     case 'built_revision_changed':
-      return m.builtRevisionChanged;
+      return withFailedRevision(m.builtRevisionChanged);
     case 'idle_timeout':
       return m.idleTimeout(report.minutes);
     case 'deploy_failed':
-      return report.step === 'backup'
-        ? m.backupFailed(report.detail)
-        : m.switchFailed(report.detail);
+      return withFailedRevision(
+        report.step === 'backup'
+          ? m.backupFailed(report.detail)
+          : m.switchFailed(report.detail),
+      );
     case 'build_failed':
-      return m.buildFailed(m.buildSteps[report.step], report.detail);
+      return withFailedRevision(
+        m.buildFailed(m.buildSteps[report.step], report.detail),
+      );
     case 'check_failed':
       return m.checkFailed(report.detail);
   }

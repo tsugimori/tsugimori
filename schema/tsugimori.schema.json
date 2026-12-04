@@ -462,6 +462,18 @@
         }
       }
     },
+    "update": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "checkMinutes": {
+          "type": "integer",
+          "minimum": 5,
+          "default": 60
+        }
+      }
+    },
     "web": {
       "type": "object",
       "additionalProperties": false,

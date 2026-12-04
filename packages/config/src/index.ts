@@ -25,6 +25,7 @@ const schema: Record<string, unknown> = JSON.parse(
 
 export const configFilename = 'tsugimori.json';
 export const defaultRecordsMaxBytes = 2 * 1024 ** 3;
+export const defaultUpdateCheckMinutes = 60;
 export const sandboxNetworkModes = [
   'strict',
   'allowlist',
@@ -100,6 +101,7 @@ export interface Config {
   stickers?: { model?: string };
   storage: { kind: 'sqlite'; path: string };
   timezone: string;
+  update?: { checkMinutes: number };
   web?: {
     allowLocalWithoutAccess?: boolean;
     enabled?: boolean;

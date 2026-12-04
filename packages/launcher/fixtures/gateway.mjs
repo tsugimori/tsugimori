@@ -16,6 +16,10 @@ const send = (message) => {
 };
 let hello;
 let drains = 0;
+const proposals = new Map();
+let approvalCount = 0;
+const nextApprovalId = () =>
+  ++approvalCount === 1 ? 'card' : `card-${approvalCount}`;
 process.on('SIGTERM', () => {
   log('stop', { sha: hello?.sha });
   process.exit(0);
@@ -29,15 +33,40 @@ process.on('message', ({ id, type, body, ok }) => {
   }
   const reply = (body) => send({ id, ok: true, body });
   switch (type) {
-    case 'propose':
+    case 'propose': {
       log('propose', { body });
-      reply({ id: 'card', expiresAt: Date.now() + 30_000 });
+      const existing = proposals.get(body.to);
+      if (existing && flag('deny')) reply({ status: 'skipped' });
+      else if (flag('auto')) {
+        if (existing?.status === 'approved') reply(existing);
+        else {
+          const approved = {
+            id: nextApprovalId(),
+            status: 'approved',
+            automatic: true,
+          };
+          proposals.set(body.to, approved);
+          log('auto_approved', { body });
+          reply(approved);
+        }
+      } else if (existing) reply(existing);
+      else {
+        const pending = {
+          id: nextApprovalId(),
+          expiresAt: Date.now() + 30_000,
+          status: 'pending',
+        };
+        proposals.set(body.to, pending);
+        log('card', { body });
+        reply(pending);
+      }
       break;
+    }
     case 'approval':
       log(body.end ? 'end' : 'approval');
       if (body.end || flag('deny')) reply({ status: 'ended' });
       else if (flag('approve'))
-        reply({ status: 'approved', decidedAt: Date.now() });
+        reply({ status: 'approved', decidedAt: Date.now(), automatic: false });
       else reply({ status: 'pending' });
       break;
     case 'drain':
@@ -87,7 +116,11 @@ process.on('message', (message) => {
     process.stderr.write('fake gateway warning\n');
     send({ type: 'stderr', text: 'fake gateway warning\n' });
   }
-  if (!flag('skip-boot')) send({ id: 'boot', type: 'bootCheck' });
+  const checkMinutes = flag('periodic') ? 5 : 60;
+  if (!flag('skip-boot'))
+    send({ id: 'boot', type: 'bootCheck', body: { checkMinutes } });
+  else if (flag('periodic'))
+    send({ id: 'periodic', type: 'scheduleChecks', body: { checkMinutes } });
   const check = join(fixture, 'request-check');
   setInterval(() => {
     if (!existsSync(check)) return;

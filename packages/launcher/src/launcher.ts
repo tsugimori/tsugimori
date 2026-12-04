@@ -39,13 +39,21 @@ interface Options {
   workspace: string;
 }
 
-interface PendingApproval extends UpdateProposal {
-  expiresAt: number;
+interface ProposedUpdate extends UpdateProposal {
   id: string;
+  requesterTask?: string;
 }
+
+type PendingApproval = ProposedUpdate & { expiresAt: number };
+type ApprovedUpdate = ProposedUpdate & { automatic: boolean };
+type DeployFailure = Extract<
+  UpdateReport,
+  { kind: 'built_revision_changed' | 'deploy_failed' }
+>;
 
 const defaultTiming = {
   approvalPoll: 2_000,
+  checkMinute: 60_000,
   idle: 30 * 60_000,
   idlePoll: 30_000,
   health: 120_000,
@@ -64,7 +72,10 @@ export class Launcher {
   #recovering = true;
   #job?: Promise<void>;
   #checkQueued = false;
-  #lastFetched?: string;
+  #checkTimer?: NodeJS.Timeout;
+  #approvalTimer?: NodeJS.Timeout;
+  #pending?: PendingApproval;
+  #attemptedApproval?: string;
   #built?: { sha: string; slot: Slot };
 
   constructor(options: Options, timing = defaultTiming) {
@@ -105,11 +116,16 @@ export class Launcher {
           bootloaderOutdated: installed !== expected,
         },
         {
-          bootCheck: () => this.#bootCheck(),
+          bootCheck: ({ checkMinutes }) => {
+            this.#scheduleChecks(checkMinutes);
+            return this.#bootCheck();
+          },
           check: ({ requesterTask }) => {
             this.#check(requesterTask);
             return { status: 'checking' };
           },
+          scheduleChecks: ({ checkMinutes }) =>
+            this.#scheduleChecks(checkMinutes),
         },
       );
       this.#gateway.onExit = (reason) => {
@@ -119,6 +135,8 @@ export class Launcher {
       await this.#start();
       return await this.#exit.promise;
     } finally {
+      clearTimeout(this.#checkTimer);
+      clearTimeout(this.#approvalTimer);
       signal.removeEventListener('abort', stopped);
       await this.#gateway?.shutdown();
       await this.#job;
@@ -228,9 +246,19 @@ export class Launcher {
       join(dirname(state.backup), 'failed.db'),
     );
     await restoreDatabase(state.database, state.backup);
+    await this.#markFailed(state.toSha, reason);
+  }
+
+  async #markFailed(
+    sha: string,
+    reason:
+      | UpdateRollbackReason
+      | DeployFailure
+      | Extract<UpdateReport, { kind: 'build_failed' }>,
+  ) {
     const failed = join(this.#options.app, 'failed');
     await mkdir(failed, { recursive: true, mode: 0o700 });
-    await atomicWrite(join(failed, state.toSha), JSON.stringify(reason));
+    await atomicWrite(join(failed, sha), JSON.stringify(reason));
   }
 
   #failed(sha: string) {
@@ -288,6 +316,7 @@ export class Launcher {
   }
 
   #run(work: () => Promise<void>) {
+    clearTimeout(this.#approvalTimer);
     this.#job = work()
       .catch((error: unknown) => {
         if (!this.#options.signal.aborted)
@@ -295,11 +324,33 @@ export class Launcher {
       })
       .finally(() => {
         this.#job = undefined;
+        if (this.#recovering || this.#options.signal.aborted) return;
         if (this.#checkQueued) {
           this.#checkQueued = false;
-          this.#check(undefined, this.#lastFetched);
+          this.#check();
+        } else if (this.#pending) {
+          this.#approvalTimer = setTimeout(
+            () => this.#run(() => this.#awaitApproval()),
+            this.#timing.approvalPoll,
+          ).unref();
         }
       });
+  }
+
+  #scheduleChecks(minutes: number) {
+    clearTimeout(this.#checkTimer);
+    const interval = minutes * this.#timing.checkMinute;
+    const schedule = (deadline: number) => {
+      this.#checkTimer = setTimeout(
+        () => {
+          if (Date.now() < deadline) return schedule(deadline);
+          this.#check();
+          schedule(Date.now() + interval);
+        },
+        Math.min(deadline - Date.now(), 2_147_483_647),
+      ).unref();
+    };
+    schedule(Date.now() + interval);
   }
 
   async #bootCheck(): Promise<{ update?: UpdateProposal }> {
@@ -314,7 +365,7 @@ export class Launcher {
         response.resolve(update ? { update } : {});
         await setImmediate();
         if (update && this.#gateway.current === session)
-          await this.#propose(update, true);
+          await this.#propose(update, { boot: true });
       } finally {
         response.resolve({});
       }
@@ -322,7 +373,7 @@ export class Launcher {
     return response.promise;
   }
 
-  #check(requesterTask?: string, skipSha?: string) {
+  #check(requesterTask?: string) {
     if (this.#options.signal.aborted) return;
     if (this.#recovering || this.#job) {
       if (requesterTask)
@@ -332,8 +383,8 @@ export class Launcher {
     }
     this.#run(async () => {
       try {
-        const update = await this.#findUpdate(requesterTask, skipSha);
-        if (update) await this.#propose(update);
+        const update = await this.#findUpdate(requesterTask);
+        if (update) await this.#propose(update, { requesterTask });
       } catch (error) {
         await this.#report(
           { kind: 'check_failed', detail: errorMessage(error) },
@@ -346,25 +397,18 @@ export class Launcher {
 
   async #findUpdate(
     requesterTask?: string,
-    skipSha?: string,
   ): Promise<UpdateProposal | undefined> {
     const from = this.#sha;
     const to = await this.#releases.latest();
-    this.#lastFetched = to;
     if (from === to) {
       this.#log('update.check', { from, to, result: 'up to date' });
       await this.#report({ kind: 'up_to_date' }, requesterTask);
-    } else if (skipSha !== to) {
-      if (await this.#failed(to)) {
-        this.#log('update.check', { from, to, result: 'previously failed' });
-        await this.#report(
-          { kind: 'previously_failed', sha: to },
-          requesterTask,
-        );
-      } else {
-        this.#log('update.check', { from, to, result: 'update available' });
-        return { ...(await this.#releases.describe(from, to)), requesterTask };
-      }
+    } else if (await this.#failed(to)) {
+      this.#log('update.check', { from, to, result: 'previously failed' });
+      await this.#report({ kind: 'previously_failed', sha: to }, requesterTask);
+    } else {
+      this.#log('update.check', { from, to, result: 'update available' });
+      return this.#releases.describe(from, to);
     }
   }
 
@@ -389,51 +433,75 @@ export class Launcher {
     return AbortSignal.any([this.#options.signal, AbortSignal.timeout(ms)]);
   }
 
-  async #propose(update: UpdateProposal, boot = false) {
-    const { expiresAt, id } = await this.#gateway.request(
+  async #propose(
+    update: UpdateProposal,
+    { boot = false, requesterTask }: { boot?: boolean; requesterTask?: string },
+  ) {
+    const decision = await this.#gateway.request(
       'propose',
       { ...update, boot },
       this.#timeout(120_000),
     );
-    this.#log('update.approval_requested', {
-      from: update.from,
-      to: update.to,
-      approvalId: id,
-    });
-    const pending = { ...update, expiresAt, id };
+    if (decision.status === 'skipped') {
+      this.#pending = undefined;
+      return;
+    }
+    const { id } = decision;
+    if (decision.status === 'pending') {
+      void this.#report(
+        { kind: 'awaiting_approval', sha: update.to },
+        requesterTask,
+      );
+      if (this.#pending?.id === id) return;
+      this.#log('update.approval_requested', {
+        from: update.from,
+        to: update.to,
+        approvalId: id,
+      });
+    }
+    this.#pending = undefined;
+    if (id === this.#attemptedApproval) return;
     const slot = this.#slot === 'a' ? 'b' : 'a';
-    const approval = new AbortController();
-    const decided = this.#awaitApproval(
-      pending,
-      AbortSignal.any([approval.signal, this.#options.signal]),
-    );
-    const build = this.#build(slot, update.to);
-    void this.#report(
-      { kind: 'awaiting_approval', sha: update.to },
-      update.requesterTask,
-    );
     try {
-      const [decision] = await Promise.all([decided, build]);
-      if (decision) await this.#drain(pending, slot);
+      await this.#build(slot, update.to);
     } catch (error) {
       if (!(error instanceof BuildFailure)) throw error;
       if (this.#options.signal.aborted) return;
+      this.#attemptedApproval = id;
       this.#log('update.build_failed', {
         from: update.from,
         to: update.to,
         step: error.step,
         logTail: error.tail,
       });
-      await this.#gateway
-        .request('approval', { id, end: true }, this.#timeout())
-        .catch(() => {});
-      await this.#report(
-        { kind: 'build_failed', step: error.step, detail: error.summary },
-        undefined,
-        id,
+      const failure = {
+        kind: 'build_failed',
+        step: error.step,
+        detail: error.summary,
+      } as const;
+      if (decision.status === 'approved' && decision.automatic)
+        await this.#markFailed(update.to, failure);
+      else
+        await this.#gateway
+          .request('approval', { id, end: true }, this.#timeout())
+          .catch(() => {});
+      await this.#report(failure, undefined, id);
+      return;
+    }
+    if (decision.status === 'approved') {
+      this.#attemptedApproval = id;
+      await this.#drain(
+        { ...update, id, requesterTask, automatic: decision.automatic },
+        slot,
       );
-    } finally {
-      approval.abort();
+    } else {
+      this.#pending = {
+        ...update,
+        id,
+        requesterTask,
+        expiresAt: decision.expiresAt,
+      };
+      await this.#awaitApproval();
     }
   }
 
@@ -449,23 +517,26 @@ export class Launcher {
     this.#built = { slot, sha };
   }
 
-  async #awaitApproval(pending: PendingApproval, signal: AbortSignal) {
-    for (;;) {
-      const decision = await this.#gateway
-        .request(
-          'approval',
-          { id: pending.id },
-          AbortSignal.any([signal, this.#timeout()]),
-        )
-        .catch(() => undefined);
-      if (decision?.status === 'ended') return;
-      if (decision?.status === 'approved') return decision;
-      if (Date.now() >= pending.expiresAt || signal.aborted) return;
-      await delay(this.#timing.approvalPoll, undefined, { signal });
+  async #awaitApproval() {
+    const pending = this.#pending;
+    if (!pending) return;
+    const decision = await this.#gateway
+      .request('approval', { id: pending.id }, this.#timeout())
+      .catch(() => undefined);
+    if (decision?.status === 'approved') {
+      this.#pending = undefined;
+      this.#attemptedApproval = pending.id;
+      const slot = this.#slot === 'a' ? 'b' : 'a';
+      await this.#drain({ ...pending, automatic: decision.automatic }, slot);
+    } else if (
+      decision?.status === 'ended' ||
+      Date.now() >= pending.expiresAt
+    ) {
+      this.#pending = undefined;
     }
   }
 
-  async #drain(pending: PendingApproval, slot: Slot) {
+  async #drain(pending: ApprovedUpdate, slot: Slot) {
     const deadline = Date.now() + this.#timing.idle;
     const { app, signal } = this.#options;
     while (Date.now() < deadline) {
@@ -490,18 +561,19 @@ export class Launcher {
         .catch(() => undefined);
       if (result && 'database' in result) {
         try {
-          await this.#deploy(pending, slot, result.database);
-        } catch (error) {
-          await this.#report(
-            {
-              kind: 'deploy_failed',
-              step: 'switch',
-              detail: errorMessage(error),
-            },
-            undefined,
-            pending.id,
-          );
-          throw error;
+          const failure = await this.#deploy(
+            pending,
+            slot,
+            result.database,
+          ).catch((error: unknown): DeployFailure => ({
+            kind: 'deploy_failed',
+            step: 'switch',
+            detail: errorMessage(error),
+          }));
+          if (failure && !signal.aborted) {
+            if (pending.automatic) await this.#markFailed(pending.to, failure);
+            await this.#report(failure, undefined, pending.id);
+          }
         } finally {
           if (this.#gateway.current)
             await this.#gateway
@@ -524,7 +596,11 @@ export class Launcher {
     );
   }
 
-  async #deploy(pending: PendingApproval, to: Slot, database: string) {
+  async #deploy(
+    pending: ApprovedUpdate,
+    to: Slot,
+    database: string,
+  ): Promise<DeployFailure | undefined> {
     const { app, signal, workspace } = this.#options;
     signal.throwIfAborted();
     const built = await this.#releases.revision(to);
@@ -533,12 +609,7 @@ export class Launcher {
         expected: pending.to,
         built,
       });
-      await this.#report(
-        { kind: 'built_revision_changed' },
-        undefined,
-        pending.id,
-      );
-      return;
+      return { kind: 'built_revision_changed' };
     }
     const state: SwitchState = {
       from: this.#slot,
@@ -575,12 +646,7 @@ export class Launcher {
         if (ready) break;
         await delay(this.#timing.healthPoll, undefined, { signal });
       }
-      await this.#report(
-        { kind: 'deploy_failed', step, detail: errorMessage(error) },
-        undefined,
-        pending.id,
-      );
-      return;
+      return { kind: 'deploy_failed', step, detail: errorMessage(error) };
     }
     this.#recovering = true;
     this.#log('update.switching', { from: state.fromSha, to: state.toSha });

@@ -61,6 +61,16 @@ test('validates the startup notice setting', () => {
   );
 });
 
+test('defaults to hourly update checks and validates the minimum interval', () => {
+  const interval = (value: unknown) =>
+    parseConfig(JSON.stringify({ update: { checkMinutes: value } })).update
+      ?.checkMinutes;
+  assert.equal(parseConfig('{}').update?.checkMinutes, 60);
+  assert.equal(interval(5), 5);
+  for (const value of [0, 4, 5.5, '5'])
+    assert.throws(() => interval(value), /\/update\/checkMinutes/);
+});
+
 test('validates approval reviewer settings', () => {
   const review = (settings: unknown) =>
     parseConfig(JSON.stringify({ approvals: { review: settings } })).approvals

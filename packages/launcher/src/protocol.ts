@@ -11,7 +11,6 @@ export interface UpdateProposal {
   compareUrl?: string;
   from: string;
   migrations: boolean;
-  requesterTask?: string;
   to: string;
 }
 
@@ -51,7 +50,13 @@ export interface UpdateStatus {
 }
 
 export type ApprovalState =
-  { status: 'pending' | 'ended' } | { decidedAt: number; status: 'approved' };
+  | { status: 'pending' | 'ended' }
+  | { automatic: boolean; decidedAt: number; status: 'approved' };
+
+export type UpdateApproval =
+  | { status: 'skipped' }
+  | { expiresAt: number; id: string; status: 'pending' }
+  | { automatic: boolean; id: string; status: 'approved' };
 
 export type DrainResult = { database: string } | { busy: true };
 
@@ -63,10 +68,7 @@ export interface LauncherHello {
 export type GatewayRequests = {
   approval: [{ end?: boolean; id: string }, ApprovalState];
   drain: [{ id: string; sha: string }, DrainResult];
-  propose: [
-    UpdateProposal & { boot?: boolean },
-    { expiresAt: number; id: string },
-  ];
+  propose: [UpdateProposal & { boot?: boolean }, UpdateApproval];
   report: [
     { approvalId?: string; report: UpdateReport; requesterTask?: string },
     void,
@@ -76,8 +78,9 @@ export type GatewayRequests = {
 };
 
 type LauncherRequests = {
-  bootCheck: [undefined, { update?: UpdateProposal }];
+  bootCheck: [{ checkMinutes: number }, { update?: UpdateProposal }];
   check: [{ requesterTask?: string }, { status: 'checking' }];
+  scheduleChecks: [{ checkMinutes: number }, void];
 };
 
 type Routes = Record<string, [unknown, unknown]>;

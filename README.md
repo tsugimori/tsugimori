@@ -298,6 +298,7 @@ The permissions in this table apply equally to human and bot senders.
 | ----------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `/help`                                               | Owner or members of an allowlisted chat         | Lists the commands available in this chat.                                                                  |
 | `/status`                                             | Owner or granted operator                       | Shows gateway health, chat activity, incognito mode, and system state.                                      |
+| `/update`, `/update auto on`, `/update auto off`      | Owner                                           | Shows update status and checks now, or changes automatic updates for the workspace.                         |
 | `/model [provider] [model]`                           | Owner or granted operator                       | Shows the current provider and model, then offers provider and model choices.                               |
 | `/thinking [level]`                                   | Owner or granted operator                       | Shows or sets reasoning effort for this chat. Use `default` to clear the override.                          |
 | `/fast [on\|off\|default]`                            | Owner or granted operator                       | Shows or sets speed on a supported agent. `off` selects standard speed and `default` clears the override.   |
@@ -451,7 +452,7 @@ See the [JSON Schema](schema/tsugimori.schema.json) and an [example workspace](e
 
 The gateway watches `tsugimori.json` and can attach or detach platforms and agents without restart. The database path and admin web server configuration take effect at startup. Give the admin web listener, ingress router, and webhook listener distinct addresses. `doctor` reports address conflicts and the gateway rejects conflicting configuration.
 
-Startup notices prefer Telegram when the gateway has a recorded owner DM there. A managed gateway includes the short revision and reports how the previous run stopped when there was one. An undelivered notice can still be sent when a platform attaches or a config reload makes an owner DM reachable. If a startup check finds an update, the notice includes its approval card.
+Startup notices prefer Telegram when the gateway has a recorded owner DM there. A managed gateway includes the short revision and reports how the previous run stopped when there was one. An undelivered notice can still be sent when a platform attaches or a config reload makes an owner DM reachable. A startup check that sends a new manual update approval includes the card in the notice.
 
 `web.routes` configures SOCKS5 routes for `web.browse` and works without a headed browser. For example, the endpoint map `{"tpe": {"socks5": "127.0.0.1:18080"}}` needs a `command` for `tpe`, as in this complete `web.routes` example.
 
@@ -566,7 +567,7 @@ app/slots/a        detached Git worktree
 app/slots/b        detached Git worktree
 app/current        relative symlink to the active slot
 app/switch.json    handoff record during an update
-app/failed/<sha>   reason an update failed its health check
+app/failed/<sha>   reason a revision was marked as failed
 runtime/bin/      installer-managed Node.js and Corepack
 ws/                workspace config, SQLite database, and backups
 ```
@@ -579,9 +580,13 @@ curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh
 
 For a system-wide service, adjust the account, `ExecStart`, and `PATH` in the example unit so both Node.js and Corepack are available. With the default installation root, run `PATH="$HOME/tsugimori/runtime/bin:$PATH" "$HOME/tsugimori/runtime/bin/node" "$HOME/tsugimori/bootloader.mjs"` to start the gateway directly. The bootloader accepts `--app` and `--workspace` for separate directories and `--branch` and `--remote` for a different Git source. [Example systemd unit](deploy/tsugimori.service)
 
-The gateway checks for updates at boot. You can also ask the agent to check with `system.check_update`. The owner receives the old and new revisions, commit subjects, migration status, and approve and deny controls in their DM. A boot check includes these controls in the startup notice. The launcher builds and checks the inactive slot while the owner reviews the update. After an approval and a successful build, the launcher waits up to 30 minutes for the gateway to become idle.
+The launcher checks for updates at boot and every 60 minutes by default. Set `update.checkMinutes` in `tsugimori.json` to change the interval. The minimum is 5 minutes. The owner can use `/update` to see the current setting and interval and check now. The agent can also check with `system.check_update`.
 
-The launcher stops the gateway, backs up SQLite to `ws/data/backups/<approval-id>/before.db`, and switches slots. The new gateway has two minutes to report the new revision, the expected database schema, and every enabled platform and agent attached. A failed health check restores the backup, restarts the previous slot, and excludes the failed revision from future proposals. The launcher replies to the original approval with the outcome and clears the inactive slot's build files after a healthy switch or rollback. It then keeps the three newest update backups and deletes older `<approval-id>/` folders; removal backups (`remove-*`) are not touched.
+Automatic updates are off by default. The owner can send `/update auto on` or `/update auto off` to change the workspace setting in SQLite without restarting. With automatic updates off, the owner receives one approval card per new revision in their DM. It shows the old and new revisions, commit subjects, and migration status. A newer revision supersedes a pending card. With automatic updates on, the system records the approval and deploys without a card. A pending card can be superseded by a system approval at the next check. Turning automatic updates off leaves builds and deployments that already have approval in progress.
+
+The launcher builds and checks the inactive slot while a manual approval is pending. After approval and a successful build, the launcher waits up to 30 minutes for the gateway to become idle.
+
+The launcher stops the gateway, backs up SQLite to `ws/data/backups/<approval-id>/before.db`, and switches slots. The new gateway has two minutes to report the new revision, the expected database schema, and every enabled platform and agent attached. A failed health check restores the backup and restarts the previous slot. For manual updates, the launcher replies to the original approval with the outcome. For automatic updates, the owner receives a DM with the revision change and commit summary after a successful switch, or the reason for a build failure, deploy failure, or rollback. Checks skip revisions marked as failed. After a healthy switch or rollback, the launcher clears the inactive slot's build files and keeps the three newest update backups. Removal backups (`remove-*`) are kept separately.
 
 When the startup notice says the bootloader changed, re-run the installer with your installation options to refresh the bootloader from the current slot.
 

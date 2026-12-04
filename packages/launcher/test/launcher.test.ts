@@ -26,6 +26,7 @@ const from = 'a'.repeat(40);
 const to = 'b'.repeat(40);
 const timing = {
   approvalPoll: 20,
+  checkMinute: 60_000,
   idle: 5_000,
   idlePoll: 25,
   health: 800,
@@ -116,7 +117,7 @@ async function fixture(t: TestContext) {
     switchPath,
     flag: (name: string, value = '') => writeFile(join(root, name), value),
     clear: (name: string) => rm(join(root, name), { force: true }),
-    launch(remote = 'origin') {
+    launch(remote = 'origin', checkMinute = timing.checkMinute) {
       const controller = new AbortController();
       const done = new Launcher(
         {
@@ -127,7 +128,7 @@ async function fixture(t: TestContext) {
           branch: 'main',
           remote,
         },
-        timing,
+        { ...timing, checkMinute },
       )
         .run()
         .catch((error: unknown) => {
@@ -213,11 +214,7 @@ test(
       events.find(({ event }) => event === 'propose'),
     );
     assert.equal(proposal.body?.boot, true);
-    await f.until(
-      (events) =>
-        events.some(({ event }) => event === 'approval') &&
-        events.some(({ event }) => event === 'build'),
-    );
+    await f.until((events) => events.some(({ event }) => event === 'build'));
     await f.flag('approve');
     await delay(70);
     assert.equal(await readlink(f.current), 'slots/a');
@@ -266,6 +263,136 @@ test('caps the commit list while reporting the total and handles GitHub SSH URLs
   );
   assert.equal(await launcher.stop(), 0);
 });
+
+test(
+  'periodic checks with auto updates off keep one card while pending and after denial',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('skip-boot');
+    await f.flag('periodic');
+    const launcher = f.launch('origin', 70);
+    await f.until(
+      (events) =>
+        events.filter(({ event }) => event === 'propose').length === 2,
+    );
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'card').length,
+      1,
+    );
+    await f.flag('deny');
+    await f.until(
+      (events) =>
+        events.filter(({ event }) => event === 'propose').length === 3,
+    );
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'card').length,
+      1,
+    );
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'an automatic check builds and switches without a card and reports after health passes',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('auto');
+    await f.flag('busy');
+    const launcher = f.launch();
+    assert.equal(await launcher.done, 75);
+    const events = await f.events();
+    assert.equal(
+      events.filter(({ event }) => event === 'auto_approved').length,
+      1,
+    );
+    assert.equal(events.filter(({ event }) => event === 'drain').length, 2);
+    assert.ok(events.every(({ event }) => event !== 'card'));
+    assert.equal(f.contents(f.backup), 'before');
+    await f.flag('latest', to);
+    const next = f.launch();
+    const result = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.deepEqual(result.body?.report, { kind: 'updated', sha: to });
+    assert.equal(result.body?.approvalId, 'card');
+    assert.equal(await next.stop(), 0);
+  },
+);
+
+test(
+  'periodic auto checks skip a failed build and apply a newer revision',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('periodic');
+    await f.flag('auto');
+    await f.flag('build-error');
+    const launcher = f.launch('origin', 120);
+    const failure = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.deepEqual(failure.body?.report, {
+      kind: 'build_failed',
+      step: 'build',
+      detail: 'expected build log tail',
+    });
+    assert.deepEqual(
+      JSON.parse(await readFile(join(f.app, 'failed', to), 'utf8')),
+      failure.body?.report,
+    );
+    await f.until(
+      (events) => events.filter(({ event }) => event === 'fetch').length >= 3,
+    );
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'build').length,
+      1,
+    );
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'propose').length,
+      1,
+    );
+    await f.clear('build-error');
+    const newer = 'c'.repeat(40);
+    await f.flag('latest', newer);
+    assert.equal(await launcher.done, 75);
+    assert.equal(await readlink(f.current), 'slots/b');
+    const state = JSON.parse(
+      await readFile(f.switchPath, 'utf8'),
+    ) as SwitchState;
+    assert.equal(state.toSha, newer);
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'build').length,
+      2,
+    );
+  },
+);
+
+test(
+  'a failed automatic backup marks the revision failed before reporting it',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('auto');
+    await f.flag('backup-error');
+    const launcher = f.launch();
+    const failure = await f.until((events) =>
+      events.find(
+        ({ event, body }) =>
+          event === 'report' && body?.report?.kind === 'deploy_failed',
+      ),
+    );
+    assert.equal(failure.body?.report?.kind, 'deploy_failed');
+    assert.equal(failure.body.report.step, 'backup');
+    assert.deepEqual(
+      JSON.parse(await readFile(join(f.app, 'failed', to), 'utf8')),
+      failure.body.report,
+    );
+    assert.equal(await readlink(f.current), 'slots/a');
+    assert.equal(await launcher.stop(), 0);
+  },
+);
 
 test('an on-request check reports a fetch error as raw detail', async (t) => {
   const f = await fixture(t);
@@ -505,7 +632,7 @@ test(
     assert.ok(response.body?.update);
     assert.equal(response.body.update.compareUrl, undefined);
     await f.until((events) => events.some(({ event }) => event === 'check'));
-    // A second proposal can only start after the first build finishes.
+    // A repeat check sees the existing denial and leaves the built slot idle.
     await delay(100);
     await f.flag('request-check', 'task');
     await f.until(
@@ -516,6 +643,10 @@ test(
       .filter(({ event }) => event === 'propose')
       .at(-1);
     assert.equal(later?.body?.boot, false);
+    assert.equal(
+      (await f.events()).filter(({ event }) => event === 'card').length,
+      1,
+    );
     assert.equal(
       (await f.events()).filter(({ event }) => event === 'build').length,
       1,

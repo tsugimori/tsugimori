@@ -91,10 +91,12 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
   });
   return {
     async configure({
+      checkMinutes,
       locale = 'en',
       startup,
       telegramEnabled = true,
     }: {
+      checkMinutes?: number;
       locale?: 'en' | 'zh-TW';
       startup?: boolean;
       telegramEnabled?: boolean;
@@ -104,6 +106,7 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
         JSON.stringify({
           locale,
           notifications: startup === undefined ? undefined : { startup },
+          update: checkMinutes === undefined ? undefined : { checkMinutes },
           owner: { [telegram]: owner },
           platforms: [
             { id: fallback, kind: 'fake' },
@@ -118,6 +121,17 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
       );
     },
     delivered: delivered.promise,
+    logs,
+    async grantOperator(userId: string) {
+      await writeFile(
+        join(workspace, 'permissions.json'),
+        JSON.stringify({
+          grants: [
+            { user: `${encodeURIComponent(telegram)}:${userId}`, items: ['*'] },
+          ],
+        }),
+      );
+    },
     get ipc() {
       return ipc!;
     },
@@ -190,6 +204,7 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
               return { update };
             },
             check: () => ({ status: 'checking' }),
+            scheduleChecks: () => {},
           },
           () => {},
         );
@@ -337,7 +352,8 @@ test('uses the hello revision and embeds the owner approval in the startup notic
   );
   assert.ok(!f.sent[0]!.text.includes('https://github.com/'));
   assert.equal(f.outbound[0]?.buttons?.length, 2);
-  const { id } = f.bootApproved!;
+  assert.equal(f.bootApproved?.status, 'pending');
+  const { id } = f.bootApproved;
   assert.deepEqual(await f.ipc.request('status', undefined), {
     agents: [],
     platforms: [
@@ -381,7 +397,7 @@ test('localizes the approval prompt and rollback report in Traditional Chinese',
     sha: i.toString(16).padStart(7, '0').padEnd(40, 'd'),
     subject: `Commit ${i}`,
   }));
-  const { id } = await f.ipc.request('propose', {
+  const pending = await f.ipc.request('propose', {
     commitCount: 23,
     commits,
     compareUrl,
@@ -389,6 +405,8 @@ test('localizes the approval prompt and rollback report in Traditional Chinese',
     to: next,
     migrations: false,
   });
+  assert.equal(pending.status, 'pending');
+  const { id } = pending;
   const lines = f.sent[0]!.text.split('\n');
   assert.deepEqual(lines.slice(0, 24), [
     '有框架更新可用，要部署嗎？',
@@ -442,7 +460,7 @@ test('includes text approval instructions and the bootloader installer when need
   assert.equal(f.outbound[0]?.buttons, undefined);
 });
 
-test('expires pending deploy approvals at startup and on a build failure', async (t) => {
+test('reuses pending and denied proposals across checks and expires older cards', async (t) => {
   const sha = 'a'.repeat(40);
   const f = await fixture(t, sha, true);
   f.record(telegram, owner);
@@ -456,18 +474,140 @@ test('expires pending deploy approvals at startup and on a build failure', async
     migrations: true,
   };
   const first = await f.ipc.request('propose', proposal);
-  const second = await f.ipc.request('propose', proposal);
-  assert.deepEqual(
-    await f.ipc.request('approval', { id: first.id, end: true }),
-    { status: 'ended' },
-  );
-  assert.equal(f.store.getApproval(first.id)?.status, 'expired');
-  assert.equal(f.store.getApproval(second.id)?.status, 'pending');
+  assert.equal(first.status, 'pending');
+  assert.deepEqual(await f.ipc.request('propose', proposal), first);
   await gateway.stop();
   await f.start();
-  assert.deepEqual(await f.ipc.request('approval', { id: second.id }), {
-    status: 'ended',
-  });
-  assert.equal(f.store.getApproval(second.id)?.status, 'expired');
+  assert.deepEqual(await f.ipc.request('propose', proposal), first);
+  const secondProposal = { ...proposal, to: 'c'.repeat(40) };
+  const second = await f.ipc.request('propose', secondProposal);
+  assert.equal(second.status, 'pending');
+  assert.equal(f.store.getApproval(first.id)?.status, 'expired');
   assert.equal(f.sent.length, 2);
+  await f.emit({
+    type: 'callback',
+    chatId: owner,
+    messageId: 'sent-2',
+    userId: owner,
+    callbackId: f.outbound[1]!.buttons![1]!.id,
+  });
+  assert.equal(f.store.getApproval(second.id)?.status, 'denied');
+  assert.deepEqual(await f.ipc.request('propose', secondProposal), {
+    status: 'skipped',
+  });
+  assert.equal(f.sent.length, 2);
+});
+
+test('only the owner can change auto updates and status shows the stored setting and interval', async (t) => {
+  const f = await fixture(t, 'a'.repeat(40));
+  f.record(telegram, owner);
+  await f.configure({ checkMinutes: 5, startup: false, locale: 'zh-TW' });
+  await f.grantOperator('55');
+  const gateway = await f.start();
+  const command = (messageId: string, text: string, userId = owner) =>
+    f.emit({
+      type: 'message',
+      chatId: 'room',
+      chatKind: 'group',
+      messageId,
+      text,
+      userId,
+    });
+  await command('1', '/update');
+  assert.equal(f.sent.at(-1)?.text, '自動更新已關閉。每 5 分鐘檢查一次更新。');
+  await command('2', '/update auto on', '55');
+  assert.equal(f.sent.at(-1)?.text, '只有擁有者可以管理更新。');
+  assert.equal(f.store.autoUpdateEnabled(), false);
+  await command('3', '/update auto on');
+  assert.equal(f.sent.at(-1)?.text, '自動更新已開啟。每 5 分鐘檢查一次更新。');
+  await gateway.stop();
+  await f.start();
+  await command('4', '/update');
+  assert.equal(f.sent.at(-1)?.text, '自動更新已開啟。每 5 分鐘檢查一次更新。');
+  await command('5', '/update auto off');
+  assert.equal(f.sent.at(-1)?.text, '自動更新已關閉。每 5 分鐘檢查一次更新。');
+});
+
+test('the system supersedes a pending card and keeps its approval valid after auto updates are disabled', async (t) => {
+  const from = 'a'.repeat(40);
+  const to = 'b'.repeat(40);
+  const f = await fixture(t, from, true);
+  f.record(telegram, owner);
+  await f.configure({ startup: false });
+  await f.start();
+  const proposal = {
+    from,
+    to,
+    commitCount: 1,
+    commits: [{ sha: to, subject: 'fix: deploy' }],
+    migrations: true,
+  };
+  const pending = await f.ipc.request('propose', proposal);
+  assert.equal(pending.status, 'pending');
+  f.store.setAutoUpdate(true);
+  const approved = await f.ipc.request('propose', proposal);
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.automatic, true);
+  assert.equal(f.store.getApproval(pending.id)?.status, 'expired');
+  assert.equal(f.store.getApproval(approved.id)?.decidedBy, 'system');
+  assert.deepEqual(
+    f.logs.filter(({ event }) => event === 'update.auto_approved'),
+    [
+      {
+        level: 'info',
+        event: 'update.auto_approved',
+        from,
+        to,
+        approvalId: approved.id,
+        decidedBy: 'system',
+      },
+    ],
+  );
+  assert.equal(f.outbound.filter(({ approval }) => approval).length, 1);
+  f.store.setAutoUpdate(false);
+  assert.ok(
+    'database' in
+      (await f.ipc.request('drain', { id: approved.id, sha: from })),
+  );
+});
+
+test('sends automatic outcome notices directly to the owner in the configured locale', async (t) => {
+  const from = 'a'.repeat(40);
+  const to = 'b'.repeat(40);
+  const f = await fixture(t, from, true);
+  f.record(telegram, owner);
+  await f.configure({ startup: false, locale: 'zh-TW' });
+  f.store.setAutoUpdate(true);
+  await f.start();
+  const approved = await f.ipc.request('propose', {
+    from,
+    to,
+    commitCount: 1,
+    commits: [{ sha: to, subject: 'fix: deploy' }],
+    migrations: true,
+  });
+  assert.equal(approved.status, 'approved');
+  assert.equal(f.sent.length, 0);
+  await f.ipc.request('report', {
+    approvalId: approved.id,
+    report: { kind: 'updated', sha: to },
+  });
+  assert.deepEqual(f.sent[0], {
+    adapterId: telegram,
+    chatId: owner,
+    text: '框架已自動更新\n目前版本 aaaaaaa → 新版本 bbbbbbb（1 筆提交）\n• bbbbbbb fix: deploy\n包含資料庫遷移。',
+  });
+  await f.ipc.request('report', {
+    approvalId: approved.id,
+    report: {
+      kind: 'build_failed',
+      step: 'build',
+      detail: 'expected build failure',
+    },
+  });
+  assert.equal(
+    f.sent[1]?.text,
+    '建置失敗：expected build failure\n版本 bbbbbbb 已標記為失敗，之後檢查更新時會略過。',
+  );
+  assert.ok(f.outbound.every(({ buttons, replyTo }) => !buttons && !replyTo));
 });

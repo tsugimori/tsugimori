@@ -99,6 +99,10 @@ const descriptions = {
     en: 'Show or set group message triggers (always, mention, off)',
     'zh-TW': '查看或設定群組訊息觸發模式（always、mention、off）',
   },
+  update: {
+    en: 'Check for updates or set automatic updates (auto on or off)',
+    'zh-TW': '檢查更新或設定自動更新（auto on 或 off）',
+  },
 };
 
 export type Command = { args: string; name: keyof typeof descriptions };
@@ -136,6 +140,7 @@ export const commandScopes = {
   pair: 'owner',
   remove: 'owner',
   sticker: 'owner',
+  update: 'owner',
 } as const satisfies Record<
   Command['name'],
   'chat' | 'global' | 'member' | 'owner'

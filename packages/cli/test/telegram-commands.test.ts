@@ -243,6 +243,7 @@ test(
         'stop',
         'thinking',
         'trigger',
+        'update',
       ],
     );
     assert.ok(

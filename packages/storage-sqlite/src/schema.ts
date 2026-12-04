@@ -44,6 +44,11 @@ function chatScope() {
   };
 }
 
+export const runtimeSettings = sqliteTable('runtime_settings', {
+  key: text('key').primaryKey().notNull(),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull(),
+});
+
 export const chats = sqliteTable(
   'chats',
   {

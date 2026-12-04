@@ -3498,7 +3498,8 @@ test('/help formats the commands available to the sender without buttons', async
   const dmHelp = await help('dm-help');
   assert.match(dmHelp, /^\/pair · /m);
   assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
-  assert.equal(dmHelp.split('\n').length, 28);
+  assert.match(dmHelp, /^\/update · 檢查更新或設定自動更新/m);
+  assert.equal(dmHelp.split('\n').length, 29);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),

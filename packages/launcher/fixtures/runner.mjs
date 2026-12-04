@@ -21,7 +21,8 @@ const log = (event, fields = {}) => {
   );
 };
 const from = 'a'.repeat(40);
-const to = 'b'.repeat(40);
+const latest = join(root, 'latest');
+const to = existsSync(latest) ? readFileSync(latest, 'utf8') : 'b'.repeat(40);
 
 if (program === 'corepack') {
   const step = args[1] === '-s' ? args[2] : args[1];
