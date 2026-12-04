@@ -29,7 +29,7 @@ import type { PluginRegistry } from './registry.ts';
 
 import { failureText } from './checks.ts';
 import { describeError } from './errors.ts';
-import { contributesTools, pluginEnabled } from './registry.ts';
+import { contributesToolsOrServices, pluginEnabled } from './registry.ts';
 
 type AgentConfig = Config['agents'][number];
 type AgentEntry = {
@@ -345,7 +345,7 @@ export class Runtime {
     const targets = new Set(
       registry
         .enabled(snapshot.config)
-        .filter(contributesTools)
+        .filter(contributesToolsOrServices)
         .map(({ name }) => `plugin/${name}`),
     );
     this.#recordReports([

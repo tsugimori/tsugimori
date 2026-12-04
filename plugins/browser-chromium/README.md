@@ -1,6 +1,6 @@
 # Chromium browser
 
-This optional plugin adds `web.browse` and the `browser` extractor for `web.media`. Logged-in browsing adds `web.act`, `web.request_site`, `web.remove_site`, and `web.handoff` when configured. Bitwarden can use the logged-in browser for `web.login` and `web.signup`.
+This optional plugin adds `web.browse` and the `browser` extractor for `web.media`. Logged-in browsing adds `web.act`, `web.request_site`, `web.remove_site`, and `web.handoff` when the Selkies control service is available. Bitwarden can use the logged-in browser for `web.login` and `web.signup`.
 
 ## Setup
 
@@ -20,7 +20,7 @@ Set `enabled: false` on the plugin entry to disable it. `web.fetch` and `web.dow
 
 ## Logged-in browsing
 
-In the plugin entry, set `display` to the gateway's local X display and list permitted domains in `sites`. Each site has a `match` hostname and a `profile` name. All sites share one profile. A site can select a named route from `web.routes` and can set `concurrent: false` to give one task at a time access. Set `controlUrl` to an HTTPS viewer URL to enable handoff.
+In the plugin entry, set `display` to the gateway's local X display and list permitted domains in `sites`. Each site has a `match` hostname and a `profile` name. All sites share one profile. A site can select a named route from `web.routes` and can set `concurrent: false` to give one task at a time access.
 
 Install the full browser as the gateway service user from a standard deployment directory.
 
@@ -28,6 +28,6 @@ Install the full browser as the gateway service user from a standard deployment 
 node app/current/plugins/browser-chromium/node_modules/playwright-core/cli.js install chromium --no-shell
 ```
 
-The profile lives in `runtime/browser-chromium/profile`. Have the control viewer create `runtime/browser-chromium/owner.lock` while the owner is connected and remove it after the final control connection closes. See [logged-in browsing](../../README.md#logged-in-browsing) for the display, owner lock, and tool behavior.
+The profile lives in `runtime/browser-chromium/profile`. For owner handoff, configure the Selkies plugin with the same display and an HTTPS `controlUrl` behind owner-only access. Chromium pauses agent actions and accepts downloads only while the Selkies service reports an active owner. [Selkies setup](../handoff-selkies/README.md)
 
-An existing top-level `browser` block moves to the enabled plugin entry the first time the workspace config is loaded. When the plugin starts, it moves the legacy profile from `runtime/browser` if a new profile does not already exist. Update the control viewer hooks to use the new lock path.
+An existing top-level `browser` block moves to the enabled plugin entry the first time the workspace config is loaded. When the plugin starts, it moves the legacy profile from `runtime/browser` if a new profile does not already exist. The browser removes its obsolete `owner.lock` during startup. The Selkies plugin owns the new lock at `runtime/handoff-selkies/owner.lock`.

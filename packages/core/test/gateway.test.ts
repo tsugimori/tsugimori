@@ -439,7 +439,7 @@ test(
                   {
                     ...sdkTool('task.fixture'),
                     readOnly: true,
-                    details: { input: 'browserHandoff' },
+                    details: { input: 'reason' },
                     async run(args, toolCtx) {
                       if ((args as { reason?: string }).reason) {
                         await ctx.sendMessage('Fixture chat message');

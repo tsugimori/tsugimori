@@ -311,3 +311,50 @@ test('migrates the legacy browser block to an enabled plugin entry once', async 
   assert.deepEqual((await loadConfig(workspace, kinds)).config, config);
   assert.equal(await readFile(path, 'utf8'), migrated);
 });
+
+test('moves the control URL to the enabled Selkies plugin exactly once', async (t) => {
+  const workspace = await mkdtemp(
+    join(tmpdir(), 'tsugimori-handoff-migration-'),
+  );
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const path = join(workspace, 'tsugimori.json');
+  const kinds = {
+    ...noPluginKinds,
+    pluginConfigSchemas: new Map([
+      ['browser-chromium', true],
+      ['handoff-selkies', true],
+    ]),
+  };
+  const controlUrl = 'https://control.example.test';
+  const browser = {
+    display: ':98',
+    sites: [{ match: 'example.test', profile: 'main' }],
+  };
+  for (const existing of [
+    undefined,
+    { enabled: false, viewer: { port: 6090 } },
+  ]) {
+    await writeFile(
+      path,
+      JSON.stringify({
+        plugins: {
+          'browser-chromium': { ...browser, controlUrl },
+          'handoff-selkies': existing,
+        },
+      }),
+    );
+    const { config } = await loadConfig(workspace, kinds);
+    const migrated = await readFile(path, 'utf8');
+    assert.deepEqual(JSON.parse(migrated).plugins, {
+      'browser-chromium': browser,
+      'handoff-selkies': {
+        ...existing,
+        controlUrl,
+        display: browser.display,
+        enabled: true,
+      },
+    });
+    assert.deepEqual((await loadConfig(workspace, kinds)).config, config);
+    assert.equal(await readFile(path, 'utf8'), migrated);
+  }
+});

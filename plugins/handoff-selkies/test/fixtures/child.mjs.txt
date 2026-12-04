@@ -1,0 +1,78 @@
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync, writeSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+
+const path = process.argv[1];
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('selkies 2.2.1');
+  process.exit();
+}
+const xvfb = basename(path) === 'Xvfb';
+const runtime = join(dirname(path), xvfb ? '..' : '../..');
+const arg = (name) => args[args.indexOf(name) + 1];
+const kind = xvfb
+  ? 'xvfb'
+  : arg('--enable-basic-auth') === 'true'
+    ? 'viewer'
+    : 'control';
+const record = (entry) =>
+  appendFileSync(
+    join(runtime, 'events'),
+    JSON.stringify({
+      kind,
+      pid: process.pid,
+      time: Date.now(),
+      ...entry,
+    }) + '\n',
+  );
+const viewerPassword = process.env.SELKIES_BASIC_AUTH_VIEWONLY_PASSWORD;
+record({
+  args,
+  display: process.env.DISPLAY,
+  env: Object.keys(process.env).sort(),
+  staleLock: existsSync(join(runtime, 'owner.lock')),
+  viewerCredentialMatches:
+    kind === 'viewer' &&
+    viewerPassword === readFileSync(join(runtime, 'viewer-secret'), 'utf8'),
+  viewerCredentialDistinct:
+    kind === 'viewer' &&
+    viewerPassword !== process.env.SELKIES_BASIC_AUTH_PASSWORD,
+});
+if (kind === 'control' && existsSync(join(runtime, 'crash-control'))) {
+  process.stderr.write('fixture-only diagnostic\n');
+  process.exit(1);
+}
+if (xvfb) {
+  writeSync(Number(arg('-displayfd')), args[0].slice(1) + '\n');
+} else if (kind !== 'control' || !existsSync(join(runtime, 'delay-control'))) {
+  process.stderr.write(
+    `INFO:fixture:Selkies server running on http://127.0.0.1:${arg('--port')}\n`,
+  );
+}
+
+const groupChild =
+  kind === 'control' && existsSync(join(runtime, 'group-child'));
+if (groupChild) {
+  const helper = spawn(
+    process.execPath,
+    [
+      '-e',
+      `const { appendFileSync } = require('node:fs');
+    const record = (data) => appendFileSync(process.argv[1], JSON.stringify({
+      kind: 'helper', pid: process.pid, ...data,
+    }) + '\\n');
+    process.on('SIGTERM', () => { record({ stopped: true }); process.exit(); });
+    record({});
+    setInterval(() => {}, 1_000);`,
+      join(runtime, 'events'),
+    ],
+    { stdio: 'ignore' },
+  );
+  helper.on('exit', () => {});
+}
+process.on('SIGTERM', () => {
+  record({ stopped: true });
+  if (!groupChild) process.exit();
+});
+setInterval(() => {}, 1000);

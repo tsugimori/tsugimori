@@ -5,7 +5,6 @@ import { isIP } from 'node:net';
 export const browserPluginName = 'browser-chromium';
 
 export interface BrowserOptions {
-  controlUrl?: string;
   display?: string;
   sites: BrowserSite[];
 }
@@ -14,7 +13,6 @@ export const configSchema: JSONSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    controlUrl: { type: 'string', format: 'https-server-url' },
     display: { type: 'string', pattern: '^:[0-9]+(?:\\.[0-9]+)?$' },
     sites: {
       type: 'array',
@@ -53,8 +51,8 @@ export function validateConfig(
   settings: Record<string, unknown>,
   { webRouteNames }: { webRouteNames: readonly string[] },
 ) {
-  const { display, sites, controlUrl } = browserOptions(settings);
-  if ((controlUrl || sites.length) && !display)
+  const { display, sites } = browserOptions(settings);
+  if (sites.length && !display)
     return '/display is required for logged-in browsing';
   const hosts = new Set<string>();
   for (const [index, site] of sites.entries()) {

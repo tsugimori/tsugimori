@@ -1,15 +1,14 @@
 import type { TcpEgressProxy } from '@tsugimori/egress';
-import type { BrowserSite } from '@tsugimori/plugin-sdk';
+import type { BrowserSite, DisplayHandoffService } from '@tsugimori/plugin-sdk';
 import type { WebRouteResolver, WebRoutesService } from '@tsugimori/plugin-sdk';
 import type { BrowserContext, Page } from 'playwright-core';
 
 import { siteFor, siteForHostname, startEgressProxy } from '@tsugimori/egress';
 import {
+  browserDisplaySize,
   ToolFailure,
   untilAborted,
-  webHandoffTimeoutMs,
 } from '@tsugimori/plugin-sdk';
-import { lstatSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -39,8 +38,7 @@ export class BrowserOwnerBusy extends ToolFailure {
   }
 }
 
-/** The X display size the browser fills. Run Xvfb and the viewers at this size. */
-const displaySize = { width: 1920, height: 1080 };
+export const webHandoffTimeoutMs = 15 * 60_000;
 
 const signInInterrupted =
   'The owner took over the browser during sign-in. Check the page and call again.';
@@ -89,7 +87,7 @@ async function launchHeadedBrowser(
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
         // Without a window manager Chromium opens a small window; fill the display.
         '--window-position=0,0',
-        `--window-size=${displaySize.width},${displaySize.height}`,
+        `--window-size=${browserDisplaySize.width},${browserDisplaySize.height}`,
       ],
       chromiumSandbox: true,
       env: {
@@ -159,15 +157,15 @@ export class PersistentBrowser {
   readonly #directory: string;
   readonly #launch: typeof launchHeadedBrowser;
   readonly #controller = new AbortController();
-  readonly #lockFile: string;
-  readonly #lockWatcher: NodeJS.Timeout;
   readonly #egress: BrowserEgress;
   readonly #tasks = new Map<AbortSignal, TaskTab>();
   readonly #parked = new Map<string, ParkedTab>();
   readonly #leases = new Map<string, AbortSignal>();
   readonly #routing?: PersistentBrowserRouting;
   #changed = Promise.withResolvers<void>();
+  #handoff?: DisplayHandoffService;
   #handoffActive = false;
+  #unsubscribeOwner?: () => void;
   #owner = new AbortController();
   #proxy?: HeadedBrowser['proxy'];
   #ready?: Promise<HeadedBrowser>;
@@ -177,6 +175,7 @@ export class PersistentBrowser {
     display: string,
     launch = launchHeadedBrowser,
     routing?: PersistentBrowserRouting,
+    handoff?: DisplayHandoffService,
   ) {
     this.display = display;
     this.#directory = directory;
@@ -194,10 +193,14 @@ export class PersistentBrowser {
       this.#controller.signal.addEventListener('abort', unsubscribe, {
         once: true,
       });
-    this.#lockFile = join(directory, 'owner.lock');
-    // Read the current lock state even if the file was created and removed
-    // between checks and a caller observed it in the meantime.
-    this.#lockWatcher = setInterval(this.#refreshOwner, 100).unref();
+    this.setHandoff(handoff);
+  }
+
+  setHandoff(handoff?: DisplayHandoffService) {
+    if (this.#handoff === handoff) return;
+    this.#unsubscribeOwner?.();
+    this.#handoff = handoff;
+    this.#unsubscribeOwner = handoff?.onOwnerChange(this.#refreshOwner);
     this.#refreshOwner();
   }
 
@@ -256,14 +259,11 @@ export class PersistentBrowser {
   };
 
   readonly #refreshOwner = () => {
-    let locked = true;
-    try {
-      locked = Boolean(lstatSync(this.#lockFile, { throwIfNoEntry: false }));
-    } catch {
-      // A lock we cannot inspect is also unavailable for agent use.
-    }
-    if (locked === this.#owner.signal.aborted) return;
-    if (locked) this.#owner.abort(new BrowserOwnerBusy());
+    const active = Boolean(
+      this.#handoff?.display === this.display && this.#handoff.ownerActive(),
+    );
+    if (active === this.#owner.signal.aborted) return;
+    if (active) this.#owner.abort(new BrowserOwnerBusy());
     else this.#owner = new AbortController();
     this.#notify();
   };
@@ -681,7 +681,7 @@ export class PersistentBrowser {
   }
 
   async close() {
-    clearInterval(this.#lockWatcher);
+    this.#unsubscribeOwner?.();
     this.#controller.abort();
     const parked = [...this.#parked.values()];
     this.#parked.clear();

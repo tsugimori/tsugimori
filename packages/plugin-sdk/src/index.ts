@@ -713,8 +713,19 @@ export interface BrowserMediaCookieService {
   ): Promise<{ path: string; redact(text: string): string } | undefined>;
 }
 
+export interface DisplayHandoffService {
+  controlUrl(): string | undefined;
+  readonly display: string;
+  onOwnerChange(listener: () => void): () => void;
+  ownerActive(): boolean;
+}
+
+/** Size shared by the headed browser and its remote display. */
+export const browserDisplaySize = { width: 1920, height: 1080 } as const;
+
 export interface WorkspaceServices {
   'browser.sites': () => readonly BrowserSite[];
+  'display.handoff': DisplayHandoffService;
   'web.routes': WebRoutesService;
 }
 
@@ -791,7 +802,7 @@ export function toolResultText(result: ToolResult, imagesOmitted = false) {
 export interface ToolMetadata {
   /** Controls how sensitive browser input and output are recorded. */
   details?: {
-    input?: 'browserAction' | 'browserHandoff';
+    input?: 'browserAction' | 'reason';
     redactResultUrls?: true;
     result?: 'browserSnapshot' | 'browserScreenshot' | 'omit';
   };
@@ -822,6 +833,8 @@ export interface ToolDefinition<A = unknown> extends ToolMetadata {
   returnsImages?: true;
   run(args: A, ctx: ToolContext): Promise<ToolResult>;
   schema: JSONSchema;
+  /** The tool may run this long. Connectors allow at least this plus a margin. */
+  timeoutMs?: number;
 }
 
 export interface SandboxSpec {
@@ -910,7 +923,12 @@ export interface SandboxBackend {
 export type AgentTool = ToolMetadata &
   Pick<
     ToolDefinition,
-    'available' | 'description' | 'name' | 'returnsImages' | 'schema'
+    | 'available'
+    | 'description'
+    | 'name'
+    | 'returnsImages'
+    | 'schema'
+    | 'timeoutMs'
   > & {
     run(
       args: unknown,
@@ -931,8 +949,6 @@ export const webBrowseToolName = 'web.browse';
 export const webActToolName = 'web.act';
 export const webMediaToolName = 'web.media';
 export const webDownloadToolName = 'web.download';
-export const webHandoffToolName = 'web.handoff';
-export const webHandoffTimeoutMs = 15 * 60_000;
 
 export const webSearchTraceName = 'web_search';
 

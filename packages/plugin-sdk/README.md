@@ -7,10 +7,10 @@ gateway skips its tools, task factories, extractors, services, and hooks. The
 gateway calls `createTools` and `mediaExtractors` for configured plugins.
 
 At startup, on config apply, and during `tsugimori doctor`, the gateway runs
-`checks` for enabled plugins that contribute tools. Return `startup: true` on
-a check item whose failure should hide the plugin's tools. `/status` shows
-the failed check and its fix command when one is supplied. A successful
-recheck restores the tools. Running doctor in a gateway workspace updates
+`checks` for enabled plugins that contribute tools or services. Return `startup: true`
+on a check item whose failure should hide the plugin's tools and task services.
+`/status` shows the failed check and its fix command when one is supplied.
+A successful recheck restores access. Running doctor in a gateway workspace updates
 the running gateway's tool health. Use public diagnostics in check titles,
 details, and fixes.
 
@@ -58,6 +58,14 @@ before offering its tools. Handle an unavailable service before doing work.
 For example, Bitwarden resolves `browser.credentials` when a login or signup
 tool runs.
 
+The Selkies plugin publishes `display.handoff` in `workspaceServices`.
+`display` identifies the X display. `controlUrl()` returns the owner's
+HTTPS control URL when available. `ownerActive()` reports whether a
+control client holds the display. `onOwnerChange(listener)` subscribes to
+ownership changes and returns an unsubscribe function. Resolve the
+service in lifecycle hooks to track ownership and in task factories
+to offer a handoff tool subject to the provider's startup checks.
+
 Web tools can resolve `web.routes` to use the gateway's configured egress.
 Call `resolve(hostname)` to select the current route for each connection
 through `@tsugimori/egress`. An undefined result selects direct egress.
@@ -73,8 +81,12 @@ change, and call the returned unsubscribe function when the proxy closes.
   policy and removes URL queries and fragments from recorded tool details.
 - `details.redactResultUrls: true` applies the same result URL redaction
   independently of the fetch policy. Browser tools can also select how
-  browser action input, snapshots, screenshots, and handoffs are recorded
-  through `details.input` and `details.result`.
+  browser action input, snapshots, and screenshots are recorded through
+  `details.input` and `details.result`.
+- `details.input: 'reason'` records only the trimmed, redacted `reason`
+  field from the tool arguments.
+- `timeoutMs` declares how long a tool may run. Agent connectors that
+  enforce a call timeout extend it to at least this value plus a margin.
 - `ApprovalRequest.liveAction: true` requires a live approval and cancels a
   pending approval when the action ends or times out.
 

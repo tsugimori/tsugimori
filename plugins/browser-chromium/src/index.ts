@@ -5,7 +5,7 @@ import type {
 
 import { definePlugin, ToolFailure } from '@tsugimori/plugin-sdk';
 import { lstatSync } from 'node:fs';
-import { lstat, rename } from 'node:fs/promises';
+import { lstat, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 import type { BrowseTask } from './web-browse.ts';
@@ -41,27 +41,22 @@ async function directoryIfPresent(path: string) {
 
 async function migrateProfile(runtimeDir: string) {
   const legacy = join(dirname(runtimeDir), 'browser');
+  const current = await directoryIfPresent(runtimeDir);
+  if (current) await rm(join(runtimeDir, 'owner.lock'), { force: true });
   if (!(await directoryIfPresent(legacy))) return;
-  if (!(await directoryIfPresent(runtimeDir))) {
+  await rm(join(legacy, 'owner.lock'), { force: true });
+  if (!current) {
     await rename(legacy, runtimeDir);
     return;
   }
-  // Setup may have created the new runtime directory for the executable cache.
+  // Setup may have created the new directory for the executable cache.
   // A provisioned new profile takes precedence over the legacy data.
-  for (const name of ['profile', 'owner.lock']) {
-    const source = join(legacy, name);
-    const destination = join(runtimeDir, name);
-    // Link files or nonempty directories at the destination are left in place.
-    if (lstatSync(destination, { throwIfNoEntry: false })) continue;
-    await rename(source, destination).catch((error: unknown) => {
-      if (!(
-        error instanceof Error &&
-        'code' in error &&
-        error.code === 'ENOENT'
-      ))
-        throw error;
-    });
-  }
+  const destination = join(runtimeDir, 'profile');
+  if (lstatSync(destination, { throwIfNoEntry: false })) return;
+  await rename(join(legacy, 'profile'), destination).catch((error: unknown) => {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
+      throw error;
+  });
 }
 
 export default function browserChromium() {
@@ -87,7 +82,11 @@ export default function browserChromium() {
     const routes = ctx.getService('web.routes');
     routes?.refresh();
     const display = settings.sites.length ? settings.display : undefined;
-    if (browser?.display === display) return;
+    const handoff = ctx.getService('display.handoff');
+    if (browser?.display === display) {
+      browser?.setHandoff(handoff);
+      return;
+    }
     const previous = browser;
     browser = undefined;
     await previous?.close();
@@ -98,6 +97,7 @@ export default function browserChromium() {
       display,
       undefined,
       routes && { routes, sites },
+      handoff,
     );
     browser = current;
     void current.start().catch(() => {
@@ -242,10 +242,14 @@ export default function browserChromium() {
       redact: ctx.redact,
       sites,
     };
+    const displayHandoff = ctx.getService('display.handoff');
     const handoff =
       ctx.sendAllowed &&
       webHandoffTool({
-        controlUrl: () => settings.controlUrl,
+        controlUrl: () =>
+          displayHandoff && displayHandoff.display === settings.display
+            ? displayHandoff.controlUrl()
+            : undefined,
         locale: () => ctx.locale,
         notify: (text, signal) =>
           ctx.sendMessage(text, { immediate: true, signal }),

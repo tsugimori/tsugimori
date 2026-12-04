@@ -1,10 +1,15 @@
 import type { TaskToolContext, ToolDefinition } from '@tsugimori/plugin-sdk';
 
-import { ToolFailure, webHandoffToolName } from '@tsugimori/plugin-sdk';
+import { ToolFailure } from '@tsugimori/plugin-sdk';
 
 import type { BrowseTask } from './web-browse.ts';
 
-import { CurrentBrowserTabUnavailable } from './persistent-browser.ts';
+import {
+  CurrentBrowserTabUnavailable,
+  webHandoffTimeoutMs,
+} from './persistent-browser.ts';
+
+const webHandoffToolName = 'web.handoff';
 
 export function webHandoffTool({
   controlUrl,
@@ -29,7 +34,8 @@ export function webHandoffTool({
       ),
     name: webHandoffToolName,
     webReader: true,
-    details: { input: 'browserHandoff', result: 'omit' },
+    details: { input: 'reason', result: 'omit' },
+    timeoutMs: webHandoffTimeoutMs,
     description:
       'Ask the owner to take control of the current persistent browser tab for a step you cannot do, such as a CAPTCHA or a code you do not have, then wait until they hand it back.',
     schema: {

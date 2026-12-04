@@ -19,7 +19,7 @@ import type { PluginRegistry } from './registry.ts';
 
 import { runCommand } from './commands.ts';
 import {
-  contributesTools,
+  contributesToolsOrServices,
   pluginEnabled,
   pluginRuntimeDir,
 } from './registry.ts';
@@ -180,7 +180,7 @@ export class EnvironmentChecks {
           capabilities: [capability],
           ...(target.startsWith('plugin/') &&
             plugin &&
-            contributesTools(plugin) && { startup: true }),
+            contributesToolsOrServices(plugin) && { startup: true }),
         },
       ];
     }
@@ -253,7 +253,8 @@ export class EnvironmentChecks {
       const options = config.plugins?.[plugin.name];
       if (
         !plugin.checks ||
-        (!contributesTools(plugin) && (!plugin.workspaceSetup || !options))
+        (!contributesToolsOrServices(plugin) &&
+          (!plugin.workspaceSetup || !options))
       )
         continue;
       checks.push(

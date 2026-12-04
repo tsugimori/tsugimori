@@ -158,17 +158,19 @@ Enable anonymous browsing with `"plugins": { "browser-chromium": {} }` in `tsugi
 
 #### Logged-in browsing
 
-Set `display` to the gateway’s local X display and add at least one site under `plugins["browser-chromium"]` to start a headed Chromium alongside the anonymous browsers. If the display uses X authentication, give the gateway service user access to it and set `XAUTHORITY` in the service environment. The browser window fills a 1920×1080 display, so run the display at that size (for example `Xvfb :99 -screen 0 1920x1080x24`) and lock the viewers to it (Selkies `--manual-width 1920 --manual-height 1080`) so they keep the aspect ratio. The service user needs the full Chromium build in its Playwright cache, which it can install with `node app/current/plugins/browser-chromium/node_modules/playwright-core/cli.js install chromium --no-shell`.
+Set `display` to the gateway’s local X display and add at least one site under `plugins["browser-chromium"]` to start a headed Chromium alongside the anonymous browsers. If the display uses X authentication, give the gateway service user access to it and set `XAUTHORITY` in the service environment. The browser window fills a 1920×1080 display. The optional Selkies plugin can run Xvfb and provide owner control on that display. The service user needs the full Chromium build in its Playwright cache, which it can install with `node app/current/plugins/browser-chromium/node_modules/playwright-core/cli.js install chromium --no-shell`. [Selkies setup and access configuration](plugins/handoff-selkies/README.md)
 
 ```json
 {
   "plugins": {
     "browser-chromium": {
-      "controlUrl": "https://browser.example.com",
       "display": ":99",
       "sites": [
         { "match": "threads.com", "profile": "main", "concurrent": true }
       ]
+    },
+    "handoff-selkies": {
+      "controlUrl": "https://control.example.com"
     }
   }
 }
@@ -198,11 +200,11 @@ Set `screenshot: true` on an anonymous or persistent `web.browse` read or a `web
 
 When asking about a page, the agent includes the screenshot in the chat using `send.image` with that path. It sends screenshots that show its own account details, and asks first when a screenshot shows more sensitive content such as card numbers or codes. The browser clears focus before capture. Screenshots can show visible page content, including sensitive information, and are sent to the chat without text redaction. Each capture replaces the task’s previous screenshot and removes screenshots older than one hour. Tool results in the records retain the screenshot path and capture dimensions without the image bytes.
 
-The browser stores its profile in `runtime/browser-chromium/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). The read-only viewer shows the display without creating `runtime/browser-chromium/owner.lock`. Configure the control viewer's connect and disconnect hooks (for example Selkies `--run-after-connect` and `--run-after-disconnect`) to create that file when the owner connects and remove it on disconnect. If multiple connections are possible, keep the file until the last one disconnects. While the owner holds the lock, the browser accepts downloads, so Chrome Web Store extensions install. The gateway cancels downloads that start while the lock is absent.
+The browser stores its profile in `runtime/browser-chromium/profile`, with `runtime` next to the workspace directory (`ws` in a standard deployment). The Selkies control stream holds `runtime/handoff-selkies/owner.lock` until the last control client disconnects. Chromium accepts downloads while Selkies reports an active owner, so Chrome Web Store extensions can install during a control session. Read-only viewers never hold the lock.
 
 The gateway keeps task tabs open while the owner has control and waits to take screenshots until the owner releases the lock. Interrupted reads wait for release and resume on the same tab within their original deadline. If the owner keeps control past the 48-second deadline, `web.browse` reports that the browser is in use and the next call can reuse the tab. An interrupted sign-in or action stops so the agent can check the page before trying again.
 
-Set `controlUrl` to the control viewer's HTTPS URL to enable `web.handoff` for tasks with an open persistent tab. The tool brings the tab to the front and sends the reason and viewer link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
+Set `plugins["handoff-selkies"].controlUrl` to the control viewer's HTTPS URL to enable `web.handoff` for tasks with an open persistent tab. Publish that URL only behind owner-only access. The tool brings the tab to the front and sends the reason and viewer link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
 
 #### Bitwarden
 

@@ -19,43 +19,51 @@ async function queueUpdate<T>(path: string, update: () => Promise<T>) {
   }
 }
 
+function isOptions(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
 function migrate(contents: string) {
-  let value: Record<string, unknown>;
+  let value: unknown;
   try {
-    value = JSON.parse(contents) as Record<string, unknown>;
+    value = JSON.parse(contents);
   } catch {
     return;
   }
-  if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'browser'))
-    return;
+  if (!isOptions(value)) return;
   const { browser, plugins, ...rest } = value;
-  if (!browser || typeof browser !== 'object' || Array.isArray(browser)) return;
+  if (plugins !== undefined && !isOptions(plugins)) return;
+
+  const entries = { ...plugins };
+  const browserName = 'browser-chromium';
+  const handoffName = 'handoff-selkies';
+  let browserOptions = entries[browserName];
+  const hasLegacyBrowser = Object.hasOwn(value, 'browser');
+  if (hasLegacyBrowser) {
+    if (
+      !isOptions(browser) ||
+      (browserOptions !== undefined && !isOptions(browserOptions))
+    )
+      return;
+    browserOptions = { ...browser, ...browserOptions, enabled: true };
+    entries[browserName] = browserOptions;
+  }
   if (
-    plugins !== undefined &&
-    (!plugins || typeof plugins !== 'object' || Array.isArray(plugins))
-  )
-    return;
-  const entries = plugins as Record<string, unknown> | undefined;
-  const name = 'browser-chromium';
-  const existing = entries?.[name];
-  if (
-    existing !== undefined &&
-    (!existing || typeof existing !== 'object' || Array.isArray(existing))
-  )
-    return;
-  return (
-    JSON.stringify(
-      {
-        ...rest,
-        plugins: {
-          ...entries,
-          [name]: { ...browser, ...existing, enabled: true },
-        },
-      },
-      null,
-      2,
-    ) + '\n'
-  );
+    isOptions(browserOptions) &&
+    Object.hasOwn(browserOptions, 'controlUrl')
+  ) {
+    const handoff = entries[handoffName];
+    if (handoff !== undefined && !isOptions(handoff)) return;
+    const { controlUrl, ...remaining } = browserOptions;
+    entries[browserName] = remaining;
+    entries[handoffName] = {
+      controlUrl,
+      display: remaining.display,
+      ...handoff,
+      enabled: true,
+    };
+  } else if (!hasLegacyBrowser) return;
+  return JSON.stringify({ ...rest, plugins: entries }, null, 2) + '\n';
 }
 
 export async function readSettings(

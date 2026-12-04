@@ -1736,13 +1736,13 @@ export class Tasks {
     work: Work,
     text: string,
     signal: AbortSignal,
-    handoff = false,
+    immediate = false,
   ) {
     signal.throwIfAborted();
     const { input, adapter } = work;
     const scheduled = input.scheduled;
     if (
-      !handoff &&
+      !immediate &&
       scheduled &&
       !scheduled.allowTextMentions &&
       containsMention(text)
@@ -1750,7 +1750,10 @@ export class Tasks {
       throw new ToolFailure(
         'Scheduled response contains an unapproved mention',
       );
-    if (!handoff && (adapter.capabilities.outboundPush ?? 'free') !== 'free') {
+    if (
+      !immediate &&
+      (adapter.capabilities.outboundPush ?? 'free') !== 'free'
+    ) {
       if (text.length > maxQueuedText)
         throw new ToolFailure(
           `Each queued message can contain up to ${maxQueuedText} characters`,
@@ -1766,7 +1769,7 @@ export class Tasks {
             text,
           }
         : reply(input.message, text)),
-      ...(handoff
+      ...(immediate
         ? { allowTextMentions: false, parseTextMentions: false }
         : { format: 'markdown' }),
     };

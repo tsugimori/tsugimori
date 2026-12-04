@@ -59,24 +59,15 @@ test('validates and normalizes logged-in browser sites', () => {
   );
 });
 
-test('validates the browser control viewer URL', () => {
-  const settings = (controlUrl: unknown) =>
-    settingsFor({ display: ':99', controlUrl });
-  assert.equal(
-    settings('https://browser.example.com/control')?.controlUrl,
-    'https://browser.example.com/control',
+test('the browser options no longer accept the handoff URL', () => {
+  assert.throws(
+    () =>
+      settingsFor({
+        display: ':99',
+        controlUrl: 'https://browser.example.com',
+      }),
+    /browser-chromium additionalProperties/,
   );
-  for (const url of [
-    'http://browser.example.com',
-    'https://user:password@browser.example.com',
-    'https://browser.example.com/?token=secret',
-    'https://browser.example.com/#fragment',
-    null,
-  ])
-    assert.throws(
-      () => settings(url),
-      /\/plugins\/browser-chromium\/controlUrl/,
-    );
 });
 
 test('validates SOCKS5 routes and references from browser sites', () => {

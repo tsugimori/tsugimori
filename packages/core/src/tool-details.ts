@@ -286,7 +286,7 @@ export class ToolDetails {
             : undefined,
         });
       }
-      if (details?.input === 'browserHandoff') {
+      if (details?.input === 'reason') {
         const reason = (args as { reason?: unknown } | null)?.reason;
         if (typeof reason !== 'string') return null;
         const text = reason.trim();

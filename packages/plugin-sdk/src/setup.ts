@@ -65,7 +65,7 @@ export interface CheckItem {
   id: string;
   localized?: { 'zh-TW'?: { detail?: string; hint: string; title: string } };
   login?: 'signed-in' | 'required';
-  /** A failure hides the workspace plugin's tools until a recheck passes. */
+  /** A failure hides the plugin's tools and task services until a recheck passes. */
   startup?: true;
   status: 'ok' | 'warn' | 'fail';
   title: string;

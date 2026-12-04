@@ -22,9 +22,13 @@ export function pluginEnabled(config: Pick<Config, 'plugins'>, name: string) {
   return config.plugins?.[name]?.enabled !== false;
 }
 
-export function contributesTools(plugin: PluginDefinition) {
+export function contributesToolsOrServices(plugin: PluginDefinition) {
   return Boolean(
-    plugin.tools?.length || plugin.createTools || plugin.createTaskTools,
+    plugin.tools?.length ||
+    plugin.createTools ||
+    plugin.createTaskTools ||
+    plugin.services ||
+    plugin.workspaceServices,
   );
 }
 

@@ -27,6 +27,7 @@ import {
 } from '@tsugimori/core';
 import { plainSetupText, SetupError } from '@tsugimori/core';
 import sandbox from '@tsugimori/exec-local-sandbox';
+import handoffSelkies from '@tsugimori/handoff-selkies';
 import line from '@tsugimori/platform-line';
 import teamsPersonal from '@tsugimori/platform-teams-personal';
 import telegram from '@tsugimori/platform-telegram';
@@ -73,6 +74,7 @@ export function defaultRegistry() {
     tunnel,
     bitwarden,
     browserChromium(),
+    handoffSelkies(),
     ytDlp,
   ]);
 }

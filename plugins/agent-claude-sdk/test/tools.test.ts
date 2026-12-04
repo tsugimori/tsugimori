@@ -105,3 +105,29 @@ test('Claude SDK MCP bridge lists framework schemas and dispatches trusted tool 
     },
   });
 });
+
+test('Claude SDK allows the longest declared framework tool timeout plus a margin', () => {
+  const tool = {
+    description: 'Fixture tool',
+    schema: { type: 'object' },
+    async run() {},
+  };
+  const config = gatewayTools(
+    createSdkMcpServer,
+    [
+      { ...tool, name: 'web.handoff' },
+      { ...tool, name: 'wait.short', timeoutMs: 300_000 },
+      { ...tool, name: 'wait.long', timeoutMs: 1_200_000 },
+    ],
+    () => true,
+  );
+  assert.equal(config.mcpServers.tsugimori.timeout, 1_205_000);
+  assert.equal(
+    gatewayTools(
+      createSdkMcpServer,
+      [{ ...tool, name: 'web.handoff' }],
+      () => true,
+    ).mcpServers.tsugimori.timeout,
+    undefined,
+  );
+});

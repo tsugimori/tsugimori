@@ -260,6 +260,9 @@ importers:
       '@tsugimori/exec-local-sandbox':
         specifier: workspace:*
         version: link:../../plugins/exec-local-sandbox
+      '@tsugimori/handoff-selkies':
+        specifier: workspace:*
+        version: link:../../plugins/handoff-selkies
       '@tsugimori/platform-line':
         specifier: workspace:*
         version: link:../../plugins/platform-line
@@ -438,6 +441,12 @@ importers:
         version: link:../../packages/storage-sqlite
 
   plugins/exec-local-sandbox:
+    dependencies:
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
+  plugins/handoff-selkies:
     dependencies:
       '@tsugimori/plugin-sdk':
         specifier: workspace:*

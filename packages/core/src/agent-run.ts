@@ -656,6 +656,7 @@ export function protectTools(
       ...(tool.readOnly && { readOnly: tool.readOnly }),
       ...(tool.returnsImages && { returnsImages: tool.returnsImages }),
       schema: tool.schema,
+      ...(tool.timeoutMs !== undefined && { timeoutMs: tool.timeoutMs }),
       ...(tool.webReader && { webReader: tool.webReader }),
       async run(args, _context, callId) {
         const { signal, taskId } = task;

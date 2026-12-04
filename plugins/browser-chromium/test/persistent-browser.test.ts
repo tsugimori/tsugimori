@@ -56,6 +56,7 @@ import {
 import { consequentialBrowserControl, webActTool } from '../src/web-act.ts';
 import { browseWebPage, webBrowseTool } from '../src/web-browse.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
+import { fakeHandoff } from './fixtures/handoff.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
 const otherSite = { match: 'x.com', profile: 'main' };
@@ -445,6 +446,7 @@ async function fakeProfile(
       context.emit('close');
     },
   });
+  const handoff = fakeHandoff();
   let launches = 0;
   let ownerAccess: () => boolean = () => false;
   let proxy: TcpEgressProxy | undefined;
@@ -469,6 +471,7 @@ async function fakeProfile(
       };
     },
     routing,
+    handoff.service,
   );
   t.after(async () => {
     await browser.close();
@@ -480,7 +483,7 @@ async function fakeProfile(
       newContext: async () => context,
       version: () => '159.0.0.0',
     }) as unknown as Browser,
-    lock: join(directory, 'owner.lock'),
+    setOwner: handoff.setOwner,
     tabs,
     launches: () => launches,
     ownerAccess: () => ownerAccess(),
@@ -750,10 +753,10 @@ test('a headed browser shares one process and keeps a separate tab and site leas
 });
 
 test(
-  'the owner lock pauses an active read and retries on the same tab',
+  'owner takeover pauses an active read and retries on the same tab',
   { timeout: 3_000 },
   async (t) => {
-    const { browser, lock, ownerAccess, tabs } = await fakeProfile(t);
+    const { browser, setOwner, ownerAccess, tabs } = await fakeProfile(t);
     const active = new AbortController();
     const started = Promise.withResolvers<unknown>();
     const interrupted = Promise.withResolvers<unknown>();
@@ -774,12 +777,12 @@ test(
       },
     );
     const page = await started.promise;
-    await writeFile(lock, '');
+    await setOwner(true);
     assert.equal(ownerAccess(), true);
     assert.match(String(await interrupted.promise), /in use by the owner/);
     assert.equal(tabs[0]!.closed, false);
     assert.equal(reads, 1);
-    await rm(lock);
+    await setOwner(false);
     assert.equal(await reading, page);
     assert.equal(reads, 2);
     assert.equal(tabs.length, 1);
@@ -1214,10 +1217,10 @@ test('owner takeover interrupts an act without replaying it', async (t) => {
       'The owner took over the browser during sign-in. Check the page and call again.',
   });
   await clicked.promise;
-  await writeFile(f.lock, '');
+  await f.setOwner(true);
   assert.equal(f.ownerAccess(), true);
   await failed;
-  await rm(f.lock);
+  await f.setOwner(false);
   assert.equal(f.ownerAccess(), false);
   releaseClick.resolve();
   assert.equal(await f.request(tab, 'https://threads.com/save'), true);
@@ -1248,7 +1251,7 @@ function conversationBrowseTask(
 }
 
 test('web.act stops repeating a control and resumes after navigation, takeover, or a new task', async (t) => {
-  const { browser, lock, ownerAccess, tabs } = await fakeProfile(t);
+  const { browser, setOwner, ownerAccess, tabs } = await fakeProfile(t);
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-stuck-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const site = { match: '1.1.1.1', profile: 'main' };
@@ -1312,9 +1315,9 @@ test('web.act stops repeating a control and resumes after navigation, takeover, 
   assert.equal((await run('press', 'Escape')).images.length, 0);
   assert.equal((await run('press', 'Escape')).images.length, 1);
   await assert.rejects(run(), blocked);
-  await writeFile(lock, '');
+  await setOwner(true);
   assert.equal(ownerAccess(), true);
-  await rm(lock);
+  await setOwner(false);
   assert.equal((await run()).images.length, 0);
   assert.equal((await run()).images.length, 1);
 
@@ -1918,10 +1921,10 @@ test('web.browse checks the requested address and navigates an adopted tab to a 
 });
 
 test(
-  'a read deadline under the owner lock leaves the task tab available for the next call',
+  'a read deadline during owner takeover leaves the task tab available for the next call',
   { timeout: 3_000 },
   async (t) => {
-    const { browser, lock, tabs } = await fakeProfile(t);
+    const { browser, setOwner, tabs } = await fakeProfile(t);
     const task = new AbortController().signal;
     const read = async (page: unknown) => page;
     const page = await browser.use(task, otherSite, task, read);
@@ -1933,11 +1936,11 @@ test(
     });
     const rejected = assert.rejects(pending, BrowserOwnerBusy);
     await started.promise;
-    await writeFile(lock, '');
+    await setOwner(true);
     deadline.abort();
     await rejected;
     assert.equal(tabs[0]!.closed, false);
-    await rm(lock);
+    await setOwner(false);
     assert.equal(await browser.use(task, otherSite, task, read), page);
     assert.equal(tabs.length, 1);
   },
@@ -2138,7 +2141,7 @@ test(
   'persistent screenshots wait for the owner, clear focus, and replace the task image',
   { timeout: 3_000 },
   async (t) => {
-    const { browser, lock, tabs } = await fakeProfile(t);
+    const { browser, setOwner, tabs } = await fakeProfile(t);
     const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-screenshot-'));
     t.after(() => rm(workspace, { recursive: true, force: true }));
     const directory = join(workspace, '.tsugimori', 'browser');
@@ -2240,12 +2243,12 @@ test(
     const read = () => browse.run({ url, wait: 0, screenshot: true }, ctx);
     const pending = read();
     await prepare.promise;
-    await writeFile(lock, '');
+    await setOwner(true);
     prepareRelease.resolve();
     await delay(120);
     assert.equal(captured, 0);
     blurred.length = 0;
-    await rm(lock);
+    await setOwner(false);
     const first = splitToolResult(await pending);
     const path = '.tsugimori/browser/test.png';
     assert.equal((first.result as { screenshot: string }).screenshot, path);
@@ -2297,11 +2300,11 @@ test(
     const url = 'https://1.1.1.1/requested';
     const pending = browseWebPage(url, signal, 0, task);
     await reading.promise;
-    await writeFile(f.lock, '');
+    await f.setOwner(true);
     assert.equal(f.ownerAccess(), true);
     tab.navigate('https://1.1.1.1/owner');
     tab.bodyText = 'The owner changed the page';
-    await rm(f.lock);
+    await f.setOwner(false);
     const result = await pending;
     paused.resolve(await snapshot());
     assert.equal(result.url, 'https://1.1.1.1/owner');
@@ -2348,7 +2351,7 @@ test('task pages reject internal URLs and keep owner extension pages out of task
   assert.equal(await sdk?.current(), undefined);
 });
 
-test('credential entry checks the current origin, hides passwords in reads, and waits for the owner lock', async (t) => {
+test('credential entry checks the current origin, hides passwords in reads, and waits for the owner to disconnect', async (t) => {
   const f = await fakeProfile(t);
   const signal = AbortSignal.timeout(5_000);
   const task = {
@@ -2399,7 +2402,7 @@ test('credential entry checks the current origin, hides passwords in reads, and 
     trust: 'untrusted',
   });
 
-  await writeFile(f.lock, '');
+  await f.setOwner(true);
   await assert.rejects(
     sdk.fillCredentials(
       { password },
@@ -2408,7 +2411,7 @@ test('credential entry checks the current origin, hides passwords in reads, and 
     BrowserOwnerBusy,
   );
   assert.equal(tab.closed, false);
-  await rm(f.lock);
+  await f.setOwner(false);
   assert.deepEqual(await sdk.current(), { origin, site: '1.1.1.1' });
 });
 
@@ -2734,13 +2737,13 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
       'The owner took over the browser during sign-in. Check the page and call again.',
   });
   const active = await loading.promise;
-  await writeFile(f.lock, '');
+  await f.setOwner(true);
   assert.equal(f.ownerAccess(), true);
   await interrupted;
   assert.equal(active.aborted, true);
   assert.deepEqual(tab.typed, [...code]);
   assert.equal(tab.closed, false);
-  await rm(f.lock);
+  await f.setOwner(false);
 });
 
 test(
@@ -2950,11 +2953,11 @@ test(
     });
     await submitted.promise;
     assert.equal(await f.request(tab, origin), true);
-    await writeFile(f.lock, '');
+    await f.setOwner(true);
     assert.equal(f.ownerAccess(), true);
     await rejected;
     assert.equal(tab.closed, false);
-    await rm(f.lock);
+    await f.setOwner(false);
     assert.equal(await f.request(tab, origin), true);
     assert.deepEqual(await sdk.current(), { origin, site: 'threads.com' });
     assert.deepEqual(tab.typed, ['a']);
@@ -3013,10 +3016,10 @@ test(
     const tab = f.tabs[0]!;
     const returned = await f.browser.handoff(task, task, async () => {
       assert.equal(tab.front, true);
-      await writeFile(f.lock, '');
+      await f.setOwner(true);
       assert.equal(f.ownerAccess(), true);
       await tab.close();
-      await rm(f.lock);
+      await f.setOwner(false);
     });
     assert.deepEqual(returned, { returned: true, tabClosed: true });
     assert.equal(f.browser.hasTab(task), false);
@@ -3041,15 +3044,10 @@ test(
       { message: 'The owner did not take over within 15 minutes' },
     );
     await assert.rejects(
-      f.browser.handoff(
-        task.signal,
-        task.signal,
-        () => writeFile(f.lock, ''),
-        40,
-      ),
+      f.browser.handoff(task.signal, task.signal, () => f.setOwner(true), 40),
       { message: 'The owner still has the browser after 15 minutes' },
     );
-    await rm(f.lock);
+    await f.setOwner(false);
     const abort = new Error('task cancelled');
     await assert.rejects(
       f.browser.handoff(task.signal, new AbortController().signal, async () =>
@@ -3332,12 +3330,12 @@ test('persistent browser guards filled credentials in requests and outgoing fram
   ])
     assert.ok(!JSON.stringify({ notices, rows }).includes(secret));
 
-  await writeFile(f.lock, '');
+  await f.setOwner(true);
   assert.equal(
     await f.request(tab, 'https://x.com/owner', 'POST', { body: password }),
     true,
   );
-  await rm(f.lock);
+  await f.setOwner(false);
   assert.equal(
     await f.request(tab, 'https://x.com/owner', 'POST', { body: password }),
     false,
@@ -3439,10 +3437,10 @@ test('web.act gates consequential clicks and Enter, and owner takeover needs no 
   );
   assert.equal(clicks, 1);
 
-  await writeFile(f.lock, '');
+  await f.setOwner(true);
   assert.ok(f.ownerAccess());
   await tab.controls.publish?.click?.();
-  await rm(f.lock);
+  await f.setOwner(false);
   assert.equal(clicks, 2);
   assert.equal(approved.length, 3);
 });
@@ -3592,11 +3590,11 @@ test(
       signal,
       signal,
       async () => {
-        await writeFile(f.lock, '');
+        await f.setOwner(true);
         assert.ok(f.ownerAccess());
         await cancelled;
         assert.ok(approval?.aborted);
-        await rm(f.lock);
+        await f.setOwner(false);
       },
       1_000,
     );
@@ -3654,4 +3652,43 @@ test('task audit caps the stored rows and persists counts and late updates', asy
   assert.equal(egress.length, 500);
   assert.deepEqual(egress[0]?.data, { ...row, flag: 'red', responseBytes: 0 });
   assert.deepEqual(events.at(-1)?.data, { omitted: 4 });
+});
+
+test('headed Chromium cancels downloads unless the handoff service reports an active owner', async (t) => {
+  const directory = await mkdtemp(
+    join(tmpdir(), 'tsugimori-browser-download-guard-'),
+  );
+  const page = new EventEmitter();
+  const context = Object.assign(new EventEmitter(), {
+    pages: () => [page],
+    route: async () => {},
+    routeWebSocket: async () => {},
+    close: async () => {
+      context.emit('close');
+    },
+  });
+  t.mock.method(chromium, 'launchPersistentContext', async () => context);
+  const browser = new PersistentBrowser(directory, ':99');
+  t.after(async () => {
+    await browser.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  await browser.start();
+
+  let cancelled = 0;
+  const download = {
+    cancel: async () => {
+      cancelled++;
+    },
+  };
+  page.emit('download', download);
+  assert.equal(cancelled, 1);
+  const owner = fakeHandoff();
+  browser.setHandoff(owner.service);
+  await owner.setOwner(true);
+  page.emit('download', download);
+  assert.equal(cancelled, 1);
+  await owner.setOwner(false);
+  page.emit('download', download);
+  assert.equal(cancelled, 2);
 });

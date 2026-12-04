@@ -45,6 +45,9 @@
     },
     {
       "path": "../../plugins/browser-chromium/tsconfig.build.json"
+    },
+    {
+      "path": "../../plugins/handoff-selkies/tsconfig.build.json"
     }
   ]
 }

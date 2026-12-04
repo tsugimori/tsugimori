@@ -15,7 +15,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -40,6 +40,7 @@ import {
 } from '../src/persistent-browser.ts';
 import { webActTool } from '../src/web-act.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
+import { fakeHandoff } from './fixtures/handoff.ts';
 
 function browserFixture(
   t: TestContext,
@@ -942,9 +943,10 @@ test(
       lookup.mock.restore();
       syncBuiltinESMExports();
     });
-    const browserConfig = { controlUrl, display: ':99', sites: [site] };
+    const browserConfig = { display: ':99', sites: [site] };
     for (const locale of ['en', 'zh-TW'] as const) {
       await t.test(locale, async (t) => {
+        const owner = fakeHandoff(controlUrl);
         let address = '';
         let front = false;
         const page = Object.assign(new EventEmitter(), {
@@ -1003,6 +1005,7 @@ test(
               ({ name }) => name === 'web.handoff',
             );
             assert.equal(handoff?.available?.(), false);
+            assert.equal(handoff?.timeoutMs, 15 * 60_000);
             const result = await request.tools
               .find(({ name }) => name === 'web.browse')!
               .run({ url: initial, wait: 0 });
@@ -1024,7 +1027,17 @@ test(
             yield { type: 'text.final', text: 'Done' };
           },
           true,
-          { browser: browserConfig, locale, outboundPush: 'metered' },
+          {
+            browser: browserConfig,
+            locale,
+            outboundPush: 'metered',
+            plugins: [
+              {
+                name: 'fixture-handoff',
+                workspaceServices: { 'display.handoff': () => owner.service },
+              },
+            ],
+          },
         );
         const notices = Promise.withResolvers<OutboundMessage>();
         const send = f.platform.platform.send;
@@ -1051,21 +1064,14 @@ test(
           `${prefix}CAPTCHA token=[redacted]\n${controlUrl}`,
         );
 
-        const directory = join(
-          dirname(f.path),
-          '..',
-          'runtime',
-          'browser-chromium',
-        );
-        const lock = join(directory, 'owner.lock');
-        await mkdir(directory, { recursive: true });
-        await writeFile(lock, '');
+        await owner.setOwner(true);
         await assert.rejects(
           browsers[0]!.use(
             new AbortController().signal,
             site,
             AbortSignal.timeout(20),
-            async () => assert.fail('opened a tab under the owner lock'),
+            async () =>
+              assert.fail('opened a tab while the owner was connected'),
           ),
           BrowserOwnerBusy,
         );
@@ -1083,7 +1089,7 @@ test(
           false,
         );
         address = returned;
-        await rm(lock);
+        await owner.setOwner(false);
         await f.gateway.idle();
         assert.deepEqual(
           f.platform.sent.map(({ text }) => text),
@@ -1157,6 +1163,7 @@ test('the plugin moves the existing profile into its provisioned runtime directo
   await mkdir(join(runtimeDir, 'chromium'), { recursive: true });
   await writeFile(join(legacy, 'profile', 'Preferences'), 'fixture');
   await writeFile(join(legacy, 'owner.lock'), '');
+  await writeFile(join(runtimeDir, 'owner.lock'), '');
   const plugin = browserChromium();
   const ctx = {
     options: { sites: [] },
@@ -1172,9 +1179,66 @@ test('the plugin moves the existing profile into its provisioned runtime directo
     await readFile(join(runtimeDir, 'profile', 'Preferences'), 'utf8'),
     'fixture',
   );
-  assert.equal(await readFile(join(runtimeDir, 'owner.lock'), 'utf8'), '');
+  for (const path of [legacy, runtimeDir])
+    await assert.rejects(readFile(join(path, 'owner.lock')), {
+      code: 'ENOENT',
+    });
   await assert.rejects(readFile(join(legacy, 'profile', 'Preferences')), {
     code: 'ENOENT',
   });
   await plugin.hooks!['gateway.stopping']!.run(ctx, signal);
+});
+
+test('the browser keeps its tools and omits handoff when the service is missing or fails a startup check', async (t) => {
+  t.mock.method(PersistentBrowser.prototype, 'start', async () => ({}));
+  const handoff = fakeHandoff();
+  for (const provider of [
+    undefined,
+    {
+      name: 'fixture-handoff',
+      workspaceServices: { 'display.handoff': () => handoff.service },
+      checks: () => [
+        {
+          id: 'control-port',
+          title: 'Control port',
+          startup: true as const,
+          status: 'fail' as const,
+          detail: 'Fixture port is occupied.',
+          fix: { command: ['ss', '-ltnp'] },
+        },
+      ],
+    },
+  ]) {
+    const { gateway, platform } = await browserFixture(
+      t,
+      async function* ({ tools }) {
+        assert.ok(tools.some(({ name }) => name === 'web.browse'));
+        assert.equal(
+          tools.some(({ name }) => name === 'web.handoff'),
+          false,
+        );
+        yield { type: 'text.final', text: 'Checked tools.' };
+      },
+      true,
+      {
+        browser: {
+          display: ':99',
+          sites: [{ match: 'example.test', profile: 'main' }],
+        },
+        plugins: provider ? [provider] : [],
+      },
+    );
+    await platform.emit(
+      inbound('no-handoff', 'Which web tools are available?'),
+    );
+    await gateway.idle();
+    assert.equal(platform.sent.at(-1)?.text, 'Checked tools.');
+    if (provider) {
+      await platform.emit(inbound('status', '/status'));
+      assert.match(
+        platform.sent.at(-1)?.text ?? '',
+        /fixture-handoff.*ss -ltnp/u,
+      );
+    }
+  }
 });

@@ -6,8 +6,6 @@ import {
   ToolFailure,
   toolResultText,
   toolWireName,
-  webHandoffTimeoutMs,
-  webHandoffToolName,
 } from '@tsugimori/plugin-sdk';
 
 export function gatewayTools(
@@ -19,12 +17,11 @@ export function gatewayTools(
   if (names.size !== tools.length)
     throw new Error('Conflicting Claude tool names');
   const listChanged = tools.some(({ available }) => available);
+  const timeoutMs = Math.max(0, ...tools.map((tool) => tool.timeoutMs ?? 0));
   const config = createServer({
     name: 'tsugimori',
     tools: [],
-    ...(tools.some(({ name }) => name === webHandoffToolName) && {
-      timeout: webHandoffTimeoutMs + 5_000,
-    }),
+    ...(timeoutMs > 0 && { timeout: timeoutMs + 5_000 }),
   });
   // The SDK owns the MCP handshake. Forward JSON Schema directly for Tsugimori tools.
   const instance = config.instance;
