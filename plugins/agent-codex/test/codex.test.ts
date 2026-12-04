@@ -143,11 +143,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(params.config.model_auto_compact_token_limit, Number(process.env.TEST_CODEX_NATIVE_LIMIT ?? 400000));
     if (process.env.TEST_CODEX_TIMING) {
       const expected = JSON.parse(process.env.TEST_CODEX_TIMING);
-      assert.deepEqual(params.config.features, { ...expected.features, sleep_tool: false });
+      assert.deepEqual(params.config.features, {
+        ...expected.features,
+        sleep_tool: false,
+        ...(Array.isArray(params.environments) && { shell_tool: false, unified_exec: false }),
+      });
       assert.equal(params.config.model_post_turn_compact_threshold_percent, expected.postTurn);
     }
     const scoped = Array.isArray(params.environments);
     if (scoped) {
+      assert.equal(params.config.features.shell_tool, false);
+      assert.equal(params.config.features.unified_exec, false);
       assert.deepEqual(params.runtimeWorkspaceRoots, ['/tmp/work']);
       assert.deepEqual(params.environments, []);
       assert.equal(params.sandbox, 'read-only');
@@ -155,6 +161,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (!webSearch && !params.threadId)
         assert.equal(params.dynamicTools[0].name, 'schedule_list');
     } else {
+      assert.equal(params.config.features.shell_tool, undefined);
       assert.equal(params.sandbox, undefined);
       assert.equal(params.permissions, 'tsugimori-chat');
       assert.equal(params.config.default_permissions, params.permissions);
@@ -206,6 +213,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     const parent = threads.get(params.threadId);
     assert.ok(parent?.scoped);
     assert.equal(params.config.features.sleep_tool, false);
+    assert.equal(params.config.features.shell_tool, false);
+    assert.equal(params.config.features.unified_exec, false);
     assert.equal(parent.ephemeral, undefined);
     assert.equal(params.excludeTurns, true);
     assert.equal(params.sandbox, 'read-only');
