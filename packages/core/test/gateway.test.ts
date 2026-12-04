@@ -16292,6 +16292,62 @@ test('withdrawing a pending schedule closes its approval card', async (t) => {
   assert.equal(f.store.listSchedules(chat).length, 0);
 });
 
+test('/allowlist remove closes the cards of cancelled approvals', async (t) => {
+  const f = await fixture(t, async function* (request) {
+    if (request.context.at(-1)?.content !== 'new schedule') return;
+    await request.tools
+      .find(({ name }) => name === 'schedule.create')!
+      .run({
+        action: { kind: 'message', text: 'Recurring group reminder' },
+        trigger: { kind: 'interval', at: Date.now() + 60_000, minutes: 30 },
+      });
+  });
+  const group = { chatKind: 'group' as const };
+  const member = { ...group, userId: 'creator', mentionsBot: true };
+  await f.platform.emit(inbound('allow-card', '/allowlist add', group));
+  await f.platform.emit(inbound('create-card', 'new schedule', member));
+  await until(t, () => f.platform.sent.some(({ approval }) => approval));
+  const card = f.platform.sent.find(({ approval }) => approval)!;
+  await until(t, () =>
+    Boolean(f.store.findApprovalByPrompt(chat, card.messageId)),
+  );
+  const pending = f.store.findApprovalByPrompt(chat, card.messageId)!;
+  await f.platform.emit(inbound('remove-card', '/allowlist remove', group));
+  await f.gateway.idle();
+  assert.equal(f.store.getApproval(pending.id)?.status, 'cancelled');
+  const closed = f.platform.feedback.find(
+    ({ messageId }) => messageId === card.messageId,
+  );
+  assert.equal(closed?.decision, 'cancelled');
+  assert.equal(closed?.decisionText, '🚫 Withdrawn');
+});
+
+test('/stop closes the card of the approval the task waits on', async (t) => {
+  const f = await fixture(
+    t,
+    async function* (request) {
+      await request.tools
+        .find(({ name }) => name === 'scoped_tool')!
+        .run({ id: 'stopped' });
+    },
+    true,
+  );
+  const group = { chatKind: 'group', mentionsBot: true } as const;
+  await f.platform.emit(inbound('source', 'Use the tool', group));
+  await until(t, () => f.platform.sent.some(({ approval }) => approval));
+  const card = f.platform.sent.find(({ approval }) => approval)!;
+  const [approval] = f.store.listPendingApprovals(chat);
+  assert.ok(approval);
+  await f.platform.emit(inbound('stop', '/stop', group));
+  await f.gateway.idle();
+  assert.equal(f.store.getApproval(approval.id)?.status, 'cancelled');
+  const closed = f.platform.feedback.find(
+    ({ messageId }) => messageId === card.messageId,
+  );
+  assert.equal(closed?.decision, 'cancelled');
+  assert.equal(closed?.decisionText, '🚫 Withdrawn');
+});
+
 test('schedule cards use current grants and revocation follows the grant used to approve', async (t) => {
   const f = await fixture(t, async function* (request) {
     const action = request.context.at(-1)?.content;

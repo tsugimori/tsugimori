@@ -4505,6 +4505,7 @@ export class SqliteStore implements Store {
       .returning()
       .all();
     for (const approval of changed) this.#publishApproval(approval);
+    return changed.length > 0;
   }
 
   cancelChatApprovals(
@@ -4541,6 +4542,7 @@ export class SqliteStore implements Store {
       .returning()
       .all();
     for (const approval of changed) this.#publishApproval(approval);
+    return changed.map(({ id }) => id);
   }
 
   expireApprovals(now: number, adapterIds: readonly string[]) {

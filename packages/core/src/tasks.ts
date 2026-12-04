@@ -139,6 +139,8 @@ import {
 import { prepareWorkspace } from './workspace-files.ts';
 
 interface TaskDependencies {
+  /** Close the card of an approval that was cancelled before anyone answered. */
+  approvalWithdrawn(id: string): void;
   auth: Auth;
   backend(): SandboxBackend | undefined;
   canCompact(chat: ChatRef, userId: string): boolean;
@@ -827,8 +829,7 @@ export class Tasks {
     for (const approval of store.listPendingApprovals(
       store.resolveChat(work.chat),
     ))
-      if (approval.taskId === work.id)
-        store.cancelApproval(approval.id, Date.now());
+      if (approval.taskId === work.id) this.#withdrawApproval(approval.id);
     work.abort.abort();
     work.stopExec = this.#deps
       .stopExec(work.chat, work.id, taskOnly)
@@ -994,7 +995,12 @@ export class Tasks {
 
   cancelApprovals(chat: ChatRef, messageId?: string, sourceChatId?: string) {
     const { store } = this.#deps;
-    store.cancelChatApprovals(chat, Date.now(), messageId, sourceChatId);
+    const withdrawn = store.cancelChatApprovals(
+      chat,
+      Date.now(),
+      messageId,
+      sourceChatId,
+    );
     for (const approval of this.#approvals.values()) {
       if (
         chatKey(store.resolveChat(approval.work.chat)) === chatKey(chat) &&
@@ -1005,6 +1011,7 @@ export class Tasks {
       )
         approval.resolve();
     }
+    for (const id of withdrawn) this.#deps.approvalWithdrawn(id);
   }
 
   async interrupt(
@@ -1851,9 +1858,14 @@ export class Tasks {
       const previous = this.#ruleApprovalGrants.get(id);
       const grant = rulesGrant(approval, requester, previous);
       if (grant) next.set(id, grant);
-      else if (previous) store.cancelApproval(id, now);
+      else if (previous) this.#withdrawApproval(id, now);
     }
     this.#ruleApprovalGrants = next;
+  }
+
+  #withdrawApproval(id: string, now = Date.now()) {
+    if (this.#deps.store.cancelApproval(id, now))
+      this.#deps.approvalWithdrawn(id);
   }
 
   #authorityCurrent(work: Work) {
@@ -1862,8 +1874,7 @@ export class Tasks {
     if (commandAuthorized?.() !== false && scheduled?.authorized() !== false)
       return true;
     for (const [id, pending] of this.#approvals)
-      if (pending.work === work)
-        this.#deps.store.cancelApproval(id, Date.now());
+      if (pending.work === work) this.#withdrawApproval(id);
     this.#cancel(work);
     return false;
   }

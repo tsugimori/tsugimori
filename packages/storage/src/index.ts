@@ -525,13 +525,13 @@ export interface Store {
   autoUpdateEnabled(): boolean;
   backup(path: string): void;
   beginSummary(ref: ChatRef): ChatSummary;
-  cancelApproval(id: string, now: number): void;
+  cancelApproval(id: string, now: number): boolean;
   cancelChatApprovals(
     ref: ChatRef,
     now: number,
     sourceMessageId?: string,
     sourceChatId?: string,
-  ): void;
+  ): string[];
   claimPairing(principal: PrincipalRef, digest: string, now: number): boolean;
   claimScheduleRun(
     schedule: ScheduleRecord,

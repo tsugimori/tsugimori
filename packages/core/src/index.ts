@@ -688,6 +688,7 @@ export class Gateway {
       maxTtlMinutes: () => this.#runtime.config.preview?.maxTtlMinutes ?? 60,
     });
     this.#tasks = new Tasks({
+      approvalWithdrawn: (id) => void this.#closeWithdrawnApproval(id),
       revision: updates?.connection.hello.sha ?? '',
       now,
       workspace,
