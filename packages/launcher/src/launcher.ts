@@ -16,6 +16,7 @@ import { Gateway } from './gateway.ts';
 import {
   backupDatabase,
   BuildFailure,
+  pruneUpdateBackups,
   Releases,
   restoreDatabase,
   saveFailedDatabase,
@@ -209,6 +210,14 @@ export class Launcher {
       await this.#releases.clean(slot);
     } catch (error) {
       this.#log('update.clean_failed', { slot, reason: errorMessage(error) });
+    }
+    try {
+      const removed = await pruneUpdateBackups(
+        join(this.#options.workspace, 'data', 'backups'),
+      );
+      if (removed.length) this.#log('update.backups_pruned', { removed });
+    } catch (error) {
+      this.#log('update.prune_failed', { reason: errorMessage(error) });
     }
     await this.#report(report, undefined, approvalId);
   }

@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { buildFailureSummary } from '../src/releases.ts';
+import { buildFailureSummary, pruneUpdateBackups } from '../src/releases.ts';
 
 test('a build failure summary lists only the failing tests', () => {
   const output = [
@@ -53,4 +63,30 @@ test('a build failure summary falls back to the last lines', () => {
     Array.from({ length: 15 }, (_, index) => 'line ' + (index + 25)).join('\n'),
   );
   assert.equal(buildFailureSummary('x'.repeat(2_000)).length, 800);
+});
+
+test('pruning keeps the newest update backups and other backups', async (t) => {
+  const backups = await mkdtemp(join(tmpdir(), 'tsugimori-backups-'));
+  t.after(() => rm(backups, { recursive: true, force: true }));
+  for (const [index, name] of ['u1', 'u2', 'u3', 'u4', 'u5'].entries()) {
+    await mkdir(join(backups, name));
+    const file = join(backups, name, 'before.db');
+    await writeFile(file, name);
+    const time = new Date(Date.UTC(2026, 0, index + 1));
+    await utimes(file, time, time);
+  }
+  await mkdir(join(backups, 'remove-agent-x-1'));
+  await writeFile(join(backups, 'remove-agent-x-1', 'gateway.db'), 'x');
+
+  assert.deepEqual((await pruneUpdateBackups(backups)).sort(), ['u1', 'u2']);
+  assert.deepEqual((await readdir(backups)).sort(), [
+    'remove-agent-x-1',
+    'u3',
+    'u4',
+    'u5',
+  ]);
+});
+
+test('pruning a missing backups directory does nothing', async () => {
+  assert.deepEqual(await pruneUpdateBackups(join(tmpdir(), 'missing-x')), []);
 });

@@ -3,6 +3,7 @@ import {
   chmod,
   copyFile,
   mkdir,
+  readdir,
   realpath,
   rename,
   rm,
@@ -279,6 +280,36 @@ function githubWebUrl(remote: string) {
   const repo = path?.replace(/\/$/, '').replace(/\.git$/i, '');
   if (repo && /^[\w-]+\/[\w.-]+$/.test(repo) && !/\/\.{1,2}$/.test(repo))
     return 'https://github.com/' + repo;
+}
+
+export const keptUpdateBackups = 3;
+
+/** Keeps the newest update backups (`<id>/before.db`); other backups stay. */
+export async function pruneUpdateBackups(
+  backups: string,
+  keep = keptUpdateBackups,
+) {
+  const entries = await readdir(backups, { withFileTypes: true }).catch(
+    () => [],
+  );
+  const found = await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory())
+      .map(async ({ name }) => {
+        const info = await readOptional(() =>
+          stat(join(backups, name, 'before.db')),
+        );
+        return info && { name, time: info.mtimeMs };
+      }),
+  );
+  const removed = found
+    .filter((entry) => entry !== undefined)
+    .sort((a, b) => b.time - a.time)
+    .slice(keep)
+    .map(({ name }) => name);
+  for (const name of removed)
+    await rm(join(backups, name), { recursive: true, force: true });
+  return removed;
 }
 
 export async function backupDatabase(database: string, destination: string) {
