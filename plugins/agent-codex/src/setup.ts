@@ -238,11 +238,11 @@ export async function codexChecks(ctx: CheckContext): Promise<CheckItem[]> {
         : 'Codex has no login in this agent’s home.',
       fix: login
         ? undefined
-        : { hint: `Ask the owner to run /login ${ctx.entry.id}.` },
+        : { hint: `Ask the owner to run /setup login ${ctx.entry.id}.` },
       localized: {
         'zh-TW': {
           title: 'Codex 登入',
-          hint: `請主人執行 /login ${ctx.entry.id}。`,
+          hint: `請主人執行 /setup login ${ctx.entry.id}。`,
         },
       },
       capabilities,

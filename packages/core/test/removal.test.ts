@@ -335,9 +335,9 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
     delete process.env.ONLY_PROCESS_TEST;
   });
 
-  await emit('/remove platform old', { userId: 'member' });
+  await emit('/setup remove platform old', { userId: 'member' });
   assert.equal(sent.length, 0);
-  await emit('/remove platform old');
+  await emit('/setup remove platform old');
   const first = sent.at(-1)!;
   assert.equal(
     first.text,
@@ -360,10 +360,10 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
   assert.ok(inbox.has('old'));
   await emit('no', { replyTo: { id: first.id } });
   assert.equal(sent.at(-1)?.text, '已取消移除。');
-  await emit('/remove platform old');
+  await emit('/setup remove platform old');
   await emit('/cancel');
   assert.equal(sent.at(-1)?.text, '已取消移除。');
-  await emit('/remove platform old');
+  await emit('/setup remove platform old');
   await emit('yes', { replyTo: { id: sent.at(-1)!.id }, edited: true });
   assert.ok(inbox.has('old'));
   await emit('yes', { replyTo: { id: sent.at(-1)!.id } });
@@ -561,14 +561,14 @@ test('agent removal clears only its routes, sessions and agent schedules', async
 
 test('chat removal refuses unknown, originating, default, and in-setup instances', async (t) => {
   const { emit, sent, store } = await workspaceFixture(t, 'en');
-  await emit('/remove platform nonexistent');
+  await emit('/setup remove platform nonexistent');
   assert.match(sent.at(-1)!.text, /Configured IDs \(2\) · console, old/);
-  await emit('/remove platform console');
+  await emit('/setup remove platform console');
   assert.match(sent.at(-1)!.text, /Use another platform or the CLI/);
-  await emit('/remove agent main');
+  await emit('/setup remove agent main');
   assert.match(sent.at(-1)!.text, /defaultAgent to another agent.*worker/);
   seedSetup(store, 'agent', 'worker');
-  await emit('/remove agent worker');
+  await emit('/setup remove agent worker');
   assert.match(
     sent.at(-1)!.text,
     /Guided setup is active for worker.*\/cancel/,
@@ -651,7 +651,7 @@ test('remove menus hide protected instances and require an owner press to open t
     undefined,
     'telegram',
   );
-  await emit('/remove');
+  await emit('/setup remove');
   const menu = sent.at(-1)!;
   assert.deepEqual(
     menu.buttons?.map(({ label }) => label),
@@ -684,7 +684,7 @@ test('remove menus hide protected instances and require an owner press to open t
     ['刪除', '取消'],
   );
   await emit('/cancel');
-  await emit('/remove agent');
+  await emit('/setup remove agent');
   const agents = sent.at(-1)!;
   assert.match(agents.text, /main（codex）.*預設代理/);
   assert.match(agents.text, /worker（codex）/);
@@ -696,18 +696,18 @@ test('remove menus hide protected instances and require an owner press to open t
 
 test('LINE shows removal categories and a text command hint', async (t) => {
   const { emit, sent } = await workspaceFixture(t, 'zh-TW', undefined, 'line');
-  await emit('/remove');
+  await emit('/setup remove');
   assert.match(sent.at(-1)!.text, /平台（platform）、代理（agent）/);
   assert.equal(sent.at(-1)!.buttons, undefined);
-  await emit('/remove platform');
+  await emit('/setup remove platform');
   assert.match(
     sent.at(-1)!.text,
-    /old（line）[\s\S]*傳送 \/remove platform <id>/,
+    /old（line）[\s\S]*傳送 \/setup remove platform <id>/,
   );
   assert.equal(sent.at(-1)!.buttons, undefined);
-  await emit('/remove platform old');
+  await emit('/setup remove platform old');
   await emit('yes', { replyTo: { id: sent.at(-1)!.id } });
-  await emit('/remove platform');
+  await emit('/setup remove platform');
   assert.match(sent.at(-1)!.text, /沒有可在此移除的項目/);
   assert.equal(sent.at(-1)!.buttons, undefined);
 });

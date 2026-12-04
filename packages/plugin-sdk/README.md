@@ -161,7 +161,7 @@ Queued adapters can declare `images.maxGroup` to batch uploads through `send`.
 ## Adding a platform
 
 Register an adapter factory in `definePlugin({ adapters: { … } })`. Set its
-`label` for a display name in `/add` and `/status`. Declare
+`label` for a display name in `/setup add` and `/status`. Declare
 only the capabilities the adapter implements, with positive byte limits for
 media. Use `sendImage`, `sendFile`, `sendAudio`, `sendReaction`, and
 `sendSticker` for their corresponding capabilities. Stickers can be searched

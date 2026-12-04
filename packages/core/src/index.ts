@@ -96,6 +96,7 @@ import { ChatChoices, supportsChoices } from './chat-choices.ts';
 import {
   canRunCommand,
   chatCommands,
+  commandText,
   parseCommand,
   systemCommandItem,
 } from './chat-commands.ts';
@@ -3784,7 +3785,7 @@ export class Gateway {
     const isCurrentAuthorized = () =>
       owner ? isCurrentOwner() : holdsGrant(name, operatorGrant, args);
     const selectedCommand = m.choices.answer(
-      args ? `/${name} ${args}` : `/${name}`,
+      args ? `${commandText(name)} ${args}` : commandText(name),
     );
     const respond =
       (
@@ -3822,7 +3823,7 @@ export class Gateway {
                   m.choices.values(
                     choices
                       .map(({ value }) =>
-                        setupCode(`/${choiceCommand} ${value}`),
+                        setupCode(`${commandText(choiceCommand)} ${value}`),
                       )
                       .join(' · '),
                   ),
@@ -3943,18 +3944,40 @@ export class Gateway {
       if (!started) await send(m.setup.alreadyRunning);
       else if (adapter.updateChoices) await finish?.(selectedCommand);
     };
-    if (name === 'pair') {
-      if (/^new(?:\s|$)/i.test(args)) {
+    if (name === 'setup') {
+      const [, action = '', rest = ''] = /^(\S*)\s*([\s\S]*)$/.exec(args) ?? [];
+      const setupAction = action.toLowerCase();
+      if (
+        setupAction === 'add' ||
+        setupAction === 'login' ||
+        setupAction === 'remove'
+      ) {
+        name = setupAction;
+        args = rest.trim();
+      } else if (setupAction !== 'pair') {
         if (owner || holdsGrant(name, operatorGrant, args))
+          await send(m.setupUsage, [
+            { value: 'add', label: 'add' },
+            { value: 'login', label: 'login' },
+            { value: 'remove', label: 'remove' },
+            { value: 'pair new', label: 'pair new' },
+          ]);
+        return;
+      }
+    }
+    if (name === 'setup') {
+      const pairArgs = args.replace(/^pair\s*/i, '').trim();
+      if (/^new(?:\s|$)/i.test(pairArgs)) {
+        if (owner || holdsGrant(name, operatorGrant, pairArgs))
           await this.#newPairingCode(
             adapter,
             message,
-            args,
+            pairArgs,
             owner ? undefined : isCurrentAuthorized,
           );
         return;
       }
-      if (owner && !args && message.chatKind === 'dm') {
+      if (owner && !pairArgs && message.chatKind === 'dm') {
         await send(m.pairing.useNew);
         return;
       }
@@ -3962,7 +3985,11 @@ export class Gateway {
         if (finish) await finish(m.choices.unavailable);
         return;
       }
-      const paired = this.#auth.claimPairing(adapter.id, message.userId, args);
+      const paired = this.#auth.claimPairing(
+        adapter.id,
+        message.userId,
+        pairArgs,
+      );
       if (paired) this.#commandMenus.sync(adapter);
       await send(paired ? m.pairing.success : m.pairing.invalid);
       if (paired) {
@@ -4080,10 +4107,9 @@ export class Gateway {
       case 'help': {
         const commands = chatCommands(locale, 'help').owner.filter(
           ({ name }) =>
-            (message.chatKind === 'dm' || name !== 'pair') &&
-            (canRunCommand(name, owner, this.#auth.isAllowlisted(chat)) ||
-              canRunAsOperator(name) ||
-              (name === 'memory' && allowlisted)),
+            canRunCommand(name, owner, this.#auth.isAllowlisted(chat)) ||
+            canRunAsOperator(name) ||
+            (name === 'memory' && allowlisted),
         );
         await send(
           commands
@@ -4217,8 +4243,8 @@ export class Gateway {
               label: (label ?? kind) + suffix,
               text:
                 (label
-                  ? `${label} (${setupCode(`/add ${value}`)})`
-                  : setupCode(`/add ${value}`)) + suffix,
+                  ? `${label} (${setupCode(`/setup add ${value}`)})`
+                  : setupCode(`/setup add ${value}`)) + suffix,
             };
           });
           await send(

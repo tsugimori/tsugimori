@@ -22,7 +22,7 @@ Add an entry under `platforms` in `tsugimori.json`.
 
 ## Guided setup
 
-Run `corepack pnpm exec tsugimori add platform telegram --dir ./ws` for the first bot, or `/add platform telegram [--id <id>]` from an existing owner chat.
+Run `corepack pnpm exec tsugimori add platform telegram --dir ./ws` for the first bot, or `/setup add platform telegram [--id <id>]` from an existing owner chat.
 
 Telegram shows inline buttons for guided setup and command choices, and owners can also type their answers.
 
@@ -33,7 +33,7 @@ Telegram shows inline buttons for guided setup and command choices, and owners c
 
 `tsugimori doctor` uses `getMe` to check the bot token and Telegram connectivity. The gateway retries temporary startup failures with exponential backoff and honors Telegram's retry delays. An invalid token stops startup retries for that configuration. After five minutes of continuous retry, the gateway queues an outage notice and later sends a recovery notice. Notices use an available owner DM on a free-push adapter.
 
-In `/status`, **System** shows each Telegram instance’s rich message setting and its running, retry, or failure state. **This chat** reports the current conversation or forum topic. The Telegram command menu follows the workspace locale. Before ownership is established, it offers `/pair` in private chats. Once owned, the menu shows owner commands in the owner's DM and for that owner in groups the bot has seen.
+In `/status`, **System** shows each Telegram instance’s rich message setting and its running, retry, or failure state. **This chat** reports the current conversation or forum topic. The Telegram command menu follows the workspace locale. Before ownership is established, it offers `/setup` in private chats. Once owned, the menu shows owner commands in the owner's DM and for that owner in groups the bot has seen.
 
 ## Delivery and limits
 

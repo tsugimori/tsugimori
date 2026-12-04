@@ -78,7 +78,7 @@ test('CLI pair issues a 24-hour code and replaces the previous one', async (t) =
     await main(args);
     const output = String(logs.mock.calls.at(-1)?.arguments[0]);
     assert.match(output, /expires in 24 hours/);
-    const code = /\/pair ([\w-]{16})/.exec(output)?.[1];
+    const code = /\/setup pair ([\w-]{16})/.exec(output)?.[1];
     assert.ok(code);
     codes.push(code);
   }

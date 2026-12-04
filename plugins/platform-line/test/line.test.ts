@@ -1159,11 +1159,11 @@ test('splits into UTF-16-safe batches, returns every part, and uses plain text f
   const pairing = await f.adapter.send({
     chatId: userId,
     format: 'markdown',
-    text: '請在 24 小時內傳送這一行：\n`/pair demo_pairing1234`\nhttps://example.test/new-bot',
+    text: '請在 24 小時內傳送這一行：\n`/setup pair demo_pairing1234`\nhttps://example.test/new-bot',
   });
   assert.equal(
     pairing.parts?.[0]?.text.split('\n')[1],
-    '/pair demo_pairing1234',
+    '/setup pair demo_pairing1234',
   );
 });
 

@@ -4,12 +4,12 @@ The Teams Personal plugin connects a dedicated Microsoft personal account to Tsu
 through Teams Free (`teams.live.com`). Use a separate personal account to
 message it as the owner.
 
-- From another connected platform, run `/add platform teams-personal --id teams-personal-home`.
+- From another connected platform, run `/setup add platform teams-personal --id teams-personal-home`.
   In a terminal, run `tsugimori add platform teams-personal --id teams-personal-home --dir <workspace>`.
 - Open the Microsoft verification URL, enter the device code, and sign in as the
   account that Tsugimori should use. Confirm its display name and MRI when
   prompted. Then pair the owner through Teams using the usual pairing flow.
-- Run `/login teams-personal-home` from another platform or
+- Run `/setup login teams-personal-home` from another platform or
   `tsugimori setup login teams-personal-home --dir <workspace>` in a terminal to sign in
   again. The receiver keeps using its current login until account confirmation.
   If the replacement receiver fails to start, setup restores the previous

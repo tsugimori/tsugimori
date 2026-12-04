@@ -5,10 +5,6 @@ import { setupCode as c, plainSetupText } from '@tsugimori/plugin-sdk';
 import { systemMessages } from './system-messages.ts';
 
 const descriptions = {
-  add: {
-    en: 'Add an agent or platform ([--id <id>])',
-    'zh-TW': '新增代理或平台（[--id <id>]）',
-  },
   allowlist: {
     en: `Show allowlist status, or ${c('add')} or ${c('remove')} this chat`,
     'zh-TW': `查看允許清單狀態，或用 ${c('add')}、${c('remove')} 加入或移出此聊天室`,
@@ -43,7 +39,6 @@ const descriptions = {
     en: 'Configure or check ingress',
     'zh-TW': '設定或檢查入口',
   },
-  login: { en: 'Sign in to an agent or platform', 'zh-TW': '登入代理或平台' },
   memory: {
     en: 'Show or set background memory consolidation (on or off)',
     'zh-TW': '查看或設定背景記憶整理（on 或 off）',
@@ -60,25 +55,21 @@ const descriptions = {
     en: 'Manage operator grants',
     'zh-TW': '管理代理操作權限',
   },
-  pair: {
-    en: `Get a new pairing code in DM (${c('/pair new')} <adapterId>)`,
-    'zh-TW': `在私訊取得新配對碼（${c('/pair new')} <adapterId>）`,
-  },
   parallel: {
     en: 'Show or set how many tasks run at once in this chat',
     'zh-TW': '查看或設定這個聊天室同時處理幾個任務',
   },
   preview: { en: 'Close a preview', 'zh-TW': '關閉預覽' },
   previews: { en: 'List open previews', 'zh-TW': '列出開啟中的預覽' },
-  remove: {
-    en: `Remove an instance (${c('/remove')} <platform|agent> <id>)`,
-    'zh-TW': `移除實例（${c('/remove')} <platform|agent> <id>）`,
-  },
   sandbox: {
     en: systemMessages('en').sandbox.command,
     'zh-TW': systemMessages('zh-TW').sandbox.command,
   },
   status: { en: 'Show status', 'zh-TW': '查看狀態' },
+  setup: {
+    en: `Add, sign in to, remove or pair instances (${c('/setup')} add|login|remove|pair)`,
+    'zh-TW': `新增、登入、移除或配對實例（${c('/setup')} add|login|remove|pair）`,
+  },
   sticker: {
     en: 'List, block or unblock sticker sets',
     'zh-TW': '查看、封鎖或解除封鎖貼圖集',
@@ -101,7 +92,20 @@ const descriptions = {
   },
 };
 
-export type Command = { args: string; name: keyof typeof descriptions };
+/** Actions that run as `/setup <action>`; they are not standalone commands. */
+export type SetupAction = 'add' | 'login' | 'remove';
+
+export type Command = {
+  args: string;
+  name: keyof typeof descriptions | SetupAction;
+};
+
+/** Returns the text a user sends to run a command. */
+export function commandText(name: Command['name']) {
+  return name === 'add' || name === 'login' || name === 'remove'
+    ? `/setup ${name}`
+    : `/${name}`;
+}
 
 export const commandScopes = {
   // Available to members of allowlisted chats without delegation.
@@ -131,8 +135,8 @@ export const commandScopes = {
   allowlist: 'system',
   ingress: 'system',
   login: 'system',
-  pair: 'system',
   remove: 'system',
+  setup: 'system',
   sticker: 'system',
   update: 'system',
   // Grant management stays with the owner.
@@ -160,8 +164,8 @@ export function systemCommandItem(
   switch (name) {
     case 'add':
     case 'login':
-    case 'pair':
     case 'remove':
+    case 'setup':
       return 'setup';
     case 'allowlist':
     case 'ingress':
@@ -197,21 +201,24 @@ export function parseCommand(
   }
   const name = command.toLowerCase();
   if (Object.hasOwn(descriptions, name))
-    return { name: name as Command['name'], args: args?.trim() ?? '' };
+    return {
+      name: name as keyof typeof descriptions,
+      args: args?.trim() ?? '',
+    };
 }
 
 export function chatCommands(
   locale: Config['locale'],
   mode: 'help' | 'menu' = 'menu',
 ) {
-  const describe = (name: Command['name']) => ({
+  const describe = (name: keyof typeof descriptions) => ({
     name,
     description:
       mode === 'help'
         ? descriptions[name][locale]
         : plainSetupText(descriptions[name][locale]),
   });
-  const names = Object.keys(descriptions) as Command['name'][];
+  const names = Object.keys(descriptions) as (keyof typeof descriptions)[];
   return {
     member: names
       .filter((name) => commandScopes[name] === 'member' || name === 'memory')
@@ -219,7 +226,7 @@ export function chatCommands(
     owner: names.map(describe),
     pair: [
       {
-        name: 'pair',
+        name: 'setup',
         description:
           locale === 'zh-TW'
             ? '配對並成為機器人主人'

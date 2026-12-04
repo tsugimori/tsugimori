@@ -84,22 +84,22 @@ const messages = {
     pairing: {
       success: 'Owner paired.',
       invalid: 'Pairing code is invalid or expired.',
-      useNew: `Usage: ${c('/pair new')} <adapterId>`,
-      directOnly: `Use ${c('/pair new')} in a direct message.`,
+      useNew: `Usage: ${c('/setup pair new')} <adapterId>`,
+      directOnly: `Use ${c('/setup pair new')} in a direct message.`,
       unknown: (id: string) => `Unknown adapter: ${c(id)}.`,
       platformOnly: (id: string) =>
         `${c(id)} is an agent. Pairing requires a platform adapter.`,
       owned: (id: string) => `${c(id)} already has an owner.`,
       code: (id: string, code: string, link?: string) =>
-        `Send this exact line in a direct message to the new bot (${c(id)}) within ${pairingCodeHours} hours:\n${c(`/pair ${code}`)}${link ? `\n${link}` : ''}`,
+        `Send this exact line in a direct message to the new bot (${c(id)}) within ${pairingCodeHours} hours:\n${c(`/setup pair ${code}`)}${link ? `\n${link}` : ''}`,
       sentPrivately: 'I sent the pairing code in a direct message.',
       sentToOwner: (id: string) =>
         `I sent the pairing code for ${c(id)} to the owner’s direct message.`,
       ownerUnavailable: 'I couldn’t reach the owner’s direct message.',
       sendFailed: (id: string) =>
-        `I couldn’t deliver the pairing code privately. Use ${c(`/pair new ${id}`)} in a direct message to try again.`,
+        `I couldn’t deliver the pairing code privately. Use ${c(`/setup pair new ${id}`)} in a direct message to try again.`,
       retryWhenRunning: (id: string) =>
-        `Once the platform is running, use ${c(`/pair new ${id}`)} in a direct message to get a pairing code if it still has no owner.`,
+        `Once the platform is running, use ${c(`/setup pair new ${id}`)} in a direct message to get a pairing code if it still has no owner.`,
     },
     ingress: {
       states: {
@@ -144,8 +144,9 @@ const messages = {
       occupied:
         'The webhook listener is already in use. Run /ingress check in the running gateway.',
     },
-    addUsage: `Usage: ${c('/add')} <agent|platform> <kind> [--id <id>]. Omit --id to choose a name during setup.`,
-    loginUsage: `Usage: ${c('/login')} <id>`,
+    addUsage: `Usage: ${c('/setup add')} <agent|platform> <kind> [--id <id>]. Omit --id to choose a name during setup.`,
+    loginUsage: `Usage: ${c('/setup login')} <id>`,
+    setupUsage: `Usage: ${c('/setup add')}, ${c('/setup login')}, ${c('/setup remove')} or ${c('/setup pair new')}`,
     allowlisted: 'Chat allowlisted.',
     removedFromAllowlist: 'Chat removed from the allowlist.',
     allowlistOn: 'This chat is on the allowlist.',
@@ -168,7 +169,7 @@ const messages = {
       unavailable: 'This selection is unavailable.',
       values: (values: string) => `Choices: ${values}`,
       addKind: (category: string) =>
-        `Choose a plugin for ${c(`/add ${category}`)}.`,
+        `Choose a plugin for ${c(`/setup add ${category}`)}.`,
       noPlugins: (category: string) => `No ${category} plugins are installed.`,
       page: (page: number, total: number) => `Page ${page} of ${total}`,
       previous: 'Previous',
@@ -452,7 +453,7 @@ const messages = {
         'That ID matches an agent and a platform. Rename one instance before signing in.',
       loginActivationFailed:
         'The replacement could not start. The previous login was restored.',
-      loginFromAnotherPlatform: `Run ${c('/login')} from another platform or the terminal so you can receive the result.`,
+      loginFromAnotherPlatform: `Run ${c('/setup login')} from another platform or the terminal so you can receive the result.`,
       noSteps: (login: boolean, category: string, kind: string) =>
         `No ${login ? 'login step' : 'guided setup'} is registered for ${category} ${kind}.`,
       pendingId:
@@ -531,21 +532,21 @@ const messages = {
     pairing: {
       success: '已完成主人配對。',
       invalid: '配對碼無效或已過期。',
-      useNew: `用法：${c('/pair new')} <adapterId>`,
-      directOnly: `請在私訊中使用 ${c('/pair new')}。`,
+      useNew: `用法：${c('/setup pair new')} <adapterId>`,
+      directOnly: `請在私訊中使用 ${c('/setup pair new')}。`,
       unknown: (id: string) => `找不到平台轉接器 ${c(id)}。`,
       platformOnly: (id: string) =>
         `${c(id)} 是代理程式。只有平台轉接器可以配對。`,
       owned: (id: string) => `${c(id)} 已有主人。`,
       code: (id: string, code: string, link?: string) =>
-        `請在 ${pairingCodeHours} 小時內私訊新的機器人（${c(id)}），傳送以下這一行：\n${c(`/pair ${code}`)}${link ? `\n${link}` : ''}`,
+        `請在 ${pairingCodeHours} 小時內私訊新的機器人（${c(id)}），傳送以下這一行：\n${c(`/setup pair ${code}`)}${link ? `\n${link}` : ''}`,
       sentPrivately: '配對碼已透過私訊傳送。',
       sentToOwner: (id: string) => `已將 ${c(id)} 的配對碼私訊給主人。`,
       ownerUnavailable: '無法私訊主人。',
       sendFailed: (id: string) =>
-        `配對碼無法透過私訊送達。請在私訊中使用 ${c(`/pair new ${id}`)} 重試。`,
+        `配對碼無法透過私訊送達。請在私訊中使用 ${c(`/setup pair new ${id}`)} 重試。`,
       retryWhenRunning: (id: string) =>
-        `平台開始運作後，如果還沒有主人，請在私訊中使用 ${c(`/pair new ${id}`)} 取得配對碼。`,
+        `平台開始運作後，如果還沒有主人，請在私訊中使用 ${c(`/setup pair new ${id}`)} 取得配對碼。`,
     },
     ingress: {
       states: {
@@ -584,8 +585,9 @@ const messages = {
       occupied:
         'Webhook 監聽位址已使用。請在執行中的閘道器使用 /ingress check。',
     },
-    addUsage: `用法：${c('/add')} <agent|platform> <kind> [--id <id>]。省略 --id 可在設定時選擇名稱。`,
-    loginUsage: `用法：${c('/login')} <id>`,
+    addUsage: `用法：${c('/setup add')} <agent|platform> <kind> [--id <id>]。省略 --id 可在設定時選擇名稱。`,
+    loginUsage: `用法：${c('/setup login')} <id>`,
+    setupUsage: `用法：${c('/setup add')}、${c('/setup login')}、${c('/setup remove')} 或 ${c('/setup pair new')}`,
     allowlisted: '已將此聊天室加入允許清單。',
     removedFromAllowlist: '已將此聊天室移出允許清單。',
     allowlistOn: '此聊天室在允許清單中。',
@@ -607,7 +609,8 @@ const messages = {
       failed: '無法完成此選擇。',
       unavailable: '此選項目前無法使用。',
       values: (values: string) => `選項：${values}`,
-      addKind: (category: string) => `請選擇 ${c(`/add ${category}`)} 的插件。`,
+      addKind: (category: string) =>
+        `請選擇 ${c(`/setup add ${category}`)} 的插件。`,
       noPlugins: (category: string) => `沒有已安裝的 ${category} 插件。`,
       page: (page: number, total: number) => `第 ${page} 頁，共 ${total} 頁`,
       previous: '上一頁',
@@ -868,7 +871,7 @@ const messages = {
       ambiguousLogin:
         '代理程式和平台使用了相同的識別碼。請先變更其中一個識別碼再登入。',
       loginActivationFailed: '新登入無法啟動，已還原原本的登入。',
-      loginFromAnotherPlatform: `請從另一個平台或終端機執行 ${c('/login')}，以便接收登入結果。`,
+      loginFromAnotherPlatform: `請從另一個平台或終端機執行 ${c('/setup login')}，以便接收登入結果。`,
       noSteps: (login: boolean, category: string, kind: string) =>
         `${category === 'agent' ? '代理程式' : '平台'} ${kind} 沒有提供${login ? '登入步驟' : '引導設定'}。`,
       pendingId:

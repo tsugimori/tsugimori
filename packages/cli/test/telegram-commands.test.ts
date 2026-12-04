@@ -185,7 +185,7 @@ test(
         method: 'setMyCommands',
         scope: { type: 'all_private_chats' },
         commands: [
-          { command: 'pair', description: 'Pair with the bot as its owner' },
+          { command: 'setup', description: 'Pair with the bot as its owner' },
         ],
       },
     ]);
@@ -198,16 +198,16 @@ test(
 
     const code = new Auth({ store }).createPairingCode(adapterId);
     // Groups accept pairing codes too; a wrong code leaves the real one valid.
-    await deliver(knownGroup, owner, ['/pair 0000000000000000'], 17);
+    await deliver(knownGroup, owner, ['/setup pair 0000000000000000'], 17);
     assert.deepEqual(replies.splice(0), [
       'Pairing code is invalid or expired.',
     ]);
     assert.equal(requests.length, 0);
-    await deliver(privateChat, owner, [`/pair@SuntAI2ndBot ${code}`]);
+    await deliver(privateChat, owner, [`/setup@SuntAI2ndBot pair ${code}`]);
     assert.deepEqual(replies.splice(0), ['Owner paired.']);
     assert.equal(
       store.getMessage({ adapterId, chatId: String(owner) }, '2')?.text,
-      '/pair [redacted]',
+      '/setup [redacted]',
     );
     const paired = requests.splice(0);
     const ownerCommands = paired[2]?.commands;
@@ -215,7 +215,6 @@ test(
     assert.deepEqual(
       ownerCommands.map(({ command }) => command),
       [
-        'add',
         'allowlist',
         'ask',
         'btw',
@@ -226,18 +225,16 @@ test(
         'help',
         'incognito',
         'ingress',
-        'login',
         'memory',
         'model',
         'new',
         'operator',
-        'pair',
         'parallel',
         'preview',
         'previews',
-        'remove',
         'sandbox',
         'status',
+        'setup',
         'sticker',
         'stop',
         'thinking',

@@ -114,7 +114,7 @@ The console also shows raw Telegram and LINE message payloads when available. Pr
 
 A managed gateway includes its release commit in task context references.
 
-Owners are identified by native platform user ID. Set `owner` by adapter ID or platform kind, with the adapter ID taking precedence. When an owner adds a platform from chat, the gateway sends its pairing code privately once the unowned platform attaches. An owner can also DM `/pair new <id>` to a bot they own to replace the code. An operator with the `setup` system grant can run `/pair new <id>` in any chat; the code goes to the owner's DM. For the first owner, run `corepack pnpm exec tsugimori pair ./ws --adapter <id>`. Send the resulting `/pair <code>` line to the new bot in a DM within 24 hours. Issuing a new code for the same adapter replaces the previous code. Pairing or configuring an owner invalidates any pending code. Owners trigger the agent in a DM or by mentioning the bot. In an allowlisted chat, members can trigger it by mentioning or replying to the bot. Ordinary messages can enter chat history even when they do not trigger a turn.
+Owners are identified by native platform user ID. Set `owner` by adapter ID or platform kind, with the adapter ID taking precedence. When an owner adds a platform from chat, the gateway sends its pairing code privately once the unowned platform attaches. An owner can also DM `/setup pair new <id>` to a bot they own to replace the code. An operator with the `setup` system grant can run `/setup pair new <id>` in any chat; the code goes to the owner's DM. For the first owner, run `corepack pnpm exec tsugimori pair ./ws --adapter <id>`. Send the resulting `/setup pair <code>` line to the new bot in a DM within 24 hours. Issuing a new code for the same adapter replaces the previous code. Pairing or configuring an owner invalidates any pending code. Owners trigger the agent in a DM or by mentioning the bot. In an allowlisted chat, members can trigger it by mentioning or replying to the bot. Ordinary messages can enter chat history even when they do not trigger a turn.
 
 The gateway resumes an existing agent session when possible, using new chat content since its previous turn. Chat overrides take precedence over approved chat workspace settings, then the agent entry, then provider defaults. Codex and Claude support changing model, thinking, and fast settings on the next turn of an existing session. Switching agents or changing an option that requires a fresh session rebuilds context from that chat's stored history.
 
@@ -226,7 +226,7 @@ Configure `ingress.endpoints["handoff.control"].hostname` to enable `web.handoff
 
 #### Bitwarden
 
-Run `/add bitwarden` as the workspace owner to install the standalone CLI from Bitwarden’s GitHub releases and enter your vault credentials privately. The plugin adds `web.login` and `web.signup` for configured HTTPS sites in the task’s persistent tab. For new agent-dedicated accounts, `web.signup` generates a password, creates a vault item, and fills the sign-up fields. Use `web.act` to finish and submit the form. The plugin never edits or deletes vault items. For two-factor sign-in, store the TOTP secret in the Bitwarden login item and call `web.login` again on the two-factor page. You can also install the Bitwarden browser extension through the owner's remote viewer. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
+Run `/setup add bitwarden` as the workspace owner to install the standalone CLI from Bitwarden’s GitHub releases and enter your vault credentials privately. The plugin adds `web.login` and `web.signup` for configured HTTPS sites in the task’s persistent tab. For new agent-dedicated accounts, `web.signup` generates a password, creates a vault item, and fills the sign-up fields. Use `web.act` to finish and submit the form. The plugin never edits or deletes vault items. For two-factor sign-in, store the TOTP secret in the Bitwarden login item and call `web.login` again on the two-factor page. You can also install the Bitwarden browser extension through the owner's remote viewer. [Bitwarden setup and configuration](plugins/bitwarden/README.md)
 
 Browser pages can use any HTTP method and open WebSockets through the public-address proxy. Service workers are blocked, and the gateway closes agent popups. While the agent has control, the persistent browser guards passwords and one-time codes filled by `web.login`, `web.signup`, or `web.act`. It keeps those values in memory with the tab and blocks matching requests and page WebSocket messages to other sites. WebSockets opened directly by workers use Chromium’s native connection and bypass Playwright’s frame routing. Blocked attempts notify the owner with the task and destination. Sign-in waits up to 15 seconds after pressing Enter for the page to settle.
 
@@ -316,11 +316,11 @@ The permissions in this table apply equally to human and bot senders.
 | `/allowlist`                                           | Owner or system operator                                    | Shows whether this chat is on the allowlist.                                                                                        |
 | `/allowlist add`                                       | Owner or system operator                                    | Lets members trigger the bot in this chat.                                                                                          |
 | `/allowlist remove`                                    | Owner or system operator                                    | Removes this chat from the allowlist and cancels active approval waits here.                                                        |
-| `/pair <code>`                                         | Pairing code holder, in a DM to an unowned bot              | Claims ownership using an unexpired code.                                                                                           |
-| `/pair new <adapterId>`                                | Owner in a DM to a bot they own, or system operator         | Issues a fresh pairing code for an unowned platform. An operator's code goes to the owner's DM.                                     |
-| `/add <agent\|platform> <kind> [--id <id>]`            | Owner or system operator                                    | Runs guided setup for a plugin instance.                                                                                            |
-| `/login <id>`                                          | Owner or system operator                                    | Signs a configured agent or platform in again.                                                                                      |
-| `/remove <platform\|agent> <id>`                       | Owner or system operator                                    | Lists categories or IDs when omitted, and asks for confirmation before removal.                                                     |
+| `/setup pair <code>`                                   | Pairing code holder, in a DM to an unowned bot              | Claims ownership using an unexpired code.                                                                                           |
+| `/setup pair new <adapterId>`                          | Owner in a DM to a bot they own, or system operator         | Issues a fresh pairing code for an unowned platform. An operator's code goes to the owner's DM.                                     |
+| `/setup add <agent\|platform> <kind> [--id <id>]`      | Owner or system operator                                    | Runs guided setup for a plugin instance.                                                                                            |
+| `/setup login <id>`                                    | Owner or system operator                                    | Signs a configured agent or platform in again.                                                                                      |
+| `/setup remove <platform\|agent> <id>`                 | Owner or system operator                                    | Lists categories or IDs when omitted, and asks for confirmation before removal.                                                     |
 | `/cancel`                                              | Owner, or setup initiator with a `/cancel` grant or `setup` | Cancels guided setup or a pending removal.                                                                                          |
 | `/previews`                                            | Owner or granted operator                                   | Lists open previews on this adapter.                                                                                                |
 | `/preview close <id>`                                  | Owner or granted operator                                   | Closes a preview on this adapter.                                                                                                   |
@@ -373,16 +373,16 @@ Chat commands that can be granted are `/stop`, `/compact`, `/trigger`, `/memory`
 
 System items are:
 
-| Item          | Allows                                                                   |
-| ------------- | ------------------------------------------------------------------------ |
-| `update`      | `/update` and pressing framework update approval cards.                  |
-| `update.auto` | `/update auto on` and `/update auto off`.                                |
-| `allowlist`   | `/allowlist`, `/allowlist add`, and `/allowlist remove`.                 |
-| `sticker`     | `/sticker`, `/sticker block`, and `/sticker unblock`.                    |
-| `ingress`     | `/ingress` and `/ingress check`.                                         |
-| `workspace`   | Approving `workspace.edit` cards.                                        |
-| `browser`     | Approving `web.request_site` cards.                                      |
-| `setup`       | `/add`, `/login`, `/remove`, `/pair new`, and `/cancel` for those flows. |
+| Item          | Allows                                                   |
+| ------------- | -------------------------------------------------------- |
+| `update`      | `/update` and pressing framework update approval cards.  |
+| `update.auto` | `/update auto on` and `/update auto off`.                |
+| `allowlist`   | `/allowlist`, `/allowlist add`, and `/allowlist remove`. |
+| `sticker`     | `/sticker`, `/sticker block`, and `/sticker unblock`.    |
+| `ingress`     | `/ingress` and `/ingress check`.                         |
+| `workspace`   | Approving `workspace.edit` cards.                        |
+| `browser`     | Approving `web.request_site` cards.                      |
+| `setup`       | `/setup` and `/cancel` for its flows.                    |
 
 Every system grant requires confirmation. In a system grant, `*` expands to every system item. A chat `*` covers no system item. Revoking a system item takes effect immediately, including for pending setup, removal confirmations, and approval presses.
 
@@ -424,23 +424,23 @@ Ask the agent to create or manage a schedule in the conversation where it belong
 
 ## Guided setup
 
-Run `/add <agent|platform> <kind> [--id <id>]` or `/login <id>` as the owner or with the `setup` system grant. In a terminal, use `corepack pnpm exec tsugimori add <agent|platform> <kind> [--id <id>] [--dir <dir>]` (also available as `tsugimori setup <agent|platform> <kind> ...`) or `corepack pnpm exec tsugimori setup login <id> [--dir <dir>]`. Run platform sign-in from a different platform or the terminal so the result can reach you if the target receiver restarts. An ID shared by an agent and a platform is ambiguous. Without `--id`, setup first asks for an instance name. Reply `default` or `-` to accept the suggestion: a random six-character hex ID for platforms, and the plugin kind for agents (`<kind>-2` and up when taken).
+Run `/setup add <agent|platform> <kind> [--id <id>]` or `/setup login <id>` as the owner or with the `setup` system grant. In a terminal, use `corepack pnpm exec tsugimori add <agent|platform> <kind> [--id <id>] [--dir <dir>]` (also available as `tsugimori setup <agent|platform> <kind> ...`) or `corepack pnpm exec tsugimori setup login <id> [--dir <dir>]`. Run platform sign-in from a different platform or the terminal so the result can reach you if the target receiver restarts. An ID shared by an agent and a platform is ambiguous. Without `--id`, setup first asks for an instance name. Reply `default` or `-` to accept the suggestion: a random six-character hex ID for platforms, and the plugin kind for agents (`<kind>-2` and up when taken).
 
 The wizard begins with a plan showing the steps, what each asks for, and when it saves credentials and configuration. Follow numbered progress in the originating conversation and reply directly to each prompt. Secret prompts go to the person running setup in a DM and identify the origin. The gateway excludes secret replies from message history and attempts deletion where supported. Enter secrets in an interactive terminal to hide input there.
 
 Guided setup offers buttons for preset answers on supported platforms and displays typed choices on LINE, Teams Personal, and in the terminal.
 
-Owners can rerun an interrupted `/add` with the same ID to resume from its saved checkpoint. Delegated setup starts a fresh sign-in when rerun. Rerun `/login` to start a fresh sign-in. To cancel, send `/cancel` in the originating chat or in the DM with the pending secret prompt. In a terminal, enter `/cancel` or press Ctrl+C.
+Owners can rerun an interrupted `/setup add` with the same ID to resume from its saved checkpoint. Delegated setup starts a fresh sign-in when rerun. Rerun `/setup login` to start a fresh sign-in. To cancel, send `/cancel` in the originating chat or in the DM with the pending secret prompt. In a terminal, enter `/cancel` or press Ctrl+C.
 
-During `/login`, the instance keeps its current credentials while sign-in and approval are pending. Setup installs the confirmed candidate in the instance’s private home, tests it, and restores the previous file if validation or startup fails. The confirmation shows both accounts when setup can identify them and they differ.
+During `/setup login`, the instance keeps its current credentials while sign-in and approval are pending. Setup installs the confirmed candidate in the instance’s private home, tests it, and restores the previous file if validation or startup fails. The confirmation shows both accounts when setup can identify them and they differ.
 
 Guided setup writes credential files with mode `0600` in private homes with mode `0700`. Telegram and LINE use `data/platforms/<id>/home/credentials.json`. Teams Personal uses `refresh-token.json` in the same home. Claude setup tokens and API keys use `agents/<id>/home/credentials.json`. The agent CLIs use `auth.json` (Codex) and `.credentials.json` (Claude) in their configured homes. An agent home under `chats/` is rejected. To use a home outside the workspace, configure an absolute path to a private directory owned by the service user. Setup can create it with mode `0700` under an existing parent. Cloudflare ingress setup uses `data/ingress/cloudflare/home/credentials.json`.
 
-A delegated `/add` or `/login` saves or activates the result after every step and check passes. A delegated setup never sets or changes an instance owner; the pairing code goes to the owner. Cancelling setup or revoking the operator’s `setup` grant before then discards the candidate.
+A delegated `/setup add` or `/setup login` saves or activates the result after every step and check passes. A delegated setup never sets or changes an instance owner; the pairing code goes to the owner. Cancelling setup or revoking the operator’s `setup` grant before then discards the candidate.
 
 ### Remove an instance
 
-Run `/remove <platform|agent> <id>` and confirm within 10 minutes: press **Delete** on platforms with buttons, or reply to the plan with `yes`. **Cancel**, any other reply, or `/cancel` cancels. To remove the platform you are currently using, switch to another platform or run `corepack pnpm exec tsugimori remove <platform|agent> <id> [--dir <dir>] [--yes]`. The CLI prints the plan and prompts unless you pass `--yes`. Run it under the gateway's OS account when the gateway is running.
+Run `/setup remove <platform|agent> <id>` and confirm within 10 minutes: press **Delete** on platforms with buttons, or reply to the plan with `yes`. **Cancel**, any other reply, or `/cancel` cancels. To remove the platform you are currently using, switch to another platform or run `corepack pnpm exec tsugimori remove <platform|agent> <id> [--dir <dir>] [--yes]`. The CLI prints the plan and prompts unless you pass `--yes`. Run it under the gateway's OS account when the gateway is running.
 
 Cancel an active setup for that instance before removing it. To remove the default agent, first set `defaultAgent` to another enabled agent in `tsugimori.json`. Without an explicit setting, the first enabled agent is the default. Chats whose agent override is removed fall back to the workspace default.
 

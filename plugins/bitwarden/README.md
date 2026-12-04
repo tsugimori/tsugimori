@@ -33,7 +33,7 @@ never edits or deletes existing items.
 
 1. Configure the [persistent browser](../../README.md#logged-in-browsing) with
    the sites the agent may sign in to.
-2. Run `/add bitwarden` as the workspace owner. The guided setup installs the
+2. Run `/setup add bitwarden` as the workspace owner. The guided setup installs the
    CLI and asks in your DM for the personal API `client_id`, `client_secret`,
    and master password. The gateway deletes the replies and saves the values
    in the private runtime credential store. From a terminal, use

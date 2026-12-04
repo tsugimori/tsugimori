@@ -397,7 +397,7 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
   const key = JSON.stringify(['add', 'platform', 'new-line']);
   const setup = async () => {
     const previous = sent.length;
-    await receive('/add platform line --id new-line');
+    await receive('/setup add platform line --id new-line');
     const prompt = await find(
       ({ id, text }) =>
         Number(id) > previous && text.includes('公開的 Webhook 網域名稱'),

@@ -41,7 +41,7 @@ Set `agentWeb.search` and `agentWeb.fetch` globally or override either under thi
 
 ## Guided setup
 
-Run `corepack pnpm exec tsugimori add agent claude-sdk --dir ./ws` or `/add agent claude-sdk [--id <id>]` as the owner. For an existing instance, use `/login <id>` or `corepack pnpm exec tsugimori setup login <id> --dir ./ws`.
+Run `corepack pnpm exec tsugimori add agent claude-sdk --dir ./ws` or `/setup add agent claude-sdk [--id <id>]` as the owner. For an existing instance, use `/setup login <id>` or `corepack pnpm exec tsugimori setup login <id> --dir ./ws`.
 
 1. Choose `login`, `token`, or `api-key`. For `login`, follow the supplied browser link, provide the one-time authorization code if prompted, then type `yes` to confirm the reported account. The bundled CLI signs in in a temporary private directory. For `token`, generate a token with `claude setup-token`, enter it at the secret prompt, then confirm the verified token. For `api-key`, enter and confirm your Anthropic API key.
 2. Setup publishes the confirmed credential for a test turn and final checks, and restores the previous file if they fail. Browser sign-in requires a CLI that writes a credential file. Use `token` or `api-key` if Claude saves the browser credential only in macOS Keychain.

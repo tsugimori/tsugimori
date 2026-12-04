@@ -162,11 +162,11 @@ export class Runtime {
               target: `platform/${id}`,
               status: 'fail',
               title: 'Platform sign-in',
-              detail: `Sign-in required. Run /login ${id} from another platform or the terminal.`,
+              detail: `Sign-in required. Run /setup login ${id} from another platform or the terminal.`,
               localized: {
                 'zh-TW': {
                   title: '平台登入',
-                  hint: `請從另一個平台或終端機執行 /login ${id}。`,
+                  hint: `請從另一個平台或終端機執行 /setup login ${id}。`,
                 },
               },
             },
@@ -491,11 +491,11 @@ export class Runtime {
               id: 'login-pending',
               title: 'Login pending',
               status: 'fail',
-              detail: `Sign-in is incomplete. Run /login ${entry.id} to resume.`,
+              detail: `Sign-in is incomplete. Run /setup login ${entry.id} to resume.`,
               localized: {
                 'zh-TW': {
                   title: '等待登入',
-                  hint: `請執行 /login ${entry.id} 繼續登入。`,
+                  hint: `請執行 /setup login ${entry.id} 繼續登入。`,
                 },
               },
             });

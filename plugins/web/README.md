@@ -80,4 +80,4 @@ The gateway stores each framework or supported agent tool call's name, ID when s
 
 `web.toolDetails.maxChars` defaults to 4,000 per field and accepts a minimum of 200. Longer fields retain the beginning and end with an omitted-length marker. Before writing tool details, the gateway replaces known workspace secret values, process environment values referenced by configuration, common token patterns, and fields named like tokens, passwords, secrets, API keys, or authorization with `[redacted]`. Setup secret prompts are outside this recording path.
 
-Set `web.toolDetails.enabled` to `false` to stop recording new tool details. Existing trace timing and stored details remain visible. `/remove` includes affected tool detail rows in the removal plan and database backup, and deletes them from the live database.
+Set `web.toolDetails.enabled` to `false` to stop recording new tool details. Existing trace timing and stored details remain visible. `/setup remove` includes affected tool detail rows in the removal plan and database backup, and deletes them from the live database.

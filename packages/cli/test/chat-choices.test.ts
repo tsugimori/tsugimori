@@ -240,15 +240,15 @@ test(
       ms === 600_000 && expirePrompt ? expire.signal : timeout(ms),
     );
 
-    await f.say('/add');
-    const categories = await f.prompt('Usage: /add');
+    await f.say('/setup add');
+    const categories = await f.prompt('Usage: /setup add');
     const [agent] = buttons(categories, ['Agent', 'Platform']);
     await f.press(categories.id, agent!);
     const kinds = await f.edit(categories.id);
-    assert.match(kinds.text, /Choose a plugin for \/add agent/);
+    assert.match(kinds.text, /Choose a plugin for \/setup add agent/);
     const [demo] = buttons(kinds, ['demo']);
     await f.press(kinds.id, demo!);
-    assert.match((await f.edit(kinds.id)).text, /\/add agent demo/);
+    assert.match((await f.edit(kinds.id)).text, /\/setup add agent demo/);
     const name = await f.prompt('Enter the instance name');
     const [suggested] = buttons(name, ['demo']);
     await f.press(name.id, suggested!);
@@ -275,7 +275,7 @@ test(
     await f.prompt('demo signed in. It is disabled');
 
     let start = f.sent.length;
-    await f.say('/add agent demo --id typed');
+    await f.say('/setup add agent demo --id typed');
     const typed = await f.prompt('Reply login or token', start);
     const [typedBrowser] = buttons(typed, ['Browser', 'Token']);
     await f.say('login', typed.id);
@@ -288,7 +288,7 @@ test(
     await f.prompt('typed signed in. It is disabled');
 
     start = f.sent.length;
-    await f.say('/add agent demo --id cancelled');
+    await f.say('/setup add agent demo --id cancelled');
     const cancelled = await f.prompt('Reply login or token', start);
     const [cancelledBrowser] = buttons(cancelled, ['Browser', 'Token']);
     await f.say('/cancel');
@@ -300,7 +300,7 @@ test(
 
     start = f.sent.length;
     expirePrompt = true;
-    await f.say('/add agent demo --id expired');
+    await f.say('/setup add agent demo --id expired');
     const expired = await f.prompt('Reply login or token', start);
     const [expiredBrowser] = buttons(expired, ['Browser', 'Token']);
     expire.abort();
@@ -491,11 +491,11 @@ test(
       /Provider and model overrides cleared\./,
     );
 
-    await f.say('/login');
-    const login = await f.prompt('Usage: /login');
+    await f.say('/setup login');
+    const login = await f.prompt('Usage: /setup login');
     const signIn = buttons(login, ['first', 'second', 'disabled'])[2]!;
     await f.press(login.id, signIn);
-    assert.match((await f.edit(login.id)).text, /\/login disabled/);
+    assert.match((await f.edit(login.id)).text, /\/setup login disabled/);
     await f.prompt('Reply login or token');
     await f.say('/cancel');
   },
@@ -543,7 +543,7 @@ test(
       'short',
       'default',
     ]);
-    await f.say('/remove agent second');
+    await f.say('/setup remove agent second');
     const removal = await f.prompt('Press Delete or reply yes');
     await f.press(removal.id, buttons(removal, ['Delete', 'Cancel'])[0]!);
     await f.prompt('Removed agent second.');
@@ -564,8 +564,8 @@ test(
   { timeout: 6_000 },
   async (t) => {
     const f = await fixture(t);
-    await f.say('/remove');
-    const menu = await f.prompt('Usage: /remove');
+    await f.say('/setup remove');
+    const menu = await f.prompt('Usage: /setup remove');
     const [, agent] = buttons(menu, ['Platform', 'Agent']);
     const sent = f.sent.length;
     await f.press(menu.id, agent!);
@@ -589,7 +589,7 @@ test(
     assert.match((await f.press(first.id, cancel!)) ?? '', /unavailable/);
 
     const start = f.sent.length;
-    await f.say('/remove agent second');
+    await f.say('/setup remove agent second');
     const second = await f.prompt('Press Delete or reply yes', start);
     const [remove] = buttons(second, ['Delete', 'Cancel']);
     await f.press(second.id, remove!);

@@ -360,7 +360,7 @@ export async function main(
         }
         const code = auth.createPairingCode(adapterId);
         console.log(
-          `Send /pair ${code} to the bot in a direct message. The code expires in ${pairingCodeHours} hours.`,
+          `Send /setup pair ${code} to the bot in a direct message. The code expires in ${pairingCodeHours} hours.`,
         );
       } finally {
         store.close();

@@ -206,7 +206,7 @@ async function until<T>(find: () => T | undefined) {
   }
 }
 
-const codeLine = /^`?\/pair ([\w-]{16})`?$/m;
+const codeLine = /^`?\/setup pair ([\w-]{16})`?$/m;
 const contactLink = 'https://example.com/new-bot';
 const configureTrial = {
   id: 'configure',
@@ -227,12 +227,12 @@ test('owner DM setup includes a usable code and contact link without saving the 
     t,
     new PluginRegistry([origin.plugin, target.plugin]),
   );
-  await origin.receive('menu', '/add platform');
+  await origin.receive('menu', '/setup add platform');
   assert.match(
     origin.sent.at(-1)?.text ?? '',
-    /Trial Platform \(\/add platform trial\)/,
+    /Trial Platform \(\/setup add platform trial\)/,
   );
-  await origin.receive('add', '/add platform trial --id target');
+  await origin.receive('add', '/setup add platform trial --id target');
   const finish = await until(() =>
     origin.sent.find(({ text }) => text.startsWith('target is attached.')),
   );
@@ -259,7 +259,7 @@ test('owner DM setup includes a usable code and contact link without saving the 
     { adapterId, chatId: '-100_7' },
     'forward',
   );
-  assert.match(forwarded?.text ?? '', /^\/pair \[redacted\]$/m);
+  assert.match(forwarded?.text ?? '', /^\/setup pair \[redacted\]$/m);
   assert.equal(forwarded?.raw, null);
 
   const db = new DatabaseSync(join(workspace, 'state.db'), { readOnly: true });
@@ -268,14 +268,14 @@ test('owner DM setup includes a usable code and contact link without saving the 
   assert.equal(row?.adapter_id, 'target');
   assert.equal(typeof row?.digest, 'string');
   assert.ok(!JSON.stringify(row).includes(code));
-  await target.receive('claim', `/pair ${code}`, { raw: { code } });
+  await target.receive('claim', `/setup pair ${code}`, { raw: { code } });
   assert.equal(store.getOwner('target'), ownerId);
   assert.equal(target.sent.at(-1)?.text, 'Owner paired.');
   await origin.receive('status', '/status');
   assert.match(origin.sent.at(-1)?.text ?? '', /target · Trial Platform/);
   assert.equal(
     store.getMessage({ adapterId: 'target', chatId: ownerId }, 'claim')?.text,
-    '/pair [redacted]',
+    '/setup [redacted]',
   );
   await trace.flush();
   for (const table of [
@@ -310,7 +310,7 @@ for (const fail of [false, true]) {
       t,
       new PluginRegistry([origin.plugin, target.plugin]),
     );
-    await origin.receive('add', '/add platform trial --id target', group);
+    await origin.receive('add', '/setup add platform trial --id target', group);
     const finish = await until(() =>
       origin.sent.find(({ text }) => text.startsWith('target is attached.')),
     );
@@ -319,7 +319,7 @@ for (const fail of [false, true]) {
     assert.match(
       finish.text,
       fail
-        ? /couldn’t deliver.*\/pair new target/
+        ? /couldn’t deliver.*\/setup pair new target/
         : /sent the pairing code in a direct message/,
     );
     assert.equal(attempts.length, 1);
@@ -353,7 +353,7 @@ test('setup does not issue a code for an already-paired adapter', async (t) => {
   assert.ok(
     auth.claimPairing('target', 'existing', auth.createPairingCode('target')),
   );
-  await origin.receive('add', '/add platform trial --id target');
+  await origin.receive('add', '/setup add platform trial --id target');
   const finish = await until(() =>
     origin.sent.find(({ text }) => text.startsWith('target is attached.')),
   );
@@ -393,9 +393,9 @@ for (const disabled of [false, true]) {
       t,
       new PluginRegistry([origin.plugin, target.plugin]),
     );
-    await origin.receive('add', '/add platform trial --id target');
+    await origin.receive('add', '/setup add platform trial --id target');
     const finish = await until(() =>
-      origin.sent.find(({ text }) => text.includes('/pair new target')),
+      origin.sent.find(({ text }) => text.includes('/setup pair new target')),
     );
     assert.match(
       finish.text,
@@ -413,7 +413,7 @@ for (const disabled of [false, true]) {
   });
 }
 
-test('/pair new is an owner DM command and its code works in any chat', async (t) => {
+test('/setup pair new is an owner DM command and its code works in any chat', async (t) => {
   const origin = fixturePlatform();
   const target = fixturePlatform({ kind: 'trial' });
   const owned = fixturePlatform({ kind: 'owned-kind' });
@@ -438,7 +438,7 @@ test('/pair new is an owner DM command and its code works in any chat', async (t
       agents: [{ id: 'agent-target', kind: 'dummy', enabled: false }],
     },
   );
-  const command = '/pair new target';
+  const command = '/setup pair new target';
   const previousCount = origin.sent.length;
   await origin.receive('member', command, { userId: '43', chatId: '43' });
   await target.receive('unowned', command);
@@ -447,17 +447,27 @@ test('/pair new is an owner DM command and its code works in any chat', async (t
   await origin.receive('group', command, group);
   assert.match(
     origin.sent.at(-1)?.text ?? '',
-    /Use \/pair new in a direct message/,
+    /Use \/setup pair new in a direct message/,
   );
-  assert.match(origin.sent.at(-1)?.source ?? '', /`\/pair new`/);
-  await origin.receive('unknown', '/pair new unknown');
+  assert.match(origin.sent.at(-1)?.source ?? '', /`\/setup pair new`/);
+  await origin.receive('bare', '/setup');
+  assert.match(origin.sent.at(-1)?.text ?? '', /Usage: \/setup add/);
+  await origin.receive('other', '/setup something');
+  assert.match(origin.sent.at(-1)?.text ?? '', /Usage: \/setup add/);
+  const beforeOther = origin.sent.length;
+  await origin.receive('member-other', '/setup something', {
+    userId: '43',
+    chatId: '43',
+  });
+  assert.equal(origin.sent.length, beforeOther);
+  await origin.receive('unknown', '/setup pair new unknown');
   assert.match(origin.sent.at(-1)?.text ?? '', /Unknown adapter: unknown/);
-  await origin.receive('wrong-category', '/pair new agent-target');
+  await origin.receive('wrong-category', '/setup pair new agent-target');
   assert.match(
     origin.sent.at(-1)?.text ?? '',
     /Pairing requires a platform adapter/,
   );
-  await origin.receive('owned', '/pair new owned');
+  await origin.receive('owned', '/setup pair new owned');
   assert.match(origin.sent.at(-1)?.text ?? '', /owned already has an owner/);
 
   await origin.receive('first', command);
@@ -474,10 +484,10 @@ test('/pair new is an owner DM command and its code works in any chat', async (t
     store.getMessage({ adapterId, chatId: ownerId }, latest.messageId),
     undefined,
   );
-  await target.receive('old', `/pair ${first}`);
+  await target.receive('old', `/setup pair ${first}`);
   assert.equal(target.sent.at(-1)?.text, 'Pairing code is invalid or expired.');
   // A pairing code can be claimed from a group chat too.
-  await target.receive('new', `/pair ${second}`, group);
+  await target.receive('new', `/setup pair ${second}`, group);
   assert.equal(target.sent.at(-1)?.text, 'Owner paired.');
   assert.equal(target.sent.at(-1)?.chatId, group.chatId);
   const db = new DatabaseSync(join(workspace, 'state.db'), { readOnly: true });
@@ -489,10 +499,10 @@ test('/pair new is an owner DM command and its code works in any chat', async (t
   await origin.receive('paired', command);
   assert.match(origin.sent.at(-1)?.text ?? '', /target already has an owner/);
   await origin.receive('help', '/help');
-  assert.match(origin.sent.at(-1)?.source ?? '', /`\/pair new`/);
+  assert.match(origin.sent.at(-1)?.source ?? '', /^`\/setup` · /m);
 });
 
-test('/pair new from a setup operator sends the code to the owner DM', async (t) => {
+test('/setup pair new from a setup operator sends the code to the owner DM', async (t) => {
   const origin = fixturePlatform();
   const target = fixturePlatform({ kind: 'trial' });
   const { workspace } = await fixture(
@@ -506,7 +516,7 @@ test('/pair new from a setup operator sends the code to the owner DM', async (t)
     },
   );
   const operator = { ...group, userId: 'alice' };
-  const command = '/pair new target';
+  const command = '/setup pair new target';
   let before = origin.sent.length;
   await origin.receive('ungranted', command, operator);
   assert.equal(origin.sent.length, before);
@@ -531,7 +541,7 @@ test('/pair new from a setup operator sends the code to the owner DM', async (t)
   assert.equal(notice?.chatId, group.chatId);
   assert.doesNotMatch(notice?.text ?? '', new RegExp(pairing));
   assert.match(notice?.text ?? '', /target/);
-  await target.receive('claim', `/pair ${pairing}`);
+  await target.receive('claim', `/setup pair ${pairing}`);
   assert.equal(target.sent.at(-1)?.text, 'Owner paired.');
 });
 
@@ -547,7 +557,7 @@ test('reloading a configured platform owner removes the pending pairing code', a
     new PluginRegistry([origin.plugin, target.plugin]),
     { platforms },
   );
-  await origin.receive('issue', '/pair new target');
+  await origin.receive('issue', '/setup pair new target');
   assert.match(origin.sent.at(-1)?.text ?? '', codeLine);
   const db = new DatabaseSync(join(workspace, 'state.db'), { readOnly: true });
   t.after(() => db.close());
@@ -696,7 +706,7 @@ test('setup offers typed choices when the chat platform has no inline buttons', 
     },
   ]);
   await fixture(t, registry, { locale: 'zh-TW' });
-  await platform.receive('add', '/add agent choice --id choice');
+  await platform.receive('add', '/setup add agent choice --id choice');
   const prompt = await until(() =>
     platform.sent.find(({ text }) => text.includes('請選擇登入方式。')),
   );
@@ -760,7 +770,7 @@ for (const editable of [false, true])
       true,
     );
     await platform.receive('dm', '/status', { chatId: 'owner-dm' });
-    await platform.receive('add', '/add bitwarden', group);
+    await platform.receive('add', '/setup add bitwarden', group);
     const values = {
       client_id: 'example-client-id',
       client_secret: 'example-client-secret',
@@ -906,15 +916,19 @@ test('guided chat setup uses the original topic for progress and consumes secret
     },
   ]);
   const f = await fixture(t, registry);
-  await platform.receive('member-add', '/add platform new --id attached', {
-    ...group,
-    userId: '43',
-  });
+  await platform.receive(
+    'member-add',
+    '/setup add platform new --id attached',
+    {
+      ...group,
+      userId: '43',
+    },
+  );
   assert.equal(
     platform.sent.filter(({ text }) => text.includes('Enter token.')).length,
     0,
   );
-  await platform.receive('owner-add', '/add platform new', group);
+  await platform.receive('owner-add', '/setup add platform new', group);
   const name = await until(() =>
     platform.sent.find(({ text }) =>
       text.startsWith('(1/3) Enter the instance name'),
@@ -1059,7 +1073,7 @@ test('only the owner can cancel setup in the origin or pending secret DM, and th
     platform.sent.at(-1)?.source ?? '',
     /^`\/cancel` · Cancel guided setup$/m,
   );
-  await platform.receive('add1', '/add platform trial --id trial', group);
+  await platform.receive('add1', '/setup add platform trial --id trial', group);
   const dmPrompt = (start: number) =>
     until(() =>
       platform.sent
@@ -1115,7 +1129,7 @@ test('only the owner can cancel setup in the origin or pending secret DM, and th
     assert.ok(platform.removed.includes(id));
   }
 
-  await platform.receive('add2', '/add platform trial --id trial', group);
+  await platform.receive('add2', '/setup add platform trial --id trial', group);
   const second = await dmPrompt(afterCancel);
   await platform.receive('answer2', credential, {
     replyTo: { id: second.messageId },
@@ -1150,7 +1164,7 @@ test('only the owner can cancel setup in the origin or pending secret DM, and th
     undefined,
   );
   assert.equal(platform.sent.length, afterSecondCancel);
-  await platform.receive('add3', '/add platform trial --id trial', group);
+  await platform.receive('add3', '/setup add platform trial --id trial', group);
   await dmPrompt(afterSecondCancel);
   assert.equal(store.getSetupRun(key)?.step, 0);
 });
@@ -1417,7 +1431,7 @@ test('platform /login keeps the receiver running through confirmation and restor
       { id: 'target', kind: 'login-platform', options: { account: 'old' } },
     ],
   });
-  await target.receive('same', '/login target');
+  await target.receive('same', '/setup login target');
   await until(() =>
     target.sent.find(({ text }) =>
       text.includes('another platform or the terminal'),
@@ -1425,7 +1439,7 @@ test('platform /login keeps the receiver running through confirmation and restor
   );
 
   const prompt = async (attempt: number) => {
-    await origin.receive(`login-${attempt}`, '/login target');
+    await origin.receive(`login-${attempt}`, '/setup login target');
     return until(
       () =>
         origin.sent.filter(({ text }) =>
@@ -1500,7 +1514,7 @@ test('platform and agent IDs are ambiguous for /login', async (t) => {
   const { workspace } = await fixture(t, registry, {
     agents: [{ id: 'chat', kind: 'stub' }],
   });
-  await platform.receive('ambiguous', '/login chat');
+  await platform.receive('ambiguous', '/setup login chat');
   await until(() =>
     platform.sent.find(({ text }) =>
       text.includes('matches an agent and a platform'),
@@ -1512,16 +1526,19 @@ test('platform and agent IDs are ambiguous for /login', async (t) => {
 });
 
 test('setup text marks values as inline code and escapes the rest for chat', () => {
-  const text = `${setupCode('a_b')} saved *now* (see ${setupCode('/pair new a_b')})`;
+  const text = `${setupCode('a_b')} saved *now* (see ${setupCode('/setup pair new a_b')})`;
   assert.deepEqual(chatSetupText(text), {
     format: 'markdown',
-    text: '`a_b` saved \\*now\\* \\(see `/pair new a_b`\\)',
+    text: '`a_b` saved \\*now\\* \\(see `/setup pair new a_b`\\)',
   });
   assert.equal(
     renderMarkdown(chatSetupText(text).text, new Map(), false).text,
     plainSetupText(text),
   );
-  assert.equal(plainSetupText(text), 'a_b saved *now* (see /pair new a_b)');
+  assert.equal(
+    plainSetupText(text),
+    'a_b saved *now* (see /setup pair new a_b)',
+  );
   assert.deepEqual(chatSetupText('plain *text*'), { text: 'plain *text*' });
   assert.deepEqual(chatSetupText(`id ${setupCode('a`b')}`), {
     format: 'markdown',
@@ -1536,7 +1553,7 @@ test('chat setup edits one status message and removes it after the result', asyn
     setupSteps: [configureTrial],
   });
   await fixture(t, new PluginRegistry([origin.plugin, target.plugin]));
-  await origin.receive('add', '/add platform trial --id target');
+  await origin.receive('add', '/setup add platform trial --id target');
   const result = await until(() =>
     origin.sent.find(({ text }) => text.startsWith('target is attached.')),
   );
@@ -1604,7 +1621,7 @@ test(
         })),
       }),
     );
-    const command = '/add platform test --id delegated';
+    const command = '/setup add platform test --id delegated';
     const key = '["add","platform","delegated"]';
     const alice = { ...group, userId: 'alice' };
     const bob = { ...group, userId: 'bob' };
@@ -1626,7 +1643,7 @@ test(
     const beforeOwnerDraft = platform.sent.length;
     await platform.receive(
       'alice-resumes-owner-draft',
-      '/add platform test --id owner-draft',
+      '/setup add platform test --id owner-draft',
       alice,
     );
     await until(() =>
@@ -1759,10 +1776,14 @@ test('delegated add saves staged credentials without owner approval or an owner 
       );
       await origin.receive('record-owner-dm', '/help', { chatId: 'owner-dm' });
       const operator = { userId: 'alice' };
-      await origin.receive('add-trial', '/add platform trial --id trial', {
-        ...group,
-        ...operator,
-      });
+      await origin.receive(
+        'add-trial',
+        '/setup add platform trial --id trial',
+        {
+          ...group,
+          ...operator,
+        },
+      );
       const prompt = await until(() =>
         origin.sent.find(({ text }) => text.includes('Enter trial token.')),
       );
@@ -1887,7 +1908,7 @@ test('delegated login tests and activates an account without owner approval or a
       grants: [{ user: 'chat:alice', system: true, items: ['setup'] }],
     }),
   );
-  await origin.receive('operator-login', '/login target', {
+  await origin.receive('operator-login', '/setup login target', {
     ...group,
     userId: 'alice',
   });

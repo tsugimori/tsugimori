@@ -41,13 +41,13 @@ Set `agentWeb.search` and `agentWeb.fetch` globally or override either under thi
 
 ## Guided setup
 
-Run `corepack pnpm exec tsugimori add agent codex --dir ./ws` or `/add agent codex [--id <id>]` as the owner.
+Run `corepack pnpm exec tsugimori add agent codex --dir ./ws` or `/setup add agent codex [--id <id>]` as the owner.
 
 1. Setup installs the full managed release archive for the host and verifies the published SHA-256 digest. Managed installation supports Linux, macOS, and Windows on x64 and arm64 when a matching package exists.
 2. Setup runs `codex login --device-auth` in a temporary private directory. Open the displayed sign-in URL, enter the device code, then type `yes` to confirm the reported ChatGPT account.
 3. Setup places the confirmed credential at `CODEX_HOME/auth.json`, runs a test turn and final checks, then saves the agent entry with its installed version. It restores the previous auth file if testing or activation fails.
 
-For an existing agent, use `/login <id>` or `corepack pnpm exec tsugimori setup login <id> --dir ./ws`. Re-login keeps the current file active through confirmation and owner approval. An operator can complete device sign-in. The owner approves saving the candidate, including when it switches accounts. Use `corepack pnpm exec tsugimori setup ./ws --upgrade` to refresh managed release pins and their accompanying helper executables.
+For an existing agent, use `/setup login <id>` or `corepack pnpm exec tsugimori setup login <id> --dir ./ws`. Re-login keeps the current file active through confirmation and owner approval. An operator can complete device sign-in. The owner approves saving the candidate, including when it switches accounts. Use `corepack pnpm exec tsugimori setup ./ws --upgrade` to refresh managed release pins and their accompanying helper executables.
 
 ## Checks and status
 

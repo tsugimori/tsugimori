@@ -63,7 +63,7 @@ test('operator permissions expand wildcard exclusions within each grant and reje
     [],
   );
   for (const item of [
-    '/pair',
+    '/setup',
     '/operator',
     '/remove',
     '/allowlist',
@@ -73,7 +73,7 @@ test('operator permissions expand wildcard exclusions within each grant and reje
     'setup',
     '/sticker',
     '/help',
-    '-/pair',
+    '-/setup',
   ]) {
     assert.throws(() => parseOperatorItems(['*', item]), /Invalid grant item/);
   }
@@ -147,10 +147,10 @@ test('operator files reload independently and retain the last valid grants after
   assert.ok(operators.effectiveItems(chat, 'alice').includes('/status'));
   assert.ok(!operators.effectiveItems(chat, 'bob').includes('/status'));
   const staged = join(config, 'staged.json');
-  await writeFile(staged, '{"grants":[{"chat":true,"items":["/pair"]}]}');
+  await writeFile(staged, '{"grants":[{"chat":true,"items":["/setup"]}]}');
   await rename(staged, local);
   assert.equal(operators.has(chat, 'alice', '/trigger'), true);
-  assert.equal(operators.has(chat, 'alice', '/pair'), false);
+  assert.equal(operators.has(chat, 'alice', '/setup'), false);
   assert.equal(logs.length, 2);
   assert.ok(
     logs.every(

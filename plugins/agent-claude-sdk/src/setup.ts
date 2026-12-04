@@ -306,7 +306,7 @@ export async function claudeChecks(ctx: CheckContext): Promise<CheckItem[]> {
       fix: authenticated
         ? undefined
         : {
-            hint: `Ask the owner to run /login ${ctx.entry.id}.`,
+            hint: `Ask the owner to run /setup login ${ctx.entry.id}.`,
           },
       localized: {
         'zh-TW': {
@@ -314,7 +314,7 @@ export async function claudeChecks(ctx: CheckContext): Promise<CheckItem[]> {
           detail: authenticated
             ? 'Claude 已設定登入方式。'
             : 'Claude 尚未設定登入方式。',
-          hint: `請主人執行 /login ${ctx.entry.id}。`,
+          hint: `請主人執行 /setup login ${ctx.entry.id}。`,
         },
       },
       capabilities: ['agent'],

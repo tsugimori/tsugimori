@@ -112,7 +112,7 @@ export class ChatSetup {
       prompt &&
       !this.#running?.cancel.signal.aborted &&
       command !== 'other-bot' &&
-      command !== 'pair' &&
+      command !== 'setup' &&
       this.#running?.current() &&
       prompt.adapterId === chat.adapterId &&
       prompt.userId === message.userId;
@@ -137,9 +137,6 @@ export class ChatSetup {
         eligible &&
         prompt.secret &&
         (prompt.chatId === chat.chatId || prompt.origin === chat.chatId) &&
-        command !== 'add' &&
-        command !== 'login' &&
-        command !== 'remove' &&
         command !== 'sandbox' &&
         command !== 'status' &&
         command !== 'ingress',

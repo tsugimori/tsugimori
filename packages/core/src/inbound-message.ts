@@ -12,12 +12,10 @@ import { parseCommand } from './chat-commands.ts';
 const replyMessageLimit = 20;
 const replyCharacterLimit = 12_000;
 const pairingCode =
-  /(\/pair(?:@[a-z0-9_]+)?\s+)(?:[\w-]{16}(?![\w-])|\[redacted\])/gi;
+  /(\/setup(?:@[a-z0-9_]+)?\s+pair\s+)(?:[\w-]{16}(?![\w-])|\[redacted\])/gi;
 
 export function hasPrivateArguments(name: string) {
-  return (
-    name === 'pair' || name === 'login' || name === 'add' || name === 'operator'
-  );
+  return name === 'setup' || name === 'operator';
 }
 
 export function redactPairingCodes(text: string) {

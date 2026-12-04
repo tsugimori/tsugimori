@@ -2174,8 +2174,12 @@ test('incognito explicit replies expose only the quoted thread and its attachmen
     attachments: [{ ...file, fileId: 'unrelated-file' }],
   });
   await post('deleted', 'Deleted text', 'root');
-  await post('pairing', 'Pairing reply with /pair abcdefghijklmnop', 'root');
-  await post('private-command', '/login example-secret', 'root');
+  await post(
+    'pairing',
+    'Pairing reply with /setup pair abcdefghijklmnop',
+    'root',
+  );
+  await post('private-command', '/setup login example-secret', 'root');
   await post('setup-secret', 'Setup secret text', 'root');
   store.recordOutbound({
     ...chat,
@@ -2190,11 +2194,11 @@ test('incognito explicit replies expose only the quoted thread and its attachmen
   });
   assert.equal(
     store.getMessage(chat, 'pairing')?.text,
-    'Pairing reply with /pair [redacted]',
+    'Pairing reply with /setup pair [redacted]',
   );
   assert.equal(
     store.getMessage(chat, 'private-command')?.text,
-    '/login [redacted]',
+    '/setup [redacted]',
   );
   const blockers = [
     'deleted',
@@ -3501,12 +3505,12 @@ test('/help formats the commands available to the sender without buttons', async
     ownerHelp,
     /^\/parallel · 查看或設定這個聊天室同時處理幾個任務$/m,
   );
-  assert.doesNotMatch(ownerHelp, /^\/pair ·/m);
+  assert.match(ownerHelp, /^\/setup · /m);
   const dmHelp = await help('dm-help');
-  assert.match(dmHelp, /^\/pair · /m);
+  assert.match(dmHelp, /^\/setup · /m);
   assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
   assert.match(dmHelp, /^\/update · 檢查更新或設定自動更新/m);
-  assert.equal(dmHelp.split('\n').length, 28);
+  assert.equal(dmHelp.split('\n').length, 25);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),
@@ -12338,13 +12342,13 @@ test('stores trigger reasons for skipped messages, duplicates, deletions and com
     messageId: 'skip',
   });
   await f.platform.emit(
-    inbound('private', '/pair fixture-code', {
-      raw: { text: '/pair fixture-code' },
+    inbound('private', '/setup pair fixture-code', {
+      raw: { text: '/setup pair fixture-code' },
     }),
   );
   await f.gateway.idle();
   const command = f.store.getMessage(chat, 'private')!;
-  assert.equal(command.text, '/pair [redacted]');
+  assert.equal(command.text, '/setup [redacted]');
   assert.equal(f.gateway.admin.messageRaw(chat, command.seq), null);
   assert.deepEqual(
     f.gateway.admin
@@ -12789,7 +12793,7 @@ test(
       ],
     });
     await f.platform.emit(
-      inbound('setup', '/add agent broken --id demo-broken'),
+      inbound('setup', '/setup add agent broken --id demo-broken'),
     );
     await until(t, () =>
       f.platform.sent.some(({ text }) =>
@@ -15353,21 +15357,29 @@ for (const locale of ['en', 'zh-TW'] as const) {
       ['/stop unknown', ['/stop'], []],
       ['/btw', ['/btw'], [`/btw <${message}>`]],
       ['/ask', ['/ask'], [`/ask <${message}>`]],
-      ['/login', ['/login'], ['/login <id>']],
+      ['/setup login', ['/setup login'], ['/setup login <id>']],
       ['/preview unknown', ['/preview close'], ['/preview close <id>']],
       [
         '/ingress unknown',
         ['/ingress', '/ingress setup', '/ingress check'],
         [],
       ],
-      ['/pair new', ['/pair new'], ['/pair new <adapterId>']],
+      ['/setup pair new', ['/setup pair new'], ['/setup pair new <adapterId>']],
       [
         '/sticker unknown',
         ['/sticker block', '/sticker unblock'],
         [`/sticker block <${set}>`, `/sticker unblock <${set}>`],
       ],
-      ['/add unknown', ['/add'], ['/add <agent|platform> <kind> [--id <id>]']],
-      ['/remove unknown', ['/remove'], ['/remove <platform|agent> <id>']],
+      [
+        '/setup add unknown',
+        ['/setup add'],
+        ['/setup add <agent|platform> <kind> [--id <id>]'],
+      ],
+      [
+        '/setup remove unknown',
+        ['/setup remove'],
+        ['/setup remove <platform|agent> <id>'],
+      ],
     ] as const;
     const render = (command: string) => {
       const response = platform.sent.at(-1)!;
@@ -15396,11 +15408,9 @@ for (const locale of ['en', 'zh-TW'] as const) {
     }
     await platform.emit(inbound('help-menu', '/help'));
     const { text, code } = render('/help');
-    assert.match(text, /\/pair new <adapterId>/);
-    assert.match(text, /\/remove <platform\|agent> <id>/);
+    assert.match(text, /\/setup add\|login\|remove\|pair/);
     assert.ok(text.includes(`/incognito <${message}>`));
-    assert.ok(code.includes('/pair new'));
-    assert.equal(code.filter((span) => span === '/remove').length, 2);
+    assert.ok(code.includes('/setup'));
     assert.equal(code.filter((span) => span === '/incognito').length, 2);
     assert.ok(code.every((span) => !/[<[\]]/u.test(span)));
   });
@@ -15440,7 +15450,7 @@ test('operators can set trigger and stop in scope while their messages retain me
   assert.equal(f.store.getChat(chat)?.triggerMode, 'always');
   const before = f.platform.sent.length;
   await f.platform.emit(
-    inbound('pair', '/pair new fake:another', {
+    inbound('pair', '/setup pair new fake:another', {
       ...operator,
       chatKind: 'dm',
       chatId: 'alice',

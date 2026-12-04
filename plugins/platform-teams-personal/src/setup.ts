@@ -22,7 +22,9 @@ export function loginCheck(id: string, signedIn = false): CheckItem {
     capabilities: ['platform'],
     fix: signedIn
       ? undefined
-      : { hint: `Run /login ${id} from another platform or the terminal.` },
+      : {
+          hint: `Run /setup login ${id} from another platform or the terminal.`,
+        },
     localized: {
       'zh-TW': {
         title: 'Teams 個人版登入',
@@ -31,7 +33,7 @@ export function loginCheck(id: string, signedIn = false): CheckItem {
           : '需要登入 Teams 個人版。',
         hint: signedIn
           ? 'Teams 個人版登入已儲存。'
-          : `請從另一個平台或終端機執行 /login ${id}。`,
+          : `請從另一個平台或終端機執行 /setup login ${id}。`,
       },
     },
   };
