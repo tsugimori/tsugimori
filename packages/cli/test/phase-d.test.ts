@@ -93,7 +93,7 @@ test('guided setup sends localized plans before any prompts', async (t) => {
   const workspace = await fixture(t, {
     locale: 'zh-TW',
     ingress: {
-      provider: 'reverse-proxy',
+      provider: 'cloudflare',
       endpoints: { webhooks: { hostname: 'hooks.example.test' } },
     },
   });
@@ -302,7 +302,7 @@ test('doctor reads only enabled checks, reports repairs and leaves the workspace
 test('startup and doctor report configured listener conflicts and their addresses', async (t) => {
   const config = {
     web: { listen: '127.0.0.1:8789' },
-    ingress: { provider: 'reverse-proxy', webhookListen: '127.0.0.1:8789' },
+    ingress: { provider: 'cloudflare', webhookListen: '127.0.0.1:8789' },
     platforms: [
       { id: 'line-main', kind: 'line' },
       { id: 'line-duplicate', kind: 'line' },

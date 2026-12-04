@@ -42,6 +42,7 @@ const builtIn: Record<string, Audience> = {
   'handoff.control': 'restricted',
   'handoff.viewer': 'restricted',
 };
+const noProvider = 'No ingress provider is configured.';
 
 export class Publications implements Ingress {
   readonly #entries = new Map<string, Entry>();
@@ -91,6 +92,8 @@ export class Publications implements Ingress {
       const settings = this.#context?.config.endpoints?.[name];
       const allow = settings?.allow ?? ['owner'];
       if (!audience) {
+        if (!this.providerId)
+          return { name, allow, state: 'unconfigured', reason: noProvider };
         if (!allow.length)
           return {
             name,
@@ -293,8 +296,10 @@ export class Publications implements Ingress {
       hostname: undefined,
       ephemeral: false,
     });
+    if (!config?.provider)
+      return failure('not_configured', noProvider, 'unconfigured');
     let hostname = options?.hostname;
-    if (preview && config?.provider === 'cloudflare') {
+    if (preview && config.provider === 'cloudflare') {
       const domain = config.cloudflare?.previewDomain;
       hostname =
         audience === 'restricted' && domain ? `pv-*.${domain}` : undefined;
@@ -308,12 +313,10 @@ export class Publications implements Ingress {
       Boolean(this.#provider?.openLink && this.#provider.closeLink);
     if (!allow.length)
       return failure('empty_allow', 'Endpoint allow list is empty.');
-    if (!config || (!hostname && !ephemeral))
+    if (!hostname && !ephemeral)
       return failure(
         'not_configured',
-        audience === 'link' && config?.provider === 'reverse-proxy'
-          ? 'Link previews require an ingress.endpoints.preview.hostname pattern (pv-*.example.com).'
-          : 'Endpoint is not configured.',
+        'Endpoint is not configured.',
         'unconfigured',
       );
     if (
@@ -335,16 +338,6 @@ export class Publications implements Ingress {
       return failure(
         'audience_unsupported',
         `The provider cannot enforce the ${audience} audience.`,
-      );
-    if (
-      preview &&
-      name === 'preview' &&
-      config.provider === 'reverse-proxy' &&
-      !hostname?.startsWith('pv-*.')
-    )
-      return failure(
-        'preview_pattern',
-        'Link previews require a preview hostname pattern (pv-*.example.com).',
       );
     if (
       hostname &&
@@ -376,19 +369,6 @@ export class Publications implements Ingress {
       return;
     if (!provider || !context || !router || status.state !== 'ready') {
       this.#set(status);
-      return;
-    }
-    if (
-      name.startsWith('preview.') &&
-      context.config.provider === 'reverse-proxy' &&
-      !context.config.endpoints?.preview?.hostname?.startsWith('pv-*.')
-    ) {
-      this.#set({
-        ...status,
-        state: 'failed',
-        reason:
-          'Link previews require a preview hostname pattern (pv-*.example.com).',
-      });
       return;
     }
     if (ephemeral && entry.active) return;
@@ -435,20 +415,14 @@ export class Publications implements Ingress {
           'host_conflict',
           'Another endpoint uses this hostname.',
         );
-      const route = new Route(
-        request,
-        async (req: IncomingMessage) => {
-          try {
-            const verified = await provider.verify?.(req, endpoint);
-            return allowedIdentity(context.config, endpoint.allow, verified);
-          } catch {
-            return undefined;
-          }
-        },
-        context.config[
-          'reverse-proxy'
-        ]?.restricted?.identityHeader.toLowerCase(),
-      );
+      const route = new Route(request, async (req: IncomingMessage) => {
+        try {
+          const verified = await provider.verify?.(req, endpoint);
+          return allowedIdentity(context.config, endpoint.allow, verified);
+        } catch {
+          return undefined;
+        }
+      });
       const closed = new AbortController();
       const active = {
         endpoint,

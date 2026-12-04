@@ -28,8 +28,7 @@
     "@tsugimori/tunnel-cloudflare": "workspace:*",
     "@tsugimori/yt-dlp": "workspace:*",
     "@tsugimori/browser-chromium": "workspace:*",
-    "@tsugimori/handoff-selkies": "workspace:*",
-    "@tsugimori/ingress-reverse-proxy": "workspace:*"
+    "@tsugimori/handoff-selkies": "workspace:*"
   },
   "bin": {
     "tsugimori": "./src/cli.ts"

@@ -90,11 +90,9 @@ export class Webhooks implements WebhookIngress {
 
   async #makeContext(config: Readonly<IngressConfig>, signal: AbortSignal) {
     const { workspace, fetch, log } = this.#deps;
-    const saved = await namedCredentialStore(
-      workspace,
-      'ingress',
-      config.provider,
-    ).read();
+    const saved = config.provider
+      ? await namedCredentialStore(workspace, 'ingress', config.provider).read()
+      : undefined;
     return {
       config,
       signal,
@@ -118,15 +116,13 @@ export class Webhooks implements WebhookIngress {
     const previous = this.#snapshot;
     const { config } = snapshot;
     const settings = config.ingress;
-    const provider =
-      settings &&
-      this.#deps.registry.ingressProvider(settings.provider, config);
-    const previousProvider =
-      previous?.config.ingress &&
-      this.#deps.registry.ingressProvider(
-        previous.config.ingress.provider,
-        previous.config,
-      );
+    const provider = settings?.provider
+      ? this.#deps.registry.ingressProvider(settings.provider, config)
+      : undefined;
+    const previousId = previous?.config.ingress?.provider;
+    const previousProvider = previousId
+      ? this.#deps.registry.ingressProvider(previousId, previous.config)
+      : undefined;
     if (
       !force &&
       previous &&
@@ -146,9 +142,8 @@ export class Webhooks implements WebhookIngress {
         ? { ...context, signal }
         : await this.#makeContext(settings, signal)
       : undefined;
-    const hostname = settings?.endpoints?.webhooks?.hostname;
     this.#publish(
-      hostname
+      settings?.provider && settings.endpoints?.webhooks?.hostname
         ? { state: 'checking', provider: settings.provider }
         : unavailable,
     );
@@ -165,7 +160,8 @@ export class Webhooks implements WebhookIngress {
 
   async #publishEndpoint(config: Config) {
     const { ingress } = config;
-    const hostname = ingress?.endpoints?.webhooks?.hostname;
+    const provider = ingress?.provider;
+    const hostname = provider && ingress.endpoints?.webhooks?.hostname;
     try {
       await this.#listener.configure(webhookListen(config));
       await this.#listener.keepListening(Boolean(hostname));
@@ -180,7 +176,7 @@ export class Webhooks implements WebhookIngress {
       if (hostname)
         this.#publish({
           state: 'failed',
-          provider: ingress.provider,
+          provider,
           reasonCode: 'listen_in_use',
           reason: systemMessages(config.locale).ingress.occupied,
         });
@@ -268,19 +264,22 @@ export class Webhooks implements WebhookIngress {
 
   async inspect(snapshot: WorkspaceConfig) {
     const { config } = snapshot;
-    const provider =
-      config.ingress &&
-      this.#deps.registry.ingressProvider(config.ingress.provider, config);
+    const { ingress } = config;
+    const provider = ingress?.provider
+      ? this.#deps.registry.ingressProvider(ingress.provider, config)
+      : undefined;
     const context =
-      config.ingress &&
-      (await this.#makeContext(config.ingress, this.#stop.signal));
+      ingress && (await this.#makeContext(ingress, this.#stop.signal));
     this.publications.inspect(context, provider, config.locale);
-    if (config.ingress?.endpoints?.webhooks?.hostname)
-      this.#publish({
-        state: 'checking',
-        provider: config.ingress.provider,
-        reason: 'The public webhook probe runs in the active gateway.',
-      });
+    this.#publish(
+      ingress?.provider && ingress.endpoints?.webhooks?.hostname
+        ? {
+            state: 'checking',
+            provider: ingress.provider,
+            reason: 'The public webhook probe runs in the active gateway.',
+          }
+        : unavailable,
+    );
   }
 
   async ingressChecks(): Promise<readonly CheckItem[]> {
@@ -294,7 +293,11 @@ export class Webhooks implements WebhookIngress {
 
   async #probe(caller?: AbortSignal): Promise<WebhookStatus> {
     const settings = this.#snapshot?.config.ingress;
-    if (this.#stop.signal.aborted || !settings?.endpoints?.webhooks?.hostname)
+    if (
+      this.#stop.signal.aborted ||
+      !settings?.provider ||
+      !settings.endpoints?.webhooks?.hostname
+    )
       return this.status();
     if (this.#status.reasonCode === 'listen_in_use') return this.status();
     const route = this.publications

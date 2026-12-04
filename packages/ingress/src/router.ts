@@ -109,7 +109,6 @@ export class Route {
   readonly #token = randomBytes(24).toString('base64url');
   readonly #session = randomBytes(32).toString('base64url');
   readonly target: PublicationRequest;
-  readonly identityHeader?: string;
   readonly #verify: (
     req: IncomingMessage,
   ) => Promise<IngressIdentity | undefined>;
@@ -118,11 +117,9 @@ export class Route {
   constructor(
     target: PublicationRequest,
     verify: (req: IncomingMessage) => Promise<IngressIdentity | undefined>,
-    identityHeader?: string,
   ) {
     this.target = target;
     this.#verify = verify;
-    this.identityHeader = identityHeader;
   }
 
   get closed() {
@@ -291,7 +288,6 @@ export class OriginRouter {
     const preview =
       target.audience === 'link' || target.name.startsWith('preview.');
     const forwarded = headers(req.headers, false, preview);
-    if (route.identityHeader) delete forwarded[route.identityHeader];
     forwarded['x-forwarded-for'] = req.socket.remoteAddress;
     forwarded['x-forwarded-host'] = req.headers.host;
     forwarded['x-forwarded-proto'] = 'https';

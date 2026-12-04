@@ -459,13 +459,12 @@ Route names use 1–32 lowercase letters, digits, or hyphens, start with a lette
 
 ## Ingress
 
-The gateway publishes loopback services through one ingress provider per
-workspace. Use `/ingress` in an owner chat to view the publications and
-the webhook probe. Use `/ingress setup` to select and configure a provider.
-Use `/ingress check` to re-ensure the endpoints and rerun the public probe.
-Changing the provider closes its publications before the new provider starts.
+The gateway uses Cloudflare Tunnel to publish loopback services. Use `/ingress`
+in an owner chat to view the publications and the webhook probe. Use
+`/ingress setup` to configure Cloudflare and `/ingress check` to re-ensure the
+endpoints and rerun the public probe.
 
-Set `ingress.provider` to `cloudflare` or `reverse-proxy`. The loopback
+Set `ingress.provider` to `cloudflare` to enable publication. The loopback
 origin router defaults to `127.0.0.1:8788`. Set `ingress.listen` to
 change it. Set each publication's hostname under `ingress.endpoints`.
 
@@ -498,9 +497,8 @@ Cloudflare named previews. An empty allow list, a missing owner on a
 restricted endpoint, or an audience the provider cannot enforce prevents
 publication. The status includes the reason.
 
-[Cloudflare setup and configuration](plugins/tunnel-cloudflare/README.md)
-and [reverse-proxy setup and nginx example](plugins/ingress-reverse-proxy/README.md)
-show the provider settings. Use `/previews` to list active previews and
+See [Cloudflare setup and configuration](plugins/tunnel-cloudflare/README.md)
+for the provider settings. Use `/previews` to list active previews and
 `/preview close <id>` to close one.
 
 The webhook listener defaults to `127.0.0.1:8789` and is configurable
@@ -512,8 +510,10 @@ a successful probe. `/status`, `doctor`, and the admin overview show
 ingress health.
 
 On first load, legacy webhook, named-preview, web console access, and
-handoff settings migrate into `ingress`. Set
-`ingress.endpoints.web.hostname` to publish a migrated web console.
+handoff settings migrate into `ingress`. Migration keeps legacy manual webhook
+hostnames. If the workspace has no Cloudflare settings, ingress stays
+unconfigured. Set `ingress.endpoints.web.hostname` to publish a migrated web
+console.
 
 ## Self-update
 
@@ -547,18 +547,17 @@ When the startup notice says the bootloader changed, re-run the installer with y
 
 ## Plugins
 
-| Plugin                                                           | Purpose                                                                                      |
-| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [Telegram](plugins/platform-telegram/README.md)                  | Telegram bots via long polling.                                                              |
-| [Teams Personal](plugins/platform-teams-personal/README.md)      | Teams Free chat and media with reactions, typing, presence, and device-code login.           |
-| [LINE](plugins/platform-line/README.md)                          | LINE Messaging API via signed webhooks and metered push.                                     |
-| [Codex](plugins/agent-codex/README.md)                           | Agent connector for Codex App Server.                                                        |
-| [Claude Agent SDK](plugins/agent-claude-sdk/README.md)           | Agent connector for Claude through its bundled CLI.                                          |
-| [Bitwarden](plugins/bitwarden/README.md)                         | Vault-backed sign-in on configured HTTPS sites in the persistent browser.                    |
-| [Local sandbox](plugins/exec-local-sandbox/README.md)            | Linux command and file tools isolated per chat.                                              |
-| [Cloudflare ingress](plugins/tunnel-cloudflare/README.md)        | Workspace endpoints on Cloudflare Tunnel and time-limited previews.                          |
-| [Reverse proxy ingress](plugins/ingress-reverse-proxy/README.md) | Workspace endpoints behind nginx or Caddy on the gateway host.                               |
-| [Admin web UI](plugins/web/README.md)                            | Read-only overview, chat timelines, redacted tool details, traces, approvals, and schedules. |
+| Plugin                                                      | Purpose                                                                                      |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [Telegram](plugins/platform-telegram/README.md)             | Telegram bots via long polling.                                                              |
+| [Teams Personal](plugins/platform-teams-personal/README.md) | Teams Free chat and media with reactions, typing, presence, and device-code login.           |
+| [LINE](plugins/platform-line/README.md)                     | LINE Messaging API via signed webhooks and metered push.                                     |
+| [Codex](plugins/agent-codex/README.md)                      | Agent connector for Codex App Server.                                                        |
+| [Claude Agent SDK](plugins/agent-claude-sdk/README.md)      | Agent connector for Claude through its bundled CLI.                                          |
+| [Bitwarden](plugins/bitwarden/README.md)                    | Vault-backed sign-in on configured HTTPS sites in the persistent browser.                    |
+| [Local sandbox](plugins/exec-local-sandbox/README.md)       | Linux command and file tools isolated per chat.                                              |
+| [Cloudflare ingress](plugins/tunnel-cloudflare/README.md)   | Workspace endpoints on Cloudflare Tunnel and time-limited previews.                          |
+| [Admin web UI](plugins/web/README.md)                       | Read-only overview, chat timelines, redacted tool details, traces, approvals, and schedules. |
 
 ## Operations
 

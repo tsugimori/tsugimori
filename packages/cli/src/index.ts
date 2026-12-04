@@ -28,7 +28,6 @@ import {
 import { plainSetupText, SetupError } from '@tsugimori/core';
 import sandbox from '@tsugimori/exec-local-sandbox';
 import handoffSelkies from '@tsugimori/handoff-selkies';
-import reverseProxy from '@tsugimori/ingress-reverse-proxy';
 import line from '@tsugimori/platform-line';
 import teamsPersonal from '@tsugimori/platform-teams-personal';
 import telegram from '@tsugimori/platform-telegram';
@@ -73,7 +72,6 @@ export function defaultRegistry() {
     claude,
     sandbox,
     cloudflare(),
-    reverseProxy(),
     bitwarden,
     browserChromium(),
     handoffSelkies(),

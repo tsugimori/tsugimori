@@ -426,7 +426,7 @@ export class Runtime {
       }
     };
     const instanceSecrets = await Promise.all([
-      config.ingress
+      config.ingress?.provider
         ? readSecrets('ingress', config.ingress.provider)
         : undefined,
       ...Object.keys(config.plugins ?? {}).map((id) =>

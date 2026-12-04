@@ -40,8 +40,7 @@ export interface IngressConfig {
   endpoints?: Record<string, IngressEndpointConfig>;
   listen?: string;
   owner?: IngressOwner;
-  provider: string;
-  'reverse-proxy'?: { restricted?: { identityHeader: string } };
+  provider?: string;
   webhookListen?: string;
 }
 

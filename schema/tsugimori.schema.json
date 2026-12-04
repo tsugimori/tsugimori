@@ -496,10 +496,9 @@
     "ingress": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["provider"],
       "properties": {
         "provider": {
-          "enum": ["cloudflare", "reverse-proxy"]
+          "const": "cloudflare"
         },
         "listen": {
           "type": "string",
@@ -631,23 +630,6 @@
             "tokenEnv": {
               "type": "string",
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-            }
-          }
-        },
-        "reverse-proxy": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "restricted": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["identityHeader"],
-              "properties": {
-                "identityHeader": {
-                  "type": "string",
-                  "pattern": "^[!#$%&\\x27*+.^_`|~0-9A-Za-z-]+$"
-                }
-              }
             }
           }
         }

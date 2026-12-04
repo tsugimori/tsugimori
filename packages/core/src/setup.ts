@@ -270,7 +270,8 @@ export class GuidedSetup {
       requiresWebhook &&
       mode === 'add' &&
       kind === 'line' &&
-      !config.ingress?.endpoints?.webhooks?.hostname &&
+      config.ingress?.provider &&
+      !config.ingress.endpoints?.webhooks?.hostname &&
       !io.delegated
     ) {
       const signal = io.cancelSignal
@@ -287,7 +288,8 @@ export class GuidedSetup {
         throw new SetupError(webhookMessage.invalidUrl);
       const initial = await loadConfig(workspace, registry);
       const settings = initial.config.ingress;
-      if (!settings || !webhooks) throw new SetupError(webhookMessage.use);
+      if (!settings?.provider || !webhooks)
+        throw new SetupError(webhookMessage.use);
       const candidate: IngressConfig = {
         ...settings,
         endpoints: {

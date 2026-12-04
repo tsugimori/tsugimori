@@ -2,6 +2,7 @@ import type {
   MediaHost,
   OutboundMessage,
   PlatformFactory,
+  PluginDefinition,
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
@@ -24,7 +25,6 @@ import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import reverseProxy from '../../../plugins/ingress-reverse-proxy/src/index.ts';
 import { Gateway, PluginRegistry } from '../src/index.ts';
 import { probePath, WebhookListener } from '../src/webhook-listener.ts';
 import { Webhooks } from '../src/webhooks.ts';
@@ -41,18 +41,35 @@ async function freeAddress() {
 }
 
 const publicUrl = 'https://hooks.example.com';
-function ingressConfig(
-  listen: string,
-  webhookListen: string,
-  configured = true,
-) {
+const fixtureIngress: PluginDefinition = {
+  name: 'fixture-ingress',
+  ingressProviders: [
+    {
+      id: 'cloudflare',
+      audiences: () => ['public'],
+      async start() {},
+      async stop() {},
+      async checks() {
+        return [];
+      },
+      async ensure({ hostname }) {
+        assert.ok(hostname);
+        return { url: 'https://' + hostname };
+      },
+      async remove() {},
+      setupSteps: [
+        { id: 'test', title: 'Configure ingress', asks: [], run() {} },
+      ],
+    },
+  ],
+};
+
+function ingressConfig(listen: string, webhookListen: string) {
   return {
-    provider: 'reverse-proxy',
+    provider: 'cloudflare',
     listen,
     webhookListen,
-    ...(configured && {
-      endpoints: { webhooks: { hostname: new URL(publicUrl).hostname } },
-    }),
+    endpoints: { webhooks: { hostname: new URL(publicUrl).hostname } },
   };
 }
 
@@ -133,7 +150,7 @@ test('webhook listener starts lazily, routes exact paths, and closes when idle',
 
 test('ingress probes require the pending nonce, classify failures, and release the listener', async (t) => {
   const listen = await freeAddress();
-  const registry = new PluginRegistry([reverseProxy()]);
+  const registry = new PluginRegistry([fixtureIngress]);
   let response: typeof fetch = async () => new Response('other body');
   let timeout = new AbortController().signal;
   const logs: string[] = [];
@@ -236,13 +253,41 @@ async function workspaceWith(t: TestContext, config: object) {
   return workspace;
 }
 
+test('gateway starts with a migrated manual webhook and reports ingress as unconfigured', async (t) => {
+  const listen = await freeAddress();
+  const workspace = await workspaceWith(t, {
+    ingress: { listen },
+    webhooks: { provider: 'manual', listen, publicBaseUrl: publicUrl },
+  });
+  const store = new SqliteStore(':memory:');
+  const gateway = new Gateway({
+    registry: new PluginRegistry([fixtureIngress]),
+    store,
+    workspace,
+    log: () => {},
+    setup: { fetch: async () => assert.fail('Unexpected webhook probe') },
+  });
+  t.after(async () => {
+    await gateway.stop();
+    store.close();
+  });
+  await gateway.start();
+  const { publications, probe } = gateway.admin.overview(Date.now()).ingress;
+  assert.equal(probe.state, 'unconfigured');
+  assert.equal(
+    publications.find(({ name }) => name === 'webhooks')?.state,
+    'unconfigured',
+  );
+  await assert.rejects(fetch('http://' + listen + probePath + 'unconfigured'));
+});
+
 test('owner ingress setup and LINE prompt require a successful public probe', async (t) => {
   const listen = await freeAddress();
   const router = await freeAddress();
   const workspace = await workspaceWith(t, {
     locale: 'zh-TW',
     owner: { chat: 'owner' },
-    ingress: ingressConfig(router, listen, false),
+    ingress: { listen: router, webhookListen: listen },
     platforms: [{ id: 'chat', kind: 'chat' }],
   });
   const store = new SqliteStore(':memory:');
@@ -263,7 +308,7 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
   });
   makeLine.requires = ['webhook'];
   const registry = new PluginRegistry([
-    reverseProxy(),
+    fixtureIngress,
     {
       name: 'chat',
       adapters: {
@@ -323,7 +368,7 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
       text,
       replyTo: replyTo ? { id: replyTo } : undefined,
     });
-  await receive('/ingress setup reverse-proxy', undefined, 'other');
+  await receive('/ingress setup cloudflare', undefined, 'other');
   assert.equal(sent.length, 0);
   await receive('/webhook');
   assert.equal(sent.length, 0);
@@ -332,7 +377,7 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
     sent
       .at(-1)
       ?.buttons?.flat()
-      .some(({ label }) => label === 'Reverse proxy'),
+      .some(({ label }) => label === 'Cloudflare Tunnel'),
   );
   const find = async (predicate: (value: (typeof sent)[number]) => boolean) => {
     const signal = AbortSignal.timeout(3000);
@@ -342,13 +387,7 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
       await delay(5, undefined, { signal });
     }
   };
-  await receive('/ingress setup reverse-proxy');
-  const authentication = await find(({ text }) =>
-    text.includes('authenticate requests'),
-  );
-  await receive('no', authentication.id);
-  const confirm = await find(({ text }) => text.includes('preserves Host'));
-  await receive('yes', confirm.id);
+  await receive('/ingress setup cloudflare');
   await find(({ text }) => text.includes('入口服務已設定'));
   const key = JSON.stringify(['add', 'platform', 'new-line']);
   const setup = async () => {
@@ -419,7 +458,7 @@ test('webhook ingress keeps descendant routes scoped to their registered prefix'
 test('hosted media enforces TTL, byte and file caps across restarts', async (t) => {
   const listen = await freeAddress();
   const router = await freeAddress();
-  const registry = new PluginRegistry([reverseProxy()]);
+  const registry = new PluginRegistry([fixtureIngress]);
   const workspace = await workspaceWith(t, {
     ingress: ingressConfig(router, listen),
   });
@@ -599,7 +638,7 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   make.requires = ['media-host'];
   const plain: PlatformFactory = (...args) => make(...args);
   const registry = new PluginRegistry([
-    reverseProxy(),
+    fixtureIngress,
     { name: 'fixture', adapters: { line: make, example: make, plain } },
   ]);
   assert.equal(registry.requiresWebhook('example'), true);

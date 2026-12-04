@@ -320,15 +320,16 @@ export function listenerConflicts(config: Config): CheckReport[] {
   }
 
   if (config.web?.enabled !== false) add('web.listen', config.web?.listen);
-  if (config.ingress)
+  if (config.ingress?.provider) {
     add('ingress.listen', config.ingress.listen ?? defaultIngressListen);
-  if (
-    config.ingress?.endpoints?.webhooks?.hostname ||
-    config.platforms.some(
-      (entry) => entry.kind === 'line' && entry.enabled !== false,
+    if (
+      config.ingress.endpoints?.webhooks?.hostname ||
+      config.platforms.some(
+        (entry) => entry.kind === 'line' && entry.enabled !== false,
+      )
     )
-  )
-    add('ingress.webhookListen', webhookListen(config));
+      add('ingress.webhookListen', webhookListen(config));
+  }
 
   return [...listeners]
     .filter(

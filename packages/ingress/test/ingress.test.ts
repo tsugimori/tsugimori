@@ -13,7 +13,6 @@ import { Socket } from 'node:net';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
-import { reverseProxyProvider } from '../../../plugins/ingress-reverse-proxy/src/index.ts';
 import { Publications } from '../src/index.ts';
 
 async function listen(t: TestContext, server = createServer()) {
@@ -346,74 +345,4 @@ test('provider switch closes publications before starting the new provider', asy
     'start',
     'ensure webhooks',
   ]);
-});
-
-test('reverse proxy publishes restricted endpoints only with a configured identity header', async (t) => {
-  const port = await listen(
-    t,
-    createServer((req, res) => {
-      res.end(JSON.stringify({ email: req.headers['x-auth-request-email'] }));
-    }),
-  );
-  const backend = reverseProxyProvider();
-  const f = await fixture(
-    t,
-    {
-      provider: 'reverse-proxy',
-      owner: { email: 'owner@example.test' },
-      endpoints: { web: { hostname: 'web.example.test' } },
-    },
-    backend,
-  );
-  assert.equal(
-    await f.service.publish({
-      name: 'web',
-      port,
-      audience: 'restricted',
-      signal: f.signal,
-    }),
-    undefined,
-  );
-  assert.equal(
-    f.service.status().find(({ name }) => name === 'web')?.reasonCode,
-    'audience_unsupported',
-  );
-  assert.match(
-    f.service.status().find(({ name }) => name === 'preview')?.reason ?? '',
-    /hostname pattern/,
-  );
-  const headers = {
-    host: 'web.example.test',
-    'x-auth-request-email': 'owner@example.test',
-  };
-  const url = `http://127.0.0.1:${f.router}`;
-  assert.equal((await fetchOrigin(url, { headers })).status, 404);
-  await f.service.configure(
-    {
-      ...f.ctx,
-      config: {
-        ...f.ctx.config,
-        'reverse-proxy': {
-          restricted: { identityHeader: 'X-Auth-Request-Email' },
-        },
-      },
-    },
-    backend,
-    'en',
-  );
-  assert.equal(
-    (
-      await fetchOrigin(url, {
-        headers: { ...headers, 'x-auth-request-email': 'other@example.test' },
-      })
-    ).status,
-    403,
-  );
-  assert.equal(
-    (await fetchOrigin(url, { headers: { host: headers.host } })).status,
-    403,
-  );
-  const allowed = await fetchOrigin(url, { headers });
-  assert.equal(allowed.status, 200);
-  assert.deepEqual(await allowed.json(), {});
 });

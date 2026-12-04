@@ -108,7 +108,7 @@ const messages = {
       unreachable: (error: string) =>
         `The gateway is unreachable from the public URL: ${error}`,
       wrongTarget: (status: number) =>
-        `The public URL responded, but it did not reach this tsugimori gateway (HTTP ${status}). Check the tunnel or reverse proxy route.`,
+        `The public URL returned an unexpected response (HTTP ${status}). Check the tunnel route to this tsugimori gateway.`,
       suffix: ' (needs webhook)',
       blocked: (kind: string, state: string) =>
         `${kind} needs a publicly reachable webhook. Webhook is currently ${state}. Use /ingress setup or /ingress check.`,
@@ -480,7 +480,7 @@ const messages = {
       missingProvider: (id: string) => `無法使用 Webhook 入口服務 ${id}。`,
       unreachable: (error: string) => `從公開網址連不到 gateway：${error}`,
       wrongTarget: (status: number) =>
-        `公開網址有回應，但不是這個 tsugimori（HTTP ${status}）。請檢查 tunnel 或反向代理的路由`,
+        `公開網址傳回非預期的回應（HTTP ${status}）。請檢查 tunnel 通往這個 tsugimori 的路由。`,
       suffix: '（需先設定 webhook）',
       blocked: (kind: string, state: string) =>
         `${kind} 需要可以從外部連進來的 webhook，目前 webhook ${state}。請使用 /ingress setup 或 /ingress check。`,

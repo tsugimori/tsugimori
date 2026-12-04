@@ -75,7 +75,6 @@ test('validates ingress loopback addresses, hostnames and allow entries', () => 
   const config = parseConfig(
     JSON.stringify({
       ingress: {
-        provider: 'reverse-proxy',
         webhookListen: '[::1]:8989',
         endpoints: {
           web: {
@@ -97,7 +96,6 @@ test('validates ingress loopback addresses, hostnames and allow entries', () => 
         parseConfig(
           JSON.stringify({
             ingress: {
-              provider: 'reverse-proxy',
               endpoints: { web: { allow } },
             },
           }),
@@ -310,7 +308,6 @@ test('moves the legacy control URL to ingress and enables the Selkies plugin exa
     pluginConfigSchemas: new Map([
       ['browser-chromium', true],
       ['handoff-selkies', true],
-      ['ingress-reverse-proxy', true],
     ]),
   };
   const controlUrl = 'https://control.example.test';
@@ -337,9 +334,9 @@ test('moves the legacy control URL to ingress and enables the Selkies plugin exa
       config.ingress?.endpoints?.['handoff.control']?.hostname,
       'control.example.test',
     );
+    assert.equal(config.ingress?.provider, undefined);
     assert.deepEqual(JSON.parse(migrated).plugins, {
       'browser-chromium': browser,
-      'ingress-reverse-proxy': { enabled: true },
       'handoff-selkies': {
         ...existing,
         display: browser.display,
@@ -435,6 +432,7 @@ test('migrates manual ingress and consolidates the Cloudflare credential files',
   await writeFile(
     path,
     JSON.stringify({
+      preview: { maxTtlMinutes: 12 },
       webhooks: {
         provider: 'manual',
         listen: '[::1]:9789',
@@ -456,20 +454,14 @@ test('migrates manual ingress and consolidates the Cloudflare credential files',
     TOKEN: 'fake-preview',
     OTHER: 'fake-other',
   });
-  const kinds = {
-    ...noPluginKinds,
-    pluginConfigSchemas: new Map([['ingress-reverse-proxy', true]]),
-  };
-  const { config, warnings } = await loadConfig(workspace, kinds);
+  const { config, warnings } = await loadConfig(workspace, noPluginKinds);
   assert.deepEqual(config.ingress, {
-    provider: 'reverse-proxy',
     webhookListen: '[::1]:9789',
     owner: {},
     endpoints: { webhooks: { hostname: 'hooks.example.test' } },
   });
-  assert.deepEqual(config.plugins?.['ingress-reverse-proxy'], {
-    enabled: true,
-  });
+  assert.deepEqual(config.plugins, {});
+  assert.match(warnings?.join(' ') ?? '', /No ingress provider is configured/);
   assert.match(warnings?.join(' ') ?? '', /Kept the webhook credential/);
   assert.doesNotMatch(warnings?.join(' ') ?? '', /fake-/);
   const store = namedCredentialStore(workspace, 'ingress', 'cloudflare');
@@ -485,6 +477,36 @@ test('migrates manual ingress and consolidates the Cloudflare credential files',
       ),
       { code: 'ENOENT' },
     );
-  assert.deepEqual((await loadConfig(workspace, kinds)).warnings, []);
+  const reloaded = await loadConfig(workspace, noPluginKinds);
+  assert.deepEqual(reloaded.config.ingress, config.ingress);
+  assert.deepEqual(reloaded.warnings, []);
   assert.equal((await store.readVersion())?.version, migrated?.version);
+});
+
+test('selects Cloudflare for each legacy Cloudflare source', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-ingress-legacy-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const path = join(workspace, 'tsugimori.json');
+  const manual = {
+    provider: 'manual',
+    publicBaseUrl: 'https://hooks.example.test',
+  };
+  for (const legacy of [
+    { webhooks: { provider: 'cloudflare' } },
+    {
+      webhooks: manual,
+      preview: { named: { domain: 'preview.example.test' } },
+    },
+    { webhooks: manual, web: { accessTeam: 'test-team' } },
+  ]) {
+    await writeFile(path, JSON.stringify(legacy));
+    const { config, warnings } = await loadConfig(workspace, noPluginKinds);
+    assert.equal(config.ingress?.provider, 'cloudflare');
+    assert.deepEqual(warnings, []);
+    if (legacy.webhooks === manual)
+      assert.equal(
+        config.ingress?.endpoints?.webhooks?.hostname,
+        'hooks.example.test',
+      );
+  }
 });

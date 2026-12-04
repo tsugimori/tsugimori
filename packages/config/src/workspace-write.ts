@@ -214,18 +214,11 @@ function migrate(
   });
   const provider =
     existing.provider ??
-    (legacyHooks.provider === 'cloudflare'
+    (legacyHooks.provider === 'cloudflare' || named || webAccess.accessTeam
       ? 'cloudflare'
-      : webhooks
-        ? 'reverse-proxy'
-        : named || rest.preview || webAccess.accessTeam
-          ? 'cloudflare'
-          : 'reverse-proxy');
-  if (
-    provider === 'reverse-proxy' &&
-    !Object.hasOwn(entries, 'ingress-reverse-proxy')
-  )
-    entries['ingress-reverse-proxy'] = { enabled: true };
+      : undefined);
+  if (legacyHooks.provider === 'manual' && provider === undefined)
+    warn('No ingress provider is configured for the migrated manual webhooks.');
   rest.ingress = populated({
     ...existing,
     provider,

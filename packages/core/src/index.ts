@@ -3795,12 +3795,7 @@ export class Gateway {
             w.providers,
             providers.map((id) => ({
               value: 'setup ' + id,
-              label:
-                id === 'cloudflare'
-                  ? 'Cloudflare Tunnel'
-                  : id === 'reverse-proxy'
-                    ? 'Reverse proxy'
-                    : id,
+              label: id === 'cloudflare' ? 'Cloudflare Tunnel' : id,
             })),
           );
         } else if (args.startsWith('setup ')) {
