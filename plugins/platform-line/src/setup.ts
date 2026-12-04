@@ -288,7 +288,6 @@ export const lineSetup: SetupStep[] = [
         throw new SetupError(m.rejectedToken);
       }
       const name = bot.displayName.replace(/[\r\n\u2028\u2029]+/gu, ' ');
-      ctx.reportAccount({ signedIn: name });
       if (!ctx.delegated) {
         const answer = await ctx.prompt({
           choices: yesNoChoices,

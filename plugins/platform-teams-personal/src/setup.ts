@@ -94,11 +94,6 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
         typeof entry.options?.accountMri === 'string'
           ? entry.options.accountMri
           : undefined;
-      const account = `${signedIn.displayName} (${signedIn.account})`;
-      ctx.reportAccount({
-        current: existing === signedIn.account ? account : existing,
-        signedIn: account,
-      });
       if (!delegated) {
         const identity = `${signedIn.displayName} (${setupCode(signedIn.account)})`;
         const answer = await ctx.prompt({

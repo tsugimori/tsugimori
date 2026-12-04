@@ -1418,6 +1418,8 @@ export interface TaskToolContext extends PluginRuntimeContext, ServiceContext {
   ): ((update: Partial<BrowserEgressAudit>) => void) | undefined;
   deferredTool?: string;
   getService: ServiceLookup;
+  /** Whether the user holds an operator system grant item, such as `browser`. */
+  hasSystemGrant(principal: PrincipalRef, item: string): boolean;
   isOwner(principal: PrincipalRef): boolean;
   locale: 'en' | 'zh-TW';
   log(entry: {

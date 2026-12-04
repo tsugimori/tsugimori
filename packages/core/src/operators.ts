@@ -18,7 +18,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import type { Command } from './chat-commands.ts';
+import type { Command, SystemItem } from './chat-commands.ts';
 import type { Logger } from './hooks.ts';
 
 import { commandScopes } from './chat-commands.ts';
@@ -33,9 +33,10 @@ type OperatorItem =
   | 'rules'
   | 'sandbox'
   | 'schedules';
-type Item = OperatorItem | '*' | `-${OperatorItem}`;
+type AnyItem = OperatorItem | SystemItem;
+type Item = AnyItem | '*' | `-${AnyItem}`;
 export type OperatorTarget = { chat: true } | { user: string };
-type Grant = OperatorTarget & { id?: string; items: Item[] };
+type Grant = OperatorTarget & { id?: string; items: Item[]; system?: true };
 type ListedGrant = { items: Item[]; userId?: string };
 type Scope = ChatRef | undefined;
 
@@ -54,24 +55,46 @@ const items = new Set<OperatorItem>([
   'schedules',
 ]);
 
+// System items are adapter-wide and never overlap chat items or their wildcard.
+const systemItems = new Set<SystemItem>([
+  'update',
+  'update.auto',
+  'allowlist',
+  'sticker',
+  'ingress',
+  'workspace',
+  'browser',
+  'setup',
+]);
+
 function isItem(value: string): value is OperatorItem {
   return items.has(value as OperatorItem);
 }
 
-export function isOperatorItem(value: string) {
-  return value === '*' || isItem(value);
+function isSystemItem(value: string): value is SystemItem {
+  return systemItems.has(value as SystemItem);
 }
 
-export function parseOperatorItems(values: readonly unknown[]): Item[] {
+const validItem = (system: boolean) => (system ? isSystemItem : isItem);
+
+export function isOperatorItem(value: string, system = false) {
+  return value === '*' || validItem(system)(value);
+}
+
+export function parseOperatorItems(
+  values: readonly unknown[],
+  system = false,
+): Item[] {
   if (!values.length) throw new Error('Missing grant items');
+  const valid = validItem(system);
   const wildcard = values.includes('*');
   return [
     ...new Set(
       values.map((value): Item => {
         if (value === '*') return value;
         if (typeof value === 'string') {
-          if (isItem(value)) return value;
-          if (wildcard && value.startsWith('-') && isItem(value.slice(1)))
+          if (valid(value)) return value;
+          if (wildcard && value.startsWith('-') && valid(value.slice(1)))
             return value as Item;
         }
         throw new Error('Invalid grant item');
@@ -80,7 +103,7 @@ export function parseOperatorItems(values: readonly unknown[]): Item[] {
   ];
 }
 
-function allows(values: readonly Item[], item: OperatorItem) {
+function allows(values: readonly Item[], item: AnyItem) {
   return (
     values.includes(item) ||
     (values.includes('*') && !values.includes(`-${item}`))
@@ -90,7 +113,13 @@ function allows(values: readonly Item[], item: OperatorItem) {
 export function operatorGrantItems(
   target: OperatorTarget,
   values: readonly Item[] = [],
+  system = false,
 ) {
+  if (system) {
+    // Every system item reaches adapter-wide or gateway-wide functions.
+    const expanded = [...systemItems].filter((item) => allows(values, item));
+    return { expanded, guarded: expanded };
+  }
   const expanded = [...items].filter((item) => allows(values, item));
   const guarded = expanded.filter((item) =>
     item === 'approvals' ||
@@ -155,11 +184,19 @@ export function parsePermissions(
     if (
       !value ||
       typeof value !== 'object' ||
-      Object.keys(value).length !== ('id' in value ? 3 : 2) ||
+      Object.keys(value).length !==
+        2 + Number('id' in value) + Number('system' in value) ||
       !('items' in value) ||
       !Array.isArray(value.items)
     )
       throw new Error('Invalid grant');
+    let system = false;
+    if ('system' in value) {
+      // System grants live only in the workspace file and name one user.
+      if (value.system !== true || scope || !('user' in value))
+        throw new Error('Invalid system grant');
+      system = true;
+    }
     let id: string | undefined;
     if ('id' in value) {
       if (
@@ -171,8 +208,12 @@ export function parsePermissions(
       id = value.id;
       ids.add(id);
     }
-    const parsed = parseOperatorItems(value.items);
-    const grant = { ...(id && { id }), items: parsed };
+    const parsed = parseOperatorItems(value.items, system);
+    const grant = {
+      ...(id && { id }),
+      items: parsed,
+      ...(system && { system: true as const }),
+    };
     if ('chat' in value && value.chat === true && scope)
       return { chat: true, ...grant };
     if ('user' in value && typeof value.user === 'string') {
@@ -298,11 +339,21 @@ export class Operators {
     return this.grant(chat, userId, item) !== undefined;
   }
 
-  *#matchingGrants(chat: ChatRef, userId: string) {
+  /** Checks an adapter-wide system item; chat items never match here. */
+  hasSystem(adapterId: string, userId: string, item: string) {
+    return (
+      isSystemItem(item) && this.has({ adapterId, chatId: '' }, userId, item)
+    );
+  }
+
+  *#matchingGrants(chat: ChatRef, userId: string, system = false) {
     if (!this.eligible(chat, userId)) return;
-    for (const scope of [chat, undefined]) {
+    for (const scope of system ? [undefined] : [chat, undefined]) {
       for (const grant of this.list(scope)) {
-        if ('chat' in grant || grant.user === userKey(chat.adapterId, userId))
+        if (
+          Boolean(grant.system) === system &&
+          ('chat' in grant || grant.user === userKey(chat.adapterId, userId))
+        )
           yield { grant, scope };
       }
     }
@@ -315,14 +366,16 @@ export class Operators {
     );
   }
 
+  /** Returns the grant identity when the user holds a chat or system item. */
   grant(chat: ChatRef, userId: string, item: string, requiredId?: string) {
-    if (!isItem(item)) return;
-    for (const { grant, scope } of this.#matchingGrants(chat, userId)) {
+    const system = isSystemItem(item);
+    if (!system && !isItem(item)) return;
+    for (const { grant, scope } of this.#matchingGrants(chat, userId, system)) {
       if (!allows(grant.items, item)) continue;
       const identity = createHash('sha256')
         .update(
           JSON.stringify([
-            scope ? [scope.adapterId, scope.chatId] : null,
+            scope ? [scope.adapterId, scope.chatId] : system ? 'system' : null,
             'chat' in grant ? true : this.userKey(chat.adapterId, userId),
             item,
           ]),
@@ -333,8 +386,9 @@ export class Operators {
   }
 
   forChat(chat: ChatRef) {
-    const list = (scope: Scope) =>
+    const list = (scope: Scope, system = false) =>
       this.list(scope).flatMap((grant): ListedGrant[] => {
+        if (Boolean(grant.system) !== system) return [];
         if ('chat' in grant) return [{ items: grant.items }];
         const user = parseUserKey(grant.user);
         return user?.adapterId === chat.adapterId
@@ -344,6 +398,7 @@ export class Operators {
     return {
       local: list(chat),
       global: list(undefined),
+      system: list(undefined, true),
     };
   }
 
@@ -409,7 +464,9 @@ export class Operators {
     add: boolean,
     authorized: () => boolean,
     beforeChange?: () => void,
+    system = false,
   ) {
+    const valid = validItem(system);
     const change = this.#changes.then(async () => {
       if (!authorized()) return;
       const grants = this.list(scope);
@@ -426,16 +483,21 @@ export class Operators {
             : 'user' in grant && grant.user === target.user;
         return (
           sameTarget &&
+          Boolean(grant.system) === system &&
           (!values ||
             values.some((value) =>
               value === '*'
                 ? grant.items.includes('*')
-                : isItem(value) && allows(grant.items, value),
+                : valid(value) && allows(grant.items, value),
             ))
         );
       };
       if (!add && !grants.some(matches)) return 'missing';
-      const added = values && { ...target, items: values };
+      const added = values && {
+        ...target,
+        ...(system && { system: true as const }),
+        items: values,
+      };
       const next =
         add && added
           ? [...grants, added]
@@ -445,12 +507,12 @@ export class Operators {
               const kept = grant.items.filter((item) => !values.includes(item));
               if (kept.includes('*')) {
                 for (const value of values) {
-                  if (isItem(value) && !kept.includes(`-${value}`))
+                  if (valid(value) && !kept.includes(`-${value}`))
                     kept.push(`-${value}`);
                 }
               } else {
-                return kept.some(isItem)
-                  ? [{ ...grant, items: kept.filter(isItem) }]
+                return kept.some(valid)
+                  ? [{ ...grant, items: kept.filter(valid) }]
                   : [];
               }
               return [{ ...grant, items: kept }];

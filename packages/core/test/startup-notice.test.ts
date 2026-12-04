@@ -516,7 +516,10 @@ test('only the owner can change auto updates and status shows the stored setting
   await command('1', '/update');
   assert.equal(f.sent.at(-1)?.text, '自動更新已關閉。每 5 分鐘檢查一次更新。');
   await command('2', '/update auto on', '55');
-  assert.equal(f.sent.at(-1)?.text, '只有擁有者可以管理更新。');
+  assert.equal(
+    f.sent.at(-1)?.text,
+    '只有擁有者或具備對應更新授權的代理操作者可以管理更新。',
+  );
   assert.equal(f.store.autoUpdateEnabled(), false);
   await command('3', '/update auto on');
   assert.equal(f.sent.at(-1)?.text, '自動更新已開啟。每 5 分鐘檢查一次更新。');

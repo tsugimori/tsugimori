@@ -1417,7 +1417,6 @@ test('setup hides credentials, validates the token, and confirms the bot', async
     runCheck: async () => assert.fail('Unexpected check'),
     runCommand: async () => assert.fail('Unexpected command'),
     recordCredential: () => assert.fail('Unexpected external credential'),
-    reportAccount: () => {},
     stageLogin: () => assert.fail('Unexpected login staging'),
     testTurn: async () => assert.fail('Unexpected test turn'),
     install: async () => assert.fail('Unexpected install'),

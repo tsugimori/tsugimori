@@ -492,6 +492,49 @@ test('/pair new is an owner DM command and its code works in any chat', async (t
   assert.match(origin.sent.at(-1)?.source ?? '', /`\/pair new`/);
 });
 
+test('/pair new from a setup operator sends the code to the owner DM', async (t) => {
+  const origin = fixturePlatform();
+  const target = fixturePlatform({ kind: 'trial' });
+  const { workspace } = await fixture(
+    t,
+    new PluginRegistry([origin.plugin, target.plugin]),
+    {
+      platforms: [
+        { id: adapterId, kind: 'chat' },
+        { id: 'target', kind: 'trial' },
+      ],
+    },
+  );
+  const operator = { ...group, userId: 'alice' };
+  const command = '/pair new target';
+  let before = origin.sent.length;
+  await origin.receive('ungranted', command, operator);
+  assert.equal(origin.sent.length, before);
+  await writeFile(
+    join(workspace, 'permissions.json'),
+    JSON.stringify({
+      grants: [{ user: `${adapterId}:alice`, system: true, items: ['setup'] }],
+    }),
+  );
+  await origin.receive('no-owner-dm', command, operator);
+  assert.equal(
+    origin.sent.at(-1)?.text,
+    'I couldn’t reach the owner’s direct message.',
+  );
+  await origin.receive('record-owner-dm', '/help', { chatId: 'owner-dm' });
+  before = origin.sent.length;
+  await origin.receive('operator', command, operator);
+  const [code, notice] = origin.sent.slice(before);
+  assert.equal(code?.chatId, 'owner-dm');
+  const pairing = codeLine.exec(code?.text ?? '')?.[1];
+  assert.ok(pairing);
+  assert.equal(notice?.chatId, group.chatId);
+  assert.doesNotMatch(notice?.text ?? '', new RegExp(pairing));
+  assert.match(notice?.text ?? '', /target/);
+  await target.receive('claim', `/pair ${pairing}`);
+  assert.equal(target.sent.at(-1)?.text, 'Owner paired.');
+});
+
 test('reloading a configured platform owner removes the pending pairing code', async (t) => {
   const origin = fixturePlatform();
   const target = fixturePlatform({ kind: 'trial' });
@@ -1556,7 +1599,8 @@ test(
       JSON.stringify({
         grants: ['alice', 'bob'].map((user) => ({
           user: `${adapterId}:${user}`,
-          items: ['/add', '/cancel'],
+          system: true,
+          items: ['setup'],
         })),
       }),
     );
@@ -1653,19 +1697,11 @@ test(
   },
 );
 
-test('delegated add stages the credential and ownership until the owner decides', async (t) => {
-  for (const outcome of [
-    'approve',
-    'decline',
-    'expire',
-    'cancel',
-    'bot-cancel',
-    'revoke',
-  ] as const) {
+test('delegated add saves staged credentials without owner approval or an owner change', async (t) => {
+  for (const outcome of ['complete', 'revoke'] as const) {
     await t.test(outcome, async (t) => {
       const origin = fixturePlatform({ inlineButtons: true });
       const secret = 'private-fixture-password';
-      let disposed = false;
       let activated = false;
       const target = fixturePlatform({
         kind: 'trial',
@@ -1682,7 +1718,6 @@ test('delegated add stages the credential and ownership until the owner decides'
               });
               assert.equal(token, secret);
               await ctx.show(`Verified token ${token}`);
-              ctx.reportAccount({ signedIn: `@trial ${token}` });
               ctx.writeCredential('TRIAL_TOKEN', token);
               ctx.writeConfig({
                 entry: { tokenEnv: 'TRIAL_TOKEN' },
@@ -1696,12 +1731,15 @@ test('delegated add stages the credential and ownership until the owner decides'
                     activated = false;
                   };
                 },
-                async dispose(saved) {
-                  assert.equal(saved, outcome === 'approve');
-                  disposed = true;
-                },
               });
             },
+          },
+          {
+            id: 'owner',
+            setsOwner: true,
+            title: 'Set trial owner',
+            asks: [{ text: 'Owner ID' }],
+            run: () => assert.fail('Delegated setup asked for an owner'),
           },
         ],
       });
@@ -1716,16 +1754,11 @@ test('delegated add stages the credential and ownership until the owner decides'
       await writeFile(
         grants,
         JSON.stringify({
-          grants: [{ user: 'chat:alice', items: ['/add', '/cancel'] }],
+          grants: [{ user: 'chat:alice', system: true, items: ['setup'] }],
         }),
       );
       await origin.receive('record-owner-dm', '/help', { chatId: 'owner-dm' });
-      if (outcome === 'expire') t.mock.timers.enable({ apis: ['setTimeout'] });
-
-      const operator = {
-        userId: 'alice',
-        ...(outcome === 'bot-cancel' && { botMessage: true }),
-      };
+      const operator = { userId: 'alice' };
       await origin.receive('add-trial', '/add platform trial --id trial', {
         ...group,
         ...operator,
@@ -1734,205 +1767,138 @@ test('delegated add stages the credential and ownership until the owner decides'
         origin.sent.find(({ text }) => text.includes('Enter trial token.')),
       );
       assert.equal(prompt.chatId, 'alice');
+      if (outcome === 'revoke') {
+        await writeFile(grants, '{"grants":[]}');
+        await until(() =>
+          store.getSetupRun(key)?.status === 'cancelled' ? true : undefined,
+        );
+        assert.equal(activated, false);
+        assert.equal(await credentials.read(), undefined);
+        assert.equal(await readFile(configFile, 'utf8'), before);
+        return;
+      }
       await origin.receive('operator-secret', secret, {
         ...operator,
         chatId: 'alice',
         replyTo: { id: prompt.messageId },
       });
-      const card = await until(() =>
-        origin.sent.find(({ text }) =>
-          text.includes('Approve saving setup for trial?'),
+      await until(() =>
+        store.getSetupRun(key)?.status === 'complete' ? true : undefined,
+      );
+      assert.ok(origin.sent.every(({ source }) => !source.includes(secret)));
+      assert.ok(
+        !origin.sent.some(
+          ({ text }) =>
+            text.includes('Approve saving setup') ||
+            text.startsWith('Got it — this needs'),
         ),
       );
-      assert.equal(card.chatId, 'owner-dm');
-      const pending = await until(() =>
-        origin.sent.find(({ text }) => text.startsWith('Got it — this needs')),
-      );
-      assert.equal(pending.chatId, group.chatId);
-      assert.equal(pending.threadId, group.threadId);
-      assert.equal(pending.replyTo, 'add-trial');
-      assert.equal(
-        pending.text,
-        "Got it — this needs a quick confirmation first. I've sent it on and it'll take effect once confirmed; I'll let you know.",
-      );
-      assert.match(card.text, /Verify trial token/);
-      assert.match(card.text, /Account: @trial/);
-      assert.match(card.text, /instance owner to user 99/);
-      assert.ok(origin.sent.every(({ source }) => !source.includes(secret)));
       const dm = { adapterId, chatId: 'alice' };
       assert.equal(store.getMessage(dm, 'operator-secret'), undefined);
       assert.ok(origin.removed.includes('operator-secret'));
-      assert.equal(activated, false);
-      assert.equal(disposed, false);
-      assert.equal(
-        JSON.stringify(store.getSetupRun(key)?.draft).includes(secret),
-        false,
-      );
+      assert.equal(activated, true);
+      assert.ok((await credentials.read())?.TRIAL_TOKEN === secret);
       await assert.rejects(readFile(envFile), { code: 'ENOENT' });
-      assert.equal(await credentials.read(), undefined);
-      assert.equal(await readFile(configFile, 'utf8'), before);
-      await origin.press(card, 'alice');
-      assert.equal(activated, false);
-
-      if (outcome === 'approve') await origin.press(card, ownerId);
-      if (outcome === 'decline') await origin.press(card, ownerId, 1);
-      if (outcome === 'expire') t.mock.timers.tick(10 * 60_000);
-      if (outcome === 'cancel' || outcome === 'bot-cancel')
-        await origin.receive('cancel-add', '/cancel', {
-          ...group,
-          ...operator,
-        });
-      if (outcome === 'revoke') {
-        await writeFile(grants, '{"grants":[]}');
-        await origin.press(card, ownerId);
-      }
-      await until(() => (disposed ? true : undefined));
-      if (outcome === 'decline' || outcome === 'expire') {
-        const text =
-          outcome === 'decline'
-            ? 'Not going ahead this time — feel free to adjust it and ask me again.'
-            : "No confirmation came, so I've cancelled it — just ask again if you still need it.";
-        const notice = await until(() =>
-          origin.sent.find((message) => message.text === text),
-        );
-        assert.equal(notice.chatId, group.chatId);
-        assert.equal(notice.threadId, group.threadId);
-      }
       const config = await loadSettings(workspace, registry);
-      if (outcome === 'approve') {
-        assert.equal(activated, true);
-        assert.ok((await credentials.read())?.TRIAL_TOKEN === secret);
-        await assert.rejects(readFile(envFile), { code: 'ENOENT' });
-        assert.equal(config.owner.trial, '99');
-        assert.equal(
-          config.platforms.find(({ id }) => id === 'trial')?.tokenEnv,
-          'TRIAL_TOKEN',
-        );
-        assert.equal(store.getSetupRun(key)?.status, 'complete');
-      } else {
-        await origin.press(card, ownerId);
-        assert.equal(activated, false);
-        await assert.rejects(readFile(envFile), { code: 'ENOENT' });
-        assert.equal(await credentials.read(), undefined);
-        assert.equal(await readFile(configFile, 'utf8'), before);
-        assert.equal(store.getSetupRun(key)?.status, 'cancelled');
-      }
+      assert.equal(config.owner.trial, undefined);
+      const code = await until(() =>
+        origin.sent.find(({ text }) => codeLine.test(text)),
+      );
+      assert.equal(code.chatId, 'owner-dm');
+      assert.ok(
+        !origin.sent.some(
+          ({ chatId, text }) => chatId === 'alice' && codeLine.test(text),
+        ),
+      );
+      assert.equal(
+        config.platforms.find(({ id }) => id === 'trial')?.tokenEnv,
+        'TRIAL_TOKEN',
+      );
     });
   }
 });
 
-test('delegated login needs owner approval before testing or activating an account', async (t) => {
-  for (const switched of [false, true]) {
-    await t.test(
-      switched
-        ? 'different account with typed approval'
-        : 'same account with buttons',
-      async (t) => {
-        const origin = fixturePlatform({ inlineButtons: !switched });
-        const old = 'old@example.com';
-        const candidate = switched ? 'new@example.com' : old;
-        const order: string[] = [];
-        const agent: AgentFactory = ({ id, options }) => ({
-          id,
-          implementation: 'Fixture agent',
-          kind: 'account-login',
-          loop: 'external',
-          async *run() {
-            assert.equal(options?.staged, true);
-            assert.deepEqual(order, ['sign-in']);
-            order.push('test');
-            yield { type: 'text.final', text: 'pong' };
-          },
-        });
-        const registry = new PluginRegistry([
-          origin.plugin,
-          {
-            name: 'account-login',
-            agents: { 'account-login': agent },
-            setupSteps: [
-              {
-                id: 'login',
-                title: 'Sign in',
-                supportsDelegatedLogin: true,
-                run(ctx) {
-                  order.push('sign-in');
-                  ctx.reportAccount({ current: old, signedIn: candidate });
-                  ctx.stageLogin({
-                    entry: { options: { staged: true } },
-                    async activate(authorize) {
-                      await authorize();
-                      assert.deepEqual(order, ['sign-in', 'test']);
-                      order.push('activate');
-                      return async () => {
-                        order.push('rollback');
-                      };
-                    },
-                  });
-                  ctx.writeConfig({
-                    entry: { options: { account: candidate } },
-                  });
-                },
+test('delegated login tests and activates an account without owner approval or an owner change', async (t) => {
+  const origin = fixturePlatform({ inlineButtons: true });
+  const old = 'old@example.com';
+  const candidate = 'new@example.com';
+  const order: string[] = [];
+  const agent: AgentFactory = ({ id, options }) => ({
+    id,
+    implementation: 'Fixture agent',
+    kind: 'account-login',
+    loop: 'external',
+    async *run() {
+      assert.equal(options?.staged, true);
+      assert.deepEqual(order, ['sign-in']);
+      order.push('test');
+      yield { type: 'text.final', text: 'pong' };
+    },
+  });
+  const registry = new PluginRegistry([
+    origin.plugin,
+    {
+      name: 'account-login',
+      agents: { 'account-login': agent },
+      setupSteps: [
+        {
+          id: 'login',
+          title: 'Sign in',
+          supportsDelegatedLogin: true,
+          run(ctx) {
+            order.push('sign-in');
+            ctx.stageLogin({
+              entry: { options: { staged: true } },
+              async activate(authorize) {
+                await authorize();
+                assert.deepEqual(order, ['sign-in', 'test']);
+                order.push('activate');
+                return async () => {
+                  order.push('rollback');
+                };
               },
-              {
-                id: 'test',
-                title: 'Test the candidate',
-                runOnLogin: true,
-                supportsDelegatedLogin: true,
-                run: (ctx) => ctx.testTurn(),
-              },
-            ],
+            });
+            ctx.writeConfig({
+              entry: { options: { account: candidate } },
+              ownerId: 'alice',
+            });
           },
-        ]);
-        const { store, workspace } = await fixture(t, registry, {
-          agents: [
-            { id: 'target', kind: 'account-login', options: { account: old } },
-          ],
-        });
-        const key = '["login","agent","target"]';
-        await writeFile(
-          join(workspace, 'permissions.json'),
-          JSON.stringify({
-            grants: [{ user: 'chat:alice', items: ['/login'] }],
-          }),
-        );
-        const operator = { ...group, userId: 'alice' };
-        await origin.receive('operator-login', '/login target', operator);
-        const card = await until(() =>
-          origin.sent.find(({ text }) =>
-            text.includes('Approve saving setup for target?'),
-          ),
-        );
-        assert.equal(card.chatId, group.chatId);
-        assert.equal(card.threadId, group.threadId);
-        assert.match(card.text, /Sign in/);
-        assert.ok(
-          card.text.includes(
-            switched ? `from ${old} to ${candidate}` : `Account: ${old}`,
-          ),
-        );
-        const reply = { ...group, replyTo: { id: card.messageId } };
-        await origin.receive('operator-approval', 'yes', {
-          ...reply,
-          userId: 'alice',
-        });
-        assert.deepEqual(order, ['sign-in']);
-        const currentAccount = async () =>
-          (await loadSettings(workspace, registry)).agents[0]?.options?.account;
-        assert.equal(await currentAccount(), old);
-        if (switched) await origin.receive('owner-approval', 'yes', reply);
-        else await origin.press(card, ownerId);
-        await until(() =>
-          store.getSetupRun(key)?.status === 'complete' ? true : undefined,
-        );
-        assert.deepEqual(order, ['sign-in', 'test', 'activate']);
-        assert.equal(await currentAccount(), candidate);
-        assert.equal(
-          origin.sent.some(({ text }) =>
-            text.startsWith('Got it — this needs'),
-          ),
-          false,
-        );
-      },
-    );
-  }
+        },
+        {
+          id: 'test',
+          title: 'Test the candidate',
+          runOnLogin: true,
+          supportsDelegatedLogin: true,
+          run: (ctx) => ctx.testTurn(),
+        },
+      ],
+    },
+  ]);
+  const { store, workspace } = await fixture(t, registry, {
+    owner: { [adapterId]: ownerId, target: '43' },
+    agents: [
+      { id: 'target', kind: 'account-login', options: { account: old } },
+    ],
+  });
+  const key = '["login","agent","target"]';
+  await writeFile(
+    join(workspace, 'permissions.json'),
+    JSON.stringify({
+      grants: [{ user: 'chat:alice', system: true, items: ['setup'] }],
+    }),
+  );
+  await origin.receive('operator-login', '/login target', {
+    ...group,
+    userId: 'alice',
+  });
+  await until(() =>
+    store.getSetupRun(key)?.status === 'complete' ? true : undefined,
+  );
+  assert.deepEqual(order, ['sign-in', 'test', 'activate']);
+  const config = await loadSettings(workspace, registry);
+  assert.equal(config.agents[0]?.options?.account, candidate);
+  assert.equal(config.owner.target, '43');
+  assert.ok(
+    !origin.sent.some(({ text }) => text.includes('Approve saving setup')),
+  );
 });

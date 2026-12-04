@@ -21,7 +21,7 @@ interface SiteRequest {
 
 type BrowserSiteToolOptions = Pick<
   TaskToolContext,
-  'isOwner' | 'log' | 'reloadConfig' | 'updateOptions'
+  'hasSystemGrant' | 'isOwner' | 'log' | 'reloadConfig' | 'updateOptions'
 > & {
   config(): Readonly<BrowserOptions>;
   routes?: Pick<WebRoutesService, 'names'>;
@@ -78,6 +78,7 @@ function alreadyAllowed(match: string) {
 
 export function webRequestSiteTool({
   config,
+  hasSystemGrant,
   isOwner,
   log,
   reloadConfig,
@@ -134,15 +135,20 @@ export function webRequestSiteTool({
     },
     async run(args, { approval, chat, signal }) {
       if (!approval)
-        throw new ToolFailure('Only the owner can approve a browser site');
+        throw new ToolFailure(
+          'Only the owner or a browser operator can approve a browser site',
+        );
       const { approverId, resource } = approval;
       const { match, route } = siteRequest(args);
       let existingMatch: string | undefined;
       let profile = 'main';
       await updateOptions((current, webRouteNames) => {
         signal.throwIfAborted();
-        if (!isOwner({ ...chat, userId: approverId }))
-          throw new ToolFailure('Only the owner can approve a browser site');
+        const approver = { ...chat, userId: approverId };
+        if (!isOwner(approver) && !hasSystemGrant(approver, 'browser'))
+          throw new ToolFailure(
+            'Only the owner or a browser operator can approve a browser site',
+          );
         const { sites } = browserConfig(
           browserOptions(current),
           route,

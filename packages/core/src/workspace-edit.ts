@@ -578,6 +578,7 @@ export function workspaceEditTool(
   isOwner: (principal: PrincipalRef) => boolean,
   store: Store,
   trace: Tracer,
+  isWorkspaceOperator: (principal: PrincipalRef) => boolean,
 ): ToolDefinition {
   const ensureOwner = (principal: PrincipalRef) => {
     if (!isOwner(principal)) throw new ToolFailure(workspaceEditOwnerOnly);
@@ -639,11 +640,17 @@ export function workspaceEditTool(
         !isWorkspaceEditApproval(approval) ||
         approval.continuation?.kind !== 'tool' ||
         approval.requester !== task.principal.userId ||
-        approval.decidedBy !== approval.requester ||
         approval.adapterId !== task.principal.adapterId ||
+        (approval.decidedBy !== approval.requester &&
+          !isWorkspaceOperator({
+            adapterId: approval.adapterId,
+            userId: approval.decidedBy ?? '',
+          })) ||
         !task.approvalCurrent
       )
-        throw new ToolFailure('Workspace guidelines require owner approval');
+        throw new ToolFailure(
+          'Workspace guidelines require approval from the owner or a workspace operator',
+        );
       const review = approval.continuation.workspaceEdit!;
       const edit = args as EditArgs;
       const attrs = {

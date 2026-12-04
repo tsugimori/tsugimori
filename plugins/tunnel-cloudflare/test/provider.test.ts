@@ -507,7 +507,6 @@ for (const scenario of ['configured', 'hostname', 'domain'] as const)
       },
       async install() {},
       recordCredential() {},
-      reportAccount() {},
       async runCheck() {
         assert.fail('Unexpected check');
       },

@@ -93,7 +93,12 @@ import {
 } from './approval-messages.ts';
 import { BackgroundMemory } from './background-memory.ts';
 import { ChatChoices, supportsChoices } from './chat-choices.ts';
-import { canRunCommand, chatCommands, parseCommand } from './chat-commands.ts';
+import {
+  canRunCommand,
+  chatCommands,
+  parseCommand,
+  systemCommandItem,
+} from './chat-commands.ts';
 import { ChatRemoval } from './chat-removal.ts';
 import { ChatSetup } from './chat-setup.ts';
 import { EnvironmentChecks, failureText } from './checks.ts';
@@ -236,6 +241,8 @@ function webhookStatusLine(status: WebhookStatus, locale: Config['locale']) {
 }
 
 const defaultChoicesPerPage = 80;
+// Approval action of the browser plugin's web.request_site tool.
+const browserSiteAction = 'browser.site_add';
 
 type StartupNoticeOutcome =
   'delivery_unknown' | 'disabled' | 'failed' | 'no_owner_dm' | 'sent';
@@ -500,7 +507,9 @@ export class Gateway {
     this.#chatSetup = new ChatSetup({
       activateLogin: (target, signal) => this.activateLogin(target, signal),
       auth: this.#auth,
-      canCancel: (chat, userId) => this.#operators.has(chat, userId, '/cancel'),
+      canCancel: (chat, userId) =>
+        this.#operators.has(chat, userId, '/cancel') ||
+        this.#operators.has(chat, userId, 'setup'),
       redact: (text) => toolDetails.redactor()(text),
       choices: this.#chatChoices,
       setup: new GuidedSetup({
@@ -526,7 +535,10 @@ export class Gateway {
       choices: this.#chatChoices,
       execute: (plan, actor, adapterId) =>
         this.removeInstance(plan, actor, adapterId),
-      isOwner: (adapterId, userId) => this.#auth.isOwner({ adapterId, userId }),
+      canRemove: (chat, userId) =>
+        !this.#isStopping() &&
+        (this.#auth.isOwner({ adapterId: chat.adapterId, userId }) ||
+          this.#operators.has(chat, userId, 'setup')),
       log,
       outbound: this.#outbound,
       removal: this.removal,
@@ -689,6 +701,8 @@ export class Gateway {
       backend,
       canCompact: (chat, userId) =>
         this.#operators.has(chat, userId, '/compact'),
+      hasSystemGrant: ({ adapterId, userId }, item) =>
+        this.#operators.hasSystem(adapterId, userId, item),
       operatorGrants: (chat, userId) =>
         this.#operators.effectiveItems(chat, userId),
       canManageMemory: (chat, userId) =>
@@ -871,6 +885,8 @@ export class Gateway {
           (principal) => this.#auth.isOwner(principal),
           store,
           this.#trace,
+          ({ adapterId, userId }) =>
+            this.#operators.hasSystem(adapterId, userId, 'workspace'),
         ),
         ...this.#execution.workspaceTools(),
       ],
@@ -1382,11 +1398,15 @@ export class Gateway {
     const automatic =
       approval.continuation?.kind === 'deployment' &&
       approval.continuation.automatic;
+    const decidedBy = approval.decidedBy;
     if (
       approval.status === 'approved' &&
       approval.decidedAt !== null &&
-      approval.decidedBy ===
-        (automatic ? 'system' : this.#auth.owner(approval.adapterId))
+      decidedBy !== null &&
+      (automatic
+        ? decidedBy === 'system'
+        : decidedBy === this.#auth.owner(approval.adapterId) ||
+          this.#operators.has(approval, decidedBy, 'update'))
     )
       return { status: 'approved', automatic, decidedAt: approval.decidedAt };
     if (approval.status === 'pending' && (approval.expiresAt ?? 0) > Date.now())
@@ -2412,7 +2432,12 @@ export class Gateway {
           ...chat,
           command: command.name,
           ...(!owner &&
-            this.#operators.has(chat, event.userId, `/${command.name}`) && {
+            this.#operators.has(
+              chat,
+              event.userId,
+              systemCommandItem(command.name, command.args) ??
+                `/${command.name}`,
+            ) && {
               authority: 'operator',
               userId: event.userId,
             }),
@@ -2756,6 +2781,15 @@ export class Gateway {
   ) {
     if (!('callbackId' in input)) return false;
     const call = approval.continuation;
+    const systemItem =
+      approval.action === deploymentAction
+        ? 'update'
+        : approval.action === workspaceEditAction
+          ? 'workspace'
+          : approval.action === browserSiteAction
+            ? 'browser'
+            : undefined;
+    if (systemItem) return this.#operators.has(input, input.userId, systemItem);
     if (call?.kind === 'schedule') {
       const { previous, schedule } = call.change;
       return (
@@ -3571,10 +3605,12 @@ export class Gateway {
     }
   }
 
+  /** Operators receive no code; it goes to the owner's direct message. */
   async #newPairingCode(
     adapter: PlatformAdapter,
     message: InboundMessage,
     args: string,
+    operator?: () => boolean,
   ) {
     const { config } = this.#runtime;
     const { pairing } = systemMessages(config.locale);
@@ -3583,7 +3619,7 @@ export class Gateway {
         ...reply(message, ''),
         ...chatSetupText(text),
       });
-    if (message.chatKind !== 'dm') {
+    if (!operator && message.chatKind !== 'dm') {
       await send(pairing.directOnly);
       return;
     }
@@ -3597,7 +3633,9 @@ export class Gateway {
     if (
       this.#isStopping() ||
       this.#runtime.getAdapter(adapter.id) !== adapter ||
-      !this.#auth.isOwner({ adapterId: adapter.id, userId: message.userId })
+      !(operator
+        ? operator()
+        : this.#auth.isOwner({ adapterId: adapter.id, userId: message.userId }))
     )
       return;
     const current = this.#runtime.config;
@@ -3613,19 +3651,34 @@ export class Gateway {
       await send(pairing.owned(id));
       return;
     }
+    const ownerId = this.#auth.owner(adapter.id);
+    const ownerDm =
+      operator && ownerId
+        ? ownerDirectMessage(this.#deps.store, adapter.id, ownerId)
+        : undefined;
+    if (operator && !ownerDm) {
+      await send(pairing.ownerUnavailable);
+      return;
+    }
     const code = this.#auth.createPairingCode(id);
     const text = pairing.code(
       id,
       code,
       this.#runtime.getAdapter(id) === target ? link : undefined,
     );
-    if (
-      !(await this.#outbound.sendSecret(adapter, {
-        ...reply(message, ''),
-        ...chatSetupText(text),
-      }))
-    )
-      await send(pairing.sendFailed(id));
+    const sent = await this.#outbound.sendSecret(
+      adapter,
+      ownerDm
+        ? {
+            chatId: ownerDm.chatId,
+            threadId: ownerDm.threadId,
+            ...chatSetupText(text),
+          }
+        : { ...reply(message, ''), ...chatSetupText(text) },
+    );
+    if (!sent)
+      await send(ownerDm ? pairing.ownerUnavailable : pairing.sendFailed(id));
+    else if (ownerDm) await send(pairing.sentToOwner(id));
   }
 
   #resetConversation(
@@ -3703,22 +3756,33 @@ export class Gateway {
       !this.#isStopping() &&
       this.#runtime.getAdapter(adapter.id) === adapter &&
       this.#auth.isOwner(principal);
+    // System-scope commands map to system grant items, others to chat items.
+    const commandItem = (command: Command['name'], commandArgs = '') =>
+      systemCommandItem(command, commandArgs) ?? `/${command}`;
     const canRunAsOperator = (command: Command['name']) =>
       !this.#isStopping() &&
       this.#runtime.getAdapter(adapter.id) === adapter &&
-      this.#operators.has(chat, message.userId, `/${command}`);
+      this.#operators.has(chat, message.userId, commandItem(command));
     const operatorGrant = owner
       ? undefined
       : (openingGrant ??
-        this.#operators.grant(chat, message.userId, `/${name}`));
-    const holdsGrant = (command: Command['name'], grant: string | undefined) =>
+        this.#operators.grant(chat, message.userId, commandItem(name, args)));
+    const holdsGrant = (
+      command: Command['name'],
+      grant: string | undefined,
+      commandArgs = '',
+    ) =>
       grant !== undefined &&
       !this.#isStopping() &&
       this.#runtime.getAdapter(adapter.id) === adapter &&
-      this.#operators.grant(chat, message.userId, `/${command}`, grant) ===
-        grant;
+      this.#operators.grant(
+        chat,
+        message.userId,
+        commandItem(command, commandArgs),
+        grant,
+      ) === grant;
     const isCurrentAuthorized = () =>
-      owner ? isCurrentOwner() : holdsGrant(name, operatorGrant);
+      owner ? isCurrentOwner() : holdsGrant(name, operatorGrant, args);
     const selectedCommand = m.choices.answer(
       args ? `/${name} ${args}` : `/${name}`,
     );
@@ -3737,7 +3801,11 @@ export class Gateway {
         const choiceGrant =
           choiceCommand === name
             ? operatorGrant
-            : this.#operators.grant(chat, message.userId, `/${choiceCommand}`);
+            : this.#operators.grant(
+                chat,
+                message.userId,
+                commandItem(choiceCommand),
+              );
         const mayChoose = () =>
           (canChoose?.() ?? isCurrentAuthorized()) &&
           (owner ? isCurrentOwner() : holdsGrant(choiceCommand, choiceGrant));
@@ -3877,7 +3945,13 @@ export class Gateway {
     };
     if (name === 'pair') {
       if (/^new(?:\s|$)/i.test(args)) {
-        if (owner) await this.#newPairingCode(adapter, message, args);
+        if (owner || holdsGrant(name, operatorGrant, args))
+          await this.#newPairingCode(
+            adapter,
+            message,
+            args,
+            owner ? undefined : isCurrentAuthorized,
+          );
         return;
       }
       if (owner && !args && message.chatKind === 'dm') {
@@ -3899,7 +3973,7 @@ export class Gateway {
     }
     const allowlisted = this.#auth.isAllowlisted(chat);
     if (name === 'update') {
-      if (!isCurrentOwner()) return send(m.update.ownerRequired);
+      if (!isCurrentAuthorized()) return send(m.update.ownerRequired);
       const setting = /^auto\s+(on|off)$/.exec(args)?.[1];
       if (args && !setting) return send(m.update.usage);
       if (setting) store.setAutoUpdate(setting === 'on');
@@ -4258,17 +4332,28 @@ export class Gateway {
         }
         break;
       }
-      case 'allow':
-      case 'deny':
-        store.setAllowlisted(chat, name === 'allow');
+      case 'allowlist': {
+        if (!args) {
+          await send(
+            this.#auth.isAllowlisted(chat) ? m.allowlistOn : m.allowlistOff,
+          );
+          break;
+        }
+        if (args !== 'add' && args !== 'remove') {
+          await send(m.allowlistUsage);
+          break;
+        }
+        const add = args === 'add';
+        store.setAllowlisted(chat, add);
         this.#commandMenus.sync(adapter);
-        if (name === 'allow') this.#backgroundMemory.observe(chat);
+        if (add) this.#backgroundMemory.observe(chat);
         else {
           this.#tasks.cancelApprovals(chat);
           this.#backgroundMemory.cancel(chat);
         }
-        await send(name === 'allow' ? m.allowlisted : m.removedFromAllowlist);
+        await send(add ? m.allowlisted : m.removedFromAllowlist);
         break;
+      }
       case 'memory': {
         const target = store.resolveChat(chat);
         if (args === 'on' || args === 'off') {

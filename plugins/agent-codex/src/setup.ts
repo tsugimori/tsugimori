@@ -371,7 +371,6 @@ async function login(ctx: SetupContext) {
     throw new SetupError(m.incomplete);
   await stage.capture();
   const email = await codexAccount(ctx, stage.home);
-  ctx.reportAccount({ current, signedIn: email });
   if (ctx.delegated) return;
   if (!email) throw new SetupError(m.missingAccount);
   const sameAccount = current === email;

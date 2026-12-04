@@ -112,7 +112,7 @@ export interface StagedInstall {
 }
 
 export interface SetupContext extends CheckContext {
-  /** The gateway asks the owner to confirm the staged changes. */
+  /** An operator runs this setup. The gateway stages changes until every check passes. */
   delegated?: boolean;
   install(): Promise<void>;
   locale?: 'en' | 'zh-TW';
@@ -124,8 +124,6 @@ export interface SetupContext extends CheckContext {
   ): Promise<string>;
   /** Report a credential saved by an external login command. Pass its name only. */
   recordCredential(name: string): void;
-  /** Report only public account identifiers, never credentials. */
-  reportAccount(account: { current?: string; signedIn?: string }): void;
   runCheck(id: string): Promise<CheckItem>;
   /**
    * Show a status line. Pass a value the user must copy (device codes) as `code`
@@ -153,6 +151,8 @@ export interface SetupStep {
   run(ctx: SetupContext): void | Promise<void>;
   runOnLogin?: boolean;
   saves?: SetupText;
+  /** The step only sets the instance owner. Delegated setup skips it. */
+  setsOwner?: true;
   /** The step keeps credentials private and defers all live changes to setup. */
   supportsDelegatedLogin?: true;
   title: string;

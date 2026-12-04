@@ -9,9 +9,9 @@ const descriptions = {
     en: 'Add an agent or platform ([--id <id>])',
     'zh-TW': '新增代理或平台（[--id <id>]）',
   },
-  allow: {
-    en: 'Allow members to use the bot here',
-    'zh-TW': '允許成員在此使用機器人',
+  allowlist: {
+    en: `Show allowlist status, or ${c('add')} or ${c('remove')} this chat`,
+    'zh-TW': `查看允許清單狀態，或用 ${c('add')}、${c('remove')} 加入或移出此聊天室`,
   },
   ask: {
     en: 'Ask a one-off question without preloaded history (text or reply)',
@@ -29,10 +29,6 @@ const descriptions = {
   context: {
     en: 'Show session context and token usage',
     'zh-TW': '查看工作階段的上下文與 token 用量',
-  },
-  deny: {
-    en: 'Remove this chat from the allowlist',
-    'zh-TW': '將這個對話移出允許清單',
   },
   fast: {
     en: 'Show or set fast mode (on, off, default)',
@@ -125,26 +121,56 @@ export const commandScopes = {
   thinking: 'chat',
   trigger: 'chat',
   // These commands can read or change adapter-wide or gateway-wide state.
-  add: 'global',
   cancel: 'global',
-  login: 'global',
   preview: 'global',
   previews: 'global',
   sandbox: 'global',
   status: 'global',
-  // Ownership, allowlist, grant management, removal and sticker controls.
-  allow: 'owner',
-  deny: 'owner',
-  ingress: 'owner',
+  // System grants cover these commands; see systemCommandItem.
+  add: 'system',
+  allowlist: 'system',
+  ingress: 'system',
+  login: 'system',
+  pair: 'system',
+  remove: 'system',
+  sticker: 'system',
+  update: 'system',
+  // Grant management stays with the owner.
   operator: 'owner',
-  pair: 'owner',
-  remove: 'owner',
-  sticker: 'owner',
-  update: 'owner',
 } as const satisfies Record<
   Command['name'],
-  'chat' | 'global' | 'member' | 'owner'
+  'chat' | 'global' | 'member' | 'owner' | 'system'
 >;
+
+export type SystemItem =
+  | 'allowlist'
+  | 'browser'
+  | 'ingress'
+  | 'setup'
+  | 'sticker'
+  | 'update'
+  | 'update.auto'
+  | 'workspace';
+
+/** Returns the system grant item that authorizes a system-scope command. */
+export function systemCommandItem(
+  name: Command['name'],
+  args: string,
+): SystemItem | undefined {
+  switch (name) {
+    case 'add':
+    case 'login':
+    case 'pair':
+    case 'remove':
+      return 'setup';
+    case 'allowlist':
+    case 'ingress':
+    case 'sticker':
+      return name;
+    case 'update':
+      return /^auto(?:\s|$)/u.test(args) ? 'update.auto' : 'update';
+  }
+}
 
 export function canRunCommand(
   name: Command['name'],

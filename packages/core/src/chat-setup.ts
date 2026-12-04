@@ -25,7 +25,6 @@ import type { Outbound } from './outbound.ts';
 import type { Runtime } from './runtime.ts';
 import type { GuidedSetup, SetupIO, SetupRequest } from './setup.ts';
 
-import { approvalMessages } from './approval-messages.ts';
 import { choiceLabel, choiceReply, supportsChoices } from './chat-choices.ts';
 import { failureText } from './checks.ts';
 import { describeError } from './errors.ts';
@@ -375,163 +374,6 @@ export class ChatSetup {
       describeError(error, (text) => redact(redactAnswers(text)));
     const ownerAddress = (ownerId: string) =>
       ownerDirectMessage(store, adapterId, ownerId);
-    const approveSave: NonNullable<SetupIO['approveSave']> = async (
-      approval,
-      setupSignal,
-    ) => {
-      const current = platform();
-      const ownerId = auth.owner(adapterId);
-      if (!ownerId) throw new SetupError(m.ownerStep);
-      const choiceMessages = systemMessages(locale).choices;
-      const { pendingReply, outcomes } = approvalMessages(locale);
-      const answer = Promise.withResolvers<boolean>();
-      const expiresAt = Date.now() + 10 * 60_000;
-      const expiry = new AbortController();
-      const wait = AbortSignal.any([setupSignal, expiry.signal]);
-      const canChoose = () =>
-        !wait.aborted &&
-        Date.now() < expiresAt &&
-        authorized() &&
-        auth.isOwner({ adapterId, userId: ownerId }) &&
-        runtime.getAdapter(adapterId) === current;
-      const select = (approve: boolean) => {
-        if (!canChoose()) return;
-        answer.resolve(approve);
-      };
-      const ownerDm = ownerAddress(ownerId);
-      const source = { chatId: message.chatId, threadId: message.threadId };
-      const identity = (name: string | undefined) =>
-        name && redactAnswers(name).replace(/\s+/gu, ' ').trim().slice(0, 250);
-      const signedIn =
-        identity(approval.account?.signedIn) || m.accountUnavailable;
-      const previous = identity(approval.account?.current);
-      const text = [
-        m.approveSetup(approval.id, redactAnswers(approval.steps.join(' · '))),
-        previous && previous !== signedIn
-          ? m.approveSwitch(previous, signedIn)
-          : m.approveAccount(signedIn),
-        ...(approval.ownerId
-          ? [m.approveOwner(redactAnswers(approval.ownerId))]
-          : []),
-        m.approveReply,
-      ].join('\n');
-      let pending: Pending | undefined;
-      let buttons: Awaited<ReturnType<ChatChoices['send']>> | undefined;
-      let feedback = choiceMessages.cancelled;
-      const deliver = async (target: typeof source) => {
-        wait.throwIfAborted();
-        const card: OutboundMessage = {
-          ...target,
-          text,
-          parseTextMentions: false,
-        };
-        const sent = supportsChoices(current)
-          ? await this.#deps.choices.send(
-              current,
-              card,
-              ownerId,
-              [
-                { label: m.approveSave, value: 'yes' },
-                { label: m.declineSave, value: 'no' },
-              ],
-              ({ value }) => select(value === 'yes'),
-              { canChoose, operator: true },
-            )
-          : undefined;
-        if (wait.aborted) {
-          await sent?.finish(
-            expiry.signal.aborted ? choiceMessages.expired : feedback,
-            true,
-          );
-          return;
-        }
-        buttons = sent;
-        const receipt = sent?.address ?? (await current.send(card));
-        if (wait.aborted) return;
-        pending = {
-          adapterId,
-          chatId: conversationId('chatId' in receipt ? receipt : target),
-          origin,
-          messageId: receipt.messageId,
-          respond(text) {
-            const value = text.trim().toLowerCase();
-            if (value === 'yes' || value === 'no') select(value === 'yes');
-          },
-          secret: false,
-          userId: ownerId,
-        };
-        this.#pending = pending;
-        return pending;
-      };
-      const timer = setTimeout(() => expiry.abort(), expiresAt - Date.now());
-      timer.unref();
-      try {
-        const posted = await untilAborted(wait, async () => {
-          if (ownerDm) {
-            try {
-              return await deliver({
-                chatId: ownerDm.chatId,
-                threadId: ownerDm.threadId,
-              });
-            } catch {
-              wait.throwIfAborted();
-            }
-          }
-          return deliver(source);
-        });
-        if (posted) {
-          void this.#deps.outbound.reactToApproval(
-            current,
-            {
-              adapterId,
-              chatId: origin,
-              id: JSON.stringify([
-                'setup',
-                adapterId,
-                origin,
-                message.messageId,
-              ]),
-              sourceMessageId: message.messageId,
-            },
-            'pending',
-          );
-          if (posted.chatId !== origin)
-            await untilAborted(wait, () => show(pendingReply)).catch(() => {
-              wait.throwIfAborted();
-              log({
-                level: 'warn',
-                event: 'setup.pending_reply_failed',
-                adapterId,
-              });
-            });
-        }
-        const approved = await untilAborted(wait, () => answer.promise);
-        if (!canChoose()) throw new SetupError(m.changedOwner);
-        trace.record(
-          'setup.approval',
-          {
-            adapterId,
-            chatId: origin,
-            userId: ownerId,
-            instanceId: approval.id,
-            approved,
-          },
-          0,
-        );
-        feedback = approved ? m.setupApproved : m.setupDeclined;
-        if (!approved) throw new SetupError(outcomes.denied);
-      } catch (error) {
-        if (expiry.signal.aborted) {
-          feedback = choiceMessages.expired;
-          throw new SetupError(outcomes.expired);
-        }
-        throw error;
-      } finally {
-        clearTimeout(timer);
-        if (pending && this.#pending === pending) this.#pending = undefined;
-        await buttons?.finish(feedback, true);
-      }
-    };
     let step: string = request.mode;
     let tracedError: unknown;
     const done: Promise<SetupCancelled | undefined> = (async () => {
@@ -543,7 +385,6 @@ export class ChatSetup {
         const result = await setup.run(request, {
           activateLogin: this.#deps.activateLogin,
           actor,
-          approveSave,
           authorize,
           delegated: Boolean(delegated),
           originAdapterId: adapterId,

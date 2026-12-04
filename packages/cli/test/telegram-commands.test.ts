@@ -216,13 +216,12 @@ test(
       ownerCommands.map(({ command }) => command),
       [
         'add',
-        'allow',
+        'allowlist',
         'ask',
         'btw',
         'cancel',
         'compact',
         'context',
-        'deny',
         'fast',
         'help',
         'incognito',
@@ -322,7 +321,7 @@ test(
     assert.equal(requests.length, 0);
 
     const allowlistedScope = { type: 'chat', chat_id: String(newGroup.id) };
-    await deliver(newGroup, owner, ['/allow'], 12);
+    await deliver(newGroup, owner, ['/allowlist add'], 12);
     assert.deepEqual(requests.splice(0), [
       set(
         allowlistedScope,
@@ -339,7 +338,7 @@ test(
         ),
       ),
     ]);
-    await deliver(newGroup, owner, ['/deny'], 12);
+    await deliver(newGroup, owner, ['/allowlist remove'], 12);
     assert.deepEqual(requests.splice(0), [clear(allowlistedScope)]);
 
     const localized = await reload('zh-TW');

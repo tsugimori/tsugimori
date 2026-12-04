@@ -25,7 +25,8 @@ const messages = {
       }[previousStop],
     update: {
       title: 'Framework update available',
-      ownerRequired: 'Only the owner can manage updates.',
+      ownerRequired:
+        'Only the owner or an operator with the matching update grant can manage updates.',
       usage: `Use ${c('/update')}, ${c('/update auto on')}, or ${c('/update auto off')}.`,
       settings: (enabled: boolean, minutes: number) =>
         `Automatic updates are ${enabled ? 'on' : 'off'}. Checks run every ${minutes} minutes.`,
@@ -92,6 +93,9 @@ const messages = {
       code: (id: string, code: string, link?: string) =>
         `Send this exact line in a direct message to the new bot (${c(id)}) within ${pairingCodeHours} hours:\n${c(`/pair ${code}`)}${link ? `\n${link}` : ''}`,
       sentPrivately: 'I sent the pairing code in a direct message.',
+      sentToOwner: (id: string) =>
+        `I sent the pairing code for ${c(id)} to the owner’s direct message.`,
+      ownerUnavailable: 'I couldn’t reach the owner’s direct message.',
       sendFailed: (id: string) =>
         `I couldn’t deliver the pairing code privately. Use ${c(`/pair new ${id}`)} in a direct message to try again.`,
       retryWhenRunning: (id: string) =>
@@ -144,6 +148,9 @@ const messages = {
     loginUsage: `Usage: ${c('/login')} <id>`,
     allowlisted: 'Chat allowlisted.',
     removedFromAllowlist: 'Chat removed from the allowlist.',
+    allowlistOn: 'This chat is on the allowlist.',
+    allowlistOff: 'This chat is not on the allowlist.',
+    allowlistUsage: `Use ${c('/allowlist')}, ${c('/allowlist add')}, or ${c('/allowlist remove')}.`,
     agentUnavailable: 'That agent is not attached.',
     noAgent: 'No agent is attached.',
     taskFailed: 'The task could not be completed.',
@@ -394,7 +401,7 @@ const messages = {
       savesConfig: 'workspace configuration after all steps and checks pass',
       saving: (details: string[]) => `Saves: ${details.join(' · ')}.`,
       stagingPlan:
-        'Sign in and answer the prompts. Setup will save or activate the result once confirmed.',
+        'Sign in and answer the prompts. Setup saves or activates the result after all checks pass.',
       canCancel: `Send ${c('/cancel')} at any time to cancel setup.`,
       progress: (step: number, total: number) => `(${step}/${total})`,
       stepMessage: (progress: string, text: string) => `${progress} ${text}`,
@@ -425,19 +432,6 @@ const messages = {
         'Submit setup credentials only in the bot’s direct message.',
       ownerStep: 'This setup step requires the owner.',
       setupCannotStage: 'This plugin cannot prepare these settings for saving.',
-      approveSetup: (id: string, steps: string) =>
-        `Approve saving setup for ${id}?\nSteps: ${steps}`,
-      approveAccount: (account: string) => `Account: ${account}`,
-      approveOwner: (id: string) => `Set the instance owner to user ${id}.`,
-      approveSwitch: (from: string, to: string) =>
-        `Account switch from ${from} to ${to}.`,
-      accountUnavailable: 'Account identity unavailable',
-      approveReply:
-        'The owner can reply yes to approve or no to decline within 10 minutes.',
-      approveSave: 'Approve save',
-      declineSave: 'Decline',
-      setupApproved: 'Setup save approved.',
-      setupDeclined: 'The owner declined to save this setup.',
       changedOwner: 'The platform or its owner changed during setup.',
       alreadyRunning: `A guided setup is already running. Finish it or send ${c('/cancel')} in that chat.`,
       sendingPrivately:
@@ -484,7 +478,7 @@ const messages = {
       }[previousStop],
     update: {
       title: '有框架更新可用，要部署嗎？',
-      ownerRequired: '只有擁有者可以管理更新。',
+      ownerRequired: '只有擁有者或具備對應更新授權的代理操作者可以管理更新。',
       usage: `請使用 ${c('/update')}、${c('/update auto on')} 或 ${c('/update auto off')}。`,
       settings: (enabled: boolean, minutes: number) =>
         `自動更新已${enabled ? '開啟' : '關閉'}。每 ${minutes} 分鐘檢查一次更新。`,
@@ -546,6 +540,8 @@ const messages = {
       code: (id: string, code: string, link?: string) =>
         `請在 ${pairingCodeHours} 小時內私訊新的機器人（${c(id)}），傳送以下這一行：\n${c(`/pair ${code}`)}${link ? `\n${link}` : ''}`,
       sentPrivately: '配對碼已透過私訊傳送。',
+      sentToOwner: (id: string) => `已將 ${c(id)} 的配對碼私訊給主人。`,
+      ownerUnavailable: '無法私訊主人。',
       sendFailed: (id: string) =>
         `配對碼無法透過私訊送達。請在私訊中使用 ${c(`/pair new ${id}`)} 重試。`,
       retryWhenRunning: (id: string) =>
@@ -592,6 +588,9 @@ const messages = {
     loginUsage: `用法：${c('/login')} <id>`,
     allowlisted: '已將此聊天室加入允許清單。',
     removedFromAllowlist: '已將此聊天室移出允許清單。',
+    allowlistOn: '此聊天室在允許清單中。',
+    allowlistOff: '此聊天室不在允許清單中。',
+    allowlistUsage: `請使用 ${c('/allowlist')}、${c('/allowlist add')} 或 ${c('/allowlist remove')}。`,
     agentUnavailable: '該代理程式尚未接上。',
     noAgent: '目前沒有接上的代理程式。',
     taskFailed: '無法完成此任務。',
@@ -826,7 +825,7 @@ const messages = {
       savesAfter: (step: number, text: string) => `第 ${step} 步${text}`,
       savesConfig: '所有步驟及檢查通過後儲存工作區設定',
       saving: (details: string[]) => `儲存時機：${details.join('；')}。`,
-      stagingPlan: '請登入並回答提示。確認後會儲存或啟用設定結果。',
+      stagingPlan: '請登入並回答提示。所有檢查通過後會儲存或啟用設定結果。',
       canCancel: `隨時可以傳 ${c('/cancel')} 取消`,
       progress: (step: number, total: number) => `（${step}/${total}）`,
       stepMessage: (progress: string, text: string) => `${progress}${text}`,
@@ -853,18 +852,6 @@ const messages = {
       useDirectMessage: '請在機器人的私訊中提交設定憑證。',
       ownerStep: '此設定步驟需要由主人執行。',
       setupCannotStage: '此外掛無法準備儲存這項設定。',
-      approveSetup: (id: string, steps: string) =>
-        `要核准儲存 ${id} 的設定嗎？\n步驟：${steps}`,
-      approveAccount: (account: string) => `帳號：${account}`,
-      approveOwner: (id: string) => `將執行個體的主人設為使用者 ${id}。`,
-      approveSwitch: (from: string, to: string) =>
-        `帳號將從 ${from} 切換為 ${to}。`,
-      accountUnavailable: '無法取得帳號身分',
-      approveReply: '主人可在 10 分鐘內直接回覆 yes 核准或 no 拒絕。',
-      approveSave: '核准儲存',
-      declineSave: '拒絕',
-      setupApproved: '已核准儲存設定。',
-      setupDeclined: '主人拒絕儲存這項設定。',
       changedOwner: '設定期間，平台或主人身分已變更。',
       alreadyRunning: `已有設定流程進行中。請完成設定，或在原聊天室傳 ${c('/cancel')}。`,
       sendingPrivately: '憑證輸入提示將透過私訊傳送。請在私訊完成這個步驟。',

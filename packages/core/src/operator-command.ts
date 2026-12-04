@@ -22,8 +22,10 @@ import { reply } from './tasks.ts';
 
 const usage = (target: string, items: string) =>
   [
-    `${c('/operator add')} [--global] [<${target}|all>] <${items}…>`,
-    `${c('/operator remove')} [--global] [<${target}|all>] [${items}…]`,
+    `${c('/operator chat add')} [--global] [<${target}|all>] <${items}…>`,
+    `${c('/operator chat remove')} [--global] [<${target}|all>] [${items}…]`,
+    `${c('/operator system add')} <${target}> <${items}…>`,
+    `${c('/operator system remove')} <${target}> [${items}…]`,
     c('/operator list'),
   ].join('\n');
 
@@ -43,12 +45,16 @@ const messages = {
     invalidItems: 'Invalid grant items or scope options.',
     ineligible: 'The owner and Telegram service account cannot receive grants.',
     invalidGlobal: `The ${c('all')} target applies only to this chat.`,
-    scope: { chat: 'This chat', global: 'All chats' },
+    scope: {
+      chat: 'This chat',
+      global: 'All chats',
+      system: 'System (this platform)',
+    },
     none: 'No grants.',
     missing: 'No matching grant in the selected scope.',
     saved: 'Operator grants saved.',
-    targets: `Use a native user ID, @ followed by a numeric ID, a name mention, a name and ID copied from the list, @username unique in this chat, or ${c('all')} for this chat. You can also reply to a message and omit the target.\nFor example, use ${c('/operator remove 9176769336')}.`,
-    items: `Use ${c('rules')} for chat rules and skills, ${c('approvals')} for other approval buttons, ${c('sandbox')} for sandbox network approval buttons, ${c('memory')} to view or edit other people’s memory, ${c('schedules')} for schedules, a delegable command, or ${c('*')} for all items.`,
+    targets: `Use a native user ID, @ followed by a numeric ID, a name mention, a name and ID copied from the list, @username unique in this chat, or ${c('all')} for this chat. You can also reply to a message and omit the target. System grants need a user.\nFor example, use ${c('/operator chat remove 9176769336')}.`,
+    items: `Chat items: ${c('rules')} for chat rules and skills, ${c('approvals')} for other approval buttons, ${c('sandbox')} for sandbox network approval buttons, ${c('memory')} to view or edit other people’s memory, ${c('schedules')} for schedules, a delegable command, or ${c('*')} for all chat items.\nSystem items: ${c('update')}, ${c('update.auto')}, ${c('allowlist')}, ${c('sticker')}, ${c('ingress')}, ${c('workspace')}, ${c('browser')}, ${c('setup')}, or ${c('*')} for all system items.`,
     usage: usage('target', 'items'),
   },
   'zh-TW': {
@@ -64,12 +70,12 @@ const messages = {
     invalidItems: '授權項目或範圍選項無效。',
     ineligible: '主人和 Telegram 服務帳號無法接受授權。',
     invalidGlobal: `${c('all')} 只能用於此聊天室的授權。`,
-    scope: { chat: '此聊天室', global: '所有聊天室' },
+    scope: { chat: '此聊天室', global: '所有聊天室', system: '系統（此平台）' },
     none: '沒有授權。',
     missing: '指定範圍內沒有符合的授權。',
     saved: '已儲存代理操作權限。',
-    targets: `可使用平台使用者 ID、@ 加數字 ID、姓名提及、從清單複製的姓名與 ID、在此聊天室有唯一對應的 @使用者名稱，或以 ${c('all')} 指定此聊天室的所有成員。也可以回覆訊息並省略對象。\n例如可使用 ${c('/operator remove 9176769336')}。`,
-    items: `${c('rules')} 可編輯聊天室規則與技能，${c('approvals')} 可使用其他核准按鈕，${c('sandbox')} 可核准或拒絕沙箱網路請求，${c('memory')} 可查看或編輯他人的記憶，${c('schedules')} 可管理排程。也可指定可授權的指令，或用 ${c('*')} 指定所有項目。`,
+    targets: `可使用平台使用者 ID、@ 加數字 ID、姓名提及、從清單複製的姓名與 ID、在此聊天室有唯一對應的 @使用者名稱，或以 ${c('all')} 指定此聊天室的所有成員。也可以回覆訊息並省略對象。系統授權須指定使用者。\n例如可使用 ${c('/operator chat remove 9176769336')}。`,
+    items: `聊天室項目：${c('rules')} 可編輯聊天室規則與技能，${c('approvals')} 可使用其他核准按鈕，${c('sandbox')} 可核准或拒絕沙箱網路請求，${c('memory')} 可查看或編輯他人的記憶，${c('schedules')} 可管理排程。也可指定可授權的指令，或用 ${c('*')} 指定所有聊天室項目。\n系統項目：${c('update')}、${c('update.auto')}、${c('allowlist')}、${c('sticker')}、${c('ingress')}、${c('workspace')}、${c('browser')}、${c('setup')}，或用 ${c('*')} 指定所有系統項目。`,
     usage: usage('對象', '項目'),
   },
 };
@@ -110,9 +116,9 @@ export async function operatorCommand(
       .trim();
     return name ? `${name} (${userId})` : userId;
   };
-  const [action, ...tokens] = args.split(/\s+/u);
-  if (action === 'list' && !tokens.length) {
-    const { local, global } = deps.operators.forChat(chat);
+  const [kind, action = '', ...tokens] = args.split(/\s+/u);
+  if (kind === 'list' && !args.slice(kind.length).trim()) {
+    const { local, global, system } = deps.operators.forChat(chat);
     const list = (grants: typeof local) =>
       grants
         .map(
@@ -122,19 +128,25 @@ export async function operatorCommand(
     await deps.deliver({
       ...reply(
         message,
-        `${m.scope.chat}\n${list(local)}\n\n${m.scope.global}\n${list(global)}`,
+        `${m.scope.chat}\n${list(local)}\n\n${m.scope.global}\n${list(global)}\n\n${m.scope.system}\n${list(system)}`,
       ),
       parseTextMentions: false,
     });
     return;
   }
-  if (action !== 'add' && action !== 'remove') {
+  if (
+    (kind !== 'chat' && kind !== 'system') ||
+    (action !== 'add' && action !== 'remove')
+  ) {
     await send(`${m.usage}\n\n${m.targets}\n\n${m.items}`);
     return;
   }
+  const system = kind === 'system';
   // Entity offsets are UTF-16 indices into the full inbound text. Locate the
   // target there before tokenizing so spaces inside a mention stay intact.
-  const prefix = /^\s*\S+\s+(?:add|remove)\s+/u.exec(raw.text)?.[0];
+  const prefix = /^\s*\S+\s+(?:chat|system)\s+(?:add|remove)\s+/u.exec(
+    raw.text,
+  )?.[0];
   const mention = prefix
     ? raw.userMentions?.find(({ offset, length }) => {
         const end = offset + length;
@@ -147,7 +159,7 @@ export async function operatorCommand(
         );
       })
     : undefined;
-  const argumentsText = args.slice(action.length).trim();
+  const argumentsText = args.replace(/^\S+\s+\S+/u, '').trim();
   const label = mention
     ? undefined
     : /^(--global\s+)?.+ \(([^@\s\p{Cc}]+)\)(?=\s|$)/u.exec(argumentsText);
@@ -164,12 +176,12 @@ export async function operatorCommand(
             ...(argumentsText.slice(label[0].length).match(/\S+/gu) ?? []),
           ]
         : tokens;
-  const global = operands.includes('--global');
+  const global = system || operands.includes('--global');
   const scope = global ? undefined : chat;
   const itemsAndTarget = operands.filter((token) => token !== '--global');
   const firstOperand = itemsAndTarget[0];
   const repliedTo =
-    !firstOperand || isOperatorItem(firstOperand)
+    !firstOperand || isOperatorItem(firstOperand, system)
       ? (message.replyTo?.sender ?? raw.replyTo?.sender)
       : undefined;
   const first =
@@ -205,15 +217,16 @@ export async function operatorCommand(
   }
   let items: ReturnType<typeof parseOperatorItems> | undefined;
   try {
-    if (operands.filter((token) => token === '--global').length > 1)
-      throw new Error('Repeated scope option');
+    const flags = operands.filter((token) => token === '--global').length;
+    // System grants always apply to the whole platform.
+    if (flags > (system ? 0 : 1)) throw new Error('Invalid scope option');
     // A pasted row includes the granted items and any wildcard exclusions.
     if (action === 'remove' && itemsAndTarget[0] === '·')
-      items = parseOperatorItems(itemsAndTarget.slice(1)).filter(
+      items = parseOperatorItems(itemsAndTarget.slice(1), system).filter(
         (item) => !item.startsWith('-'),
       );
     else if (action === 'add' || itemsAndTarget.length)
-      items = parseOperatorItems(itemsAndTarget);
+      items = parseOperatorItems(itemsAndTarget, system);
     if (action === 'remove' && items?.some((item) => item.startsWith('-')))
       throw new Error('Expected permissions to remove');
   } catch {
@@ -234,6 +247,7 @@ export async function operatorCommand(
       action === 'add',
       authorized,
       deps.beforeChange,
+      system,
     );
     if (result === 'changed') deps.changed();
     return result;
@@ -241,6 +255,7 @@ export async function operatorCommand(
   const { expanded, guarded } = operatorGrantItems(
     target,
     action === 'add' ? items : undefined,
+    system,
   );
   if (!guarded.length) {
     const result = await change();
@@ -256,7 +271,7 @@ export async function operatorCommand(
   }
   const text = m.grant(
     targetLabel('chat' in target ? undefined : userId),
-    global ? m.scope.global : m.scope.chat,
+    system ? m.scope.system : global ? m.scope.global : m.scope.chat,
     expanded.join(', '),
     guarded.join(', '),
   );

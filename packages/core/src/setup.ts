@@ -47,7 +47,6 @@ export interface SetupIO {
     signal?: AbortSignal,
   ): Promise<boolean | void>;
   actor?: NonNullable<SetupRun['draft']['startedBy']>;
-  approveSave?(approval: SetupSaveApproval, signal: AbortSignal): Promise<void>;
   authorize?(): void;
   cancelSignal?: AbortSignal;
   delegated?: boolean;
@@ -68,13 +67,6 @@ export interface SetupIO {
 }
 
 export class SetupCancelled extends SetupError {}
-
-export interface SetupSaveApproval {
-  account?: Parameters<SetupContext['reportAccount']>[0];
-  id: string;
-  ownerId?: string;
-  steps: string[];
-}
 
 export type SetupRequest =
   | { category: Category; id?: string; kind: string; mode: 'add' }
@@ -227,8 +219,11 @@ export class GuidedSetup {
         : category === 'ingress'
           ? undefined
           : registry.forInstance(category, kind);
+    // A delegated setup never sets or changes an instance owner.
     const steps = (provider?.setupSteps ?? plugin?.setupSteps ?? []).filter(
-      (step) => mode === 'add' || step.id === 'login' || step.runOnLogin,
+      (step) =>
+        (mode === 'add' || step.id === 'login' || step.runOnLogin) &&
+        !(io.delegated && step.setsOwner),
     );
     if (!steps.length)
       throw new SetupError(m.noSteps(mode === 'login', category, kind));
@@ -462,9 +457,6 @@ export class GuidedSetup {
     const credentials = new Set<string>();
     let staged: StagedLogin | undefined;
     let installation: StagedInstall | undefined;
-    let approvalRequested = false;
-    let account: SetupSaveApproval['account'];
-    const changedSteps = new Set<string>();
     const testTurns: (() => Promise<void>)[] = [];
     const pendingCredentials = new Map<string, string>();
     let namedStage:
@@ -631,26 +623,20 @@ export class GuidedSetup {
             if (staged)
               throw new SetupError('This setup already has a staged login');
             staged = login;
-            changedSteps.add(title);
           },
           recordCredential(name) {
             credentials.add(name);
           },
-          reportAccount(identity) {
-            account = identity;
-            changedSteps.add(title);
-          },
           writeConfig(patch) {
             authorize(signal);
-            changedSteps.add(title);
             run.draft.entry = { ...run.draft.entry, ...patch.entry, id, kind };
             if (ingress && run.draft.ingress && patch.ingress)
               run.draft.ingress = { ...run.draft.ingress, ...patch.ingress };
-            if (patch.ownerId !== undefined) run.draft.ownerId = patch.ownerId;
+            if (patch.ownerId !== undefined && !io.delegated)
+              run.draft.ownerId = patch.ownerId;
           },
           writeCredential(key, value) {
             authorize(signal);
-            changedSteps.add(title);
             pendingCredentials.set(key, value);
           },
           runCheck: async (id) => {
@@ -669,7 +655,6 @@ export class GuidedSetup {
               stage: io.delegated
                 ? (candidate) => {
                     installation = candidate;
-                    changedSteps.add(title);
                   }
                 : undefined,
               upgrade: false,
@@ -793,21 +778,6 @@ export class GuidedSetup {
             ? webhookMessage.saved
             : webhookMessage.configured,
         };
-      }
-      if (io.delegated) {
-        if (!io.approveSave) throw new SetupError(m.ownerStep);
-        if (!changedSteps.size) changedSteps.add(m.savesConfig);
-        if (completion)
-          changedSteps.add(
-            (locale === 'zh-TW' && completion.localized?.[locale]) ||
-              completion.title,
-          );
-        approvalRequested = true;
-        await io.approveSave(
-          { id, account, ownerId: run.draft.ownerId, steps: [...changedSteps] },
-          signal,
-        );
-        await authorizeSave();
       }
       const verify = async (candidate: boolean) => {
         const failures = failureText(await check(candidate), locale);
@@ -998,7 +968,6 @@ export class GuidedSetup {
       if (
         mode === 'add' &&
         !io.cancelSignal?.aborted &&
-        !approvalRequested &&
         !(io.delegated && (staged || pendingCredentials.size || installation))
       )
         throw error;

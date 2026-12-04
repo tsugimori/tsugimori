@@ -230,10 +230,10 @@ Use `credentialStore` to store validated JSON in an instance’s private home wh
 Pass the filename and a validator. `stage(value)` publishes an authorized candidate and returns a rollback action. `dispose(saved)` releases staging resources. `readVersion()`, `save()`, and `clear()` support conditional updates. Use `stageNativeLogin` for a CLI that creates a credential in its own home and needs that same filename at runtime.
 
 Set `supportsDelegatedLogin` on sign-in and secret-input steps and on any
-validation steps that run on re-login. Report the public identity and, when
-available, the previous account with `ctx.reportAccount`. When `ctx.delegated`
-is set, the owner’s approval card handles account confirmation. The operator
-can answer secret prompts in a DM. The gateway keeps delegated credential
-and configuration writes staged until approval. Setup activates credentials for the test turn when the CLI needs its runtime path, then commits the validated settings. A setup installer can opt in with
+validation steps that run on re-login. When `ctx.delegated` is set, an operator
+with the `setup` system grant runs the setup, so skip owner-facing account
+confirmations. The operator can answer secret prompts in a DM. The gateway
+keeps delegated credential and configuration writes staged until every step and
+check passes. Setup activates credentials for the test turn when the CLI needs its runtime path, then commits the validated settings. A setup installer can opt in with
 `supportsStagedInstall` and supply a private candidate using the installer’s
 `stage` callback.

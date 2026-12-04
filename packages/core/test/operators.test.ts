@@ -40,10 +40,9 @@ test('operator permissions expand wildcard exclusions within each grant and reje
   assert.deepEqual(
     operatorGrantItems(
       { chat: true },
-      parseOperatorItems(['*', '-/add', '-/login', '-approvals']),
+      parseOperatorItems(['*', '-/cancel', '-approvals']),
     ).guarded,
     [
-      '/cancel',
       '/preview',
       '/previews',
       '/sandbox',
@@ -67,15 +66,18 @@ test('operator permissions expand wildcard exclusions within each grant and reje
     '/pair',
     '/operator',
     '/remove',
-    '/allow',
-    '/deny',
+    '/allowlist',
+    '/update',
+    '/add',
+    '/login',
+    'setup',
     '/sticker',
     '/help',
     '-/pair',
   ]) {
     assert.throws(() => parseOperatorItems(['*', item]), /Invalid grant item/);
   }
-  assert.throws(() => parseOperatorItems(['-/add']), /Invalid grant item/);
+  assert.throws(() => parseOperatorItems(['-/stop']), /Invalid grant item/);
   assert.throws(
     () =>
       parsePermissions(
@@ -116,8 +118,8 @@ test('operator files reload independently and retain the last valid grants after
     local,
     JSON.stringify({
       grants: [
-        { chat: true, items: ['*', '-/add'] },
-        { user: 'telegram%3Amain:alice', items: ['/add'] },
+        { chat: true, items: ['*', '-/status'] },
+        { user: 'telegram%3Amain:alice', items: ['/status'] },
       ],
     }),
   );
@@ -127,9 +129,9 @@ test('operator files reload independently and retain the last valid grants after
       grants: [{ user: 'telegram%3Amain:alice', items: ['/model'] }],
     }),
   );
-  assert.equal(operators.has(chat, 'alice', '/add'), true);
+  assert.equal(operators.has(chat, 'alice', '/status'), true);
   assert.equal(operators.has(chat, 'another-bot', '/trigger'), true);
-  assert.equal(operators.has(chat, 'bob', '/add'), false);
+  assert.equal(operators.has(chat, 'bob', '/status'), false);
   assert.equal(operators.has(other, 'alice', '/stop'), false);
   assert.equal(operators.has(other, 'alice', '/model'), true);
   assert.equal(
@@ -142,8 +144,8 @@ test('operator files reload independently and retain the last valid grants after
   assert.deepEqual(operators.effectiveItems(other, 'bob'), []);
   assert.deepEqual(operators.effectiveItems(chat, 'owner'), []);
   assert.deepEqual(operators.effectiveItems(chat, '777000'), []);
-  assert.ok(operators.effectiveItems(chat, 'alice').includes('/add'));
-  assert.ok(!operators.effectiveItems(chat, 'bob').includes('/add'));
+  assert.ok(operators.effectiveItems(chat, 'alice').includes('/status'));
+  assert.ok(!operators.effectiveItems(chat, 'bob').includes('/status'));
   const staged = join(config, 'staged.json');
   await writeFile(staged, '{"grants":[{"chat":true,"items":["/pair"]}]}');
   await rename(staged, local);
@@ -160,6 +162,117 @@ test('operator files reload independently and retain the last valid grants after
   assert.equal(operators.has(chat, 'alice', '/trigger'), false);
   await rm(global);
   assert.equal(operators.has(other, 'alice', '/model'), false);
+});
+
+test('system grants are adapter-wide and never overlap chat items or wildcards', async (t) => {
+  const workspace = await realpath(
+    await mkdtemp(join(tmpdir(), 'tsugimori-system-grants-')),
+  );
+  t.after(() => rm(workspace, { force: true, recursive: true }));
+  const operators = new Operators({
+    adapterKind: () => 'telegram',
+    log: () => {},
+    owner: () => 'owner',
+    workspace,
+  });
+  const global = join(workspace, permissionsFilename);
+  const alice = { user: operators.userKey(chat.adapterId, 'alice') };
+  const other = { ...chat, chatId: 'another' };
+  await operators.change(undefined, workspace, alice, ['*'], true, () => true);
+  await operators.change(
+    undefined,
+    workspace,
+    alice,
+    ['*', '-update.auto'],
+    true,
+    () => true,
+    undefined,
+    true,
+  );
+  assert.deepEqual(JSON.parse(await readFile(global, 'utf8')).grants, [
+    { user: alice.user, items: ['*'] },
+    { user: alice.user, system: true, items: ['*', '-update.auto'] },
+  ]);
+  assert.equal(operators.has(other, 'alice', '/stop'), true);
+  assert.equal(operators.has(other, 'alice', 'update'), true);
+  assert.equal(operators.has(other, 'alice', 'setup'), true);
+  assert.equal(operators.has(other, 'alice', 'update.auto'), false);
+  assert.equal(operators.hasSystem(chat.adapterId, 'alice', 'browser'), true);
+  assert.equal(operators.hasSystem(chat.adapterId, 'alice', '/stop'), false);
+  assert.equal(operators.hasSystem('elsewhere', 'alice', 'browser'), false);
+  assert.equal(operators.hasSystem(chat.adapterId, 'owner', 'browser'), false);
+  assert.ok(
+    !operators.effectiveItems(chat, 'alice').includes('setup' as never),
+  );
+  assert.notEqual(
+    operators.grant(chat, 'alice', 'update'),
+    operators.grant(other, 'alice', '/stop'),
+  );
+  assert.deepEqual(operators.forChat(chat).system, [
+    { items: ['*', '-update.auto'], userId: 'alice' },
+  ]);
+  await operators.change(
+    undefined,
+    workspace,
+    alice,
+    ['setup'],
+    false,
+    () => true,
+    undefined,
+    true,
+  );
+  assert.equal(operators.has(chat, 'alice', 'setup'), false);
+  assert.equal(operators.has(chat, 'alice', 'update'), true);
+  assert.equal(operators.has(chat, 'alice', '/stop'), true);
+  await operators.change(
+    undefined,
+    workspace,
+    alice,
+    undefined,
+    false,
+    () => true,
+    undefined,
+    true,
+  );
+  assert.equal(operators.has(chat, 'alice', 'update'), false);
+  assert.equal(operators.has(chat, 'alice', '/stop'), true);
+  assert.deepEqual(
+    operatorGrantItems(alice, parseOperatorItems(['*', '-setup'], true), true)
+      .guarded,
+    [
+      'update',
+      'update.auto',
+      'allowlist',
+      'sticker',
+      'ingress',
+      'workspace',
+      'browser',
+    ],
+  );
+  assert.throws(
+    () => parseOperatorItems(['/stop'], true),
+    /Invalid grant item/,
+  );
+  assert.throws(() => parseOperatorItems(['setup']), /Invalid grant item/);
+  for (const grant of [
+    { chat: true, system: true, items: ['update'] },
+    { user: alice.user, system: false, items: ['update'] },
+    { user: alice.user, system: true, items: ['/stop'] },
+    { user: alice.user, items: ['update'] },
+  ])
+    assert.throws(() =>
+      parsePermissions(JSON.stringify({ grants: [grant] }), undefined),
+    );
+  assert.throws(
+    () =>
+      parsePermissions(
+        JSON.stringify({
+          grants: [{ user: alice.user, system: true, items: ['update'] }],
+        }),
+        chat,
+      ),
+    /Invalid system grant/,
+  );
 });
 
 test('permission parsing rejects the Telegram service user in local and global grants', () => {

@@ -668,7 +668,7 @@ test(
       'There is no active agent session in this chat.',
     );
 
-    await platform.emit(inbound('allow', '/allow'));
+    await platform.emit(inbound('allow', '/allowlist add'));
     await platform.emit(inbound('first-turn', 'hello'));
     await turnStarted.promise;
     try {
@@ -732,7 +732,7 @@ test(
     assert.deepEqual(order, ['turn', 'compact', 'resume']);
 
     await platform.emit(
-      inbound('grant-compact', '/operator add member /compact'),
+      inbound('grant-compact', '/operator chat add member /compact'),
     );
     await platform.emit(
       inbound('operator-compact', '/compact', { userId: 'member' }),
@@ -3117,7 +3117,9 @@ test(
     );
     await gateway.idle();
     await platform.emit(inbound('limit', '/parallel 1'));
-    await platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
+    await platform.emit(
+      inbound('allow', '/allowlist add', { chatKind: 'group' }),
+    );
     const requester = { chatKind: 'group', userId: 'requester' } as const;
     await platform.emit(
       inbound('block', 'Block here', { ...requester, mentionsBot: true }),
@@ -3184,11 +3186,11 @@ test('bot commands use the normal command permissions', async (t) => {
   const member = { ...group, userId: 'member' };
   const bot = { ...member, botMessage: true };
   Object.assign(platform.platform, { botIdentity: { username: 'our_bot' } });
-  await platform.emit(inbound('allow', '/allow', group));
+  await platform.emit(inbound('allow', '/allowlist add', group));
 
   const sent = platform.sent.length;
-  await platform.emit(inbound('human-denied', '/deny', member));
-  await platform.emit(inbound('bot-denied', '/deny', bot));
+  await platform.emit(inbound('human-denied', '/allowlist remove', member));
+  await platform.emit(inbound('bot-denied', '/allowlist remove', bot));
   assert.equal(platform.sent.length, sent);
   assert.equal(store.getChat(chat)?.allowlisted, true);
   assert.deepEqual(
@@ -3258,7 +3260,7 @@ test(
     );
     const group = { chatKind: 'group' } as const;
     const bot = { ...group, botMessage: true, userId: 'other-bot' };
-    await platform.emit(inbound('allow', '/allow', group));
+    await platform.emit(inbound('allow', '/allowlist add', group));
     await platform.emit(
       inbound('bot-task', 'Please help', { ...bot, mentionsBot: true }),
     );
@@ -3299,9 +3301,9 @@ test(
       },
     );
     const group = { chatKind: 'group' } as const;
-    await platform.emit(inbound('allow', '/allow', group));
+    await platform.emit(inbound('allow', '/allowlist add', group));
     await platform.emit(
-      inbound('grant', '/operator add operator /stop', group),
+      inbound('grant', '/operator chat add operator /stop', group),
     );
     await platform.emit(
       inbound('regular', 'Block regular task', { ...group, mentionsBot: true }),
@@ -3420,7 +3422,9 @@ test('/context shows usage and sizes for the current session in plain text', asy
   const beforeContext = platform.sent.length;
   await platform.emit(inbound('denied-context', '/context', member));
   assert.equal(platform.sent.length, beforeContext);
-  await platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
+  await platform.emit(
+    inbound('allow', '/allowlist add', { chatKind: 'group' }),
+  );
   await platform.emit(
     inbound('other-first', 'Unrelated chat text', { chatId: 'other-room' }),
   );
@@ -3465,7 +3469,7 @@ test('/help formats the commands available to the sender without buttons', async
   const member = { ...group, userId: 'member' };
   await platform.emit(inbound('denied-help', '/help', member));
   assert.equal(platform.sent.length, 0);
-  await platform.emit(inbound('allow-help', '/allow', group));
+  await platform.emit(inbound('allow-help', '/allowlist add', group));
 
   const help = async (id: string, overrides?: Partial<InboundMessage>) => {
     const count = platform.sent.length;
@@ -3484,7 +3488,10 @@ test('/help formats the commands available to the sender without buttons', async
   };
 
   const ownerHelp = await help('owner-help', group);
-  assert.match(ownerHelp, /^\/deny · 將這個對話移出允許清單$/m);
+  assert.match(
+    ownerHelp,
+    /^\/allowlist · 查看允許清單狀態，或用 add、remove 加入或移出此聊天室$/m,
+  );
   assert.match(
     ownerHelp,
     /^\/sandbox · 查看此聊天室的沙箱、網路模式與待核准的請求$/m,
@@ -3499,7 +3506,7 @@ test('/help formats the commands available to the sender without buttons', async
   assert.match(dmHelp, /^\/pair · /m);
   assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
   assert.match(dmHelp, /^\/update · 檢查更新或設定自動更新/m);
-  assert.equal(dmHelp.split('\n').length, 29);
+  assert.equal(dmHelp.split('\n').length, 28);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),
@@ -3514,7 +3521,7 @@ test('/help formats the commands available to the sender without buttons', async
   await platform.emit(inbound('member-parallel', '/parallel 10', member));
   assert.equal(platform.sent.length, sent);
   await platform.emit(
-    inbound('grant-parallel', '/operator add member /parallel', group),
+    inbound('grant-parallel', '/operator chat add member /parallel', group),
   );
   await platform.emit(inbound('operator-parallel', '/parallel 10', member));
   assert.equal(
@@ -3727,7 +3734,9 @@ test(
       false,
     );
 
-    await platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
+    await platform.emit(
+      inbound('allow', '/allowlist add', { chatKind: 'group' }),
+    );
     await platform.emit(inbound('ask-usage', '/ask', member));
     assert.deepEqual(lineMessageParts(platform.sent.at(-1)!), [
       '用法：/ask <訊息>',
@@ -4537,9 +4546,9 @@ test(
         },
       },
     );
-    await f.platform.emit(inbound('allow-package', '/allow'));
+    await f.platform.emit(inbound('allow-package', '/allowlist add'));
     await f.platform.emit(
-      inbound('grant-package', '/operator add helper sandbox'),
+      inbound('grant-package', '/operator chat add helper sandbox'),
     );
     const card = await f.openInstall('once-package', { pip: ['rich==14.2.0'] });
     assert.match(card.text, /Requested packages: pip rich==14.2.0/);
@@ -4808,7 +4817,7 @@ test('sandbox network overrides take precedence and owners or sandbox operators 
     await say('/sandbox network open', { userId: 'helper' }),
     '這個選項需要擁有者核准。',
   );
-  await say('/operator add helper sandbox');
+  await say('/operator chat add helper sandbox');
   assert.equal(
     await say('/sandbox network auto-approve', { userId: 'helper' }),
     '網路模式：auto-approve（此聊天室）',
@@ -4833,7 +4842,7 @@ test(
   async (t) => {
     const f = await sandboxFixture(t);
     await f.platform.emit(
-      inbound('grant-bot', '/operator add helper-bot sandbox'),
+      inbound('grant-bot', '/operator chat add helper-bot sandbox'),
     );
     const answer = async (id: string, text: string) => {
       const card = await f.open(id);
@@ -5199,9 +5208,9 @@ test(
   async (t) => {
     const f = await sandboxFixture(t);
     const other = { chatId: 'elsewhere' };
-    await f.platform.emit(inbound('allow-sandbox', '/allow'));
+    await f.platform.emit(inbound('allow-sandbox', '/allowlist add'));
     await f.platform.emit(
-      inbound('grant-sandbox', '/operator add helper sandbox'),
+      inbound('grant-sandbox', '/operator chat add helper sandbox'),
     );
 
     const local = await f.open('local', undefined, '*.example.com');
@@ -5363,9 +5372,9 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const f = await sandboxFixture(t);
-    await f.platform.emit(inbound('allow-sandbox', '/allow'));
+    await f.platform.emit(inbound('allow-sandbox', '/allowlist add'));
     await f.platform.emit(
-      inbound('grant-approvals', '/operator add helper approvals'),
+      inbound('grant-approvals', '/operator chat add helper approvals'),
     );
     const card = await f.open('without-grant');
     await f.press(card, 'helper');
@@ -5379,7 +5388,9 @@ test(
       'pending',
     );
 
-    await f.platform.emit(inbound('grant-all', '/operator add all sandbox'));
+    await f.platform.emit(
+      inbound('grant-all', '/operator chat add all sandbox'),
+    );
     assert.match(f.platform.sent.at(-1)!.text, /Confirm operator grant/);
     await f.press(card, 'helper');
     assert.equal(
@@ -5388,7 +5399,7 @@ test(
     );
 
     await f.platform.emit(
-      inbound('grant-sandbox', '/operator add helper sandbox'),
+      inbound('grant-sandbox', '/operator chat add helper sandbox'),
     );
     await f.press(card, 'helper', 3);
     await f.gateway.idle();
@@ -5418,7 +5429,9 @@ test(
     assert.ok(f.replies.includes('Use the local file instead.'));
 
     const pending = await f.open('before-revoke');
-    await f.platform.emit(inbound('revoke', '/operator remove helper sandbox'));
+    await f.platform.emit(
+      inbound('revoke', '/operator chat remove helper sandbox'),
+    );
     await f.press(pending, 'helper', 3);
     assert.equal(
       f.platform.feedback.at(-1)?.notice,
@@ -5433,7 +5446,7 @@ test(
     assert.equal(f.runs.length, 1);
 
     await f.platform.emit(
-      inbound('grant-global', '/operator add --global helper sandbox'),
+      inbound('grant-global', '/operator chat add --global helper sandbox'),
     );
     const global = await f.open('global-request', { chatId: 'elsewhere' });
     await f.press(global, 'helper');
@@ -5462,7 +5475,7 @@ for (const [kind, capabilities] of [
           },
         },
       });
-      await f.platform.emit(inbound('grant', '/operator add helper *'));
+      await f.platform.emit(inbound('grant', '/operator chat add helper *'));
       const grant = f.platform.sent.at(-1)!;
       await f.press(grant, 'owner');
       assert.equal(
@@ -5502,7 +5515,9 @@ test(
     t.mock.method(Date, 'now', () => now);
     const f = await sandboxFixture(t);
     f.platform.platform.capabilities.inlineButtons = false;
-    await f.platform.emit(inbound('grant', '/operator add helper sandbox'));
+    await f.platform.emit(
+      inbound('grant', '/operator chat add helper sandbox'),
+    );
     const yes = await f.open('fallback-yes');
     assert.equal(yes.buttons, undefined);
     assert.match(yes.text, /“yes”, “this chat”, “all chats”, or “no”/);
@@ -6095,7 +6110,7 @@ test(
       },
     );
     const group = { chatKind: 'supergroup' } as const;
-    await f.platform.emit(inbound('allow', '/allow', group));
+    await f.platform.emit(inbound('allow', '/allowlist add', group));
     f.store.insertGrant({
       ...chat,
       id: 'group-context-grant',
@@ -8132,7 +8147,7 @@ test(
       yield { type: 'text.final', text: `Tool for ${String(result)}` };
     });
 
-    await f.platform.emit(inbound('allow', '/allow'));
+    await f.platform.emit(inbound('allow', '/allowlist add'));
     await f.platform.emit(
       inbound('source', 'use tool', {
         chatKind: 'group',
@@ -8232,7 +8247,7 @@ for (const mode of ['reload', 'restart'] as const) {
         chatTitle: 'Test group',
         threadId: '8',
       };
-      await f.platform.emit(inbound('allow-topic', '/allow', topic));
+      await f.platform.emit(inbound('allow-topic', '/allowlist add', topic));
       await f.platform.emit(
         inbound('original', 'Schedule a reminder', {
           ...topic,
@@ -8378,7 +8393,7 @@ test(
     );
     await f.platform.emit(inbound('owner-dm', 'Hello', { chatId: 'owner' }));
     const topic = { chatKind: 'group' as const, threadId: '8' };
-    await f.platform.emit(inbound('allow-topic', '/allow', topic));
+    await f.platform.emit(inbound('allow-topic', '/allowlist add', topic));
     await f.platform.emit(
       inbound('original', 'Schedule a reminder', {
         ...topic,
@@ -8466,7 +8481,7 @@ test('declining a schedule in the owner DM sends the outcome to the requesting t
   );
   await f.platform.emit(inbound('owner-dm', 'Hello', { chatId: 'owner' }));
   const topic = { chatKind: 'group' as const, threadId: '8' };
-  await f.platform.emit(inbound('allow-topic', '/allow', topic));
+  await f.platform.emit(inbound('allow-topic', '/allowlist add', topic));
   await f.platform.emit(
     inbound('request', 'Schedule a reminder', {
       ...topic,
@@ -8529,7 +8544,9 @@ test(
     );
     f.platform.platform.capabilities.inlineButtons = false;
     const group = { chatKind: 'group' as const };
-    await f.platform.emit(inbound('allow-text-approval', '/allow', group));
+    await f.platform.emit(
+      inbound('allow-text-approval', '/allowlist add', group),
+    );
     await f.platform.emit(
       inbound('request-text-approval', 'Use the scoped tool', {
         ...group,
@@ -8573,7 +8590,7 @@ test(
       { onScopedTool: (args, userId) => calls.push({ args, userId }) },
     );
     const group = { chatKind: 'group' as const };
-    await f.platform.emit(inbound('allow-tools', '/allow', group));
+    await f.platform.emit(inbound('allow-tools', '/allowlist add', group));
     await f.platform.emit(
       inbound('use-tool', 'Use the scoped tool', {
         ...group,
@@ -8927,7 +8944,7 @@ test(
     const workspace = await realpath(dirname(f.path));
     const workdir = join(workspace, 'chats', adapterId, chat.chatId);
     const group = { chatKind: 'group' as const };
-    await f.platform.emit(inbound('allow-paths', '/allow', group));
+    await f.platform.emit(inbound('allow-paths', '/allowlist add', group));
     const cases = [
       [join(workdir, 'rules', 'short-replies.md'), 'rules/short-replies.md'],
       [join(workspace, 'AGENTS.md'), 'AGENTS.md'],
@@ -9688,7 +9705,7 @@ test(
     });
     const recipient = { chatId: 'recipient-dm', userId: 'recipient' };
     await f.platform.emit(inbound('declare-dm', 'Hello', recipient));
-    await f.platform.emit(inbound('allow', '/allow'));
+    await f.platform.emit(inbound('allow', '/allowlist add'));
     await f.platform.emit(
       inbound('schedule-recipient', 'Create recipient reminder', {
         chatKind: 'group',
@@ -10509,7 +10526,7 @@ test(
         preview: {},
       },
     );
-    await f.platform.emit(inbound('allow', '/allow'));
+    await f.platform.emit(inbound('allow', '/allowlist add'));
     const group = { chatKind: 'group' as const, mentionsBot: true };
     await f.platform.emit(
       inbound('member-preview', 'Start preview', {
@@ -10635,7 +10652,7 @@ test(
         userId: 'owner',
       });
     }
-    await f.platform.emit(inbound('allow-reminders', '/allow', group));
+    await f.platform.emit(inbound('allow-reminders', '/allowlist add', group));
     await submit('Create reminder', {});
     await until(t, () => prompts().length === 1);
     const [first] = prompts();
@@ -10719,7 +10736,7 @@ test(
       false,
     );
     await f.platform.emit(
-      inbound('allow-old-reminders', '/allow', { chatKind: 'group' }),
+      inbound('allow-old-reminders', '/allowlist add', { chatKind: 'group' }),
     );
     const at = Date.now() - 60_000;
     assert.ok(
@@ -10798,7 +10815,9 @@ test('LINE isSelf mentions and the bot identity reach the agent and the mention 
   Object.assign(f.platform.platform, {
     botIdentity: await api.identity(AbortSignal.timeout(1000)),
   });
-  await f.platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
+  await f.platform.emit(
+    inbound('allow', '/allowlist add', { chatKind: 'group' }),
+  );
   for (const id of ['mention', 'follow-up']) {
     const mapped = mapEvent(
       {
@@ -12405,7 +12424,9 @@ test(
     await f.platform.emit(
       inbound('set', '/trigger always', { chatKind: 'group' }),
     );
-    await f.platform.emit(inbound('allow', '/allow', { chatKind: 'group' }));
+    await f.platform.emit(
+      inbound('allow', '/allowlist add', { chatKind: 'group' }),
+    );
     f.store.setParallelLimit(chat, 1);
     await f.gateway.idle();
     assert.deepEqual(
@@ -12503,7 +12524,7 @@ test(
     const group = { chatKind: 'group' } as const;
     const member = { ...group, userId: 'member' };
     await platform.emit(inbound('limit', '/parallel 1', group));
-    await platform.emit(inbound('allow-off', '/allow', group));
+    await platform.emit(inbound('allow-off', '/allowlist add', group));
     await platform.emit(inbound('enable-always', '/trigger always', group));
     await platform.emit(inbound('first', 'First question', member));
     try {
@@ -14788,7 +14809,11 @@ test('operator confirmation expires and only the owner can write a guarded grant
     });
   async function ask(messageId: string) {
     await f.platform.emit(
-      inbound(messageId, '/operator add --global alice /stop /status', group),
+      inbound(
+        messageId,
+        '/operator chat add --global alice /stop /status',
+        group,
+      ),
     );
     const prompt = f.platform.sent.at(-1)!;
     assert.deepEqual(prompt.text.split('\n').slice(1), [
@@ -14834,7 +14859,11 @@ test('operator confirmation expires and only the owner can write a guarded grant
   );
 
   await f.platform.emit(
-    inbound('chat-grant', '/operator add all approvals rules schedules', group),
+    inbound(
+      'chat-grant',
+      '/operator chat add all approvals rules schedules',
+      group,
+    ),
   );
   const chatPrompt = f.platform.sent.at(-1)!;
   assert.deepEqual(chatPrompt.text.split('\n').slice(1), [
@@ -14872,14 +14901,18 @@ test('wildcard operator confirmation lists the expanded grant and cancellation l
     }),
   );
   await platform.emit(
-    inbound('grant', '/operator add alice * -/stop -/status -rules', group),
+    inbound(
+      'grant',
+      '/operator chat add alice * -/stop -/status -rules',
+      group,
+    ),
   );
   const prompt = platform.sent.at(-1)!;
   assert.deepEqual(prompt.text.split('\n').slice(1), [
     'Target: Alice Example (alice)',
     'Scope: This chat',
-    'Items: /compact, /fast, /memory, /model, /parallel, /thinking, /trigger, /add, /cancel, /login, /preview, /previews, /sandbox, approvals, memory, sandbox, schedules',
-    'Requires confirmation: /add, /cancel, /login, /preview, /previews, /sandbox',
+    'Items: /compact, /fast, /memory, /model, /parallel, /thinking, /trigger, /cancel, /preview, /previews, /sandbox, approvals, memory, sandbox, schedules',
+    'Requires confirmation: /cancel, /preview, /previews, /sandbox',
   ]);
   assert.deepEqual(
     prompt.buttons?.map(({ label }) => label),
@@ -14899,8 +14932,122 @@ test('wildcard operator confirmation lists the expanded grant and cancellation l
   await platform.emit(inbound('list', '/operator list', group));
   assert.equal(
     platform.sent.at(-1)?.text,
-    'This chat\nNo grants.\n\nAll chats\nNo grants.',
+    'This chat\nNo grants.\n\nAll chats\nNo grants.\n\nSystem (this platform)\nNo grants.',
   );
+});
+
+test('system operator grants are adapter-wide, confirmed by the owner and revoked immediately', async (t) => {
+  const { platform, path } = await fixture(t, async function* () {}, false);
+  const group = { chatKind: 'group' } as const;
+  const alice = { ...group, userId: 'alice', userDisplay: 'Alice Example' };
+  const say = async (id: string, text: string, from = {}) => {
+    await platform.emit(inbound(id, text, { ...group, ...from }));
+    return platform.sent.at(-1)!;
+  };
+  await say('user', 'Hello', alice);
+  let before = platform.sent.length;
+  await say('denied', '/allowlist', alice);
+  assert.equal(platform.sent.length, before);
+  assert.match(
+    (await say('all', '/operator system add all allowlist')).text,
+    /System grants need a user/,
+  );
+  assert.match(
+    (await say('global', '/operator system add --global alice allowlist')).text,
+    /Invalid grant items/,
+  );
+  assert.match(
+    (await say('chat-item', '/operator system add alice /stop')).text,
+    /Invalid grant items/,
+  );
+  assert.match(
+    (await say('system-item', '/operator chat add alice allowlist')).text,
+    /Invalid grant items/,
+  );
+  const prompt = await say('grant', '/operator system add alice *');
+  assert.deepEqual(prompt.text.split('\n').slice(1), [
+    'Target: Alice Example (alice)',
+    'Scope: System (this platform)',
+    'Items: update, update.auto, allowlist, sticker, ingress, workspace, browser, setup',
+    'Requires confirmation: update, update.auto, allowlist, sticker, ingress, workspace, browser, setup',
+  ]);
+  await platform.emit({
+    type: 'callback',
+    chatId: prompt.chatId,
+    messageId: prompt.messageId,
+    callbackId: prompt.buttons![0]!.id,
+    userId: 'owner',
+  });
+  const root = join(dirname(path), 'permissions.json');
+  assert.deepEqual(JSON.parse(await readFile(root, 'utf8')).grants, [
+    {
+      user: `${encodeURIComponent(adapterId)}:alice`,
+      system: true,
+      items: ['*'],
+    },
+  ]);
+  assert.equal(
+    (await say('status', '/allowlist', alice)).text,
+    'This chat is not on the allowlist.',
+  );
+  await say('add', '/allowlist add', { ...alice, chatId: 'other-group' });
+  assert.equal(
+    (await say('other', '/allowlist', { ...alice, chatId: 'other-group' }))
+      .text,
+    'This chat is on the allowlist.',
+  );
+  assert.match(
+    (await say('usage', '/allowlist maybe', alice)).text,
+    /Use `\/allowlist`.*`\/allowlist remove`/,
+  );
+  assert.match(
+    (await say('list', '/operator list')).text,
+    /System \(this platform\)\nAlice Example \(alice\) · \*$/,
+  );
+  before = platform.sent.length;
+  await say('chat-wildcard', '/stop', alice);
+  assert.equal(platform.sent.length, before);
+  assert.equal(
+    (await say('remove-item', '/operator system remove alice allowlist')).text,
+    'Operator grants saved.',
+  );
+  before = platform.sent.length;
+  await say('revoked', '/allowlist', alice);
+  assert.equal(platform.sent.length, before);
+  assert.equal(
+    (await say('remove', '/operator system remove alice')).text,
+    'Operator grants saved.',
+  );
+  assert.deepEqual(JSON.parse(await readFile(root, 'utf8')).grants, []);
+});
+
+test('system update grants split the update check from automatic update settings', async (t) => {
+  const { platform, path, store } = await fixture(
+    t,
+    async function* () {},
+    false,
+  );
+  const alice = { chatKind: 'group' as const, userId: 'alice' };
+  const say = async (id: string, text: string) => {
+    await platform.emit(inbound(id, text, alice));
+    return platform.sent.at(-1)?.text ?? '';
+  };
+  assert.match(await say('denied', '/update'), /matching update grant/);
+  await writeFile(
+    join(dirname(path), 'permissions.json'),
+    JSON.stringify({
+      grants: [
+        {
+          user: `${encodeURIComponent(adapterId)}:alice`,
+          system: true,
+          items: ['update'],
+        },
+      ],
+    }),
+  );
+  assert.match(await say('check', '/update'), /Automatic updates are/);
+  assert.match(await say('auto', '/update auto on'), /matching update grant/);
+  assert.equal(store.autoUpdateEnabled(), false);
 });
 
 test('Telegram operator grants keep every item after a text mention', async (t) => {
@@ -14908,12 +15055,24 @@ test('Telegram operator grants keep every item after a text mention', async (t) 
   const bot = { id: '42', username: 'testbot' };
   Object.assign(f.platform.platform, { botIdentity: bot });
   const cases = [
-    { prefix: '/operator add ', name: 'Alice', suffix: ' --global' },
-    { prefix: '/operator add --global ', name: 'Alice Example', suffix: '' },
-    { prefix: '/operator add ', name: 'Alice Example', suffix: '' },
-    { prefix: '/operator add ', name: 'Alice --global Example', suffix: '' },
-    { prefix: '  /operator@testbot add\t', name: '🧑 Alice', suffix: '' },
-    { prefix: '/operator@TESTBOT add --global ', name: 'Alice', suffix: '' },
+    { prefix: '/operator chat add ', name: 'Alice', suffix: ' --global' },
+    {
+      prefix: '/operator chat add --global ',
+      name: 'Alice Example',
+      suffix: '',
+    },
+    { prefix: '/operator chat add ', name: 'Alice Example', suffix: '' },
+    {
+      prefix: '/operator chat add ',
+      name: 'Alice --global Example',
+      suffix: '',
+    },
+    { prefix: '  /operator@testbot chat add\t', name: '🧑 Alice', suffix: '' },
+    {
+      prefix: '/operator@TESTBOT chat add --global ',
+      name: 'Alice',
+      suffix: '',
+    },
   ];
   const workspace = dirname(f.path);
   const local = join(
@@ -14972,39 +15131,48 @@ test('operator list targets round-trip as native IDs and display labels', async 
     return f.platform.sent.at(-1)?.text;
   };
 
-  await say('grant', `/operator add @${userId} /stop`);
-  await say('second-grant', `/operator add ${userId} /trigger`);
+  await say('grant', `/operator chat add @${userId} /stop`);
+  await say('second-grant', `/operator chat add ${userId} /trigger`);
   const listed = await say('list', '/operator list');
   assert.equal(
     listed,
-    `This chat\n日太 (測試) (${userId}) · /stop\n日太 (測試) (${userId}) · /trigger\n\nAll chats\nNo grants.`,
+    `This chat\n日太 (測試) (${userId}) · /stop\n日太 (測試) (${userId}) · /trigger\n\nAll chats\nNo grants.\n\nSystem (this platform)\nNo grants.`,
   );
   const row = listed.split('\n')[1];
   assert.equal(
-    await say('paste-row', `/operator remove ${row}`),
+    await say('paste-row', `/operator chat remove ${row}`),
     'Operator grants saved.',
   );
   assert.equal(
-    await say('missing', `/operator remove ${userId} /stop`),
+    await say('missing', `/operator chat remove ${userId} /stop`),
     'No matching grant in the selected scope.',
   );
   assert.equal(
-    await say('remove-remainder', `/operator remove ${userId} /trigger`),
+    await say('remove-remainder', `/operator chat remove ${userId} /trigger`),
     'Operator grants saved.',
   );
 
   const label = row?.split(' · ')[0];
-  await say('paste-label', `/operator add --global ${label} /stop`);
+  await say('paste-label', `/operator chat add --global ${label} /stop`);
   assert.equal(
-    (await say('global-list', '/operator list'))?.split('\n').at(-1),
+    (await say('global-list', '/operator list'))
+      ?.split('\n\n')[1]
+      ?.split('\n')
+      .at(-1),
     row,
   );
   assert.equal(
-    await say('missing-item', `/operator remove --global ${userId} /trigger`),
+    await say(
+      'missing-item',
+      `/operator chat remove --global ${userId} /trigger`,
+    ),
     'No matching grant in the selected scope.',
   );
   assert.equal(
-    await say('native-remove', `/operator remove --global ${userId} /stop`),
+    await say(
+      'native-remove',
+      `/operator chat remove --global ${userId} /stop`,
+    ),
     'Operator grants saved.',
   );
 });
@@ -15050,24 +15218,24 @@ test('operator usernames use distinct Telegram senders from this chat only', asy
     'other_bot',
   );
   assert.equal(
-    await say('add', '/operator add @OTHER_BOT /stop'),
+    await say('add', '/operator chat add @OTHER_BOT /stop'),
     'Operator grants saved.',
   );
   assert.equal(
-    await say('remove', '/operator remove @other_bot'),
+    await say('remove', '/operator chat remove @other_bot'),
     'Operator grants saved.',
   );
   assert.equal(
-    await say('re-add', '/operator add @other_bot /stop'),
+    await say('re-add', '/operator chat add @other_bot /stop'),
     'Operator grants saved.',
   );
   await seeBot(5, 80, -1001, 'OTHER_BOT');
   assert.match(
-    await say('ambiguous', '/operator remove @other_bot'),
+    await say('ambiguous', '/operator chat remove @other_bot'),
     /does not identify exactly one user in this chat/,
   );
   assert.match(
-    await say('outside-chat', '/operator add @foreign_bot /stop'),
+    await say('outside-chat', '/operator chat add @foreign_bot /stop'),
     /does not identify exactly one user in this chat/,
   );
   assert.match(
@@ -15091,7 +15259,7 @@ test('operator replies target the quoted sender unless an explicit target is sup
     );
     return f.platform.sent.at(-1)!;
   };
-  const prompt = await say('add', '/operator add *');
+  const prompt = await say('add', '/operator chat add *');
   await f.platform.emit({
     type: 'callback',
     chatId: prompt.chatId,
@@ -15101,7 +15269,7 @@ test('operator replies target the quoted sender unless an explicit target is sup
   });
   assert.match((await say('grants', '/operator list')).text, /79 · \*/);
   assert.equal(
-    (await say('remove-item', '/operator remove /stop')).text,
+    (await say('remove-item', '/operator chat remove /stop')).text,
     '已儲存代理操作權限。',
   );
   assert.match(
@@ -15109,25 +15277,25 @@ test('operator replies target the quoted sender unless an explicit target is sup
     /79 · \* -\/stop/,
   );
   assert.equal(
-    (await say('remove', '/operator remove')).text,
+    (await say('remove', '/operator chat remove')).text,
     '已儲存代理操作權限。',
   );
   assert.equal(
-    (await say('missing', '/operator remove')).text,
+    (await say('missing', '/operator chat remove')).text,
     '指定範圍內沒有符合的授權。',
   );
   assert.equal(
-    (await say('explicit', '/operator add 80 /stop')).text,
+    (await say('explicit', '/operator chat add 80 /stop')).text,
     '已儲存代理操作權限。',
   );
   assert.match(
     (await say('explicit-list', '/operator list')).text,
     /80 · \/stop/,
   );
-  const invalid = await say('ineligible', '/operator add /stop', '777000');
+  const invalid = await say('ineligible', '/operator chat add /stop', '777000');
   assert.equal(invalid.format, 'markdown');
   assert.match(invalid.text, /服務帳號無法接受授權/);
-  assert.match(invalid.text, /`\/operator remove 9176769336`/);
+  assert.match(invalid.text, /`\/operator chat remove 9176769336`/);
 });
 
 for (const locale of ['en', 'zh-TW'] as const) {
@@ -15145,21 +15313,34 @@ for (const locale of ['en', 'zh-TW'] as const) {
       [
         '/operator help',
         [
-          '/operator add',
-          '/operator remove',
+          '/operator chat add',
+          '/operator chat remove',
+          '/operator system add',
+          '/operator system remove',
           '/operator list',
           'all',
-          '/operator remove 9176769336',
+          '/operator chat remove 9176769336',
           'rules',
           'approvals',
           'sandbox',
           'memory',
           'schedules',
           '*',
+          'update',
+          'update.auto',
+          'allowlist',
+          'sticker',
+          'ingress',
+          'workspace',
+          'browser',
+          'setup',
+          '*',
         ],
         [
-          `/operator add [--global] [<${target}|all>] <${items}…>`,
-          `/operator remove [--global] [<${target}|all>] [${items}…]`,
+          `/operator chat add [--global] [<${target}|all>] <${items}…>`,
+          `/operator chat remove [--global] [<${target}|all>] [${items}…]`,
+          `/operator system add <${target}> <${items}…>`,
+          `/operator system remove <${target}> [${items}…]`,
         ],
       ],
       ['/memory unknown', ['/memory'], ['/memory [on|off]']],
@@ -15235,9 +15416,13 @@ test('operators can set trigger and stop in scope while their messages retain me
   });
   const group = { chatKind: 'group' as const };
   const operator = { ...group, userId: 'alice' };
-  await f.platform.emit(inbound('allow', '/allow', group));
+  await f.platform.emit(inbound('allow', '/allowlist add', group));
   await f.platform.emit(
-    inbound('grant', '/operator add alice /trigger /stop schedules', group),
+    inbound(
+      'grant',
+      '/operator chat add alice /trigger /stop schedules',
+      group,
+    ),
   );
   await f.platform.emit(
     inbound('trigger-other', '/trigger off', {
@@ -15319,10 +15504,12 @@ test('rules writes use the sender grant in the current chat and record the reque
   const member = { userId: 'alice', mentionsBot: true };
   const workdir = (id: string) => join(dirname(f.path), 'chats', adapterId, id);
   const cards = () => f.platform.sent.filter(({ approval }) => approval);
-  await f.platform.emit(inbound('allow-rules', '/allow', group));
-  await f.platform.emit(inbound('allow-other-rules', '/allow', another));
+  await f.platform.emit(inbound('allow-rules', '/allowlist add', group));
   await f.platform.emit(
-    inbound('grant-rules', '/operator add alice rules', group),
+    inbound('allow-other-rules', '/allowlist add', another),
+  );
+  await f.platform.emit(
+    inbound('grant-rules', '/operator chat add alice rules', group),
   );
   const local = 'rules/local.md';
   await f.platform.emit(inbound('write-local', local, { ...group, ...member }));
@@ -15367,7 +15554,11 @@ test('rules writes use the sender grant in the current chat and record the reque
     'Conversation rule',
   );
   await f.platform.emit(
-    inbound('grant-global-rules', '/operator add --global alice rules', group),
+    inbound(
+      'grant-global-rules',
+      '/operator chat add --global alice rules',
+      group,
+    ),
   );
   const skill = 'skills/delegated/SKILL.md';
   await f.platform.emit(
@@ -15650,7 +15841,7 @@ test('workspace.edit rejects members, global operators, and invalid changes befo
     chatId: 'edit-room',
     mentionsBot: true,
   };
-  await f.platform.emit(inbound('allow-edit-group', '/allow', group));
+  await f.platform.emit(inbound('allow-edit-group', '/allowlist add', group));
   await f.platform.emit(
     inbound('try-member', 'Try to edit', { ...group, userId: 'alice' }),
   );
@@ -15658,7 +15849,7 @@ test('workspace.edit rejects members, global operators, and invalid changes befo
   await f.platform.emit(
     inbound(
       'grant-edit',
-      '/operator add --global alice rules approvals',
+      '/operator chat add --global alice rules approvals',
       group,
     ),
   );
@@ -15880,9 +16071,11 @@ test('rules approval buttons require both items and revocation cancels the reque
       userId,
     });
   const workdir = join(dirname(f.path), 'chats', adapterId, chat.chatId);
-  await f.platform.emit(inbound('allow-rules-approval', '/allow', group));
   await f.platform.emit(
-    inbound('approvals-alone', '/operator add alice approvals', group),
+    inbound('allow-rules-approval', '/allowlist add', group),
+  );
+  await f.platform.emit(
+    inbound('approvals-alone', '/operator chat add alice approvals', group),
   );
   await f.platform.emit(inbound('member-rule', 'rules/pending.md', member));
   await f.gateway.idle();
@@ -15902,7 +16095,7 @@ test('rules approval buttons require both items and revocation cancels the reque
   await press(cards()[0]!, 'alice');
   assert.equal(f.store.listApprovals().at(0)?.status, 'pending');
   await f.platform.emit(
-    inbound('add-rules-too', '/operator add alice rules', group),
+    inbound('add-rules-too', '/operator chat add alice rules', group),
   );
   await press(cards()[0]!, 'alice');
   await f.gateway.idle();
@@ -15937,14 +16130,14 @@ test('rules approval buttons require both items and revocation cancels the reque
   await f.platform.emit(
     inbound(
       'grant-pending-member',
-      '/operator add --global member rules',
+      '/operator chat add --global member rules',
       group,
     ),
   );
   await f.platform.emit(
     inbound(
       'revoke-pending-member',
-      '/operator remove --global member rules',
+      '/operator chat remove --global member rules',
       group,
     ),
   );
@@ -15989,9 +16182,9 @@ test('operator content approval rechecks the symlink and grant as the write runs
   );
   const group = { chatKind: 'group' as const };
   const operator = { ...group, userId: 'alice' };
-  await f.platform.emit(inbound('allow-content', '/allow', group));
+  await f.platform.emit(inbound('allow-content', '/allowlist add', group));
   await f.platform.emit(
-    inbound('grant-content', '/operator add alice approvals', group),
+    inbound('grant-content', '/operator chat add alice approvals', group),
   );
   const workdir = join(dirname(f.path), 'chats', adapterId, chat.chatId);
   const path = join(workdir, 'note.txt');
@@ -16067,7 +16260,7 @@ test('withdrawing a pending schedule closes its approval card', async (t) => {
   let withdrawId = '';
   const group = { chatKind: 'group' as const };
   const member = { ...group, userId: 'creator', mentionsBot: true };
-  await f.platform.emit(inbound('allow-withdraw', '/allow', group));
+  await f.platform.emit(inbound('allow-withdraw', '/allowlist add', group));
   await f.platform.emit(inbound('create-withdraw', 'new schedule', member));
   await until(t, () => f.platform.sent.some(({ approval }) => approval));
   const card = f.platform.sent.find(({ approval }) => approval)!;
@@ -16110,7 +16303,7 @@ test('schedule cards use current grants and revocation follows the grant used to
   let cancelId = '';
   const group = { chatKind: 'group' as const };
   await f.platform.emit(inbound('owner-dm', 'hello', { chatId: 'owner' }));
-  await f.platform.emit(inbound('allow-schedule', '/allow', group));
+  await f.platform.emit(inbound('allow-schedule', '/allowlist add', group));
   async function create(userId: string, number: number) {
     await f.platform.emit(
       inbound(`schedule-${number}`, 'new schedule', {
@@ -16138,12 +16331,16 @@ test('schedule cards use current grants and revocation follows the grant used to
       await f.platform.emit(
         inbound(
           'grant-fallback',
-          '/operator add --global alice schedules',
+          '/operator chat add --global alice schedules',
           group,
         ),
       );
       await f.platform.emit(
-        inbound('grant-schedule', '/operator add alice schedules /stop', group),
+        inbound(
+          'grant-schedule',
+          '/operator chat add alice schedules /stop',
+          group,
+        ),
       );
     }
     await f.platform.emit({
@@ -16166,7 +16363,7 @@ test('schedule cards use current grants and revocation follows the grant used to
   const operatorSchedule = await create('alice', 1);
   assert.ok(operatorSchedule.operatorMutation?.deliveryGrant);
   await f.platform.emit(
-    inbound('revoke-unrelated', '/operator remove alice /stop', group),
+    inbound('revoke-unrelated', '/operator chat remove alice /stop', group),
   );
   assert.deepEqual(f.store.getSchedule(operatorSchedule.id), operatorSchedule);
   const ownerSchedule = await create('owner', 2);
@@ -16188,7 +16385,7 @@ test('schedule cards use current grants and revocation follows the grant used to
   await f.gateway.idle();
   assert.equal(f.store.getSchedule(cancelId)?.status, 'cancelled');
   await f.platform.emit(
-    inbound('revoke-schedule', '/operator remove alice schedules', group),
+    inbound('revoke-schedule', '/operator chat remove alice schedules', group),
   );
   const revoked = f.store.getSchedule(operatorSchedule.id);
   assert.equal(revoked?.status, 'paused');
@@ -16213,7 +16410,7 @@ test('schedule cards use current grants and revocation follows the grant used to
 test('operator status counts pending approvals by task origin instead of prompt destination', async (t) => {
   const f = await fixture(t, async function* () {}, false);
   const group = { chatKind: 'group' as const };
-  await f.platform.emit(inbound('allow-status', '/allow', group));
+  await f.platform.emit(inbound('allow-status', '/allowlist add', group));
   await writeFile(
     join(dirname(f.path), 'permissions.json'),
     JSON.stringify({
@@ -16301,9 +16498,9 @@ test(
       }
     });
     const group = { chatKind: 'group' as const };
-    await f.platform.emit(inbound('allow-edit', '/allow', group));
+    await f.platform.emit(inbound('allow-edit', '/allowlist add', group));
     await f.platform.emit(
-      inbound('grant-edit', '/operator add alice schedules', group),
+      inbound('grant-edit', '/operator chat add alice schedules', group),
     );
     const original: ScheduleRecord = {
       ...chat,
@@ -16362,7 +16559,7 @@ test(
     }
 
     await f.platform.emit(
-      inbound('revoke-edit', '/operator remove alice schedules', group),
+      inbound('revoke-edit', '/operator chat remove alice schedules', group),
     );
     assert.equal(f.store.getSchedule(original.id)?.status, 'paused');
     assert.equal(f.store.getSchedule(second.id)?.status, 'active');
@@ -16425,9 +16622,15 @@ test('a schedule request under a grant keeps a foreign destination private until
     }
   });
   const group = { chatKind: 'group' as const };
-  await f.platform.emit(inbound('allow-private-schedule', '/allow', group));
   await f.platform.emit(
-    inbound('grant-private-schedule', '/operator add alice schedules', group),
+    inbound('allow-private-schedule', '/allowlist add', group),
+  );
+  await f.platform.emit(
+    inbound(
+      'grant-private-schedule',
+      '/operator chat add alice schedules',
+      group,
+    ),
   );
   await f.platform.emit(
     inbound('remember-private-schedule', 'Hello', {
@@ -16514,9 +16717,9 @@ test(
       });
     });
     const group = { chatKind: 'group' as const };
-    await f.platform.emit(inbound('allow-revoke-run', '/allow', group));
+    await f.platform.emit(inbound('allow-revoke-run', '/allowlist add', group));
     await f.platform.emit(
-      inbound('grant-revoke-run', '/operator add alice schedules', group),
+      inbound('grant-revoke-run', '/operator chat add alice schedules', group),
     );
     const original: ScheduleRecord = {
       ...chat,
@@ -16549,7 +16752,11 @@ test(
     assert.equal(request.signal.aborted, false);
     try {
       await f.platform.emit(
-        inbound('remove-revoke-run', '/operator remove alice schedules', group),
+        inbound(
+          'remove-revoke-run',
+          '/operator chat remove alice schedules',
+          group,
+        ),
       );
       assert.equal(request.signal.aborted, true);
     } finally {
@@ -16570,9 +16777,9 @@ test('a command chooser cannot switch from its opening grant to another scope', 
   });
   const workspace = dirname(f.path);
   const group = { chatKind: 'group' as const };
-  await f.platform.emit(inbound('allow-model-grant', '/allow', group));
+  await f.platform.emit(inbound('allow-model-grant', '/allowlist add', group));
   await f.platform.emit(
-    inbound('local-model-grant', '/operator add alice /model', group),
+    inbound('local-model-grant', '/operator chat add alice /model', group),
   );
   await writeFile(
     join(workspace, 'permissions.json'),
@@ -16629,7 +16836,7 @@ test('owner and operator status cards show agent quota and rate limits', async (
     }),
   });
   const group = { chatKind: 'group' as const };
-  await f.platform.emit(inbound('allow-quota-status', '/allow', group));
+  await f.platform.emit(inbound('allow-quota-status', '/allowlist add', group));
   await writeFile(
     join(dirname(f.path), 'permissions.json'),
     JSON.stringify({
@@ -16724,7 +16931,7 @@ test('addressed chat memory has source attribution, forgets entries, and separat
         at: Date.UTC(2026, 11, 2),
       }),
     );
-  await say('allow', '/allow', 'owner');
+  await say('allow', '/allowlist add', 'owner');
   await say('memory-disabled', '/memory off', 'owner');
   await f.platform.emit(
     inbound('bot-memory', 'Remember what I said', {
@@ -16868,7 +17075,7 @@ test('global memory is owner-written, readable across chats, and excluded from i
   );
   assert.equal(await readFile(path, 'utf8'), `- ${entry}\n`);
   assert.deepEqual(await f.gateway.admin.globalMemory(), [entry]);
-  await emit('allow-dm', '/allow', dm);
+  await emit('allow-dm', '/allowlist add', dm);
   assert.equal(
     (await emit('non-owner', 'When is your birthday?', dm, 'alice'))?.status,
     'completed',
@@ -16955,7 +17162,7 @@ test('background memory promotes owner facts and rejects global changes sourced 
   const globalPath = join(global, 'global.md');
   await writeFile(globalPath, previousGlobal);
   const group = { chatKind: 'group', at: Date.UTC(2026, 11, 2) } as const;
-  await f.platform.emit(inbound('allow', '/allow', group));
+  await f.platform.emit(inbound('allow', '/allowlist add', group));
   await f.platform.emit(inbound('off', '/trigger off', group));
   await f.gateway.idle();
   f.store.setMemoryCursor(
@@ -17066,7 +17273,7 @@ test('background memory defaults on with triggering off, excludes incognito, and
         at: id === 'message-0' ? Date.UTC(2025, 3, 7) : undefined,
       }),
     );
-  await say('allow', '/allow');
+  await say('allow', '/allowlist add');
   await say('member-status', '/memory', 'alice');
   assert.match(f.platform.sent.at(-1)!.text, /consolidation is on.*default/u);
   await say('member-disable', '/memory off', 'alice');
@@ -17120,7 +17327,7 @@ test('background memory defaults on with triggering off, excludes incognito, and
     ),
   );
 
-  await say('grant-toggle', '/operator add alice /memory');
+  await say('grant-toggle', '/operator chat add alice /memory');
   await say('disable', '/memory off', 'alice');
   assert.equal(f.store.getChat(chat)?.memoryEnabled, false);
   await say('status-off', '/memory', 'alice');
@@ -17622,7 +17829,7 @@ test('long native user IDs use the same hashed memory file for tools and context
       }),
     );
   await f.platform.emit(
-    inbound('allow-long-id', '/allow', { chatKind: 'group' }),
+    inbound('allow-long-id', '/allowlist add', { chatKind: 'group' }),
   );
   await say('save-long-id', 'Remember my language');
   await f.gateway.idle();

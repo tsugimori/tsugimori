@@ -156,6 +156,7 @@ interface TaskDependencies {
     webAllowed: boolean,
   ): Promise<readonly ToolDefinition[]>;
   execution: Executions;
+  hasSystemGrant(principal: PrincipalRef, item: string): boolean;
   hooks: HookRunner;
   log: Logger;
   mediaExtractors(): readonly MediaExtractor[];
@@ -1173,6 +1174,8 @@ export class Tasks {
                 signal,
                 taskId: source.id,
               }),
+              hasSystemGrant: (principal, item) =>
+                this.#deps.hasSystemGrant(principal, item),
               isOwner: (principal) => this.#deps.auth.isOwner(principal),
               locale: this.#deps.runtime.config.locale,
               notifyOwner: unavailable,
@@ -2017,6 +2020,8 @@ export class Tasks {
             taskId: id,
             checkAuthority: () => this.#checkTaskAuthority(work),
           }),
+          hasSystemGrant: (principal, item) =>
+            this.#deps.hasSystemGrant(principal, item),
           isOwner: (principal) => this.#deps.auth.isOwner(principal),
           locale: this.#deps.runtime.config.locale,
           notifyOwner: async (text, category) => {

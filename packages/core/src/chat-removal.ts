@@ -30,13 +30,14 @@ const confirmChoices = [
 ] as const;
 
 interface Dependencies {
+  /** The owner or an operator with the `setup` system grant. */
+  canRemove(chat: ChatRef, userId: string): boolean;
   choices: ChatChoices;
   execute(
     plan: RemovalPlan,
     actor: string,
     originAdapter: string,
   ): Promise<string>;
-  isOwner(adapterId: string, userId: string): boolean;
   log: Logger;
   outbound: Outbound;
   removal: Removal;
@@ -112,7 +113,12 @@ export class ChatRemoval {
               event,
             );
           },
-          { active: () => this.#pending?.plan === plan, replace },
+          {
+            active: () => this.#pending?.plan === plan,
+            canChoose: () => this.#deps.canRemove(chat, message.userId),
+            operator: true,
+            replace,
+          },
         );
         finish = buttons.finish;
         receipt = { messageId: buttons.address.messageId };
@@ -161,7 +167,7 @@ export class ChatRemoval {
       pending.adapterId !== chat.adapterId ||
       pending.chatId !== chat.chatId ||
       pending.userId !== message.userId ||
-      !this.#deps.isOwner(adapter.id, message.userId) ||
+      !this.#deps.canRemove(chat, message.userId) ||
       (!cancel &&
         (!message.replyTo || !pending.messageIds.has(message.replyTo.id)))
     )

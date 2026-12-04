@@ -138,9 +138,8 @@ export const telegramSetup: SetupStep[] = [
       ).trim();
       if (!/^\d+:[A-Za-z0-9_-]+$/.test(token))
         throw new SetupError(m.invalidToken);
-      let bot;
       try {
-        bot = await telegramIdentity(
+        await telegramIdentity(
           ctx.fetch,
           token,
           AbortSignal.any([ctx.signal, AbortSignal.timeout(8_000)]),
@@ -148,7 +147,6 @@ export const telegramSetup: SetupStep[] = [
       } catch {
         throw new SetupError(m.rejectedToken);
       }
-      ctx.reportAccount({ signedIn: `@${bot.username}` });
       const tokenEnv = credentialKey('TELEGRAM_BOT_TOKEN', ctx.entry.id);
       ctx.writeCredential(tokenEnv, token);
       ctx.writeConfig({ entry: { tokenEnv } });
@@ -156,6 +154,7 @@ export const telegramSetup: SetupStep[] = [
   },
   {
     id: 'owner',
+    setsOwner: true,
     title: 'Set Telegram owner',
     localized: { 'zh-TW': '設定 Telegram 主人' },
     asks: [

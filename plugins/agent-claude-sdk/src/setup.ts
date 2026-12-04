@@ -493,8 +493,6 @@ async function login(ctx: SetupContext) {
     );
     if (!info) throw new SetupError(usingKey ? m.rejectedKey : m.rejectedToken);
   }
-  // Token authentication can report the profile metadata copied from another login.
-  ctx.reportAccount({ current, signedIn: email });
   if (!ctx.delegated) {
     const answer = await ctx.prompt({
       choices: yesNoChoices,

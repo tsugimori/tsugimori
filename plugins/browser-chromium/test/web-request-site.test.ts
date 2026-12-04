@@ -42,6 +42,7 @@ async function fixture(t: TestContext) {
   const log = t.mock.fn<Logger>();
   const tool = webRemoveSiteTool({
     config: () => browserOptions(current.plugins!['browser-chromium']!),
+    hasSystemGrant: () => false,
     isOwner: (principal) => principal.userId === owner.principal.userId,
     log: (row) => log({ ...row, taskId: owner.taskId }),
     reloadConfig: reload,

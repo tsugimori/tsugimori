@@ -538,9 +538,15 @@ test(
         callbackId: card.buttons![button]!.id,
         userId,
       });
-    await f.platform.emit(inbound('allow-site-request', '/allow', group));
     await f.platform.emit(
-      inbound('grant-site-operator', '/operator add alice approvals', group),
+      inbound('allow-site-request', '/allowlist add', group),
+    );
+    await f.platform.emit(
+      inbound(
+        'grant-site-operator',
+        '/operator chat add alice approvals',
+        group,
+      ),
     );
     const original = await readFile(f.path, 'utf8');
     await f.platform.emit(inbound('validate-site-request', 'validate', member));

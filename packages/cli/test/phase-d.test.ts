@@ -760,7 +760,7 @@ test('Codex add and /login confirm the device-login account before testing it at
   );
 });
 
-test('delegated Codex add keeps a fresh CLI and device login staged until approval', async (t) => {
+test('delegated Codex add keeps a fresh CLI and device login staged until the checks pass', async (t) => {
   const workspace = await fixture(t);
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
@@ -818,36 +818,9 @@ test('delegated Codex add keeps a fresh CLI and device login staged until approv
     delegated: true,
     signal: AbortSignal.timeout(5_000),
     show: async () => {},
-    prompt: async () => assert.fail('the owner approval confirms the account'),
+    prompt: async () => assert.fail('delegated setup skips the confirmation'),
   };
-  const checkStaging = async () => {
-    assert.ok(stagedHome);
-    assert.equal((await stat(stagedHome)).mode & 0o777, 0o700);
-    assert.equal(
-      await readFile(join(stagedHome, 'auth.json'), 'utf8'),
-      codexLoginFixture,
-    );
-    await assert.rejects(stat(join(runtime, '1.2.3')), { code: 'ENOENT' });
-    await assert.rejects(readFile(fixed), { code: 'ENOENT' });
-    assert.deepEqual((await loadSettings(workspace, registry)).agents, []);
-    assert.equal(tested, 0);
-  };
-  await assert.rejects(
-    setup.run(request, {
-      ...io,
-      async approveSave({ account, id, steps }) {
-        assert.equal(id, 'trial');
-        assert.equal(account?.signedIn, email);
-        assert.ok(steps.includes('Sign in to Codex'));
-        await checkStaging();
-        throw new Error('declined');
-      },
-    }),
-    /declined/,
-  );
-  assert.deepEqual(await readdir(runtime), []);
-  assert.deepEqual(await readdir(home), []);
-  await setup.run(request, { ...io, approveSave: checkStaging });
+  await setup.run(request, io);
   assert.equal(tested, 1);
   assert.deepEqual(await readdir(runtime), ['1.2.3']);
   assert.ok((await readFile(fixed, 'utf8')) === codexLoginFixture);
@@ -1094,8 +1067,6 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
     const registry = new PluginRegistry([usesCodex ? codex : claude]);
     const store = new SqliteStore(':memory:');
     t.after(() => store.close());
-    let nextAccount = next;
-    let knowCurrent = true;
     let failSignIn = false;
     let failTest = false;
     let confirmations = 0;
@@ -1108,8 +1079,8 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
           entry.options?.[usesCodex ? 'codexHome' : 'claudeHome'],
           undefined,
         );
-        assert.equal(await getAccount(home), nextAccount);
-        if (!usesCodex) assert.equal(await metadataAccount(), nextAccount);
+        assert.equal(await getAccount(home), next);
+        if (!usesCodex) assert.equal(await metadataAccount(), next);
         assert.ok(
           (await readdir(home)).some((name) => name.endsWith('.previous')),
         );
@@ -1138,13 +1109,13 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
           await assert.rejects(readFile(credentials(directory)), {
             code: 'ENOENT',
           });
-          await writeFile(credentials(directory), payload(nextAccount), {
+          await writeFile(credentials(directory), payload(next), {
             mode: 0o600,
           });
           if (!usesCodex) {
             await writeFile(
               metadata(directory),
-              JSON.stringify({ oauthAccount: { email: nextAccount } }),
+              JSON.stringify({ oauthAccount: { email: next } }),
               { mode: 0o600 },
             );
             assert.equal(
@@ -1164,8 +1135,7 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
           }
           return failSignIn ? missing : ok;
         }
-        const email =
-          staged || knowCurrent ? await getAccount(directory) : undefined;
+        const email = await getAccount(directory);
         if (verb === 'app-server')
           await options?.onLine?.(
             JSON.stringify({
@@ -1197,22 +1167,12 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
         cancelSignal: cancel?.signal,
         signal: AbortSignal.timeout(5_000),
         show: async () => {},
-        async approveSave({ account }) {
-          assert.deepEqual(account, {
-            current: knowCurrent ? old : undefined,
-            signedIn: nextAccount,
-          });
-          assert.equal(await getAccount(home), old);
-          assert.equal(await readFile(path, 'utf8'), configuration);
-          if (answer === 'no') throw new Error('owner declined');
-        },
         async prompt({ secret, text }) {
           if (secret) return 'fake-code-with-state';
           if (text.includes('Reply login')) return 'login';
           confirmations++;
-          assert.match(text, new RegExp(nextAccount.replace('.', '\.')));
-          if (knowCurrent && nextAccount !== old)
-            assert.match(text, /Switch .* from old@example\.test/);
+          assert.match(text, new RegExp(next.replace('.', '\.')));
+          assert.match(text, /Switch .* from old@example\.test/);
           assert.equal(await getAccount(home), old);
           assert.equal(await readFile(path, 'utf8'), configuration);
           cancel?.abort();
@@ -1223,7 +1183,7 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
             assert.equal(await getAccount(home), old);
             return;
           }
-          assert.equal(await getAccount(home), nextAccount);
+          assert.equal(await getAccount(home), next);
           if (failActivation) throw new Error('fake activation failed');
         },
       });
@@ -1256,21 +1216,6 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
     );
     failSignIn = false;
     await oldLogin();
-    const beforeDelegation = confirmations;
-    await assert.rejects(
-      attempt({ delegated: true, answer: 'no' }),
-      /owner declined/,
-    );
-    knowCurrent = false;
-    nextAccount = old;
-    await assert.rejects(
-      attempt({ delegated: true, answer: 'no' }),
-      /owner declined/,
-    );
-    assert.equal(confirmations, beforeDelegation);
-    await oldLogin();
-    knowCurrent = true;
-    nextAccount = next;
     failTest = true;
     await assert.rejects(attempt(), /fake test turn failed/);
     failTest = false;
@@ -1281,7 +1226,9 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
     );
     await oldLogin();
 
+    const beforeDelegation = confirmations;
     await attempt({ delegated: true });
+    assert.equal(confirmations, beforeDelegation);
     assert.equal(await getAccount(home), next);
     if (!usesCodex) {
       assert.equal(await metadataAccount(), next);
@@ -1359,13 +1306,6 @@ for (const method of ['token', 'api-key'] as const) {
         delegated,
         signal: AbortSignal.timeout(5_000),
         show: async () => {},
-        async approveSave({ account }) {
-          assert.equal(account?.signedIn, undefined);
-          assert.ok(
-            (await credentials.readVersion())?.version === previous?.version,
-          );
-          if (answer === 'no') throw new Error('owner declined');
-        },
         async prompt({ secret, text }) {
           assert.ok(
             (await credentials.readVersion())?.version === previous?.version,
@@ -1376,7 +1316,6 @@ for (const method of ['token', 'api-key'] as const) {
           return confirm ? answer : method;
         },
       });
-    await assert.rejects(login('no', true), /owner declined/);
     await assert.rejects(login('no'), /not confirmed/);
     assert.ok((await credentials.readVersion())?.version === previous?.version);
     await assert.rejects(login('yes', true), /fake token test turn failed/);

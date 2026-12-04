@@ -115,6 +115,7 @@ export default function browserChromium() {
     const routes = ctx.getService('web.routes');
     const siteOptions = {
       config: () => settings,
+      hasSystemGrant: ctx.hasSystemGrant,
       isOwner: ctx.isOwner,
       log: ctx.log,
       reloadConfig: ctx.reloadConfig,
