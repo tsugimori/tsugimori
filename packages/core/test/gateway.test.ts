@@ -1,4 +1,4 @@
-import type { Config } from '@tsugimori/config';
+import type { Config, SandboxNetworkMode } from '@tsugimori/config';
 import type {
   AdminEvent,
   AgentConnector,
@@ -30,6 +30,7 @@ import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import {
   mkdir,
@@ -41,7 +42,8 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { createConnection } from 'node:net';
+import { syncBuiltinESMExports } from 'node:module';
+import net, { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -3480,7 +3482,10 @@ test('/help formats the commands available to the sender without buttons', async
 
   const ownerHelp = await help('owner-help', group);
   assert.match(ownerHelp, /^\/deny · 將這個對話移出允許清單$/m);
-  assert.match(ownerHelp, /^\/sandbox · 查看此聊天室的沙箱與待核准的請求$/m);
+  assert.match(
+    ownerHelp,
+    /^\/sandbox · 查看此聊天室的沙箱、網路模式與待核准的請求$/m,
+  );
   assert.match(ownerHelp, /^\/ingress · /m);
   assert.match(
     ownerHelp,
@@ -4182,14 +4187,21 @@ async function sandboxFixture(
   capabilities: Partial<SandboxCapabilities> = {},
   locale: Config['locale'] = 'en',
   deniedHosts: readonly string[] = [],
-  review?: {
-    config?: NonNullable<Config['approvals']>['review'];
-    run: AgentConnector['run'];
-  },
+  settings: {
+    beforePrepare?(): Promise<void>;
+    mode?: SandboxNetworkMode;
+    probeProxy?(socketPath: string): Promise<void>;
+    review?: {
+      config?: NonNullable<Config['approvals']>['review'];
+      run: AgentConnector['run'];
+    };
+  } = {},
 ) {
+  const { mode, review } = settings;
   const preparations: SandboxSpec[] = [];
   const runs: SandboxRun[] = [];
   const results: unknown[] = [];
+  const descriptions: string[] = [];
   const replies: string[] = [];
   const cmd = ['fetch', 'arg with spaces', 'quote"and\nnewline'];
   const reason = 'Download the requested file';
@@ -4204,6 +4216,7 @@ async function sandboxFixture(
       const prompt = request.context.at(-1)?.content;
       if (typeof prompt === 'string' && prompt.startsWith('Network request')) {
         const tool = request.tools.find(({ name }) => name === 'exec.request')!;
+        descriptions.push(tool.description);
         const domains = prompt
           .slice('Network request'.length)
           .trim()
@@ -4212,7 +4225,7 @@ async function sandboxFixture(
         if (prompt === 'Network request validation') {
           await assert.rejects(
             tool.run({ cmd, reason }),
-            /Invalid tool arguments/,
+            /Supply 1–20 domains/,
           );
           await assert.rejects(
             tool.run({
@@ -4250,6 +4263,8 @@ async function sandboxFixture(
             tool.run({ cmd, reason, domains: ['example.com'] }),
             /does not support an egress proxy/,
           );
+        } else if (prompt === 'Network request omit-domains') {
+          results.push(await tool.run({ cmd, reason }));
         } else {
           results.push(
             await tool.run({
@@ -4272,6 +4287,7 @@ async function sandboxFixture(
     true,
     {
       approvals: review?.config && { review: review.config },
+      exec: mode && { network: { mode } },
       locale,
       reviewerModel: () => 'test-reviewer',
       plugins: [
@@ -4290,6 +4306,7 @@ async function sandboxFixture(
               }),
               async prepare(spec, signal) {
                 signal.throwIfAborted();
+                await settings.beforePrepare?.();
                 preparations.push(spec);
                 return {
                   async exposePort() {
@@ -4304,6 +4321,7 @@ async function sandboxFixture(
               async run(_env, options) {
                 runs.push(options);
                 if (options.network.mode === 'proxy') {
+                  await settings.probeProxy?.(options.network.socketPath);
                   for (const host of deniedHosts) {
                     const socket = createConnection(options.network.socketPath);
                     socket.write(
@@ -4373,6 +4391,7 @@ async function sandboxFixture(
   return {
     ...f,
     cmd,
+    descriptions,
     reason,
     preparations,
     results,
@@ -4384,27 +4403,258 @@ async function sandboxFixture(
   };
 }
 
+test('strict network mode refuses immediately and leaves offline execution available', async (t) => {
+  const f = await sandboxFixture(t, {}, 'en', [], { mode: 'strict' });
+  await f.request('network', 'omit-domains');
+  await f.gateway.idle();
+  assert.equal(f.preparations.length, 0);
+  assert.equal(
+    f.platform.sent.some(({ approval }) => approval),
+    false,
+  );
+  assert.match(
+    f.descriptions[0]!,
+    /Network mode: strict.*Network is disabled for this chat/,
+  );
+  assert.deepEqual(f.results, [
+    {
+      denied: true,
+      mode: 'strict',
+      message: 'Network is disabled for this chat.',
+    },
+  ]);
+  assert.ok(
+    f.logs.some(
+      ({ event, mode, outcome }) =>
+        event === 'exec.request' && mode === 'strict' && outcome === 'disabled',
+    ),
+  );
+  await f.platform.emit(inbound('offline', 'Offline command'));
+  await f.gateway.idle();
+  assert.deepEqual(
+    f.runs.map(({ network }) => network.mode),
+    ['none'],
+  );
+});
+
+test(
+  'open network mode uses the guarded proxy without domains or a card',
+  { timeout: 5_000 },
+  async (t) => {
+    const upstream = createServer((_request, response) =>
+      response.end('public response'),
+    );
+    upstream.listen(0, '127.0.0.1');
+    t.after(() => void upstream.close());
+    await once(upstream, 'listening');
+    const address = upstream.address();
+    assert.ok(address && typeof address !== 'string');
+    const publicIp = '93.184.216.34';
+    const connect = t.mock.method(
+      net,
+      'connect',
+      (options: net.NetConnectOpts) => {
+        assert.deepEqual('host' in options && options.host, publicIp);
+        return new net.Socket().connect({
+          host: '127.0.0.1',
+          port: address.port,
+        });
+      },
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      connect.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    const f = await sandboxFixture(
+      t,
+      {},
+      'en',
+      ['127.0.0.1', '10.0.0.1', '169.254.1.1'],
+      {
+        mode: 'open',
+        async probeProxy(socketPath) {
+          const socket = createConnection(socketPath);
+          socket.write(
+            `GET http://${publicIp}/ HTTP/1.1\r\nHost: ${publicIp}\r\nConnection: close\r\n\r\n`,
+          );
+          assert.match(
+            await streamText(socket),
+            /^HTTP\/1\.1 200 OK[\s\S]+public response/,
+          );
+        },
+      },
+    );
+    await f.request('network', 'omit-domains');
+    await f.gateway.idle();
+    assert.equal(
+      f.platform.sent.some(({ approval }) => approval),
+      false,
+    );
+    assert.match(
+      f.descriptions[0]!,
+      /Network mode: open.*Domains are optional/,
+    );
+    assert.equal(f.runs[0]?.network.mode, 'proxy');
+    assert.deepEqual(f.results, [
+      {
+        exitCode: 0,
+        stdout: 'Fetched',
+        stderr: '',
+        mode: 'open',
+        message:
+          'The proxy blocked access to 127.0.0.1, 10.0.0.1, 169.254.1.1.',
+      },
+    ]);
+    assert.equal(connect.mock.callCount(), 1);
+    assert.ok(
+      f.logs.some(
+        ({ event, mode, outcome }) =>
+          event === 'exec.request' && mode === 'open' && outcome === 'open',
+      ),
+    );
+  },
+);
+
+test('sandbox network overrides take precedence and only the owner can set or clear them', async (t) => {
+  const f = await sandboxFixture(t, {}, 'zh-TW');
+  let id = 0;
+  const say = async (text: string, overrides?: Partial<InboundMessage>) => {
+    await f.platform.emit(inbound(`command-${++id}`, text, overrides));
+    return f.platform.sent.at(-1)!.text;
+  };
+  assert.equal(
+    await say('/sandbox network'),
+    '網路模式：allowlist（內建預設）',
+  );
+  await f.configure(true, { exec: { network: { mode: 'open' } } });
+  await until(t, () => f.logs.some(({ event }) => event === 'config.reloaded'));
+  assert.equal(await say('/sandbox network'), '網路模式：open（工作區預設）');
+  assert.equal(
+    await say('/sandbox network strict'),
+    '網路模式：strict（此聊天室）',
+  );
+  assert.match(await say('/sandbox'), /網路模式：strict（此聊天室）/);
+  assert.equal(
+    await say('/sandbox network', { chatId: 'other' }),
+    '網路模式：open（工作區預設）',
+  );
+  await say('/operator add helper sandbox');
+  for (const value of ['open', 'default'])
+    assert.equal(
+      await say(`/sandbox network ${value}`, { userId: 'helper' }),
+      '這個選項需要擁有者核准。',
+    );
+  assert.equal(await say('/sandbox network'), '網路模式：strict（此聊天室）');
+  assert.equal(
+    await say('/sandbox network default'),
+    '網路模式：open（工作區預設）',
+  );
+});
+
+for (const setting of ['chat', 'global'] as const) {
+  test(
+    `a ${setting} network mode change makes a pending sandbox card stale`,
+    { timeout: 5_000 },
+    async (t) => {
+      const f = await sandboxFixture(t);
+      const card = await f.open('network');
+      if (setting === 'chat') {
+        await f.platform.emit(
+          inbound('change-mode', '/sandbox network strict'),
+        );
+      } else {
+        await f.configure(true, { exec: { network: { mode: 'strict' } } });
+        await until(t, () =>
+          f.logs.some(({ event }) => event === 'config.reloaded'),
+        );
+      }
+      assert.equal(
+        f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+        'cancelled',
+      );
+      assert.ok(
+        f.platform.feedback.some(
+          ({ messageId, decisionText }) =>
+            messageId === card.messageId &&
+            decisionText ===
+              'The sandbox network mode changed. This request is stale.',
+        ),
+      );
+      await f.gateway.idle();
+      await f.platform.emit(
+        inbound('restore-mode', '/sandbox network allowlist'),
+      );
+      await f.press(card, 'owner', 1);
+      await f.gateway.idle();
+      assert.deepEqual(f.results, [
+        {
+          denied: true,
+          mode: 'strict',
+          message: 'The sandbox network mode changed. This request is stale.',
+        },
+      ]);
+      assert.equal(f.runs.length, 0);
+      const next = await f.open('new-request');
+      await f.press(next, 'owner', 3);
+    },
+  );
+}
+
+test(
+  'sandbox network mode is rechecked after preparing the backend',
+  { timeout: 5_000 },
+  async (t) => {
+    const preparing = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    t.after(() => ready.resolve());
+    const f = await sandboxFixture(t, {}, 'en', [], {
+      mode: 'open',
+      beforePrepare() {
+        preparing.resolve();
+        return ready.promise;
+      },
+    });
+    await f.request('network', 'omit-domains');
+    await preparing.promise;
+    await f.platform.emit(inbound('change-mode', '/sandbox network strict'));
+    ready.resolve();
+    await f.gateway.idle();
+    assert.deepEqual(f.results, [
+      {
+        denied: true,
+        mode: 'strict',
+        message: 'The sandbox network mode changed. This request is stale.',
+      },
+    ]);
+    assert.equal(f.runs.length, 0);
+  },
+);
+
 test('automatic sandbox approval authorizes one run and keeps the reviewer session separate', async (t) => {
   const reviews: AgentRequest[] = [];
   const f = await sandboxFixture(t, { remote: true }, 'en', [], {
-    config: { kinds: ['exec.request'] },
-    async *run(request, io) {
-      reviews.push(request);
-      assert.equal(
-        await io.requestApproval({
-          action: 'exec.request',
-          resource: { type: 'chat', ...chat },
-        }),
-        false,
-      );
-      yield { type: 'sessionId', sessionId: 'reviewer-session' };
-      yield {
-        type: 'text.final',
-        text: JSON.stringify({
-          verdict: 'approve',
-          reason: 'The run is scoped.',
-        }),
-      };
+    mode: 'auto-approve',
+    review: {
+      async *run(request, io) {
+        reviews.push(request);
+        assert.equal(
+          await io.requestApproval({
+            action: 'exec.request',
+            resource: { type: 'chat', ...chat },
+          }),
+          false,
+        );
+        yield { type: 'sessionId', sessionId: 'reviewer-session' };
+        yield {
+          type: 'text.final',
+          text: JSON.stringify({
+            verdict: 'approve',
+            reason: 'The run is scoped.',
+          }),
+        };
+      },
     },
   });
 
@@ -4443,6 +4693,7 @@ test('automatic sandbox approval authorizes one run and keeps the reviewer sessi
     f.results,
     Array.from({ length: 2 }, () => ({
       exitCode: 0,
+      mode: 'auto-approve',
       stdout: 'Fetched',
       stderr: '',
       review: { verdict: 'approve', reason: 'The run is scoped.' },
@@ -4454,6 +4705,7 @@ test('automatic sandbox approval authorizes one run and keeps the reviewer sessi
     assert.equal(event.kind, 'exec.request');
     assert.equal(event.chatId, chat.chatId);
     assert.equal(event.adapterId, chat.adapterId);
+    assert.equal(event.mode, 'auto-approve');
     assert.equal(event.verdict, 'approve');
     assert.equal(event.model, 'test-reviewer');
     assert.ok(event.reason);
@@ -4477,25 +4729,27 @@ for (const scenario of ['escalate', 'malformed', 'error', 'timeout'] as const) {
       };
       let reviewSignal: AbortSignal | undefined;
       const f = await sandboxFixture(t, {}, 'zh-TW', [], {
-        config: {
-          kinds: ['exec.request'],
-          model: 'review-override',
-          timeoutMs: scenario === 'timeout' ? 20 : 30_000,
-        },
-        async *run({ signal }) {
-          reviewSignal = signal;
-          if (scenario === 'error') throw new Error(unknownSecret);
-          if (scenario === 'timeout') await late.promise;
-          yield {
-            type: 'text.final',
-            text:
-              scenario === 'malformed'
-                ? unknownSecret
-                : JSON.stringify({
-                    verdict: scenario === 'timeout' ? 'approve' : 'escalate',
-                    reason: reasons.escalate,
-                  }),
-          };
+        mode: 'auto-approve',
+        review: {
+          config: {
+            model: 'review-override',
+            timeoutMs: scenario === 'timeout' ? 20 : 30_000,
+          },
+          async *run({ signal }) {
+            reviewSignal = signal;
+            if (scenario === 'error') throw new Error(unknownSecret);
+            if (scenario === 'timeout') await late.promise;
+            yield {
+              type: 'text.final',
+              text:
+                scenario === 'malformed'
+                  ? unknownSecret
+                  : JSON.stringify({
+                      verdict: scenario === 'timeout' ? 'approve' : 'escalate',
+                      reason: reasons.escalate,
+                    }),
+            };
+          },
         },
       });
       const card = await f.open('network');
@@ -4526,26 +4780,30 @@ test(
   'sandbox requests skip disabled review and review requests outside standing grants',
   { timeout: 5_000 },
   async (t) => {
-    for (const kinds of [undefined, [], ['exec.request']]) {
+    for (const mode of [undefined, 'allowlist', 'auto-approve'] as const) {
       let reviews = 0;
       const f = await sandboxFixture(t, {}, 'en', [], {
-        config: kinds && { kinds },
-        async *run() {
-          reviews++;
-          yield {
-            type: 'text.final',
-            text: '{"verdict":"escalate","reason":"Ask the owner."}',
-          };
+        mode,
+        review: {
+          config: { model: 'review-configured' },
+          async *run() {
+            reviews++;
+            yield {
+              type: 'text.final',
+              text: '{"verdict":"escalate","reason":"Ask the owner."}',
+            };
+          },
         },
       });
+      const reviewsPerUncovered = mode === 'auto-approve' ? 1 : 0;
       const card = await f.open('grant');
       await f.press(card, 'owner', 1);
       await f.gateway.idle();
-      assert.equal(reviews, kinds?.length ?? 0);
+      assert.equal(reviews, reviewsPerUncovered);
       const covered = 'api.example.com';
       await f.request('covered', 'example.com');
       await f.gateway.idle();
-      assert.equal(reviews, kinds?.length ?? 0);
+      assert.equal(reviews, reviewsPerUncovered);
       assert.equal(f.runs.length, 2);
       assert.equal(
         f.platform.sent.filter(({ approval }) => approval).length,
@@ -4554,7 +4812,7 @@ test(
       const next = await f.open('uncovered', undefined, covered);
       await f.press(next, 'owner', 3);
       await f.gateway.idle();
-      assert.equal(reviews, (kinds?.length ?? 0) * 2);
+      assert.equal(reviews, reviewsPerUncovered * 2);
     }
   },
 );
@@ -4623,7 +4881,7 @@ test(
       ],
     );
     assert.deepEqual(f.results, [
-      { exitCode: 0, stdout: 'Fetched', stderr: '' },
+      { exitCode: 0, stdout: 'Fetched', stderr: '', mode: 'allowlist' },
     ]);
     await f.platform.emit(inbound('list-completed', '/sandbox'));
     assert.match(
@@ -4790,6 +5048,7 @@ test('sandbox results report up to ten distinct denied hostnames', async (t) => 
   assert.deepEqual(f.results, [
     {
       exitCode: 0,
+      mode: 'allowlist',
       stdout: 'Fetched',
       stderr: '',
       message: `Proxy denied ${denied.slice(0, 10).join(', ')}. Use exec.request with those domains if needed.`,
@@ -4842,6 +5101,7 @@ test(
     assert.equal(f.runs.length, 0);
     assert.deepEqual(f.results[0], {
       denied: true,
+      mode: 'allowlist',
       message:
         'The network request was denied. Do not resend the same request. Try another approach or ask in chat.',
     });

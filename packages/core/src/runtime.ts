@@ -608,7 +608,12 @@ export class Runtime {
       }
       const sandboxChanged =
         this.#snapshot &&
-        (!isDeepStrictEqual(this.config.exec, config.exec) ||
+        (Boolean(this.config.exec) !== Boolean(config.exec) ||
+          this.config.exec?.kind !== config.exec?.kind ||
+          !isDeepStrictEqual(
+            this.config.exec?.denyRead,
+            config.exec?.denyRead,
+          ) ||
           !isDeepStrictEqual(
             sandboxHomes(
               this.config,

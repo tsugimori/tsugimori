@@ -1,4 +1,5 @@
 import type { Auth } from '@tsugimori/auth';
+import type { SandboxNetworkMode } from '@tsugimori/config';
 import type { ContextAssembler, ContextRequest } from '@tsugimori/context';
 import type {
   AgentConnector,
@@ -58,6 +59,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ApprovalReview } from './approval-review.ts';
 import type { QuotedAttachmentSources } from './attachments.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
+import type { Executions, SandboxRequest } from './executions.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { Memory } from './memory.ts';
 import type { OutboundImage } from './outbound.ts';
@@ -101,7 +103,6 @@ import { describeError } from './errors.ts';
 import {
   sandboxApprovalTtlMs,
   sandboxDeniedResult,
-  type SandboxRequest,
   sandboxRequestAction,
   sandboxReview,
 } from './executions.ts';
@@ -115,7 +116,6 @@ import {
   ownerDirectMessage,
 } from './outbound.ts';
 import { serviceLookup } from './registry.ts';
-import { SandboxEgress } from './sandbox-egress.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
 import { Supplements } from './supplements.ts';
 import { systemMessages } from './system-messages.ts';
@@ -154,6 +154,7 @@ interface TaskDependencies {
     hasService: (name: string) => boolean,
     webAllowed: boolean,
   ): Promise<readonly ToolDefinition[]>;
+  execution: Executions;
   hooks: HookRunner;
   log: Logger;
   mediaExtractors(): readonly MediaExtractor[];
@@ -175,7 +176,6 @@ interface TaskDependencies {
     grantId?: string,
   ): string | undefined;
   runtime: Runtime;
-  sandboxEgress: SandboxEgress;
   scope(workdir: string): SandboxSpec;
   services(webAllowed: boolean): Map<string, ServiceFactory>;
   stickers: StickerIndex;
@@ -284,6 +284,7 @@ type ApprovalAnswer =
       failureReason?: string;
       reaction?: Promise<boolean>;
       sandboxGrantFailed?: boolean;
+      sandboxStale?: boolean;
       scheduleApplied?: boolean;
     }
   | 'expired'
@@ -336,6 +337,7 @@ export class Tasks {
     string,
     {
       resolve(result?: ApprovalAnswer): void;
+      sandboxMode?: SandboxNetworkMode;
       signal: AbortSignal;
       work: Work;
     }
@@ -1086,7 +1088,30 @@ export class Tasks {
 
   hasLiveApproval(id: string) {
     const approval = this.#approvals.get(id);
-    return approval !== undefined && !approval.signal.aborted;
+    return (
+      approval !== undefined &&
+      !approval.signal.aborted &&
+      (approval.sandboxMode === undefined ||
+        approval.sandboxMode ===
+          this.#deps.execution.networkMode(approval.work.chat).mode)
+    );
+  }
+
+  cancelStaleSandboxApprovals() {
+    const { execution, store } = this.#deps;
+    const cancelled: ApprovalRecord[] = [];
+    for (const [id, pending] of this.#approvals) {
+      if (
+        pending.sandboxMode === undefined ||
+        pending.sandboxMode === execution.networkMode(pending.work.chat).mode
+      )
+        continue;
+      const record = store.getApproval(id);
+      if (record?.status !== 'pending') continue;
+      store.cancelApproval(id, Date.now());
+      cancelled.push(record);
+    }
+    return cancelled;
   }
 
   async runApprovedTool(
@@ -2032,11 +2057,13 @@ export class Tasks {
     adapter: PlatformAdapter,
     incognito: boolean,
     {
+      chat,
       imageLimits,
       work,
       sendAllowed = true,
       webFetch = false,
     }: {
+      chat?: ChatRef;
       imageLimits?: AgentConnector['imageLimits'];
       sendAllowed?: boolean;
       webFetch?: boolean;
@@ -2139,6 +2166,9 @@ export class Tasks {
       ...[
         ...this.#deps.pluginTools(),
         ...this.#deps.tools,
+        ...(this.#deps.backend()
+          ? this.#deps.execution.tools(work?.chat ?? chat)
+          : []),
         ...pluginTools,
         ...taskTools,
       ].filter(
@@ -2322,6 +2352,7 @@ export class Tasks {
       agent.acceptsSession?.(
         session.sessionId,
         await this.#toolDefinitions(adapter, incognitoId !== undefined, {
+          chat,
           webFetch: web.fetch,
         }),
         web,
@@ -3421,40 +3452,75 @@ export class Tasks {
     continuation?: ApprovalContinuation,
     onPending?: (approvalId: string) => void,
   ) {
-    const { auth, log, runtime, workspace, rulesGrant } = this.#deps;
+    const { auth, execution, log, runtime, workspace, rulesGrant } = this.#deps;
     const requester = work.input.message.userId;
     const sandbox = request.action === sandboxRequestAction;
-    const backend = sandbox ? this.#deps.backend() : undefined;
     let review: ApprovalReview | undefined;
-    const denied = () => ({
-      result: {
-        ...sandboxDeniedResult(runtime.config.locale),
-        ...(review && { review }),
-      },
-    });
+    let sandboxMode: SandboxNetworkMode | undefined;
     let sandboxApprovalCurrent: (() => boolean) | undefined;
+    const modeCurrent = () =>
+      execution.networkMode(work.chat).mode === sandboxMode;
+    const decision = (mode: SandboxNetworkMode, outcome: string) =>
+      execution.logNetworkDecision(work.chat, work.id, mode, outcome);
+    const denied = (outcome: string, stale = false) => {
+      const { mode } = execution.networkMode(work.chat);
+      decision(mode, outcome);
+      return {
+        result: {
+          ...sandboxDeniedResult(runtime.config.locale, mode, stale),
+          ...(review && { review }),
+        },
+      };
+    };
     if (sandbox) {
       if (
         continuation?.kind !== 'tool' ||
         continuation.name !== sandboxRequestAction
       )
         return false;
-      if (backend?.capabilities().network !== 'proxy') return denied();
+      const network = execution.networkMode(work.chat);
+      const { mode } = network;
+      sandboxMode = mode;
+      if (mode === 'strict') return denied('disabled');
+      const m = systemMessages(runtime.config.locale).sandbox.networkMode;
+      const fail = (outcome: string, message: string): never => {
+        decision(mode, outcome);
+        throw new ToolFailure(
+          `${m.current(mode, m.source[network.source])}. ${message}`,
+        );
+      };
       const { args } = continuation;
       const reviewedArgs = structuredClone(args) as SandboxRequest;
+      const requested = reviewedArgs.domains ?? [];
+      if (mode !== 'open' && !requested.length)
+        return fail('invalid-domains', m.requiredDomains);
+      let domains: string[];
+      try {
+        domains = sandboxDomains(requested);
+      } catch {
+        return fail('invalid-domains', m.invalidDomain);
+      }
+      const backend = this.#deps.backend();
+      if (backend?.capabilities().network !== 'proxy')
+        return fail('proxy-unavailable', m.unsupported);
       const capabilities = structuredClone(backend.capabilities());
-      const domains = sandboxDomains(reviewedArgs.domains);
-      const newDomains = this.#deps.sandboxEgress.uncovered(work.chat, domains);
       const current = () =>
+        modeCurrent() &&
         this.#deps.backend() === backend &&
         isDeepStrictEqual(backend.capabilities(), capabilities) &&
         isDeepStrictEqual(args, reviewedArgs);
-      if (!newDomains.length)
+      if (mode === 'open') {
+        decision(mode, 'open');
+        return { current };
+      }
+      const newDomains = execution.egress.uncovered(work.chat, domains);
+      if (!newDomains.length) {
+        decision(mode, 'standing-grant');
         return {
           current: () =>
-            current() &&
-            !this.#deps.sandboxEgress.uncovered(work.chat, domains).length,
+            current() && !execution.egress.uncovered(work.chat, domains).length,
         };
+      }
       const sandboxRequest = {
         backendId: backend.id,
         capabilities,
@@ -3469,10 +3535,10 @@ export class Tasks {
       const owner = auth.owner(work.chat.adapterId);
       const { locale, approvals } = runtime.config;
       const config = approvals?.review;
-      if (owner && config?.kinds?.includes(sandboxRequestAction)) {
+      if (mode === 'auto-approve') {
         const { cmd, ...args } = reviewedArgs;
         const { text: description } = sandboxApprovalPrompt(
-          { ...sandboxRequest, args: reviewedArgs },
+          { ...sandboxRequest, args: { ...reviewedArgs, domains: requested } },
           locale,
           true,
         );
@@ -3488,10 +3554,10 @@ export class Tasks {
           },
           {
             agent,
-            config,
+            config: config ?? {},
             getAgent: (id) => runtime.getAgent(id)?.agent,
             locale,
-            log,
+            log: (entry) => log({ ...entry, mode }),
             redact: (text) => redact(redactTask(text)),
             sandbox: this.#deps.scope(workdir),
             signal,
@@ -3503,8 +3569,11 @@ export class Tasks {
           auth.owner(work.chat.adapterId) === owner &&
           isDeepStrictEqual(runtime.config.approvals?.review, config) &&
           current();
-        if (review.verdict === 'approve' && reviewCurrent())
+        if (!modeCurrent()) return denied('stale', true);
+        if (review.verdict === 'approve' && reviewCurrent()) {
+          decision(mode, 'review-approved');
           return { current: reviewCurrent, review };
+        }
       }
     }
     const rules = request.action === rulesWriteAction;
@@ -3538,6 +3607,7 @@ export class Tasks {
             contentWriteApproval(workspace, work.chat, request, continuation),
         };
     }
+    if (sandboxMode) decision(sandboxMode, 'approval-required');
     const approval = await this.#openApproval(
       work,
       request,
@@ -3545,20 +3615,29 @@ export class Tasks {
       continuation,
       undefined,
       onPending,
-      review,
+      sandboxMode && { mode: sandboxMode, review },
     );
-    if (!approval) return sandbox ? denied() : false;
+    if (!approval) return sandbox ? denied('denied') : false;
     if ('approvedBy' in approval)
       return continuation?.kind === 'tool' ? approval : true;
     const result = await approval.decision;
-    if (sandboxApprovalCurrent) {
+    if (sandboxApprovalCurrent && sandboxMode) {
+      if (
+        !modeCurrent() ||
+        (result && typeof result === 'object' && result.sandboxStale)
+      )
+        return denied('stale', true);
       if (!result || typeof result === 'string' || !result.approved)
-        return denied();
+        return denied('denied');
       await result.reaction;
-      if (result.sandboxGrantFailed)
+      if (result.sandboxGrantFailed) {
+        decision(sandboxMode, 'grant-failed');
         throw new ToolFailure(
           systemMessages(this.#deps.runtime.config.locale).sandbox.grantFailed,
         );
+      }
+      if (!modeCurrent()) return denied('stale', true);
+      decision(sandboxMode, 'approved');
       return { current: sandboxApprovalCurrent, review };
     }
     if (result === 'pending') {
@@ -3654,7 +3733,7 @@ export class Tasks {
     continuation?: ApprovalContinuation,
     schedule?: ScheduleApprovalRequest,
     onPending?: (approvalId: string) => void,
-    automaticReview?: ApprovalReview,
+    sandboxRequest?: { mode: SandboxNetworkMode; review?: ApprovalReview },
   ): Promise<
     | { approvedBy: string }
     | { decision: Promise<ApprovalAnswer | undefined> }
@@ -3736,6 +3815,7 @@ export class Tasks {
       if (!deferred) {
         this.#approvals.set(approval.id, {
           resolve: answer.resolve,
+          sandboxMode: sandboxRequest?.mode,
           signal: wait,
           work,
         });
@@ -3757,8 +3837,8 @@ export class Tasks {
               review,
               locale,
               useButtons,
-              automaticReview?.verdict === 'escalate'
-                ? automaticReview.reason
+              sandboxRequest?.review?.verdict === 'escalate'
+                ? sandboxRequest.review.reason
                 : undefined,
             )
           : approvalPrompt({

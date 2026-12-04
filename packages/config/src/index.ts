@@ -25,6 +25,13 @@ const schema: Record<string, unknown> = JSON.parse(
 
 export const configFilename = 'tsugimori.json';
 export const defaultRecordsMaxBytes = 2 * 1024 ** 3;
+export const sandboxNetworkModes = [
+  'strict',
+  'allowlist',
+  'auto-approve',
+  'open',
+] as const;
+export type SandboxNetworkMode = (typeof sandboxNetworkModes)[number];
 
 export class ConfigError extends Error {}
 
@@ -43,7 +50,6 @@ export interface WebMediaConfig {
 
 export interface ApprovalReviewConfig {
   agent?: string;
-  kinds?: string[];
   model?: string;
   timeoutMs?: number;
 }
@@ -68,7 +74,11 @@ export interface Config {
     };
   };
   defaultAgent?: string;
-  exec?: { denyRead?: string[]; kind?: 'local-sandbox' };
+  exec?: {
+    denyRead?: string[];
+    kind?: 'local-sandbox';
+    network?: { mode?: SandboxNetworkMode };
+  };
   ingress?: IngressConfig;
   locale: 'en' | 'zh-TW';
   name?: string;

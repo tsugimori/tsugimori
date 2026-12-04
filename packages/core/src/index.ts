@@ -549,6 +549,8 @@ export class Gateway {
     this.#execution = new Executions({
       backend,
       locale: () => this.#runtime.config.locale,
+      log,
+      networkDefault: () => this.#runtime.config.exec?.network?.mode,
       scope,
       store,
       invalidateSession: (chat) => this.#tasks.invalidateSession(chat),
@@ -690,7 +692,7 @@ export class Gateway {
         await this.#configHooksDone;
       },
       runtime: this.#runtime,
-      sandboxEgress: this.#execution.egress,
+      execution: this.#execution,
       stickers: this.#stickers,
       stopExec: (chat, taskId, taskOnly) =>
         this.#execution.stopTask(chat, taskId, taskOnly),
@@ -852,7 +854,6 @@ export class Gateway {
           this.#trace,
         ),
         ...this.#execution.workspaceTools(),
-        ...this.#execution.tools(),
       ],
     });
     this.#backgroundMemory = new BackgroundMemory({
@@ -1056,6 +1057,11 @@ export class Gateway {
         login,
       );
       const { config } = this.#runtime;
+      if (previous?.exec?.network?.mode !== config.exec?.network?.mode)
+        await this.#completeExpiredApprovals(
+          this.#tasks.cancelStaleSandboxApprovals(),
+          'sandbox-mode-changed',
+        );
       await this.#routes.configure(config.web?.routes);
       const owned = new Set(Object.keys(config.owner));
       for (const { id, kind } of config.platforms)
@@ -2894,15 +2900,23 @@ export class Gateway {
     );
   }
 
-  async #completeExpiredApprovals(expired: ApprovalRecord[]) {
+  async #completeExpiredApprovals(
+    expired: ApprovalRecord[],
+    reason: 'expired' | 'sandbox-mode-changed' = 'expired',
+  ) {
     const { store } = this.#deps;
-    for (const { id } of expired) this.#tasks.resolveApproval(id, 'expired');
+    const sandboxStale = reason === 'sandbox-mode-changed';
+    for (const { id } of expired)
+      this.#tasks.resolveApproval(
+        id,
+        sandboxStale ? { approved: false, sandboxStale } : 'expired',
+      );
     for (const record of expired) {
       const { adapterId, chatId, id, taskId, promptMessageId, promptFormat } =
         record;
       const chat = { adapterId, chatId };
       await this.#trace.span(
-        'approval.expired',
+        sandboxStale ? 'approval.sandbox_mode_changed' : 'approval.expired',
         { ...chat, taskId, approvalId: id },
         async () => {
           const adapter = this.#runtime.getAdapter(adapterId);
@@ -2920,6 +2934,7 @@ export class Gateway {
               },
               {
                 sandbox: record.action === sandboxRequestAction,
+                sandboxStale,
                 threadId: address.threadId,
               },
             );
@@ -3097,12 +3112,14 @@ export class Gateway {
       ownerRequired = false,
       sandbox = false,
       sandboxGrant,
+      sandboxStale = false,
       threadId,
     }: {
       edit?: boolean;
       ownerRequired?: boolean;
       sandbox?: boolean;
       sandboxGrant?: LinkedApproval['sandboxGrant'];
+      sandboxStale?: boolean;
       threadId?: string;
     } = {},
   ) {
@@ -3111,13 +3128,15 @@ export class Gateway {
     const decisionText =
       sandboxGrant === 'failed'
         ? m.grantFailed
-        : sandboxGrant
-          ? m.granted(sandboxGrant)
-          : sandbox && feedback.decision
-            ? { approve: m.approved, deny: m.denied, expired: m.expired }[
-                feedback.decision
-              ]
-            : undefined;
+        : sandboxStale
+          ? m.networkMode.stale
+          : sandboxGrant
+            ? m.granted(sandboxGrant)
+            : sandbox && feedback.decision
+              ? { approve: m.approved, deny: m.denied, expired: m.expired }[
+                  feedback.decision
+                ]
+              : undefined;
     if (!adapter.respondToApproval) {
       const text = ownerRequired ? m.ownerRequired : decisionText;
       if (text)
@@ -3729,6 +3748,27 @@ export class Gateway {
       return;
     }
     const allowlisted = this.#auth.isAllowlisted(chat);
+    const networkArgs =
+      name === 'sandbox' && /^network(?:\s+([\s\S]+))?$/.exec(args);
+    if (networkArgs) {
+      const value = networkArgs[1];
+      if (value) {
+        if (!isCurrentOwner()) return send(m.sandbox.ownerRequired);
+        const text = this.#execution.setNetworkMode(chat, value, locale);
+        await this.#completeExpiredApprovals(
+          this.#tasks.cancelStaleSandboxApprovals(),
+          'sandbox-mode-changed',
+        );
+        await send(text);
+      } else if (
+        isCurrentOwner() ||
+        allowlisted ||
+        holdsGrant(name, operatorGrant) ||
+        this.#operators.has(chat, message.userId, 'sandbox')
+      )
+        await send(this.#execution.networkStatus(chat, locale));
+      return;
+    }
     if (
       !(name === 'stop' && allowlisted) &&
       !canRunCommand(name, owner, allowlisted) &&

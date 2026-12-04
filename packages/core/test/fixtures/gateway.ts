@@ -137,6 +137,7 @@ export async function fixture(
     describeSession?: AgentConnector['describeSession'];
     downloadAttachment?: PlatformAdapter['downloadAttachment'];
     durable?: boolean;
+    exec?: Config['exec'];
     imageLimits?: ImageLimits;
     ingress?: Config['ingress'];
     isolatedRuntime?: boolean;
@@ -269,15 +270,18 @@ export async function fixture(
     agentOptions,
     stickers: stickerSettings,
   } = options;
-  const exec = options.plugins?.some((plugin) => plugin.execBackends?.length)
-    ? {}
-    : undefined;
+  const exec =
+    options.exec ??
+    (options.plugins?.some((plugin) => plugin.execBackends?.length)
+      ? {}
+      : undefined);
   function configure(
     enabled: boolean,
     options: {
       agents?: Config['agents'];
       compactAt?: number;
       context?: Config['context'];
+      exec?: Config['exec'];
       model?: string;
       owner?: string;
       platform?: boolean;
@@ -314,7 +318,7 @@ export async function fixture(
         defaultAgent: 'test',
         approvals,
         context: options.context ?? contextSettings,
-        exec,
+        exec: options.exec ?? exec,
         ingress,
         preview,
         locale,

@@ -61,28 +61,37 @@ test('validates the startup notice setting', () => {
   );
 });
 
-test('validates approval review configuration and defaults to disabled', () => {
+test('validates approval reviewer settings', () => {
   const review = (settings: unknown) =>
     parseConfig(JSON.stringify({ approvals: { review: settings } })).approvals
       ?.review;
   assert.equal(parseConfig('{}').approvals, undefined);
-  assert.deepEqual(review({}), { kinds: [], timeoutMs: 30_000 });
-  const enabled = {
+  assert.deepEqual(review({}), { timeoutMs: 30_000 });
+  const settings = {
     agent: 'claude:review',
-    kinds: ['exec.request'],
     model: 'haiku',
     timeoutMs: 1_000,
   };
-  assert.deepEqual(review(enabled), enabled);
+  assert.deepEqual(review(settings), settings);
   for (const invalid of [
-    { kinds: ['schedule.create'] },
-    { kinds: ['exec.request', 'exec.request'] },
+    { kinds: ['exec.request'] },
     { agent: '' },
     { model: '' },
     { timeoutMs: 0 },
     { timeoutMs: 2_147_483_648 },
   ])
     assert.throws(() => review(invalid), /\/approvals\/review/);
+});
+
+test('validates sandbox network modes and defaults to allowlist', () => {
+  const network = (settings: unknown) =>
+    parseConfig(JSON.stringify({ exec: { network: settings } })).exec?.network;
+  assert.equal(parseConfig('{}').exec, undefined);
+  assert.deepEqual(network({}), { mode: 'allowlist' });
+  for (const mode of ['strict', 'allowlist', 'auto-approve', 'open'])
+    assert.deepEqual(network({ mode }), { mode });
+  for (const mode of ['default', 'share-net', null, 1])
+    assert.throws(() => network({ mode }), /\/exec\/network\/mode/);
 });
 
 test('preserves per-agent compaction thresholds and rejects invalid counts', () => {

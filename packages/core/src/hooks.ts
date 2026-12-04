@@ -1,4 +1,4 @@
-import type { Config } from '@tsugimori/config';
+import type { Config, SandboxNetworkMode } from '@tsugimori/config';
 import type {
   Hook,
   HookEvents,
@@ -35,6 +35,7 @@ export type Logger = (entry: {
   match?: string;
   method?: string;
   migratedToChatId?: string;
+  mode?: SandboxNetworkMode;
   model?: string | null;
   nextDelayMs?: number | null;
   original?: boolean;

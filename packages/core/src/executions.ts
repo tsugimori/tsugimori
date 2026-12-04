@@ -1,4 +1,4 @@
-import type { Config } from '@tsugimori/config';
+import type { Config, SandboxNetworkMode } from '@tsugimori/config';
 import type { EgressProxy } from '@tsugimori/egress';
 import type {
   AgentInstanceConfig,
@@ -15,6 +15,7 @@ import type {
   WorkspaceSettings,
 } from '@tsugimori/storage';
 
+import { sandboxNetworkModes } from '@tsugimori/config';
 import {
   coversSandboxDomain,
   normalizeSandboxDomain,
@@ -33,6 +34,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+import type { Logger } from './hooks.ts';
 
 import { permissionsFilename } from './operators.ts';
 import { SandboxEgress, sandboxEgressFilename } from './sandbox-egress.ts';
@@ -56,7 +59,7 @@ export const sandboxApprovalTtlMs = 120_000;
 
 export interface SandboxRequest {
   cmd: string[];
-  domains: string[];
+  domains?: string[];
   reason: string;
   timeoutMs?: number;
 }
@@ -73,12 +76,25 @@ export function sandboxReview({ action, continuation }: ApprovalRecord) {
   )
     return {
       ...continuation.sandbox,
-      args: continuation.args as SandboxRequest,
+      args: continuation.args as SandboxRequest & { domains: string[] },
     };
 }
 
-export function sandboxDeniedResult(locale: Config['locale']) {
-  return { denied: true, message: systemMessages(locale).sandbox.deniedResult };
+export function sandboxDeniedResult(
+  locale: Config['locale'],
+  mode: SandboxNetworkMode,
+  stale = false,
+) {
+  const m = systemMessages(locale).sandbox;
+  return {
+    denied: true,
+    mode,
+    message: stale
+      ? m.networkMode.stale
+      : mode === 'strict'
+        ? m.networkMode.strict
+        : m.deniedResult,
+  };
 }
 
 function object(properties: Record<string, unknown>, required: string[]) {
@@ -138,6 +154,8 @@ interface Dependencies {
   backend(): SandboxBackend | undefined;
   invalidateSession(chat: ChatRef): void;
   locale(): Config['locale'];
+  log: Logger;
+  networkDefault(): SandboxNetworkMode | undefined;
   recordWorkspace(): boolean;
   scope(workdir: string): SandboxSpec;
   store: Store;
@@ -166,6 +184,45 @@ export class Executions {
 
   get enabled() {
     return Boolean(this.#deps.backend());
+  }
+
+  networkMode(chat?: ChatRef) {
+    const override = chat && this.egress.mode(chat);
+    if (override) return { mode: override, source: 'chat' } as const;
+    const fallback = this.#deps.networkDefault();
+    return fallback
+      ? ({ mode: fallback, source: 'global' } as const)
+      : ({ mode: 'allowlist', source: 'builtin' } as const);
+  }
+
+  networkStatus(chat: ChatRef, locale: Config['locale']) {
+    const { mode, source } = this.networkMode(chat);
+    const m = systemMessages(locale).sandbox.networkMode;
+    return m.current(mode, m.source[source]);
+  }
+
+  setNetworkMode(chat: ChatRef, value: string, locale: Config['locale']) {
+    const mode = sandboxNetworkModes.find((mode) => mode === value);
+    if (!mode && value !== 'default')
+      return systemMessages(locale).sandbox.networkMode.usage;
+    this.egress.setMode(chat, mode);
+    return this.networkStatus(chat, locale);
+  }
+
+  logNetworkDecision(
+    chat: ChatRef,
+    taskId: string,
+    mode: SandboxNetworkMode,
+    outcome: string,
+  ) {
+    this.#deps.log({
+      level: 'info',
+      event: sandboxRequestAction,
+      ...chat,
+      taskId,
+      mode,
+      outcome,
+    });
   }
 
   requiresOwner(review: NonNullable<ReturnType<typeof sandboxReview>>) {
@@ -215,6 +272,7 @@ export class Executions {
       });
     return [
       backend ? m.backend(backend.id, backend.capabilities()) : m.disabled,
+      this.networkStatus(chat, locale),
       // Phase 2 can show the effective package manifest here.
       m.pending,
       pending.join('\n\n') || m.empty,
@@ -389,7 +447,9 @@ export class Executions {
     ];
   }
 
-  tools(): ToolDefinition[] {
+  tools(chat?: ChatRef): ToolDefinition[] {
+    const { mode, source } = this.networkMode(chat);
+    const m = systemMessages(this.#deps.locale()).sandbox.networkMode;
     const environment = (task: ToolContext) =>
       this.#get(task.chat, task.signal);
     return [
@@ -424,8 +484,11 @@ export class Executions {
       },
       {
         name: sandboxRequestAction,
-        description:
-          'Run one command in the chat sandbox through a proxy for the requested domains. Domains without standing approval require approval. Supply the full argv, a reason of at most 300 characters, and 1–20 hostnames or domain wildcards such as *.example.com.',
+        description: [
+          m.current(mode, m.source[source]),
+          ...(mode === 'strict' ? [] : [m.tool]),
+          m.description[mode],
+        ].join(' '),
         schema: object(
           {
             cmd: command,
@@ -438,33 +501,34 @@ export class Executions {
             reason: { type: 'string', maxLength: 300 },
             timeoutMs: timeout,
           },
-          ['cmd', 'reason', 'domains'],
+          ['cmd', 'reason'],
         ),
         permission: {
           action: sandboxRequestAction,
-          preflight: (args) => {
-            sandboxDomains((args as SandboxRequest).domains);
-            if (this.#deps.backend()?.capabilities().network !== 'proxy')
-              throw new ToolFailure(
-                'The sandbox backend does not support an egress proxy',
-              );
-            return undefined;
-          },
           resource: (_args, { chat }) => ({ type: 'chat', ...chat }),
         },
         run: async (args, task) => {
-          if (!task.approvalCurrent?.())
-            return sandboxDeniedResult(this.#deps.locale());
-          const { cmd, timeoutMs, domains: requested } = args as SandboxRequest;
+          const { mode } = this.networkMode(task.chat);
+          const deniedResult = () => {
+            const effective = this.networkMode(task.chat).mode;
+            this.logNetworkDecision(task.chat, task.taskId, effective, 'stale');
+            return sandboxDeniedResult(
+              this.#deps.locale(),
+              effective,
+              mode !== effective,
+            );
+          };
+          if (!task.approvalCurrent?.() || mode === 'strict')
+            return deniedResult();
+          const {
+            cmd,
+            timeoutMs,
+            domains: requested = [],
+          } = args as SandboxRequest;
           const domains = sandboxDomains(requested);
           const { backend, env } = await environment(task);
           task.signal.throwIfAborted();
-          if (!task.approvalCurrent())
-            return sandboxDeniedResult(this.#deps.locale());
-          if (backend.capabilities().network !== 'proxy')
-            throw new ToolFailure(
-              'The sandbox backend does not support an egress proxy',
-            );
+          if (!task.approvalCurrent()) return deniedResult();
           const directory = await mkdtemp(join(tmpdir(), 'tsugimori-egress-'));
           const socketPath = join(directory, 'proxy.sock');
           const denied = new Set<string>();
@@ -474,6 +538,7 @@ export class Executions {
               kind: 'Sandbox egress',
               allowlist: {
                 allows: (host) =>
+                  mode === 'open' ||
                   domains.some((domain) => coversSandboxDomain(domain, host)),
                 deny: (host) => {
                   if (denied.size < 10) denied.add(host.replace(/\.$/u, ''));
@@ -482,8 +547,7 @@ export class Executions {
               },
             });
             task.signal.throwIfAborted();
-            if (!task.approvalCurrent())
-              return sandboxDeniedResult(this.#deps.locale());
+            if (!task.approvalCurrent()) return deniedResult();
             const result = await backend.run(env, {
               argv: cmd,
               network: { mode: 'proxy', domains, socketPath },
@@ -491,14 +555,18 @@ export class Executions {
               signal: task.signal,
               taskId: task.taskId,
             });
-            return denied.size
-              ? {
-                  ...result,
-                  message: systemMessages(
-                    this.#deps.locale(),
-                  ).sandbox.deniedHosts([...denied].join(', ')),
-                }
-              : result;
+            const m = systemMessages(this.#deps.locale()).sandbox;
+            const hosts = [...denied].join(', ');
+            return {
+              ...result,
+              mode,
+              ...(denied.size && {
+                message:
+                  mode === 'open'
+                    ? m.networkMode.blockedHosts(hosts)
+                    : m.deniedHosts(hosts),
+              }),
+            };
           } finally {
             proxy?.close();
             await rm(directory, { recursive: true, force: true });

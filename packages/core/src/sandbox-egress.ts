@@ -1,5 +1,7 @@
+import type { SandboxNetworkMode } from '@tsugimori/config';
 import type { ChatRef } from '@tsugimori/plugin-sdk';
 
+import { sandboxNetworkModes } from '@tsugimori/config';
 import { coversSandboxDomain, sandboxDomains } from '@tsugimori/egress';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import {
@@ -16,7 +18,7 @@ import { writeProtectedWorkspaceFile } from './workspace-files.ts';
 export const sandboxEgressFilename = 'sandbox-egress.json';
 
 interface EgressConfig {
-  chats: (ChatRef & { domains: string[] })[];
+  chats: (ChatRef & { domains: string[]; mode?: SandboxNetworkMode })[];
   global: string[];
 }
 
@@ -46,17 +48,18 @@ export class SandboxEgress {
       const seen = new Set<string>();
       return {
         global: sandboxDomains(global),
-        chats: chats.map(({ adapterId, chatId, domains }) => {
+        chats: chats.map(({ adapterId, chatId, domains, mode }) => {
           if (
             typeof adapterId !== 'string' ||
             typeof chatId !== 'string' ||
-            !Array.isArray(domains)
+            !Array.isArray(domains) ||
+            (mode !== undefined && !sandboxNetworkModes.includes(mode))
           )
             throw new Error();
           const key = JSON.stringify([adapterId, chatId]);
           if (seen.has(key)) throw new Error();
           seen.add(key);
-          return { adapterId, chatId, domains: sandboxDomains(domains) };
+          return { adapterId, chatId, domains: sandboxDomains(domains), mode };
         }),
       };
     } catch (error) {
@@ -80,11 +83,29 @@ export class SandboxEgress {
   }
 
   #write(config: EgressConfig) {
-    config.chats = config.chats.filter(({ domains }) => domains.length);
+    config.chats = config.chats.filter(
+      ({ domains, mode }) => domains.length || mode,
+    );
     writeProtectedWorkspaceFile(
       this.#path,
       JSON.stringify(config, null, 2) + '\n',
     );
+  }
+
+  mode(chat: ChatRef) {
+    return this.#chat(this.#read(), chat)?.mode;
+  }
+
+  setMode(
+    { adapterId, chatId }: ChatRef,
+    mode: SandboxNetworkMode | undefined,
+  ) {
+    const config = this.#read();
+    const local = this.#chat(config, { adapterId, chatId });
+    if (local?.mode === mode) return;
+    if (local) local.mode = mode;
+    else config.chats.push({ adapterId, chatId, domains: [], mode });
+    this.#write(config);
   }
 
   domains(chat: ChatRef) {
