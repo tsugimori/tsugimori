@@ -1482,3 +1482,31 @@ test('doctor distinguishes bubblewrap namespaces from Cloudflare ingress checks'
   assert.match(output, /\[OK\].*DNS Edit/);
   assert.ok(!output.includes('fake-api-token'));
 });
+
+test('doctor checks only the configured sandbox backend', async (t) => {
+  const logs = t.mock.method(console, 'log', () => {});
+  for (const [kind, executable, unused] of [
+    ['podman', 'podman', 'bwrap'],
+    ['local-sandbox', 'bwrap', 'podman'],
+  ] as const) {
+    const workspace = await fixture(t, { exec: { kind } });
+    const probes: string[] = [];
+    const status = await main(['doctor', workspace, '--json'], undefined, {
+      platform: 'linux',
+      async runCommand([bin]) {
+        probes.push(bin);
+        return bin === 'git' ? ok : missing;
+      },
+    });
+    assert.equal(status, 1);
+    const items = JSON.parse(String(logs.mock.calls.at(-1)?.arguments[0]));
+    assert.deepEqual(
+      items
+        .filter(({ target }: { target: string }) => target.startsWith('exec/'))
+        .map(({ target }: { target: string }) => target),
+      [`exec/${kind}`],
+    );
+    assert.ok(probes.includes(executable));
+    assert.ok(!probes.includes(unused));
+  }
+});

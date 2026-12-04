@@ -10,24 +10,29 @@ Run the installer as the user who will run the gateway. On Debian or Ubuntu (x64
 curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh
 ```
 
-The installer prints one plan covering the system packages, private runtime, app and workspace directories, user service, and linger. With an interactive terminal it offers Chromium, selected by default, then asks once whether to proceed. Missing Git, bubblewrap, and any selected Chromium libraries are installed together with `apt-get` or `dnf`. The installer always uses private Node.js and Corepack under `~/tsugimori/runtime/bin`. If the private runtime is missing or unsuitable, it downloads a Node.js 24 release from nodejs.org and verifies the archive checksum.
+The installer prints one plan covering the system packages, sandbox backend, private runtime, app and workspace directories, user service, and linger. On Linux, the default sandbox backend is rootless Podman. An interactive installer offers the sandbox and Chromium choices before asking whether to proceed.
+
+Podman uses `podman`, `uidmap` (`shadow-utils` on dnf), and `passt`. The bubblewrap fallback uses `bubblewrap`. The installer batches missing packages for the selected backend, Git, and selected Chromium libraries in one `apt-get` or `dnf` install command. If the service user needs a Podman mapping in `/etc/subuid` or `/etc/subgid`, the installer adds the missing range `100000-165535` in the same elevated invocation. Existing entries are kept.
+
+The installer uses private Node.js and Corepack under `~/tsugimori/runtime/bin`. If the private runtime is missing or unsuitable, it downloads a Node.js 24 release from nodejs.org and verifies the archive checksum.
 
 Pass flags after `sh -s --` when piping the installer. Flags override their environment equivalents. Set boolean environment values to `yes` or `no` (`true`/`false` and `1`/`0` also work).
 
-| Flag                        | Environment            | Effect                                                                                                                |
-| --------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `-y`, `--yes`               | `TSUGIMORI_YES`        | Accept defaults, including Chromium, and skip interactive installer prompts and wizards.                              |
-| `--no-onboard`              | `TSUGIMORI_NO_ONBOARD` | Skip platform and agent wizards. System packages, the selected browser, and the service are still installed.          |
-| `--dry-run`                 | `TSUGIMORI_DRY_RUN`    | Print the plan and exit successfully without making changes.                                                          |
-| `--browser`, `--no-browser` | `TSUGIMORI_BROWSER`    | Select or skip Chromium. With no terminal, Chromium is skipped unless selected or defaults are accepted with `--yes`. |
-| `--version <ref>`           | `TSUGIMORI_VERSION`    | Install a Git branch, tag, or commit. A fresh install defaults to `main`.                                             |
-| `--dir <path>`              | `TSUGIMORI_DIR`        | Set the installation root, which defaults to `~/tsugimori`.                                                           |
-| `--repo <url>`              | `TSUGIMORI_REPO`       | Set the Git repository for a new checkout.                                                                            |
-| `--no-service`              | `TSUGIMORI_NO_SERVICE` | Skip the user service and linger and print the manual start command.                                                  |
+| Flag                           | Environment            | Effect                                                                                                                |
+| ------------------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `-y`, `--yes`                  | `TSUGIMORI_YES`        | Accept defaults, including Chromium, and skip interactive installer prompts and wizards.                              |
+| `--no-onboard`                 | `TSUGIMORI_NO_ONBOARD` | Skip platform and agent wizards. System packages, the selected browser, and the service are still installed.          |
+| `--dry-run`                    | `TSUGIMORI_DRY_RUN`    | Print the plan and exit successfully without making changes.                                                          |
+| `--browser`, `--no-browser`    | `TSUGIMORI_BROWSER`    | Select or skip Chromium. With no terminal, Chromium is skipped unless selected or defaults are accepted with `--yes`. |
+| `--sandbox podman\|bubblewrap` | `TSUGIMORI_SANDBOX`    | Choose the sandbox backend for a new Linux install. Defaults to `podman`. Use the flag to change an existing install. |
+| `--version <ref>`              | `TSUGIMORI_VERSION`    | Install a Git branch, tag, or commit. A fresh install defaults to `main`.                                             |
+| `--dir <path>`                 | `TSUGIMORI_DIR`        | Set the installation root, which defaults to `~/tsugimori`.                                                           |
+| `--repo <url>`                 | `TSUGIMORI_REPO`       | Set the Git repository for a new checkout.                                                                            |
+| `--no-service`                 | `TSUGIMORI_NO_SERVICE` | Skip the user service and linger and print the manual start command.                                                  |
 
 Have your Telegram bot token and numeric Telegram user ID ready for onboarding. The installer offers Telegram setup first, then asks you to choose an agent. The Codex wizard downloads a managed release and starts device sign-in. With no terminal, the installer skips the wizards and prints commands for the remaining steps. [Telegram setup](plugins/platform-telegram/README.md) · [Codex setup](plugins/agent-codex/README.md)
 
-The install summary shows the system packages installed during the run, the private runtime path and Node.js version, app and workspace directories, active revision, user unit path, and linger status. When the user service can run, the installer attempts to enable linger so it can survive logout. If authorization is needed in a later session, the summary prints the command to run. Re-run the installer to repair missing packages or the runtime and resume setup with the same workspace. Use `--version` to select a different app revision. On a re-run, `--no-browser` skips Chromium provisioning and preserves existing browser settings.
+The install summary shows the sandbox backend, packages installed during the run, any subordinate IDs added, the private runtime path and Node.js version, app and workspace directories, active revision, user unit path, and linger status. When the user service can run, the installer attempts to enable linger so it can survive logout. If authorization is needed in a later session, the summary prints the command to run. Re-run the installer to repair missing packages or the runtime and resume setup with the same workspace. Use `--version` to select a different app revision. On a re-run, `--no-browser` skips Chromium provisioning and preserves existing browser settings. The workspace keeps its configured sandbox backend unless you pass `--sandbox`.
 
 Send `/status` to the bot in a direct message, then send a message to start a conversation. A workspace can also start with zero platforms or zero agents. With a platform and zero agents, the gateway still records ordinary incoming messages and tells the owner when a triggered message has no agent.
 
@@ -346,7 +351,7 @@ Sandbox commands run with an isolated network. `/sandbox network` shows the effe
 
 `exec.request` uses a guarded proxy. In `allowlist`, uncovered domains need a card. In `auto-approve`, a separate reviewer can approve those domains for one run. In `open`, `domains` is optional and the proxy admits public hosts without a card. In `strict`, the tool refuses network requests. Owners can manage standing domain approvals with `/sandbox`. [Local sandbox tools and limits](plugins/exec-local-sandbox/README.md#tools-and-limits)
 
-The workspace owner can select rootless Podman with `exec.kind: "podman"`. Podman runs each chat from its Debian package manifests and stops its offline container after `exec.idleMinutes` of inactivity (10 by default). The owner can set `exec.limits.pids` and `exec.limits.memoryMiB`. A failed Podman startup check disables sandbox tools. Set `exec.kind: "local-sandbox"` to use bubblewrap, the default backend.
+The Linux installer selects rootless Podman by default and sets `exec.kind: "podman"`. Podman runs each chat from its Debian package manifests and stops its offline container after `exec.idleMinutes` of inactivity (10 by default). The owner can set `exec.limits.pids` and `exec.limits.memoryMiB`. A failed Podman startup check disables sandbox tools. Set `exec.kind: "local-sandbox"` to use bubblewrap. An `exec` section without a `kind` also uses bubblewrap.
 
 With Podman, `exec.request` accepts apt and pip packages. The owner and operators with a `sandbox` grant can approve once, approve for this chat, or deny. Only the owner can add packages for all chats. `/sandbox` shows both package manifests, image status, the idle setting, and pending requests. An operator with the grant can remove a chat package with `/sandbox remove <apt|pip> <name>`. The owner can edit base packages with `/sandbox base <add|remove> <apt|pip> <name>`. [Podman configuration and package approvals](plugins/exec-podman/README.md)
 
@@ -439,7 +444,7 @@ See the [JSON Schema](schema/tsugimori.schema.json) and an [example workspace](e
 | `approvals.review`      | Agent, model, and timeout settings for the reviewer used in `auto-approve` network mode. [Automatic approval review](plugins/exec-local-sandbox/README.md#automatic-approval-review)                     |
 | `context`               | Recent message window and background summary settings. [Context and summaries](#context-and-summaries)                                                                                                   |
 | `scheduler`             | Approval thresholds and limits. `minIntervalMinutes` defaults to 15 (1–1,440), `maxActivePerUser` to 20 (1–1,000), and `highCostModels` to an empty list.                                                |
-| `exec`                  | Enable Linux sandbox execution. The default backend is `local-sandbox` and the default network mode is `allowlist`. [Podman configuration](plugins/exec-podman/README.md)                                |
+| `exec`                  | Enable Linux sandbox execution. An `exec` section without a `kind` uses `local-sandbox`. The default network mode is `allowlist`. [Podman configuration](plugins/exec-podman/README.md)                  |
 | `web`                   | Omit to disable, or add a section to enable the loopback admin UI by default at `127.0.0.1:8787`. Direct local access requires explicit opt-in. [Web configuration](plugins/web/README.md#configuration) |
 | `ingress`               | Public hostnames, audiences, identities, and provider configuration. [Ingress](#ingress)                                                                                                                 |
 | `preview`               | Omit to disable, or use `{}` to enable time-limited previews with a 60-minute TTL cap.                                                                                                                   |

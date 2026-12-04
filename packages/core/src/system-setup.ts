@@ -17,15 +17,40 @@ const packageManagers = [
   { executable: 'brew', install: ['install'], sudo: false },
 ] as const;
 
-const packages = [
-  { id: 'git', target: 'core', name: 'git', executable: 'git' },
+const git = {
+  id: 'git',
+  target: 'core',
+  name: 'git',
+  probe: ['git', '--version'],
+} as const;
+const bubblewrap = {
+  id: 'bubblewrap',
+  target: 'exec/local-sandbox',
+  name: 'bubblewrap',
+  probe: ['bwrap', '--version'],
+} as const;
+const podman = [
   {
-    id: 'bubblewrap',
-    target: 'exec/local-sandbox',
-    name: 'bubblewrap',
-    executable: 'bwrap',
+    id: 'podman',
+    target: 'exec/podman',
+    name: 'podman',
+    probe: ['podman', '--version'],
   },
-];
+  {
+    id: 'uidmap',
+    target: 'exec/podman',
+    name: 'uidmap',
+    probe: ['sh', '-c', 'command -v newuidmap'],
+  },
+  {
+    id: 'passt',
+    target: 'exec/podman',
+    name: 'passt',
+    probe: ['passt', '--version'],
+  },
+] as const;
+
+type Sandbox = 'podman' | 'bubblewrap' | '';
 
 // Chromium headless shell libraries and fonts for the supported Linux package
 // managers. Debian 13 and Ubuntu 24.04 renamed the time64 packages.
@@ -94,6 +119,11 @@ const dnfChromium = [
 type Manager = (typeof packageManagers)[number]['executable'];
 type SystemContext = Pick<CheckContext, 'platform' | 'runCommand'>;
 type PackageReport = Pick<CheckReport, 'id' | 'target' | 'status' | 'fix'>;
+type Package = { id: string; name: string; target: string };
+
+async function available(ctx: SystemContext, command: [string, ...string[]]) {
+  return (await ctx.runCommand(command).catch(() => undefined))?.exitCode === 0;
+}
 
 async function chromiumPackages(ctx: SystemContext, manager: Manager) {
   const os = await readFile('/etc/os-release', 'utf8').catch(() => '');
@@ -129,19 +159,31 @@ async function chromiumPackages(ctx: SystemContext, manager: Manager) {
 export async function systemInstallPlan(
   ctx: SystemContext,
   reports: PackageReport[],
-  { browser = false, installer = false } = {},
+  { browser = false, sandbox }: { browser?: boolean; sandbox?: Sandbox } = {},
 ) {
-  const missing = packages
-    .filter(
-      ({ id, target, name }) =>
-        (name !== 'bubblewrap' || ctx.platform === 'linux') &&
-        reports.some(
-          (item) =>
-            item.id === id && item.target === target && item.status === 'fail',
-        ),
+  const linux = ctx.platform === 'linux';
+  const installer = sandbox !== undefined;
+  const candidates = [
+    git,
+    ...(linux && sandbox === 'podman' ? podman : []),
+    ...(linux && (sandbox === 'bubblewrap' || !installer) ? [bubblewrap] : []),
+  ];
+  const missing: Package[] = (
+    await Promise.all(
+      candidates.map(async ({ id, target, name, probe }) => {
+        const needed = installer
+          ? !(await available(ctx, [...probe]))
+          : reports.some(
+              (item) =>
+                item.id === id &&
+                item.target === target &&
+                item.status === 'fail',
+            );
+        return needed ? [{ id, target, name }] : [];
+      }),
     )
-    .map(({ id, target, name }) => ({ id, target, name }));
-  const chromium = browser && ctx.platform === 'linux';
+  ).flat();
+  const chromium = browser && linux;
   if (!missing.length && !chromium) return { missing };
   for (const manager of packageManagers) {
     const { executable } = manager;
@@ -151,11 +193,10 @@ export async function systemInstallPlan(
       executable !== 'dnf'
     )
       continue;
-    try {
-      if ((await ctx.runCommand([executable, '--version'])).exitCode !== 0)
-        continue;
-    } catch {
-      continue;
+    if (!(await available(ctx, [executable, '--version']))) continue;
+    if (executable === 'dnf') {
+      const uidmap = missing.find(({ id }) => id === 'uidmap');
+      if (uidmap) uidmap.name = 'shadow-utils';
     }
     if (chromium) missing.push(...(await chromiumPackages(ctx, executable)));
     if (!missing.length) return { missing };
@@ -192,10 +233,19 @@ export async function systemInstallPlan(
 
 // The installer can import this file with private Node before Git and the app
 // dependencies are present. All imports other than Node built-ins are types.
-export async function installSystemPackages(
-  browser: boolean,
-  terminal: boolean,
-) {
+export async function installSystemPackages({
+  browser,
+  sandbox,
+  terminal,
+  user,
+  uid,
+}: {
+  browser: boolean;
+  sandbox: Sandbox;
+  terminal: boolean;
+  uid: string;
+  user: string;
+}) {
   const execute = promisify(execFile);
   const ctx: SystemContext = {
     platform: process.platform,
@@ -210,49 +260,89 @@ export async function installSystemPackages(
       }
     },
   };
-  const reports = await Promise.all(
-    packages.map(async ({ executable, id, target }) => ({
-      id,
-      target,
-      status:
-        (await ctx.runCommand([executable, '--version'])).exitCode === 0
-          ? ('ok' as const)
-          : ('fail' as const),
-    })),
-  );
-  const { command, missing, sudo } = await systemInstallPlan(ctx, reports, {
-    browser,
-    installer: true,
-  });
-  if (!missing.length) return [];
+  const {
+    command,
+    missing,
+    sudo = process.getuid?.() !== 0,
+  } = await systemInstallPlan(ctx, [], { browser, sandbox });
   const names = missing.map(({ name }) => name);
-  if (!command)
+  if (missing.length && !command)
     throw new Error(
       'Install ' +
         names.join(', ') +
         ' with apt-get or dnf, then rerun the installer.',
     );
-  const apt = command.includes('apt-get');
-  // Refresh apt metadata and install under the same elevation.
-  const aptInstall = [
+  const subidFilter = '$1 == user || $1 == uid { print "yes"; exit }';
+  const podman = ctx.platform === 'linux' && sandbox === 'podman';
+  const needsSubids =
+    podman &&
+    (
+      await Promise.all(
+        ['/etc/subuid', '/etc/subgid'].map((file) =>
+          ctx.runCommand([
+            'awk',
+            '-F:',
+            '-v',
+            'user=' + user,
+            '-v',
+            'uid=' + uid,
+            subidFilter,
+            file,
+          ]),
+        ),
+      )
+    ).some(({ stdout }) => stdout.trim() !== 'yes');
+  if (!command && !needsSubids) return { names, subids: '' };
+
+  const install = command?.slice(sudo ? 1 : 0) ?? [];
+  // Recheck mappings after installing packages and immediately before usermod.
+  // Pass the package arguments and account as positional parameters.
+  const args = [
     '-c',
-    'export DEBIAN_FRONTEND=noninteractive; apt-get update && exec "$@"',
+    `
+      user=$1 uid=$2
+      shift 2
+      if [ "$1" = env ]; then
+        DEBIAN_FRONTEND=noninteractive apt-get update >&2 || exit
+      fi
+      if [ "$#" -gt 0 ]; then "$@" >&2 || exit; fi
+      [ -n "$user" ] || exit 0
+      subid_entry() {
+        awk -F: -v "user=$user" -v "uid=$uid" '${subidFilter}' "$1" 2>/dev/null ||
+          [ ! -e "$1" ]
+      }
+      subuid=$(subid_entry /etc/subuid) || exit
+      subgid=$(subid_entry /etc/subgid) || exit
+      set --
+      added=
+      if [ -z "$subuid" ]; then
+        set -- "$@" --add-subuids 100000-165535
+        added=subuid
+      fi
+      if [ -z "$subgid" ]; then
+        set -- "$@" --add-subgids 100000-165535
+        added=\${added:+"$added, "}subgid
+      fi
+      if [ "$#" -gt 0 ]; then
+        usermod "$@" -- "$user" >&2 || exit
+      fi
+      printf '%s' "$added"
+    `,
     'sh',
-    ...command.slice(sudo ? 1 : 0),
+    podman ? user : '',
+    uid,
+    ...install,
   ];
-  const [bin, ...args] = !apt
-    ? command
-    : sudo
-      ? ['sudo', '/bin/sh', ...aptInstall]
-      : ['/bin/sh', ...aptInstall];
-  const result = spawnSync(bin, args, {
-    stdio: [terminal ? 'inherit' : 'ignore', 2, 2],
+  const [bin, ...runArgs] = sudo
+    ? ['sudo', '/bin/sh', ...args]
+    : ['/bin/sh', ...args];
+  const result = spawnSync(bin, runArgs, {
+    encoding: 'utf8',
+    stdio: [terminal ? 'inherit' : 'ignore', 'pipe', 2],
   });
   if (result.status !== 0)
-    throw new Error(
-      'System package installation failed. Run ' +
-        command.join(' ') +
-        ' and rerun the installer.',
-    );
-  return names;
+    throw new Error('System package or subordinate ID setup failed.', {
+      cause: result.error,
+    });
+  return { names, subids: result.stdout };
 }

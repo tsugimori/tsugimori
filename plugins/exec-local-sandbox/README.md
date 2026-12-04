@@ -20,7 +20,9 @@ Add the top-level `exec` section in `tsugimori.json`.
 
 ## Setup, checks, and status
 
-The one-shot installer enables the local sandbox in new Linux workspaces and offers to install bubblewrap after guided setup. The host also needs unprivileged user namespaces. For a manually configured workspace, `corepack pnpm exec tsugimori setup [dir]` prints the package-manager command when bubblewrap is missing and a supported manager is present. Add `--yes` to run it.
+Select bubblewrap in the Linux installer with `--sandbox bubblewrap` or set `TSUGIMORI_SANDBOX=bubblewrap` for a new install. The installer adds `bubblewrap` to the system package batch if needed and writes `exec.kind` as `local-sandbox`. The host also needs unprivileged user namespaces. For a manually configured workspace, `corepack pnpm exec tsugimori setup [dir]` prints the package-manager command when bubblewrap is missing and a supported manager is present. Add `--yes` to run it.
+
+在 Linux 上，可用 `--sandbox bubblewrap` 選用此後端，首次安裝也可設定 `TSUGIMORI_SANDBOX=bubblewrap`。安裝程式會視需要將 `bubblewrap` 加入系統套件安裝清單，並將 `exec.kind` 設為 `local-sandbox`。
 
 `tsugimori doctor` checks the host platform, bubblewrap availability, and whether bubblewrap can create isolated namespaces. Host namespace policy or AppArmor can block that check. If these checks fail, the gateway disables its shell and file tools while chat remains available. The **System** section of `/status` shows sandbox availability.
 

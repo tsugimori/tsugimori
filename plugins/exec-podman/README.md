@@ -1,6 +1,6 @@
 # Rootless Podman sandbox
 
-Select Podman in the workspace's owner-managed `tsugimori.json`.
+The installer selects rootless Podman by default on Linux and writes `exec.kind` as `podman`. Use `--sandbox podman` to select it explicitly or `TSUGIMORI_SANDBOX=podman` for a new install. You can also select it in the workspace's owner-managed `tsugimori.json`.
 
 ```json
 {
@@ -33,6 +33,8 @@ The owner or an operator with a `sandbox` grant can approve once, approve for th
 `/sandbox` shows the base and chat manifests, image status, idle setting and pending requests. Use `/sandbox remove <apt|pip> <name>` with the `sandbox` grant to remove a chat entry. The owner can use `/sandbox base add <apt|pip> <name>` and `/sandbox base remove <apt|pip> <name>`. Each changed manifest takes effect after a successful rebuild.
 
 ## 繁體中文
+
+Linux 安裝程式預設選用無根權限 Podman，並將 `exec.kind` 設為 `podman`。可用 `--sandbox podman` 明確選用。首次安裝也可設定 `TSUGIMORI_SANDBOX=podman`。
 
 工作區擁有者可在 `tsugimori.json` 將 `exec.kind` 設為 `podman`，在 Linux 上以服務使用者的無根權限執行。沙箱根檔案系統唯讀，只有聊天室工作目錄可寫入主機。離線容器預設閒置 10 分鐘後停止，下次執行時重新啟動。需要網路或單次安裝時會使用一次性容器。
 

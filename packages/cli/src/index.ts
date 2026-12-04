@@ -244,23 +244,44 @@ export async function main(
         throw new UsageError(usage);
       const browser =
         remainingFile === undefined ? undefined : process.env.TSUGIMORI_BROWSER;
-      await access(join(workspace, configFilename)).catch(
-        async (error: unknown) => {
-          if (!(
+      const sandbox =
+        remainingFile === undefined ? undefined : process.env.TSUGIMORI_SANDBOX;
+      if (sandbox && sandbox !== 'podman' && sandbox !== 'bubblewrap')
+        throw new UsageError('Sandbox must be podman or bubblewrap.');
+      const linux = (deps.platform ?? process.platform) === 'linux';
+      const kind = sandbox === 'bubblewrap' ? 'local-sandbox' : 'podman';
+      const exec =
+        linux && sandbox ? registry.forFeature('exec', kind) : undefined;
+      if (linux && sandbox && !exec)
+        throw new SetupError(`Execution backend is unavailable: ${kind}.`);
+      const initialized = await access(join(workspace, configFilename)).then(
+        () => true,
+        (error: unknown) => {
+          if (
             error instanceof Error &&
             'code' in error &&
             error.code === 'ENOENT'
-          ))
-            throw error;
-          await initialize(
-            workspace,
-            registry,
-            guided &&
-              (deps.platform ?? process.platform) === 'linux' &&
-              registry.execution('local-sandbox') !== undefined,
-          );
+          )
+            return false;
+          throw error;
         },
       );
+      if (!initialized)
+        await initialize(
+          workspace,
+          registry,
+          exec
+            ? { kind }
+            : guided && linux && registry.execution('local-sandbox')
+              ? {}
+              : undefined,
+        );
+      else if (exec)
+        await updateSettings(workspace, registry, (current) => {
+          current.exec = { ...current.exec, kind };
+          const options = current.plugins?.[exec.name];
+          if (options?.enabled === false) options.enabled = true;
+        });
       if (browser === 'yes') {
         const { config } = await loadConfig(workspace, registry);
         if (!config.plugins?.['browser-chromium'])
@@ -478,7 +499,7 @@ function cliWebhookSetup(
 async function initialize(
   workspace: string,
   registry: PluginRegistry,
-  localSandbox = false,
+  exec?: Config['exec'],
 ) {
   for (const dir of ['data', 'rules', 'platforms', 'chats']) {
     await mkdir(join(workspace, dir), { recursive: true });
@@ -490,7 +511,7 @@ async function initialize(
     platforms: [],
     agents: [],
     context: { recentMessages: 30 },
-    ...(localSandbox ? { exec: {} } : {}),
+    ...(exec ? { exec } : {}),
   };
   await createFile(
     join(workspace, configFilename),

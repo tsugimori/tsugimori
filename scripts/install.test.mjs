@@ -48,6 +48,9 @@ async function fixture(
     arch = 'x64',
     gitMissing = false,
     bubblewrapMissing = false,
+    podmanMissing = false,
+    subidsMissing = [],
+    platform = 'Linux',
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'tsugimori-install-'));
@@ -62,7 +65,6 @@ async function fixture(
   await mkdir(home);
   await mkdir(bin);
   for (const tool of [
-    'awk',
     'cat',
     'chmod',
     'cp',
@@ -108,6 +110,7 @@ const registry = new PluginRegistry([
     }],
   },
   defaults.forFeature('exec', 'local-sandbox'),
+  defaults.forFeature('exec', 'podman'),
   defaults.plugins.find(({ name }) => name === 'browser-chromium'),
 ]);
 const log = (text) => appendFileSync(process.env.INSTALL_LOG, text + '\\n');
@@ -166,6 +169,24 @@ try {
     await writeFile(join(bin, name), '#!/bin/sh\n' + source);
     await chmod(join(bin, name), 0o755);
   };
+  for (const [name, owner] of [
+    ['subuid', 'fixture'],
+    ['subgid', '1234'],
+  ])
+    await writeFile(
+      join(dir, name),
+      subidsMissing.includes(name) ? '' : `${owner}:165536:65536\n`,
+    );
+  await executable(
+    'awk',
+    `
+    case "\${7:-}" in
+      /etc/subuid|/etc/subgid)
+        set -- "$1" "$2" "$3" "$4" "$5" "$6" "$INSTALL_FIXTURE/\${7##*/}" ;;
+    esac
+    exec ${quote(commandPath('awk'))} "$@"
+  `,
+  );
   const corepack = `
     if [ "$1" = --version ]; then exit 0; fi
     printf "corepack %s (%s)\\n" "$*" "$(command -v node)" >>"$INSTALL_LOG"
@@ -221,7 +242,7 @@ try {
   await executable(
     'uname',
     `
-    case "$1" in -s) printf 'Linux\\n';; -m) printf '%s\\n' "${arch === 'x64' ? 'x86_64' : 'aarch64'}";; esac
+    case "$1" in -s) printf '%s\\n' "${platform}";; -m) printf '%s\\n' "${arch === 'x64' ? 'x86_64' : 'aarch64'}";; esac
   `,
   );
   await executable(
@@ -244,8 +265,31 @@ try {
     exec ${quote(commandPath('tar'))} "$@"
   `,
   );
-  await executable('id', 'printf "fixture\\n"\n');
+  await executable(
+    'id',
+    'case "$1" in -un) printf "fixture\\n";; -u) printf "1234\\n";; esac\n',
+  );
   if (!bubblewrapMissing) await executable('bwrap', 'exit 0\n');
+  if (!podmanMissing)
+    for (const name of ['podman', 'newuidmap', 'passt'])
+      await executable(name, 'exit 0\n');
+  await executable(
+    'usermod',
+    `
+    printf 'usermod %s\\n' "$*" >>"$INSTALL_LOG"
+    while [ "$1" != -- ]; do
+      case "$1" in
+        --add-subuids) name=subuid ;;
+        --add-subgids) name=subgid ;;
+        *) exit 1 ;;
+      esac
+      [ "$2" = 100000-165535 ] && [ ! -s "$INSTALL_FIXTURE/$name" ] || exit 1
+      printf 'fixture:100000:65536\\n' >>"$INSTALL_FIXTURE/$name"
+      shift 2
+    done
+    [ "$2" = fixture ] && : >"$INSTALL_FIXTURE/sudo-authenticated"
+  `,
+  );
   const packageManager = dnf ? 'dnf' : 'apt-get';
   const installedBrowser = join(dir, 'browser-library-installed');
   await executable(
@@ -264,6 +308,10 @@ try {
         bubblewrap)
           printf '#!/bin/sh\\nexit 0\\n' >"$INSTALL_BIN/bwrap"
           chmod +x "$INSTALL_BIN/bwrap" ;;
+        podman|uidmap|shadow-utils|passt)
+          case "$package" in uidmap|shadow-utils) tool=newuidmap ;; *) tool=$package ;; esac
+          printf '#!/bin/sh\\nexit 0\\n' >"$INSTALL_BIN/$tool"
+          chmod +x "$INSTALL_BIN/$tool" ;;
         libnss3|nss) : >${quote(installedBrowser)} ;;
       esac
     done
@@ -354,6 +402,8 @@ try {
     tagged,
     unit,
     calls: () => readFile(log, 'utf8'),
+    config: async () =>
+      JSON.parse(await readFile(join(root, 'ws/tsugimori.json'), 'utf8')),
     run,
     async terminal(answers, override = {}, extra = []) {
       const command =
@@ -434,6 +484,7 @@ test('installer uses a bare clone and two worktrees, installs the service, and r
     /PATH (node|corepack) used|telegram getMe/,
   );
   assert.match(result.stdout, /sudo loginctl enable-linger fixture/);
+  assert.equal((await f.config()).exec.kind, 'podman');
   assert.match(result.stdout, new RegExp('Slot: a\\n  SHA: ' + f.sha));
   const unit = await readFile(f.unit, 'utf8');
   assert.ok(
@@ -464,13 +515,15 @@ test('installer uses a bare clone and two worktrees, installs the service, and r
   const configured = {
     platforms: [{ id: 'my-bot', kind: 'telegram', tokenEnv: 'TEST_TOKEN' }],
     agents: [{ id: 'my-agent', kind: 'codex', web: { fetch: false } }],
+    exec: { kind: 'local-sandbox', network: { mode: 'strict' } },
   };
   const configPath = join(f.root, 'ws/tsugimori.json');
   await writeFile(configPath, JSON.stringify(configured));
-  const again = f.run();
+  const again = f.run([], { TSUGIMORI_SANDBOX: 'podman' });
   assert.equal(again.status, 0, again.stderr);
   assert.doesNotMatch(again.stdout, /setup (platform|agent)/);
   assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), configured);
+  assert.match(again.stdout, /Sandbox backend: bubblewrap/);
   assert.match(again.stdout, /Slot: b/);
   assert.equal(
     await readFile(join(f.root, 'bootloader.mjs'), 'utf8'),
@@ -483,6 +536,12 @@ test('installer uses a bare clone and two worktrees, installs the service, and r
   );
   assert.match(await f.calls(), /systemctl --user restart tsugimori.service/);
   assert.match(await f.calls(), /loginctl show-user fixture -p Linger/);
+
+  const switched = f.run(['--sandbox', 'podman', '--no-service']);
+  assert.equal(switched.status, 0, switched.stderr);
+  const { exec } = await f.config();
+  assert.equal(exec.kind, 'podman');
+  assert.equal(exec.network.mode, 'strict');
 });
 
 test('installer skips the service when requested and prints the manual branch command', async (t) => {
@@ -492,7 +551,10 @@ test('installer skips the service when requested and prints the manual branch co
   assert.match(result.stdout, /bootloader\.mjs' --branch release/);
   assert.match(result.stdout, /Service: skipped \(--no-service\)/);
   await assert.rejects(readFile(f.unit), { code: 'ENOENT' });
-  assert.doesNotMatch(await f.calls(), /systemctl|loginctl/);
+  assert.doesNotMatch(
+    await f.calls(),
+    /loginctl|systemctl --user (daemon-reload|enable|restart)/,
+  );
 });
 
 test('installer verifies, reuses, and repairs the private runtime', async (t) => {
@@ -534,7 +596,12 @@ test('unattended installer batches missing Git, bubblewrap, and the selected Chr
     bubblewrapMissing: true,
     chromiumMissing: true,
   });
-  const result = f.run(['--browser', '--no-onboard']);
+  const result = f.run([
+    '--browser',
+    '--no-onboard',
+    '--sandbox',
+    'bubblewrap',
+  ]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(
     result.stdout,
@@ -556,33 +623,39 @@ test('unattended installer batches missing Git, bubblewrap, and the selected Chr
     await readFile(join(f.root, 'ws/tsugimori.json'), 'utf8'),
   );
   assert.deepEqual(config.plugins['browser-chromium'], {});
+  assert.equal(config.exec.kind, 'local-sandbox');
   const again = f.run(['--browser', '--no-onboard']);
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /System packages installed: none/);
   assert.equal((await f.calls()).match(/^apt-get install /gm)?.length, 1);
 });
 
-test('installer uses dnf for the same batch on an RPM system', async (t) => {
+test('installer batches Podman and Chromium packages with dnf on an RPM system', async (t) => {
   const f = await fixture(t, {
     dnf: true,
     gitMissing: true,
     bubblewrapMissing: true,
+    podmanMissing: true,
     chromiumMissing: true,
   });
   const result = f.run(['-y', '--no-service']);
   assert.equal(result.status, 0, result.stderr);
   assert.match(
     result.stdout,
-    /System packages installed: git, bubblewrap, nss/,
+    /System packages installed: git, podman, shadow-utils, passt, nss/,
   );
+  assert.match(result.stdout, /Subordinate IDs: already present for fixture/);
+  assert.match(result.stdout, /Subordinate IDs added: none/);
   assert.deepEqual((await f.calls()).match(/^dnf install .*$/gm), [
-    'dnf install -y git bubblewrap nss ()',
+    'dnf install -y git podman shadow-utils passt nss ()',
   ]);
+  assert.doesNotMatch(await f.calls(), /^usermod /m);
+  assert.equal((await f.config()).exec.kind, 'podman');
 });
 
 test('installer validates flags and prints the dry-run plan without changing anything', async (t) => {
   const f = await fixture(t, { gitMissing: true, bubblewrapMissing: true });
-  for (const option of ['--dir', '--repo', '--version']) {
+  for (const option of ['--dir', '--repo', '--version', '--sandbox']) {
     const result = f.run([option, '--dry-run']);
     assert.equal(result.status, 1);
     assert.match(
@@ -593,8 +666,15 @@ test('installer validates flags and prints the dry-run plan without changing any
   const unknown = f.run(['--branch', 'release']);
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /Unknown option: --branch/);
+  for (const result of [
+    f.run(['--sandbox', 'invalid', '--dry-run']),
+    f.run(['--dry-run'], { TSUGIMORI_SANDBOX: 'invalid' }),
+  ]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Sandbox must be podman or bubblewrap/);
+  }
   const result = f.run(
-    ['--no-browser'],
+    ['--no-browser', '--sandbox', 'bubblewrap'],
     {
       TSUGIMORI_DIR: f.root,
       TSUGIMORI_REPO: 'fixture-source',
@@ -603,6 +683,7 @@ test('installer validates flags and prints the dry-run plan without changing any
       TSUGIMORI_YES: 'true',
       TSUGIMORI_NO_ONBOARD: '1',
       TSUGIMORI_BROWSER: 'yes',
+      TSUGIMORI_SANDBOX: 'podman',
       TSUGIMORI_NO_SERVICE: 'yes',
     },
     ['-s', '--'],
@@ -610,6 +691,8 @@ test('installer validates flags and prints the dry-run plan without changing any
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Install plan\n/);
   assert.match(result.stdout, /System packages: git, bubblewrap\n/);
+  assert.match(result.stdout, /Sandbox backend: bubblewrap/);
+  assert.match(result.stdout, /Subordinate IDs: skipped/);
   assert.match(result.stdout, /Chromium browser: no/);
   assert.match(result.stdout, /refs\/tags\/v1\.0 from fixture-source/);
   assert.match(result.stdout, /User service: skipped/);
@@ -617,6 +700,94 @@ test('installer validates flags and prints the dry-run plan without changing any
   assert.equal(await f.calls(), '');
   await assert.rejects(stat(f.root), { code: 'ENOENT' });
   await assert.rejects(stat(f.unit), { code: 'ENOENT' });
+});
+
+test('Podman is the unattended Linux default and batches packages and missing subordinate IDs', async (t) => {
+  const f = await fixture(t, {
+    gitMissing: true,
+    podmanMissing: true,
+    bubblewrapMissing: true,
+    subidsMissing: ['subuid', 'subgid'],
+  });
+  const args = ['--no-service'];
+  const plan = f.run([...args, '--dry-run']);
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /System packages: git, podman, uidmap, passt\n/);
+  assert.match(plan.stdout, /Sandbox backend: podman/);
+  assert.match(
+    plan.stdout,
+    /Subordinate IDs: missing for fixture, will add: subuid, subgid/,
+  );
+  assert.match(
+    plan.stdout,
+    /usermod --add-subuids 100000-165535 --add-subgids 100000-165535 -- fixture/,
+  );
+  assert.equal(await f.calls(), '');
+  await assert.rejects(stat(f.root), { code: 'ENOENT' });
+
+  const result = f.run(args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /System packages installed: git, podman, uidmap, passt/,
+  );
+  assert.match(result.stdout, /Subordinate IDs added: subuid, subgid/);
+  const calls = await f.calls();
+  assert.deepEqual(calls.match(/^apt-get install .*$/gm), [
+    'apt-get install -y git podman uidmap passt (noninteractive)',
+  ]);
+  assert.deepEqual(calls.match(/^usermod .*$/gm), [
+    'usermod --add-subuids 100000-165535 --add-subgids 100000-165535 -- fixture',
+  ]);
+  assert.equal(
+    calls.match(/^sudo /gm)?.length ?? 0,
+    process.getuid() === 0 ? 0 : 1,
+  );
+  assert.equal((await f.config()).exec.kind, 'podman');
+
+  const again = f.run(args);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /System packages: none missing/);
+  assert.match(again.stdout, /System packages installed: none/);
+  assert.match(again.stdout, /Subordinate IDs: already present for fixture/);
+  assert.match(again.stdout, /Subordinate IDs added: none/);
+  assert.doesNotMatch(again.stdout, /Subordinate ID command/);
+  assert.equal((await f.calls()).match(/^usermod /gm)?.length, 1);
+});
+
+test('the installer can fix one missing subordinate ID without installing packages', async (t) => {
+  const f = await fixture(t, { subidsMissing: ['subgid'] });
+  const result = f.run(['--no-service']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /Subordinate IDs: missing for fixture, will add: subgid/,
+  );
+  assert.match(result.stdout, /Subordinate IDs added: subgid/);
+  const calls = await f.calls();
+  assert.doesNotMatch(calls, /^apt-get (update|install)/m);
+  assert.deepEqual(calls.match(/^usermod .*$/gm), [
+    'usermod --add-subgids 100000-165535 -- fixture',
+  ]);
+  assert.equal(
+    calls.match(/^sudo /gm)?.length ?? 0,
+    process.getuid() === 0 ? 0 : 1,
+  );
+});
+
+test('the non-Linux dry run skips sandbox packages and subordinate IDs', async (t) => {
+  const f = await fixture(t, {
+    platform: 'Darwin',
+    bubblewrapMissing: true,
+    podmanMissing: true,
+    subidsMissing: ['subuid', 'subgid'],
+  });
+  const result = f.run(['--dry-run', '--no-service', '--sandbox', 'podman']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /System packages: none missing/);
+  assert.match(result.stdout, /Sandbox backend: none/);
+  assert.match(result.stdout, /Subordinate IDs: skipped/);
+  assert.equal(await f.calls(), '');
 });
 
 test('installer can select a tag or commit and change revisions without changing workspace data', async (t) => {
@@ -646,6 +817,7 @@ test(
     });
     const result = await f.terminal([
       ['Set up the Chromium browser? [Y/n]', 'no'],
+      ['Sandbox backend [podman/bubblewrap, default podman]', 'bubblewrap'],
       ['Proceed with installation? [y/N]', 'yes'],
       ['Set up Telegram? [y/N]', 'yes'],
       ['Choices: default', 'telegram-test'],
@@ -685,10 +857,12 @@ test(
     const f = await fixture(t);
     const result = await f.terminal([
       ['Set up the Chromium browser? [Y/n]', ''],
+      ['Sandbox backend [podman/bubblewrap, default podman]', ''],
       ['Proceed with installation? [y/N]', 'no'],
     ]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Chromium browser: yes/);
+    assert.match(result.stdout, /Sandbox backend: podman/);
     assert.match(result.stdout, /Installation cancelled/);
     assert.doesNotMatch(await f.calls(), /^curl|^sudo|^corepack|^node setup/m);
     await assert.rejects(stat(f.root), { code: 'ENOENT' });
@@ -701,14 +875,17 @@ test(
     skip: process.platform !== 'linux',
   },
   async (t) => {
-    const f = await fixture(t, { bubblewrapMissing: true });
+    const f = await fixture(t, { podmanMissing: true });
     const result = await f.terminal([], {}, ['--yes', '--no-browser']);
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(
       result.stdout,
-      /Proceed with installation|Set up Telegram\?|Set up the Chromium browser\?/,
+      /Proceed with installation|Set up Telegram\?|Set up the Chromium browser\?|Sandbox backend \[/,
     );
-    assert.match(result.stdout, /System packages installed: bubblewrap/);
+    assert.match(
+      result.stdout,
+      /System packages installed: podman, uidmap, passt/,
+    );
     assert.match(result.stdout, /setup platform telegram --dir/);
   },
 );
@@ -722,7 +899,7 @@ test(
     const f = await fixture(t, { bubblewrapMissing: true });
     const result = await f.terminal(
       [['Proceed with installation? [y/N]', 'yes']],
-      { TSUGIMORI_NO_ONBOARD: 'yes' },
+      { TSUGIMORI_NO_ONBOARD: 'yes', TSUGIMORI_SANDBOX: 'bubblewrap' },
       ['--no-browser'],
     );
     assert.equal(result.status, 0, result.stderr);

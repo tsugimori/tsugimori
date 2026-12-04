@@ -18,18 +18,21 @@ root=${TSUGIMORI_DIR:-$HOME/tsugimori}
 repo=${TSUGIMORI_REPO:-https://github.com/tsugimori/tsugimori.git}
 ref=${TSUGIMORI_VERSION:-}
 browser=${TSUGIMORI_BROWSER:-}
+sandbox=${TSUGIMORI_SANDBOX:-}
+sandbox_flag=no
 yes=${TSUGIMORI_YES:-}
 no_onboard=${TSUGIMORI_NO_ONBOARD:-}
 dry_run=${TSUGIMORI_DRY_RUN:-}
 no_service=${TSUGIMORI_NO_SERVICE:-}
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --dir|--repo|--version)
+    --dir|--repo|--version|--sandbox)
       case "${2:-}" in ''|-*) fail "A value is required for $1." ;; esac
       case "$1" in
         --dir) root=$2 ;;
         --repo) repo=$2 ;;
         --version) ref=$2 ;;
+        --sandbox) sandbox=$2; sandbox_flag=yes ;;
       esac
       shift 2 ;;
     -y|--yes) yes=yes; shift ;;
@@ -49,6 +52,10 @@ no_service=$(boolean TSUGIMORI_NO_SERVICE "$no_service")
 if [ -n "$browser" ]; then
   browser=$(boolean TSUGIMORI_BROWSER "$browser")
 fi
+case "$sandbox" in
+  ''|podman|bubblewrap) ;;
+  *) fail 'Sandbox must be podman or bubblewrap (--sandbox or TSUGIMORI_SANDBOX).' ;;
+esac
 
 tty=no
 if [ -t 1 ] && ( : </dev/tty >/dev/tty ) 2>/dev/null; then
@@ -159,13 +166,85 @@ bootloader=$root/bootloader.mjs
 unit_dir=$HOME/.config/systemd/user
 unit=$unit_dir/tsugimori.service
 
-system_packages=
-if ! git --version >/dev/null 2>&1; then system_packages=git; fi
-if ! bwrap --version >/dev/null 2>&1; then
-  system_packages="${system_packages:+$system_packages, }bubblewrap"
+configured_sandbox() {
+  config_script='
+    const { exec } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    if (exec) console.log(exec.kind === "podman" ? "podman" : "bubblewrap");
+  '
+  "$node_path" -e "$config_script" "$ws/tsugimori.json" 2>/dev/null ||
+    node -e "$config_script" "$ws/tsugimori.json" 2>/dev/null
+}
+
+sandbox_config=
+linux=no
+if [ "$(uname -s)" = Linux ]; then
+  linux=yes
+  if [ "$sandbox_flag" = no ] && [ -f "$ws/tsugimori.json" ]; then
+    sandbox=$(configured_sandbox) || fail 'Could not read the existing sandbox configuration. Select a backend with --sandbox.'
+  else
+    if [ -z "$sandbox" ]; then
+      sandbox=podman
+      if [ "$tty" = yes ] && [ "$yes" = no ]; then
+        printf 'Sandbox backend [podman/bubblewrap, default podman] ' >/dev/tty
+        IFS= read -r answer </dev/tty || answer=
+        case "$answer" in
+          '') ;;
+          podman|bubblewrap) sandbox=$answer ;;
+          *) fail 'Sandbox must be podman or bubblewrap.' ;;
+        esac
+      fi
+    fi
+    sandbox_config=$sandbox
+  fi
+else
+  sandbox=
 fi
+
+service_user=
+service_uid=
+missing_subids=
+subid_flags=
+subid_status='skipped'
+read_subids() {
+  service_user=$(id -un)
+  service_uid=$(id -u)
+  missing_subids=
+  for name in subuid subgid; do
+    if [ "$(awk -F: -v user="$service_user" -v uid="$service_uid" \
+      '$1 == user || $1 == uid { print "yes"; exit }' "/etc/$name" 2>/dev/null || :)" != yes ]; then
+      missing_subids="${missing_subids:+$missing_subids, }$name"
+      subid_flags="$subid_flags --add-${name}s 100000-165535"
+    fi
+  done
+  if [ -n "$missing_subids" ]; then
+    subid_status="missing for $service_user, will add: $missing_subids"
+  else
+    subid_status="already present for $service_user"
+  fi
+}
+
+system_packages=
+add_system_package() {
+  system_packages="${system_packages:+$system_packages, }$1"
+}
+git --version >/dev/null 2>&1 || add_system_package git
+case "$sandbox" in
+  podman)
+    podman --version >/dev/null 2>&1 || add_system_package podman
+    if ! command -v newuidmap >/dev/null 2>&1; then
+      if ! apt-get --version >/dev/null 2>&1 && dnf --version >/dev/null 2>&1; then
+        add_system_package shadow-utils
+      else
+        add_system_package uidmap
+      fi
+    fi
+    passt --version >/dev/null 2>&1 || add_system_package passt
+    read_subids ;;
+  bubblewrap)
+    bwrap --version >/dev/null 2>&1 || add_system_package bubblewrap ;;
+esac
 if [ "$browser" = yes ]; then
-  system_packages="${system_packages:+$system_packages, }Chromium libraries (if missing)"
+  add_system_package 'Chromium libraries (if missing)'
 fi
 runtime_action='install a verified Node.js 24 release with Corepack'
 if suitable_node "$node_path" "$corepack_path"; then
@@ -193,6 +272,11 @@ fi
 printf 'Install plan\n'
 printf '  System packages: %s\n' "${system_packages:-none missing}"
 printf '  Chromium browser: %s\n' "$browser"
+printf '  Sandbox backend: %s\n' "${sandbox:-none}"
+printf '  Subordinate IDs: %s\n' "$subid_status"
+if [ -n "$subid_flags" ]; then
+  printf '  Subordinate ID command: usermod%s -- %s\n' "$subid_flags" "$(shell_quote "$service_user")"
+fi
 printf '  Private runtime: %s (%s)\n' "$node_path" "$runtime_action"
 printf '  App: %s (%s from %s)\n' "$app" "$revision" "$repo"
 printf '  Workspace: %s\n' "$ws"
@@ -223,6 +307,15 @@ if ! suitable_node "$node_path" "$corepack_path"; then
 fi
 export PATH="$tool_path:$PATH"
 
+if [ "$linux" = yes ] && [ "$sandbox_flag" = no ] && [ -f "$ws/tsugimori.json" ]; then
+  sandbox=$(configured_sandbox) || fail 'Could not read the existing sandbox configuration. Select a backend with --sandbox.'
+  sandbox_config=
+fi
+if [ "$sandbox" = podman ]; then
+  service_user=$(id -un)
+  service_uid=$(id -u)
+fi
+
 # The shared planner also runs on hosts that do not have Git yet. A piped
 # installer loads the same standalone source from the official repository.
 planner=
@@ -236,20 +329,25 @@ install_packages() {
   "$node_path" --input-type=module -e '
     import { pathToFileURL } from "node:url";
     try {
-      const [path, browser, tty] = process.argv.slice(1);
+      const [path, browser, sandbox, tty, user, uid] = process.argv.slice(1);
       const { installSystemPackages } = await import(pathToFileURL(path));
-      console.log((await installSystemPackages(browser === "yes", tty === "yes")).join(", "));
+      const { names, subids } = await installSystemPackages({
+        browser: browser === "yes", sandbox, terminal: tty === "yes", user, uid,
+      });
+      console.log(names.join(", ") + "|" + subids);
     } catch (error) {
       console.error(error.message);
       process.exitCode = 1;
     }
-  ' "$planner" "$browser" "$tty"
+  ' "$planner" "$browser" "$sandbox" "$tty" "$service_user" "$service_uid"
 }
 if [ "$tty" = yes ]; then
-  installed=$(install_packages </dev/tty)
+  system_result=$(install_packages </dev/tty)
 else
-  installed=$(install_packages </dev/null)
+  system_result=$(install_packages </dev/null)
 fi
+installed=${system_result%%|*}
+subids_added=${system_result#*|}
 
 git_repo() {
   git --git-dir="$app/repo.git" "$@"
@@ -319,7 +417,8 @@ cli=$app/current/packages/cli/dist/index.js
 remaining=$scratch/remaining
 : >"$remaining"
 setup_workspace() {
-  TSUGIMORI_BROWSER=$browser "$node_path" --conditions=production "$cli" setup "$ws" --guided --yes --remaining-file "$remaining"
+  TSUGIMORI_BROWSER=$browser TSUGIMORI_SANDBOX=$sandbox_config \
+    "$node_path" --conditions=production "$cli" setup "$ws" --guided --yes --remaining-file "$remaining"
 }
 if [ "$tty" = yes ] && [ "$yes" = no ] && [ "$no_onboard" = no ]; then
   setup_workspace </dev/tty >/dev/tty 2>/dev/tty || setup_failed=yes
@@ -381,13 +480,13 @@ UNIT
   if [ "$service_state" = 'failed (systemd user service)' ]; then
     printf '%s\n' 'systemctl --user daemon-reload && systemctl --user enable --now tsugimori.service' >>"$remaining"
   fi
-  service_user=$(id -un)
+  service_user=${service_user:-$(id -un)}
   linger=$(loginctl show-user "$service_user" -p Linger 2>/dev/null || :)
   linger_state='already enabled'
   if [ "$linger" != Linger=yes ] && [ "$linger" != yes ]; then
     if [ "$(id -u)" = 0 ]; then
       set -- loginctl enable-linger "$service_user"
-    elif [ "$tty" = yes ] && [ -z "$installed" ]; then
+    elif [ "$tty" = yes ] && [ -z "$installed$subids_added" ]; then
       set -- sudo loginctl enable-linger "$service_user"
     else
       set -- sudo -n loginctl enable-linger "$service_user"
@@ -413,6 +512,8 @@ slot=$(cd "$app/current" && pwd -P)
 sha=$(git -C "$slot" rev-parse HEAD)
 printf 'Install summary\n'
 printf '  System packages installed: %s\n' "${installed:-none}"
+printf '  Sandbox backend: %s\n' "${sandbox:-none}"
+printf '  Subordinate IDs added: %s\n' "${subids_added:-none}"
 printf '  Private runtime: %s (%s)\n' "$node_path" "$("$node_path" --version)"
 printf '  App: %s\n  Workspace: %s\n' "$app" "$ws"
 printf '  Slot: %s\n  SHA: %s\n' "${slot##*/}" "$sha"
