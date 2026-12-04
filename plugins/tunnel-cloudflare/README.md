@@ -1,10 +1,20 @@
 # Cloudflare ingress
 
-Choose **Cloudflare Tunnel** in `/ingress setup` in an owner chat. Enter
-the API token when prompted privately, then supply a hostname. Setup
-discovers its zone and account and selects a healthy remotely managed
-tunnel. The tunnel connector must run on the gateway host so it can
-reach the loopback ingress router.
+Run `/ingress setup` in an owner chat and enter the API token when prompted
+privately. If the account, zone, and tunnel IDs are already configured, setup
+asks only for the token and probes permissions on those resources. On
+first-time setup, choose **Cloudflare Tunnel** and configure hostnames in
+`ingress.endpoints`. Setup discovers their zone and account, starting with the
+webhooks hostname. If no endpoint has a hostname, setup asks for the domain
+the endpoints live under. With one healthy remotely managed tunnel it selects
+it automatically. With several, it asks you to choose one.
+
+The tunnel connector must run on the gateway host so it can reach the
+loopback ingress router. Setup verifies that every configured endpoint is
+published and that the public probe reaches the gateway when webhooks has a
+hostname. Each configured endpoint needs a running service to pass
+verification. Setup re-ensures retained hostnames in place and reports the
+restore result if verification fails.
 
 The API token requires these account and zone permissions.
 
@@ -53,6 +63,8 @@ over the process environment. The credential name defaults to
 
 Run `/ingress check` to re-ensure tunnel rules and DNS for active
 publications and verify that the public webhook URL reaches the gateway.
+Failed publications retry with backoff and a Cloudflare rate limit can
+extend the delay. The check shows the next retry time after a failed attempt.
 Keep the webhook hostname reachable without a Cloudflare Access login.
 
 For restricted endpoints the provider manages a self-hosted Access

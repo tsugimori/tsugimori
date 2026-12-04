@@ -26,6 +26,7 @@ export type Logger = (entry: {
   chatId?: string;
   check?: string;
   code?: number | null;
+  endpoint?: string;
   error?: string;
   event: string;
   kind?: string;
@@ -38,6 +39,7 @@ export type Logger = (entry: {
   outcome?: string;
   preview?: boolean;
   profile?: string;
+  provider?: string;
   reason?: string;
   reasonCode?: string;
   retryAfterMs?: number;

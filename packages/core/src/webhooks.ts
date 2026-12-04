@@ -15,6 +15,7 @@ import {
   defaultIngressListen,
   namedCredentialStore,
   parseWebhookListen,
+  SetupError,
 } from '@tsugimori/plugin-sdk';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -37,8 +38,14 @@ interface Dependencies extends SetupDependencies {
   workspace: string;
 }
 
+interface SetupVerification {
+  activateCredentials?(): Promise<(() => Promise<void>) | undefined>;
+  save(config: IngressConfig): Promise<void>;
+  webhookOnly?: boolean;
+}
+
 export class Webhooks implements WebhookIngress {
-  readonly publications = new Publications();
+  readonly publications: Publications;
   readonly #deps: Dependencies;
   readonly #listener: WebhookListener;
   readonly #stop = new AbortController();
@@ -55,7 +62,23 @@ export class Webhooks implements WebhookIngress {
   constructor(deps: Dependencies) {
     this.#deps = deps;
     this.#listener = new WebhookListener(deps);
-    this.publications.onChange(() => deps.onStatus?.());
+    this.publications = new Publications(deps.log);
+    this.publications.onChange(() => {
+      deps.onStatus?.();
+      if (
+        this.#status.state === 'failed' &&
+        !this.#status.baseUrl &&
+        this.publications
+          .status()
+          .some(
+            ({ name, state }) => name === 'webhooks' && state === 'published',
+          )
+      )
+        void this.#enqueue(async () => {
+          if (this.#status.state === 'failed' && !this.#status.baseUrl)
+            await this.#probe();
+        }).catch(() => {});
+    });
   }
 
   register(...args: Parameters<WebhookIngress['register']>) {
@@ -170,7 +193,7 @@ export class Webhooks implements WebhookIngress {
         name: 'webhooks',
         ...address,
         audience: 'public',
-        signal: AbortSignal.any([this.#stop.signal, this.#revision.signal]),
+        signal: this.#stop.signal,
       });
     } catch {
       if (hostname)
@@ -203,16 +226,14 @@ export class Webhooks implements WebhookIngress {
     return this.#enqueue(async () => {
       if (ensure) {
         const snapshot = this.#snapshot;
-        if (
+        const reconfigure =
           snapshot &&
           (this.#status.reasonCode === 'listen_in_use' ||
             this.publications
               .status()
-              .some(({ reasonCode }) => reasonCode === 'provider_start'))
-        ) {
-          await this.#configure(snapshot, true);
-        }
-        await this.publications.check();
+              .some(({ reasonCode }) => reasonCode === 'provider_start'));
+        if (reconfigure) await this.#configure(snapshot, true);
+        else await this.publications.check(true);
         this.#providerChecks = await this.publications.providerChecks();
         this.#deps.onStatus?.();
       }
@@ -224,42 +245,118 @@ export class Webhooks implements WebhookIngress {
     config: IngressConfig,
     snapshot: WorkspaceConfig,
     signal: AbortSignal,
-    save: (verified: IngressConfig) => Promise<void>,
+    { activateCredentials, save, webhookOnly }: SetupVerification,
   ) {
     return this.#enqueue(async () => {
+      signal.throwIfAborted();
       const previous = this.#snapshot ?? snapshot;
-      const previousContext = this.#context;
-      const oldStatus = this.#status;
-      let saved = false;
+      const previousContext =
+        this.#context ??
+        (previous.config.ingress &&
+          (await this.#makeContext(
+            previous.config.ingress,
+            this.#stop.signal,
+          )));
+      const { locale } = snapshot.config;
+      const m = systemMessages(locale).ingress;
+      let undoCredentials: (() => Promise<void>) | undefined;
       try {
-        signal.throwIfAborted();
+        undoCredentials = await activateCredentials?.();
         await this.#configure(
           { ...snapshot, config: { ...snapshot.config, ingress: config } },
           true,
         );
-        const result = await this.#probe(signal);
-        if (!config.endpoints?.webhooks?.hostname || result.state === 'ok') {
-          signal.throwIfAborted();
-          await save(config);
-          saved = true;
+        await this.#probe(signal);
+        signal.throwIfAborted();
+        const failures = this.#verificationFailures(
+          config,
+          locale,
+          webhookOnly,
+        );
+        if (failures.length) throw new SetupError(failures.join('\n'));
+        await save(config);
+      } catch (error) {
+        const restoreFailures: string[] = [];
+        try {
+          await undoCredentials?.();
+        } catch {
+          restoreFailures.push(m.restoreCredentialsFailed);
         }
-        return result;
-      } finally {
-        if (!saved) {
+        try {
           await this.#configure(previous, true, previousContext);
-          const restored = this.publications
-            .status()
-            .find(({ name }) => name === 'webhooks');
-          if (
-            oldStatus.state === 'ok' &&
-            restored?.state === 'published' &&
-            restored.url === oldStatus.baseUrl
-          )
-            this.#publish(oldStatus);
-          else await this.#probe();
+          await this.#probe();
+          restoreFailures.push(
+            ...this.#verificationFailures(
+              previous.config.ingress,
+              locale,
+              webhookOnly,
+            ),
+          );
+        } catch {
+          restoreFailures.push(m.restorePublicationsFailed);
         }
+        throw new SetupError(
+          [
+            m.verificationFailed,
+            error instanceof SetupError ? error.message : undefined,
+            restoreFailures.length ? m.restoreFailed : m.restored,
+            ...restoreFailures,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          { cause: error },
+        );
       }
     });
+  }
+
+  #verificationFailures(
+    config: IngressConfig | undefined,
+    locale: Config['locale'],
+    webhookOnly = false,
+  ) {
+    if (!config?.provider) return [];
+    const m = systemMessages(locale).ingress;
+    const status = new Map(
+      this.publications.status().map((entry) => [entry.name, entry]),
+    );
+    const names = new Set(
+      Object.entries(config.endpoints ?? {})
+        .filter(
+          ([name, { hostname }]) =>
+            hostname && (!webhookOnly || name === 'webhooks'),
+        )
+        .map(([name]) => name),
+    );
+    if (!webhookOnly && config.cloudflare?.previewDomain) {
+      const previews = [...status.values()].filter(
+        ({ name, audience }) =>
+          name.startsWith('preview.') && audience === 'restricted',
+      );
+      if (previews.length) names.delete('preview');
+      for (const { name } of previews) names.add(name);
+    }
+    const failures = [];
+    for (const name of names) {
+      const entry = status.get(name);
+      if (
+        name === 'webhooks' &&
+        this.#status.state !== 'ok' &&
+        (entry?.state === 'published' ||
+          this.#status.reasonCode === 'listen_in_use')
+      )
+        failures.push(
+          m.endpointFailed(
+            name,
+            this.#status.reason ?? m.states[this.#status.state],
+          ),
+        );
+      else if (entry?.state !== 'published')
+        failures.push(
+          m.endpointFailed(name, entry?.reason ?? m.inactiveEndpoint),
+        );
+    }
+    return failures;
   }
 
   async inspect(snapshot: WorkspaceConfig) {
@@ -320,7 +417,9 @@ export class Webhooks implements WebhookIngress {
     if (route?.state !== 'published' || !baseUrl)
       return fail(
         route?.reasonCode ?? 'not_published',
-        route?.reason ?? 'The webhooks endpoint is unpublished.',
+        route?.reason ??
+          systemMessages(this.#snapshot?.config.locale ?? 'en').ingress
+            .inactiveEndpoint,
       );
     const timeout = this.#deps.timeout?.() ?? AbortSignal.timeout(10_000);
     const signal = AbortSignal.any([

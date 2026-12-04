@@ -113,9 +113,20 @@ const messages = {
       blocked: (kind: string, state: string) =>
         `${kind} needs a publicly reachable webhook. Webhook is currently ${state}. Use /ingress setup or /ingress check.`,
       failed: (reason: string) => `check failed: ${reason}`,
-      verify: 'Verify the public webhook route',
-      saved: 'Ingress is configured and the public webhook probe passed.',
+      verify: 'Verify ingress publications and the public webhook probe',
+      saved:
+        'Configured ingress endpoints are published and the public webhook probe passed.',
       configured: 'Ingress provider configured.',
+      inactiveEndpoint: 'No active publication for this configured endpoint.',
+      endpointFailed: (name: string, reason: string) => `${name} · ${reason}`,
+      verificationFailed: 'Ingress setup verification failed.',
+      restored: 'Previous ingress settings and credentials were restored.',
+      restoreFailed:
+        'Could not fully restore the previous ingress configuration.',
+      restoreCredentialsFailed:
+        'Could not restore the previous ingress credentials.',
+      restorePublicationsFailed:
+        'Could not re-ensure the previous ingress publications.',
       checked: (age: string) => `Checked ${age}`,
       use: `Use ${c('/ingress')}, ${c('/ingress setup')}, or ${c('/ingress check')}.`,
       changed: `Ingress settings changed during setup. Run ${c('/ingress setup')} again.`,
@@ -485,9 +496,16 @@ const messages = {
       blocked: (kind: string, state: string) =>
         `${kind} 需要可以從外部連進來的 webhook，目前 webhook ${state}。請使用 /ingress setup 或 /ingress check。`,
       failed: (reason: string) => `檢查失敗：${reason}`,
-      verify: '驗證公開的 Webhook 路由',
-      saved: '入口已設定，公開 Webhook 探測通過。',
+      verify: '驗證入口端點的發布狀態與公開 Webhook 探測',
+      saved: '已發布所有已設定的入口端點，公開 Webhook 探測通過。',
       configured: '入口服務已設定。',
+      inactiveEndpoint: '此端點已設定，目前沒有正在發布的服務。',
+      endpointFailed: (name: string, reason: string) => `${name} · ${reason}`,
+      verificationFailed: '入口設定驗證失敗。',
+      restored: '已還原先前的入口設定與憑證。',
+      restoreFailed: '無法完整還原先前的入口設定。',
+      restoreCredentialsFailed: '無法還原先前的入口憑證。',
+      restorePublicationsFailed: '無法重新確認先前的入口端點已發布。',
       checked: (age: string) => `${age}檢查`,
       use: `請使用 ${c('/ingress')}、${c('/ingress setup')} 或 ${c('/ingress check')}。`,
       changed: `設定期間 Webhook 設定已變更，請重新執行 ${c('/ingress setup')}。`,

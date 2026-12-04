@@ -468,6 +468,21 @@ Set `ingress.provider` to `cloudflare` to enable publication. The loopback
 origin router defaults to `127.0.0.1:8788`. Set `ingress.listen` to
 change it. Set each publication's hostname under `ingress.endpoints`.
 
+When the Cloudflare account, zone, and tunnel are already configured,
+`/ingress setup` asks only for a new API token. On first-time setup it
+discovers the zone from the configured hostnames, starting with webhooks.
+If there are no hostnames, it asks for the domain the endpoints live under.
+It automatically selects the tunnel when exactly one healthy remotely
+managed tunnel is available. Otherwise, it asks you to choose among the
+available tunnels.
+
+Setup verifies every configured publication and runs the public webhook
+probe when a webhook hostname is configured. If verification fails, setup
+restores the previous credentials and configuration, then reports whether
+the previous publications could be re-ensured. Failed publications retry
+with backoff. `/ingress check` retries immediately and shows the next retry
+time if publication still fails.
+
 | Endpoint          | Audience               | Service                             |
 | ----------------- | ---------------------- | ----------------------------------- |
 | `webhooks`        | `public`               | Shared platform webhook listener    |

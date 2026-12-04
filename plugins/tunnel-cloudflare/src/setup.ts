@@ -2,6 +2,7 @@ import type {
   CheckItem,
   IngressConfig,
   IngressProviderContext,
+  SetupContext,
   SetupStep,
 } from '@tsugimori/plugin-sdk';
 
@@ -36,21 +37,23 @@ const messages = {
   en: {
     token:
       'Enter a Cloudflare API token with Cloudflare Tunnel Edit, DNS Edit, Zone Read, and Access: Apps and Policies Edit permissions. Add Access: Service Tokens Read if an allow list uses a service token.',
-    tokenInvalid: 'Cloudflare did not verify the API token.',
-    hostname:
-      'Enter the public webhook hostname (for example hooks.example.com).',
-    hostnameInvalid: 'Enter a valid DNS hostname.',
-    noZone: 'No Cloudflare zone matches that hostname.',
+    tokenInvalid:
+      'The Cloudflare API token is invalid or revoked. Run /ingress setup with a new token.',
+    domain:
+      'Enter the domain your endpoints live under (for example example.com).',
+    domainInvalid: 'Enter a valid DNS domain.',
+    noZone: 'No Cloudflare zone matches the endpoint hostnames or domain.',
     tunnel: 'Choose a healthy Cloudflare Tunnel.',
     noTunnel: 'No usable Cloudflare Tunnel found.',
   },
   'zh-TW': {
     token:
-      '請輸入具備 Cloudflare Tunnel Edit、DNS Edit、Zone Read 與 Access: Apps and Policies Edit 權限的 Cloudflare API 權杖。',
-    tokenInvalid: 'Cloudflare 無法驗證這個 API 權杖。',
-    hostname: '請輸入完整的 Webhook 網域名稱（例如 hooks.example.com）。',
-    hostnameInvalid: '請輸入有效的 DNS 網域名稱。',
-    noZone: '找不到符合這個網域名稱的 Cloudflare DNS 區域。',
+      '請輸入具備 Cloudflare Tunnel Edit、DNS Edit、Zone Read 與 Access: Apps and Policies Edit 權限的 Cloudflare API 權杖。如果允許清單使用服務權杖，也需要 Access: Service Tokens Read 權限。',
+    tokenInvalid:
+      'Cloudflare API 權杖無效或已撤銷。請使用新權杖執行 /ingress setup。',
+    domain: '請輸入入口端點所在的網域（例如 example.com）。',
+    domainInvalid: '請輸入有效的 DNS 網域名稱。',
+    noZone: '找不到符合端點主機名稱或網域的 Cloudflare DNS 區域。',
     tunnel: '請選擇一條運作正常的 Cloudflare Tunnel。',
     noTunnel: '找不到可用的 Cloudflare Tunnel',
   },
@@ -110,6 +113,7 @@ export async function list(
       throw new IngressProviderError(
         'cloudflare_response',
         'Cloudflare returned an invalid listing.',
+        'Cloudflare 傳回無效的清單。',
       );
     items.push(...data.result.map(record));
     const pages = record(data.result_info).total_pages;
@@ -118,6 +122,7 @@ export async function list(
   throw new IngressProviderError(
     'cloudflare_response',
     'Cloudflare returned too many pages.',
+    'Cloudflare 傳回過多頁的清單。',
   );
 }
 
@@ -158,19 +163,39 @@ export async function remoteTunnel(
 ) {
   const data = await api(tunnelPath(settings), 'GET', undefined, signal);
   const tunnel = record(data.result);
-  if (tunnel.remote_config === false || tunnel.config_src === 'local')
+  if (remoteManagement(tunnel) === false)
     throw new IngressProviderError(
       'cloudflare_local_tunnel',
       'This tunnel uses a local configuration file. Migrate it to remote management at https://one.dash.cloudflare.com/ → Networks → Tunnels → select the tunnel → Migrate.',
       '這條 tunnel 是用本機設定檔管理的，tsugimori 沒辦法改它的路由。請到 Cloudflare 把它遷移成遠端管理：https://one.dash.cloudflare.com/ → Networks → Tunnels → 選這條 tunnel → Migrate',
     );
-  if (tunnel.remote_config !== true && tunnel.config_src !== 'cloudflare')
+  if (!remoteManagement(tunnel))
     throw new IngressProviderError(
       'cloudflare_config',
       'Cloudflare did not identify the tunnel as remotely managed.',
       'Cloudflare 未確認這條 tunnel 採遠端管理。',
     );
   return tunnel;
+}
+
+function remoteManagement(tunnel: Record<string, unknown>) {
+  if (tunnel.remote_config === false || tunnel.config_src === 'local')
+    return false;
+  if (tunnel.remote_config === true || tunnel.config_src === 'cloudflare')
+    return true;
+}
+
+function configured(settings: IngressConfig['cloudflare']) {
+  return Boolean(settings?.accountId && settings.zoneId && settings.tunnelId);
+}
+
+function requirePermissions(checks: readonly CheckItem[], locale: Locale) {
+  const failures = checks
+    .filter(({ status }) => status === 'fail')
+    .map(({ detail, localized }) =>
+      locale === 'zh-TW' ? (localized?.[locale]?.detail ?? detail) : detail,
+    );
+  if (failures.length) throw new SetupError([...new Set(failures)].join(' '));
 }
 
 function setupError(error: unknown, locale: Locale) {
@@ -184,8 +209,8 @@ function setupError(error: unknown, locale: Locale) {
 export const setupSteps: SetupStep[] = [
   {
     id: 'cloudflare-token',
-    title: 'Verify the Cloudflare API token',
-    localized: { 'zh-TW': '驗證 Cloudflare API 權杖' },
+    title: 'Verify the Cloudflare API token and configured permissions',
+    localized: { 'zh-TW': '驗證 Cloudflare API 權杖與現有設定的權限' },
     asks: [
       {
         text: 'Cloudflare API token',
@@ -194,9 +219,9 @@ export const setupSteps: SetupStep[] = [
       },
     ],
     saves: {
-      text: 'saves the verified API token in the ingress provider’s private home',
+      text: 'saves the API token in the ingress provider’s private home after verification',
       localized: {
-        'zh-TW': '將通過驗證的 API 權杖儲存至 入口提供者的私有目錄',
+        'zh-TW': '驗證通過後，將 API 權杖儲存至入口提供者的私有目錄',
       },
     },
     async run(ctx) {
@@ -204,157 +229,78 @@ export const setupSteps: SetupStep[] = [
       const m = messages[locale];
       const token = (await ctx.prompt({ text: m.token, secret: true })).trim();
       if (!/^[!-~]+$/.test(token)) throw new SetupError(m.tokenInvalid);
-      const current = ctx.ingress?.cloudflare?.tokenEnv;
+      const ingress = ctx.ingress!;
+      const current = ingress.cloudflare;
       const tokenEnv =
-        typeof current === 'string' && envName.test(current)
-          ? current
+        current?.tokenEnv && envName.test(current.tokenEnv)
+          ? current.tokenEnv
           : defaultCloudflareTokenEnv;
+      const api = cloudflareApi(token, ctx.fetch);
       try {
-        await verifyToken(cloudflareApi(token, ctx.fetch), ctx.signal);
+        await verifyToken(api, ctx.signal);
+        if (configured(current)) {
+          const settings = cloudflareSettings(current);
+          const [checks, edit] = await Promise.all([
+            probePermissions(api, settings, ingress, ctx.signal),
+            tunnelEdit(api, settings, ctx.signal),
+          ]);
+          requirePermissions([...checks, edit], locale);
+        }
       } catch (error) {
         ctx.signal.throwIfAborted();
         throw setupError(error, locale);
       }
       ctx.writeCredential(tokenEnv, token);
-      ctx.writeConfig({
-        ingress: { cloudflare: { ...ctx.ingress?.cloudflare, tokenEnv } },
-      });
-    },
-  },
-  {
-    id: 'cloudflare-hostname',
-    title: 'Choose the public hostname',
-    localized: { 'zh-TW': '選擇公開的網域名稱' },
-    asks: [
-      { text: 'Public hostname', localized: { 'zh-TW': '公開的網域名稱' } },
-    ],
-    async run(ctx) {
-      const m = messages[ctx.locale ?? 'en'];
-      const hostname = (await ctx.prompt({ text: m.hostname }))
-        .trim()
-        .toLowerCase();
-      if (
-        typeof hostname !== 'string' ||
-        !ingressHostnamePattern.test(hostname)
-      )
-        throw new SetupError(m.hostnameInvalid);
-      ctx.writeConfig({
-        ingress: {
-          endpoints: {
-            ...ctx.ingress?.endpoints,
-            webhooks: { ...ctx.ingress?.endpoints?.webhooks, hostname },
-          },
-        },
-      });
+      if (!configured(current))
+        ctx.writeConfig({ ingress: { cloudflare: { ...current, tokenEnv } } });
     },
   },
   {
     id: 'cloudflare-tunnel',
-    title: 'Discover the DNS zone and choose a remotely managed tunnel',
-    localized: { 'zh-TW': '尋找 DNS 區域並選擇遠端管理的 tunnel' },
+    title: 'Find the DNS zone and tunnel if settings are incomplete',
+    localized: { 'zh-TW': '設定不完整時尋找 DNS 區域與 tunnel' },
     asks: [
+      {
+        text: 'Domain if no endpoint hostname is configured',
+        localized: { 'zh-TW': '未設定端點主機名稱時輸入網域' },
+      },
       {
         text: 'Choose a tunnel if several are healthy',
         localized: { 'zh-TW': '有多條運作正常的 tunnel 時選擇一條' },
       },
     ],
-    retryFrom: 'cloudflare-hostname',
+    saves: {
+      text: 'saves the Cloudflare account, zone, and tunnel for first-time setup',
+      localized: {
+        'zh-TW': '初次設定時儲存 Cloudflare 帳戶、DNS 區域與 tunnel',
+      },
+    },
     async run(ctx) {
+      const ingress = ctx.ingress!;
+      const current = ingress.cloudflare;
+      if (configured(current)) return;
       const locale = ctx.locale ?? 'en';
       const m = messages[locale];
-      const hostname = ctx.ingress?.endpoints?.webhooks?.hostname;
-      const { tokenEnv } = record(ctx.ingress?.cloudflare);
-      if (
-        typeof hostname !== 'string' ||
-        !ingressHostnamePattern.test(hostname)
-      )
-        throw new SetupError(m.hostnameInvalid);
-      const token = cloudflareToken(
-        ctx.credential,
-        typeof tokenEnv === 'string' ? tokenEnv : undefined,
-      );
+      const token = cloudflareToken(ctx.credential, current?.tokenEnv);
       if (!token) throw new SetupError(m.tokenInvalid);
       const api = cloudflareApi(token, ctx.fetch);
       try {
-        let zone: Awaited<ReturnType<typeof discoverZone>>;
-        try {
-          zone = await discoverZone(api, hostname, ctx.signal);
-        } catch (error) {
-          if (
-            !(error instanceof CloudflareApiError) ||
-            ![401, 403].includes(error.status)
-          )
-            throw error;
-          const { accountId, zoneId } = ctx.ingress?.cloudflare ?? {};
-          if (!accountId || !zoneId)
-            throw new SetupError(
-              'Could not verify Cloudflare permission Zone Read.',
-            );
-          zone = { accountId, zoneId };
-        }
+        const zone = await setupZone(ctx, api, ingress);
         if (!zone) throw new SetupError(m.noZone);
-        const permissionChecks = await probePermissions(
-          api,
-          zone,
-          ctx.ingress!,
-          ctx.signal,
+        requirePermissions(
+          await probePermissions(api, zone, ingress, ctx.signal),
+          locale,
         );
-        const tunnelRead = permissionChecks.find(
-          ({ id }) => id === 'cloudflare-tunnel',
-        );
-        const tunnels = (
-          tunnelRead?.status === 'fail'
-            ? []
-            : await list(
-                api,
-                `/accounts/${zone.accountId}/cfd_tunnel`,
-                new URLSearchParams({ is_deleted: 'false' }),
-                ctx.signal,
-              )
-        ).filter(
-          ({ id, name, status, deleted_at }) =>
-            typeof id === 'string' &&
-            cloudflareTunnelId.test(id) &&
-            typeof name === 'string' &&
-            status === 'healthy' &&
-            !deleted_at,
-        );
-        const candidate = tunnels[0]?.id;
-        if (typeof candidate === 'string')
-          permissionChecks.push(
-            await tunnelEdit(api, { ...zone, tunnelId: candidate }, ctx.signal),
-          );
-        const missing = [
-          ...new Set(
-            permissionChecks
-              .filter(({ status }) => status === 'fail')
-              .map(({ detail }) => detail),
-          ),
-        ];
-        if (missing.length) throw new SetupError(missing.join(' '));
-        if (!tunnels.length) throw new SetupError(m.noTunnel);
-        const choices = tunnels.map(({ id, name }) => ({
-          value: id as string,
-          label: String(name).replace(/\s+/gu, ' ').slice(0, 100),
-        }));
         const tunnelId =
-          choices.length === 1
-            ? choices[0]!.value
-            : (await ctx.prompt({ text: m.tunnel, choices }))
-                .trim()
-                .toLowerCase();
-        if (
-          !choices.some(
-            ({ value }) => value.toLowerCase() === tunnelId.toLowerCase(),
-          )
-        )
-          throw new SetupError(m.noTunnel);
+          current?.tunnelId ?? (await chooseTunnel(ctx, api, zone.accountId));
         await remoteTunnel(api, { ...zone, tunnelId }, ctx.signal);
-        const edit = await tunnelEdit(api, { ...zone, tunnelId }, ctx.signal);
-        if (edit.status === 'fail') throw new SetupError(edit.detail);
+        requirePermissions(
+          [await tunnelEdit(api, { ...zone, tunnelId }, ctx.signal)],
+          locale,
+        );
         ctx.writeConfig({
           ingress: {
-            cloudflare: { ...ctx.ingress?.cloudflare, ...zone, tunnelId },
+            cloudflare: { ...current, ...zone, tunnelId },
           },
         });
       } catch (error) {
@@ -365,6 +311,87 @@ export const setupSteps: SetupStep[] = [
   },
 ];
 
+async function setupZone(ctx: SetupContext, api: Api, ingress: IngressConfig) {
+  const { accountId, zoneId } = ingress.cloudflare ?? {};
+  if (zoneId && accountId) return { zoneId, accountId };
+  if (zoneId) {
+    const data = await api('/zones/' + zoneId, 'GET', undefined, ctx.signal);
+    const id = record(record(data.result).account).id;
+    if (typeof id === 'string' && cloudflareId.test(id))
+      return { zoneId, accountId: id };
+    return;
+  }
+  const hostnames = [
+    ingress.endpoints?.webhooks?.hostname,
+    ...Object.values(ingress.endpoints ?? {}).map(({ hostname }) => hostname),
+  ].filter((hostname): hostname is string => Boolean(hostname));
+  const m = messages[ctx.locale ?? 'en'];
+  if (!hostnames.length) {
+    const domain = (await ctx.prompt({ text: m.domain })).trim().toLowerCase();
+    if (!ingressHostnamePattern.test(domain))
+      throw new SetupError(m.domainInvalid);
+    hostnames.push(domain);
+  }
+  for (const hostname of new Set(
+    hostnames.map((host) => host.toLowerCase().replace(/^pv-\*\./, '')),
+  )) {
+    const zone = await discoverZone(api, hostname, ctx.signal);
+    if (zone) return zone;
+  }
+}
+
+async function chooseTunnel(ctx: SetupContext, api: Api, accountId: string) {
+  const { signal } = ctx;
+  const choices = [];
+  const tunnels = await list(
+    api,
+    `/accounts/${accountId}/cfd_tunnel`,
+    new URLSearchParams({ is_deleted: 'false' }),
+    signal,
+  );
+  for (const tunnel of tunnels) {
+    const { id, name, status, deleted_at } = tunnel;
+    if (
+      typeof id !== 'string' ||
+      !cloudflareTunnelId.test(id) ||
+      typeof name !== 'string' ||
+      status !== 'healthy' ||
+      deleted_at
+    )
+      continue;
+    const remote =
+      remoteManagement(tunnel) ??
+      remoteManagement(
+        record(
+          (
+            await api(
+              tunnelPath({ accountId, tunnelId: id }),
+              'GET',
+              undefined,
+              signal,
+            )
+          ).result,
+        ),
+      );
+    if (remote)
+      choices.push({
+        value: id,
+        label: name.replace(/\s+/gu, ' ').slice(0, 100),
+      });
+  }
+  const m = messages[ctx.locale ?? 'en'];
+  if (!choices.length) throw new SetupError(m.noTunnel);
+  if (choices.length === 1) return choices[0]!.value;
+  const selection = (await ctx.prompt({ text: m.tunnel, choices }))
+    .trim()
+    .toLowerCase();
+  const selected = choices.find(
+    ({ value }) => value.toLowerCase() === selection,
+  );
+  if (!selected) throw new SetupError(m.noTunnel);
+  return selected.value;
+}
+
 async function checked(
   id: string,
   title: string,
@@ -373,12 +400,23 @@ async function checked(
   try {
     await run();
     return { id, title, status: 'ok', detail: title + ' verified.' };
-  } catch {
+  } catch (error) {
+    const reason = error instanceof IngressProviderError ? error : undefined;
+    const zh = `無法驗證 Cloudflare 的 ${title} 權限。`;
     return {
       id,
       title,
       status: 'fail',
-      detail: 'Could not verify Cloudflare permission ' + title + '.',
+      detail:
+        `Could not verify Cloudflare permission ${title}.` +
+        (reason ? ' ' + reason.message : ''),
+      localized: {
+        'zh-TW': {
+          title,
+          hint: zh,
+          detail: zh + (reason ? ' ' + (reason.zh ?? reason.message) : ''),
+        },
+      },
     };
   }
 }
@@ -396,6 +434,7 @@ async function canEdit(
   } catch (error) {
     if (
       error instanceof CloudflareApiError &&
+      error.code !== 'cloudflare_token' &&
       [400, 422].includes(error.status)
     )
       return;

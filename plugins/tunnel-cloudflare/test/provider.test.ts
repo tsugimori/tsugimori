@@ -49,6 +49,9 @@ async function fixture(
     alg: 'RS256',
   };
   const mutations: { method: string; path: string }[] = [];
+  let failure:
+    ((method: string, path: string) => Response | undefined) | undefined;
+  let invalidDnsResponse = false;
   const unrelatedRule = {
     hostname: 'unrelated.example.test',
     service: 'http://127.0.0.1:6000',
@@ -111,6 +114,8 @@ async function fixture(
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       if (method !== 'GET') mutations.push({ method, path });
+      const rejected = failure?.(method, path);
+      if (rejected) return rejected;
       if (path === tunnel)
         return success({ remote_config: true, status: 'healthy' });
       if (path === tunnel + '/configurations') {
@@ -121,7 +126,7 @@ async function fixture(
       if (path === dns && method === 'POST') {
         const item = { ...body, id: dnsId };
         records.push(item);
-        return success(item);
+        return success(invalidDnsResponse ? {} : item);
       }
       if (path === dns + '/' + dnsId && method === 'DELETE') {
         records = records.filter(({ id }) => id !== dnsId);
@@ -180,6 +185,7 @@ async function fixture(
   };
   return {
     provider,
+    context,
     endpoint,
     mutations,
     jwt,
@@ -188,6 +194,15 @@ async function fixture(
     apps: () => applications,
     rules: () => rules,
     dns: () => records,
+    loseDns: () => {
+      records = [];
+    },
+    invalidateDnsResponse: () => {
+      invalidDnsResponse = true;
+    },
+    fail: (reject: typeof failure) => {
+      failure = reject;
+    },
   };
 }
 
@@ -239,6 +254,66 @@ test('Cloudflare manages marked Access policies, tunnel rules and DNS', async (t
   assert.equal(f.apps().length, 1);
   await f.provider.remove(f.endpoint, { unconfigured: true });
   assert.deepEqual(f.apps(), []);
+});
+
+test('Cloudflare ensure preserves existing routes and rolls back newly created rules', async (t) => {
+  const f = await fixture(t);
+  const rateLimited = () =>
+    Response.json(
+      { success: false, errors: [{ code: 10429, message: 'Rate limited' }] },
+      { status: 429, headers: { 'Retry-After': '120' } },
+    );
+  f.fail((method, path) =>
+    method === 'POST' && path === dns ? rateLimited() : undefined,
+  );
+  await assert.rejects(f.provider.ensure(f.endpoint), /10429: Rate limited/);
+  assert.deepEqual(f.rules(), [f.unrelatedRule, f.fallback]);
+  assert.deepEqual(f.dns(), []);
+
+  f.fail(undefined);
+  await f.provider.ensure(f.endpoint);
+  const rules = structuredClone(f.rules());
+  const records = structuredClone(f.dns());
+  const applications = structuredClone(f.apps());
+  const offset = f.mutations.length;
+  await f.provider.stop();
+  await f.provider.start({ ...f.context, listen: '127.0.0.1:8790' });
+  f.fail((method, path) =>
+    method === 'PUT' && path === tunnel + '/configurations'
+      ? rateLimited()
+      : undefined,
+  );
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    (error) =>
+      error instanceof IngressProviderError &&
+      error.apiCode === 10429 &&
+      error.retryAfterMs === 120_000,
+  );
+  assert.deepEqual(f.rules(), rules);
+  assert.deepEqual(f.dns(), records);
+  assert.deepEqual(f.apps(), applications);
+  assert.deepEqual(f.mutations.slice(offset), [
+    { method: 'PUT', path: tunnel + '/configurations' },
+  ]);
+  f.fail(undefined);
+  await f.provider.ensure(f.endpoint);
+  assert.equal(f.rules()[1]?.service, 'http://127.0.0.1:8790');
+
+  f.loseDns();
+  f.invalidateDnsResponse();
+  const currentRules = structuredClone(f.rules());
+  const before = f.mutations.length;
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    /invalid DNS record identifier/,
+  );
+  assert.deepEqual(f.rules(), currentRules);
+  assert.deepEqual(f.dns(), []);
+  assert.deepEqual(f.mutations.slice(before), [
+    { method: 'POST', path: dns },
+    { method: 'DELETE', path: dns + '/' + dnsId },
+  ]);
 });
 
 test('Cloudflare refuses overlapping unmanaged Access applications without mutations', async (t) => {
@@ -342,99 +417,140 @@ test('named previews share one Access app and reconcile orphaned DNS', async (t)
   assert.equal(f.apps().length, 1);
 });
 
-test('Cloudflare guided setup takes a private token and selects a remote tunnel', async () => {
-  const provider = cloudflareProvider();
-  const credentials = new Map<string, string>();
-  const prompts: { secret?: boolean; text: string }[] = [];
-  let config: IngressConfig = { provider: 'cloudflare' };
-  const other = '87654321-1234-1234-1234-123456789012';
-  const ok = (result: unknown) => Response.json({ success: true, result });
-  const ctx: SetupContext = {
-    arch: 'x64',
-    platform: 'linux',
-    workspace: '/fake',
-    runtimeDir: '/fake/runtime',
-    entry: { id: 'ingress', kind: 'cloudflare' },
-    signal: new AbortController().signal,
-    get ingress() {
-      return config;
-    },
-    fetch: async (input, init) => {
-      const url = new URL(String(input));
-      const path = url.pathname.slice('/client/v4'.length);
-      if (path === '/user/tokens/verify') return ok({ status: 'active' });
-      if (path === '/zones') {
-        const name = url.searchParams.get('name');
-        return ok(
-          name === 'example.test'
-            ? [{ name, id: zoneId, account: { id: accountId } }]
-            : [],
-        );
-      }
-      if (path === '/zones/' + zoneId) return ok({ id: zoneId });
-      if (path === account + '/cfd_tunnel')
-        return ok([
-          { id: tunnelId, name: 'First', status: 'healthy' },
-          { id: other, name: 'Second', status: 'healthy' },
-        ]);
-      if (path === account + '/cfd_tunnel/' + other)
-        return ok({ remote_config: true, status: 'healthy' });
-      if (init?.method === 'PUT' || init?.method === 'POST') {
-        assert.ok(
-          [
-            dns,
-            apps,
-            tunnel + '/configurations',
-            account + '/cfd_tunnel/' + other + '/configurations',
-          ].includes(path),
-        );
-        return Response.json({ success: false }, { status: 400 });
-      }
-      assert.fail('Unexpected setup API path ' + path);
-    },
-    credential: (name) => credentials.get(name),
-    async prompt({ text, secret, choices }) {
-      prompts.push({ text, secret });
-      if (secret) return 'fake-setup-token';
-      if (choices) {
-        assert.deepEqual(
-          choices.map(({ value }) => value),
-          [tunnelId, other],
-        );
-        return other;
-      }
-      return 'hooks.example.test';
-    },
-    async install() {},
-    recordCredential() {},
-    reportAccount() {},
-    async runCheck() {
-      assert.fail('Unexpected check');
-    },
-    async runCommand() {
-      assert.fail('Unexpected command');
-    },
-    async show() {},
-    stageLogin() {},
-    async testTurn() {},
-    writeConfig: (patch) => {
-      config = { ...config, ...patch.ingress };
-    },
-    writeCredential: (name, value) => {
-      credentials.set(name, value);
-    },
-  };
-  for (const step of provider.setupSteps) await step.run(ctx);
-  assert.deepEqual(
-    prompts.map(({ secret }) => Boolean(secret)),
-    [true, false, false],
-  );
-  assert.deepEqual([...credentials.keys()], ['CLOUDFLARE_API_TOKEN']);
-  assert.deepEqual(config.cloudflare, {
-    tokenEnv: 'CLOUDFLARE_API_TOKEN',
-    zoneId,
-    accountId,
-    tunnelId: other,
+for (const scenario of ['configured', 'hostname', 'domain'] as const)
+  test(`Cloudflare guided setup with ${scenario} settings`, async () => {
+    const provider = cloudflareProvider();
+    const credentials = new Map<string, string>();
+    const prompts: { secret?: boolean; text: string }[] = [];
+    let config: IngressConfig = {
+      provider: 'cloudflare',
+      ...(scenario === 'hostname'
+        ? { endpoints: { web: { hostname: host } } }
+        : {}),
+      ...(scenario === 'configured'
+        ? { cloudflare: { accountId, zoneId, tunnelId } }
+        : {}),
+    };
+    const initialEndpoints = config.endpoints;
+    const zoneQueries: (string | null)[] = [];
+    const edits: string[] = [];
+    const other = '87654321-1234-1234-1234-123456789012';
+    const ok = (result: unknown) => Response.json({ success: true, result });
+    const ctx: SetupContext = {
+      arch: 'x64',
+      platform: 'linux',
+      workspace: '/fake',
+      runtimeDir: '/fake/runtime',
+      entry: { id: 'ingress', kind: 'cloudflare' },
+      signal: new AbortController().signal,
+      get ingress() {
+        return config;
+      },
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
+        const path = url.pathname.slice('/client/v4'.length);
+        if (path === '/user/tokens/verify') return ok({ status: 'active' });
+        if (path === '/zones') {
+          const name = url.searchParams.get('name');
+          zoneQueries.push(name);
+          return ok(
+            name === 'example.test'
+              ? [{ name, id: zoneId, account: { id: accountId } }]
+              : [],
+          );
+        }
+        if (path === '/zones/' + zoneId) return ok({ id: zoneId });
+        if (path === account + '/cfd_tunnel')
+          return ok([
+            {
+              id: tunnelId,
+              name: 'First',
+              status: 'healthy',
+              remote_config: scenario !== 'hostname',
+            },
+            {
+              id: other,
+              name: 'Second',
+              status: 'healthy',
+              remote_config: true,
+            },
+          ]);
+        if (path === account + '/cfd_tunnel/' + other)
+          return ok({ remote_config: true, status: 'healthy' });
+        if (init?.method === 'PUT' || init?.method === 'POST') {
+          if (init.method === 'PUT') edits.push(path);
+          assert.ok(
+            [
+              dns,
+              apps,
+              tunnel + '/configurations',
+              account + '/cfd_tunnel/' + other + '/configurations',
+            ].includes(path),
+          );
+          return Response.json({ success: false }, { status: 400 });
+        }
+        assert.fail('Unexpected setup API path ' + path);
+      },
+      credential: (name) => credentials.get(name),
+      async prompt({ text, secret, choices }) {
+        prompts.push({ text, secret });
+        if (secret) return 'fake-setup-token';
+        if (choices) {
+          assert.deepEqual(
+            choices.map(({ value }) => value),
+            [tunnelId, other],
+          );
+          return other;
+        }
+        assert.match(text, /domain your endpoints live under/);
+        return 'example.test';
+      },
+      async install() {},
+      recordCredential() {},
+      reportAccount() {},
+      async runCheck() {
+        assert.fail('Unexpected check');
+      },
+      async runCommand() {
+        assert.fail('Unexpected command');
+      },
+      async show() {},
+      stageLogin() {},
+      async testTurn() {},
+      writeConfig: (patch) => {
+        config = { ...config, ...patch.ingress };
+      },
+      writeCredential: (name, value) => {
+        credentials.set(name, value);
+      },
+    };
+    for (const step of provider.setupSteps) await step.run(ctx);
+    assert.deepEqual(
+      prompts.map(({ secret }) => Boolean(secret)),
+      scenario === 'domain' ? [true, false, false] : [true],
+    );
+    assert.deepEqual([...credentials.keys()], ['CLOUDFLARE_API_TOKEN']);
+    assert.deepEqual(config.cloudflare, {
+      ...(scenario !== 'configured'
+        ? { tokenEnv: 'CLOUDFLARE_API_TOKEN' }
+        : {}),
+      zoneId,
+      accountId,
+      tunnelId: scenario === 'configured' ? tunnelId : other,
+    });
+    assert.deepEqual(edits, [
+      account +
+        '/cfd_tunnel/' +
+        config.cloudflare?.tunnelId +
+        '/configurations',
+    ]);
+    assert.deepEqual(
+      zoneQueries,
+      scenario === 'configured'
+        ? []
+        : scenario === 'hostname'
+          ? [host, 'example.test']
+          : ['example.test'],
+    );
+    assert.deepEqual(config.endpoints, initialEndpoints);
   });
-  assert.equal(config.endpoints?.webhooks?.hostname, 'hooks.example.test');
-});

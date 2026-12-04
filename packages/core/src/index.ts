@@ -3791,13 +3791,27 @@ export class Gateway {
         const w = m.ingress;
         const providers = this.#registry.ingressProviders(this.#runtime.config);
         if (args === 'setup') {
-          await send(
-            w.providers,
-            providers.map((id) => ({
-              value: 'setup ' + id,
-              label: id === 'cloudflare' ? 'Cloudflare Tunnel' : id,
-            })),
-          );
+          const { accountId, zoneId, tunnelId } =
+            this.#runtime.config.ingress?.cloudflare ?? {};
+          if (
+            accountId &&
+            zoneId &&
+            tunnelId &&
+            providers.includes('cloudflare')
+          )
+            await setup({
+              mode: 'add',
+              category: 'ingress',
+              kind: 'cloudflare',
+            });
+          else
+            await send(
+              w.providers,
+              providers.map((id) => ({
+                value: 'setup ' + id,
+                label: id === 'cloudflare' ? 'Cloudflare Tunnel' : id,
+              })),
+            );
         } else if (args.startsWith('setup ')) {
           const kind = args.slice('setup '.length);
           if (!providers.includes(kind)) await send(w.missingProvider(kind));
@@ -3808,7 +3822,7 @@ export class Gateway {
             [
               ...this.ingress
                 .status()
-                .map(({ name, audience, allow, url, state, reason }) =>
+                .map(({ name, audience, allow, url, state, reason, retryAt }) =>
                   [
                     name,
                     audience,
@@ -3816,6 +3830,8 @@ export class Gateway {
                     url,
                     state,
                     reason,
+                    retryAt !== undefined &&
+                      this.#webhooks.publications.retryMessage(retryAt),
                   ]
                     .filter(Boolean)
                     .join(' · '),
@@ -3823,7 +3839,14 @@ export class Gateway {
               ...this.#webhooks
                 .overview()
                 .checks.filter(({ status }) => status === 'fail')
-                .map(({ title, detail }) => [title, detail].join(' · ')),
+                .map(({ title, detail, localized }) =>
+                  [
+                    title,
+                    locale === 'zh-TW'
+                      ? (localized?.[locale]?.detail ?? detail)
+                      : detail,
+                  ].join(' · '),
+                ),
               webhookStatusLine(this.#webhooks.status(), locale),
             ].join('\n'),
             [

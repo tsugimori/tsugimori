@@ -25,7 +25,6 @@ import { OriginRouter, Route } from './router.ts';
 
 interface Entry {
   active?: {
-    closed: AbortController;
     endpoint: IngressEndpoint;
     ephemeral: boolean;
     hostname: string;
@@ -33,7 +32,22 @@ interface Entry {
     route: Route;
   };
   armed: AbortController;
+  closed?: AbortController;
+  remote?: IngressEndpoint;
   request: PublicationRequest;
+  retryDelay?: number;
+  retryTimer?: NodeJS.Timeout;
+}
+
+interface PublishEvent {
+  code?: number;
+  endpoint: string;
+  error?: string;
+  event: 'ingress.publish_failed' | 'ingress.publish_ok';
+  level: 'warn' | 'info';
+  provider?: string;
+  reason?: string;
+  reasonCode?: string;
 }
 
 const builtIn: Record<string, Audience> = {
@@ -42,20 +56,32 @@ const builtIn: Record<string, Audience> = {
   'handoff.control': 'restricted',
   'handoff.viewer': 'restricted',
 };
-const noProvider = 'No ingress provider is configured.';
+const noProvider = [
+  'No ingress provider is configured.',
+  '尚未設定入口服務。',
+] as const;
+const emptyAllow = [
+  'Endpoint allow list is empty.',
+  '端點的允許清單是空的。',
+] as const;
 
 export class Publications implements Ingress {
   readonly #entries = new Map<string, Entry>();
   readonly #statuses = new Map<string, PublicationStatus>();
   readonly #listeners = new Set<() => void>();
   readonly #shutdown = new AbortController();
+  readonly #log?: (event: PublishEvent) => void;
   #context?: IngressProviderContext;
   #provider?: IngressProvider;
-  #providerError?: string;
+  #providerError?: IngressProviderError;
   #queue = Promise.resolve();
   #router?: OriginRouter;
   #stopping?: Promise<void>;
   #locale: Config['locale'] = 'en';
+
+  constructor(log?: (event: PublishEvent) => void) {
+    this.#log = log;
+  }
 
   get providerId() {
     return this.#context?.config.provider;
@@ -93,14 +119,19 @@ export class Publications implements Ingress {
       const allow = settings?.allow ?? ['owner'];
       if (!audience) {
         if (!this.providerId)
-          return { name, allow, state: 'unconfigured', reason: noProvider };
+          return {
+            name,
+            allow,
+            state: 'unconfigured',
+            reason: this.#text(...noProvider),
+          };
         if (!allow.length)
           return {
             name,
             allow,
             state: 'failed',
             reasonCode: 'empty_allow',
-            reason: 'Endpoint allow list is empty.',
+            reason: this.#text(...emptyAllow),
           };
         return {
           name,
@@ -137,28 +168,55 @@ export class Publications implements Ingress {
         isDeepStrictEqual(this.#context?.config, context?.config)
       )
         return;
-      for (const entry of this.#entries.values()) entry.active?.route.close();
       const oldConfig = this.#context?.config;
-      const retained = context?.config.endpoints ?? {};
+      const sameProvider = oldConfig?.provider === context?.config.provider;
+      const retained = new Set(
+        Object.values(context?.config.endpoints ?? {}).map(({ hostname }) =>
+          hostname?.toLowerCase(),
+        ),
+      );
       const removed = new Map<string, string>();
       for (const [name, endpoint] of Object.entries(
         oldConfig?.endpoints ?? {},
       )) {
-        if (endpoint.hostname && !retained[name]?.hostname)
-          removed.set(name, endpoint.hostname);
+        const hostname = endpoint.hostname?.toLowerCase();
+        if (hostname && !retained.has(hostname)) removed.set(hostname, name);
       }
       const oldPreviewDomain = oldConfig?.cloudflare?.previewDomain;
-      if (oldPreviewDomain && !context?.config.cloudflare?.previewDomain)
-        removed.set('preview', 'pv-*.' + oldPreviewDomain);
+      const previewDomain = context?.config.cloudflare?.previewDomain;
+      if (oldPreviewDomain && oldPreviewDomain !== previewDomain)
+        removed.set('pv-*.' + oldPreviewDomain, 'preview');
+      const retainedHostnames: string[] = [];
       for (const [name, entry] of this.#entries) {
-        const configuredName = name.startsWith('preview.') ? 'preview' : name;
-        const unconfigured = removed.has(configuredName);
-        if (unconfigured && entry.active && !entry.active.ephemeral)
-          removed.delete(configuredName);
-        await this.#deactivate(entry, unconfigured);
-        if (name.startsWith('preview.')) this.#forget(entry);
+        const preview = name.startsWith('preview.');
+        const hostname = entry.remote?.hostname;
+        const previousHost =
+          hostname ?? oldConfig?.endpoints?.[name]?.hostname?.toLowerCase();
+        const nextHost =
+          context?.config.endpoints?.[name]?.hostname?.toLowerCase();
+        const keep =
+          sameProvider &&
+          (preview
+            ? entry.request.audience === 'restricted' &&
+              Boolean(previewDomain) &&
+              previewDomain === oldPreviewDomain
+            : Boolean(previousHost && previousHost === nextHost));
+        if (keep) {
+          this.#detach(entry);
+          if (hostname) retainedHostnames.push(hostname);
+          continue;
+        }
+        const unconfigured = hostname !== undefined && removed.delete(hostname);
+        await this.#deactivate(
+          entry,
+          unconfigured,
+          sameProvider && Boolean(hostname && retained.has(hostname)),
+        );
+        this.#resetRetry(entry);
+        this.#statuses.delete(name);
+        if (preview) this.#forget(entry);
       }
-      for (const [name, hostname] of removed) {
+      for (const [hostname, name] of removed) {
         await this.#remove(
           {
             name,
@@ -176,22 +234,26 @@ export class Publications implements Ingress {
       this.#provider = provider;
       this.#providerError = undefined;
       this.#router = undefined;
-      this.#statuses.clear();
       if (context && provider) {
         const router = new OriginRouter();
         try {
           await router.start(context.listen);
-          await provider.start(context);
+          await provider.start({ ...context, retainedHostnames });
           this.#router = router;
         } catch (error) {
           await router.stop();
           this.#providerError =
             error instanceof IngressProviderError
-              ? this.#message(error)
-              : 'Could not start the ingress provider or bind the loopback router.';
+              ? error
+              : new IngressProviderError(
+                  'provider_start',
+                  'Could not start the ingress provider or bind the loopback router.',
+                  '無法啟動入口服務或監聽本機路由器位址。',
+                );
         }
       }
-      for (const entry of this.#entries.values()) await this.#ensure(entry);
+      for (const entry of this.#entries.values())
+        await this.#ensure(entry, force);
       this.#changed();
     });
   }
@@ -223,11 +285,18 @@ export class Publications implements Ingress {
         if (!entry.active) await this.#ensure(entry);
         return this.#handle(entry);
       }
+      const hostname = this.#plan(
+        request.name,
+        request.audience,
+        request.defaultAllow ?? ['owner'],
+      ).hostname;
+      const remote =
+        entry?.remote?.hostname === hostname ? entry?.remote : undefined;
       if (entry) {
-        await this.#deactivate(entry);
+        await this.#deactivate(entry, false, Boolean(remote));
         this.#forget(entry);
       }
-      entry = { request, armed: new AbortController() };
+      entry = { request, remote, armed: new AbortController() };
       this.#entries.set(request.name, entry);
       const current = entry;
       const close = () => void this.#close(current).catch(() => {});
@@ -256,9 +325,11 @@ export class Publications implements Ingress {
     if (!active) return;
     return {
       audience: entry.request.audience,
-      allow: active.endpoint.allow,
-      closed: active.closed.signal,
-      identity: (req) => active.route.identity(req),
+      get allow() {
+        return entry.active?.endpoint.allow ?? active.endpoint.allow;
+      },
+      closed: entry.closed!.signal,
+      identity: (req) => entry.active?.route.identity(req),
       url: active.route.url(active.origin, true),
       close: () => this.#close(entry),
     };
@@ -276,6 +347,7 @@ export class Publications implements Ingress {
   }
 
   #forget(entry: Entry) {
+    this.#resetRetry(entry);
     entry.armed.abort();
     this.#entries.delete(entry.request.name);
     this.#statuses.delete(entry.request.name);
@@ -290,15 +362,16 @@ export class Publications implements Ingress {
     const failure = (
       reasonCode: string,
       reason: string,
+      zh?: string,
       state: PublicationStatus['state'] = 'failed',
     ) => ({
-      status: { ...status, reasonCode, reason, state },
+      status: { ...status, reasonCode, reason: this.#text(reason, zh), state },
       hostname: undefined,
       ephemeral: false,
     });
     if (!config?.provider)
-      return failure('not_configured', noProvider, 'unconfigured');
-    let hostname = options?.hostname;
+      return failure('not_configured', ...noProvider, 'unconfigured');
+    let hostname = options?.hostname?.toLowerCase();
     if (preview && config.provider === 'cloudflare') {
       const domain = config.cloudflare?.previewDomain;
       hostname =
@@ -311,12 +384,12 @@ export class Publications implements Ingress {
       preview &&
       !hostname &&
       Boolean(this.#provider?.openLink && this.#provider.closeLink);
-    if (!allow.length)
-      return failure('empty_allow', 'Endpoint allow list is empty.');
+    if (!allow.length) return failure('empty_allow', ...emptyAllow);
     if (!hostname && !ephemeral)
       return failure(
         'not_configured',
         'Endpoint is not configured.',
+        '尚未設定此端點。',
         'unconfigured',
       );
     if (
@@ -326,11 +399,16 @@ export class Publications implements Ingress {
       return failure(
         'owner_missing',
         'Configure an ingress owner identity for restricted endpoints.',
+        '請為受限端點設定入口擁有者的身分。',
       );
     if (!this.#provider)
-      return failure('provider_missing', 'Ingress provider is unavailable.');
+      return failure(
+        'provider_missing',
+        'Ingress provider is unavailable.',
+        '入口服務無法使用。',
+      );
     if (this.#providerError)
-      return failure('provider_start', this.#providerError);
+      return failure('provider_start', this.#message(this.#providerError));
     if (
       !this.#provider.audiences(config).includes(audience) ||
       (audience === 'restricted' && !this.#provider.verify)
@@ -338,6 +416,7 @@ export class Publications implements Ingress {
       return failure(
         'audience_unsupported',
         `The provider cannot enforce the ${audience} audience.`,
+        `入口服務無法套用 ${audience} 存取限制。`,
       );
     if (
       hostname &&
@@ -346,11 +425,12 @@ export class Publications implements Ingress {
       return failure(
         'invalid_hostname',
         'Configure a valid endpoint hostname.',
+        '請設定有效的端點主機名稱。',
       );
     return { status, hostname, ephemeral };
   }
 
-  async #ensure(entry: Entry) {
+  async #ensure(entry: Entry, immediate = false) {
     const { request } = entry;
     const { name, audience, signal } = request;
     const { status, hostname, ephemeral } = this.#plan(
@@ -368,9 +448,17 @@ export class Publications implements Ingress {
     )
       return;
     if (!provider || !context || !router || status.state !== 'ready') {
-      this.#set(status);
+      this.#resetRetry(entry);
+      this.#set(
+        status,
+        status.reasonCode === 'provider_start'
+          ? this.#providerError
+          : undefined,
+      );
       return;
     }
+    const retryAt = this.#statuses.get(name)?.retryAt;
+    if (!immediate && retryAt !== undefined && retryAt > Date.now()) return;
     if (ephemeral && entry.active) return;
     const endpoint: IngressEndpoint = {
       name,
@@ -379,17 +467,17 @@ export class Publications implements Ingress {
       hostname,
       signal: AbortSignal.any([signal, this.#shutdown.signal, context.signal]),
     };
-    let ensured = false;
     try {
       if (hostname && router.routes.has(hostname) && !entry.active)
         throw new IngressProviderError(
           'host_conflict',
           'Another endpoint uses this hostname.',
+          '另一個端點已使用此主機名稱。',
         );
       const result = ephemeral
         ? await provider.openLink!(endpoint)
         : await provider.ensure(endpoint);
-      ensured = true;
+      if (!ephemeral) entry.remote = endpoint;
       const url = new URL(result.url);
       if (
         url.protocol !== 'https:' ||
@@ -405,69 +493,90 @@ export class Publications implements Ingress {
         throw new IngressProviderError(
           'invalid_url',
           'The provider returned an invalid publication URL.',
+          '入口服務傳回無效的發布網址。',
         );
       endpoint.signal.throwIfAborted();
       if ('closed' in result)
         (result.closed as AbortSignal | undefined)?.throwIfAborted();
-      if (entry.active) return;
-      if (router.routes.has(url.hostname))
-        throw new IngressProviderError(
-          'host_conflict',
-          'Another endpoint uses this hostname.',
-        );
-      const route = new Route(request, async (req: IncomingMessage) => {
-        try {
-          const verified = await provider.verify?.(req, endpoint);
-          return allowedIdentity(context.config, endpoint.allow, verified);
-        } catch {
-          return undefined;
-        }
-      });
-      const closed = new AbortController();
-      const active = {
-        endpoint,
-        route,
-        closed,
-        hostname: url.hostname,
-        origin: url.origin,
-        ephemeral: Boolean(ephemeral),
-      };
-      entry.active = active;
-      router.routes.set(url.hostname, route);
-      if ('closed' in result)
-        (result.closed as AbortSignal | undefined)?.addEventListener(
-          'abort',
-          () => {
-            if (entry.active === active)
-              void this.#close(entry).catch(() => {});
-          },
-          { once: true, signal: closed.signal },
-        );
+      if (!entry.active) {
+        if (router.routes.has(url.hostname))
+          throw new IngressProviderError(
+            'host_conflict',
+            'Another endpoint uses this hostname.',
+            '另一個端點已使用此主機名稱。',
+          );
+        const route = new Route(request, async (req: IncomingMessage) => {
+          try {
+            const verified = await provider.verify?.(req, endpoint);
+            return allowedIdentity(context.config, endpoint.allow, verified);
+          } catch {
+            return undefined;
+          }
+        });
+        const closed = (entry.closed ??= new AbortController());
+        const active = {
+          endpoint,
+          route,
+          hostname: url.hostname,
+          origin: url.origin,
+          ephemeral,
+        };
+        entry.active = active;
+        router.routes.set(url.hostname, route);
+        if ('closed' in result)
+          (result.closed as AbortSignal | undefined)?.addEventListener(
+            'abort',
+            () => {
+              if (entry.active === active)
+                void this.#close(entry).catch(() => {});
+            },
+            { once: true, signal: closed.signal },
+          );
+      }
+      this.#resetRetry(entry);
       this.#set({
         ...status,
         state: 'published',
-        url: route.url(url.origin, false),
+        url: entry.active.route.url(url.origin, false),
       });
     } catch (error) {
-      if (entry.active) await this.#deactivate(entry);
-      else if (ensured) await this.#remove(endpoint, Boolean(ephemeral));
-      this.#set({
-        ...status,
-        state: 'failed',
-        reasonCode:
-          error instanceof IngressProviderError ? error.code : 'ensure_failed',
-        reason:
-          error instanceof IngressProviderError
-            ? this.#message(error)
-            : 'The ingress provider could not publish this endpoint.',
-      });
+      if (ephemeral) await this.#remove(endpoint, true);
+      if (endpoint.signal.aborted) return;
+      const failure =
+        error instanceof IngressProviderError
+          ? error
+          : new IngressProviderError(
+              'ensure_failed',
+              'The ingress provider could not publish this endpoint.',
+              '入口服務無法發布此端點。',
+            );
+      entry.retryDelay = Math.min(
+        entry.retryDelay === undefined ? 30_000 : entry.retryDelay * 2,
+        30 * 60_000,
+      );
+      const retryAt =
+        Date.now() + Math.max(entry.retryDelay, failure.retryAfterMs ?? 0);
+      this.#set(
+        {
+          ...status,
+          state: 'failed',
+          reasonCode: failure.code,
+          reason: this.#message(failure),
+          retryAt,
+        },
+        failure,
+        true,
+      );
+      this.#scheduleRetry(entry, retryAt);
     }
   }
 
   #message(error: IngressProviderError) {
-    return this.#locale === 'zh-TW'
-      ? (error.zh ?? error.message)
-      : error.message;
+    return this.#text(error.message, error.zh);
+  }
+
+  #text(en: string, zh = en) {
+    return this.#locale === 'zh-TW' ? zh : en;
   }
 
   async #remove(
@@ -486,30 +595,75 @@ export class Publications implements Ingress {
     }
   }
 
-  async #deactivate(entry: Entry, unconfigured?: boolean) {
+  #detach(entry: Entry) {
     const active = entry.active;
     if (!active) return;
     entry.active = undefined;
     active.route.close();
-    active.closed.abort();
     this.#router?.routes.delete(active.hostname);
-    await this.#remove(active.endpoint, active.ephemeral, unconfigured);
   }
 
-  check() {
+  async #deactivate(entry: Entry, unconfigured?: boolean, keepRemote = false) {
+    const active = entry.active;
+    const remote = entry.remote;
+    this.#detach(entry);
+    entry.remote = undefined;
+    entry.closed?.abort();
+    entry.closed = undefined;
+    if (active?.ephemeral) await this.#remove(active.endpoint, true);
+    else if (remote && !keepRemote)
+      await this.#remove(remote, false, unconfigured);
+  }
+
+  #resetRetry(entry: Entry) {
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = undefined;
+    entry.retryDelay = undefined;
+  }
+
+  #scheduleRetry(entry: Entry, retryAt: number) {
+    clearTimeout(entry.retryTimer);
+    const timer = setTimeout(
+      () => {
+        void this.#enqueue(async () => {
+          if (entry.retryTimer !== timer || this.#shutdown.signal.aborted)
+            return;
+          if (retryAt > Date.now()) this.#scheduleRetry(entry, retryAt);
+          else await this.#ensure(entry);
+        }).catch(() => {});
+      },
+      Math.min(2_147_483_647, Math.max(0, retryAt - Date.now())),
+    ).unref();
+    entry.retryTimer = timer;
+  }
+
+  check(immediate = false) {
     return this.#enqueue(async () => {
-      for (const entry of this.#entries.values()) await this.#ensure(entry);
+      for (const entry of this.#entries.values())
+        await this.#ensure(entry, immediate);
     });
   }
 
   checks(): readonly CheckItem[] {
-    return this.status().map(({ name, state, reason, url }) => ({
+    return this.status().map(({ name, state, reason, retryAt, url }) => ({
       id: 'ingress-' + name,
       title: name,
       status:
         state === 'failed' ? 'fail' : state === 'published' ? 'ok' : 'info',
-      detail: reason ?? url ?? 'Configured.',
+      detail: [
+        reason ?? url ?? 'Configured.',
+        retryAt && this.retryMessage(retryAt),
+      ]
+        .filter(Boolean)
+        .join(' '),
     }));
+  }
+
+  retryMessage(retryAt: number) {
+    const date = new Date(retryAt).toISOString();
+    return this.#locale === 'zh-TW'
+      ? `下次重試時間為 ${date}。`
+      : `Next retry at ${date}.`;
   }
 
   async providerChecks(): Promise<readonly CheckItem[]> {
@@ -533,7 +687,33 @@ export class Publications implements Ingress {
     }
   }
 
-  #set(status: PublicationStatus) {
+  #set(
+    status: PublicationStatus,
+    error?: IngressProviderError,
+    attempted = false,
+  ) {
+    const previous = this.#statuses.get(status.name);
+    if (
+      status.state === 'failed' &&
+      (attempted || !isDeepStrictEqual(previous, status))
+    )
+      this.#log?.({
+        level: 'warn',
+        event: 'ingress.publish_failed',
+        endpoint: status.name,
+        provider: this.providerId,
+        reasonCode: status.reasonCode,
+        reason: status.reason,
+        code: error?.apiCode,
+        error: error?.apiMessage,
+      });
+    if (status.state === 'published' && previous?.state !== 'published')
+      this.#log?.({
+        level: 'info',
+        event: 'ingress.publish_ok',
+        endpoint: status.name,
+        provider: this.providerId,
+      });
     if (isDeepStrictEqual(this.#statuses.get(status.name), status)) return;
     this.#statuses.set(status.name, status);
     this.#changed();

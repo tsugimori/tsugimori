@@ -197,6 +197,7 @@ async function readRules(
     throw new IngressProviderError(
       'cloudflare_response',
       'Cloudflare returned invalid tunnel ingress rules.',
+      'Cloudflare 傳回無效的 tunnel 入口規則。',
     );
   return { path, config, rules: Array.isArray(rows) ? rows.map(record) : [] };
 }
@@ -206,20 +207,24 @@ function withRule(
   hostname: string,
   service: string,
 ) {
-  const remaining = rules.filter((rule) => !exactRule(rule, hostname));
-  const earlier = remaining.findIndex(
+  const next = [...rules];
+  const existing = next.findIndex((rule) => exactRule(rule, hostname));
+  const earlier = next.findIndex(
     (rule) =>
       !rule.hostname ||
       (typeof rule.hostname === 'string' &&
         domainMatches(rule.hostname.toLowerCase(), hostname)),
   );
-  remaining.splice(earlier < 0 ? remaining.length : earlier, 0, {
-    hostname,
-    service,
-  });
-  if (!remaining.some((rule) => !rule.hostname && !rule.path))
-    remaining.push({ service: 'http_status:404' });
-  return remaining;
+  if (existing >= 0 && existing === earlier) {
+    if (next[existing]?.service !== service)
+      next[existing] = { hostname, service };
+  } else {
+    if (existing >= 0) next.splice(existing, 1);
+    next.splice(earlier < 0 ? next.length : earlier, 0, { hostname, service });
+  }
+  if (!next.some((rule) => !rule.hostname && !rule.path))
+    next.push({ service: 'http_status:404' });
+  return next;
 }
 
 async function accessPolicies(
@@ -260,6 +265,7 @@ async function accessPolicies(
         throw new IngressProviderError(
           'owner_sub_unknown',
           'Cloudflare Access could not resolve the owner subject to an email address.',
+          'Cloudflare Access 無法查出擁有者身分所對應的電子郵件地址。',
         );
       emails.add(address.toLowerCase());
     }
@@ -281,6 +287,7 @@ async function accessPolicies(
         throw new IngressProviderError(
           'service_token_missing',
           'An allowed Cloudflare Access service token could not be resolved.',
+          '找不到允許清單中的 Cloudflare Access 服務權杖。',
         );
       return { service_token: { token_id: token.id } };
     });
@@ -300,6 +307,7 @@ async function accessPolicies(
     throw new IngressProviderError(
       'empty_policy',
       'The endpoint has no identities Cloudflare Access can allow.',
+      '端點沒有 Cloudflare Access 可允許的身分。',
     );
   return policies.map((policy, index) => ({
     ...policy,
@@ -367,6 +375,7 @@ export function cloudflareProvider(): IngressProvider {
       throw new IngressProviderError(
         'access_app_conflict',
         `An unmanaged Cloudflare Access application covers ${domain}.`,
+        `已有非此閘道器管理的 Cloudflare Access 應用程式涵蓋 ${domain}。`,
       );
     const existing = covering[0];
     const policies = await accessPolicies(api, settings, ctx!, endpoint);
@@ -385,6 +394,7 @@ export function cloudflareProvider(): IngressProvider {
       throw new IngressProviderError(
         'cloudflare_response',
         'Cloudflare returned an invalid Access app identifier.',
+        'Cloudflare 傳回無效的 Access 應用程式識別碼。',
       );
     const update =
       !existing ||
@@ -415,10 +425,51 @@ export function cloudflareProvider(): IngressProvider {
       throw new IngressProviderError(
         'cloudflare_response',
         'Cloudflare returned an invalid Access app identity.',
+        'Cloudflare 傳回無效的 Access 應用程式身分。',
       );
     current.apps[domain] = { accountId: settings.accountId, id, name };
     await store!.save(current);
     return aud;
+  }
+
+  async function removeRule(
+    hostname: string,
+    settings: CloudflareSettings,
+    api: Api,
+    signal: AbortSignal,
+    managed: ManagedRoute,
+  ) {
+    const { path, config, rules } = await readRules(api, settings, signal);
+    const remaining = rules.filter(
+      (rule) => !managedRule(rule, hostname, managed),
+    );
+    if (remaining.length !== rules.length)
+      await api(
+        path,
+        'PUT',
+        { config: { ...config, ingress: remaining } },
+        signal,
+      );
+  }
+
+  async function removeDns(
+    hostname: string,
+    managed: ManagedRoute,
+    api: Api,
+    signal: AbortSignal,
+    marker: string,
+  ) {
+    const dnsPath = '/zones/' + managed.zoneId + '/dns_records';
+    const rows = await dnsRows(api, dnsPath, hostname, signal);
+    for (const row of rows) {
+      if (
+        row.comment === marker &&
+        typeof row.id === 'string' &&
+        cloudflareId.test(row.id) &&
+        (managed.dnsId === undefined || row.id === managed.dnsId)
+      )
+        await api(dnsPath + '/' + row.id, 'DELETE', undefined, signal);
+    }
   }
 
   async function removeRoute(
@@ -435,28 +486,14 @@ export function cloudflareProvider(): IngressProvider {
       managed.zoneId !== settings.zoneId
     )
       return;
-    const { path, config, rules } = await readRules(api, settings, signal);
-    const remaining = rules.filter(
-      (rule) => !managedRule(rule, hostname, managed),
+    await removeRule(hostname, settings, api, signal, managed);
+    await removeDns(
+      hostname,
+      managed,
+      api,
+      signal,
+      'tsugimori ingress ' + current.marker,
     );
-    if (remaining.length !== rules.length)
-      await api(
-        path,
-        'PUT',
-        { config: { ...config, ingress: remaining } },
-        signal,
-      );
-    const dnsPath = '/zones/' + managed.zoneId + '/dns_records';
-    const rows = await dnsRows(api, dnsPath, hostname, signal);
-    for (const row of rows) {
-      if (
-        row.comment === 'tsugimori ingress ' + current.marker &&
-        typeof row.id === 'string' &&
-        cloudflareId.test(row.id) &&
-        (managed.dnsId === undefined || row.id === managed.dnsId)
-      )
-        await api(dnsPath + '/' + row.id, 'DELETE', undefined, signal);
-    }
     delete current.routes[hostname];
     await store!.save(current);
   }
@@ -492,14 +529,16 @@ export function cloudflareProvider(): IngressProvider {
   ) {
     const current = await ownership();
     const { config, signal } = context;
-    const names = new Set(
-      Object.values(config.endpoints ?? {}).map((value) => value.hostname),
-    );
+    const names = new Set([
+      ...Object.values(config.endpoints ?? {}).map(({ hostname }) =>
+        hostname?.toLowerCase(),
+      ),
+      ...(context.retainedHostnames ?? []),
+    ]);
     const previewDomain = config.cloudflare?.previewDomain;
     if (previewDomain) names.add(`pv-*.${previewDomain}`);
     for (const host of Object.keys(current.routes))
-      if (current.routes[host]?.name.startsWith('preview.') || !names.has(host))
-        await removeRoute(host, settings, api, signal);
+      if (!names.has(host)) await removeRoute(host, settings, api, signal);
     for (const domain of Object.keys(current.apps))
       if (!names.has(domain)) await removeApp(domain, settings, api, signal);
     if (!previewDomain) return;
@@ -516,6 +555,7 @@ export function cloudflareProvider(): IngressProvider {
     for (const row of old) {
       if (
         typeof row.name === 'string' &&
+        !names.has(row.name.toLowerCase()) &&
         domainMatches(`pv-*.${previewDomain}`, row.name) &&
         row.comment === 'tsugimori' &&
         dnsMatches(row, settings.tunnelId) &&
@@ -582,6 +622,7 @@ export function cloudflareProvider(): IngressProvider {
         throw new IngressProviderError(
           'tunnel_unhealthy',
           'The Cloudflare Tunnel is not healthy.',
+          'Cloudflare Tunnel 目前運作異常。',
         );
       const { path, config, rules } = await readRules(api, settings, signal);
       const dnsPath = '/zones/' + settings.zoneId + '/dns_records';
@@ -616,6 +657,7 @@ export function cloudflareProvider(): IngressProvider {
         throw new IngressProviderError(
           'rule_conflict',
           `An unmanaged tunnel rule already uses ${hostname}.`,
+          `已有非此閘道器管理的 tunnel 規則使用 ${hostname}。`,
         );
       if (
         rows.length &&
@@ -629,6 +671,7 @@ export function cloudflareProvider(): IngressProvider {
         throw new IngressProviderError(
           'dns_conflict',
           `An unmanaged DNS record already uses ${hostname}.`,
+          `已有非此閘道器管理的 DNS 記錄使用 ${hostname}。`,
         );
       let aud: string | undefined;
       if (endpoint.audience === 'restricted') {
@@ -636,6 +679,7 @@ export function cloudflareProvider(): IngressProvider {
           throw new IngressProviderError(
             'access_team',
             'Configure the Cloudflare Access team domain.',
+            '請設定 Cloudflare Access 團隊的網域。',
           );
         const preview =
           name.startsWith('preview.') && ctx.config.cloudflare?.previewDomain;
@@ -657,6 +701,7 @@ export function cloudflareProvider(): IngressProvider {
           throw new IngressProviderError(
             'access_app_conflict',
             `A Cloudflare Access application covers ${hostname} and requires authentication.`,
+            `有 Cloudflare Access 應用程式涵蓋 ${hostname} 並要求驗證身分。`,
           );
       }
       const next = withRule(rules, hostname, service);
@@ -665,8 +710,10 @@ export function cloudflareProvider(): IngressProvider {
         service,
         tunnelId: settings.tunnelId,
         zoneId: settings.zoneId,
-        dnsId: managed?.dnsId,
+        dnsId: dns?.id as string | undefined,
       };
+      let ruleWritten = false;
+      let dnsCreated = false;
       try {
         current.routes[hostname] = owned;
         await store!.save(current);
@@ -677,6 +724,7 @@ export function cloudflareProvider(): IngressProvider {
             { config: { ...config, ingress: next } },
             signal,
           );
+          ruleWritten = true;
         }
         if (
           !dns ||
@@ -697,11 +745,13 @@ export function cloudflareProvider(): IngressProvider {
             fields,
             signal,
           );
+          dnsCreated = !dns;
           const id = record(response.result).id ?? dns?.id;
           if (typeof id !== 'string' || !cloudflareId.test(id))
             throw new IngressProviderError(
               'cloudflare_response',
               'Cloudflare returned an invalid DNS record identifier.',
+              'Cloudflare 傳回無效的 DNS 記錄識別碼。',
             );
           owned.dnsId = id;
         } else {
@@ -709,12 +759,25 @@ export function cloudflareProvider(): IngressProvider {
         }
         await store!.save(current);
       } catch (error) {
-        await removeRoute(
-          hostname,
-          settings,
-          api,
-          AbortSignal.timeout(20_000),
-        ).catch(() => {});
+        const cleanup = AbortSignal.timeout(20_000);
+        if (ruleWritten && !existing.length) {
+          try {
+            await removeRule(hostname, settings, api, cleanup, owned);
+            ruleWritten = false;
+          } catch {}
+        }
+        if (dnsCreated) {
+          try {
+            await removeDns(hostname, owned, api, cleanup, marker);
+            dnsCreated = false;
+            delete owned.dnsId;
+          } catch {}
+        }
+        if (!ruleWritten && !dnsCreated) {
+          if (managed) current.routes[hostname] = managed;
+          else delete current.routes[hostname];
+        }
+        await store!.save(current).catch(() => {});
         throw error;
       }
       if (aud) audiences.set(name, aud);

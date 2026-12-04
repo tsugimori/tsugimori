@@ -72,6 +72,7 @@ export interface PublicationStatus {
   name: string;
   reason?: string;
   reasonCode?: string;
+  retryAt?: number;
   state: 'unconfigured' | 'failed' | 'ready' | 'published';
   url?: string;
 }
@@ -95,6 +96,7 @@ export interface IngressProviderContext extends PluginFactoryContext {
   fetch: typeof globalThis.fetch;
   listen: string;
   log?(message: string): void;
+  retainedHostnames?: readonly string[];
   runCommand: CommandRunner;
   signal: AbortSignal;
 }
@@ -131,11 +133,22 @@ export const ingressHostnamePattern =
 
 export class IngressProviderError extends Error {
   readonly code: string;
+  readonly apiCode?: number;
+  readonly apiMessage?: string;
+  readonly retryAfterMs?: number;
   readonly zh?: string;
 
-  constructor(code: string, message: string, zh?: string) {
+  constructor(
+    code: string,
+    message: string,
+    zh?: string,
+    options?: { apiCode?: number; apiMessage?: string; retryAfterMs?: number },
+  ) {
     super(message);
     this.code = code;
+    this.apiCode = options?.apiCode;
+    this.apiMessage = options?.apiMessage;
+    this.retryAfterMs = options?.retryAfterMs;
     this.zh = zh;
   }
 }

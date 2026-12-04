@@ -5,7 +5,10 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
-import { ingressIdentityHeader } from '@tsugimori/plugin-sdk';
+import {
+  ingressIdentityHeader,
+  IngressProviderError,
+} from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer, IncomingMessage, request } from 'node:http';
@@ -345,4 +348,64 @@ test('provider switch closes publications before starting the new provider', asy
     'start',
     'ensure webhooks',
   ]);
+});
+
+test('publication retries back off, honor Retry-After, and reset after success', async (t) => {
+  const operations: string[] = [];
+  const backend = provider(operations);
+  let failure: IngressProviderError | undefined = new IngressProviderError(
+    'cloudflare_api',
+    'Cloudflare API error 10429: Rate limited.',
+    undefined,
+    { apiCode: 10429, retryAfterMs: 45_000 },
+  );
+  const ensure = backend.ensure;
+  backend.ensure = async (endpoint) => {
+    if (!failure) return ensure(endpoint);
+    operations.push('failure ' + endpoint.name);
+    throw failure;
+  };
+  const f = await fixture(
+    t,
+    {
+      provider: 'test',
+      endpoints: { webhooks: { hostname: 'hooks.example.test' } },
+    },
+    backend,
+  );
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const publish = () =>
+    f.service.publish({
+      name: 'webhooks',
+      audience: 'public',
+      signal: f.signal,
+      port: 8789,
+    });
+  const retryAt = () =>
+    f.service.status().find(({ name }) => name === 'webhooks')?.retryAt;
+  assert.equal(await publish(), undefined);
+  assert.equal(retryAt(), 45_000);
+  t.mock.timers.tick(44_999);
+  await f.service.check();
+  assert.equal(operations.length, 2);
+  t.mock.timers.tick(1);
+  await f.service.check();
+  assert.equal(retryAt(), 105_000);
+  for (const delay of [
+    120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000,
+  ]) {
+    t.mock.timers.tick(retryAt()! - Date.now());
+    await f.service.check();
+    assert.equal(retryAt(), Date.now() + delay);
+  }
+  const previous = operations.length;
+  failure = undefined;
+  await f.service.check(true);
+  assert.deepEqual(operations.slice(previous), ['ensure webhooks']);
+  assert.equal(retryAt(), undefined);
+  assert.ok(await publish());
+  failure = new IngressProviderError('cloudflare_api', 'Cloudflare API error');
+  await f.service.check(true);
+  assert.equal(retryAt(), Date.now() + 30_000);
+  assert.ok(!operations.includes('remove webhooks'));
 });

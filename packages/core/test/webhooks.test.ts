@@ -7,6 +7,7 @@ import type {
 import type { TestContext } from 'node:test';
 
 import { loadConfig, loadSettings } from '@tsugimori/config';
+import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
@@ -25,7 +26,11 @@ import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import type { Logger } from '../src/hooks.ts';
+
+import cloudflare from '../../../plugins/tunnel-cloudflare/src/index.ts';
 import { Gateway, PluginRegistry } from '../src/index.ts';
+import { GuidedSetup } from '../src/setup.ts';
 import { probePath, WebhookListener } from '../src/webhook-listener.ts';
 import { Webhooks } from '../src/webhooks.ts';
 
@@ -420,6 +425,234 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
   await receive('/ingress check');
   assert.match(sent.at(-1)?.text ?? '', /webhooks.*published/);
   assert.equal(store.getSetupRun(key)?.status, 'complete');
+});
+
+test('Cloudflare setup rotates credentials in place and restores publications after verification fails', async (t) => {
+  const router = await freeAddress();
+  const listener = await freeAddress();
+  const accountId = 'a'.repeat(32);
+  const zoneId = 'b'.repeat(32);
+  const tunnelId = '12345678-1234-1234-1234-123456789012';
+  const account = '/accounts/' + accountId;
+  const tunnel = account + '/cfd_tunnel/' + tunnelId;
+  const dnsPath = '/zones/' + zoneId + '/dns_records';
+  const appsPath = account + '/access/apps';
+  const registry = new PluginRegistry([cloudflare()]);
+  const workspace = await workspaceWith(t, {
+    locale: 'zh-TW',
+    ingress: {
+      ...ingressConfig(router, listener),
+      cloudflare: {
+        accountId,
+        zoneId,
+        tunnelId,
+        accessTeam: 'example-team',
+        previewDomain: 'previews.example.com',
+      },
+      owner: { email: 'owner@example.com' },
+      endpoints: {
+        webhooks: { hostname: new URL(publicUrl).hostname },
+        web: { hostname: 'web.example.com' },
+        'handoff.control': { hostname: 'control.example.com' },
+      },
+    },
+  });
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const credentials = namedCredentialStore(workspace, 'ingress', 'cloudflare');
+  const tokenName = 'CLOUDFLARE_API_TOKEN';
+  const original = 'fixture-original-secret';
+  const rotated = 'fixture-replacement-secret';
+  const invalid = 'fixture-invalid-secret';
+  const limited = 'fixture-rate-limited-secret';
+  await credentials.save({ [tokenName]: original });
+  const records: Record<string, unknown>[] = [];
+  const apps: Record<string, unknown>[] = [];
+  let rules: Record<string, unknown>[] = [{ service: 'http_status:404' }];
+  const calls: { method: string; path: string; token: string }[] = [];
+  const logs: Parameters<Logger>[0][] = [];
+  const success = (result: unknown) => Response.json({ success: true, result });
+  const apiError = (status: number, code: number, message: string) =>
+    Response.json(
+      { success: false, errors: [{ code, message }] },
+      { status, headers: { 'Retry-After': '90' } },
+    );
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.origin === publicUrl) return forward(router, input, init);
+    assert.equal(url.hostname, 'api.cloudflare.com');
+    const token = new Headers(init?.headers)
+      .get('authorization')!
+      .slice('Bearer '.length);
+    const path = url.pathname.slice('/client/v4'.length);
+    const method = init?.method ?? 'GET';
+    const body = init?.body && JSON.parse(String(init.body));
+    calls.push({ token, path, method });
+    if (path === '/user/tokens/verify')
+      return token === invalid
+        ? apiError(401, 1000, 'Invalid API Token ' + token)
+        : success({ status: 'active' });
+    if (path === '/zones/' + zoneId) return success({ id: zoneId });
+    if (path === account + '/cfd_tunnel') return success([]);
+    if (path === tunnel)
+      return success({ remote_config: true, status: 'healthy' });
+    if (path === tunnel + '/configurations') {
+      if (method === 'PUT') {
+        if (body.config === false) return apiError(400, 100, 'Invalid config');
+        rules = body.config.ingress;
+      }
+      return success({ config: { ingress: rules } });
+    }
+    if (path === dnsPath) {
+      if (method === 'POST') {
+        if (body.type === false) return apiError(400, 100, 'Invalid record');
+        const record = {
+          ...body,
+          id: String(records.length + 1).padStart(32, '0'),
+        };
+        records.push(record);
+        return success(record);
+      }
+      const hostname = url.searchParams.get('name.exact');
+      if (
+        token === limited &&
+        ['web.example.com', 'control.example.com'].includes(hostname ?? '')
+      )
+        return apiError(429, 10429, 'Rate limited ' + token);
+      return success(records.filter(({ name }) => name === hostname));
+    }
+    if (path === appsPath) {
+      if (method === 'POST') {
+        if (body.type === false) return apiError(400, 100, 'Invalid app');
+        const app = {
+          ...body,
+          id:
+            'abcd1234-1234-1234-1234-' +
+            String(apps.length + 1).padStart(12, '0'),
+          aud: 'expected',
+        };
+        apps.push(app);
+        return success(app);
+      }
+      return success(apps);
+    }
+    if (method === 'DELETE') return success({});
+    assert.fail('Unexpected Cloudflare API path ' + path);
+  };
+  const log: Logger = (entry) => logs.push(entry);
+  const webhooks = new Webhooks({ registry, workspace, fetch, log });
+  t.after(() => webhooks.stop());
+  await webhooks.configure(await loadConfig(workspace, registry));
+  const signal = new AbortController().signal;
+  const handles = await Promise.all(
+    ['web', 'handoff.control', 'preview.live'].map((name) =>
+      webhooks.publications.publish({
+        name,
+        audience: 'restricted',
+        signal,
+        port: 8787,
+      }),
+    ),
+  );
+  assert.ok(handles.every(Boolean));
+  assert.equal((await webhooks.check()).state, 'ok');
+  const configured = (await loadSettings(workspace, registry)).ingress;
+  const remote = () => structuredClone({ rules, records, apps });
+  const published = remote();
+  const offset = calls.length;
+  const prompts: string[] = [];
+  const setup = new GuidedSetup({
+    registry,
+    workspace,
+    store,
+    webhooks,
+    fetch,
+  });
+  const run = (token: string) =>
+    setup.run(
+      { category: 'ingress', kind: 'cloudflare', mode: 'add' },
+      {
+        signal,
+        async show() {},
+        async prompt({ text, secret }) {
+          assert.equal(secret, true);
+          prompts.push(text);
+          return token;
+        },
+      },
+    );
+
+  await run(rotated);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0]!, /Access: Service Tokens Read/);
+  assert.deepEqual(await credentials.read(), { [tokenName]: rotated });
+  assert.deepEqual(
+    (await loadSettings(workspace, registry)).ingress,
+    configured,
+  );
+  assert.equal(
+    logs.filter(({ event }) => event === 'ingress.publish_ok').length,
+    4,
+  );
+
+  const invalidOffset = calls.length;
+  await assert.rejects(run(invalid), (error: Error) => {
+    assert.match(error.message, /1000: Invalid API Token/);
+    assert.match(error.message, /API 權杖無效或已撤銷/);
+    assert.ok(!error.message.includes(invalid));
+    return true;
+  });
+  assert.deepEqual(calls.slice(invalidOffset), [
+    { token: invalid, path: '/user/tokens/verify', method: 'GET' },
+  ]);
+  assert.deepEqual(await credentials.read(), { [tokenName]: rotated });
+
+  await assert.rejects(run(limited), (error: Error) => {
+    assert.match(
+      error.message,
+      /web · Cloudflare API 錯誤 10429: Rate limited/,
+    );
+    assert.match(
+      error.message,
+      /handoff.control · Cloudflare API 錯誤 10429: Rate limited/,
+    );
+    assert.match(error.message, /已還原先前的入口設定與憑證/);
+    assert.ok(!error.message.includes(limited));
+    return true;
+  });
+  assert.deepEqual(await credentials.read(), { [tokenName]: rotated });
+  assert.deepEqual(
+    (await loadSettings(workspace, registry)).ingress,
+    configured,
+  );
+  assert.equal(webhooks.status().state, 'ok');
+  for (const name of ['webhooks', 'web', 'handoff.control', 'preview.live'])
+    assert.equal(
+      webhooks.publications.status().find((entry) => entry.name === name)
+        ?.state,
+      'published',
+    );
+  assert.ok(handles.every((handle) => !handle?.closed.aborted));
+  assert.deepEqual(remote(), published);
+  assert.ok(!calls.slice(offset).some(({ method }) => method === 'DELETE'));
+  const failures = logs.filter(
+    ({ event }) => event === 'ingress.publish_failed',
+  );
+  assert.deepEqual(
+    failures.map(({ endpoint, provider, reasonCode, code }) => [
+      endpoint,
+      provider,
+      reasonCode,
+      code,
+    ]),
+    [
+      ['web', 'cloudflare', 'cloudflare_api', 10429],
+      ['handoff.control', 'cloudflare', 'cloudflare_api', 10429],
+    ],
+  );
+  assert.ok(failures.every(({ error }) => error?.startsWith('Rate limited')));
+  for (const token of [original, rotated, invalid, limited])
+    assert.ok(!JSON.stringify(logs).includes(token));
 });
 
 test('webhook ingress keeps descendant routes scoped to their registered prefix', async (t) => {

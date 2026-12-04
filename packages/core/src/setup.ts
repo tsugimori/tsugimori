@@ -297,22 +297,16 @@ export class GuidedSetup {
           webhooks: { ...settings.endpoints?.webhooks, hostname },
         },
       };
-      const status = await webhooks.verifySetup(
-        candidate,
-        initial,
-        signal,
-        (verified) =>
+      await webhooks.verifySetup(candidate, initial, signal, {
+        webhookOnly: true,
+        save: (verified) =>
           updateSettings(workspace, registry, (current) => {
             authorize(signal);
             if (!isDeepStrictEqual(current.ingress, settings))
               throw new SetupError(webhookMessage.changed);
             current.ingress = verified;
           }),
-      );
-      if (status.state !== 'ok')
-        throw new SetupError(
-          status.reason ?? webhookMessage.states[status.state],
-        );
+      });
       config = await loadSettings(workspace, registry);
     }
     if (requiresWebhook && webhooks?.status().state !== 'ok')
@@ -483,7 +477,7 @@ export class GuidedSetup {
     let activating = false;
     let saved = false;
     // Staged logins are process-local. Each new attempt starts with the live entry.
-    if (mode === 'login' || singleton || io.delegated) {
+    if (mode === 'login' || ingress || singleton || io.delegated) {
       run.step = 0;
       run.draft = structuredClone(draft);
     }
@@ -749,7 +743,7 @@ export class GuidedSetup {
           ),
           ...Object.fromEntries(pendingCredentials),
         });
-        rollback.push(await namedStage.activate(authorizeSave));
+        return namedStage.activate(authorizeSave);
       };
       if (ingress && webhooks && run.draft.ingress) {
         const initial = await loadConfig(workspace, registry);
@@ -758,40 +752,39 @@ export class GuidedSetup {
           const conflicts = failureText(listenerConflicts(config), locale);
           if (conflicts) throw new SetupError(conflicts);
         };
+        if (!isDeepStrictEqual(initial.config.ingress, config.ingress))
+          throw new SetupError(webhookMessage.changed);
         checkAddress({ ...initial.config, ingress: candidate });
-        await activateNamed();
         const verify = () =>
-          webhooks.verifySetup(candidate, initial, signal, (verified) =>
-            updateSettings(workspace, registry, (current) => {
-              authorize(signal);
-              if (!isDeepStrictEqual(current.ingress, initial.config.ingress))
-                throw new SetupError(webhookMessage.changed);
-              current.ingress = verified;
-              checkAddress(current);
-            }),
-          );
+          webhooks.verifySetup(candidate, initial, signal, {
+            activateCredentials: activateNamed,
+            save: (verified) =>
+              updateSettings(workspace, registry, (current) => {
+                authorize(signal);
+                if (!isDeepStrictEqual(current.ingress, initial.config.ingress))
+                  throw new SetupError(webhookMessage.changed);
+                current.ingress = verified;
+                checkAddress(current);
+              }),
+          });
         const progress = m.progress(plan.length, plan.length);
         await untilAborted(signal, () =>
           showStatus(m.stepMessage(progress, webhookMessage.verify), 'step'),
         );
-        const status = await (io.measure
-          ? io.measure('ingress-check', verify)
-          : verify());
-        authorize(signal);
-        if (candidate.endpoints?.webhooks?.hostname && status.state !== 'ok') {
+        try {
+          await (io.measure ? io.measure('ingress-check', verify) : verify());
+        } catch (error) {
           run.step = 0;
           run.draft = structuredClone(draft);
           run.status = 'cancelled';
           checkpoint = structuredClone(run);
           save();
-          throw new SetupError(
-            status.reason ?? webhookMessage.states[status.state],
-          );
+          throw error;
         }
+        saved = true;
         run.status = 'complete';
         checkpoint = structuredClone(run);
         save();
-        saved = true;
         return {
           category,
           id,
@@ -837,7 +830,8 @@ export class GuidedSetup {
       };
       if (staged?.entry) await testCandidate();
       if (staged?.activate) rollback.push(await staged.activate(authorizeSave));
-      await activateNamed();
+      const undoNamed = await activateNamed();
+      if (undoNamed) rollback.push(undoNamed);
       if (!staged?.entry) await testCandidate();
       if (installation) {
         await installation.publish(authorizeSave);
