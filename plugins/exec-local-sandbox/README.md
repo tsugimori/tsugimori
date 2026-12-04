@@ -49,7 +49,7 @@ Place shared reference files in `references/` next to the workspace's `AGENTS.md
 
 ## Network modes
 
-The owner sets the workspace default with `exec.network.mode` in `tsugimori.json`. `/sandbox network` reports the effective mode and its source. Use `/sandbox network <mode>` to save an override for the current chat in `sandbox-egress.json` and `/sandbox network default` to clear the override. Changing the effective mode invalidates pending network requests in that chat. Only the owner can change the workspace default or chat override.
+The owner sets the workspace default with `exec.network.mode` in `tsugimori.json`. `/sandbox network` reports the effective mode and its source. Use `/sandbox network <mode>` to save an override for the current chat in `sandbox-egress.json` and `/sandbox network default` to clear the override. Changing the effective mode invalidates pending network requests in that chat. Only the owner can change the workspace default. The owner and operators with the `sandbox` grant in that chat can change or clear the chat override.
 
 | Mode           | Behavior                                                                                                                         |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -60,7 +60,7 @@ The owner sets the workspace default with `exec.network.mode` in `tsugimori.json
 
 ### 網路模式
 
-工作區擁有者可在 `tsugimori.json` 的 `exec.network.mode` 設定全域預設。`/sandbox network` 會顯示目前生效的模式和來源。擁有者可用 `/sandbox network <模式>` 覆寫目前聊天室的模式，設定會儲存在 `sandbox-egress.json`。用 `/sandbox network default` 清除覆寫。生效模式變更時，此聊天室待核准的網路請求會失效。只有擁有者可變更全域預設或聊天室覆寫設定。
+工作區擁有者可在 `tsugimori.json` 的 `exec.network.mode` 設定全域預設。`/sandbox network` 會顯示目前生效的模式和來源。擁有者或在該聊天室有 `sandbox` 權限的 operator 可用 `/sandbox network <模式>` 覆寫目前聊天室的模式，設定會儲存在 `sandbox-egress.json`。用 `/sandbox network default` 清除覆寫。生效模式變更時，此聊天室待核准的網路請求會失效。只有擁有者可變更全域預設；擁有者和在該聊天室有 `sandbox` 權限的 operator 可變更或清除聊天室覆寫。
 
 | 模式           | 行為                                                                                   |
 | -------------- | -------------------------------------------------------------------------------------- |

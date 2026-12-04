@@ -4781,7 +4781,7 @@ test(
   },
 );
 
-test('sandbox network overrides take precedence and only the owner can set or clear them', async (t) => {
+test('sandbox network overrides take precedence and owners or sandbox operators set them per chat', async (t) => {
   const f = await sandboxFixture(t, {}, 'zh-TW');
   let id = 0;
   const say = async (text: string, overrides?: Partial<InboundMessage>) => {
@@ -4804,18 +4804,56 @@ test('sandbox network overrides take precedence and only the owner can set or cl
     await say('/sandbox network', { chatId: 'other' }),
     '網路模式：open（工作區預設）',
   );
-  await say('/operator add helper sandbox');
-  for (const value of ['open', 'default'])
-    assert.equal(
-      await say(`/sandbox network ${value}`, { userId: 'helper' }),
-      '這個選項需要擁有者核准。',
-    );
-  assert.equal(await say('/sandbox network'), '網路模式：strict（此聊天室）');
   assert.equal(
-    await say('/sandbox network default'),
+    await say('/sandbox network open', { userId: 'helper' }),
+    '這個選項需要擁有者核准。',
+  );
+  await say('/operator add helper sandbox');
+  assert.equal(
+    await say('/sandbox network auto-approve', { userId: 'helper' }),
+    '網路模式：auto-approve（此聊天室）',
+  );
+  assert.equal(
+    await say('/sandbox network', { chatId: 'other' }),
     '網路模式：open（工作區預設）',
   );
+  assert.equal(
+    await say('/sandbox network default', { userId: 'helper' }),
+    '網路模式：open（工作區預設）',
+  );
+  assert.equal(
+    await say('/sandbox network strict', { userId: 'helper', chatId: 'other' }),
+    '這個選項需要擁有者核准。',
+  );
 });
+
+test(
+  'bot operators approve and deny sandbox cards like people',
+  { timeout: 5_000 },
+  async (t) => {
+    const f = await sandboxFixture(t);
+    await f.platform.emit(
+      inbound('grant-bot', '/operator add helper-bot sandbox'),
+    );
+    const answer = async (id: string, text: string) => {
+      const card = await f.open(id);
+      await f.platform.emit(
+        inbound(`${id}-answer`, text, {
+          userId: 'helper-bot',
+          botMessage: true,
+          repliesToBot: true,
+          replyTo: { id: card.messageId },
+        }),
+      );
+      await f.gateway.idle();
+    };
+    await answer('bot-approve', 'once');
+    assert.equal(f.runs.length, 1);
+    await answer('bot-deny', 'no: not needed');
+    assert.equal(f.runs.length, 1);
+    assert.match(JSON.stringify(f.results.at(-1)), /not needed/);
+  },
+);
 
 for (const setting of ['chat', 'global'] as const) {
   test(

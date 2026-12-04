@@ -2354,16 +2354,12 @@ export class Gateway {
     }
 
     if (replyId && command?.name !== 'stop') {
-      const result = this.#resolveApproval(
-        adapter,
-        {
-          ...chat,
-          userId: event.userId,
-          replyTo: replyId,
-          text: event.text,
-        },
-        event.botMessage,
-      );
+      const result = this.#resolveApproval(adapter, {
+        ...chat,
+        userId: event.userId,
+        replyTo: replyId,
+        text: event.text,
+      });
       if (result) {
         recordDecision('command', true, stored.seq);
         if (result.decision === 'owner-required') {
@@ -2805,7 +2801,6 @@ export class Gateway {
   #resolveApproval(
     adapter: PlatformAdapter,
     input: Parameters<Auth['resolveApproval']>[0],
-    botMessage = false,
   ): LinkedApproval | { decision: 'expired' | 'owner-required' } | undefined {
     this.#tasks.revokeAuthority();
     const { store } = this.#deps;
@@ -2874,8 +2869,8 @@ export class Gateway {
           },
           (approval, choice) => {
             if (approval.action !== sandboxRequestAction) return;
-            if (botMessage || input.userId === adapter.botIdentity?.id)
-              return false;
+            // Other bots approve like people; only this bot's own echo is ignored.
+            if (input.userId === adapter.botIdentity?.id) return false;
             const review = sandboxReview(approval);
             if (!review) return false;
             const owner = this.#auth.isOwner(input);
@@ -3913,7 +3908,12 @@ export class Gateway {
     if (networkArgs) {
       const value = networkArgs[1];
       if (value) {
-        if (!isCurrentOwner()) return send(m.sandbox.ownerRequired);
+        // Sandbox operators may change this chat's mode; the workspace default stays in config.
+        if (
+          !isCurrentOwner() &&
+          !this.#operators.has(chat, message.userId, 'sandbox')
+        )
+          return send(m.sandbox.ownerRequired);
         const text = this.#execution.setNetworkMode(chat, value, locale);
         await this.#completeExpiredApprovals(
           this.#tasks.cancelStaleSandboxApprovals(),
