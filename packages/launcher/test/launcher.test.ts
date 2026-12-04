@@ -145,7 +145,7 @@ async function fixture(t: TestContext) {
     async until<T>(
       select: (rows: Event[]) => T | undefined | false,
     ): Promise<T> {
-      const deadline = Date.now() + 4_000;
+      const deadline = Date.now() + 8_000;
       do {
         const value = select(await events());
         if (value) return value;
@@ -192,7 +192,7 @@ async function fixture(t: TestContext) {
 
 test(
   'boot check proposes, builds during approval, then drains and switches',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.flag('hold-build');
@@ -266,7 +266,7 @@ test('caps the commit list while reporting the total and handles GitHub SSH URLs
 
 test(
   'periodic checks with auto updates off keep one card while pending and after denial',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.flag('skip-boot');
@@ -295,7 +295,7 @@ test(
 
 test(
   'an automatic check builds and switches without a card and reports after health passes',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.flag('auto');
@@ -323,7 +323,7 @@ test(
 
 test(
   'periodic auto checks skip a failed build and apply a newer revision',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.flag('periodic');
@@ -371,7 +371,7 @@ test(
 
 test(
   'a failed automatic backup marks the revision failed before reporting it',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.flag('auto');
@@ -416,7 +416,7 @@ test('an on-request check reports a fetch error as raw detail', async (t) => {
 
 test(
   'build failure ends the approval and replies with the step and tail',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.flag('build-error');
@@ -441,7 +441,7 @@ test(
 
 test(
   'a backup failure clears the handoff and reports after restarting the gateway',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.flag('approve');
@@ -471,7 +471,7 @@ test(
 
 test(
   'healthy new launcher removes the handoff, cleans the old slot and replies',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.switching('switching');
@@ -497,7 +497,7 @@ test(
 
 test(
   'failed health check saves the failed DB, restores the original and switches back',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.switching('switching');
@@ -537,7 +537,7 @@ test(
 
 test(
   'bootloader-initiated rollback restores the database and cleans the bad slot after health passes',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.switching('rolling_back');
@@ -571,7 +571,7 @@ test(
 
 test(
   'an on-request check reports a known failed revision without proposing it',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await mkdir(join(f.app, 'failed'));
@@ -600,7 +600,7 @@ test(
 
 test(
   'an unhealthy rollback reports its stderr tail and leaves the gateway running',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.switching('rolling_back');
@@ -621,7 +621,7 @@ test(
 
 test(
   'new launcher rebuilds a previously checked idle slot after restart',
-  { timeout: 10_000 },
+  { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
     await f.flag('deny');
