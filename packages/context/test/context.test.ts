@@ -34,21 +34,16 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   const chat = { adapterId: 'fake:main', chatId: 'group' };
   const rules = join(workspace, 'chats', chat.adapterId, chat.chatId, 'rules');
   await mkdir(rules, { recursive: true });
-  await mkdir(join(workspace, 'rules'));
   await mkdir(join(workspace, 'platforms'));
   await writeFile(join(workspace, 'AGENTS.md'), 'workspace rules');
   await writeFile(join(workspace, 'SOUL.md'), 'persona');
   await writeFile(join(workspace, 'WORDING.md'), 'wording');
   await writeFile(join(workspace, 'MEMORY.md'), 'memory');
-  await writeFile(join(workspace, 'rules/global.md'), 'global');
   await writeFile(join(workspace, 'platforms/fake.md'), 'platform');
   await writeFile(join(rules, '02.md'), 'chat second');
   await writeFile(join(rules, '01.md'), 'chat first');
   await writeFile(join(rules, 'ignore.txt'), 'not a rule');
-  await symlink(
-    join(workspace, 'rules/global.md'),
-    join(rules, 'secret-alias.md'),
-  );
+  await symlink(join(workspace, 'SOUL.md'), join(rules, 'secret-alias.md'));
 
   function record(chatId: string, userId: string, text: string) {
     const scope = { ...chat, chatId };
@@ -137,7 +132,6 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       ['rule', 'trusted', '--- AGENTS.md ---\nworkspace rules'],
       ['rule', 'trusted', '--- SOUL.md ---\npersona'],
       ['rule', 'trusted', '--- WORDING.md ---\nwording'],
-      ['rule', 'trusted', '--- rules/global.md ---\nglobal'],
       ['rule', 'trusted', '--- platforms/fake.md ---\nplatform'],
       ['rule', 'member', '--- chat rules: 01.md ---\nchat first'],
       ['rule', 'member', '--- chat rules: 02.md ---\nchat second'],
@@ -207,7 +201,6 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       .map(({ content }) => content),
     [
       '--- SOUL.md ---\npersona',
-      '--- rules/global.md ---\nglobal',
       '--- platforms/fake.md ---\nplatform',
       '--- chat rules: 01.md ---\nupdated',
       '--- chat rules: 02.md ---\nchat second',
@@ -221,7 +214,6 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       guidelineBlock.content,
       authorizationBlock.content,
       '--- SOUL.md ---\npersona',
-      '--- rules/global.md ---\nglobal',
       '--- platforms/fake.md ---\nplatform',
       'owner message',
       'member message',

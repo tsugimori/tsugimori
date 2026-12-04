@@ -294,47 +294,6 @@ test('permission parsing rejects the Telegram service user in local and global g
   }
 });
 
-test('startup migrates raw adapter IDs in permission files once', async (t) => {
-  const workspace = await mkdtemp(
-    join(tmpdir(), 'tsugimori-permission-migration-'),
-  );
-  t.after(() => rm(workspace, { force: true, recursive: true }));
-  const events: string[] = [];
-  const operators = new Operators({
-    adapterKind: () => 'telegram',
-    log: ({ event }) => events.push(event),
-    owner: () => 'owner',
-    workspace,
-  });
-  const config = join(chatDirectory(workspace, chat), '.config');
-  await mkdir(config, { recursive: true });
-  const local = join(config, permissionsFilename);
-  const global = join(workspace, permissionsFilename);
-  await writeFile(
-    local,
-    '{"grants":[{"user":"telegram:main:alice","items":["rules"]}]}',
-  );
-  await writeFile(
-    global,
-    '{"grants":[{"user":"telegram:main:bob","items":["/stop"]}]}',
-  );
-  const platforms = [{ id: chat.adapterId, kind: 'telegram' }];
-  operators.migratePermissions(platforms);
-  assert.equal(operators.has(chat, 'alice', 'rules'), true);
-  assert.equal(operators.has(chat, 'bob', '/stop'), true);
-  for (const [path, user] of [
-    [local, 'alice'],
-    [global, 'bob'],
-  ] as const) {
-    assert.equal(
-      JSON.parse(await readFile(path, 'utf8')).grants[0]?.user,
-      `telegram%3Amain:${user}`,
-    );
-  }
-  operators.migratePermissions(platforms);
-  assert.deepEqual(events, ['operator.permissions_migrated']);
-});
-
 test('owner updates replace config files atomically within the same directory', async (t) => {
   const workspace = await realpath(
     await mkdtemp(join(tmpdir(), 'tsugimori-protected-')),

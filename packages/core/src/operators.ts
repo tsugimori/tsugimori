@@ -12,11 +12,10 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readdirSync,
   readFileSync,
   realpathSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import type { Command, SystemItem } from './chat-commands.ts';
 import type { Logger } from './hooks.ts';
@@ -251,81 +250,6 @@ export class Operators {
 
   userKey(adapterId: string, userId: string) {
     return userKey(adapterId, userId);
-  }
-
-  migratePermissions(platforms: readonly { id: string; kind: string }[]) {
-    const workspace = realpathSync(this.#deps.workspace);
-    const adapters = new Map(platforms.map(({ id, kind }) => [id, kind]));
-    let count = 0;
-    const migrate = (path: string, scope?: ChatRef) => {
-      try {
-        const currentDirectory = () =>
-          realpathSync(dirname(path)) === dirname(path);
-        if (!currentDirectory()) return;
-        const oldText = readPermissions(path);
-        const data = JSON.parse(oldText) as { grants?: { user?: unknown }[] };
-        if (!Array.isArray(data?.grants)) return;
-        let changed = false;
-        for (const grant of data.grants) {
-          if (typeof grant?.user !== 'string') continue;
-          const raw = grant.user;
-          const candidates = (
-            scope ? [scope.adapterId] : [...adapters.keys()]
-          ).filter((id) => raw.startsWith(id + ':'));
-          const current = parseUserKey(raw);
-          if (
-            candidates.length !== 1 ||
-            (current &&
-              current.adapterId !== candidates[0] &&
-              adapters.has(current.adapterId))
-          )
-            continue;
-          const adapterId = candidates[0]!;
-          const encoded = userKey(adapterId, raw.slice(adapterId.length + 1));
-          if (encoded === raw) continue;
-          grant.user = encoded;
-          changed = true;
-        }
-        if (!changed) return;
-        const newText = JSON.stringify(data, null, 2) + '\n';
-        parsePermissions(newText, scope, (id) => adapters.get(id));
-        writeProtectedWorkspaceFile(
-          path,
-          newText,
-          () => currentDirectory() && readPermissions(path) === oldText,
-        );
-        count++;
-      } catch (error) {
-        if (!(
-          error instanceof Error &&
-          'code' in error &&
-          error.code === 'ENOENT'
-        ))
-          this.#deps.log({
-            event: 'operator.permissions_migration_failed',
-            level: 'warn',
-          });
-      }
-    };
-    migrate(join(workspace, permissionsFilename));
-    const chats = join(workspace, 'chats');
-    if (lstatSync(chats, { throwIfNoEntry: false })?.isDirectory()) {
-      for (const adapter of adapters.keys()) {
-        const dir = join(chats, pathId(adapter));
-        if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-          if (!entry.isDirectory()) continue;
-          const config = join(dir, entry.name, chatConfigDirectory);
-          if (lstatSync(config, { throwIfNoEntry: false })?.isDirectory())
-            migrate(join(config, permissionsFilename), {
-              adapterId: adapter,
-              chatId: entry.name,
-            });
-        }
-      }
-    }
-    if (count)
-      this.#deps.log({ event: 'operator.permissions_migrated', level: 'info' });
   }
 
   eligible({ adapterId }: ChatRef, userId: string) {

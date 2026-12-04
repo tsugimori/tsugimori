@@ -4,9 +4,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import { definePlugin, ToolFailure } from '@tsugimori/plugin-sdk';
-import { lstatSync } from 'node:fs';
-import { lstat, rename, rm } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import type { BrowseTask } from './web-browse.ts';
 
@@ -28,42 +26,10 @@ import { browserMediaExtractor } from './web-media-browser.ts';
 import { exportMediaCookies } from './web-media-cookies.ts';
 import { webRemoveSiteTool, webRequestSiteTool } from './web-request-site.ts';
 
-async function directoryIfPresent(path: string) {
-  const info = await lstat(path).catch((error: unknown) => {
-    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
-      throw error;
-  });
-  if (!info) return false;
-  if (!info.isDirectory())
-    throw new Error('Expected a private browser runtime directory');
-  return true;
-}
-
-async function migrateProfile(runtimeDir: string) {
-  const legacy = join(dirname(runtimeDir), 'browser');
-  const current = await directoryIfPresent(runtimeDir);
-  if (current) await rm(join(runtimeDir, 'owner.lock'), { force: true });
-  if (!(await directoryIfPresent(legacy))) return;
-  await rm(join(legacy, 'owner.lock'), { force: true });
-  if (!current) {
-    await rename(legacy, runtimeDir);
-    return;
-  }
-  // Setup may have created the new directory for the executable cache.
-  // A provisioned new profile takes precedence over the legacy data.
-  const destination = join(runtimeDir, 'profile');
-  if (lstatSync(destination, { throwIfNoEntry: false })) return;
-  await rename(join(legacy, 'profile'), destination).catch((error: unknown) => {
-    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
-      throw error;
-  });
-}
-
 export default function browserChromium() {
   let settings = browserOptions({ sites: [] });
   let browser: PersistentBrowser | undefined;
   let active = new AbortController();
-  let configured: Promise<void> | undefined;
   let startupCheck: ReturnType<typeof browserChecks> | undefined;
   const tasks = new Map<string, () => BrowseTask | undefined>();
   const sites = () => settings.sites;
@@ -73,12 +39,6 @@ export default function browserChromium() {
   ) => {
     if (active.signal.aborted) active = new AbortController();
     settings = browserOptions(ctx.options);
-    configured ??= migrateProfile(ctx.runtimeDir).catch((error: unknown) => {
-      configured = undefined;
-      throw error;
-    });
-    await configured;
-    signal.throwIfAborted();
     const routes = ctx.getService('web.routes');
     routes?.refresh();
     const display = settings.sites.length ? settings.display : undefined;

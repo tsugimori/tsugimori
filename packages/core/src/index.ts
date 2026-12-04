@@ -258,7 +258,6 @@ export class Gateway {
   readonly #trace: Tracer;
   readonly #runtime: Runtime;
   readonly #webhooks: Webhooks;
-  #configWarnings: readonly string[] = [];
   readonly #routes: RouteTunnels;
   readonly #hooks: HookRunner;
   readonly #auth: Auth;
@@ -921,7 +920,6 @@ export class Gateway {
     };
     this.#startUpdates();
     if (this.#isStopping()) return;
-    this.#operators.migratePermissions(snapshot.config.platforms);
     store.interruptTasks(Date.now());
     const cleanupWarning = () =>
       log({ level: 'warn', event: 'web.media_cleanup_failed' });
@@ -1098,12 +1096,6 @@ export class Gateway {
       for (const { id, kind } of config.platforms)
         if (configuredOwner(config, id, kind)) owned.add(id);
       for (const id of owned) this.#deps.store.deletePairingCode(id);
-      const warnings = snapshot.warnings ?? [];
-      if (!isDeepStrictEqual(warnings, this.#configWarnings)) {
-        for (const reason of warnings)
-          this.#deps.log({ level: 'warn', event: 'config.warning', reason });
-        this.#configWarnings = warnings;
-      }
       this.#commandMenus.refresh();
       this.#restoreApprovalPrompts();
       if (previous)

@@ -29,5 +29,3 @@ node app/current/plugins/browser-chromium/node_modules/playwright-core/cli.js in
 ```
 
 The profile lives in `runtime/browser-chromium/profile`. For owner handoff, configure the Selkies plugin with the same display and a restricted `handoff.control` ingress endpoint. Chromium pauses agent actions and accepts downloads only while the Selkies service reports an active owner. [Selkies setup](../handoff-selkies/README.md)
-
-An existing top-level `browser` block moves to the enabled plugin entry the first time the workspace config is loaded. When the plugin starts, it moves the legacy profile from `runtime/browser` if a new profile does not already exist. The browser removes its obsolete `owner.lock` during startup. The Selkies plugin owns the new lock at `runtime/handoff-selkies/owner.lock`.

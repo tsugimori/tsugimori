@@ -1163,42 +1163,6 @@ test('an unconfigured or disabled browser plugin contributes no browser features
   }
 });
 
-test('the plugin moves the existing profile into its provisioned runtime directory', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-profile-move-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const workspace = join(directory, 'ws');
-  const legacy = join(directory, 'runtime', 'browser');
-  const runtimeDir = join(directory, 'runtime', 'browser-chromium');
-  await mkdir(join(legacy, 'profile'), { recursive: true });
-  await mkdir(join(runtimeDir, 'chromium'), { recursive: true });
-  await writeFile(join(legacy, 'profile', 'Preferences'), 'fixture');
-  await writeFile(join(legacy, 'owner.lock'), '');
-  await writeFile(join(runtimeDir, 'owner.lock'), '');
-  const plugin = browserChromium();
-  const ctx = {
-    options: { sites: [] },
-    workspace,
-    runtimeDir,
-    getService: () => undefined,
-    warn: () => {},
-  };
-  const signal = new AbortController().signal;
-  await plugin.hooks!['config.applied']!.run(ctx, signal);
-  await plugin.hooks!['gateway.started']!.run(ctx, signal);
-  assert.equal(
-    await readFile(join(runtimeDir, 'profile', 'Preferences'), 'utf8'),
-    'fixture',
-  );
-  for (const path of [legacy, runtimeDir])
-    await assert.rejects(readFile(join(path, 'owner.lock')), {
-      code: 'ENOENT',
-    });
-  await assert.rejects(readFile(join(legacy, 'profile', 'Preferences')), {
-    code: 'ENOENT',
-  });
-  await plugin.hooks!['gateway.stopping']!.run(ctx, signal);
-});
-
 test('the browser keeps its tools and omits handoff when the service is missing or fails a startup check', async (t) => {
   t.mock.method(PersistentBrowser.prototype, 'start', async () => ({}));
   const handoff = fakeHandoff();

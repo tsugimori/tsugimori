@@ -258,11 +258,10 @@ async function workspaceWith(t: TestContext, config: object) {
   return workspace;
 }
 
-test('gateway starts with a migrated manual webhook and reports ingress as unconfigured', async (t) => {
+test('gateway starts without an ingress provider and reports ingress as unconfigured', async (t) => {
   const listen = await freeAddress();
   const workspace = await workspaceWith(t, {
-    ingress: { listen },
-    webhooks: { provider: 'manual', listen, publicBaseUrl: publicUrl },
+    ingress: { listen, webhookListen: listen },
   });
   const store = new SqliteStore(':memory:');
   const gateway = new Gateway({

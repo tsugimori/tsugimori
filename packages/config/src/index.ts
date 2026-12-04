@@ -127,7 +127,6 @@ export interface PluginKinds {
 
 export interface WorkspaceConfig {
   config: Config;
-  warnings?: readonly string[];
 }
 
 export const noPluginKinds: PluginKinds = {
@@ -271,11 +270,7 @@ export async function loadConfig(
   workspace: string,
   kinds: PluginKinds = noPluginKinds,
 ): Promise<WorkspaceConfig> {
-  const warnings: string[] = [];
-  const config = await readSettings(workspace, kinds, (warning) =>
-    warnings.push(warning),
-  );
-  return { config, warnings };
+  return { config: await readSettings(workspace, kinds) };
 }
 
 export function configuredOwner(

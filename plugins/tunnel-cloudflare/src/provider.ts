@@ -632,23 +632,8 @@ export function cloudflareProvider(): IngressProvider {
       const service = 'http://' + ctx.listen;
       const managed = current.routes[hostname];
       const existing = rules.filter((rule) => exactRule(rule, hostname));
-      const previousService =
-        'http://' + (ctx.config.webhookListen ?? '127.0.0.1:8789');
-      const legacy =
-        name === 'webhooks' &&
-        dns?.comment === 'tsugimori webhook' &&
-        dnsMatches(dns, settings.tunnelId) &&
-        existing.length === 1 &&
-        existing[0]?.service === previousService &&
-        Object.keys(existing[0]).every(
-          (key) =>
-            ['hostname', 'service'].includes(key) ||
-            (key === 'originRequest' &&
-              !Object.keys(record(existing[0]?.originRequest)).length),
-        );
       if (
         existing.length &&
-        !legacy &&
         (!managed ||
           managed.tunnelId !== settings.tunnelId ||
           existing.length !== 1 ||
@@ -663,7 +648,7 @@ export function cloudflareProvider(): IngressProvider {
         rows.length &&
         (rows.length !== 1 ||
           !dns ||
-          (!legacy && dns.comment !== marker) ||
+          dns.comment !== marker ||
           (managed?.dnsId && managed.dnsId !== dns.id) ||
           typeof dns.id !== 'string' ||
           !cloudflareId.test(dns.id))

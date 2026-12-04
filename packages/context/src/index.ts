@@ -496,7 +496,6 @@ export class ContextAssembler {
       'AGENTS.md',
       'SOUL.md',
       'WORDING.md',
-      'rules/global.md',
       `platforms/${pathId(request.kind)}.md`,
     ]) {
       const content = await this.#readRule(join(workspace, path));

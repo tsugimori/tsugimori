@@ -46,7 +46,6 @@ Send `/status` to the bot in a direct message, then send a message to start a co
 | `SOUL.md`                       | Agent identity and persona.                                                                                                                                    |
 | `memory/global.md`              | Workspace-wide notes about the agent, sourced from the owner's own statements.                                                                                 |
 | `WORDING.md`                    | Writing rules for every output.                                                                                                                                |
-| `rules/global.md`               | Optional legacy workspace rules.                                                                                                                               |
 | `platforms/<kind>.md`           | Optional rules for the current platform.                                                                                                                       |
 | `skills/<name>/SKILL.md`        | Workspace skill discovered by the gateway and read on demand with `guide.read`.                                                                                |
 | `chats/<adapter-id>/<chat-id>/` | Per-chat working directory for `memory/`, `rules/`, `skills/`, `.config/agents.json`, and `.config/permissions.json`. Directory names are encoded when needed. |
@@ -55,13 +54,7 @@ Send `/status` to the bot in a direct message, then send a message to start a co
 
 Keep the deployment workspace separate from the framework checkout. Chat rules take precedence over platform and global rules. Permissions come from the gateway. Save chat-wide instructions in `rules/<name>.md` and repeatable procedures in `skills/<name>/SKILL.md` using `rules.write`. Changes take effect on the next turn. With Git available, the gateway records chat rule and skill changes under the requesting user's native ID. The `workspace.configure` agent tool can request owner approval for chat defaults for agent, model, and thinking. The gateway records approved settings in `.config/agents.json`, SQLite, and the chat's Git history when recording is enabled.
 
-For an existing workspace, stop the gateway before running `node scripts/migrate-chat-config.mjs ./ws` from the framework checkout. The script moves existing per-chat settings and permissions into each chat's `.config/` and reports any destination conflicts. After resolving a conflict, rerun the script before restarting the gateway.
-
 Guided setup saves credentials to private credential files. Options such as `tokenEnv` name a saved credential and its process environment fallback. The saved value takes precedence when both are set. Container deployments can supply credentials in the service process environment.
-
-For workspaces that used `.env` credentials or agent login profiles, stop the service and run `node scripts/migrate-credentials.mjs ./ws` as the service user from the framework checkout after installing dependencies. The script moves credentials referenced by configured instances and promotes the active Codex and Claude profiles to their fixed home paths. It preserves unrelated assignments and deletes the legacy file if no assignments remain. If any assignments are still needed, move them to the service process environment before restarting. The gateway ignores workspace `.env` files.
-
-The migration supports private homes configured outside the workspace. For a fixed login without a legacy profile, it sets the credential file to mode `0600` in place. It can be rerun. If a profile stored its credentials only in an operating-system keychain, sign in again with a supported file-backed or token method.
 
 ### Workspace and chat skills
 
@@ -567,12 +560,6 @@ challenge. The gateway checks after startup and every 30 minutes.
 Adding LINE prompts for the webhook hostname if needed and requires
 a successful probe. `/status`, `doctor`, and the admin overview show
 ingress health.
-
-On first load, legacy webhook, named-preview, web console access, and
-handoff settings migrate into `ingress`. Migration keeps legacy manual webhook
-hostnames. If the workspace has no Cloudflare settings, ingress stays
-unconfigured. Set `ingress.endpoints.web.hostname` to publish a migrated web
-console.
 
 ## Self-update
 

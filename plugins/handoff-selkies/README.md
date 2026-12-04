@@ -61,21 +61,3 @@ for provider settings.
 The control stream creates `runtime/handoff-selkies/owner.lock` on
 connection and removes it after the last control client disconnects.
 Read-only connections leave the lock alone.
-
-## Retire the previous systemd units
-
-The first config load moves the legacy control hostname to
-`ingress.endpoints["handoff.control"].hostname`. Configure the provider
-and optional viewer endpoint before exposing either stream.
-
-On the deployment host, list the previous units.
-
-```sh
-systemctl list-unit-files 'tsugimori-xvfb.service' 'tsugimori-selkies*.service'
-```
-
-Before starting the upgraded gateway, pass all four unit names to
-`sudo systemctl disable --now`. These are `tsugimori-xvfb.service` and the
-three `tsugimori-selkies*` units for control, read-only streaming, and
-the view proxy. Then run setup and start the gateway. The browser plugin
-removes the obsolete `runtime/browser-chromium/owner.lock` during startup.
