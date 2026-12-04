@@ -138,6 +138,8 @@ const effortOrder = [
   'ultra',
 ];
 
+const reviewModel = 'codex-auto-review';
+
 export class CodexAgent implements AgentConnector {
   readonly acceptsSupplements = true;
   readonly capabilities = { webSearch: 'native' } as const;
@@ -189,7 +191,14 @@ export class CodexAgent implements AgentConnector {
     return this.#smallModel('image');
   }
 
-  reviewerModel() {
+  async reviewerModel() {
+    if (!this.#server) return;
+    // Codex ships a hidden model built for approval review; prefer it when listed.
+    const models = await this.#models(this.#server, true);
+    const review = models.find(
+      ({ model, id }) => (model ?? id) === reviewModel,
+    );
+    if (review) return reviewModel;
     return this.#smallModel('text');
   }
 
@@ -205,10 +214,10 @@ export class CodexAgent implements AgentConnector {
         (Array.isArray(inputModalities) && !inputModalities.includes(modality))
       )
         continue;
-      const tier = /(?:^|-)(nano|mini)(?:-|$)/.exec(value)?.[1];
+      const tier = /(?:^|-)(nano|mini|luna)(?:-|$)/.exec(value)?.[1];
       if (tier && !light.has(tier)) light.set(tier, value);
     }
-    return light.get('nano') ?? light.get('mini');
+    return light.get('nano') ?? light.get('mini') ?? light.get('luna');
   }
 
   async listModels() {

@@ -112,6 +112,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   } else if (method === 'config/read') {
     answer({ config: settings ? { model: null, model_reasoning_effort: null, service_tier: null } : {} });
+  } else if (method === 'model/list' && process.env.TEST_CODEX_CATALOG === 'current') {
+    answer({ data: [
+      { model: 'gpt-6-sol', isDefault: true, inputModalities: ['text', 'image'] },
+      { model: 'gpt-6-luna', inputModalities: ['text', 'image'] },
+      { model: 'gpt-5.6-luna', inputModalities: ['text', 'image'] },
+      { model: 'codex-auto-review', hidden: true, inputModalities: ['text', 'image'] },
+    ] });
   } else if (method === 'model/list') {
     answer(params.cursor === 'page-2'
       ? { data: [
@@ -1232,6 +1239,32 @@ test(
       primary: { ...initial.primary, usedPercent: 17, resetsAt: 201 },
       rateLimitReachedType: 'rate_limit_reached',
     });
+  },
+);
+
+test(
+  'uses the Codex review model and luna models from the current catalog',
+  { timeout: 5_000 },
+  async (t) => {
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn: (_command, _args, options) =>
+          spawn(
+            process.execPath,
+            ['--input-type=module', '--eval', fakeServer],
+            {
+              ...options,
+              env: { ...options.env, TEST_CODEX_CATALOG: 'current' },
+            },
+          ),
+      },
+      'codex',
+    );
+    t.after(() => agent.stop());
+    await agent.start();
+    assert.equal(await agent.reviewerModel(), 'codex-auto-review');
+    assert.equal(await agent.economyModel(), 'gpt-6-luna');
   },
 );
 

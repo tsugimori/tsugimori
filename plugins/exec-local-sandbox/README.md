@@ -78,7 +78,7 @@ Use `auto-approve` as the workspace default or chat override to enable automatic
 The gateway checks standing domain grants first. For an uncovered request, it sends the command, requested domains, stated reason, chat identifiers, and triggering message text to a separate tool-free model run. Approval applies to that request only. If the reviewer escalates, fails, or times out, the usual approval card shows the reason in the workspace locale. The agent receives the review verdict and reason with the tool result.
 
 - `approvals.review.agent` selects a configured agent ID for the reviewer. By default the gateway uses the chat's provider.
-- `approvals.review.model` overrides the reviewer model. Codex defaults to a small text model from its catalog, and Claude Agent SDK defaults to Haiku.
+- `approvals.review.model` overrides the reviewer model. Codex defaults to `codex-auto-review` when its catalog lists it, otherwise to a small text model (`nano`, `mini`, then `luna`). Claude Agent SDK defaults to Haiku.
 - `approvals.review.timeoutMs` sets the deadline in milliseconds. It defaults to 30,000.
 
 ### 自動審核
@@ -88,7 +88,7 @@ The gateway checks standing domain grants first. For an uncovered request, it se
 自動同意只適用於當次請求。需要人工確認、審核失敗或逾時時，系統會顯示原本的核准卡片，並以工作區語言附上審核原因。工具結果也會提供審核判定和原因。
 
 - `approvals.review.agent` 可指定已設定的代理程式 ID。預設使用聊天室的供應商。
-- `approvals.review.model` 可指定審核模型。Codex 預設使用模型目錄中的小型文字模型，Claude Agent SDK 預設使用 Haiku。
+- `approvals.review.model` 可指定審核模型。Codex 預設使用模型目錄中的 `codex-auto-review`；目錄裡沒有時，改用小型文字模型（依序找 `nano`、`mini`、`luna`）。Claude Agent SDK 預設使用 Haiku。
 - `approvals.review.timeoutMs` 是審核期限，單位為毫秒，預設為 30,000。
 
 Bubblewrap 不支援 `exec.request` 的 `packages` 欄位。若需要 apt 或 pip 套件核准，請選用[無根權限 Podman 後端](../exec-podman/README.md)。
