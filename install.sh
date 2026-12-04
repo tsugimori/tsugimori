@@ -1,71 +1,86 @@
 #!/bin/sh
 set -eu
 
-root=$HOME/tsugimori
-repo=https://github.com/tsugimori/tsugimori.git
-branch=main
-service=yes
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --dir|--repo|--branch)
-      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
-        printf 'A value is required for %s.\n' "$1" >&2
-        exit 1
-      fi
-      case "$1" in
-        --dir) root=$2 ;;
-        --repo) repo=$2 ;;
-        --branch) branch=$2 ;;
-      esac
-      shift 2 ;;
-    --no-service) service=no; shift ;;
-    *) printf 'Unknown option: %s\n' "$1" >&2; exit 1 ;;
-  esac
-done
-
 fail() {
   printf '%s\n' "$1" >&2
   exit 1
 }
 
+boolean() {
+  case "$2" in
+    1|yes|true) printf 'yes' ;;
+    0|no|false|'') printf 'no' ;;
+    *) fail "$1 must be yes or no." ;;
+  esac
+}
+
+root=${TSUGIMORI_DIR:-$HOME/tsugimori}
+repo=${TSUGIMORI_REPO:-https://github.com/tsugimori/tsugimori.git}
+ref=${TSUGIMORI_VERSION:-}
+browser=${TSUGIMORI_BROWSER:-}
+yes=${TSUGIMORI_YES:-}
+no_onboard=${TSUGIMORI_NO_ONBOARD:-}
+dry_run=${TSUGIMORI_DRY_RUN:-}
+no_service=${TSUGIMORI_NO_SERVICE:-}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dir|--repo|--version)
+      case "${2:-}" in ''|-*) fail "A value is required for $1." ;; esac
+      case "$1" in
+        --dir) root=$2 ;;
+        --repo) repo=$2 ;;
+        --version) ref=$2 ;;
+      esac
+      shift 2 ;;
+    -y|--yes) yes=yes; shift ;;
+    --no-onboard) no_onboard=yes; shift ;;
+    --dry-run) dry_run=yes; shift ;;
+    --browser) browser=yes; shift ;;
+    --no-browser) browser=no; shift ;;
+    --no-service) no_service=yes; shift ;;
+    *) fail "Unknown option: $1" ;;
+  esac
+done
+
+yes=$(boolean TSUGIMORI_YES "$yes")
+no_onboard=$(boolean TSUGIMORI_NO_ONBOARD "$no_onboard")
+dry_run=$(boolean TSUGIMORI_DRY_RUN "$dry_run")
+no_service=$(boolean TSUGIMORI_NO_SERVICE "$no_service")
+if [ -n "$browser" ]; then
+  browser=$(boolean TSUGIMORI_BROWSER "$browser")
+fi
+
 tty=no
-if ( : </dev/tty >/dev/tty ) 2>/dev/null; then
+if [ -t 1 ] && ( : </dev/tty >/dev/tty ) 2>/dev/null; then
   tty=yes
 fi
 
 confirm() {
-  printf '%s [y/N] ' "$1" >/dev/tty
+  printf '%s ' "$1" >/dev/tty
   IFS= read -r answer </dev/tty || return 1
-  case "$answer" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
+  case "$answer" in
+    y|Y|yes|YES|Yes) return 0 ;;
+    '') [ "$2" = yes ] ;;
+    *) return 1 ;;
+  esac
 }
 
-install_git() {
-  command -v sudo >/dev/null 2>&1 || fail 'Git is missing and sudo is unavailable. Install Git and rerun the installer.'
-  if command -v apt-get >/dev/null 2>&1; then
-    install_command='sudo apt-get update && sudo apt-get install -y git'
-    set -- apt-get install -y git
-  elif command -v dnf >/dev/null 2>&1; then
-    install_command='sudo dnf install -y git'
-    set -- dnf install -y git
-  else
-    fail 'Git is missing and no supported package manager (apt-get or dnf) was found. Install Git and rerun the installer.'
+if [ -z "$browser" ]; then
+  browser=no
+  if [ "$yes" = yes ] || [ "$tty" = yes ]; then
+    browser=yes
+    if [ "$yes" = no ] && [ "$dry_run" = no ] &&
+      ! confirm 'Set up the Chromium browser? [Y/n]' yes; then
+      browser=no
+    fi
   fi
-  printf 'Git is required. The installer will run %s\n' "$install_command"
-  if [ "$tty" = yes ]; then
-    confirm 'Install Git?' || fail "Git is required. Run $install_command and rerun the installer."
-    exec 8</dev/tty
-  else
-    exec 8</dev/null
-  fi
-  if [ "$1" = apt-get ]; then
-    sudo apt-get update <&8 || fail "Git installation failed. Run $install_command and rerun the installer."
-  fi
-  sudo "$@" <&8 || fail "Git installation failed. Run $install_command and rerun the installer."
-  exec 8<&-
-  command -v git >/dev/null 2>&1 || fail 'Git is still missing from PATH after installation.'
-}
+fi
 
 suitable_node() {
+  [ -x "$1" ] && [ -x "$2" ] || return 1
+  runtime_bin=$(dirname "$1")
+  case "$(readlink -f "$1")" in "$runtime_bin/"*) ;; *) return 1 ;; esac
+  case "$(readlink -f "$2")" in "$(dirname "$runtime_bin")/"*) ;; *) return 1 ;; esac
   node_major=$("$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null) || return 1
   case "$node_major" in ''|*[!0-9]*) return 1 ;; esac
   [ "$node_major" -ge 24 ] || return 1
@@ -99,9 +114,12 @@ install_node() {
   tar -xzf "$scratch/$archive" -C "$scratch/node" --strip-components=1 --no-same-owner --no-same-permissions
   suitable_node "$scratch/node/bin/node" "$scratch/node/bin/corepack" ||
     fail 'The downloaded Node.js runtime or Corepack could not run.'
+  [ ! -L "$root/runtime" ] && [ ! -L "$root/runtime/bin" ] ||
+    fail 'The private runtime and its bin directory must be real directories.'
   if [ -d "$root/runtime" ]; then
     # Other features may already store data in runtime/.
-    cp -a "$scratch/node/." "$root/runtime/"
+    # Replace files even if the gateway is still running the previous executable.
+    cp -a --remove-destination "$scratch/node/." "$root/runtime/"
   else
     mv -T "$scratch/node" "$root/runtime"
   fi
@@ -131,64 +149,169 @@ case "$root" in
   /*) ;;
   *) root=$PWD/$root ;;
 esac
+root=$(readlink -m -- "$root")
+app=$root/app
+ws=$root/ws
+node_path=$root/runtime/bin/node
+corepack_path=$root/runtime/bin/corepack
+tool_path=$root/runtime/bin
+bootloader=$root/bootloader.mjs
+unit_dir=$HOME/.config/systemd/user
+unit=$unit_dir/tsugimori.service
+
+system_packages=
+if ! git --version >/dev/null 2>&1; then system_packages=git; fi
+if ! bwrap --version >/dev/null 2>&1; then
+  system_packages="${system_packages:+$system_packages, }bubblewrap"
+fi
+if [ "$browser" = yes ]; then
+  system_packages="${system_packages:+$system_packages, }Chromium libraries (if missing)"
+fi
+runtime_action='install a verified Node.js 24 release with Corepack'
+if suitable_node "$node_path" "$corepack_path"; then
+  runtime_action='use the installed private Node.js and Corepack'
+fi
+if [ -n "$ref" ]; then
+  revision=$ref
+elif [ -e "$app/current" ]; then
+  revision='current installed revision'
+else
+  revision=main
+fi
+service_plan='skipped (--no-service)'
+linger_plan='skipped (--no-service)'
+if [ "$no_service" = no ]; then
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    service_plan=$unit
+    linger_plan='enable for the service user, if needed'
+  else
+    service_plan='manual (systemd user manager unavailable)'
+    linger_plan='skipped (systemd user manager unavailable)'
+  fi
+fi
+
+printf 'Install plan\n'
+printf '  System packages: %s\n' "${system_packages:-none missing}"
+printf '  Chromium browser: %s\n' "$browser"
+printf '  Private runtime: %s (%s)\n' "$node_path" "$runtime_action"
+printf '  App: %s (%s from %s)\n' "$app" "$revision" "$repo"
+printf '  Workspace: %s\n' "$ws"
+if [ "$no_onboard" = yes ] || [ "$yes" = yes ] || [ "$tty" = no ]; then
+  printf '  Setup wizards: skipped\n'
+else
+  printf '  Setup wizards: offer missing platform and agent setup\n'
+fi
+printf '  User service: %s\n  Linger: %s\n' "$service_plan" "$linger_plan"
+if [ "$dry_run" = yes ]; then exit 0; fi
+if [ "$tty" = yes ] && [ "$yes" = no ] &&
+  ! confirm 'Proceed with installation? [y/N]' no; then
+  printf 'Installation cancelled.\n'
+  exit 0
+fi
+
 mkdir -p "$root"
-root=$(cd "$root" && pwd -P)
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$root/.install.lock"
   flock 9
 fi
 scratch=$(mktemp -d "$root/.install.XXXXXXXX")
-trap 'rm -rf "$scratch"' 0
+unit_temp=
+trap 'rm -rf "$scratch"; if [ -n "$unit_temp" ]; then rm -f "$unit_temp"; fi' 0
 
-node_path=$(command -v node || :)
-corepack_path=$(command -v corepack || :)
-if [ -z "$node_path" ] || [ -z "$corepack_path" ] || ! suitable_node "$node_path" "$corepack_path"; then
-  node_path=$root/runtime/bin/node
-  corepack_path=$root/runtime/bin/corepack
-  if ! suitable_node "$node_path" "$corepack_path"; then
-    install_node
-  fi
-fi
-# Resolve relative PATH entries before changing into a slot or starting systemd.
-case "$node_path" in /*) ;; *) node_path=$PWD/$node_path ;; esac
-case "$corepack_path" in /*) ;; *) corepack_path=$PWD/$corepack_path ;; esac
-tool_path=$(dirname "$node_path")
-if [ "$tool_path" != "$(dirname "$corepack_path")" ]; then
-  tool_path=$tool_path:$(dirname "$corepack_path")
+if ! suitable_node "$node_path" "$corepack_path"; then
+  install_node
 fi
 export PATH="$tool_path:$PATH"
 
-command -v git >/dev/null 2>&1 || install_git
-git check-ref-format "refs/heads/$branch" || fail 'Invalid Git branch name.'
-
-app=$root/app
-ws=$root/ws
-mkdir -p "$app" "$ws"
-if [ ! -e "$app/current" ]; then
-  # Each step is skipped when done, so a rerun resumes an interrupted install.
-  if [ ! -d "$app/repo.git" ]; then
-    git clone --bare --branch "$branch" -- "$repo" "$app/repo.git"
-  fi
-  git --git-dir="$app/repo.git" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-  git --git-dir="$app/repo.git" fetch origin
-  sha=$(git --git-dir="$app/repo.git" rev-parse "refs/remotes/origin/$branch^{commit}")
-  git --git-dir="$app/repo.git" worktree prune
-  for name in a b; do
-    if [ ! -d "$app/slots/$name" ]; then
-      git --git-dir="$app/repo.git" worktree add --detach "$app/slots/$name" "$sha"
-    fi
-  done
-  (
-    cd "$app/slots/a"
-    git checkout --detach "$sha"
-    git clean -ffdx
-    CI=1 "$corepack_path" pnpm install --frozen-lockfile
-    CI=1 "$corepack_path" pnpm -s build
-  )
-  ln -s slots/a "$app/current"
+# The shared planner also runs on hosts that do not have Git yet. A piped
+# installer loads the same standalone source from the official repository.
+planner=
+case "$0" in install.sh|*/install.sh) planner=$(dirname "$0")/packages/core/src/system-setup.ts ;; esac
+if [ ! -f "$planner" ]; then
+  planner=$scratch/system-setup.ts
+  curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/packages/core/src/system-setup.ts -o "$planner" ||
+    fail 'Could not download the Tsugimori system package planner.'
+fi
+install_packages() {
+  "$node_path" --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    try {
+      const [path, browser, tty] = process.argv.slice(1);
+      const { installSystemPackages } = await import(pathToFileURL(path));
+      console.log((await installSystemPackages(browser === "yes", tty === "yes")).join(", "));
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  ' "$planner" "$browser" "$tty"
+}
+if [ "$tty" = yes ]; then
+  installed=$(install_packages </dev/tty)
+else
+  installed=$(install_packages </dev/null)
 fi
 
-bootloader=$root/bootloader.mjs
+git_repo() {
+  git --git-dir="$app/repo.git" "$@"
+}
+
+mkdir -p "$app" "$ws"
+if [ ! -d "$app/repo.git" ]; then
+  git clone --bare -- "$repo" "$scratch/repo.git"
+  mv -T "$scratch/repo.git" "$app/repo.git"
+fi
+branch=main
+if [ ! -e "$app/current" ] || [ -n "$ref" ]; then
+  ref=${ref:-main}
+  git check-ref-format "refs/heads/$ref" || fail 'Invalid Git version ref.'
+  git_repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+  git_repo fetch --tags origin
+  case "$ref" in
+    refs/heads/*) candidate=refs/remotes/origin/${ref#refs/heads/} ;;
+    refs/tags/*) candidate=$ref ;;
+    *) candidate=refs/remotes/origin/$ref ;;
+  esac
+  if sha=$(git_repo rev-parse --verify --end-of-options "$candidate^{commit}" 2>/dev/null); then
+    case "$candidate" in refs/remotes/origin/*) branch=${candidate#refs/remotes/origin/} ;; esac
+  elif sha=$(git_repo rev-parse --verify --end-of-options "refs/tags/$ref^{commit}" 2>/dev/null); then
+    :
+  else
+    case "$ref" in
+      ''|*[!0-9a-fA-F]*) fail "Git version not found: $ref" ;;
+    esac
+    if ! sha=$(git_repo rev-parse --verify --end-of-options "$ref^{commit}" 2>/dev/null); then
+      git_repo fetch --no-tags origin "$ref" || fail "Git version not found: $ref"
+      sha=$(git_repo rev-parse --verify 'FETCH_HEAD^{commit}')
+    fi
+  fi
+
+  active=
+  if [ -e "$app/current" ]; then active=$(cd "$app/current" && pwd -P); fi
+  if [ -z "$active" ] || [ "$(git -C "$active" rev-parse HEAD)" != "$sha" ]; then
+    git_repo worktree prune
+    for name in a b; do
+      if [ ! -d "$app/slots/$name" ]; then
+        git_repo worktree add --detach "$app/slots/$name" "$sha"
+      fi
+    done
+    slot=a
+    if [ "$active" = "$app/slots/a" ]; then slot=b; fi
+    (
+      cd "$app/slots/$slot"
+      git checkout --detach "$sha"
+      git clean -ffdx
+      CI=1 "$corepack_path" pnpm install --frozen-lockfile
+      CI=1 "$corepack_path" pnpm -s build
+    )
+    ln -s "slots/$slot" "$scratch/current"
+    mv -Tf "$scratch/current" "$app/current"
+  fi
+  git_repo config tsugimori.branch "$branch"
+else
+  branch=$(git_repo config --get tsugimori.branch ||
+    git_repo symbolic-ref --short HEAD || printf 'main')
+fi
+
 cp "$app/current/packages/launcher/bootloader.mjs" "$scratch/bootloader.mjs"
 mv -f "$scratch/bootloader.mjs" "$bootloader"
 
@@ -196,9 +319,9 @@ cli=$app/current/packages/cli/dist/index.js
 remaining=$scratch/remaining
 : >"$remaining"
 setup_workspace() {
-  "$node_path" --conditions=production "$cli" setup "$ws" --guided --yes --remaining-file "$remaining"
+  TSUGIMORI_BROWSER=$browser "$node_path" --conditions=production "$cli" setup "$ws" --guided --yes --remaining-file "$remaining"
 }
-if [ "$tty" = yes ]; then
+if [ "$tty" = yes ] && [ "$yes" = no ] && [ "$no_onboard" = no ]; then
   setup_workspace </dev/tty >/dev/tty 2>/dev/tty || setup_failed=yes
 else
   setup_workspace </dev/null || setup_failed=yes
@@ -212,17 +335,19 @@ start_command="PATH=$(shell_quote "$tool_path"):\"\$PATH\" $(shell_quote "$node_
 if [ "$branch" != main ]; then
   start_command="$start_command --branch $(shell_quote "$branch")"
 fi
-if [ "$service" = no ]; then
+linger_state=skipped
+unit_state=none
+if [ "$no_service" = yes ]; then
   service_state='skipped (--no-service)'
 elif command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-  unit_dir=$HOME/.config/systemd/user
   mkdir -p "$unit_dir"
+  unit_temp=$(mktemp "$unit_dir/.tsugimori.XXXXXXXX")
   exec_start="$(unit_quote "$node_path" exec) $(unit_quote "$bootloader" exec)"
   if [ "$branch" != main ]; then
     exec_start="$exec_start --branch $(unit_quote "$branch" exec)"
   fi
   unit_path=$(unit_quote "PATH=$PATH")
-  cat >"$unit_dir/tsugimori.service" <<UNIT
+  cat >"$unit_temp" <<UNIT
 [Unit]
 Description=Tsugimori gateway
 
@@ -237,6 +362,10 @@ TimeoutStopSec=90
 [Install]
 WantedBy=default.target
 UNIT
+  chmod 644 "$unit_temp"
+  mv -f "$unit_temp" "$unit"
+  unit_state=$unit
+  unit_temp=
   service_state='failed (systemd user service)'
   if systemctl --user daemon-reload; then
     if systemctl --user is-active --quiet tsugimori.service; then
@@ -254,13 +383,22 @@ UNIT
   fi
   service_user=$(id -un)
   linger=$(loginctl show-user "$service_user" -p Linger 2>/dev/null || :)
+  linger_state='already enabled'
   if [ "$linger" != Linger=yes ] && [ "$linger" != yes ]; then
-    linger_command="sudo loginctl enable-linger $(shell_quote "$service_user")"
-    if [ "$tty" = yes ] && confirm "Keep the service running after logout by running $linger_command?" &&
-      sudo loginctl enable-linger "$service_user" </dev/tty >/dev/tty 2>/dev/tty; then
-      :
+    if [ "$(id -u)" = 0 ]; then
+      set -- loginctl enable-linger "$service_user"
+    elif [ "$tty" = yes ] && [ -z "$installed" ]; then
+      set -- sudo loginctl enable-linger "$service_user"
     else
-      printf '%s\n' "$linger_command" >>"$remaining"
+      set -- sudo -n loginctl enable-linger "$service_user"
+    fi
+    if [ "$tty" = yes ]; then
+      "$@" </dev/tty && linger_state=enabled || linger_state='not enabled'
+    else
+      "$@" </dev/null 2>/dev/null && linger_state=enabled || linger_state='not enabled'
+    fi
+    if [ "$linger_state" = 'not enabled' ]; then
+      printf 'sudo loginctl enable-linger %s\n' "$(shell_quote "$service_user")" >>"$remaining"
     fi
   fi
 else
@@ -273,7 +411,12 @@ esac
 
 slot=$(cd "$app/current" && pwd -P)
 sha=$(git -C "$slot" rev-parse HEAD)
-printf 'Root: %s\nSlot: %s\nSHA: %s\nService: %s\n' "$root" "${slot##*/}" "$sha" "$service_state"
+printf 'Install summary\n'
+printf '  System packages installed: %s\n' "${installed:-none}"
+printf '  Private runtime: %s (%s)\n' "$node_path" "$("$node_path" --version)"
+printf '  App: %s\n  Workspace: %s\n' "$app" "$ws"
+printf '  Slot: %s\n  SHA: %s\n' "${slot##*/}" "$sha"
+printf '  User unit: %s\n  Service: %s\n  Linger: %s\n' "$unit_state" "$service_state" "$linger_state"
 if [ -s "$remaining" ]; then
   printf 'Remaining steps\n'
   sed 's/^/  /' "$remaining"

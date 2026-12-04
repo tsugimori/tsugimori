@@ -114,7 +114,11 @@ export async function runSetup(
     print,
     installer,
   }: {
-    installer?: { prefix: string[]; remaining(command: string): void };
+    installer?: {
+      browser?: boolean;
+      prefix: string[];
+      remaining(command: string): void;
+    };
     print(text: string): void;
     upgrade: boolean;
     yes: boolean;
@@ -142,30 +146,27 @@ export async function runSetup(
       }
     }
   };
-  if (installer && guidance.length) {
-    printGuidance();
-    retry();
-    return 0;
-  }
   const ctx = checks.context({ id: 'core', kind: 'core' });
+  const browser = installer?.browser;
+  const browserOptions = snapshot.config.plugins?.['browser-chromium'];
+  const installBrowser =
+    browser !== false && browserOptions && browserOptions.enabled !== false;
   const reports = [
     ...(await checks.core(snapshot)),
     ...(await checks.features(snapshot, registry)),
   ];
-  const { command, missing, sudo } = await systemInstallPlan(ctx, reports);
+  // install.sh provisions system packages before checking out the app.
+  const { command, missing } =
+    browser === undefined
+      ? await systemInstallPlan(ctx, reports, {
+          browser: Boolean(installBrowser),
+        })
+      : { missing: [] };
   let failed = false;
-  const runInstall = async (command: [string, ...string[]], sudo: boolean) => {
+  const runInstall = async (command: [string, ...string[]]) => {
     const text = shellCommand(command);
     print(text);
-    if (
-      yes &&
-      (!installer ||
-        !sudo ||
-        !hasTerminal() ||
-        /^y(es)?$/.test(
-          await readAnswer('Allow this command to use sudo? [y/N]'),
-        ))
-    ) {
+    if (yes) {
       try {
         if (
           (
@@ -180,12 +181,16 @@ export async function runSetup(
         // Keep the same retry command for failed and interrupted installs.
       }
       failed = true;
-      print('System package installation failed.');
+      print('Installation command failed.');
     }
     installer?.remaining(text);
     return false;
   };
-  if (command) await runInstall(command, sudo);
+  let browserPackagesReady = !missing.some(
+    ({ target }) => target === 'plugin/browser-chromium',
+  );
+  if (command)
+    browserPackagesReady = (await runInstall(command)) || browserPackagesReady;
   else if (missing.length) {
     print(
       `Install these packages with your system package manager: ${missing.map(({ name }) => name).join(', ')}.`,
@@ -197,13 +202,19 @@ export async function runSetup(
   for (const item of reports) {
     if (
       item.status === 'fail' &&
+      !(
+        item.target === 'plugin/browser-chromium' &&
+        (installBrowser || browser === false)
+      ) &&
       !missing.some(
         ({ id, target }) => id === item.id && target === item.target,
       )
     )
       print(doctorText([item]));
   }
-  for (const agent of snapshot.config.agents) {
+  const awaitingOnboarding = installer && guidance.length > 0;
+  if (awaitingOnboarding) retry();
+  for (const agent of awaitingOnboarding ? [] : snapshot.config.agents) {
     if (agent.enabled === false) continue;
     const plugin = registry.forInstance('agent', agent.kind);
     if (!plugin?.install) {
@@ -244,11 +255,26 @@ export async function runSetup(
   }
   for (const plugin of registry.workspacePlugins) {
     const options = snapshot.config.plugins?.[plugin.name];
-    if (!options || options.enabled === false || !plugin.install) continue;
+    const chromium = plugin.name === 'browser-chromium';
+    if (
+      !options ||
+      options.enabled === false ||
+      !plugin.install ||
+      (chromium ? !installBrowser || !browserPackagesReady : awaitingOnboarding)
+    )
+      continue;
     try {
       const version = await plugin.install(
         checks.context({ id: plugin.name, kind: plugin.name, options }),
-        { upgrade, runSystemInstall: runInstall },
+        {
+          upgrade,
+          runSystemInstall(command) {
+            // Chromium libraries were handled with the other system packages.
+            if (chromium && command.includes('install-deps'))
+              return Promise.resolve(true);
+            return runInstall(command);
+          },
+        },
       );
       if (!version) continue;
       if (options.version !== version)

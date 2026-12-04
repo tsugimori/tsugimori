@@ -10,11 +10,24 @@ Run the installer as the user who will run the gateway. On Debian or Ubuntu (x64
 curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh
 ```
 
-The installer puts Tsugimori in `~/tsugimori`. It uses Node.js 24 or later with Corepack from your `PATH` when available. Otherwise it downloads Node.js 24 with Corepack from nodejs.org, verifies the archive checksum, and installs it under `~/tsugimori/runtime`. It offers to install Git if it is missing.
+The installer prints one plan covering the system packages, private runtime, app and workspace directories, user service, and linger. With an interactive terminal it offers Chromium, selected by default, then asks once whether to proceed. Missing Git, bubblewrap, and any selected Chromium libraries are installed together with `apt-get` or `dnf`. The installer always uses private Node.js and Corepack under `~/tsugimori/runtime/bin`. If the private runtime is missing or unsuitable, it downloads a Node.js 24 release from nodejs.org and verifies the archive checksum.
 
-Have your Telegram bot token and numeric Telegram user ID ready. The installer offers Telegram setup first, then asks you to choose an agent. The Codex wizard downloads a managed release and starts device sign-in. After configuration, setup installs missing packages for the local sandbox and enabled web browsing. The installer asks before running commands that need `sudo` on a terminal. [Telegram setup](plugins/platform-telegram/README.md) · [Codex setup](plugins/agent-codex/README.md)
+Pass flags after `sh -s --` when piping the installer. Flags override their environment equivalents. Set boolean environment values to `yes` or `no` (`true`/`false` and `1`/`0` also work).
 
-When systemd is available, the installer starts a user service and offers to enable linger so the service survives logout. You can skip either wizard or decline the linger prompt. The final summary reports the active revision and service state and prints commands for any remaining steps. An unattended installation prints the commands for any missing platform or agent and for enabling linger. Re-run the installer to resume setup using the same workspace.
+| Flag                        | Environment            | Effect                                                                                                                |
+| --------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `-y`, `--yes`               | `TSUGIMORI_YES`        | Accept defaults, including Chromium, and skip interactive installer prompts and wizards.                              |
+| `--no-onboard`              | `TSUGIMORI_NO_ONBOARD` | Skip platform and agent wizards. System packages, the selected browser, and the service are still installed.          |
+| `--dry-run`                 | `TSUGIMORI_DRY_RUN`    | Print the plan and exit successfully without making changes.                                                          |
+| `--browser`, `--no-browser` | `TSUGIMORI_BROWSER`    | Select or skip Chromium. With no terminal, Chromium is skipped unless selected or defaults are accepted with `--yes`. |
+| `--version <ref>`           | `TSUGIMORI_VERSION`    | Install a Git branch, tag, or commit. A fresh install defaults to `main`.                                             |
+| `--dir <path>`              | `TSUGIMORI_DIR`        | Set the installation root, which defaults to `~/tsugimori`.                                                           |
+| `--repo <url>`              | `TSUGIMORI_REPO`       | Set the Git repository for a new checkout.                                                                            |
+| `--no-service`              | `TSUGIMORI_NO_SERVICE` | Skip the user service and linger and print the manual start command.                                                  |
+
+Have your Telegram bot token and numeric Telegram user ID ready for onboarding. The installer offers Telegram setup first, then asks you to choose an agent. The Codex wizard downloads a managed release and starts device sign-in. With no terminal, the installer skips the wizards and prints commands for the remaining steps. [Telegram setup](plugins/platform-telegram/README.md) · [Codex setup](plugins/agent-codex/README.md)
+
+The install summary shows the system packages installed during the run, the private runtime path and Node.js version, app and workspace directories, active revision, user unit path, and linger status. When the user service can run, the installer attempts to enable linger so it can survive logout. If authorization is needed in a later session, the summary prints the command to run. Re-run the installer to repair missing packages or the runtime and resume setup with the same workspace. Use `--version` to select a different app revision. On a re-run, `--no-browser` skips Chromium provisioning and preserves existing browser settings.
 
 Send `/status` to the bot in a direct message, then send a message to start a conversation. A workspace can also start with zero platforms or zero agents. With a platform and zero agents, the gateway still records ordinary incoming messages and tells the owner when a triggered message has no agent.
 
@@ -543,17 +556,17 @@ app/slots/b        detached Git worktree
 app/current        relative symlink to the active slot
 app/switch.json    handoff record during an update
 app/failed/<sha>   reason an update failed its health check
-runtime/bin/      installer-managed Node.js and Corepack, when needed
+runtime/bin/      installer-managed Node.js and Corepack
 ws/                workspace config, SQLite database, and backups
 ```
 
-The bootloader runs the active slot's launcher, which runs the gateway. You can select an installation root, repository, or branch with the installer and skip service creation with `--no-service`.
+The bootloader runs the active slot's launcher, which runs the gateway. You can select an installation root, repository, or Git ref with the installer and skip service creation with `--no-service`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --dir /opt/tsugimori
 ```
 
-For a system-wide service, adjust the account, `ExecStart`, and `PATH` in the example unit so both Node.js and Corepack are available. With an installer-managed runtime in the default location, run `PATH="$HOME/tsugimori/runtime/bin:$PATH" "$HOME/tsugimori/runtime/bin/node" "$HOME/tsugimori/bootloader.mjs"` to start the gateway directly. With Node.js and Corepack on `PATH`, run `node ~/tsugimori/bootloader.mjs`. The bootloader accepts `--app` and `--workspace` for separate directories and `--branch` and `--remote` for a different Git source. [Example systemd unit](deploy/tsugimori.service)
+For a system-wide service, adjust the account, `ExecStart`, and `PATH` in the example unit so both Node.js and Corepack are available. With the default installation root, run `PATH="$HOME/tsugimori/runtime/bin:$PATH" "$HOME/tsugimori/runtime/bin/node" "$HOME/tsugimori/bootloader.mjs"` to start the gateway directly. The bootloader accepts `--app` and `--workspace` for separate directories and `--branch` and `--remote` for a different Git source. [Example systemd unit](deploy/tsugimori.service)
 
 The gateway checks for updates at boot. You can also ask the agent to check with `system.check_update`. The owner receives the old and new revisions, commit subjects, migration status, and approve and deny controls in their DM. A boot check includes these controls in the startup notice. The launcher builds and checks the inactive slot while the owner reviews the update. After an approval and a successful build, the launcher waits up to 30 minutes for the gateway to become idle.
 

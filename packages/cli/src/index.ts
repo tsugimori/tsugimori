@@ -12,6 +12,7 @@ import {
   configuredOwner,
   loadConfig,
   loadSettings,
+  updateSettings,
 } from '@tsugimori/config';
 import {
   connectToLauncher,
@@ -239,6 +240,8 @@ export async function main(
         (!guided || typeof remainingFile !== 'string')
       )
         throw new UsageError(usage);
+      const browser =
+        remainingFile === undefined ? undefined : process.env.TSUGIMORI_BROWSER;
       await access(join(workspace, configFilename)).catch(
         async (error: unknown) => {
           if (!(
@@ -256,6 +259,14 @@ export async function main(
           );
         },
       );
+      if (browser === 'yes') {
+        const { config } = await loadConfig(workspace, registry);
+        if (!config.plugins?.['browser-chromium'])
+          await updateSettings(workspace, registry, (current) => {
+            current.plugins ??= {};
+            current.plugins['browser-chromium'] ??= {};
+          });
+      }
       const remaining = new Set<string>();
       if (guided && hasTerminal())
         await guideWorkspace(workspace, registry, async (request) => {
@@ -271,6 +282,9 @@ export async function main(
         print: console.log,
         installer: guided
           ? {
+              ...(browser === 'yes' || browser === 'no'
+                ? { browser: browser === 'yes' }
+                : {}),
               prefix:
                 remainingFile === undefined
                   ? ['tsugimori']

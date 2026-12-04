@@ -19,6 +19,10 @@ import { test } from 'node:test';
 
 const install = new URL('../install.sh', import.meta.url);
 const cliSource = new URL('../packages/cli/src/index.ts', import.meta.url);
+const plannerSource = new URL(
+  '../packages/core/src/system-setup.ts',
+  import.meta.url,
+);
 const coreSource = new URL('../packages/core/src/index.ts', import.meta.url);
 const fakeToken = '12345:fake-telegram-token';
 const quote = (arg) => "'" + arg.replaceAll("'", "'\\''") + "'";
@@ -38,10 +42,12 @@ const git = (cwd, ...args) => {
 async function fixture(
   t,
   {
-    managed = false,
+    chromiumMissing = false,
+    dnf = false,
     badChecksum = false,
     arch = 'x64',
     gitMissing = false,
+    bubblewrapMissing = false,
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'tsugimori-install-'));
@@ -61,12 +67,14 @@ async function fixture(
     'chmod',
     'cp',
     'dirname',
+    'env',
     'flock',
     'gzip',
     'ln',
     'mkdir',
     'mktemp',
     'mv',
+    'readlink',
     'rm',
     'sed',
     'sh',
@@ -113,13 +121,10 @@ try {
       return Response.json({ ok: true, result: { id: 12345, username: 'fixture_bot' } });
     },
     runCommand: async (command, options) => {
-      const [bin, , subcommand] = command;
+      const [, , subcommand] = command;
       if (subcommand === 'install-deps' && options?.interactive) log('chromium dependencies installed');
       if (command.includes('--only-shell') && options?.interactive) log('chromium shell installed');
-      if (bin === 'sudo' && options?.interactive) log(command.join(' '));
-      if (bin === 'apt-get' && options?.interactive) log(command.join(' '));
-      if (process.env.INSTALL_MISSING_PACKAGES &&
-        (subcommand === 'install-deps' && command.includes('--dry-run') || bin === 'bwrap'))
+      if (subcommand === 'install-deps' && command.includes('--dry-run'))
         return { ...ok, exitCode: 1 };
       return ok;
     },
@@ -142,6 +147,19 @@ try {
     '-m',
     'fixture',
   );
+  const tagged = git(project, 'rev-parse', 'HEAD');
+  git(project, 'tag', 'v1.0');
+  git(
+    project,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    'commit',
+    '--allow-empty',
+    '-m',
+    'release',
+  );
   const sha = git(project, 'rev-parse', 'HEAD');
   git(dir, 'clone', '--bare', project, bare);
   const executable = async (name, source) => {
@@ -163,11 +181,7 @@ try {
     fi
     exec ${quote(process.execPath)} "$@"
   `;
-  if (managed) {
-    await executable(
-      'node',
-      `if [ "\${1:-}" = -p ]; then printf '20\\n'; else exit 1; fi\n`,
-    );
+  {
     const version = 'node-v24.99.0-linux-' + arch;
     const release = join(dir, version);
     await mkdir(join(release, 'bin'), { recursive: true });
@@ -193,10 +207,17 @@ try {
       join(dir, 'SHASUMS256.txt'),
       `${'f'.repeat(64)}  node-v24.99.0-unsupported.tar.gz\n${checksum}  ${version}.tar.gz\n`,
     );
-  } else {
-    await executable('node', node);
   }
-  await executable('corepack', corepack);
+  await executable(
+    'node',
+    `printf 'PATH node used\\n' >>"$INSTALL_LOG";
+` + node,
+  );
+  await executable(
+    'corepack',
+    `printf 'PATH corepack used\\n' >>"$INSTALL_LOG";
+` + corepack,
+  );
   await executable(
     'uname',
     `
@@ -208,6 +229,8 @@ try {
     `
     printf 'curl %s\\n' "$2" >>"$INSTALL_LOG"
     case "$2" in
+      https://raw.githubusercontent.com/tsugimori/tsugimori/main/packages/core/src/system-setup.ts)
+        cp ${quote(decodeURIComponent(plannerSource.pathname))} "$4" ;;
       https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt|https://nodejs.org/dist/v24.99.0/node-v24.99.0-linux-${arch}.tar.gz)
         cp "$INSTALL_FIXTURE/\${2##*/}" "$4" ;;
       *) exit 1 ;;
@@ -222,17 +245,55 @@ try {
   `,
   );
   await executable('id', 'printf "fixture\\n"\n');
-  await executable('apt-get', 'exit 1\n');
+  if (!bubblewrapMissing) await executable('bwrap', 'exit 0\n');
+  const packageManager = dnf ? 'dnf' : 'apt-get';
+  const installedBrowser = join(dir, 'browser-library-installed');
+  await executable(
+    packageManager,
+    `
+    case "$1" in
+      --version) exit 0 ;;
+      update) printf '${packageManager} update\\n' >>"$INSTALL_LOG"; exit 0 ;;
+      install) ;;
+      *) exit 1 ;;
+    esac
+    printf '${packageManager} %s (%s)\\n' "$*" "\${DEBIAN_FRONTEND:-}" >>"$INSTALL_LOG"
+    for package in "$@"; do
+      case "$package" in
+        git) ln -s ${quote(commandPath('git'))} "$INSTALL_BIN/git" ;;
+        bubblewrap)
+          printf '#!/bin/sh\\nexit 0\\n' >"$INSTALL_BIN/bwrap"
+          chmod +x "$INSTALL_BIN/bwrap" ;;
+        libnss3|nss) : >${quote(installedBrowser)} ;;
+      esac
+    done
+    : >"$INSTALL_FIXTURE/sudo-authenticated"
+  `,
+  );
+  await executable(
+    dnf ? 'rpm' : 'dpkg-query',
+    `
+    for arg in "$@"; do
+      case "$arg" in
+        libnss3|nss) if [ "${chromiumMissing ? 'yes' : 'no'}" = yes ] &&
+          [ ! -f ${quote(installedBrowser)} ]; then exit 1; fi ;;
+      esac
+    done
+    printf 'installed\\n'
+  `,
+  );
   await executable(
     'sudo',
     `
     printf "sudo %s\\n" "$*" >>"$INSTALL_LOG"
+    if [ "$1" = -n ]; then
+      test -f "$INSTALL_FIXTURE/sudo-authenticated" || exit 1
+      shift
+    fi
     if [ "$*" = 'loginctl enable-linger fixture' ]; then
       : >"$INSTALL_LINGER"
-    elif [ "$*" = 'apt-get install -y git' ]; then
-      ln -s ${quote(commandPath('git'))} "$INSTALL_BIN/git"
-    elif [ "$*" != 'apt-get update' ]; then
-      exit 1
+    else
+      exec "$@"
     fi
   `,
   );
@@ -248,6 +309,7 @@ try {
     'loginctl',
     `
     printf "loginctl %s\\n" "$*" >>"$INSTALL_LOG"
+    if [ "$*" = 'enable-linger fixture' ]; then : >"$INSTALL_LINGER"; exit 0; fi
     if [ -f "$INSTALL_LINGER" ]; then printf 'Linger=yes\\n'; else printf 'Linger=no\\n'; fi
   `,
   );
@@ -272,13 +334,13 @@ try {
     root,
     '--repo',
     bare,
-    '--branch',
+    '--version',
     'release',
   ];
   const scriptPath = join(dir, 'installer.sh');
   await writeFile(scriptPath, script);
-  const run = (extra = [], override = {}) =>
-    spawnSync('/bin/sh', [...args, ...extra], {
+  const run = (extra = [], override = {}, base = args) =>
+    spawnSync('/bin/sh', [...base, ...extra], {
       env: { ...env, ...override },
       cwd: dir,
       input: script,
@@ -289,14 +351,15 @@ try {
     bin,
     root,
     sha,
+    tagged,
     unit,
     calls: () => readFile(log, 'utf8'),
     run,
-    async terminal(answers, override = {}) {
+    async terminal(answers, override = {}, extra = []) {
       const command =
         [commandPath('cat'), scriptPath].map(quote).join(' ') +
         ' | ' +
-        ['/bin/sh', ...args].map(quote).join(' ');
+        ['/bin/sh', ...args, ...extra].map(quote).join(' ');
       const child = spawn(
         commandPath('script'),
         ['-qec', command, '/dev/null'],
@@ -366,13 +429,16 @@ test('installer uses a bare clone and two worktrees, installs the service, and r
   );
   assert.match(result.stdout, /setup '.*Tsugimori test\/ws' --yes/);
   assert.match(result.stdout, /Remaining steps/);
-  assert.doesNotMatch(await f.calls(), /^curl|telegram getMe/m);
+  assert.doesNotMatch(
+    await f.calls(),
+    /PATH (node|corepack) used|telegram getMe/,
+  );
   assert.match(result.stdout, /sudo loginctl enable-linger fixture/);
-  assert.match(result.stdout, new RegExp('Slot: a\\nSHA: ' + f.sha));
+  assert.match(result.stdout, new RegExp('Slot: a\\n  SHA: ' + f.sha));
   const unit = await readFile(f.unit, 'utf8');
   assert.ok(
     unit.includes(
-      `ExecStart=${join(f.bin, 'node')} "${join(f.root, 'bootloader.mjs')}" --branch release`,
+      `ExecStart="${join(f.root, 'runtime/bin/node')}" "${join(f.root, 'bootloader.mjs')}" --branch release`,
     ),
   );
   for (const line of [
@@ -429,8 +495,8 @@ test('installer skips the service when requested and prints the manual branch co
   assert.doesNotMatch(await f.calls(), /systemctl|loginctl/);
 });
 
-test('installer verifies a downloaded Node runtime and reuses it on the next run', async (t) => {
-  const f = await fixture(t, { managed: true, arch: 'arm64' });
+test('installer verifies, reuses, and repairs the private runtime', async (t) => {
+  const f = await fixture(t, { arch: 'arm64' });
   const first = f.run();
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, /node-v24.99.0-linux-arm64.tar.gz: OK/);
@@ -444,108 +510,225 @@ test('installer verifies a downloaded Node runtime and reuses it on the next run
   assert.ok((await f.calls()).includes(`corepack pnpm -s build (${node})`));
   const second = f.run();
   assert.equal(second.status, 0, second.stderr);
-  assert.equal((await f.calls()).match(/^curl /gm)?.length, 2);
+  assert.equal(
+    (await f.calls()).match(/^curl https:\/\/nodejs.org/gm)?.length,
+    2,
+  );
 });
 
 test('installer aborts on a checksum mismatch before extracting Node', async (t) => {
-  const f = await fixture(t, { managed: true, badChecksum: true });
+  const f = await fixture(t, { badChecksum: true });
   const result = f.run();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /archive checksum verification failed/);
-  assert.doesNotMatch(await f.calls(), /^tar |^corepack |^systemctl /m);
+  assert.doesNotMatch(
+    await f.calls(),
+    /^tar |^corepack |^systemctl --user (daemon-reload|enable)/m,
+  );
   await assert.rejects(stat(join(f.root, 'runtime')), { code: 'ENOENT' });
 });
 
-test('installer explains and installs Git through sudo when absent', async (t) => {
-  const f = await fixture(t, { gitMissing: true });
-  const result = f.run();
+test('unattended installer batches missing Git, bubblewrap, and the selected Chromium libraries', async (t) => {
+  const f = await fixture(t, {
+    gitMissing: true,
+    bubblewrapMissing: true,
+    chromiumMissing: true,
+  });
+  const result = f.run(['--browser', '--no-onboard']);
   assert.equal(result.status, 0, result.stderr);
   assert.match(
     result.stdout,
-    /sudo apt-get update && sudo apt-get install -y git/,
+    /System packages: git, bubblewrap, Chromium libraries/,
   );
   assert.match(
-    await f.calls(),
-    /sudo apt-get update\nsudo apt-get install -y git/,
+    result.stdout,
+    /System packages installed: git, bubblewrap, libnss3/,
   );
+  assert.match(result.stdout, /setup platform telegram --dir/);
+  assert.match(result.stdout, /User unit: .*tsugimori.service/);
+  const calls = await f.calls();
+  assert.deepEqual(calls.match(/^apt-get install .*$/gm), [
+    'apt-get install -y git bubblewrap libnss3 (noninteractive)',
+  ]);
+  assert.match(calls, /chromium shell installed/);
+  assert.doesNotMatch(calls, /chromium dependencies installed|telegram getMe/);
+  const config = JSON.parse(
+    await readFile(join(f.root, 'ws/tsugimori.json'), 'utf8'),
+  );
+  assert.deepEqual(config.plugins['browser-chromium'], {});
+  const again = f.run(['--browser', '--no-onboard']);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /System packages installed: none/);
+  assert.equal((await f.calls()).match(/^apt-get install /gm)?.length, 1);
+});
+
+test('installer uses dnf for the same batch on an RPM system', async (t) => {
+  const f = await fixture(t, {
+    dnf: true,
+    gitMissing: true,
+    bubblewrapMissing: true,
+    chromiumMissing: true,
+  });
+  const result = f.run(['-y', '--no-service']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /System packages installed: git, bubblewrap, nss/,
+  );
+  assert.deepEqual((await f.calls()).match(/^dnf install .*$/gm), [
+    'dnf install -y git bubblewrap nss ()',
+  ]);
+});
+
+test('installer validates flags and prints the dry-run plan without changing anything', async (t) => {
+  const f = await fixture(t, { gitMissing: true, bubblewrapMissing: true });
+  for (const option of ['--dir', '--repo', '--version']) {
+    const result = f.run([option, '--dry-run']);
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      new RegExp('A value is required for ' + option),
+    );
+  }
+  const unknown = f.run(['--branch', 'release']);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /Unknown option: --branch/);
+  const result = f.run(
+    ['--no-browser'],
+    {
+      TSUGIMORI_DIR: f.root,
+      TSUGIMORI_REPO: 'fixture-source',
+      TSUGIMORI_VERSION: 'refs/tags/v1.0',
+      TSUGIMORI_DRY_RUN: 'yes',
+      TSUGIMORI_YES: 'true',
+      TSUGIMORI_NO_ONBOARD: '1',
+      TSUGIMORI_BROWSER: 'yes',
+      TSUGIMORI_NO_SERVICE: 'yes',
+    },
+    ['-s', '--'],
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Install plan\n/);
+  assert.match(result.stdout, /System packages: git, bubblewrap\n/);
+  assert.match(result.stdout, /Chromium browser: no/);
+  assert.match(result.stdout, /refs\/tags\/v1\.0 from fixture-source/);
+  assert.match(result.stdout, /User service: skipped/);
+  assert.doesNotMatch(result.stdout, /Install summary/);
+  assert.equal(await f.calls(), '');
+  await assert.rejects(stat(f.root), { code: 'ENOENT' });
+  await assert.rejects(stat(f.unit), { code: 'ENOENT' });
+});
+
+test('installer can select a tag or commit and change revisions without changing workspace data', async (t) => {
+  const f = await fixture(t);
+  const first = f.run(['--version', 'v1.0', '--no-service']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.ok(first.stdout.includes('SHA: ' + f.tagged));
+  assert.doesNotMatch(first.stdout, /bootloader\.mjs' --branch/);
+  const dataFile = join(f.root, 'ws', 'data', 'keep');
+  await writeFile(dataFile, 'preserved');
+  const next = f.run(['--version', f.sha, '--no-service']);
+  assert.equal(next.status, 0, next.stderr);
+  assert.ok(next.stdout.includes('SHA: ' + f.sha));
+  assert.equal(await readFile(dataFile, 'utf8'), 'preserved');
+  assert.equal(await readlink(join(f.root, 'app/current')), 'slots/b');
 });
 
 test(
-  'installer runs the Telegram and selected agent wizards on the terminal and enables linger on yes',
+  'installer runs the selected wizards only after the plan is accepted',
   {
     skip: process.platform !== 'linux',
   },
   async (t) => {
-    const f = await fixture(t);
-    const result = await f.terminal(
-      [
-        ['Set up Telegram? [y/N]', 'yes'],
-        ['Choices: default', 'telegram-test'],
-        ['Enter the Telegram bot token.', fakeToken],
-        ['Enter the Telegram owner’s numeric user ID.', '123456789'],
-        ['Choose an agent (1. codex, 2. claude-sdk)', '1'],
-        ['Choices: default', 'codex-test'],
-        ...(process.getuid?.() === 0
-          ? []
-          : [['Allow this command to use sudo?', 'yes']]),
-        ['Keep the service running after logout', 'yes'],
-      ],
-      { INSTALL_MISSING_PACKAGES: '1' },
-    );
+    const f = await fixture(t, {
+      bubblewrapMissing: true,
+      chromiumMissing: true,
+    });
+    const result = await f.terminal([
+      ['Set up the Chromium browser? [Y/n]', 'no'],
+      ['Proceed with installation? [y/N]', 'yes'],
+      ['Set up Telegram? [y/N]', 'yes'],
+      ['Choices: default', 'telegram-test'],
+      ['Enter the Telegram bot token.', fakeToken],
+      ['Enter the Telegram owner’s numeric user ID.', '123456789'],
+      ['Choose an agent (1. codex, 2. claude-sdk)', '1'],
+      ['Choices: default', 'codex-test'],
+    ]);
     assert.equal(result.status, 0, result.stderr);
     assert.ok(!result.stdout.includes(fakeToken));
     assert.match(result.stdout, /Verify the fixture agent/);
     assert.match(result.stdout, /Installation complete/);
-    assert.match(await f.calls(), /telegram getMe/);
-    assert.match(await f.calls(), /apt-get install -y bubblewrap/);
-    assert.doesNotMatch(await f.calls(), /chromium dependencies installed/);
-    assert.doesNotMatch(await f.calls(), /chromium shell installed/);
-    assert.match(await f.calls(), /sudo loginctl enable-linger fixture/);
-    const configPath = join(f.root, 'ws/tsugimori.json');
-    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const calls = await f.calls();
+    assert.match(calls, /apt-get install -y bubblewrap \(noninteractive\)/);
+    assert.ok(
+      calls.indexOf('apt-get install') < calls.indexOf('telegram getMe'),
+    );
+    assert.doesNotMatch(calls, /chromium .* installed|libnss3/);
+    assert.match(calls, /loginctl enable-linger fixture/);
+    const config = JSON.parse(
+      await readFile(join(f.root, 'ws/tsugimori.json'), 'utf8'),
+    );
     assert.equal(config.agents[0].kind, 'codex');
     assert.equal(config.platforms[0].kind, 'telegram');
     assert.equal(config.owner[config.platforms[0].id], '123456789');
     assert.equal(config.exec.kind, 'local-sandbox');
-    const telegramChecks = (await f.calls()).match(/telegram getMe/g)?.length;
-    const again = await f.terminal([]);
-    assert.equal(again.status, 0, again.stderr);
-    assert.match(again.stdout, /Installation complete/);
-    assert.equal(
-      (await f.calls()).match(/telegram getMe/g)?.length,
-      telegramChecks,
-    );
-    assert.equal(
-      (await f.calls()).match(/sudo loginctl enable-linger/g)?.length,
-      1,
-    );
-    assert.equal(
-      (await f.calls()).match(/chromium shell installed/g)?.length ?? 0,
-      0,
-    );
+    assert.equal(config.plugins, undefined);
   },
 );
 
 test(
-  'installer lists skipped terminal steps and honors no at the linger prompt',
+  'installer offers Chromium by default and declining the plan leaves the host alone',
   {
     skip: process.platform !== 'linux',
   },
   async (t) => {
     const f = await fixture(t);
     const result = await f.terminal([
-      ['Set up Telegram? [y/N]', 'no'],
-      ['Choose an agent (1. codex, 2. claude-sdk)', ''],
-      ['Keep the service running after logout', 'no'],
+      ['Set up the Chromium browser? [Y/n]', ''],
+      ['Proceed with installation? [y/N]', 'no'],
     ]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /Remaining steps/);
-    assert.match(result.stdout, /setup platform telegram --dir/);
-    assert.match(result.stdout, /setup agent codex --dir/);
-    assert.match(result.stdout, /sudo loginctl enable-linger fixture/);
+    assert.match(result.stdout, /Chromium browser: yes/);
+    assert.match(result.stdout, /Installation cancelled/);
+    assert.doesNotMatch(await f.calls(), /^curl|^sudo|^corepack|^node setup/m);
+    await assert.rejects(stat(f.root), { code: 'ENOENT' });
+  },
+);
+
+test(
+  'installer accepts defaults and skips terminal wizards when asked',
+  {
+    skip: process.platform !== 'linux',
+  },
+  async (t) => {
+    const f = await fixture(t, { bubblewrapMissing: true });
+    const result = await f.terminal([], {}, ['--yes', '--no-browser']);
+    assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(
-      await f.calls(),
-      /telegram getMe|sudo loginctl enable-linger/,
+      result.stdout,
+      /Proceed with installation|Set up Telegram\?|Set up the Chromium browser\?/,
     );
+    assert.match(result.stdout, /System packages installed: bubblewrap/);
+    assert.match(result.stdout, /setup platform telegram --dir/);
+  },
+);
+
+test(
+  'installer skips terminal onboarding while still installing packages and the service',
+  {
+    skip: process.platform !== 'linux',
+  },
+  async (t) => {
+    const f = await fixture(t, { bubblewrapMissing: true });
+    const result = await f.terminal(
+      [['Proceed with installation? [y/N]', 'yes']],
+      { TSUGIMORI_NO_ONBOARD: 'yes' },
+      ['--no-browser'],
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /Set up Telegram\?|Choose an agent/);
+    assert.match(result.stdout, /Setup wizards: skipped/);
+    assert.match(result.stdout, /System packages installed: bubblewrap/);
+    await stat(f.unit);
   },
 );
