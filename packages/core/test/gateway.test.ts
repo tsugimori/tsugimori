@@ -1,6 +1,7 @@
 import type { Config } from '@tsugimori/config';
 import type {
   AdminEvent,
+  AgentConnector,
   AgentRequest,
   ChoiceUpdate,
   ContextBlock,
@@ -4181,6 +4182,10 @@ async function sandboxFixture(
   capabilities: Partial<SandboxCapabilities> = {},
   locale: Config['locale'] = 'en',
   deniedHosts: readonly string[] = [],
+  review?: {
+    config?: NonNullable<Config['approvals']>['review'];
+    run: AgentConnector['run'];
+  },
 ) {
   const preparations: SandboxSpec[] = [];
   const runs: SandboxRun[] = [];
@@ -4190,7 +4195,12 @@ async function sandboxFixture(
   const reason = 'Download the requested file';
   const f = await fixture(
     t,
-    async function* (request) {
+    async function* (request, io) {
+      if (request.purpose === 'approval-review') {
+        assert.ok(review);
+        yield* review.run(request, io);
+        return;
+      }
       const prompt = request.context.at(-1)?.content;
       if (typeof prompt === 'string' && prompt.startsWith('Network request')) {
         const tool = request.tools.find(({ name }) => name === 'exec.request')!;
@@ -4261,7 +4271,9 @@ async function sandboxFixture(
     },
     true,
     {
+      approvals: review?.config && { review: review.config },
       locale,
+      reviewerModel: () => 'test-reviewer',
       plugins: [
         {
           name: 'fake-exec',
@@ -4371,6 +4383,181 @@ async function sandboxFixture(
     request,
   };
 }
+
+test('automatic sandbox approval authorizes one run and keeps the reviewer session separate', async (t) => {
+  const reviews: AgentRequest[] = [];
+  const f = await sandboxFixture(t, { remote: true }, 'en', [], {
+    config: { kinds: ['exec.request'] },
+    async *run(request, io) {
+      reviews.push(request);
+      assert.equal(
+        await io.requestApproval({
+          action: 'exec.request',
+          resource: { type: 'chat', ...chat },
+        }),
+        false,
+      );
+      yield { type: 'sessionId', sessionId: 'reviewer-session' };
+      yield {
+        type: 'text.final',
+        text: JSON.stringify({
+          verdict: 'approve',
+          reason: 'The run is scoped.',
+        }),
+      };
+    },
+  });
+
+  for (const id of ['first', 'second']) {
+    await f.request(id, 'example.com');
+    await f.gateway.idle();
+  }
+  assert.equal(reviews.length, 2);
+  for (const request of reviews) {
+    assert.equal(request.model, 'test-reviewer');
+    assert.equal(request.ephemeral, true);
+    assert.equal(request.resumeSessionId, undefined);
+    assert.equal(request.forkSessionId, undefined);
+    assert.equal(request.toolsDisabled, true);
+    assert.deepEqual(request.tools, []);
+    assert.deepEqual(request.sandbox?.writable, []);
+    const data = JSON.parse(request.context[1]!.content.split('\n')[1]!);
+    assert.deepEqual(data.args, {
+      argv: f.cmd,
+      domains: ['example.com'],
+      reason: f.reason,
+      timeoutMs: 1_234,
+    });
+    assert.equal(data.message, 'Network request example.com');
+    assert.deepEqual(data.chat, chat);
+    assert.match(data.description, /Requested domains: example\.com/);
+  }
+  assert.equal(
+    f.platform.sent.some(({ approval }) => approval),
+    false,
+  );
+  assert.deepEqual(f.store.listPendingApprovals(chat), []);
+  assert.equal(f.store.getSession(chat, 'test'), undefined);
+  assert.equal(f.runs.length, 2);
+  assert.deepEqual(
+    f.results,
+    Array.from({ length: 2 }, () => ({
+      exitCode: 0,
+      stdout: 'Fetched',
+      stderr: '',
+      review: { verdict: 'approve', reason: 'The run is scoped.' },
+    })),
+  );
+  const events = f.logs.filter(({ event }) => event === 'approval.review');
+  assert.equal(events.length, 2);
+  for (const event of events) {
+    assert.equal(event.kind, 'exec.request');
+    assert.equal(event.chatId, chat.chatId);
+    assert.equal(event.adapterId, chat.adapterId);
+    assert.equal(event.verdict, 'approve');
+    assert.equal(event.model, 'test-reviewer');
+    assert.ok(event.reason);
+    assert.ok(event.durationMs! >= 0);
+  }
+});
+
+for (const scenario of ['escalate', 'malformed', 'error', 'timeout'] as const) {
+  test(
+    `sandbox review ${scenario} falls back to the localized approval card`,
+    { timeout: 5_000 },
+    async (t) => {
+      const late = Promise.withResolvers<void>();
+      t.after(() => late.resolve());
+      const unknownSecret = 'private value from the triggering message';
+      const reasons = {
+        escalate: '這個指令需要確認。',
+        malformed: '自動審核的回覆格式無效。',
+        error: '無法完成自動審核。',
+        timeout: '自動審核已逾時。',
+      };
+      let reviewSignal: AbortSignal | undefined;
+      const f = await sandboxFixture(t, {}, 'zh-TW', [], {
+        config: {
+          kinds: ['exec.request'],
+          model: 'review-override',
+          timeoutMs: scenario === 'timeout' ? 20 : 30_000,
+        },
+        async *run({ signal }) {
+          reviewSignal = signal;
+          if (scenario === 'error') throw new Error(unknownSecret);
+          if (scenario === 'timeout') await late.promise;
+          yield {
+            type: 'text.final',
+            text:
+              scenario === 'malformed'
+                ? unknownSecret
+                : JSON.stringify({
+                    verdict: scenario === 'timeout' ? 'approve' : 'escalate',
+                    reason: reasons.escalate,
+                  }),
+          };
+        },
+      });
+      const card = await f.open('network');
+      assert.ok(card.text.includes('自動審核：' + reasons[scenario]));
+      assert.ok(card.text.endsWith(JSON.stringify(f.cmd)));
+      assert.equal(f.runs.length, 0);
+      if (scenario === 'timeout') {
+        assert.equal(reviewSignal?.aborted, true);
+        late.resolve();
+      }
+      await f.press(card, 'owner', scenario === 'escalate' ? 0 : 3);
+      await f.gateway.idle();
+      assert.equal(f.runs.length, scenario === 'escalate' ? 1 : 0);
+      assert.deepEqual((f.results[0] as { review: unknown }).review, {
+        verdict: 'escalate',
+        reason: reasons[scenario],
+      });
+      const events = f.logs.filter(({ event }) => event === 'approval.review');
+      assert.equal(events.length, 1);
+      assert.equal(events[0]?.model, 'review-override');
+      assert.equal(events[0]?.verdict, 'escalate');
+      assert.equal(JSON.stringify(events).includes(unknownSecret), false);
+    },
+  );
+}
+
+test(
+  'sandbox requests skip disabled review and review requests outside standing grants',
+  { timeout: 5_000 },
+  async (t) => {
+    for (const kinds of [undefined, [], ['exec.request']]) {
+      let reviews = 0;
+      const f = await sandboxFixture(t, {}, 'en', [], {
+        config: kinds && { kinds },
+        async *run() {
+          reviews++;
+          yield {
+            type: 'text.final',
+            text: '{"verdict":"escalate","reason":"Ask the owner."}',
+          };
+        },
+      });
+      const card = await f.open('grant');
+      await f.press(card, 'owner', 1);
+      await f.gateway.idle();
+      assert.equal(reviews, kinds?.length ?? 0);
+      const covered = 'api.example.com';
+      await f.request('covered', 'example.com');
+      await f.gateway.idle();
+      assert.equal(reviews, kinds?.length ?? 0);
+      assert.equal(f.runs.length, 2);
+      assert.equal(
+        f.platform.sent.filter(({ approval }) => approval).length,
+        1,
+      );
+      const next = await f.open('uncovered', undefined, covered);
+      await f.press(next, 'owner', 3);
+      await f.gateway.idle();
+      assert.equal(reviews, (kinds?.length ?? 0) * 2);
+    }
+  },
+);
 
 test(
   'sandbox requests show exact argv and are scoped to one run in the chat sandbox',

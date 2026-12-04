@@ -61,6 +61,30 @@ test('validates the startup notice setting', () => {
   );
 });
 
+test('validates approval review configuration and defaults to disabled', () => {
+  const review = (settings: unknown) =>
+    parseConfig(JSON.stringify({ approvals: { review: settings } })).approvals
+      ?.review;
+  assert.equal(parseConfig('{}').approvals, undefined);
+  assert.deepEqual(review({}), { kinds: [], timeoutMs: 30_000 });
+  const enabled = {
+    agent: 'claude:review',
+    kinds: ['exec.request'],
+    model: 'haiku',
+    timeoutMs: 1_000,
+  };
+  assert.deepEqual(review(enabled), enabled);
+  for (const invalid of [
+    { kinds: ['schedule.create'] },
+    { kinds: ['exec.request', 'exec.request'] },
+    { agent: '' },
+    { model: '' },
+    { timeoutMs: 0 },
+    { timeoutMs: 2_147_483_648 },
+  ])
+    assert.throws(() => review(invalid), /\/approvals\/review/);
+});
+
 test('preserves per-agent compaction thresholds and rejects invalid counts', () => {
   const agent = { id: 'fake', kind: 'fake', enabled: false };
   const compactAt = (value: unknown) =>

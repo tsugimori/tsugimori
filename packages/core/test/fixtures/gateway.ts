@@ -127,6 +127,7 @@ export async function fixture(
     agentKind?: string;
     agentOptions?: Config['agents'][number]['options'];
     agentSettings?(id: string): AgentConnector['settings'];
+    approvals?: Config['approvals'];
     beforeStart?(store: SqliteStore): void;
     compact?: AgentConnector['compact'];
     context?: Config['context'];
@@ -153,6 +154,7 @@ export async function fixture(
     };
     preview?: Config['preview'];
     reactions?: true | PlatformAdapter['setApprovalReaction'];
+    reviewerModel?: AgentConnector['reviewerModel'];
     setup?: SetupDependencies;
     stickers?: Config['stickers'];
     supportsSessionFork?: boolean;
@@ -200,6 +202,7 @@ export async function fixture(
           describeQuota: options.describeQuota,
           describeSession: options.describeSession,
           listModels: options.listModels,
+          reviewerModel: options.reviewerModel,
           run,
           supportsSessionFork: options.supportsSessionFork,
           settings: options.agentSettings?.(id),
@@ -257,6 +260,7 @@ export async function fixture(
   });
   const { context: contextSettings } = options;
   const {
+    approvals,
     locale,
     ingress,
     preview,
@@ -308,6 +312,7 @@ export async function fixture(
             ])
           : [],
         defaultAgent: 'test',
+        approvals,
         context: options.context ?? contextSettings,
         exec,
         ingress,

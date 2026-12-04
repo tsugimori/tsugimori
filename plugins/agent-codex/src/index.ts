@@ -185,7 +185,15 @@ export class CodexAgent implements AgentConnector {
     return this.#quota;
   }
 
-  async economyModel() {
+  economyModel() {
+    return this.#smallModel('image');
+  }
+
+  reviewerModel() {
+    return this.#smallModel('text');
+  }
+
+  async #smallModel(modality: 'image' | 'text') {
     if (!this.#server) return;
     const models = await this.#models(this.#server, true);
     const light = new Map<string, string>();
@@ -194,7 +202,7 @@ export class CodexAgent implements AgentConnector {
       if (
         hidden ||
         typeof value !== 'string' ||
-        (Array.isArray(inputModalities) && !inputModalities.includes('image'))
+        (Array.isArray(inputModalities) && !inputModalities.includes(modality))
       )
         continue;
       const tier = /(?:^|-)(nano|mini)(?:-|$)/.exec(value)?.[1];
@@ -638,13 +646,10 @@ export class CodexAgent implements AgentConnector {
     const summarize = request.purpose !== undefined;
     const scope = request.sandbox;
     const { support, windows } = await this.#inspection!;
-    const window = await this.#window(
-      server,
-      windows,
-      model,
-      workdir,
-      baseThreadId,
-    );
+    const window =
+      request.purpose === 'approval-review'
+        ? undefined
+        : await this.#window(server, windows, model, workdir, baseThreadId);
     signal.throwIfAborted();
     const compaction = codexCompactionConfig(
       support,
@@ -910,6 +915,7 @@ export class CodexAgent implements AgentConnector {
     const frames = new TurnFrames();
     const output = new TurnOutput(
       new Set(tools.map(({ name }) => toolWireName(name))),
+      request.purpose === 'approval-review',
     );
     const compactions = new TurnCompactions(
       this.#threadContexts.get(server)?.get(threadId)?.tokens,

@@ -102,6 +102,13 @@ const catalogs = {
     unknownUser: 'Unknown user',
     reference: 'Ref',
     reason: 'Reason',
+    review: {
+      label: 'Automatic reviewer',
+      failed: 'The automatic review could not be completed.',
+      invalid: 'The automatic reviewer returned an invalid response.',
+      timedOut: 'The automatic review timed out.',
+      unavailable: 'The automatic reviewer is unavailable.',
+    },
     reasons: {
       agent: 'The agent requested owner approval.',
       crossChat: 'This agent task reads one chat and delivers to another.',
@@ -186,6 +193,13 @@ const catalogs = {
     unknownUser: '未知使用者',
     reference: '識別碼',
     reason: '原因',
+    review: {
+      label: '自動審核',
+      failed: '無法完成自動審核。',
+      invalid: '自動審核的回覆格式無效。',
+      timedOut: '自動審核已逾時。',
+      unavailable: '目前無法使用自動審核。',
+    },
     reasons: {
       agent: '代理程式要求主人審核。',
       crossChat: '這項代理任務會讀取一個聊天室的內容，並傳送到另一個聊天室。',
@@ -244,15 +258,19 @@ export function sandboxApprovalPrompt(
   review: NonNullable<ReturnType<typeof sandboxReview>>,
   locale: Config['locale'],
   useButtons: boolean,
+  reviewReason?: string,
 ) {
   const m = systemMessages(locale).sandbox;
-  const separator = approvalMessages(locale).separator;
+  const { review: automaticReview, separator } = approvalMessages(locale);
   const argv = JSON.stringify(review.args.cmd);
   const prefix = [
     m.title,
     m.reason + separator + review.args.reason,
     m.domains + separator + review.args.domains.join(', '),
     m.newDomains + separator + review.newDomains.join(', '),
+    ...(reviewReason
+      ? [automaticReview.label + separator + withoutPings(reviewReason)]
+      : []),
     ...(useButtons ? [] : [m.reply]),
     m.argv + separator.trimEnd(),
     '',

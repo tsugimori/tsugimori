@@ -55,6 +55,7 @@ import { realpath } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
+import type { ApprovalReview } from './approval-review.ts';
 import type { QuotedAttachmentSources } from './attachments.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { HookRunner, Logger } from './hooks.ts';
@@ -84,6 +85,7 @@ import {
   approvalPrompt,
   sandboxApprovalPrompt,
 } from './approval-messages.ts';
+import { reviewApproval } from './approval-review.ts';
 import {
   attachmentTool,
   rememberQuotedAttachments,
@@ -3111,6 +3113,7 @@ export class Tasks {
           work,
           request,
           caller ? AbortSignal.any([toolSignal, caller]) : toolSignal,
+          { agent, workdir: assembled.workdir },
           continuation,
           (approvalId) => {
             attempt.blocked = true;
@@ -3414,15 +3417,20 @@ export class Tasks {
     work: Work,
     request: ApprovalRequest,
     signal: AbortSignal,
+    { agent, workdir }: { agent: AgentConnector; workdir: string },
     continuation?: ApprovalContinuation,
     onPending?: (approvalId: string) => void,
   ) {
-    const { auth, workspace, rulesGrant } = this.#deps;
+    const { auth, log, runtime, workspace, rulesGrant } = this.#deps;
     const requester = work.input.message.userId;
     const sandbox = request.action === sandboxRequestAction;
     const backend = sandbox ? this.#deps.backend() : undefined;
+    let review: ApprovalReview | undefined;
     const denied = () => ({
-      result: sandboxDeniedResult(this.#deps.runtime.config.locale),
+      result: {
+        ...sandboxDeniedResult(runtime.config.locale),
+        ...(review && { review }),
+      },
     });
     let sandboxApprovalCurrent: (() => boolean) | undefined;
     if (sandbox) {
@@ -3433,9 +3441,9 @@ export class Tasks {
         return false;
       if (backend?.capabilities().network !== 'proxy') return denied();
       const { args } = continuation;
-      const reviewedArgs = structuredClone(args);
+      const reviewedArgs = structuredClone(args) as SandboxRequest;
       const capabilities = structuredClone(backend.capabilities());
-      const domains = sandboxDomains((reviewedArgs as SandboxRequest).domains);
+      const domains = sandboxDomains(reviewedArgs.domains);
       const newDomains = this.#deps.sandboxEgress.uncovered(work.chat, domains);
       const current = () =>
         this.#deps.backend() === backend &&
@@ -3447,12 +3455,57 @@ export class Tasks {
             current() &&
             !this.#deps.sandboxEgress.uncovered(work.chat, domains).length,
         };
+      const sandboxRequest = {
+        backendId: backend.id,
+        capabilities,
+        newDomains,
+      };
       continuation = {
         ...continuation,
         args: reviewedArgs,
-        sandbox: { backendId: backend.id, capabilities, newDomains },
+        sandbox: sandboxRequest,
       };
       sandboxApprovalCurrent = current;
+      const owner = auth.owner(work.chat.adapterId);
+      const { locale, approvals } = runtime.config;
+      const config = approvals?.review;
+      if (owner && config?.kinds?.includes(sandboxRequestAction)) {
+        const { cmd, ...args } = reviewedArgs;
+        const { text: description } = sandboxApprovalPrompt(
+          { ...sandboxRequest, args: reviewedArgs },
+          locale,
+          true,
+        );
+        const redact = this.#deps.toolDetails.redactor();
+        const redactTask = this.#registeredRedactor(work);
+        review = await reviewApproval(
+          {
+            args: { argv: cmd, ...args },
+            chat: work.chat,
+            description,
+            kind: request.action,
+            message: work.input.scheduled ? undefined : work.input.message.text,
+          },
+          {
+            agent,
+            config,
+            getAgent: (id) => runtime.getAgent(id)?.agent,
+            locale,
+            log,
+            redact: (text) => redact(redactTask(text)),
+            sandbox: this.#deps.scope(workdir),
+            signal,
+          },
+        );
+        this.#checkTaskAuthority(work);
+        signal.throwIfAborted();
+        const reviewCurrent = () =>
+          auth.owner(work.chat.adapterId) === owner &&
+          isDeepStrictEqual(runtime.config.approvals?.review, config) &&
+          current();
+        if (review.verdict === 'approve' && reviewCurrent())
+          return { current: reviewCurrent, review };
+      }
     }
     const rules = request.action === rulesWriteAction;
     if (request.action === workspaceEditAction) {
@@ -3492,6 +3545,7 @@ export class Tasks {
       continuation,
       undefined,
       onPending,
+      review,
     );
     if (!approval) return sandbox ? denied() : false;
     if ('approvedBy' in approval)
@@ -3505,7 +3559,7 @@ export class Tasks {
         throw new ToolFailure(
           systemMessages(this.#deps.runtime.config.locale).sandbox.grantFailed,
         );
-      return { current: sandboxApprovalCurrent };
+      return { current: sandboxApprovalCurrent, review };
     }
     if (result === 'pending') {
       const messages = approvalMessages(this.#deps.runtime.config.locale);
@@ -3600,6 +3654,7 @@ export class Tasks {
     continuation?: ApprovalContinuation,
     schedule?: ScheduleApprovalRequest,
     onPending?: (approvalId: string) => void,
+    automaticReview?: ApprovalReview,
   ): Promise<
     | { approvedBy: string }
     | { decision: Promise<ApprovalAnswer | undefined> }
@@ -3698,7 +3753,14 @@ export class Tasks {
             buttons.length <=
               (adapter.capabilities.maxInlineButtons ?? Infinity));
         const { text, pre, entities } = review
-          ? sandboxApprovalPrompt(review, locale, useButtons)
+          ? sandboxApprovalPrompt(
+              review,
+              locale,
+              useButtons,
+              automaticReview?.verdict === 'escalate'
+                ? automaticReview.reason
+                : undefined,
+            )
           : approvalPrompt({
               chat,
               locale,

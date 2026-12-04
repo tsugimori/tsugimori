@@ -212,9 +212,14 @@ export class TurnOutput {
   #final: string | undefined;
 
   readonly #frameworkTools: ReadonlySet<string>;
+  readonly #verbatimFinal: boolean;
 
-  constructor(frameworkTools: ReadonlySet<string> = new Set()) {
+  constructor(
+    frameworkTools: ReadonlySet<string> = new Set(),
+    verbatimFinal = false,
+  ) {
     this.#frameworkTools = frameworkTools;
+    this.#verbatimFinal = verbatimFinal;
   }
 
   get hasFinalMessage() {
@@ -406,7 +411,10 @@ export class TurnOutput {
       (phase === 'final_answer' || phase == null) &&
       typeof text === 'string'
     ) {
-      this.#final = finalAgentText(text, this.#final);
+      if (this.#verbatimFinal)
+        this.#final =
+          this.#final === undefined ? text : this.#final + '\n' + text;
+      else this.#final = finalAgentText(text, this.#final);
     }
   }
 

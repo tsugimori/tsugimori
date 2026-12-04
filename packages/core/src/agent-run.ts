@@ -26,6 +26,7 @@ import {
 import { Ajv } from 'ajv';
 import { createHash } from 'node:crypto';
 
+import type { ApprovalReview } from './approval-review.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { TaskRecorder } from './task-recorder.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
@@ -635,7 +636,7 @@ export function protectTools(
       | { approvedBy: string }
       | { pending: true; summary: string }
       | { result: unknown }
-      | { current: () => boolean }
+      | { current: () => boolean; review?: ApprovalReview }
     >;
     task: ToolContext;
     toolDetails?: ToolDetails;
@@ -691,6 +692,7 @@ export function protectTools(
           const permission = tool.permission;
           const preflight = permission?.preflight?.(args, task);
           let authorizedTask = task;
+          let review: ApprovalReview | undefined;
           if (preflight) {
             result = preflight.result;
           } else if (permission) {
@@ -725,12 +727,13 @@ export function protectTools(
                       resource,
                     },
                   };
-                else if ('current' in approval)
+                else if ('current' in approval) {
                   authorizedTask = {
                     ...task,
                     approvalCurrent: approval.current,
                   };
-                else result = approval.result;
+                  review = approval.review;
+                } else result = approval.result;
               }
             }
           }
@@ -743,6 +746,7 @@ export function protectTools(
                 : authorizedTask;
             onInvoke?.(tool);
             result = await tool.run(args, invocation);
+            if (review) result = { ...(result as object), review };
           }
           status = isPendingApproval(result) ? 'pending-approval' : 'ok';
         } catch (error) {

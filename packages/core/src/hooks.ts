@@ -26,6 +26,7 @@ export type Logger = (entry: {
   chatId?: string;
   check?: string;
   code?: number | null;
+  durationMs?: number;
   endpoint?: string;
   error?: string;
   event: string;
@@ -34,6 +35,7 @@ export type Logger = (entry: {
   match?: string;
   method?: string;
   migratedToChatId?: string;
+  model?: string | null;
   nextDelayMs?: number | null;
   original?: boolean;
   outcome?: string;
@@ -52,6 +54,7 @@ export type Logger = (entry: {
   taskId?: string;
   tasks?: number;
   userId?: string;
+  verdict?: 'approve' | 'escalate';
 }) => void;
 
 export const logToStderr: Logger = (entry) =>

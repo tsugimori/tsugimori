@@ -999,7 +999,7 @@ export interface AgentRequest {
   forkSessionId?: string;
   images?: readonly AgentImage[];
   model: string;
-  purpose?: 'memory' | 'summary' | 'sticker-index';
+  purpose?: 'approval-review' | 'memory' | 'summary' | 'sticker-index';
   resumeSessionId?: string;
   sandbox?: SandboxSpec;
   serviceTier?: string;
@@ -1270,6 +1270,8 @@ export interface AgentConnector {
   /** Return model IDs from a local catalog or an already-connected provider. */
   listModels?(): readonly string[] | Promise<readonly string[]>;
   loop: 'framework' | 'external';
+  /** Default model for one-shot approval reviews, when available. */
+  reviewerModel?(): string | undefined | Promise<string | undefined>;
   run(request: AgentRequest, io: AgentIO): AsyncIterable<AgentEvent>;
   settings?: AgentSettings;
   start?(): Promise<void>;

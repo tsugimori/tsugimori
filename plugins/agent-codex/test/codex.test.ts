@@ -118,6 +118,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           { id: 'alternate', supportedReasoningEfforts: [{ reasoningEffort: 'minimal' }] },
           { model: 'hidden-model', hidden: true, supportedReasoningEfforts: [], inputModalities: ['text'] },
           { model: 'uncataloged-efforts', hidden: true },
+          { model: 'fake-hidden-nano', hidden: true, inputModalities: ['text'] },
+          { model: 'fake-image-nano', inputModalities: ['image'] },
+          { model: 'fake-review-mini', inputModalities: ['text'] },
         ] }
       : {
           data: [{
@@ -725,6 +728,10 @@ test('Codex removes silent output segments and retains the first reason', () => 
       type: 'agentMessage',
     }));
     assert.equal(output.final({ items }), expected);
+    assert.equal(
+      new TurnOutput(new Set(), true).final({ items }),
+      messages.join('\n'),
+    );
   }
 });
 
@@ -1082,7 +1089,14 @@ test(
     assert.deepEqual(await agent.listModels(), []);
     assert.equal(await agent.thinkingLevels(), undefined);
     await agent.start();
-    assert.deepEqual(await agent.listModels(), ['fake-model', 'alternate']);
+    assert.deepEqual(await agent.listModels(), [
+      'fake-model',
+      'alternate',
+      'fake-image-nano',
+      'fake-review-mini',
+    ]);
+    assert.equal(await agent.reviewerModel(), 'fake-review-mini');
+    assert.equal(await agent.economyModel(), 'fake-image-nano');
     const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
     for (const model of [undefined, 'default', 'fake-model', 'fake-model-id'])
       assert.deepEqual(await agent.thinkingLevels(model), levels);

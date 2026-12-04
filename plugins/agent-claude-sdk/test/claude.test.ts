@@ -540,8 +540,16 @@ test('Claude caches only plan quota windows and merges sparse updates independen
 
 test('Claude reports configured defaults and tracks SDK init metadata per session', async () => {
   let sessionId = 'first';
+  const invalidReview = 'NO_REPLY\n\n{"verdict":"approve","reason":"Safe."}';
   const deps = {
-    async *query() {
+    async *query({ options }: Parameters<ClaudeQuery>[0]) {
+      if (sessionId === 'review') {
+        assert.equal(options?.model, 'haiku');
+        assert.equal(options?.maxTurns, 1);
+        assert.equal(options?.persistSession, false);
+        assert.equal(options?.resume, undefined);
+        assert.deepEqual(options?.tools, []);
+      }
       yield frame({
         type: 'system',
         subtype: 'init',
@@ -549,7 +557,11 @@ test('Claude reports configured defaults and tracks SDK init metadata per sessio
         model: 'claude-sonnet-4-6',
         effort: 'medium',
       });
-      yield { ...success, session_id: sessionId };
+      yield {
+        ...success,
+        session_id: sessionId,
+        ...(sessionId === 'review' && { result: invalidReview }),
+      };
     },
   };
   const input = { ...request(tmpdir()), model: 'default', thinking: undefined };
@@ -569,6 +581,25 @@ test('Claude reports configured defaults and tracks SDK init metadata per sessio
   assert.deepEqual(agent.describeDefaults(), observed);
   assert.equal(agent.describeSession('summary'), undefined);
 
+  sessionId = 'review';
+  const review = await collect(
+    agent.run(
+      {
+        ...input,
+        ephemeral: true,
+        model: agent.reviewerModel(),
+        purpose: 'approval-review',
+      },
+      io,
+    ),
+  );
+  assert.deepEqual(
+    review.filter(({ type }) => type === 'text.final'),
+    [{ type: 'text.final', text: invalidReview }],
+  );
+  assert.equal(agent.describeSession('review'), undefined);
+
+  sessionId = 'summary';
   const configured = { model: 'claude-opus-4-8', effort: 'high' };
   const pinned = turnAgent(deps, 'claude', null, configured);
   assert.deepEqual(pinned.describeDefaults(), configured);

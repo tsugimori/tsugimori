@@ -41,10 +41,18 @@ export interface WebMediaConfig {
   timeoutMs?: number;
 }
 
+export interface ApprovalReviewConfig {
+  agent?: string;
+  kinds?: string[];
+  model?: string;
+  timeoutMs?: number;
+}
+
 export interface Config {
   $schema?: string;
   agents: AgentInstanceConfig[];
   agentWeb?: Partial<AgentWebPolicy>;
+  approvals?: { review?: ApprovalReviewConfig };
   context: {
     recentMessages: number;
     summary?: {

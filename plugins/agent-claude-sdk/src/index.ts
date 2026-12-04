@@ -301,6 +301,10 @@ export class ClaudeAgent implements AgentConnector {
     return 'haiku';
   }
 
+  reviewerModel() {
+    return this.economyModel();
+  }
+
   async listModels(): Promise<readonly string[]> {
     const pending = this.#refreshModels();
     const cached = this.#models;
@@ -603,7 +607,8 @@ export class ClaudeAgent implements AgentConnector {
         ...(registered && { mcpServers: registered.mcpServers }),
         abortController,
         cwd: workdir,
-        maxTurns: command ? 1 : undefined,
+        maxTurns:
+          command || request.purpose === 'approval-review' ? 1 : undefined,
         persistSession:
           request.ephemeral || request.purpose ? false : undefined,
         resume: request.resumeSessionId,
@@ -1026,7 +1031,10 @@ export class ClaudeAgent implements AgentConnector {
       inputTokens: contextTokens(result.usage, false),
       outputTokens: result.usage.output_tokens ?? undefined,
     };
-    const text = turn.final(result.result);
+    const text =
+      request.purpose === 'approval-review'
+        ? result.result
+        : turn.final(result.result);
     if (text) yield { type: 'text.final', text };
   }
 }

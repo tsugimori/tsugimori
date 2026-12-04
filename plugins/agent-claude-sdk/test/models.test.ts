@@ -69,6 +69,7 @@ test('Claude reads model values in SDK order using an empty streaming prompt', a
   assert.equal(close.mock.callCount(), 1);
   assert.equal(query.mock.callCount(), 1);
   assert.equal(agent.economyModel(), 'haiku');
+  assert.equal(agent.reviewerModel(), 'haiku');
 });
 
 test('Claude warms the model cache once at startup and refreshes it in the background', async (t) => {

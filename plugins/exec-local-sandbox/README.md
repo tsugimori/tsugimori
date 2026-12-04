@@ -43,3 +43,33 @@ The owner can use `/sandbox` to see pending requests and standing domains for th
 The backend creates `.config/` in the chat workdir and mounts the directory read-only at `/workspace/.config`. It contains the chat's `agents.json` and `permissions.json` when configured. Files replaced by an editor on the host remain read-only in running sandboxes. The writable mount covers only the chat workdir.
 
 Place shared reference files in `references/` next to the workspace's `AGENTS.md` and list them there. Every chat can use `exec.run` to read the files at `/references`. The mount is read-only and subject to `denyRead`.
+
+## Automatic approval review
+
+Automatic review is off by default. To enable it for sandbox network runs, a workspace owner can add this setting to `tsugimori.json`. The setting applies across chats.
+
+```json
+{
+  "approvals": {
+    "review": {
+      "kinds": ["exec.request"]
+    }
+  }
+}
+```
+
+The gateway checks standing domain grants first. For an uncovered request, it sends the command, requested domains, stated reason, chat identifiers, and triggering message text to a separate tool-free model run. Approval applies to that request only. If the reviewer escalates, fails, or times out, the usual approval card shows the reason in the workspace locale. The agent receives the review verdict and reason with the tool result.
+
+- `approvals.review.agent` selects a configured agent ID for the reviewer. By default the gateway uses the chat's provider.
+- `approvals.review.model` overrides the reviewer model. Codex defaults to a small text model from its catalog, and Claude Agent SDK defaults to Haiku.
+- `approvals.review.timeoutMs` sets the deadline in milliseconds. It defaults to 30,000.
+
+### 自動審核
+
+自動審核預設關閉。工作區擁有者可在 `tsugimori.json` 中設定 `approvals.review.kinds` 為 `["exec.request"]`，為所有聊天室的沙箱網路請求啟用。已有常設網域授權的請求會直接執行。其餘請求的指令、網域、申請原因、聊天室識別資料及觸發訊息會交由獨立且無工具的模型審核。
+
+自動同意只適用於當次請求。需要人工確認、審核失敗或逾時時，系統會顯示原本的核准卡片，並以工作區語言附上審核原因。工具結果也會提供審核判定和原因。
+
+- `approvals.review.agent` 可指定已設定的代理程式 ID。預設使用聊天室的供應商。
+- `approvals.review.model` 可指定審核模型。Codex 預設使用模型目錄中的小型文字模型，Claude Agent SDK 預設使用 Haiku。
+- `approvals.review.timeoutMs` 是審核期限，單位為毫秒，預設為 30,000。
