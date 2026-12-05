@@ -311,12 +311,21 @@ test(
     assert.ok(events.every(({ event }) => event !== 'card'));
     assert.equal(f.contents(f.backup), 'before');
     await f.flag('latest', to);
+    const lines: string[] = [];
+    t.mock.method(console, 'log', (line: string) => lines.push(line));
     const next = f.launch();
     const result = await f.until((events) =>
       events.find(({ event }) => event === 'report'),
     );
     assert.deepEqual(result.body?.report, { kind: 'updated', sha: to });
     assert.equal(result.body?.approvalId, 'card');
+    assert.ok(
+      lines
+        .map((line) => JSON.parse(line) as { event: string; to?: string })
+        .some(
+          ({ event, to: sha }) => event === 'update.switched' && sha === to,
+        ),
+    );
     assert.equal(await next.stop(), 0);
   },
 );

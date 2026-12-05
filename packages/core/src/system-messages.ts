@@ -39,7 +39,7 @@ const messages = {
         'The new version is built and checked in the background. If you approve, the switch waits until the gateway is idle, then the gateway restarts for a few seconds. If health checks fail, the gateway automatically restores the database and switches back.',
       compare: (url: string) => `Compare on GitHub: ${url}`,
       reply: 'Reply yes to approve or no to deny.',
-      upToDate: 'Already up to date.',
+      upToDate: (sha: string) => `Already up to date (${sha}).`,
       previouslyFailed: (sha: string) =>
         `Update ${sha} previously failed and is skipped.`,
       awaitingApproval: (sha: string) =>
@@ -492,7 +492,7 @@ const messages = {
         '新版本會在背景建置並執行檢查。核准後，系統會等 gateway 閒置才切換版本，gateway 會重新啟動，約需幾秒鐘。若健康檢查沒通過，系統會自動還原資料庫並切回原版本。',
       compare: (url: string) => `在 GitHub 上比較版本：${url}`,
       reply: '回覆 yes 同意，no 拒絕。',
-      upToDate: '已是最新版本。',
+      upToDate: (sha: string) => `已是最新版本（${sha}）。`,
       previouslyFailed: (sha: string) => `更新 ${sha} 曾失敗，已略過。`,
       awaitingApproval: (sha: string) => `${sha} 正在等待擁有者核准。`,
       checkInProgress: '已經在檢查更新了。',
@@ -933,7 +933,7 @@ export function updateReportText(
     automatic ? `${text}\n${m.markedFailed(automatic.to.slice(0, 7))}` : text;
   switch (report.kind) {
     case 'up_to_date':
-      return m.upToDate;
+      return m.upToDate(report.sha.slice(0, 7));
     case 'previously_failed':
       return m.previouslyFailed(report.sha.slice(0, 7));
     case 'awaiting_approval':

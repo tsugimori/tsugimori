@@ -857,17 +857,18 @@ export class Gateway {
               {
                 name: 'system.check_update',
                 description:
-                  'Check the configured branch for a framework update. The gateway reports the result and sends any deployment approval to the owner.',
+                  'Check the configured branch for a framework update and return the running revision. The gateway reports the result and sends any deployment approval to the owner.',
                 schema: {
                   type: 'object',
                   properties: {},
                   additionalProperties: false,
                 },
-                run: async (_args, { taskId }) => {
-                  return updates.connection.request('check', {
+                run: async (_args, { taskId }) => ({
+                  ...(await updates.connection.request('check', {
                     requesterTask: taskId,
-                  });
-                },
+                  })),
+                  running: updates.connection.hello.sha.slice(0, 7),
+                }),
               } satisfies import('@tsugimori/plugin-sdk').ToolDefinition,
             ]
           : []),

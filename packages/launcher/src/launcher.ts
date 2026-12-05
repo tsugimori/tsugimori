@@ -172,6 +172,11 @@ export class Launcher {
         this.#exit.resolve(75);
         return;
       }
+      this.#log('update.switched', {
+        from: state.fromSha,
+        to: state.toSha,
+        slot: this.#slot,
+      });
       await this.#finish(state.from, state.approvalId, {
         kind: 'updated',
         sha: state.toSha,
@@ -402,7 +407,7 @@ export class Launcher {
     const to = await this.#releases.latest();
     if (from === to) {
       this.#log('update.check', { from, to, result: 'up to date' });
-      await this.#report({ kind: 'up_to_date' }, requesterTask);
+      await this.#report({ kind: 'up_to_date', sha: from }, requesterTask);
     } else if (await this.#failed(to)) {
       this.#log('update.check', { from, to, result: 'previously failed' });
       await this.#report({ kind: 'previously_failed', sha: to }, requesterTask);
