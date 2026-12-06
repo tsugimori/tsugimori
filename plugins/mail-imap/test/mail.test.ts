@@ -25,7 +25,7 @@ import { test } from 'node:test';
 
 import type { ImapSession, MailSettings } from '../src/client.ts';
 
-import mailImap from '../src/index.ts';
+import mailImap, { deniedMessage } from '../src/index.ts';
 
 const password = 'abcdefghijklmnop';
 
@@ -323,6 +323,8 @@ async function fixture(
   const tools = async () =>
     (await plugin.createTools!({
       hasService: () => false,
+      isOwner: ({ adapterId, userId }: { adapterId: string; userId: string }) =>
+        adapterId === 'test' && userId === 'owner',
       options: {
         host: 'imap.gmail.com',
         port: 993,
@@ -337,10 +339,13 @@ async function fixture(
   return { credentials, logs, plugin, server, tools, workspace };
 }
 
-function ctx(signal = new AbortController().signal): ToolContext {
+function ctx(
+  signal = new AbortController().signal,
+  userId = 'owner',
+): ToolContext {
   return {
     chat: { adapterId: 'test', chatId: 'chat' },
-    principal: { adapterId: 'test', userId: 'owner' },
+    principal: { adapterId: 'test', userId },
     signal,
     taskId: 'task',
   } as unknown as ToolContext;
@@ -417,7 +422,7 @@ test('mail.search runs several queries in one call over one connection', async (
   assert.equal(content(first.from), 'Shop <no-reply@shop.example>');
   assert.match(
     content(first.snippet),
-    /^Hi! Your verification code is 482913\./,
+    /^Hi! Your verification code is \[code\]\./,
   );
   assert.doesNotMatch(content(first.snippet), /steal|font/);
   assert.deepEqual(
@@ -799,7 +804,7 @@ test('a stub plain part loses to the HTML part for text, snippet, and codes', as
   )) as SearchOutput;
   assert.match(
     content(search.results[0]?.messages?.[0]?.snippet),
-    /^Enter code 604218/,
+    /^Enter code \[code\] to finish/,
   );
 });
 
@@ -1035,5 +1040,70 @@ test('setup reports timeouts and unreachable servers with the cause attached', a
       assert.equal(error.cause, refused);
       return true;
     },
+  );
+});
+
+test('only the owner may call the tools; others get a permission error before any IMAP access', async (t) => {
+  const f = await ready(t);
+  for (const userId of ['member', 'helper-bot']) {
+    for (const [tool, args] of [
+      [f.search, { queries: [{ unread: true }] }],
+      [f.read, { messages: [{ uid: 11 }] }],
+    ] as const)
+      await assert.rejects(tool.run(args, ctx(undefined, userId)), (error) => {
+        assert.ok(error instanceof ToolFailure);
+        assert.equal(error.message, deniedMessage(tool.name));
+        return true;
+      });
+  }
+  assert.deepEqual(f.server.calls, []);
+  assert.deepEqual(
+    f.logs.map(([step, reason]) => [step, reason.split(': ')[0]]),
+    [
+      ['mail.search.denied', 'principal test/member'],
+      ['mail.read.denied', 'principal test/member'],
+      ['mail.search.denied', 'principal test/helper-bot'],
+      ['mail.read.denied', 'principal test/helper-bot'],
+    ],
+  );
+  assert.match(
+    f.logs[0]![1],
+    /Error: Permission denied: mail\.search .*\n\s+at /s,
+  );
+  // The owner is allowed with the same tools.
+  await f.search.run({ queries: [{ unread: true }] }, ctx());
+  for (const tool of [f.search, f.read]) {
+    assert.equal(tool.webReader, true);
+    assert.equal(tool.incognito, false);
+    assert.equal(tool.permission, undefined);
+    assert.match(tool.description, /Owner only/);
+  }
+});
+
+test('search snippets hide codes and long numbers; mail.read keeps them', async (t) => {
+  const f = await ready(t);
+  f.server.data.INBOX!.push(
+    textMessage(
+      30,
+      '2026-12-06T12:00:00Z',
+      { subject: 'Login', to: [{ address: 'bot+x@gmail.com' }] },
+      'Use code K7Q-2PX or 123 456. Order 98765432 ships soon.',
+    ),
+  );
+  const search = (await f.search.run(
+    { queries: [{ to: 'bot+x@gmail.com' }] },
+    ctx(),
+  )) as SearchOutput;
+  assert.equal(
+    content(search.results[0]?.messages?.[0]?.snippet),
+    'Use code [code] or [code]. Order [code] ships soon.',
+  );
+  const read = (await f.read.run(
+    { messages: [{ uid: 30 }] },
+    ctx(),
+  )) as ReadOutput;
+  assert.match(
+    content(read.messages[0]?.text),
+    /K7Q-2PX or 123 456\. Order 98765432/,
   );
 });

@@ -7,6 +7,7 @@ import {
   extractLinks,
   htmlToText,
   mailBody,
+  redactSnippet,
   truncate,
 } from '../src/text.ts';
 
@@ -121,4 +122,14 @@ test('mailBody prefers HTML over a stub plain part and keeps a useful plain part
       .text,
     'Your code is 771204',
   );
+});
+
+test('redactSnippet hides codes and numbers of four or more digits', () => {
+  assert.equal(
+    redactSnippet(
+      'Your verification code is 482913. Call 0912-345-678 by 3 pm.',
+    ),
+    'Your verification code is [code]. Call [number] by 3 pm.',
+  );
+  assert.equal(redactSnippet('Room 12, floor 3'), 'Room 12, floor 3');
 });

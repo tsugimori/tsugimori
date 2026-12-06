@@ -222,3 +222,15 @@ export function mailBody(
     links: extractLinks(html, [plainBody, htmlBody].join('\n')),
   };
 }
+
+/**
+ * Hide likely codes and numbers of four or more digits in a search snippet,
+ * so a summary never carries a usable code. mail.read returns the full text.
+ */
+export function redactSnippet(text: string) {
+  let result = text;
+  for (const code of extractCodes(text))
+    result = result.replaceAll(code, '[code]');
+  // Four or more digits, also in groups such as 123 456 or 123-456.
+  return result.replace(/\d(?:[ -]?\d){3,}/g, '[number]');
+}

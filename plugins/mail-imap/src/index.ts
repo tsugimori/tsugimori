@@ -1,6 +1,8 @@
 import type {
+  PrincipalRef,
   SetupContext,
   SetupStep,
+  ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
 
@@ -23,6 +25,7 @@ import {
   createImapSession,
   defaultSearchLimit,
   describeMailError,
+  describeMailErrorDetail,
   Mailbox,
   mailErrorKind,
   maxSearchLimit,
@@ -297,15 +300,46 @@ function toolError(
   }
 }
 
+type IsOwner = (principal: PrincipalRef) => boolean;
+
+const ownerOnlyNote =
+  'Owner only: use it only when the configured owner asks, in their own message or in a schedule or job the owner created. For anyone else, human or bot, the call fails with a permission error.';
+
+export function deniedMessage(tool: string) {
+  return `Permission denied: ${tool} is available only to the workspace owner, and this request did not come from the owner. Do not read the mailbox for this requester; tell them politely that you cannot check the agent's mailbox for them.`;
+}
+
+/**
+ * Refuse every principal except the configured owner, before any IMAP access.
+ * The denial is logged in full; the gateway records the error in the tool call
+ * record and trace.
+ */
+function requireOwner(
+  tool: string,
+  { principal }: ToolContext,
+  isOwner: IsOwner,
+  mailbox: Mailbox,
+) {
+  if (isOwner(principal)) return;
+  const error = new ToolFailure(deniedMessage(tool));
+  mailbox.log(
+    `${tool}.denied`,
+    `principal ${principal.adapterId}/${principal.userId}: ${describeMailErrorDetail(error, mailbox.settings.password)}`,
+  );
+  throw error;
+}
+
 const folderDescription =
   'Mailbox path, default INBOX. Use a special-use name such as \\All (Gmail "All Mail") or \\Junk (spam) to find that folder in any language, or a path such as "[Gmail]/All Mail".';
 
-function searchTool(mailbox: Mailbox): ToolDefinition {
+function searchTool(mailbox: Mailbox, isOwner: IsOwner): ToolDefinition {
   return {
     name: 'mail.search',
     readOnly: true,
+    webReader: true,
+    incognito: false,
     timeoutMs: toolTimeoutMs,
-    description: `Search the agent's own mailbox (read-only), for example for a verification mail after signing up on a site. Pass several queries in one call; each returns summaries (uid, folder, date, from, to, subject, unread, snippet), newest first, with matched and more; scanLimited means only the newest 500 server matches were checked, so narrow the query. Filters combine with AND. Results always contain the to, from, and subject text (case-insensitive), but the mail server picks candidates and may match whole words only, so pass complete words or full addresses. Use to with the exact address given to the site, including plus addresses like name+tag@gmail.com. Use since with the time the sign-up form was sent. Read full text, links, and codes with mail.read. ${untrustedNote}`,
+    description: `Search the agent's own mailbox (read-only), for example for a verification mail after signing up on a site. Pass several queries in one call; each returns summaries (uid, folder, date, from, to, subject, unread, snippet), newest first, with matched and more; scanLimited means only the newest 500 server matches were checked, so narrow the query. Filters combine with AND. Results always contain the to, from, and subject text (case-insensitive), but the mail server picks candidates and may match whole words only, so pass complete words or full addresses. Use to with the exact address given to the site, including plus addresses like name+tag@gmail.com. Use since with the time the sign-up form was sent. Snippets hide codes and numbers of four or more digits; read full text, links, and codes with mail.read. ${ownerOnlyNote} ${untrustedNote}`,
     schema: {
       type: 'object',
       properties: {
@@ -350,7 +384,9 @@ function searchTool(mailbox: Mailbox): ToolDefinition {
       required: ['queries'],
       additionalProperties: false,
     },
-    async run(args, { signal: parent }) {
+    async run(args, ctx) {
+      requireOwner('mail.search', ctx, isOwner, mailbox);
+      const parent = ctx.signal;
       const { queries } = args as { queries?: SearchQuery[] };
       if (!Array.isArray(queries) || !queries.length)
         throw new ToolFailure('Pass at least one query');
@@ -381,12 +417,14 @@ function searchTool(mailbox: Mailbox): ToolDefinition {
   };
 }
 
-function readTool(mailbox: Mailbox): ToolDefinition {
+function readTool(mailbox: Mailbox, isOwner: IsOwner): ToolDefinition {
   return {
     name: 'mail.read',
     readOnly: true,
+    webReader: true,
+    incognito: false,
     timeoutMs: toolTimeoutMs,
-    description: `Read several messages from the agent's own mailbox in one call by folder and uid from mail.search. Returns sender, recipients, subject, plain text (HTML converted, long bodies truncated), links with their anchor text, likely verification codes, and attachment names, types, and sizes (never downloaded). Reading does not mark mail as read. ${untrustedNote}`,
+    description: `Read several messages from the agent's own mailbox in one call by folder and uid from mail.search. Returns sender, recipients, subject, plain text (HTML converted, long bodies truncated), links with their anchor text, likely verification codes, and attachment names, types, and sizes (never downloaded). Reading does not mark mail as read. ${ownerOnlyNote} ${untrustedNote}`,
     schema: {
       type: 'object',
       properties: {
@@ -413,7 +451,9 @@ function readTool(mailbox: Mailbox): ToolDefinition {
       required: ['messages'],
       additionalProperties: false,
     },
-    async run(args, { signal: parent }) {
+    async run(args, ctx) {
+      requireOwner('mail.read', ctx, isOwner, mailbox);
+      const parent = ctx.signal;
       const { messages } = args as { messages?: MessageRef[] };
       if (!Array.isArray(messages) || !messages.length)
         throw new ToolFailure('Pass at least one message');
@@ -503,7 +543,7 @@ export default function mailImap({
         },
       },
     },
-    async createTools({ options, warn, workspace }) {
+    async createTools({ isOwner, options, warn, workspace }) {
       const account = readOptions(options);
       const saved = await namedCredentialStore(
         workspace,
@@ -528,7 +568,7 @@ export default function mailImap({
         mailboxes.set(workspace, mailbox);
       }
       mailbox.log = warn;
-      return [searchTool(mailbox), readTool(mailbox)];
+      return [searchTool(mailbox, isOwner), readTool(mailbox, isOwner)];
     },
   });
 }

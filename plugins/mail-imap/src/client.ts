@@ -12,7 +12,7 @@ import { ImapFlow } from 'imapflow';
 
 import type { MailLink } from './text.ts';
 
-import { decodePart, mailBody, truncate } from './text.ts';
+import { decodePart, mailBody, redactSnippet, truncate } from './text.ts';
 
 export interface MailSettings {
   host: string;
@@ -637,7 +637,9 @@ async function searchOne(
         to: untrustedAddresses(message.envelope?.to),
         subject: untrusted(subject.slice(0, maxSubject)),
         unread: !message.flags?.has('\\Seen'),
-        snippet: untrusted(text.replace(/\s+/g, ' ').slice(0, snippetLength)),
+        snippet: untrusted(
+          redactSnippet(text.replace(/\s+/g, ' ')).slice(0, snippetLength),
+        ),
       };
     }),
   };

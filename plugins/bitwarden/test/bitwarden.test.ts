@@ -178,6 +178,7 @@ setTimeout(() => {
     tools(webAllowed = true, provider = true) {
       return bitwarden.createTools!({
         hasService: (name) => provider && name === 'browser.credentials',
+        isOwner: () => true,
         options,
         runtimeDir,
         warn,

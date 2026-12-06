@@ -853,6 +853,8 @@ export interface ToolMetadata {
     redactResultUrls?: true;
     result?: 'browserSnapshot' | 'browserScreenshot' | 'omit';
   };
+  /** Set to false to hide the tool in incognito chats. */
+  incognito?: false;
   /** A call does not block retrying an interrupted agent turn. */
   readOnly?: true;
   /** Only offer this gateway tool when fetching from the web is allowed. */
@@ -1460,6 +1462,8 @@ export type Hooks = { [T in HookName]?: Hook<T> };
 
 export interface WorkspaceToolContext extends PluginRuntimeContext {
   hasService(name: string): boolean;
+  /** Whether a principal is the configured owner of its platform. */
+  isOwner(principal: PrincipalRef): boolean;
   warn(step: string, reason: string): void;
   webAllowed: boolean;
 }

@@ -2225,10 +2225,11 @@ export class Tasks {
         ...pluginTools,
         ...taskTools,
       ].filter(
-        ({ name, webReader }) =>
+        ({ incognito: inIncognito, name, webReader }) =>
           (webFetch || !webReader) &&
           (!incognito ||
-            (!name.startsWith('history.') &&
+            (inIncognito !== false &&
+              !name.startsWith('history.') &&
               name !== 'schedule.create' &&
               name !== 'schedule.update')) &&
           (!name.startsWith('exec.') || Boolean(this.#deps.backend())),

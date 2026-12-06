@@ -785,6 +785,7 @@ export class Gateway {
             try {
               return await plugin.createTools({
                 hasService,
+                isOwner: (principal) => this.#auth.isOwner(principal),
                 options,
                 runtimeDir: pluginRuntimeDir(workspace, plugin.name),
                 warn: (step, reason) =>

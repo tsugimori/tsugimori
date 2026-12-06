@@ -28,10 +28,10 @@ This guide covers the web capabilities the gateway gives agents: native search, 
 
 Here gateway web tools are off by default and re-enabled for the `codex` agent.
 
-| Setting  | Controls                                                                                                                                                 |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `search` | The agent's native search. It takes effect only for agents with native search support.                                                                   |
-| `fetch`  | Every web-reading tool: `web.fetch`, `web.download`, `web.media`, the browser tools, and the Bitwarden tools. Claude's native `WebFetch` follows it too. |
+| Setting  | Controls                                                                                                                                                                                                        |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search` | The agent's native search. It takes effect only for agents with native search support.                                                                                                                          |
+| `fetch`  | Every web-reading tool: `web.fetch`, `web.download`, `web.media`, the browser tools, the Bitwarden tools, and the [IMAP mail](../plugins/mail-imap/README.md) tools. Claude's native `WebFetch` follows it too. |
 
 The chat's selected agent determines the policy for all members. Incognito chats, runs with tools disabled, and background purpose runs (such as summaries and sticker indexing) get neither search nor fetch.
 

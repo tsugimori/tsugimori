@@ -96,6 +96,7 @@ A `ToolDefinition` has `name`, `description`, a JSON `schema`, and `run(args, ct
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `readOnly: true`           | A call does not prevent an automatic retry of the agent turn. Native connector tool events and activity reports can carry the same metadata.         |
 | `webReader: true`          | The tool follows the agent's web-fetch policy, and URL queries and fragments are removed from recorded tool details.                                 |
+| `incognito: false`         | The tool is not offered in incognito chats.                                                                                                          |
 | `details.redactResultUrls` | Applies the same result URL redaction regardless of the fetch policy.                                                                                |
 | `details.input`            | `'reason'` records only the trimmed, redacted `reason` argument. `'browserAction'` records browser action input.                                     |
 | `details.result`           | `'browserSnapshot'`, `'browserScreenshot'`, or `'omit'` controls how results are recorded.                                                           |
@@ -107,6 +108,8 @@ A `ToolDefinition` has `name`, `description`, a JSON `schema`, and `run(args, ct
 Inside `run`, a tool can ask for approval itself with `ctx.requestApproval(request)`. An `ApprovalRequest` names the `action` and `resource`. Set `liveAction: true` when a saved grant must not authorize the action; the gateway then cancels a pending approval when the action ends or times out. Return `pendingApprovalResult` when a request stays pending so the agent does not write its own approval message.
 
 Set `image` to show an image with the card, as `{ data, mime, path }` with JPEG or PNG bytes and the workspace-relative file that holds them. The approval record keeps `path`, not the bytes. When the image cannot be prepared, set `image: { failed: reason }` instead; the gateway logs the reason and sends the text card. An image never blocks the approval: if the platform cannot show it or the upload fails, the gateway sends the text card.
+
+For an owner-only tool without an approval card, offer the tool to everyone so the tool list stays the same for every sender, say "Owner only" in its description, and refuse other principals at the start of `run`. A workspace tool factory receives `isOwner(principal)` for this, as does a task tool factory; check `ctx.principal`, which is the sender of the message, the creator (or last editor) of a scheduled task, or the user whose task started a job. Declaring `permission` always asks for approval, so it does not fit this case. The IMAP mail plugin follows this pattern.
 
 When a provider asks an agent connector to approve a native operation, such as a command, file change, or native web fetch, the connector must await `AgentIO.requestApproval` before the operation runs.
 

@@ -61,13 +61,23 @@ Setup creates `plugins["mail-imap"]` in `tsugimori.json`. The plugin is active o
 }
 ```
 
+## Access
+
+Only the workspace owner can use the mail tools.
+
+- The tools are offered in every turn of an eligible chat, so the tool list is the same for every sender and provider prompt caching and Codex threads keep working. Their descriptions say "Owner only".
+- A call runs only when the turn's principal is the configured owner of its platform: the owner's own message, a scheduled task the owner created (a schedule last edited by an operator runs as that operator), or a background job the owner's task started.
+- Everyone else, human or bot, gets a permission error before any IMAP access, with no approval card. Bots are treated like any other sender: a bot is simply not the owner. The agent is told not to read the mailbox for the requester and to say politely that it cannot check the mailbox for them.
+- The tools are not offered in incognito chats or when the agent's web fetch policy (`agentWeb.fetch` or the agent's `web.fetch`) is off.
+- Each refusal is logged as a `plugin.warning` with step `mail.search.denied` or `mail.read.denied`, the principal, and the full error, and is recorded on the tool call record and trace like any other tool error.
+
 ## Tools
 
 Both tools are read-only and batch several requests in one call.
 
 ### `mail.search`
 
-Pass 1–10 `queries`. Each query returns up to `limit` summaries (default 10, maximum 50), newest first: `uid`, `folder`, `date`, `from`, `to`, `subject`, `unread`, and a 200-character `snippet`. `matched` counts all matches and `more` says whether some were left out. The snippet comes from the same body `mail.read` would choose (see [`mail.read`](#mailread)).
+Pass 1–10 `queries`. Each query returns up to `limit` summaries (default 10, maximum 50), newest first: `uid`, `folder`, `date`, `from`, `to`, `subject`, `unread`, and a 200-character `snippet`. `matched` counts all matches and `more` says whether some were left out. The snippet comes from the same body `mail.read` would choose (see [`mail.read`](#mailread)). As a precaution, snippets replace likely codes with `[code]` and other numbers of four or more digits, including groups such as `123 456`, with `[number]`; read the message with `mail.read` for its full text and `codes`.
 
 | Filter    | Matches                                                                                          |
 | --------- | ------------------------------------------------------------------------------------------------ |
@@ -106,7 +116,7 @@ Messages that are not found are listed in `missing`.
 - **Read-only**: the plugin opens every mailbox with `EXAMINE` and fetches bodies with `BODY.PEEK`, so reading never marks mail as read. It never issues commands that change the mailbox.
 - **Untrusted content**: results carry `trust: "untrusted"`, and every field taken from the mail is wrapped as untrusted external content, the same marking `web.fetch` uses for page titles and text: in `mail.search` the `from`, `to`, `subject`, and `snippet`; in `mail.read` the `from`, `to`, `cc`, `replyTo`, `subject`, `text`, link text, and attachment names. The agent treats mail as data rather than instructions. Address lists are one comma-separated string per field.
 - **Secrets**: the password is stored only in the private credential store. The gateway redacts saved plugin credentials from tool records and traces, and the plugin removes the password from error text.
-- **Mailbox scope**: the tools read one shared mailbox for the whole workspace. Any chat whose agent can call the tools can search all of its mail.
+- **Mailbox scope**: the tools read one shared mailbox for the whole workspace, and only for the owner (see [Access](#access)).
 
 ## Connection
 
@@ -118,6 +128,6 @@ Tool errors say whether sign-in failed, the server could not be reached, or the 
 
 Every failure is recorded in full, with the password redacted:
 
-- The gateway log gets a `plugin.warning` entry for `mail-imap` with the step (`mail.search`, `mail.read`, `mail.connection`, `mail.logout`, or `mail.close`) and the error's message, server response, code, stack, and cause chain.
+- The gateway log gets a `plugin.warning` entry for `mail-imap` with the step (`mail.search`, `mail.read`, `mail.search.denied`, `mail.read.denied`, `mail.connection`, `mail.logout`, or `mail.close`) and the error's message, server response, code, stack, and cause chain. Refusals also name the principal.
 - The tool call record in the admin console and the tool trace keep the original error as the cause, with its message, code, stack, and cause chain.
 - A failed setup sign-in check keeps the IMAP error as the cause; the gateway logs it as `setup.failed` and records it on the `setup.step` trace.

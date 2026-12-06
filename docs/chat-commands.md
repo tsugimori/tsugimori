@@ -145,7 +145,7 @@ Both commands answer one question without disturbing the chat's main session. Se
 
 ## Use incognito mode
 
-`/incognito` or `/incognito on` starts a fresh agent session and opens an incognito window. Recent history comes only from the open window. Chat summaries, history tools, chat memory, and tools that create or update schedules are unavailable while incognito is on. The mode survives restarts, model and agent changes, and compaction.
+`/incognito` or `/incognito on` starts a fresh agent session and opens an incognito window. Recent history comes only from the open window. Chat summaries, history tools, chat memory, tools that create or update schedules, and the [IMAP mail](../plugins/mail-imap/README.md) tools are unavailable while incognito is on. The mode survives restarts, model and agent changes, and compaction.
 
 With incognito on or off, an explicit reply can bring up to 20 messages and 12,000 characters from its thread into context, including messages and attachments from an incognito window. The quoted thread can also appear with the reply in later turns.
 
