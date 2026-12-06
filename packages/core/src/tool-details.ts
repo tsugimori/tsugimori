@@ -10,6 +10,7 @@ import { splitToolResult } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
+import { describeError, describeErrorDetail } from './errors.ts';
 import { workspaceEditAction } from './workspace-edit.ts';
 
 const redacted = '[redacted]';
@@ -177,7 +178,17 @@ function serializer(
             const cleaned = redact(String(child));
             return cleaned === String(child) ? child : cleaned;
           }
-          if (child instanceof Error) return { message: child.message };
+          // Keep the whole error: strings inside are redacted by this replacer.
+          if (child instanceof Error) {
+            const code = (child as { code?: unknown }).code;
+            return {
+              name: child.name,
+              message: child.message,
+              ...(code !== undefined && { code }),
+              ...(child.stack && { stack: child.stack }),
+              ...(child.cause !== undefined && { cause: child.cause }),
+            };
+          }
           if (child && typeof child === 'object' && !Array.isArray(child)) {
             const existing = objects.get(child);
             if (existing) return existing;
@@ -238,6 +249,16 @@ export class ToolDetails {
 
   redactor() {
     return serializer(this.#deps.snapshot(), this.#deps.secrets?.()).redact;
+  }
+
+  /** Redacted short and full descriptions of a tool error, for traces. */
+  traceError(value: unknown) {
+    if (!(value instanceof Error)) return;
+    const redact = this.redactor();
+    return {
+      error: describeError(value, redact),
+      errorDetail: describeErrorDetail(value, redact),
+    };
   }
 
   traceResult(tool: ToolMetadata, value: unknown) {

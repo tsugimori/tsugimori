@@ -338,6 +338,8 @@ export async function runAgent(
         tool.detail?.finish(status, result);
         const recorded = toolDetails?.traceResult(tool.definition, result);
         if (recorded !== undefined) tool.attrs.result = recorded;
+        if (status === 'error')
+          Object.assign(tool.attrs, toolDetails?.traceError(result));
         tool.end(
           status === 'ok' || status === 'pending-approval' ? 'ok' : 'error',
         );
@@ -762,6 +764,8 @@ export function protectTools(
           detail?.finish(status, result);
           const recorded = toolDetails?.traceResult(tool, result);
           if (recorded !== undefined) attrs.result = recorded;
+          if (status === 'error')
+            Object.assign(attrs, toolDetails?.traceError(result));
           const traceStatus =
             status === 'ok' || status === 'pending-approval' ? 'ok' : 'error';
           end(traceStatus);

@@ -29,6 +29,8 @@ export type Logger = (entry: {
   durationMs?: number;
   endpoint?: string;
   error?: string;
+  /** Full redacted error: message, code, stack, and cause chain. */
+  errorDetail?: string;
   event: string;
   jobId?: string;
   kind?: string;

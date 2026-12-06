@@ -6,6 +6,7 @@ import {
   extractCodes,
   extractLinks,
   htmlToText,
+  mailBody,
   truncate,
 } from '../src/text.ts';
 
@@ -85,4 +86,39 @@ test('truncate marks cut text', () => {
   const { text, truncated } = truncate('x'.repeat(30), 10);
   assert.equal(truncated, true);
   assert.equal(text, `${'x'.repeat(10)}\n[… truncated 20 more characters]`);
+});
+
+test('extractCodes accepts a code right after a colon and keeps year-like codes', () => {
+  assert.deepEqual(extractCodes('Code:482913'), ['482913']);
+  assert.deepEqual(extractCodes('OTP:4829'), ['4829']);
+  assert.deepEqual(extractCodes('Your verification code is 2024.'), ['2024']);
+  // Times and copyright years are still skipped.
+  assert.deepEqual(extractCodes('Code sent at 10:30:45'), []);
+  assert.deepEqual(extractCodes('Your code is 5521. © 2024 Example Inc.'), [
+    '5521',
+  ]);
+});
+
+test('extractLinks ends an unclosed anchor at the next anchor', () => {
+  const html =
+    '<a href="https://a.example/1">first<p>text ' +
+    '<a href="https://a.example/2">second</a>';
+  assert.deepEqual(extractLinks(html, ''), [
+    { url: 'https://a.example/1', text: 'first text' },
+    { url: 'https://a.example/2', text: 'second' },
+  ]);
+});
+
+test('mailBody prefers HTML over a stub plain part and keeps a useful plain part', () => {
+  const html = '<p>Your code is <b>771204</b></p>';
+  assert.deepEqual(mailBody('Hi', 'View this email in your browser.', html), {
+    text: 'Your code is 771204',
+    codes: ['771204'],
+    links: [],
+  });
+  assert.equal(
+    mailBody('Hi', 'Your code is 771204', `${html}<p>${'x'.repeat(10)}</p>`)
+      .text,
+    'Your code is 771204',
+  );
 });

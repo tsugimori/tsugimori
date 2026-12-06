@@ -90,7 +90,7 @@ The gateway runs `checks` at startup, on config apply, and during `tsugimori doc
 
 ### Tools and approvals
 
-A `ToolDefinition` has `name`, `description`, a JSON `schema`, and `run(args, ctx)`. Throw `ToolFailure` for errors the agent should see. Metadata changes how the gateway treats a tool:
+A `ToolDefinition` has `name`, `description`, a JSON `schema`, and `run(args, ctx)`. Throw `ToolFailure` for errors the agent should see. Pass the underlying error as `{ cause }`: the tool call record and trace keep the error's name, message, code, stack, and cause chain, with secrets redacted, while the agent sees only the message. Metadata changes how the gateway treats a tool:
 
 | Field                      | Effect                                                                                                                                               |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -309,7 +309,7 @@ An agent's `usage` event reports `inputTokens` as total processed input, includi
 
 ## Guided setup
 
-`setupSteps` is an ordered list of `SetupStep`s with `id`, `title`, `asks` (questions in plan order; an empty list marks an automatic step), `saves`, and `run(ctx)`. `SetupContext` adds `prompt`, `show`, `runCheck`, `testTurn`, `writeConfig`, `writeCredential`, `stageLogin`, and `recordCredential` to the check context. Use `setupCode(value)` to mark a value the user may copy. Throw `SetupError` for a message the user should see.
+`setupSteps` is an ordered list of `SetupStep`s with `id`, `title`, `asks` (questions in plan order; an empty list marks an automatic step), `saves`, and `run(ctx)`. `SetupContext` adds `prompt`, `show`, `runCheck`, `testTurn`, `writeConfig`, `writeCredential`, `stageLogin`, and `recordCredential` to the check context. Use `setupCode(value)` to mark a value the user may copy. Throw `SetupError` for a message the user should see. Pass the underlying error as `{ cause }` to have the gateway log it as `setup.failed` and record it on the `setup.step` trace in full; a `SetupError` without a cause is treated as an expected answer problem and is not logged.
 
 Setup checkpoints contain configuration and step progress. Pass credentials through `ctx.writeCredential(name, value)` and keep them out of configuration, progress text, message storage, and trace data.
 

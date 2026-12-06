@@ -139,7 +139,7 @@ export function extractLinks(html: string | undefined, text: string) {
     for (const [, quoted, single, bare, body] of html
       .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
       .matchAll(
-        /<a\b(?:[^<>"']|"[^"]*"|'[^']*')*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))(?:[^<>"']|"[^"]*"|'[^']*')*>([\s\S]*?)(?:<\/a\s*>|$)/gi,
+        /<a\b(?:[^<>"']|"[^"]*"|'[^']*')*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))(?:[^<>"']|"[^"]*"|'[^']*')*>([\s\S]*?)(?:<\/a\s*>|(?=<a\b)|$)/gi,
       )) {
       const label = htmlToText(body ?? '')
         .replace(/\s+/g, ' ')
@@ -154,8 +154,9 @@ export function extractLinks(html: string | undefined, text: string) {
 const codeKeywords =
   /verification|verify|confirmation|confirm|passcode|password|one[- ]time|security code|login code|sign[- ]in code|\bcode\b|\botp\b|\bpin\b|\b2fa\b|驗證|验证|認證|认证|認証|確認|확인|인증|校驗|校验|代碼|代码|コード|암호|動態密碼|动态密码/giu;
 const codeCandidate =
-  /(?<![\p{L}\p{N}_./:@#&=?-])(\d{3}[ -]\d{3}|\d{4,8}|(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{2,5}-?[A-Z0-9]{2,5})(?![\p{L}\p{N}_/@-]|\.\d|,\d)/gu;
+  /(?<![\p{L}\p{N}_./@#&=?-])(?<!\d:)(\d{3}[ -]\d{3}|\d{4,8}|(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{2,5}-?[A-Z0-9]{2,5})(?![\p{L}\p{N}_/@-]|\.\d|,\d)/gu;
 const maxCodes = 5;
+const copyright = /©|\(c\)|copyright|all rights reserved|版權所有|版权所有/iu;
 
 /** Likely one-time codes: short numbers or uppercase letter-digit tokens near code keywords. */
 export function extractCodes(text: string) {
@@ -168,10 +169,13 @@ export function extractCodes(text: string) {
       const code = candidate[1]!;
       const compact = code.replace(/[ -]/g, '');
       if (compact.length < 4 || compact.length > 10) continue;
-      // Skip years and times that often sit next to keywords in footers.
-      if (/^(?:19|20)\d{2}$/.test(code)) continue;
+      // A year in a copyright footer is not a code; a year-like code elsewhere still counts.
+      const yearLike = /^(?:19|20)\d{2}$/.test(code);
+      if (yearLike && copyright.test(window)) continue;
       const position = start + candidate.index;
-      const distance = Math.abs(position - keyword.index);
+      // Rank year-like numbers after every other candidate.
+      const distance =
+        Math.abs(position - keyword.index) + (yearLike ? 1_000 : 0);
       const previous = found.get(code);
       if (previous === undefined || distance < previous)
         found.set(code, distance);
@@ -189,5 +193,32 @@ export function truncate(text: string, limit: number) {
   return {
     text: `${kept}\n[… truncated ${text.length - kept.length} more characters]`,
     truncated: true,
+  };
+}
+
+/**
+ * Choose the readable body. A plain part that is only a stub ("view this mail
+ * in a browser") loses to the HTML part, which senders often fill with the code.
+ */
+export function mailBody(
+  subject: string,
+  plain: string | undefined,
+  html: string | undefined,
+) {
+  const plainBody = plain ? plainText(plain) : '';
+  const htmlBody = html ? htmlToText(html) : '';
+  const plainUseful = (text: string) =>
+    extractCodes(text).length > 0 || /\bhttps?:\/\//i.test(text);
+  const useHtml =
+    Boolean(htmlBody) &&
+    (!plainBody ||
+      plainBody.length * 3 < htmlBody.length ||
+      (!plainUseful(plainBody) && plainUseful(`${htmlBody} ${html ?? ''}`)));
+  const text = useHtml ? htmlBody : plainBody;
+  const all = [subject, plainBody, htmlBody].filter(Boolean).join('\n');
+  return {
+    text,
+    codes: extractCodes(all),
+    links: extractLinks(html, [plainBody, htmlBody].join('\n')),
   };
 }

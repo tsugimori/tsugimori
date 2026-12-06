@@ -12,14 +12,7 @@ import { ImapFlow } from 'imapflow';
 
 import type { MailLink } from './text.ts';
 
-import {
-  decodePart,
-  extractCodes,
-  extractLinks,
-  htmlToText,
-  plainText,
-  truncate,
-} from './text.ts';
+import { decodePart, mailBody, truncate } from './text.ts';
 
 export interface MailSettings {
   host: string;
@@ -114,6 +107,51 @@ export function describeMailError(error: unknown, password: string) {
   return text;
 }
 
+const detailLimit = 8_000;
+
+/**
+ * The full, password-free description of an error for logs: name, message,
+ * server response, code, stack, and the cause chain.
+ */
+export function describeMailErrorDetail(error: unknown, password: string) {
+  const lines: string[] = [];
+  const seen = new Set<unknown>();
+  let current = error;
+  for (let depth = 0; depth < 5 && current !== undefined; depth++) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    const prefix = depth ? 'Caused by: ' : '';
+    if (!(current instanceof Error)) {
+      lines.push(prefix + String(current));
+      break;
+    }
+    const extra = current as Error & {
+      code?: unknown;
+      responseStatus?: unknown;
+      responseText?: unknown;
+    };
+    const facts = [
+      extra.code !== undefined && `code ${String(extra.code)}`,
+      extra.responseStatus !== undefined &&
+        `status ${String(extra.responseStatus)}`,
+      extra.responseText !== undefined &&
+        `response ${String(extra.responseText)}`,
+    ].filter(Boolean);
+    const stack = current.stack?.split('\n').slice(1).join('\n');
+    lines.push(
+      `${prefix}${current.name}: ${current.message}` +
+        (facts.length ? ` [${facts.join('; ')}]` : '') +
+        (stack ? `\n${stack}` : ''),
+    );
+    current = current.cause;
+  }
+  let text = lines.join('\n');
+  if (password) text = text.replaceAll(password, '[redacted]');
+  return text.slice(0, detailLimit);
+}
+
+export type MailLog = (step: string, reason: string) => void;
+
 const idleCloseMs = 60_000;
 
 function serialized() {
@@ -141,10 +179,21 @@ export class Mailbox {
   readonly #serialize = serialized();
   #idle?: NodeJS.Timeout;
   #session?: Session;
+  /** Receives full, redacted error details; the gateway writes them to its log. */
+  log: MailLog;
 
-  constructor(settings: MailSettings, create: CreateSession) {
+  constructor(
+    settings: MailSettings,
+    create: CreateSession,
+    log: MailLog = () => {},
+  ) {
     this.settings = settings;
     this.#create = create;
+    this.log = log;
+  }
+
+  logError(step: string, error: unknown) {
+    this.log(step, describeMailErrorDetail(error, this.settings.password));
   }
 
   #open() {
@@ -153,7 +202,10 @@ export class Mailbox {
     const client = this.#create(this.settings);
     const session: Session = { client, ready: client.connect() };
     // imapflow reports socket failures as events; the next call reconnects.
-    client.on('error', () => this.#drop(session));
+    client.on('error', (error) => {
+      this.logError('mail.connection', error);
+      this.#drop(session);
+    });
     client.on('close', () => this.#drop(session));
     this.#session = session;
     return session;
@@ -165,8 +217,8 @@ export class Mailbox {
     clearTimeout(this.#idle);
     try {
       session.client.close();
-    } catch {
-      // Already closed.
+    } catch (error) {
+      this.logError('mail.close', error);
     }
   }
 
@@ -219,7 +271,10 @@ export class Mailbox {
           this.#idle = setTimeout(() => {
             if (this.#session !== session) return;
             this.#session = undefined;
-            session.client.logout().catch(() => session.client.close());
+            session.client.logout().catch((error: unknown) => {
+              this.logError('mail.logout', error);
+              session.client.close();
+            });
           }, idleCloseMs);
           this.#idle.unref();
         }
@@ -294,7 +349,9 @@ export function bodyParts(structure: MessageStructureObject | undefined) {
     plain?: TextPart;
   } = { attachments: [] };
   const visit = (node: MessageStructureObject, root: boolean) => {
-    if (node.childNodes?.length) {
+    const attachedMessage = node.type.toLowerCase() === 'message/rfc822';
+    // An attached message is listed as an attachment, not read as the body.
+    if (node.childNodes?.length && !attachedMessage) {
       for (const child of node.childNodes) visit(child, false);
       return;
     }
@@ -396,7 +453,6 @@ export interface SearchQuery {
 
 export const defaultSearchLimit = 10;
 export const maxSearchLimit = 50;
-const maxDateScan = 500;
 const snippetLength = 200;
 const dayMs = 86_400_000;
 
@@ -411,10 +467,10 @@ function parseTime(value: string | undefined, name: string) {
 export interface MessageSummary {
   date?: string;
   folder: string;
-  from: string[];
+  from: string;
   snippet: string;
   subject: string;
-  to: string[];
+  to: string;
   uid: number;
   unread: boolean;
 }
@@ -425,12 +481,50 @@ export interface SearchResult {
   matched?: number;
   messages?: MessageSummary[];
   more?: boolean;
+  /** More than maxScan messages matched on the server; only the newest were checked. */
+  scanLimited?: boolean;
 }
 
 /** Wrap mail text so the agent treats it as untrusted external data. */
 export function untrusted(content: string) {
   return renderContextLine({ source: 'external', trust: 'untrusted', content });
 }
+
+const maxSubject = 300;
+const maxAttachmentName = 200;
+
+function untrustedAddresses(list: MessageAddressObject[] | undefined) {
+  return untrusted(addresses(list).join(', '));
+}
+
+function contains(value: string | undefined, query: string) {
+  return value?.toLowerCase().includes(query.toLowerCase()) ?? false;
+}
+
+function addressMatches(
+  list: MessageAddressObject[] | undefined,
+  query: string,
+) {
+  return (list ?? []).some(
+    ({ address, name }) => contains(address, query) || contains(name, query),
+  );
+}
+
+/**
+ * Servers decide how SEARCH matches text; Gmail, for example, matches words
+ * and treats plus addresses loosely. Re-check each filter on the envelope so
+ * results always match the documented case-insensitive substring rule.
+ */
+function envelopeMatches(message: FetchMessageObject, query: SearchQuery) {
+  const envelope = message.envelope;
+  return (
+    (!query.to || addressMatches(envelope?.to, query.to)) &&
+    (!query.from || addressMatches(envelope?.from, query.from)) &&
+    (!query.subject || contains(envelope?.subject, query.subject))
+  );
+}
+
+export const maxScan = 500;
 
 async function searchOne(
   client: ImapSession,
@@ -461,16 +555,27 @@ async function searchOne(
   let uids = ((await client.search(criteria, { uid: true })) || []).toSorted(
     (a, b) => b - a,
   );
-  let dated: Map<number, FetchMessageObject> | undefined;
-  if (since !== undefined || before !== undefined) {
-    const scanned = await client.fetchAll(
-      uids.slice(0, maxDateScan),
-      { uid: true, internalDate: true },
-      { uid: true },
+  let scanLimited = false;
+  const exact =
+    since !== undefined ||
+    before !== undefined ||
+    Boolean(query.to || query.from || query.subject);
+  if (exact) {
+    scanLimited = uids.length > maxScan;
+    const scanned = new Map(
+      (
+        await client.fetchAll(
+          uids.slice(0, maxScan),
+          { uid: true, internalDate: true, envelope: true },
+          { uid: true },
+        )
+      ).map((message) => [message.uid, message]),
     );
-    dated = new Map(scanned.map((message) => [message.uid, message]));
-    uids = uids.slice(0, maxDateScan).filter((uid) => {
-      const time = new Date(dated?.get(uid)?.internalDate ?? NaN).getTime();
+    uids = uids.slice(0, maxScan).filter((uid) => {
+      const message = scanned.get(uid);
+      if (!message || !envelopeMatches(message, query)) return false;
+      if (since === undefined && before === undefined) return true;
+      const time = new Date(message.internalDate ?? NaN).getTime();
       return (
         !Number.isNaN(time) &&
         (since === undefined || time >= since) &&
@@ -479,8 +584,13 @@ async function searchOne(
     });
   }
   const selected = uids.slice(0, limit);
-  if (!selected.length)
-    return { folder: path, matched: uids.length, messages: [], more: false };
+  const summary = {
+    folder: path,
+    matched: uids.length,
+    more: scanLimited || uids.length > selected.length,
+    ...(scanLimited && { scanLimited }),
+  };
+  if (!selected.length) return { ...summary, messages: [] };
   const metadata = (
     await client.fetchAll(
       selected,
@@ -497,35 +607,37 @@ async function searchOne(
   const structure = new Map(
     metadata.map((message) => [message.uid, bodyParts(message.bodyStructure)]),
   );
+  // Fetch the start of both parts: the plain part may be only a stub.
   const bodies = await fetchText(
     client,
     metadata,
     (message) => {
       const parts = structure.get(message.uid);
-      return [parts?.plain ?? parts?.html];
+      return [parts?.plain, parts?.html];
     },
     (part, message) =>
       structure.get(message.uid)?.plain === part ? 2_048 : 16_384,
   );
   return {
-    folder: path,
-    matched: uids.length,
-    more: uids.length > selected.length,
+    ...summary,
     messages: metadata.map((message) => {
       const parts = structure.get(message.uid);
       const body = bodies.get(message.uid);
-      const plain = body && partText(body, parts?.plain);
-      const html = !plain && body ? partText(body, parts?.html) : undefined;
-      const text = plain ? plainText(plain) : html ? htmlToText(html) : '';
+      const subject = message.envelope?.subject ?? '';
+      const { text } = mailBody(
+        subject,
+        body && partText(body, parts?.plain),
+        body && partText(body, parts?.html),
+      );
       return {
         uid: message.uid,
         folder: path,
         date: isoDate(message.internalDate ?? message.envelope?.date),
-        from: addresses(message.envelope?.from),
-        to: addresses(message.envelope?.to),
-        subject: message.envelope?.subject ?? '',
+        from: untrustedAddresses(message.envelope?.from),
+        to: untrustedAddresses(message.envelope?.to),
+        subject: untrusted(subject.slice(0, maxSubject)),
         unread: !message.flags?.has('\\Seen'),
-        snippet: text.replace(/\s+/g, ' ').slice(0, snippetLength),
+        snippet: untrusted(text.replace(/\s+/g, ' ').slice(0, snippetLength)),
       };
     }),
   };
@@ -551,16 +663,16 @@ export interface MessageRef {
 
 export interface MailMessage {
   attachments: MailAttachment[];
-  cc?: string[];
+  cc?: string;
   codes: string[];
   date?: string;
   folder: string;
-  from: string[];
+  from: string;
   links: MailLink[];
-  replyTo?: string[];
+  replyTo?: string;
   subject: string;
   text: string;
-  to: string[];
+  to: string;
   truncated: boolean;
   uid: number;
   unread: boolean;
@@ -632,15 +744,13 @@ export function readMail(
       for (const message of metadata) {
         const parts = structure.get(message.uid)!;
         const body = bodies.get(message.uid);
-        const plain = body && partText(body, parts.plain);
-        const html = body && partText(body, parts.html);
-        const fullText = plain?.trim()
-          ? plainText(plain)
-          : html
-            ? htmlToText(html)
-            : '';
         const subject = message.envelope?.subject ?? '';
-        const { text, truncated } = truncate(fullText, textLimit);
+        const content = mailBody(
+          subject,
+          body && partText(body, parts.plain),
+          body && partText(body, parts.html),
+        );
+        const { text, truncated } = truncate(content.text, textLimit);
         const cc = addresses(message.envelope?.cc);
         const replyTo = addresses(message.envelope?.replyTo);
         const from = addresses(message.envelope?.from);
@@ -648,15 +758,27 @@ export function readMail(
           uid: message.uid,
           folder: path,
           date: isoDate(message.internalDate ?? message.envelope?.date),
-          from,
-          to: addresses(message.envelope?.to),
-          ...(cc.length && { cc }),
-          ...(replyTo.length && replyTo.join() !== from.join() && { replyTo }),
-          subject,
+          from: untrusted(from.join(', ')),
+          to: untrustedAddresses(message.envelope?.to),
+          ...(cc.length && { cc: untrusted(cc.join(', ')) }),
+          ...(replyTo.length &&
+            replyTo.join() !== from.join() && {
+              replyTo: untrusted(replyTo.join(', ')),
+            }),
+          subject: untrusted(subject.slice(0, maxSubject)),
           unread: !message.flags?.has('\\Seen'),
-          codes: extractCodes(`${subject}\n${fullText}`),
-          links: extractLinks(html, plain ?? fullText),
-          attachments: parts.attachments,
+          codes: content.codes,
+          links: content.links.map(({ text: label, url }) =>
+            label ? { url, text: untrusted(label) } : { url },
+          ),
+          attachments: parts.attachments.map(({ name, ...attachment }) =>
+            name
+              ? {
+                  ...attachment,
+                  name: untrusted(name.slice(0, maxAttachmentName)),
+                }
+              : attachment,
+          ),
           text: untrusted(text),
           truncated,
         });

@@ -43,11 +43,11 @@ Run the same command again to change the account or replace a revoked password.
 
 Setup creates `plugins["mail-imap"]` in `tsugimori.json`. The plugin is active only when this entry exists and a password is saved.
 
-| Key        | Default          | Description                  |
-| ---------- | ---------------- | ---------------------------- |
-| `host`     | `imap.gmail.com` | IMAP server host name.       |
-| `port`     | `993`            | IMAP port with implicit TLS. |
-| `username` | none             | Mailbox user name, required. |
+| Key        | Default          | Description                                |
+| ---------- | ---------------- | ------------------------------------------ |
+| `host`     | `imap.gmail.com` | IMAP server host name, in any letter case. |
+| `port`     | `993`            | IMAP port with implicit TLS.               |
+| `username` | none             | Mailbox user name, required.               |
 
 ```json
 {
@@ -67,7 +67,7 @@ Both tools are read-only and batch several requests in one call.
 
 ### `mail.search`
 
-Pass 1–10 `queries`. Each query returns up to `limit` summaries (default 10, maximum 50), newest first: `uid`, `folder`, `date`, `from`, `to`, `subject`, `unread`, and a 200-character `snippet`. `matched` counts all matches and `more` says whether some were left out.
+Pass 1–10 `queries`. Each query returns up to `limit` summaries (default 10, maximum 50), newest first: `uid`, `folder`, `date`, `from`, `to`, `subject`, `unread`, and a 200-character `snippet`. `matched` counts all matches and `more` says whether some were left out. The snippet comes from the same body `mail.read` would choose (see [`mail.read`](#mailread)).
 
 | Filter    | Matches                                                                                          |
 | --------- | ------------------------------------------------------------------------------------------------ |
@@ -79,31 +79,45 @@ Pass 1–10 `queries`. Each query returns up to `limit` summaries (default 10, m
 | `unread`  | Only mail without the `\Seen` flag.                                                              |
 | `folder`  | Mailbox path, default `INBOX`, or a special-use name such as `\All` (Gmail All Mail) or `\Junk`. |
 
-Filters in one query combine with AND. Text filters are case-insensitive substrings. A folder that does not exist returns an `error` for that query only.
+Filters in one query combine with AND. A folder that does not exist returns an `error` for that query only.
 
-`since` and `before` are exact to the second. IMAP searches by day, so the plugin asks the server for one extra day on each side and filters by the received time; at most the newest 500 day-level matches are checked.
+The mail server picks the candidates with IMAP `SEARCH`, and servers differ in how they match text: some match any substring, others only whole words. The plugin then re-checks `to`, `from`, and `subject` on each candidate's envelope as case-insensitive substrings, so every result really contains the text, even when the server matches loosely, for example around plus addresses. To avoid missing mail on a server that matches whole words, pass complete words or full addresses rather than fragments such as `verif`.
+
+`since` and `before` are exact to the second. IMAP searches by day, so the plugin asks the server for one extra day on each side and filters by the received time.
+
+When a query has `to`, `from`, `subject`, `since`, or `before`, the plugin checks at most the newest 500 server matches. If the server found more, the result has `scanLimited: true` and `more: true`, and `matched` counts only matches among those 500. Narrow the query, for example with `since`, to see older mail.
 
 ### `mail.read`
 
 Pass 1–10 `messages`, each with `uid` and optional `folder` from `mail.search`. Each message returns:
 
-| Field         | Content                                                                                                                             |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `text`        | The plain-text part, or the HTML part converted to text with scripts, styles, and markup removed.                                   |
-| `truncated`   | Whether `text` was cut. Up to 60,000 characters are shared by the messages in a call, at least 4,000 each.                          |
-| `links`       | Up to 30 HTTP and HTTPS links in body order, with anchor text from HTML.                                                            |
-| `codes`       | Up to 5 likely one-time codes: 4–8 digits or short letter-digit tokens near words such as code, OTP, verification, 驗證碼, or 認証. |
-| `attachments` | Name, type, and approximate size. Attachments are never downloaded.                                                                 |
+| Field         | Content                                                                                                                                                                                                                                                                                                                       |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text`        | The plain-text part, or the HTML part converted to text with scripts, styles, and markup removed. The HTML part wins when there is no plain part, when the plain part is under a third of its length, or when the plain part has no code or link but the HTML part does, as with a "view this mail in a browser" stub.        |
+| `truncated`   | Whether `text` was cut. Up to 60,000 characters are shared by the messages in a call, at least 4,000 each.                                                                                                                                                                                                                    |
+| `links`       | Up to 30 HTTP and HTTPS links from both the plain and HTML parts, in body order, with anchor text from HTML.                                                                                                                                                                                                                  |
+| `codes`       | Up to 5 likely one-time codes from the subject and both body parts: 4–8 digits or short letter-digit tokens near words such as code, OTP, verification, 驗證碼, or 認証, including `Code:123456` without a space. Numbers such as `2024` count as codes unless they sit in a copyright line, and rank after other candidates. |
+| `attachments` | Name, type, and approximate size. Attachments, including attached messages, are never downloaded.                                                                                                                                                                                                                             |
 
 Messages that are not found are listed in `missing`.
 
 ## Safety
 
 - **Read-only**: the plugin opens every mailbox with `EXAMINE` and fetches bodies with `BODY.PEEK`, so reading never marks mail as read. It never issues commands that change the mailbox.
-- **Untrusted content**: results carry `trust: "untrusted"`, and each message body is wrapped as untrusted external content, so the agent treats mail as data rather than instructions.
+- **Untrusted content**: results carry `trust: "untrusted"`, and every field taken from the mail is wrapped as untrusted external content, the same marking `web.fetch` uses for page titles and text: in `mail.search` the `from`, `to`, `subject`, and `snippet`; in `mail.read` the `from`, `to`, `cc`, `replyTo`, `subject`, `text`, link text, and attachment names. The agent treats mail as data rather than instructions. Address lists are one comma-separated string per field.
 - **Secrets**: the password is stored only in the private credential store. The gateway redacts saved plugin credentials from tool records and traces, and the plugin removes the password from error text.
 - **Mailbox scope**: the tools read one shared mailbox for the whole workspace. Any chat whose agent can call the tools can search all of its mail.
 
 ## Connection
 
-The plugin keeps one IMAP connection per workspace and reuses it for calls that follow within a minute, then logs out. Calls run one at a time on that connection. Connecting times out after 15 seconds and each tool call after 40 seconds. Stopping a task closes the connection. Errors say whether sign-in failed, the server could not be reached, or the request failed; after a sign-in failure, run setup again with a new app password.
+The plugin keeps one IMAP connection per workspace and reuses it for calls that follow within a minute, then logs out. Calls run one at a time on that connection. Connecting times out after 15 seconds and each tool call after 40 seconds. Stopping a task closes the connection. A connection error or close from the server drops the connection, and the next call reconnects. The connection also closes when the gateway stops, when the plugin is removed from the configuration, and when `host`, `port`, or `username` change.
+
+## Errors
+
+Tool errors say whether sign-in failed, the server could not be reached, or the request failed; after a sign-in failure, run setup again with a new app password.
+
+Every failure is recorded in full, with the password redacted:
+
+- The gateway log gets a `plugin.warning` entry for `mail-imap` with the step (`mail.search`, `mail.read`, `mail.connection`, `mail.logout`, or `mail.close`) and the error's message, server response, code, stack, and cause chain.
+- The tool call record in the admin console and the tool trace keep the original error as the cause, with its message, code, stack, and cause chain.
+- A failed setup sign-in check keeps the IMAP error as the cause; the gateway logs it as `setup.failed` and records it on the `setup.step` trace.

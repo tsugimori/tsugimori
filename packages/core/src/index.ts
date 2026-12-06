@@ -115,6 +115,7 @@ import {
   rulesWriteAction,
   rulesWriteTool,
 } from './content-write.ts';
+import { describeError, describeErrorDetail } from './errors.ts';
 import {
   Executions,
   sandboxRequestAction,
@@ -797,11 +798,14 @@ export class Gateway {
                 workspace,
                 webAllowed,
               });
-            } catch {
+            } catch (error) {
+              const redact = toolDetails.redactor();
               log({
                 level: 'warn',
                 event: 'plugin.tools_unavailable',
                 kind: plugin.name,
+                error: describeError(error, redact),
+                errorDetail: describeErrorDetail(error, redact),
               });
               return [];
             }

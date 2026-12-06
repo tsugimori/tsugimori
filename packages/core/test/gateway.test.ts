@@ -13277,22 +13277,29 @@ test(
         text.startsWith('Setup could not complete.'),
       ),
     );
-    assert.deepEqual(
-      f.logs.find(({ event }) => event === 'setup.failed'),
-      {
-        level: 'error',
-        event: 'setup.failed',
-        adapterId,
-        category: 'agent',
-        kind: 'broken',
-        step: 'check',
-        error: 'Error: Connector broke with [redacted]',
-      },
+    const { errorDetail, ...logged } = f.logs.find(
+      ({ event }) => event === 'setup.failed',
+    )!;
+    assert.deepEqual(logged, {
+      level: 'error',
+      event: 'setup.failed',
+      adapterId,
+      category: 'agent',
+      kind: 'broken',
+      step: 'check',
+      error: 'Error: Connector broke with [redacted]',
+    });
+    // The full detail keeps the stack, still redacted.
+    assert.match(
+      String(errorDetail),
+      /^Error: Connector broke with \[redacted\]\n\s+at /,
     );
+    assert.ok(!String(errorDetail).includes('sk-fixture-secret'));
     const span = f.trace.recent.find(
       ({ name, status }) => name === 'setup.step' && status === 'error',
     );
     assert.equal(span?.attrs.error, 'Error: Connector broke with [redacted]');
+    assert.equal(span?.attrs.errorDetail, errorDetail);
   },
 );
 

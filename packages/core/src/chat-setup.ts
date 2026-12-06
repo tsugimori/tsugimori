@@ -27,7 +27,7 @@ import type { GuidedSetup, SetupIO, SetupRequest } from './setup.ts';
 
 import { choiceLabel, choiceReply, supportsChoices } from './chat-choices.ts';
 import { failureText } from './checks.ts';
-import { describeError } from './errors.ts';
+import { describeError, describeErrorDetail } from './errors.ts';
 import { conversationId, ownerDirectMessage } from './outbound.ts';
 import { pairingContact } from './pairing.ts';
 import { loginTarget, SetupCancelled } from './setup.ts';
@@ -369,6 +369,12 @@ export class ChatSetup {
     };
     const errorText = (error: unknown) =>
       describeError(error, (text) => redact(redactAnswers(text)));
+    const errorDetail = (error: unknown) =>
+      describeErrorDetail(error, (text) => redact(redactAnswers(text)));
+    // A SetupError is shown to the user; record it only when it wraps a failure.
+    const recordable = (error: unknown) =>
+      !(error instanceof SetupCancelled) &&
+      (!(error instanceof SetupError) || error.cause !== undefined);
     const ownerAddress = (ownerId: string) =>
       ownerDirectMessage(store, adapterId, ownerId);
     let step: string = request.mode;
@@ -397,16 +403,15 @@ export class ChatSetup {
               ...setupTarget,
               step,
               error: null as string | null,
+              errorDetail: null as string | null,
             };
             return trace.span('setup.step', attrs, async () => {
               try {
                 return await run();
               } catch (error) {
-                if (
-                  !(error instanceof SetupError) &&
-                  !(error instanceof SetupCancelled)
-                ) {
+                if (recordable(error)) {
                   attrs.error = errorText(error);
+                  attrs.errorDetail = errorDetail(error);
                   tracedError = error;
                 }
                 throw error;
@@ -679,14 +684,19 @@ export class ChatSetup {
       } catch (error) {
         if (error instanceof SetupCancelled) return error;
         if (!this.#shutdown.signal.aborted && !cancel.signal.aborted) {
-          if (!(error instanceof SetupError)) {
+          if (recordable(error)) {
             const attrs = {
               adapterId,
               ...setupTarget,
               step,
               error: errorText(error),
+              errorDetail: errorDetail(error),
             };
-            log({ level: 'error', event: 'setup.failed', ...attrs });
+            log({
+              level: error instanceof SetupError ? 'warn' : 'error',
+              event: 'setup.failed',
+              ...attrs,
+            });
             if (tracedError !== error)
               trace.record('setup.step', attrs, 0, 'error');
           }
