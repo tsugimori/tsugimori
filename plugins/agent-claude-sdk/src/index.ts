@@ -396,6 +396,8 @@ export class ClaudeAgent implements AgentConnector {
       permissionMode: 'default',
       settings: {
         autoMemoryEnabled: false,
+        // Commits and pull requests carry the workspace's own authorship.
+        attribution: { commit: '', pr: '' },
         ...(serviceTier === 'fast' || serviceTier === 'default'
           ? { fastMode: serviceTier === 'fast' }
           : {}),

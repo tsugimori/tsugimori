@@ -665,6 +665,26 @@ test('Claude applies model, effort and fast mode to a resumed query', async () =
   ]);
 });
 
+test('Claude adds no co-author attribution to commits or pull requests', async () => {
+  const attributions: unknown[] = [];
+  const agent = turnAgent(
+    {
+      async *query({ options }) {
+        const settings = options?.settings;
+        attributions.push(
+          typeof settings === 'object' ? settings.attribution : undefined,
+        );
+        yield frame({ type: 'system', subtype: 'init' });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  await collect(agent.run(request(tmpdir()), io));
+  assert.deepEqual(attributions, [{ commit: '', pr: '' }]);
+});
+
 test('Claude keeps normal tools for ephemeral queries and discards their session metadata', async () => {
   const agent = turnAgent(
     {
