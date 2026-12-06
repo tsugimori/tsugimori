@@ -2724,6 +2724,7 @@ export class Gateway {
           seq: stored.seq,
           scheduled: {
             authorized,
+            memory: false,
             target: { chatId: platformChatId, threadId },
             delayNote: '',
             allowTextMentions: false,
@@ -2902,6 +2903,7 @@ export class Gateway {
           seq: stored.seq,
           scheduled: {
             authorized,
+            memory: true,
             model: action.model,
             target,
             delayNote,

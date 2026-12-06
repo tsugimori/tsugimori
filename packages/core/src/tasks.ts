@@ -797,6 +797,16 @@ export class Tasks {
     return work.id;
   }
 
+  /** Whether a scheduled turn delivers to the chat it runs in, so it may use that chat's memory and history. */
+  #deliversHere(chat: ChatRef, scheduled: NonNullable<TaskInput['scheduled']>) {
+    return (
+      this.#deps.store.resolveChat({
+        adapterId: chat.adapterId,
+        chatId: conversationId(scheduled.target),
+      }).chatId === chat.chatId
+    );
+  }
+
   #sourceNeedsRerun(work: Work) {
     return (
       !work.abort.signal.aborted &&
@@ -2138,20 +2148,23 @@ export class Tasks {
         webWorkdir,
       );
     const taskTools = (await work?.taskTools?.definitions) ?? [];
+    // A schedule's message is from its principal, whose rights the task
+    // checks before it starts (#checkTaskAuthority). Cross-target schedules
+    // and job wake-ups get no memory source.
     const memorySource =
       work &&
       message &&
-      !message.botMessage &&
       !message.forwarded &&
-      !scheduled &&
-      (work.input.sessionCommand ||
-        canTrigger(
-          message,
-          auth.isOwner({ ...work.chat, userId: message.userId }),
-          auth.isAllowlisted(work.chat),
-          adapter.capabilities.ownerReplyTriggers,
-          work.input.triggerMode,
-        ))
+      (scheduled
+        ? scheduled.memory && this.#deliversHere(work.chat, scheduled)
+        : work.input.sessionCommand ||
+          canTrigger(
+            message,
+            auth.isOwner({ ...work.chat, userId: message.userId }),
+            auth.isAllowlisted(work.chat),
+            adapter.capabilities.ownerReplyTriggers,
+            work.input.triggerMode,
+          ))
         ? {
             chat: work.chat,
             source: {
@@ -2880,11 +2893,7 @@ export class Tasks {
           incognitoPrompt === undefined
         ) {
           const local =
-            !input.scheduled ||
-            store.resolveChat({
-              adapterId: chat.adapterId,
-              chatId: conversationId(input.scheduled.target),
-            }).chatId === chat.chatId;
+            !input.scheduled || this.#deliversHere(chat, input.scheduled);
           const recent = local
             ? store.recentMessages(chat, {
                 limit: runtime.config.context.recentMessages,

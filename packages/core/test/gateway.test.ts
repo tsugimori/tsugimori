@@ -12826,11 +12826,19 @@ test(
             ],
           },
         );
+        const save = request.tools
+          .find(({ name }) => name === 'memory.save')!
+          .run({ scope: 'chat', text: 'Scheduled note' });
         if (message === '[Scheduled task] Send a foreign report') {
+          await assert.rejects(save, { message: memorySourceRequired });
           assert.doesNotMatch(context, /Local group memory/u);
           yield { type: 'text.final', text: 'Scheduled foreign report' };
         } else {
           assert.equal(message, '[Scheduled task] Send a report');
+          assert.deepEqual(await save, {
+            path: 'memory/chat.md',
+            changed: true,
+          });
           assert.match(context, /Local group memory/u);
           yield { type: 'text.final', text: 'Scheduled report' };
         }
@@ -12939,6 +12947,296 @@ test(
       store
         .memoryMessages(chat, 0, 50)
         .every(({ messageId }) => !messageId.startsWith('schedule:')),
+    );
+  },
+);
+
+test(
+  'scheduled turns use memory as the schedule principal and get none after access is lost',
+  { timeout: 5_000 },
+  async (t) => {
+    let now = Date.now();
+    const at = now + 60_000;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const prompts: string[] = [];
+    const hold = Promise.withResolvers<void>();
+    let holding = false;
+    const { gateway, path, platform, store, trace } = await fixture(
+      t,
+      async function* (request) {
+        const message = request.context.findLast(
+          ({ source }) => source === 'message',
+        )?.content;
+        if (message === 'Hold the chat') {
+          holding = true;
+          await hold.promise;
+          yield { type: 'text.final', text: 'NO_REPLY: released' };
+          return;
+        }
+        if (!message?.startsWith('[Scheduled task] ')) return;
+        prompts.push(message);
+        const tool = (name: string) =>
+          request.tools.find((tool) => tool.name === `memory.${name}`)!;
+        const person = message.endsWith('alice') ? 'Alice' : 'Bob';
+        await tool('save').run({
+          scope: 'person',
+          text: `${person} likes tea`,
+        });
+        await tool('save').run({
+          scope: 'chat',
+          text: `${person} scheduled a note`,
+        });
+        await assert.rejects(
+          tool('view').run({ scope: 'person', userId: 'carol' }),
+          /memory grant/,
+        );
+        yield { type: 'text.final', text: 'NO_REPLY: noted' };
+      },
+      true,
+    );
+    await platform.emit(
+      inbound('allow', '/allowlist add', { chatKind: 'group' }),
+    );
+    const base: Omit<ScheduleRecord, 'id' | 'action' | 'createdBy'> = {
+      ...chat,
+      address: { chatId: chat.chatId },
+      target: { chatId: chat.chatId },
+      trigger: { kind: 'once', at },
+      nextDueAt: at,
+      status: 'active',
+      timezone: 'UTC',
+      missed: 'latest',
+      deliveryApprovedBy: null,
+      mentions: [],
+    };
+    assert.ok(
+      store.createSchedule(
+        {
+          ...base,
+          id: 'by-alice',
+          createdBy: 'alice',
+          action: { kind: 'agent', prompt: 'Note for alice' },
+        },
+        Infinity,
+      ),
+    );
+    assert.ok(
+      store.createSchedule(
+        {
+          ...base,
+          id: 'edited-by-bob',
+          createdBy: 'alice',
+          operatorMutation: { editedBy: 'bob', editApprovedByOwner: true },
+          action: { kind: 'agent', prompt: 'Note for bob' },
+        },
+        Infinity,
+      ),
+    );
+    now = at;
+    t.mock.timers.tick(1_000);
+    await until(
+      t,
+      () =>
+        trace.recent.filter(({ name }) => name === 'schedule.fire').length ===
+        2,
+    );
+    await gateway.idle();
+    assert.deepEqual(prompts.sort(), [
+      '[Scheduled task] Note for alice',
+      '[Scheduled task] Note for bob',
+    ]);
+    const memory = join(
+      dirname(path),
+      'chats',
+      adapterId,
+      chat.chatId,
+      'memory',
+    );
+    assert.match(
+      await readFile(join(memory, 'people', 'alice.md'), 'utf8'),
+      /^- Alice likes tea \(/u,
+    );
+    assert.match(
+      await readFile(join(memory, 'people', 'bob.md'), 'utf8'),
+      /^- Bob likes tea \(/u,
+    );
+    const chatNotes = await readFile(join(memory, 'chat.md'), 'utf8');
+    assert.match(chatNotes, /Alice scheduled a note/u);
+    assert.match(chatNotes, /Bob scheduled a note/u);
+
+    store.setAllowlisted(chat, false);
+    assert.ok(
+      store.createSchedule(
+        {
+          ...base,
+          id: 'lost-access',
+          createdBy: 'alice',
+          trigger: { kind: 'once', at: at + 60_000 },
+          nextDueAt: at + 60_000,
+          action: { kind: 'agent', prompt: 'Late note for alice' },
+        },
+        Infinity,
+      ),
+    );
+    now = at + 60_000;
+    t.mock.timers.tick(1_000);
+    await until(t, () => store.getSchedule('lost-access')?.status === 'done');
+    await gateway.idle();
+    assert.equal(prompts.length, 2);
+    assert.equal(await readFile(join(memory, 'chat.md'), 'utf8'), chatNotes);
+
+    // Access lost while the fired schedule waits behind another task.
+    store.setAllowlisted(chat, true);
+    await platform.emit(
+      inbound('serial', '/parallel 1', { chatKind: 'group' }),
+    );
+    assert.equal(store.getChat(chat)?.parallelLimit, 1);
+    await platform.emit(
+      inbound('hold', 'Hold the chat', {
+        chatKind: 'group',
+        mentionsBot: true,
+      }),
+    );
+    await until(t, () => holding);
+    assert.ok(
+      store.createSchedule(
+        {
+          ...base,
+          id: 'queued',
+          createdBy: 'alice',
+          trigger: { kind: 'once', at: at + 120_000 },
+          nextDueAt: at + 120_000,
+          action: { kind: 'agent', prompt: 'Queued note for alice' },
+        },
+        Infinity,
+      ),
+    );
+    now = at + 120_000;
+    t.mock.timers.tick(1_000);
+    await until(t, () =>
+      store
+        .listChatTasks(chat)
+        .some(({ sourceMessageId }) =>
+          sourceMessageId.startsWith('schedule:queued:'),
+        ),
+    );
+    store.setAllowlisted(chat, false);
+    hold.resolve();
+    await until(t, () => store.getSchedule('queued')?.status === 'done');
+    await gateway.idle();
+    assert.equal(prompts.length, 2);
+    assert.equal(await readFile(join(memory, 'chat.md'), 'utf8'), chatNotes);
+  },
+);
+
+test(
+  'an owner schedule has owner memory authority and a member schedule keeps the member authority',
+  { timeout: 5_000 },
+  async (t) => {
+    let now = Date.now();
+    const at = now + 60_000;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const other = { chatId: 'other-room' };
+    const handled: string[] = [];
+    const { gateway, path, platform, store, trace } = await fixture(
+      t,
+      async function* (request) {
+        const message = request.context.findLast(
+          ({ source }) => source === 'message',
+        )?.content;
+        const call = (name: string, args: Record<string, unknown>) =>
+          request.tools
+            .find((tool) => tool.name === `memory.${name}`)!
+            .run(args);
+        if (message === 'Seed the other room') {
+          await call('save', { scope: 'chat', text: 'Other room note' });
+          handled.push('seed');
+        } else if (message === '[Scheduled task] Owner notes') {
+          await call('save', { scope: 'global', text: 'Agent likes tea' });
+          assert.match(
+            (
+              (await call('view', { ...other, scope: 'chat' })) as {
+                entries: string[];
+              }
+            ).entries[0]!,
+            /^Other room note/u,
+          );
+          await call('save', {
+            ...other,
+            scope: 'chat',
+            text: 'Owner schedule note',
+          });
+          handled.push('owner');
+        } else if (message === '[Scheduled task] Member notes') {
+          await assert.rejects(
+            call('save', { scope: 'global', text: 'Agent likes coffee' }),
+            /requires an owner source message/,
+          );
+          await assert.rejects(
+            call('view', { ...other, scope: 'chat' }),
+            /Only the owner/,
+          );
+          handled.push('member');
+        }
+        yield { type: 'text.final', text: 'NO_REPLY: noted' };
+      },
+      true,
+    );
+    await platform.emit(
+      inbound('seed', 'Seed the other room', { chatId: other.chatId }),
+    );
+    await platform.emit(
+      inbound('allow', '/allowlist add', { chatKind: 'group' }),
+    );
+    await gateway.idle();
+    assert.deepEqual(handled, ['seed']);
+    for (const [id, createdBy, prompt] of [
+      ['owner-notes', 'owner', 'Owner notes'],
+      ['member-notes', 'alice', 'Member notes'],
+    ] as const)
+      assert.ok(
+        store.createSchedule(
+          {
+            ...chat,
+            id,
+            createdBy,
+            address: { chatId: chat.chatId },
+            target: { chatId: chat.chatId },
+            trigger: { kind: 'once', at },
+            nextDueAt: at,
+            status: 'active',
+            timezone: 'UTC',
+            missed: 'latest',
+            deliveryApprovedBy: null,
+            mentions: [],
+            action: { kind: 'agent', prompt },
+          },
+          Infinity,
+        ),
+      );
+    now = at;
+    t.mock.timers.tick(1_000);
+    await until(
+      t,
+      () =>
+        trace.recent.filter(({ name }) => name === 'schedule.fire').length ===
+        2,
+    );
+    await gateway.idle();
+    assert.deepEqual(handled.sort(), ['member', 'owner', 'seed']);
+    const workspace = dirname(path);
+    assert.equal(
+      await readFile(join(workspace, 'memory', 'global.md'), 'utf8'),
+      `- Agent likes tea (${new Date(at).toISOString().slice(0, 10)}, msg schedule:owner-notes:${at}, chat ${adapterId}/${chat.chatId})\n`,
+    );
+    assert.match(
+      await readFile(
+        join(workspace, 'chats', adapterId, other.chatId, 'memory', 'chat.md'),
+        'utf8',
+      ),
+      /Owner schedule note \(\d{4}-\d{2}-\d{2}, msg schedule:owner-notes:\d+\)/u,
     );
   },
 );
@@ -17435,12 +17733,16 @@ test('owner and operator status cards show agent quota and rate limits', async (
   assert.match(status, /Quota.*27%.*limit reached/);
 });
 
+const memorySourceRequired =
+  "Memory requires the sender's own message in an addressed turn or a schedule that runs in its own chat. Forwarded messages cannot change memory.";
+
 test('addressed chat memory has source attribution, forgets entries, and separates chat context and grants', async (t) => {
   const requests: AgentRequest[] = [];
   const preference = 'Prefers no tables';
   const preferenceId = 'preference (primary)';
   const bullet = `${preference} (2026-12-02, msg preference%20%28primary%29)`;
   const other = { chatId: 'private-room' };
+  const handled: string[] = [];
   const task = (userId: string) => ({
     chat,
     principal: { adapterId, userId },
@@ -17486,13 +17788,28 @@ test('addressed chat memory has source attribution, forgets entries, and separat
       await call('delete', { scope: 'person', match: preference });
       assert.deepEqual(await call('view', {}), { entries: [] });
     } else if (message?.id === 'bot-memory') {
+      await call('save', {
+        scope: 'person',
+        text: 'Bot prefers short replies',
+      });
+      await call('save', { scope: 'chat', text: 'This came from a bot' });
       await assert.rejects(
-        call('save', { scope: 'chat', text: 'This came from a bot' }),
-        {
-          message:
-            "Memory requires a person's own message in an addressed turn. Bot, forwarded and scheduled messages cannot change memory.",
-        },
+        call('view', { scope: 'person', userId: 'alice' }),
+        /memory grant/,
       );
+      assert.deepEqual(await call('view', {}), {
+        entries: ['Bot prefers short replies (2026-12-02, msg bot-memory)'],
+      });
+      assert.deepEqual(await call('view', { scope: 'chat' }), {
+        entries: ['This came from a bot (2026-12-02, msg bot-memory)'],
+      });
+      handled.push(message.id);
+    } else if (message?.id === 'forwarded-memory') {
+      await assert.rejects(
+        call('save', { scope: 'chat', text: 'This was forwarded' }),
+        { message: memorySourceRequired },
+      );
+      handled.push(message.id);
     }
     yield { type: 'text.final', text: 'NO_REPLY: no response needed' };
   });
@@ -17519,15 +17836,27 @@ test('addressed chat memory has source attribution, forgets entries, and separat
       chatKind: 'group',
       mentionsBot: true,
       userId: 'bot-user',
+      at: Date.UTC(2026, 11, 2),
+    }),
+  );
+  await f.platform.emit(
+    inbound('forwarded-memory', 'Remember this forwarded note', {
+      forwarded: true,
+      chatKind: 'group',
+      mentionsBot: true,
+      userId: 'alice',
+      at: Date.UTC(2026, 11, 2),
     }),
   );
   await f.gateway.idle();
-  assert.equal(
-    f.store
-      .listChatTasks(chat)
-      .find(({ sourceMessageId }) => sourceMessageId === 'bot-memory')?.status,
-    'completed',
-  );
+  assert.deepEqual(handled.sort(), ['bot-memory', 'forwarded-memory']);
+  for (const id of ['bot-memory', 'forwarded-memory'])
+    assert.equal(
+      f.store
+        .listChatTasks(chat)
+        .find(({ sourceMessageId }) => sourceMessageId === id)?.status,
+      'completed',
+    );
   await say(preferenceId, 'Please use bullets instead of tables for me.');
   await f.gateway.idle();
   const dir = requests.at(-1)!.workdir;

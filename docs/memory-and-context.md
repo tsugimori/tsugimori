@@ -98,9 +98,15 @@ Global notes come only from the owner's own statements or corrections. The gatew
 - Agent birthday is 2001/01/22 (2026-12-02, msg 42, chat telegram:main/123)
 ```
 
+A bullet saved in a scheduled turn names the schedule run as its source message: `msg schedule:<schedule-id>:<due-at>`, where `<due-at>` is the run's due time in Unix milliseconds.:
+
+```markdown
+- Agent likes tea (2026-12-06, msg schedule:0f8e2c4a-6b1d-4e7a-9c3f-2d5b8a1e7f60:1796544000000, chat telegram:main/123)
+```
+
 You can move existing eligible bullets into `memory/global.md` by hand; add the source chat to each. Edit `SOUL.md` by hand for the agent's persona.
 
-Scheduled turns, bot messages, and forwarded messages cannot change memory.
+Forwarded messages cannot change memory. A scheduled turn acts as the schedule's principal: the person who created it, or the operator whose delegated edit is in effect. An edit by the creator or the owner does not change the principal, and an operator's edit that the owner approves keeps the operator as principal. The gateway checks that person's current rights when the schedule fires, and the turn then uses memory as if that person had sent the prompt in the schedule's chat, including their own person memory, the chat memory, memory grants, and owner checks. A schedule whose principal is the owner therefore has the same memory authority as a live owner turn, including global writes and other chats' memory. If the person can no longer run the schedule there, it does not fire, and a fired turn still waiting behind other tasks is cancelled before it starts. A scheduled turn that delivers to another chat, and a background job that wakes the agent, get no memory source and can only read global notes. A bot that addresses the agent is treated like any other sender: it can save to its own person memory and to the chat memory under the same permission checks.
 
 ### What the agent sees
 
