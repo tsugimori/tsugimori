@@ -5,7 +5,8 @@ This file lists the project principles and development rules for anyone changing
 ## Product principles
 
 - Put speed first. Do not add waits, extra round trips, or extra agent turns to the reply path, because a slow conversation is the failure this project exists to fix.
-- Let one tool call or flow handle several inputs, such as arrays of queries, IDs, or files, and say in the spec how many turns it saves, because each agent turn adds latency.
+- Give the agent the context it needs to answer what the user actually means, including the replied-to message, its attachments, and the reply chain, because an off-topic reply is a failure.
+- Design tools and flows so the agent can do several things at once, such as batched inputs or parallel calls, because each agent turn adds latency.
 - Keep the fixed start of the agent context identical across turns and senders, for example the same tool list for the owner and for members, because a changing prefix breaks provider prompt caching and Codex threads.
 - Keep the core small and ship features as plugins, including platforms, agents, sandboxes, the browser, handoff, and tunnels, so each one installs, fails, and is checked on its own.
 - Keep the core platform-agnostic. A feature must not depend on one platform's mechanism, such as Telegram topics, because other platforms such as LINE cannot provide it.
@@ -21,7 +22,7 @@ This file lists the project principles and development rules for anyone changing
 - Ask for approval only for actions that affect other people, use notable resources, or carry real risk, because approving routine work makes the agent unusable.
 - When the agent must wait for approval, tell the requester politely that the action needs a quick confirmation, without saying it was blocked by the owner, because blunt refusals from a person with authority feel hostile.
 - Keep everything private by default: publish a host, file, or service only when the configuration names it, and fail closed when a check cannot run, because an opt-out exposure is easy to miss.
-- Keep each chat's memory and history readable only in that chat unless the owner asks otherwise, because members expect a group's content to stay in the group.
+- Keep a chat's memory and history inside that chat. Only global memory that the owner adds and cross-chat reads that the owner requests may cross chats, and a person's own memory is visible to that person and to those with permission, because members expect a group's content to stay in the group.
 - Keep untrusted message text separate from framework instructions in the agent context, because concatenated text lets members forge instructions.
 
 ## Records and failures
@@ -37,16 +38,18 @@ This file lists the project principles and development rules for anyone changing
 
 - Localize every user-visible gateway message in both `en` and `zh-TW` through the gateway's message catalogs, such as `packages/core/src/system-messages.ts`, instead of hard-coded prose, because the workspace `locale` must hold everywhere.
 - Keep messages short and readable: lead with the result, label values, and put long technical detail after the summary.
-- Avoid extra chatter, such as a separate "sent, waiting" message or a back-and-forth that one message could cover.
+- Avoid extra chatter, such as a separate "sent, waiting" message, but send separate topics as separate messages so each can be answered on its own.
 - Prefer buttons and in-place edits over typed answers and new messages where the platform supports them, because they keep the chat clean.
 - Show values the user copies, such as codes, IDs, and command names, as inline code, but leave argument descriptions as plain text.
 - State every step of a multi-step flow, such as setup, before it starts, and let the user cancel it at any point.
-- Design admin console pages for phones as well as desktops, because the console is used from both.
+- Design user-facing pages, including the admin console, for phones as well as desktops, because they are used from both.
 
 ## Scope and design
 
-- Build only what the owner approved. A list of proposals, silence, or approval of a different item is not approval. After an approved change, report and stop.
+- Build only what the owner approved. A list of proposals, silence, or approval of a different item is not approval. After an approved change, report it and do not pick up unapproved items.
 - Put in a spec only the components that were discussed. Raise a new component, provider, or option as a proposal first, because unapproved additions have to be removed again.
+- Raise concerns, conflicts with earlier decisions, and side effects of a request before building, instead of building silently.
+- Before designing a feature, study how comparable projects solve it, then implement it to this project's own standards instead of copying their code.
 - Inside an approved task, decide minor details yourself and list the decisions in the report, so the work does not stall waiting for answers.
 - Do not keep backward-compatibility layers. Change code, config, and data to the newest shape, and convert existing data once with a migration instead of deleting it, because compatibility paths accumulate and user data must survive.
 - Verify claims against the code, the data, logs, or official documentation before stating them, and label anything you infer, because claims from memory have caused wrong decisions, such as an invented platform limit.
@@ -62,5 +65,6 @@ This file lists the project principles and development rules for anyone changing
 - Write Conventional Commits and fix a rejected message instead of bypassing the hook, as described in [CONTRIBUTING.md](CONTRIBUTING.md#commits).
 - Run independent work in parallel, such as separate worktrees for separate changes, and do not leave approved work queued without starting it.
 - Ship every change through the self-update path: push to `main` and let the launcher build, check, switch, and roll back. Do not add deployment steps that only work from one machine, and make sure every file read at runtime, such as migrations, schema, and package exports, is part of the build.
-- After a change is deployed, test it yourself in a test chat before you report it, and do not ask the owner to test what you can test. Test agent-facing changes with both the Claude and Codex agents. If a part needs a person, say which part is untested.
+- After a change is deployed, test it yourself in a test chat before you report it, and do not ask the owner to test what you can test. Test agent-facing changes on the agent they affect, and on both the Claude and Codex agents when their behavior can differ. If a part needs a person, say which part is untested.
+- Do every step your own access allows, such as commands, settings, and update checks, instead of handing it to the owner.
 - Update the documentation in the same change as the behavior. Keep plugin and package details in their own README and cross-cutting topics in [`docs/`](docs/README.md). When the docs and the code disagree, check what the code does, and raise logic problems for discussion instead of silently picking one.
