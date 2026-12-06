@@ -30,6 +30,7 @@ import { plainSetupText, SetupError } from '@tsugimori/core';
 import sandbox from '@tsugimori/exec-local-sandbox';
 import podman from '@tsugimori/exec-podman';
 import handoffSelkies from '@tsugimori/handoff-selkies';
+import mailImap from '@tsugimori/mail-imap';
 import line from '@tsugimori/platform-line';
 import teamsPersonal from '@tsugimori/platform-teams-personal';
 import telegram from '@tsugimori/platform-telegram';
@@ -79,6 +80,7 @@ export function defaultRegistry() {
     browserChromium(),
     handoffSelkies(),
     ytDlp,
+    mailImap(),
   ]);
 }
 

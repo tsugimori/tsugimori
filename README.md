@@ -9,7 +9,7 @@ Tsugimori is a self-hosted gateway that connects chat platforms to AI agents. It
 - **Permissions**: an owner per platform, allowlisted chats, delegated operator grants, and approval cards for sensitive actions.
 - **Memory and context**: workspace and chat rules and skills, global, chat, and personal memory, rolling summaries, and history search.
 - **Sandboxed execution**: rootless Podman or bubblewrap per chat, with a guarded network proxy and approved packages.
-- **Web capabilities**: native search, guarded fetch and download, video and audio inspection, and a Chromium browser with logged-in profiles, Bitwarden sign-in, and owner handoff.
+- **Web capabilities**: native search, guarded fetch and download, video and audio inspection, and a Chromium browser with logged-in profiles, Bitwarden sign-in, and owner handoff, plus read-only IMAP mail search for verification codes and links.
 - **Schedules**: one-time, interval, and cron reminders and agent tasks.
 - **Operations**: guided setup from chat or terminal, an admin web console, Cloudflare Tunnel ingress, health checks, and approved self-updates with rollback.
 
@@ -77,6 +77,7 @@ Core packages live in `packages/`. Official plugins live in `plugins/` and build
 | [`handoff-selkies`](plugins/handoff-selkies/README.md)                 | Owner view and control of the browser display.                    |
 | [`bitwarden`](plugins/bitwarden/README.md)                             | Vault-backed sign-in and sign-up in the logged-in browser.        |
 | [`yt-dlp`](plugins/yt-dlp/README.md)                                   | Video and audio extraction for `web.media`.                       |
+| [`mail-imap`](plugins/mail-imap/README.md)                             | Read-only IMAP mailbox search for verification mail and codes.    |
 | [`tunnel-cloudflare`](plugins/tunnel-cloudflare/README.md)             | Cloudflare Tunnel ingress and time-limited previews.              |
 | [`web`](plugins/web/README.md)                                         | Admin console for chats, tasks, traces, approvals, and schedules. |
 

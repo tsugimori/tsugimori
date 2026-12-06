@@ -149,7 +149,7 @@ Chat overrides from `/model`, `/thinking`, and `/fast` take precedence over appr
 
 ## Plugins
 
-`plugins` holds options for workspace plugins, keyed by plugin name, for example `browser-chromium`, `handoff-selkies`, `bitwarden`, or `yt-dlp`. Each plugin validates its own options; see its README.
+`plugins` holds options for workspace plugins, keyed by plugin name, for example `browser-chromium`, `handoff-selkies`, `bitwarden`, `yt-dlp`, or `mail-imap`. Each plugin validates its own options; see its README.
 
 | Field                    | Default | Description                                                                                               |
 | ------------------------ | ------- | --------------------------------------------------------------------------------------------------------- |

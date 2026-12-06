@@ -27,21 +27,21 @@ In a managed installation, put the private runtime first on `PATH`: `PATH="$HOME
 
 `[dir]` is the workspace directory and defaults to the current directory. `--dir <dir>` does the same for commands that take other positional arguments.
 
-| Command                                                    | Purpose                                                                                     |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `init [dir]`                                               | Create a workspace.                                                                         |
-| `start [dir]`                                              | Run the gateway in the foreground.                                                          |
-| `doctor [dir] [--json]`                                    | Run environment checks. Exits with status 1 when a check fails.                             |
-| `setup [dir] [--yes] [--upgrade]`                          | Print or run the remaining installation steps and install managed releases.                 |
-| `add <agent\|platform> <kind> [--id <id>] [--dir <dir>]`   | Add an agent or platform instance with guided setup.                                        |
-| `add <plugin> [--dir <dir>]`                               | Set up a workspace plugin: `bitwarden`, `browser-chromium`, `handoff-selkies`, or `yt-dlp`. |
-| `setup <agent\|platform> <kind> [--id <id>] [--dir <dir>]` | Same as `add <agent\|platform> <kind>`.                                                     |
-| `setup login <id> [--dir <dir>]`                           | Replace the credentials of an existing agent or platform instance.                          |
-| `remove <platform\|agent> <id> [--dir <dir>] [--yes]`      | Remove an instance after confirming the plan.                                               |
-| `pair [dir] --adapter <id>`                                | Print a pairing code that claims ownership of a platform instance.                          |
-| `previews [dir]`                                           | Print active previews, one JSON object per line.                                            |
-| `prompt-report [dir] [--json]`                             | Report prompt sizes and cache usage from the running gateway.                               |
-| `--help`, `-h`                                             | Print the usage line.                                                                       |
+| Command                                                    | Purpose                                                                                                  |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `init [dir]`                                               | Create a workspace.                                                                                      |
+| `start [dir]`                                              | Run the gateway in the foreground.                                                                       |
+| `doctor [dir] [--json]`                                    | Run environment checks. Exits with status 1 when a check fails.                                          |
+| `setup [dir] [--yes] [--upgrade]`                          | Print or run the remaining installation steps and install managed releases.                              |
+| `add <agent\|platform> <kind> [--id <id>] [--dir <dir>]`   | Add an agent or platform instance with guided setup.                                                     |
+| `add <plugin> [--dir <dir>]`                               | Set up a workspace plugin: `bitwarden`, `browser-chromium`, `handoff-selkies`, `mail-imap`, or `yt-dlp`. |
+| `setup <agent\|platform> <kind> [--id <id>] [--dir <dir>]` | Same as `add <agent\|platform> <kind>`.                                                                  |
+| `setup login <id> [--dir <dir>]`                           | Replace the credentials of an existing agent or platform instance.                                       |
+| `remove <platform\|agent> <id> [--dir <dir>] [--yes]`      | Remove an instance after confirming the plan.                                                            |
+| `pair [dir] --adapter <id>`                                | Print a pairing code that claims ownership of a platform instance.                                       |
+| `previews [dir]`                                           | Print active previews, one JSON object per line.                                                         |
+| `prompt-report [dir] [--json]`                             | Report prompt sizes and cache usage from the running gateway.                                            |
+| `--help`, `-h`                                             | Print the usage line.                                                                                    |
 
 An unknown command or invalid argument prints the usage line as a `cli.failed` error and exits with status 1.
 
