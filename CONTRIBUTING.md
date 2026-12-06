@@ -1,6 +1,6 @@
 # Contributing
 
-This guide covers how to set up a development checkout, run the checks, and where code and tests belong. For package-specific development notes, follow the links to each package README.
+This guide covers how to set up a development checkout, run the checks, and where code and tests belong. For package-specific development notes, follow the links to each package README. For the project principles and development rules that every change must follow, read [AGENTS.md](AGENTS.md).
 
 ## Prerequisites
 
