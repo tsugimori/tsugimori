@@ -542,6 +542,7 @@ export function adminReader({
           expiresAt: approval.expiresAt,
           failureReason: approval.failureReason,
           id: approval.id,
+          imagePath: approval.imagePath,
           promptMessageId: approval.promptMessageId,
           requestedAt: approval.requestedAt,
           requester: approval.requester,

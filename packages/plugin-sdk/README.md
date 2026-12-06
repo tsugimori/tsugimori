@@ -106,6 +106,8 @@ A `ToolDefinition` has `name`, `description`, a JSON `schema`, and `run(args, ct
 
 Inside `run`, a tool can ask for approval itself with `ctx.requestApproval(request)`. An `ApprovalRequest` names the `action` and `resource`. Set `liveAction: true` when a saved grant must not authorize the action; the gateway then cancels a pending approval when the action ends or times out. Return `pendingApprovalResult` when a request stays pending so the agent does not write its own approval message.
 
+Set `image` to show an image with the card, as `{ data, mime, path }` with JPEG or PNG bytes and the workspace-relative file that holds them. The approval record keeps `path`, not the bytes. When the image cannot be prepared, set `image: { failed: reason }` instead; the gateway logs the reason and sends the text card. An image never blocks the approval: if the platform cannot show it or the upload fails, the gateway sends the text card.
+
 When a provider asks an agent connector to approve a native operation, such as a command, file change, or native web fetch, the connector must await `AgentIO.requestApproval` before the operation runs.
 
 ## Task tools
@@ -232,6 +234,8 @@ Declare `images.maxCaption` to accept the `caption` and formatting options in `I
 
 Declare `images.queued` when `sendImage` prepares a handle for the next reply. Resolve the handle when `send` receives it in `options.media`. Report its ID in the delivered `SendPart.mediaId`, or report all handle IDs in `SendPart.mediaIds` when one native message delivers several queued images. Queued adapters can declare `images.maxGroup` to batch uploads through `send`.
 
+Declare `images.buttons` when an image message can carry inline buttons. It requires `inlineButtons`, `images.maxCaption`, and a direct (not queued) `sendImage`. The gateway then sends an approval card with an image as one `sendImage` call with `approval: true`, `buttons`, and the card text as the caption, when the caption fits. Return `approvalEntities` as `send` does. Decision feedback for that card has `image: true`; edit the caption instead of the text. Without the capability, the gateway sends the image first and then the card, passing a queued image in `options.media` and `options.parts` so batching adapters deliver both together.
+
 ### Presence
 
 Declare `capabilities.presence` and implement `setPresence({ state, text? }, signal?)`. The capability lists supported states from `online`, `idle`, `busy`, and `offline`, plus whether status text is supported. The gateway skips states outside the list. It requests `online` after a successful start and `offline` on graceful stop, logs errors, and gives the offline call up to one second. Honor the abort signal. The adapter owns native state mapping, activity refresh, and reapplying the requested state on reconnect. During graceful shutdown, the start context's signal may already be aborted when the offline request runs.
@@ -325,7 +329,7 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 | `ToolDefinition`, `ToolMetadata`, `ToolContext`, `ToolResult`, `ToolFailure`                                                     | Gateway tools.            |
 | `toolResultWithImages`, `splitToolResult`, `toolResultText`, `ToolResultImage`                                                   | Tool results with images. |
 | `WorkspaceToolContext`, `TaskToolContext`, `TaskTools`                                                                           | Tool factory contexts.    |
-| `ApprovalRequest`, `ApprovalDecision`, `ApprovalReaction`, `ApprovalFeedback`, `pendingApprovalResult`                           | Approvals.                |
+| `ApprovalRequest`, `ApprovalImage`, `ApprovalDecision`, `ApprovalReaction`, `ApprovalFeedback`, `pendingApprovalResult`          | Approvals.                |
 | `ScheduleApprovalRequest`, `ScheduleApproval`, `ScheduleApprovalReason`                                                          | Schedule approvals.       |
 | `ResourceRef`, `ResourcePattern`, `Grant`, `ChatRef`, `PrincipalRef`                                                             | Resources and principals. |
 | `ServiceLookup`, `ServiceFactory`, `ServiceContext`, `PluginServices`, `WorkspaceServices`, `WorkspaceServiceLookup`             | Services.                 |

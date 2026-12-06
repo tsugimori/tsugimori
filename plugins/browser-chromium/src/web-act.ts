@@ -41,6 +41,7 @@ import {
 } from './browser-input.ts';
 import {
   browserScreenshotSchema,
+  captureApprovalImage,
   captureBrowserScreenshot,
   screenshotRef,
   viewportScreenshot,
@@ -567,6 +568,14 @@ export function webActTool(
               return {
                 approval: {
                   handle,
+                  // Show the approver what the action will hit.
+                  image: await captureApprovalImage(
+                    page,
+                    { handle, point },
+                    { taskId, workdir: () => workdir(chat) },
+                    active,
+                    () => browser.checkOwnerLock(active),
+                  ),
                   label: approvalLabel,
                   origin,
                   owner: browser.ownerTakeoverSignal(),
@@ -591,7 +600,7 @@ export function webActTool(
 
         // Release the tab before prompting so the owner can take over.
         deadline = undefined;
-        const { handle, label, origin, owner, page } = initial.approval;
+        const { handle, image, label, origin, owner, page } = initial.approval;
         const approval = AbortSignal.any([task, owner]);
         const redact = browserRedactor(
           persistent.redactions,
@@ -607,6 +616,7 @@ export function webActTool(
                 action.action === 'press' ? 'Enter' : 'Click',
                 redact(label).replace(/\s+/gu, ' ').slice(0, 500),
               ].join(' · '),
+              image,
               resource: { ...chat, type: 'chat' },
             },
             approval,

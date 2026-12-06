@@ -143,7 +143,9 @@ When a page asks for a decision the user has not made, the agent describes the o
 
 ### Approval for consequential actions
 
-Agent clicks and Enter presses need gateway approval when the control's accessible name or submit label signals a consequential action, such as Publish, Post, Delete, Buy, Pay, Send, Subscribe, Authorize, Allow, or Accept (and their Chinese equivalents). The approval names the page origin, the control, and the action. Links are exempt, and fallback display names do not trigger it. Non-GET browser requests are audited and guarded separately; see [Request guarding](#request-guarding).
+Agent clicks and Enter presses need gateway approval when the control's accessible name or submit label signals a consequential action, such as Publish, Post, Delete, Buy, Pay, Send, Subscribe, Authorize, Allow, or Accept (and their Chinese equivalents). The approval names the page origin, the control, and the action. Links are exempt, and fallback display names do not trigger it.
+
+The card also shows a viewport screenshot taken just before it is sent, with a red outline around the target control, or a red ring at the point of a coordinate click. The outline is removed right after the capture, so the page is left as it was. A ref target outside the viewport is scrolled into view first, as the click would do. The screenshot is saved as `.tsugimori/browser/<task>-approval.jpg` in the chat workspace and expires with the other browser screenshots; the approval record keeps only this path. It may show the agent's own account names. The capture is capped at 1.5 seconds. If it fails or times out, the card is sent as text and the gateway logs `approval.image_skipped` with the reason. Non-GET browser requests are audited and guarded separately; see [Request guarding](#request-guarding).
 
 ### Coordinate clicks
 

@@ -1768,6 +1768,24 @@ test(
     await assert.rejects(click(55, 145), /no longer on the page/);
     assert.equal(await status(), 'Item opened 2');
 
+    // Record the highlight that the approval screenshot adds and removes.
+    await page.evaluate(() => {
+      const marks: { border: string; left: string; top: string }[] = [];
+      Object.assign(window, { approvalMarks: marks });
+      new MutationObserver((records) => {
+        for (const { addedNodes } of records)
+          for (const node of addedNodes)
+            if (
+              node instanceof HTMLElement &&
+              node.id.startsWith('tsugimori-approval-')
+            )
+              marks.push({
+                border: node.style.border,
+                left: node.style.left,
+                top: node.style.top,
+              });
+      }).observe(document.documentElement, { childList: true });
+    });
     let approvalCalls = 0;
     const guarded = (approved: boolean) =>
       click(
@@ -1784,6 +1802,34 @@ test(
             assert.equal(
               await page.locator('body').getAttribute('data-pointer'),
               '55,145',
+            );
+            const { image } = request;
+            assert.ok(image && 'data' in image, JSON.stringify(image));
+            assert.equal(image.mime, 'image/jpeg');
+            assert.deepEqual(
+              [...image.data.subarray(0, 3)],
+              [0xff, 0xd8, 0xff],
+            );
+            assert.equal(image.path, '.tsugimori/browser/test-approval.jpg');
+            assert.deepEqual(
+              await readFile(join(workspace, image.path)),
+              Buffer.from(image.data),
+            );
+            assert.deepEqual(
+              await page.evaluate(
+                () =>
+                  (window as unknown as { approvalMarks: unknown[] })
+                    .approvalMarks,
+              ),
+              Array.from({ length: approvalCalls }, () => ({
+                border: '4px solid rgb(255, 23, 68)',
+                left: '161px',
+                top: '26px',
+              })),
+            );
+            assert.equal(
+              await page.locator('[id^="tsugimori-approval-"]').count(),
+              0,
             );
             return approved;
           },
@@ -3397,10 +3443,13 @@ test('web.act gates consequential clicks and Enter, and owner takeover needs no 
   };
   const act = webActTool(task.persistent, async () => assert.fail());
   const approved: string[] = [];
-  const context = {
+  const context: ToolContext = {
     ...actContext(signal),
-    requestApproval: async ({ description }: { description?: unknown }) => {
+    requestApproval: async ({ description, image }) => {
       assert.equal(typeof description, 'string');
+      // The screenshot cannot be saved here, so the card falls back to text.
+      assert.ok(image && 'failed' in image);
+      assert.match(image.failed, /^capture-(?:failed|timeout)/);
       approved.push(description as string);
       return approved.length === 3;
     },

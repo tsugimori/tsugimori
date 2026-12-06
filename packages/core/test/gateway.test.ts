@@ -5,9 +5,11 @@ import type {
   AgentRequest,
   ChoiceUpdate,
   ContextBlock,
+  ImageUpload,
   InboundMessage,
   IngressProvider,
   OutboundMessage,
+  PlatformAdapter,
   PluginDefinition,
   SandboxCapabilities,
   SandboxImageSpec,
@@ -8930,6 +8932,165 @@ test(
         ['-1001', '8'],
       ],
     );
+  },
+);
+
+test(
+  'approval images ride on a captioned card, go before the card, or fall back to text',
+  { timeout: 10_000 },
+  async (t) => {
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]);
+    const image = {
+      data: jpeg,
+      mime: 'image/jpeg' as const,
+      path: '.tsugimori/browser/test-approval.jpg',
+    };
+    const f = await fixture(t, async function* (request, io) {
+      const mode = request.context.at(-1)!.content;
+      await io.requestApproval({
+        action: 'test.image',
+        description: 'https://x.com · Click · Post',
+        image:
+          mode === 'capture failed' ? { failed: 'capture-timeout' } : image,
+        liveAction: true,
+        resource: { type: 'global' },
+      });
+      yield { type: 'text.final', text: 'done' };
+    });
+    const { platform } = f.platform;
+    const order: string[] = [];
+    const uploads: ImageUpload[] = [];
+    const sendOptions: Parameters<PlatformAdapter['send']>[1][] = [];
+    let imageResult: 'delivered' | 'queued' | 'fail' = 'delivered';
+    platform.sendImage = async (upload) => {
+      uploads.push(upload);
+      order.push('image');
+      if (imageResult === 'fail') throw new Error('upload rejected');
+      if (imageResult === 'queued')
+        return { id: `queued-${uploads.length}`, queued: true };
+      const messageId = `photo-${uploads.length}`;
+      return {
+        messageId,
+        parts: [{ messageId, text: upload.caption ?? '[image]' }],
+      };
+    };
+    const send = platform.send.bind(platform);
+    platform.send = (message, options) => {
+      if (message.approval) {
+        order.push('card');
+        sendOptions.push(options);
+      }
+      return send(message, options);
+    };
+    const cards = () => f.platform.sent.filter(({ approval }) => approval);
+    const decide = async (
+      messageId: string,
+      buttons: OutboundMessage['buttons'],
+      choice: 'once' | 'deny',
+    ) => {
+      const button = buttons?.find(({ id }) =>
+        id.startsWith(`approval:${choice}:`),
+      );
+      assert.ok(button);
+      await f.platform.emit({
+        type: 'callback',
+        chatId: chat.chatId,
+        userId: 'owner',
+        messageId,
+        callbackId: button.id,
+      });
+      await f.gateway.idle();
+    };
+    const skipped = () =>
+      f.logs
+        .filter(({ event }) => event === 'approval.image_skipped')
+        .map(({ reason }) => reason);
+
+    // A platform that puts buttons on photos sends one captioned card.
+    platform.capabilities.images = {
+      buttons: true,
+      maxBytes: 1024,
+      maxCaption: 1024,
+    };
+    await f.platform.emit(inbound('caption', 'caption'));
+    await until(t, () => uploads.length === 1);
+    const photo = uploads[0]!;
+    assert.deepEqual(Buffer.from(photo.file.bytes), Buffer.from(jpeg));
+    assert.equal(photo.file.mime, 'image/jpeg');
+    assert.equal(photo.approval, true);
+    assert.match(photo.caption ?? '', /https:\/\/x\.com · Click · Post/);
+    assert.ok(photo.buttons?.length);
+    assert.equal(cards().length, 0);
+    await until(t, () =>
+      Boolean(f.store.findApprovalByPrompt(chat, 'photo-1')),
+    );
+    const record = f.store.findApprovalByPrompt(chat, 'photo-1');
+    assert.equal(record?.imagePath, image.path);
+    assert.equal(record?.promptFormat?.image, true);
+    await decide('photo-1', photo.buttons, 'once');
+    const edited = f.platform.feedback.at(-1);
+    assert.equal(edited?.messageId, 'photo-1');
+    assert.equal(edited?.image, true);
+    assert.equal(edited?.decision, 'approve');
+    assert.equal(edited?.prompt, photo.caption);
+
+    // Without buttons on photos, the image goes first and the card follows.
+    platform.capabilities.images = { maxBytes: 1024, maxCaption: 1024 };
+    order.length = 0;
+    await f.platform.emit(inbound('separate', 'separate'));
+    await until(t, () => cards().length === 1);
+    assert.deepEqual(order, ['image', 'card']);
+    assert.equal(uploads[1]?.caption, undefined);
+    assert.equal(uploads[1]?.buttons, undefined);
+    assert.equal(uploads[1]?.approval, undefined);
+    const separate = cards()[0]!;
+    assert.match(separate.text, /Click · Post/);
+    assert.equal(sendOptions.at(-1)?.media, undefined);
+    await until(t, () =>
+      Boolean(f.store.findApprovalByPrompt(chat, separate.messageId)),
+    );
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, separate.messageId)?.promptFormat
+        ?.image,
+      undefined,
+    );
+    await decide(separate.messageId, separate.buttons, 'deny');
+    assert.equal(f.platform.feedback.at(-1)?.image, undefined);
+
+    // A batching platform sends the queued image and the card together.
+    platform.capabilities.images = { maxBytes: 1024, queued: true };
+    imageResult = 'queued';
+    order.length = 0;
+    await f.platform.emit(inbound('batched', 'batched'));
+    await until(t, () => cards().length === 2);
+    assert.deepEqual(order, ['image', 'card']);
+    const batched = cards()[1]!;
+    const handle = { id: 'queued-3', queued: true };
+    assert.deepEqual(sendOptions.at(-1)?.media, [handle]);
+    assert.deepEqual(sendOptions.at(-1)?.parts, [
+      { media: handle },
+      { text: batched.text },
+    ]);
+    await decide(batched.messageId, batched.buttons, 'deny');
+
+    // A missing screenshot or a failed upload still sends the text card.
+    platform.capabilities.images = {
+      buttons: true,
+      maxBytes: 1024,
+      maxCaption: 1024,
+    };
+    imageResult = 'delivered';
+    await f.platform.emit(inbound('no-image', 'capture failed'));
+    await until(t, () => cards().length === 3);
+    assert.equal(uploads.length, 3);
+    await decide(cards()[2]!.messageId, cards()[2]!.buttons, 'deny');
+    imageResult = 'fail';
+    await f.platform.emit(inbound('upload-failed', 'upload failed'));
+    await until(t, () => cards().length === 4);
+    assert.equal(uploads.length, 4);
+    assert.match(cards()[3]!.text, /Click · Post/);
+    await decide(cards()[3]!.messageId, cards()[3]!.buttons, 'deny');
+    assert.deepEqual(skipped(), ['capture-timeout', 'send-failed']);
   },
 );
 

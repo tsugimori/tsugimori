@@ -1575,6 +1575,103 @@ test('sends reactions, stickers and media to the current Telegram topic', async 
   }
 });
 
+test('an approval photo carries the card and buttons, and the decision edits its caption', async (t) => {
+  const calls: { body: unknown; method: string }[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const method = new URL(String(input)).pathname.split('/').at(-1)!;
+    if (method === 'getMe') return ok(me);
+    if (method === 'getUpdates') return longPoll(init);
+    const { body } = init ?? {};
+    calls.push({
+      method,
+      body: typeof body === 'string' ? JSON.parse(body) : body,
+    });
+    return ok(method === 'sendPhoto' ? { message_id: 40 } : true);
+  };
+  const adapter = new TelegramAdapter({ fetch }, 'tg', '1:fake');
+  await adapter.start({ emit: async () => {} });
+  t.after(() => adapter.stop());
+  assert.equal(adapter.capabilities.images?.buttons, true);
+  const prompt = '🔔 Approve\nhttps://x.com · Click · Post';
+  const receipt = await adapter.sendImage(
+    {
+      chatId: '-1001',
+      threadId: '17',
+      replyTo: '23',
+      approval: true,
+      buttons: [
+        { id: 'approval:once:a', label: 'Approve' },
+        { id: 'approval:deny:a', label: 'Deny' },
+      ],
+      caption: prompt,
+      entities: [{ type: 'pre', offset: 11, length: 10 }],
+      parseTextMentions: false,
+      file: {
+        bytes: Buffer.from('jpeg bytes'),
+        name: 'approval.jpg',
+        mime: 'image/jpeg',
+      },
+      preview: () => assert.fail('Telegram uploads need no preview'),
+    },
+    AbortSignal.timeout(3000),
+  );
+  assert.ok(!('queued' in receipt));
+  assert.equal(receipt.messageId, '40');
+  assert.equal(receipt.parts?.[0]?.text, prompt);
+  assert.deepEqual(receipt.approvalEntities, [
+    { type: 'pre', offset: 11, length: 10 },
+  ]);
+  const form = calls[0]?.body;
+  assert.ok(form instanceof FormData);
+  assert.equal(calls[0]?.method, 'sendPhoto');
+  assert.equal(form.get('caption'), prompt);
+  assert.deepEqual(JSON.parse(String(form.get('reply_markup'))), {
+    inline_keyboard: [
+      [
+        { text: 'Approve', callback_data: 'approval:once:a' },
+        { text: 'Deny', callback_data: 'approval:deny:a' },
+      ],
+    ],
+  });
+  assert.ok(form.get('photo') instanceof File);
+
+  await adapter.respondToApproval({
+    chatId: '-1001',
+    messageId: '40',
+    queryId: 'approved',
+    decision: 'approve',
+    decisionText: '✅ Approved',
+    notice: '✅ Approved',
+    image: true,
+    prompt,
+    entities: [{ type: 'pre', offset: 11, length: 10 }],
+  });
+  // A caption is limited to 1024 characters, so a long prompt is shortened.
+  await adapter.respondToApproval({
+    chatId: '-1001',
+    messageId: '41',
+    decision: 'expired',
+    decisionText: '⌛ Expired',
+    notice: 'Expired',
+    image: true,
+    prompt: 'x'.repeat(2000),
+  });
+  assert.deepEqual(
+    calls.slice(1).map(({ method }) => method),
+    ['answerCallbackQuery', 'editMessageCaption', 'editMessageCaption'],
+  );
+  assert.deepEqual(calls[2]?.body, {
+    chat_id: '-1001',
+    message_id: 40,
+    caption: prompt + '\n\n✅ Approved',
+    caption_entities: [{ type: 'pre', offset: 11, length: 10 }],
+    reply_markup: { inline_keyboard: [] },
+  });
+  const expired = calls[3]?.body as { caption: string };
+  assert.equal(expired.caption.length, 1024);
+  assert.ok(expired.caption.endsWith('\n\n⌛ Expired'));
+});
+
 test('Telegram sends an album with a caption and retries rejected entities as plain text', async (t) => {
   const forms: FormData[] = [];
   const warnings: string[] = [];

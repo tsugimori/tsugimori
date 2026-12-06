@@ -261,6 +261,7 @@ export const approvals = sqliteTable(
     expiresAt: integer('expires_at'),
     requestedAt: integer('requested_at'),
     failureReason: text('failure_reason'),
+    imagePath: text('image_path'),
     promptMessageId: text('prompt_message_id'),
     migratedPrompt: text('migrated_prompt'),
     promptFormat: text('prompt_format', { mode: 'json' }).$type<

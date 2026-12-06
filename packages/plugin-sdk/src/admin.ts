@@ -386,6 +386,8 @@ export interface AdminApprovals {
     decidedBy: string | null;
     failureReason?: string | null;
     id: string;
+    /** Workspace-relative image shown with the card. */
+    imagePath?: string | null;
     requestedAt?: number | null;
     requester: string;
     requesterDisplay?: string | null;

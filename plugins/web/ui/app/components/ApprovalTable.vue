@@ -34,7 +34,11 @@ const { m, t } = useConsole();
             ><code>{{ approval.action }}</code></strong
           ><small v-if="approval.failureReason" class="error-text">{{
             approval.failureReason
-          }}</small>
+          }}</small
+          ><small v-if="approval.imagePath"
+            >{{ t('Image', '圖片') }}:
+            <code>{{ approval.imagePath }}</code></small
+          >
         </td>
         <td v-if="pending" :data-label="m.scope">
           <code class="scope-code">{{

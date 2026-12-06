@@ -2075,8 +2075,15 @@ export class Gateway {
             {
               incognitoThreadId,
               threadReplyTo: source?.sourceMessageId,
+              // The resent card is text even when the original was an image caption.
               onReceipt: ({ messageId }) =>
-                store.linkApproval(id, messageId, promptFormat ?? undefined),
+                store.linkApproval(
+                  id,
+                  messageId,
+                  promptFormat
+                    ? { entities: promptFormat.entities, pre: promptFormat.pre }
+                    : undefined,
+                ),
             },
           )
           .then(

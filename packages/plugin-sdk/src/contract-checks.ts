@@ -248,9 +248,17 @@ function checkCapabilities(adapter: PlatformAdapter) {
         name + ' must have a positive integer maxBytes',
       );
   }
-  const { maxCaption, maxGroup, queued } = capabilities.images ?? {};
+  const { buttons, maxCaption, maxGroup, queued } = capabilities.images ?? {};
   if (maxCaption !== undefined)
     assert.ok(Number.isSafeInteger(maxCaption) && maxCaption > 0);
+  if (buttons)
+    assert.ok(
+      capabilities.inlineButtons &&
+        maxCaption !== undefined &&
+        !queued &&
+        typeof adapter.sendImage === 'function',
+      'images.buttons requires inline buttons, captions, and direct sendImage',
+    );
   if (maxGroup !== undefined) {
     assert.ok(Number.isSafeInteger(maxGroup) && maxGroup >= 2);
     assert.ok(queued || typeof adapter.sendImageGroup === 'function');

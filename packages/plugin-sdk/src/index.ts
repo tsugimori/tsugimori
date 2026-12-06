@@ -159,6 +159,8 @@ export interface PlatformCapabilities {
   deleteEvents?: boolean;
   files?: { maxBytes: number };
   images?: {
+    /** An image message can carry inline buttons, so an approval card can be one captioned image. */
+    buttons?: boolean;
     maxBytes: number;
     /** Maximum caption length after formatting. Omit if image captions are unsupported. */
     maxCaption?: number;
@@ -404,6 +406,8 @@ export interface ApprovalFeedback {
   decision?: ApprovalDecision | 'expired' | 'cancelled';
   decisionText?: string;
   entities?: readonly TextEntity[];
+  /** The card is the caption of an image message. */
+  image?: true;
   messageId: string;
   notice: string;
   pre?: TextRange;
@@ -608,10 +612,25 @@ export interface Grant {
   scope: ResourceRef | ResourcePattern;
 }
 
+/**
+ * An image shown with an approval card, such as a screenshot of the target.
+ * Report why an image could not be prepared with `failed` so the gateway
+ * records the reason and sends the text card.
+ */
+export type ApprovalImage =
+  | {
+      data: Uint8Array;
+      mime: 'image/jpeg' | 'image/png';
+      /** Workspace-relative file holding the image. The approval record keeps this path, not the bytes. */
+      path: string;
+    }
+  | { failed: string };
+
 export interface ApprovalRequest {
   action: string;
   /** Render structured file paths with the card's workspace-relative formatter. */
   description?: string | ((displayPath: (path: string) => string) => string);
+  image?: ApprovalImage;
   /** Requires a live approval. A saved grant cannot authorize this action. */
   liveAction?: true;
   pendingSummary?: { en: string; 'zh-TW': string };

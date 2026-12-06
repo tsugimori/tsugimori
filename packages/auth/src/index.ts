@@ -187,6 +187,8 @@ export class Auth {
           ? (options.continuation.change.schedule.nextDueAt ?? Infinity)
           : Infinity,
       ),
+      imagePath:
+        request.image && 'path' in request.image ? request.image.path : null,
       promptMessageId: null,
       promptFormat: null,
       approverId: options.approverId ?? null,

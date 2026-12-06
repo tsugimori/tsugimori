@@ -218,6 +218,8 @@ export interface ApprovalRecord extends ChatRef {
   expiresAt: number | null;
   failureReason?: string | null;
   id: string;
+  /** Workspace-relative image shown with the card, such as a browser screenshot. */
+  imagePath?: string | null;
   migratedPrompt?: string | null;
   promptFormat: ApprovalPromptFormat | null;
   promptMessageId: string | null;
@@ -228,7 +230,10 @@ export interface ApprovalRecord extends ChatRef {
   taskId: string;
 }
 
-export type ApprovalPromptFormat = Pick<ApprovalFeedback, 'entities' | 'pre'>;
+export type ApprovalPromptFormat = Pick<
+  ApprovalFeedback,
+  'entities' | 'image' | 'pre'
+>;
 
 export type ApprovalContinuation =
   | { change: ScheduleChange; kind: 'schedule' }

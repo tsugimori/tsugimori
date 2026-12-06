@@ -521,11 +521,16 @@ export class Outbound {
     const {
       text,
       allowTextMentions,
+      approval,
+      buttons,
       entities,
       format,
       mentions,
       parseTextMentions,
     } = message;
+    // Only an approval card puts its buttons on the image itself.
+    const controls =
+      approval && images.length === 1 ? { approval, buttons } : {};
     const caption: ImageCaption = text
       ? {
           caption: text,
@@ -544,7 +549,11 @@ export class Outbound {
       (address, active) =>
         images.length === 1
           ? adapter.sendImage!(
-              { ...mediaUpload(address, images[0]!, active), ...caption },
+              {
+                ...mediaUpload(address, images[0]!, active),
+                ...caption,
+                ...controls,
+              },
               active,
             )
           : adapter.sendImageGroup!(

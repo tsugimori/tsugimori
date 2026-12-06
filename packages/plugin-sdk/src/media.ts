@@ -30,7 +30,10 @@ export type ImageCaption = Pick<
   'allowTextMentions' | 'entities' | 'format' | 'mentions' | 'parseTextMentions'
 > & { caption?: string };
 
-export type ImageUpload = MediaUpload & ImageCaption;
+/** `buttons` requires the `images.buttons` capability. */
+export type ImageUpload = MediaUpload &
+  ImageCaption &
+  Pick<OutboundMessage, 'approval' | 'buttons'>;
 
 export type ImageGroupUpload = MediaDestination &
   ImageCaption & {

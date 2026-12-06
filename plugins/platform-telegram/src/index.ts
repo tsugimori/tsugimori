@@ -17,6 +17,7 @@ import type {
   PlatformCommandErrorDetails,
   PlatformCommandScope,
   SendPart,
+  SendReceipt,
   TextEntity,
 } from '@tsugimori/plugin-sdk';
 
@@ -52,8 +53,33 @@ import { mapUpdate } from './updates.ts';
 const telegramUploadLimits = {
   audio: { maxBytes: 50 * 1024 * 1024, voice: true },
   files: { maxBytes: 50 * 1024 * 1024 },
-  images: { maxBytes: 10 * 1024 * 1024, maxCaption: 1024, maxGroup: 10 },
+  images: {
+    buttons: true,
+    maxBytes: 10 * 1024 * 1024,
+    maxCaption: 1024,
+    maxGroup: 10,
+  },
 };
+
+type MessagePart = ReturnType<typeof telegramMessageParts>[number];
+
+/** Report the formatting the gateway needs to restore when it edits a card. */
+function approvalEntities(part: MessagePart | undefined) {
+  return (part?.entities ?? []).flatMap((entity): TextEntity[] =>
+    entity.type === 'pre'
+      ? [entity]
+      : entity.type === 'text_mention'
+        ? [
+            {
+              offset: entity.offset,
+              length: entity.length,
+              type: 'mention',
+              userId: String(entity.user.id),
+            },
+          ]
+        : [],
+  );
+}
 type SendMethod =
   | 'sendMessage'
   | 'sendRichMessage'
@@ -568,26 +594,12 @@ export class TelegramAdapter implements PlatformAdapter {
         error,
       );
     }
-    const approvalEntities = message.approval
-      ? (messages[controls]?.entities ?? []).flatMap((entity): TextEntity[] =>
-          entity.type === 'pre'
-            ? [entity]
-            : entity.type === 'text_mention'
-              ? [
-                  {
-                    offset: entity.offset,
-                    length: entity.length,
-                    type: 'mention',
-                    userId: String(entity.user.id),
-                  },
-                ]
-              : [],
-        )
-      : undefined;
     return {
       messageId: parts[controls]!.messageId,
       parts,
-      approvalEntities,
+      approvalEntities: message.approval
+        ? approvalEntities(messages[controls])
+        : undefined,
     };
   }
 
@@ -684,20 +696,33 @@ export class TelegramAdapter implements PlatformAdapter {
     return first;
   }
 
-  sendImage(message: ImageUpload, signal: AbortSignal) {
+  sendImage(message: ImageUpload, signal: AbortSignal): Promise<SendReceipt> {
     const photo = uploadFile(
       message,
       'photo',
       telegramUploadLimits.images.maxBytes,
     );
-    return this.#sendMedia(
+    const caption = this.#caption(message);
+    const keyboard = inlineKeyboard(message.buttons, message.approval);
+    const sent = this.#sendMedia(
       message,
       'sendPhoto',
-      { photo },
+      {
+        photo,
+        reply_markup: keyboard.length
+          ? { inline_keyboard: keyboard }
+          : undefined,
+      },
       mediaLabels.photo,
       signal,
-      this.#caption(message),
+      caption,
     );
+    return message.approval
+      ? sent.then((receipt) => ({
+          ...receipt,
+          approvalEntities: approvalEntities(caption),
+        }))
+      : sent;
   }
 
   sendImageGroup(message: ImageGroupUpload, signal: AbortSignal) {
@@ -896,6 +921,7 @@ export class TelegramAdapter implements PlatformAdapter {
     chatId,
     decisionText,
     entities,
+    image,
     messageId,
     notice,
     pre,
@@ -913,9 +939,12 @@ export class TelegramAdapter implements PlatformAdapter {
     } finally {
       if (decisionText) {
         const suffix = '\n\n' + decisionText;
+        const limit = image
+          ? telegramUploadLimits.images.maxCaption
+          : maxMessage;
         const display = prompt
           ? (splitText(prompt)[0] ?? '')
-              .slice(0, maxMessage - suffix.length)
+              .slice(0, limit - suffix.length)
               .replace(/[\uD800-\uDBFF]$/u, '')
           : '';
         const text = display ? display + suffix : decisionText;
@@ -932,16 +961,24 @@ export class TelegramAdapter implements PlatformAdapter {
           text,
           entities: formatting,
         });
+        const address = { chat_id: chatId, message_id: Number(messageId) };
+        const reply_markup = { inline_keyboard: [] };
         try {
           await this.#api.call(
-            'editMessageText',
-            {
-              chat_id: chatId,
-              message_id: Number(messageId),
-              text,
-              entities: rendered[0]?.entities,
-              reply_markup: { inline_keyboard: [] },
-            },
+            image ? 'editMessageCaption' : 'editMessageText',
+            image
+              ? {
+                  ...address,
+                  caption: text,
+                  caption_entities: rendered[0]?.entities,
+                  reply_markup,
+                }
+              : {
+                  ...address,
+                  text,
+                  entities: rendered[0]?.entities,
+                  reply_markup,
+                },
             signal,
           );
         } catch (error) {

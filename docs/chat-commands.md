@@ -300,6 +300,8 @@ The designated approver or the platform owner presses **Approve** or **Deny** wh
 
 Sandbox cards also accept `no: <reason>` to deny with a reason of up to 300 characters. Only the owner can approve packages for all chats.
 
+A card can include an image, such as a screenshot of the browser control an action will press. Where the platform can put buttons on an image, the card is one captioned image. Otherwise the image goes first and the card follows, in one batch where the platform batches replies. If the image is missing or fails to send, the card is sent as text and the gateway logs the reason. The admin UI shows the image path on the approval.
+
 When the card appears in the requesting conversation, the gateway adds a reaction to the request where supported. When the card goes to another conversation, the gateway also replies to the requester to say the action needs a quick confirmation. Outcome replies use the workspace locale and tell the requester what happened. Standalone outcome notices need free push; on metered platforms the owner can check the latest decision in `/status` or in the [admin UI](../plugins/web/README.md).
 
 ### Waiting and expiry

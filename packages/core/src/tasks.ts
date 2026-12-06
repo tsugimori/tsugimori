@@ -5,6 +5,7 @@ import type {
   AgentConnector,
   AgentImage,
   AgentRequest,
+  ApprovalImage,
   ApprovalRequest,
   AttachmentMetadata,
   ChatRef,
@@ -22,6 +23,7 @@ import type {
   ScheduleApproval,
   ScheduleApprovalRequest,
   SendPart,
+  SendReceipt,
   ServiceFactory,
   TaskOutcome,
   TaskToolContext,
@@ -3967,8 +3969,8 @@ export class Tasks {
           sessionCommand: input.sessionCommand?.mode,
           threadReplyTo: input.message.messageId,
         };
-        const receipt = await outbound.send(
-          adapter,
+        const receipt = await this.#sendApprovalCard(
+          work,
           {
             ...(address ? { ...address, text } : reply(input.message, text)),
             approval: true,
@@ -3976,10 +3978,12 @@ export class Tasks {
             entities: entities.length ? entities : undefined,
             buttons: useButtons ? buttons : undefined,
           },
+          request.image,
           {
             ...recording,
             onDelivery: (ids, error) => this.#recordDelivery(work, ids, error),
-            onReceipt: ({ messageId, parts, approvalEntities }) => {
+            onReceipt: ({ messageId, parts, approvalEntities }, image) => {
+              if (image) format.image = true;
               if (approvalEntities) {
                 format.entities = approvalEntities;
                 const rendered = approvalEntities.find(
@@ -4064,6 +4068,101 @@ export class Tasks {
         throw error;
       }
     });
+  }
+
+  /**
+   * Send an approval card with its image when the platform can show one.
+   * A missing or failed image never blocks the card: the gateway records why
+   * and sends the text card.
+   */
+  async #sendApprovalCard(
+    { adapter, chat, id: taskId }: Work,
+    card: OutboundMessage,
+    image: ApprovalImage | undefined,
+    {
+      onReceipt,
+      ...options
+    }: {
+      incognitoId?: number;
+      incognitoThreadId?: number;
+      onDelivery(ids: readonly string[], error?: unknown): void;
+      onReceipt(receipt: SendReceipt, image: boolean): void;
+      sessionCommand?: 'ask' | 'btw';
+      signal: AbortSignal;
+      threadReplyTo?: string;
+    },
+  ): Promise<SendReceipt> {
+    const { log, outbound } = this.#deps;
+    const { signal } = options;
+    const sendCard = (media?: QueuedMedia) =>
+      outbound.send(adapter, card, {
+        ...options,
+        ...(media && {
+          media: [media],
+          parts: [{ media }, { text: card.text }],
+        }),
+        onReceipt: (receipt) => onReceipt(receipt, false),
+      });
+    const skip = (reason: string, error?: unknown) => {
+      log({
+        level: 'warn',
+        event: 'approval.image_skipped',
+        ...chat,
+        taskId,
+        reason,
+        ...(error !== undefined && { error: describeError(error) }),
+      });
+    };
+    if (!image) return sendCard();
+    if ('failed' in image) {
+      skip(image.failed);
+      return sendCard();
+    }
+    const limits = adapter.capabilities.images;
+    if (!limits || !adapter.sendImage) {
+      skip('unsupported');
+      return sendCard();
+    }
+    if (image.data.byteLength > limits.maxBytes) {
+      skip('too-large');
+      return sendCard();
+    }
+    const upload = {
+      file: {
+        bytes: image.data,
+        mime: image.mime,
+        name: image.mime === 'image/png' ? 'approval.png' : 'approval.jpg',
+      },
+    };
+    const media = { ...options, taskId };
+    let queued: QueuedMedia | undefined;
+    try {
+      if (limits.buttons && outbound.canCaption(adapter, card)) {
+        // The image carries the card text and its buttons in one message.
+        let receipt: SendReceipt | undefined;
+        await outbound.sendImages(adapter, card, [upload], {
+          ...media,
+          onReceipt: (sent) => {
+            receipt = sent;
+            onReceipt(sent, true);
+          },
+        });
+        if (receipt) return receipt;
+        throw new Error('The image card returned no receipt');
+      }
+      const { chatId, replyTo, threadId } = card;
+      const sent = await outbound.sendImages(
+        adapter,
+        { chatId, replyTo, threadId, text: '' },
+        [upload],
+        media,
+      );
+      if ('queued' in sent) queued = sent;
+    } catch (error) {
+      signal.throwIfAborted();
+      skip('send-failed', error);
+    }
+    return sendCard(queued);
   }
 }
 
