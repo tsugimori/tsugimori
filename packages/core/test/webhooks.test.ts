@@ -832,7 +832,7 @@ test('hosted media enforces TTL, byte and file caps across restarts', async (t) 
   );
 });
 
-test('gateway provisions instance media hosts and preserves previously issued LINE URLs', async (t) => {
+test('gateway provisions instance media hosts and moves legacy LINE media into the shared directory', async (t) => {
   const listen = await freeAddress();
   const router = await freeAddress();
   const workspace = await workspaceWith(t, {});
@@ -858,6 +858,8 @@ test('gateway provisions instance media hosts and preserves previously issued LI
     join(legacyDir, token + '.json'),
     JSON.stringify({ expires: order + 60_000, mime: 'audio/mp4', order }),
   );
+  await writeFile(join(legacyDir, 'postbacks.json'), '{}');
+  const logs: Parameters<Logger>[0][] = [];
 
   const hosts = new Map<string, MediaHost>();
   const make: PlatformFactory = ({ id, kind }, { mediaHost }) => {
@@ -889,7 +891,7 @@ test('gateway provisions instance media hosts and preserves previously issued LI
     registry,
     store,
     workspace,
-    log: () => {},
+    log: (entry) => logs.push(entry),
     setup: {
       runCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
       fetch: (url, init) => forward(router, url, init),
@@ -902,6 +904,8 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   await gateway.start();
   const save = (value: object) =>
     writeFile(join(workspace, 'tsugimori.json'), JSON.stringify(value));
+  const migrations = () =>
+    logs.filter(({ event }) => event === 'hosted_media.migrated');
   const until = async (predicate: () => boolean) => {
     const signal = AbortSignal.timeout(4000);
     while (!predicate()) await delay(10, undefined, { signal });
@@ -915,9 +919,19 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   );
   assert.equal(
     await (
-      await forward(router, publicUrl + '/line/line%3Amain/media/' + token)
+      await forward(router, publicUrl + '/media/adapter-line%3Amain/' + token)
     ).text(),
     'previous publication',
+  );
+  assert.equal(
+    (await forward(router, publicUrl + '/line/line%3Amain/media/' + token))
+      .status,
+    404,
+  );
+  assert.deepEqual(await readdir(legacyDir), ['postbacks.json']);
+  assert.deepEqual(
+    migrations().map(({ adapterId, reason }) => [adapterId, reason]),
+    [['line:main', 'Moved 2 legacy hosted media files']],
   );
   const { url } = await hosts
     .get('other')!
@@ -936,4 +950,56 @@ test('gateway provisions instance media hosts and preserves previously issued LI
   await save(config);
   await until(() => gateway.webhookInfo('other').attached);
   assert.equal(await (await forward(router, url)).text(), 'new publication');
+  assert.equal(migrations().length, 1);
+  assert.equal(store.dataMigrationApplied('hosted-media-directory'), true);
+});
+
+test('the legacy hosted media move runs once per workspace and retries after a failure', async (t) => {
+  const workspace = await workspaceWith(t, {});
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const legacy = join(workspace, 'data', 'platform-line');
+  const token = 'b'.repeat(32);
+  const logs: Parameters<Logger>[0][] = [];
+  const start = async () => {
+    const gateway = new Gateway({
+      registry: new PluginRegistry([fixtureIngress]),
+      store,
+      workspace,
+      log: (entry) => logs.push(entry),
+      setup: { fetch: async () => assert.fail('Unexpected webhook probe') },
+    });
+    await gateway.start();
+    await gateway.stop();
+  };
+  // A file where the directory should be makes the scan fail.
+  await mkdir(join(workspace, 'data'), { recursive: true });
+  await writeFile(legacy, '');
+  await start();
+  assert.deepEqual(
+    logs
+      .map(({ event }) => event)
+      .filter((event) => event.startsWith('hosted_media')),
+    ['hosted_media.migration_failed'],
+  );
+  assert.equal(store.dataMigrationApplied('hosted-media-directory'), false);
+
+  await rm(legacy);
+  await mkdir(join(legacy, 'adapter-a%3Ab'), { recursive: true });
+  await writeFile(join(legacy, 'adapter-a%3Ab', token), 'first');
+  await start();
+  assert.deepEqual(
+    await readdir(join(workspace, 'data', 'hosted-media', 'adapter-a%3Ab')),
+    [token],
+  );
+  assert.equal(
+    logs.find(({ event }) => event === 'hosted_media.migrated')?.adapterId,
+    'a:b',
+  );
+  assert.equal(store.dataMigrationApplied('hosted-media-directory'), true);
+
+  // Later starts do not scan the legacy directory again.
+  await writeFile(join(legacy, 'adapter-a%3Ab', token), 'later');
+  await start();
+  assert.deepEqual(await readdir(join(legacy, 'adapter-a%3Ab')), [token]);
 });

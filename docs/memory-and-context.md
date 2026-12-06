@@ -200,7 +200,7 @@ The context of every chat task, including scheduled agent tasks, contains these 
 - Framework guidelines: how to apply rules and skills, how to save memory, and when to answer with `NO_REPLY`.
 - Authorization guidance. The gateway identifies the owner by matching the native sender ID to the platform's configured or paired owner, and treats the sender's effective operator grants as owner authorization within their scope. The agent calls the appropriate tool and leaves pending-approval feedback to the gateway. If it mentions a pending action, it says only that the action needs a quick confirmation.
 - Reply language for the workspace `locale` (see [Messages and media](messages-and-media.md#reply-language)).
-- Platform guidance: the bot's display name and handle, Telegram table rendering, Teams mention syntax, and a note when the chat sends every message to the agent.
+- Platform guidance: the bot's display name and handle, the platform plugin's own guidance (for example Telegram table rendering and mention links, or Teams mention syntax), and a note when the chat sends every message to the agent.
 - Workspace and platform rule files, the skill lists, and chat rules.
 - For a sender with operator grants, a note for that turn listing the grants the owner has already authorized.
 - [Memory](#memory) notes.
@@ -280,7 +280,7 @@ Open a task in the owner web console to inspect what happened:
 - Token totals and the prompt cache hit ratio when the provider reports cached input. Task details show the final context size separately, along with token totals and prompt composition for each agent run. Tool and instruction hashes help identify changes across a resumed session.
 - Raw Telegram and LINE message payloads when available. Private commands omit their raw payload.
 
-The context view loads referenced message and summary revisions and guideline files on demand. Git-tracked guidelines are read from their recorded commit. Modified or untracked guidelines in a Git workspace are saved by content hash. Guidelines in a workspace without Git have hash references only. A managed gateway includes its release commit in task context references.
+The context view loads referenced message and summary revisions and guideline files on demand. Git-tracked guidelines are read from their recorded commit. Modified or untracked guidelines in a Git workspace are saved by content hash. Guidelines in a workspace without Git have hash references only. Platform guidance is saved once by content hash, and each task record references it by that hash. A managed gateway includes its release commit in task context references.
 
 Agent text, visible reasoning, and tool details are redacted for secrets. Stored tool arguments and results are capped at 64 KiB per field, and web search results at 4 KiB. Both agents record native search as `web_search`, with the query, outcome, duration, and result counts and URLs when the provider supplies them. `web.toolDetails.maxChars` controls how much the console displays.
 

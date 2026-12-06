@@ -43,7 +43,8 @@ const messages = {
     invalidUsername:
       'That username does not identify exactly one user in this chat.',
     invalidItems: 'Invalid grant items or scope options.',
-    ineligible: 'The owner and Telegram service account cannot receive grants.',
+    ineligible:
+      'The owner and platform service accounts cannot receive grants.',
     invalidGlobal: `The ${c('all')} target applies only to this chat.`,
     scope: {
       chat: 'This chat',
@@ -68,7 +69,7 @@ const messages = {
     invalidTarget: '請指定有效的授權對象。',
     invalidUsername: '這個使用者名稱在此聊天室找不到唯一對應的使用者。',
     invalidItems: '授權項目或範圍選項無效。',
-    ineligible: '主人和 Telegram 服務帳號無法接受授權。',
+    ineligible: '主人和平台服務帳號無法接受授權。',
     invalidGlobal: `${c('all')} 只能用於此聊天室的授權。`,
     scope: { chat: '此聊天室', global: '所有聊天室', system: '系統（此平台）' },
     none: '沒有授權。',
@@ -201,9 +202,10 @@ export async function operatorCommand(
       : userId &&
           !userId.startsWith(deps.operators.userKey(chat.adapterId, '')) &&
           !/^[^:]*%[\da-f]{2}[^:]*:/iu.test(userId) &&
-          (adapter.kind === 'telegram'
-            ? /^\d+$/u.test(userId)
-            : /^[^@\s\p{Cc}]+$/u.test(userId)) &&
+          (
+            deps.operators.platformUsers(chat.adapterId)?.userIdPattern ??
+            /^[^@\s\p{Cc}]+$/u
+          ).test(userId) &&
           !ineligible
         ? { user: deps.operators.userKey(chat.adapterId, userId) }
         : undefined;

@@ -5,6 +5,7 @@ import type {
   InboundMessage,
   MessageTarget,
   OutboundMessage,
+  PlatformFactory,
   PluginDefinition,
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
@@ -854,6 +855,38 @@ for (const editable of [false, true])
     for (const value of Object.values(values))
       assert.equal(publicData.includes(value.trim()), false);
   });
+
+test('guided setup names a webhook platform by its declared label when ingress is missing', async (t) => {
+  const platform = fixturePlatform();
+  const hooky: PlatformFactory = ({ id }) => ({
+    id,
+    kind: 'hooky',
+    capabilities: {},
+    async start() {},
+    async stop() {},
+    async send() {
+      return { messageId: 'hooky' };
+    },
+  });
+  hooky.label = 'Hooky Chat';
+  hooky.requires = ['webhook'];
+  const registry = new PluginRegistry([
+    platform.plugin,
+    {
+      name: 'hooky',
+      adapters: { hooky },
+      setupSteps: [{ id: 'configure', title: 'Configure', asks: [], run() {} }],
+    },
+  ]);
+  await fixture(t, registry);
+  await platform.receive('owner-add', '/setup add platform hooky', group);
+  const blocked = await until(() =>
+    platform.sent.find(({ text }) =>
+      text.includes('needs a publicly reachable webhook'),
+    ),
+  );
+  assert.match(blocked.text, /^Hooky Chat needs a publicly reachable webhook/u);
+});
 
 test('guided chat setup uses the original topic for progress and consumes secrets only in owner DM', async (t) => {
   const platform = fixturePlatform();

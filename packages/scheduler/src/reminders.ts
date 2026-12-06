@@ -1,4 +1,4 @@
-import type { TextRange } from '@tsugimori/plugin-sdk';
+import type { MentionSyntax, TextRange } from '@tsugimori/plugin-sdk';
 import type { ReminderMention } from '@tsugimori/storage';
 
 import { userMentionLinks } from '@tsugimori/plugin-sdk';
@@ -7,6 +7,7 @@ export function prepareReminder(
   text: string,
   userIds: readonly string[],
   display: (userId: string) => string | undefined,
+  mentionSyntax: MentionSyntax | undefined,
 ) {
   const users = new Map<string, ReminderMention>();
   const getUser = (userId: string, label?: string): ReminderMention => {
@@ -20,7 +21,10 @@ export function prepareReminder(
   let plain = '';
   let end = 0;
   const occupied: TextRange[] = [];
-  for (const { start, end: next, label, userId } of userMentionLinks(text)) {
+  for (const { start, end: next, label, userId } of userMentionLinks(
+    text,
+    mentionSyntax,
+  )) {
     const before = text.slice(end, start);
     plain += before;
     const range = { offset: plain.length, length: label.length };

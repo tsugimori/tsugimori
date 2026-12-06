@@ -91,7 +91,10 @@ export class EnvironmentChecks {
     };
   }
 
-  async core(snapshot: WorkspaceConfig): Promise<CheckReport[]> {
+  async core(
+    snapshot: WorkspaceConfig,
+    registry: Pick<PluginRegistry, 'requiresWebhook'>,
+  ): Promise<CheckReport[]> {
     const major = Number(process.versions.node.split('.')[0]);
     const ctx = this.context({ id: 'core', kind: 'core' });
     const location = resolve(this.#workspace, snapshot.config.storage.path);
@@ -150,7 +153,7 @@ export class EnvironmentChecks {
       status: item.status as CheckItem['status'],
       target: 'core',
     }));
-    return [...checks, ...listenerConflicts(snapshot.config)];
+    return [...checks, ...listenerConflicts(snapshot.config, registry)];
   }
 
   async plugin(
@@ -269,7 +272,7 @@ export class EnvironmentChecks {
   }
 
   async all(snapshot: WorkspaceConfig, registry: PluginRegistry) {
-    const items = await this.core(snapshot);
+    const items = await this.core(snapshot, registry);
     items.push(...(await this.features(snapshot, registry)));
     const live =
       this.#webhooks instanceof Webhooks ? this.#webhooks : undefined;
@@ -317,7 +320,10 @@ export class EnvironmentChecks {
   }
 }
 
-export function listenerConflicts(config: Config): CheckReport[] {
+export function listenerConflicts(
+  config: Config,
+  registry: Pick<PluginRegistry, 'requiresWebhook'>,
+): CheckReport[] {
   const listeners = new Map<string, { name: string; service: string }[]>();
   function add(name: string, value: unknown, service = name) {
     if (typeof value !== 'string') return;
@@ -336,7 +342,8 @@ export function listenerConflicts(config: Config): CheckReport[] {
     if (
       config.ingress.endpoints?.webhooks?.hostname ||
       config.platforms.some(
-        (entry) => entry.kind === 'line' && entry.enabled !== false,
+        (entry) =>
+          entry.enabled !== false && registry.requiresWebhook(entry.kind),
       )
     )
       add('ingress.webhookListen', webhookListen(config));

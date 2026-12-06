@@ -2,7 +2,10 @@ import { renderMarkdown } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { telegramMessageParts } from '../src/message-text.ts';
+import {
+  telegramMentionSyntax,
+  telegramMessageParts,
+} from '../src/message-text.ts';
 
 function parts(text: string) {
   return telegramMessageParts({ chatId: '1', format: 'markdown', text });
@@ -336,7 +339,7 @@ test('uses plain text for a non-pre entity that cannot fit in a single chunk', (
 
 test('keeps Markdown tables preformatted by default in the SDK', () => {
   const text = '| Time | Rain |\n| --- | ---: |\n| Morning | **70%** |';
-  assert.deepEqual(renderMarkdown(text, new Map(), true), {
+  assert.deepEqual(renderMarkdown(text, new Map(), telegramMentionSyntax), {
     text,
     entities: [{ type: 'pre', offset: 0, length: text.length }],
   });
@@ -353,7 +356,9 @@ test('renders bullet groups with cell formatting, mentions, and empty cells', ()
   const text =
     'Plan\n• Cost: $400-600K\n• Owner: Alex\n\nNext\n• Notes: more\n\nLast\n• Notes: A | B';
   assert.deepEqual(
-    renderMarkdown(source, new Map(), true, true, { tables: 'bullets' }),
+    renderMarkdown(source, new Map(), telegramMentionSyntax, true, {
+      tables: 'bullets',
+    }),
     {
       text,
       entities: [
@@ -397,7 +402,9 @@ test('renders single-column tables next to lists, quotes, and fenced code', () =
   const code = '| a | b |\n| --- | --- |';
   const text = '• Before\n• One\n• A|B\nQuoted | text\n' + code + '\nAfter';
   assert.deepEqual(
-    renderMarkdown(source, new Map(), true, true, { tables: 'bullets' }),
+    renderMarkdown(source, new Map(), telegramMentionSyntax, true, {
+      tables: 'bullets',
+    }),
     {
       text,
       entities: [

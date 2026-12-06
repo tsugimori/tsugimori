@@ -223,6 +223,14 @@ export class Runtime {
     );
   }
 
+  /** Mention link syntax of an adapter's platform, or undefined when it has none. */
+  mentionSyntax(id: string) {
+    const kind = this.adapterKind(id);
+    return kind === undefined
+      ? undefined
+      : this.#deps.registry.mentionSyntax(kind);
+  }
+
   getAdapter(id: string) {
     const entry = this.#adapters.get(id);
     if (entry?.state === 'active' && entry.adapter.login !== 'required')
@@ -406,7 +414,9 @@ export class Runtime {
     const current = { config };
     const reloaded =
       this.#snapshot && !isDeepStrictEqual(current, this.#snapshot);
-    const reports = await measure('core', () => checks.core(current));
+    const reports = await measure('core', () =>
+      checks.core(current, this.#deps.registry),
+    );
     const conflicts = reports.filter(({ id }) => id === 'listener-conflict');
     if (conflicts.length) throw new ConfigError(failureText(conflicts));
     await configureWebhooks?.();
@@ -560,9 +570,10 @@ export class Runtime {
           if (!(await check('platform', entry))) continue;
           try {
             const context = await checks.instance(entry, 'platform');
-            const mediaHost = registry.requiresMediaHost(entry.kind)
-              ? platformMediaHost(context, entry)
-              : undefined;
+            let mediaHost: HostedMedia | undefined;
+            if (registry.requiresMediaHost(entry.kind)) {
+              mediaHost = platformMediaHost(context, entry);
+            }
             const adapter = await registry.platform(entry.kind)(entry, {
               ...context,
               mediaHost,
@@ -1119,15 +1130,11 @@ function platformMediaHost(
   if (!webhookIngress)
     throw new Error('Hosted media needs gateway webhook ingress.');
   const instance = encodeURIComponent(id);
-  // Preserve issued LINE URLs and their on-disk files across the upgrade.
-  const line = kind === 'line';
   return new HostedMedia({
-    directory: line
-      ? join(workspace, 'data', 'platform-line', 'adapter-' + instance)
-      : join(workspace, 'data', 'hosted-media', 'adapter-' + instance),
+    directory: join(workspace, 'data', 'hosted-media', 'adapter-' + instance),
     eventPrefix: kind,
     ingress: webhookIngress,
-    path: line ? `/line/${instance}/media/` : `/media/adapter-${instance}/`,
+    path: `/media/adapter-${instance}/`,
     workspace,
   });
 }

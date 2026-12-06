@@ -194,6 +194,47 @@ for (const locale of ['en', 'zh-TW'] as const) {
     );
   });
 
+  test(`reports rich messages for platforms that declare the option in ${locale}`, (t) => {
+    const store = new SqliteStore(':memory:');
+    t.after(() => store.close());
+    const deps = dependencies(store, locale);
+    const config = parseConfig(
+      JSON.stringify({
+        locale,
+        platforms: [
+          {
+            id: 'rich',
+            kind: 'telegram',
+            tokenEnv: 'TOKEN_A',
+            richMessages: true,
+          },
+          { id: 'rich-off', kind: 'telegram', tokenEnv: 'TOKEN_B' },
+          { id: 'plain', kind: 'other' },
+        ],
+      }),
+      { agentKinds: new Set(), platformKinds: new Set(['telegram', 'other']) },
+    );
+    const lines = statusCard(
+      {
+        ...deps,
+        registry: { supportsRichMessages: (kind) => kind === 'telegram' },
+        runtime: { ...deps.runtime, config },
+      },
+      chat,
+      target,
+      now,
+    ).text.split('\n');
+    const rich = lines.filter((line) =>
+      line.includes(zh ? '富文字' : 'rich messages'),
+    );
+    assert.deepEqual(
+      rich.map((line) => line.split(/ · /u)[0]),
+      ['rich', 'rich-off'],
+    );
+    assert.match(rich[0]!, zh ? /開$/u : /on$/iu);
+    assert.match(rich[1]!, zh ? /關$/u : /off$/iu);
+  });
+
   test(`shows degraded components and aliased agent names in ${locale}`, (t) => {
     const store = new SqliteStore(':memory:');
     t.after(() => store.close());
@@ -462,6 +503,7 @@ function dependencies(
 ): Dependencies {
   return {
     build: { version: '0.0.0', revision: 'c731004' },
+    registry: { supportsRichMessages: () => false },
     runtime: {
       config: parseConfig(JSON.stringify({ locale })),
       environmentReports: [],

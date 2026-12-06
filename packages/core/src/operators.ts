@@ -167,7 +167,7 @@ function readPermissions(path: string) {
 export function parsePermissions(
   text: string,
   scope: Scope,
-  adapterKind?: Dependencies['adapterKind'],
+  platformUsers?: Dependencies['platformUsers'],
 ): Grant[] {
   const data: unknown = JSON.parse(text);
   if (
@@ -219,12 +219,9 @@ export function parsePermissions(
       const user = parseUserKey(value.user);
       if (user && (!scope || user.adapterId === scope.adapterId)) {
         const { adapterId, userId } = user;
-        const kind = adapterKind?.(adapterId);
-        const telegram =
-          kind === 'telegram' ||
-          (kind === undefined &&
-            (adapterId === 'telegram' || adapterId.startsWith('telegram:')));
-        if (userId !== '777000' || !telegram)
+        // A grant for a platform that is not configured stays inert: matching
+        // re-checks eligibility and fails closed until the platform resolves.
+        if (!platformUsers?.(adapterId)?.serviceUserIds?.includes(userId))
           return { user: value.user, ...grant };
       }
     }
@@ -232,10 +229,17 @@ export function parsePermissions(
   });
 }
 
+/** User ID rules declared by the platform of one adapter instance. */
+export interface PlatformUsers {
+  serviceUserIds?: readonly string[];
+  userIdPattern?: RegExp;
+}
+
 interface Dependencies {
-  adapterKind(id: string): string | undefined;
   log: Logger;
   owner(id: string): string | undefined;
+  /** Undefined when the adapter's platform cannot be resolved. */
+  platformUsers(adapterId: string): PlatformUsers | undefined;
   workspace: string;
 }
 
@@ -252,10 +256,17 @@ export class Operators {
     return userKey(adapterId, userId);
   }
 
+  /** User ID rules for the adapter's platform, or undefined when it cannot be resolved. */
+  platformUsers(adapterId: string) {
+    return this.#deps.platformUsers(adapterId);
+  }
+
   eligible({ adapterId }: ChatRef, userId: string) {
+    const users = this.#deps.platformUsers(adapterId);
     return (
+      users !== undefined &&
       userId !== this.#deps.owner(adapterId) &&
-      !(userId === '777000' && this.#deps.adapterKind(adapterId) === 'telegram')
+      !users.serviceUserIds?.includes(userId)
     );
   }
 
@@ -353,7 +364,11 @@ export class Operators {
       const contents = readPermissions(join(dir, permissionsFilename));
       signature = 'file:' + contents;
       if (previous?.signature === signature) return previous.grants;
-      const grants = parsePermissions(contents, scope, this.#deps.adapterKind);
+      const grants = parsePermissions(
+        contents,
+        scope,
+        this.#deps.platformUsers,
+      );
       this.#files.set(path, { grants, signature });
       return grants;
     } catch (error) {

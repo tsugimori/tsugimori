@@ -3,7 +3,7 @@ import type { TaskExecution } from '@tsugimori/plugin-sdk';
 import { drizzle } from 'drizzle-orm/node-sqlite';
 import { migrate } from 'drizzle-orm/node-sqlite/migrator';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -503,6 +503,123 @@ test('migrates existing tasks, raw JSON and the current summary, then stores new
   }
 });
 
+test('converts recorded platform guidance names into hash references once', async (t) => {
+  const guidance = {
+    teams:
+      'To tag (mention) someone on Teams, write a Markdown link to teams://user?id= followed by the sender id from their message, for example [Ann](teams://user?id=8:live:ann). This link is the only way to tag; plain @Name text and <at> tags do not notify anyone. Tag people only when they need to see the message.',
+    bullets:
+      'Telegram shows Markdown tables as bullet lists; prefer short lists or sections over tables.',
+    rich: 'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.',
+  };
+  const hash = (text: string) =>
+    createHash('sha256').update(text).digest('hex');
+  const temp = await mkdtemp(join(tmpdir(), 'tsugimori-store-guidance-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const path = join(temp, 'store.db');
+  const ref = { adapterId: 'adapter', chatId: 'chat' };
+  const legacyOrder = (names: string[]) =>
+    [
+      { kind: 'system', name: 'authorization' },
+      ...names.map((name) => ({ kind: 'system', name })),
+    ] as unknown as TaskExecution['refs']['order'];
+  const tasks = {
+    // Long enough that the encoded refs are compressed.
+    compressed: legacyOrder(['telegram-tables-rich']),
+    plain: legacyOrder(['teams-mentions', 'telegram-tables-bullets']),
+  };
+  const store = new SqliteStore(path);
+  try {
+    for (const [id, order] of Object.entries(tasks)) {
+      store.createTask({
+        ...ref,
+        id,
+        createdAt: 1,
+        sourceMessageId: id,
+        status: 'sent',
+        startedAt: 1,
+        finishedAt: 2,
+        agentId: 'fake',
+        model: 'model',
+      });
+      store.saveTaskExecution(id, {
+        agent: null,
+        input: null,
+        output: null,
+        refs: {
+          tsugimori: { commit: 'unknown' },
+          history:
+            id === 'compressed'
+              ? { seqs: Array.from({ length: 400 }, (_, i) => i) }
+              : {},
+          session: { mode: 'new' },
+          order,
+        },
+        outcome: { kind: 'silent' },
+        timing: {
+          queuedMs: 0,
+          contextMs: 0,
+          agentMs: 0,
+          toolsMs: 0,
+          deliveryMs: 0,
+          totalMs: 0,
+        },
+        supplements: [],
+      });
+    }
+  } finally {
+    store.close();
+  }
+  const legacy = new DatabaseSync(path);
+  try {
+    legacy.prepare('DELETE FROM data_migrations').run();
+  } finally {
+    legacy.close();
+  }
+  for (let i = 0; i < 2; i++) {
+    const reopened = new SqliteStore(path);
+    try {
+      assert.deepEqual(reopened.getTaskExecution('plain')?.refs.order, [
+        { kind: 'system', name: 'authorization' },
+        { kind: 'platform', sha256: hash(guidance.teams) },
+        { kind: 'platform', sha256: hash(guidance.bullets) },
+      ]);
+      assert.deepEqual(reopened.getTaskExecution('compressed')?.refs.order, [
+        { kind: 'system', name: 'authorization' },
+        { kind: 'platform', sha256: hash(guidance.rich) },
+      ]);
+      for (const text of Object.values(guidance))
+        assert.equal(reopened.contextBlob(hash(text)), text);
+    } finally {
+      reopened.close();
+    }
+  }
+  const check = new DatabaseSync(path);
+  try {
+    assert.deepEqual(
+      check
+        .prepare('SELECT name FROM data_migrations')
+        .all()
+        .map((row) => ({ ...row })),
+      [{ name: 'platform-guidance-refs' }],
+    );
+    // Each distinct guidance text is stored once, however many records use it.
+    assert.deepEqual(
+      { ...check.prepare('SELECT count(*) AS n FROM context_blobs').get() },
+      { n: 3 },
+    );
+    for (const row of check
+      .prepare(
+        `SELECT bytes, coalesce(length(agent), 0) + coalesce(length(input), 0) + coalesce(length(output), 0)
+          + length(cast(refs AS blob)) + length(cast(outcome AS blob)) + length(cast(timing AS blob))
+          + length(cast(supplements AS blob)) AS actual FROM task_records`,
+      )
+      .all())
+      assert.equal(row.bytes, row.actual);
+  } finally {
+    check.close();
+  }
+});
+
 test('prunes the oldest task transcript first and preserves outcomes and tool metadata', (t) => {
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
@@ -521,7 +638,7 @@ test('prunes the oldest task transcript first and preserves outcomes and tool me
       tsugimori: { commit: 'unknown' },
       history: {},
       session: { mode: 'new' },
-      order: [],
+      order: [{ kind: 'platform', sha256: 'recorded-platform' }],
     },
     outcome: {
       kind: 'delivered',
@@ -608,12 +725,15 @@ test('prunes the oldest task transcript first and preserves outcomes and tool me
   );
   store.saveContextBlob('orphan', payload);
   store.saveContextBlob('in-use', payload);
+  store.saveContextBlob('running-platform', payload);
+  store.saveContextBlob('recorded-platform', payload);
   assert.ok(
     store.pruneRecords(0, [
       {
         ...ref,
         taskId: 'running',
         refs: {
+          order: [{ kind: 'platform', sha256: 'running-platform' }],
           workspace: {
             files: [{ path: 'AGENTS.md', sha256: 'in-use', blob: true }],
           },
@@ -622,6 +742,9 @@ test('prunes the oldest task transcript first and preserves outcomes and tool me
     ]).bytes > 0,
   );
   assert.equal(store.contextBlob('in-use'), payload);
+  // Platform guidance that a running or stored task references survives.
+  assert.equal(store.contextBlob('running-platform'), payload);
+  assert.equal(store.contextBlob('recorded-platform'), payload);
   assert.equal(store.messageRaw(ref, 1), null);
   assert.equal(store.getMessage(ref, 'outbound')?.text, 'Delivered');
   assert.equal(store.contextBlob('orphan'), undefined);

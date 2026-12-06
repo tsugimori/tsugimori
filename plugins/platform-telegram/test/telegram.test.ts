@@ -1087,6 +1087,11 @@ async function tableAdapter(
 test('Telegram without rich messages sends tables as formatted bullet groups', async (t) => {
   const { adapter, calls } = await tableAdapter(t);
   assert.equal(adapter.capabilities.richText, false);
+  assert.match(
+    adapter.agentGuidance,
+    /^Telegram shows Markdown tables as bullet lists;/u,
+  );
+  assert.match(adapter.agentGuidance, /\[Name\]\(tg:\/\/user\?id=ID\)/u);
   const receipt = await adapter.send(tableReply);
   assert.deepEqual(calls, [
     {
@@ -1106,6 +1111,10 @@ test('Telegram without rich messages sends tables as formatted bullet groups', a
 test('Telegram sends native tables with explicit blocks, thread and reply parameters', async (t) => {
   const { adapter, calls } = await tableAdapter(t, true);
   assert.equal(adapter.capabilities.richText, true);
+  assert.match(
+    adapter.agentGuidance,
+    /^Telegram renders Markdown tables natively;/u,
+  );
   const receipt = await adapter.send(tableReply);
   assert.deepEqual(calls, [
     {

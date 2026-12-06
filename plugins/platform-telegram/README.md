@@ -50,6 +50,8 @@ The adapter defines no settings under `options`.
 
 ### Rich messages
 
+The adapter's agent guidance tells the agent how tables render for the current `richMessages` setting and how to tag a person with a `[Name](tg://user?id=ID)` link.
+
 With `richMessages: true`, the bot sends native tables to clients that support Telegram rich messages. Clients without that support may show these replies as unsupported. A table reply uses a single rich message. It falls back to bullet groups if it exceeds Telegram's rich message limits or Telegram rejects the send with a bad request.
 
 The gateway applies a changed setting on configuration reload, without a restart. The owner can also approve a change requested by the agent through `system.configure`, which covers `platforms.<id>.richMessages`. `/status` shows the setting for each Telegram instance.
@@ -69,7 +71,7 @@ See [Chat commands](../../docs/chat-commands.md#command-reference) for the full 
 - Agent replies and scheduled agent output render supported Markdown as Telegram formatting. Fixed reminders keep the source Markdown characters.
 - Ordinary text is split into messages of at most 4,096 UTF-16 code units.
 - Text that an agent writes before a tool call appears as a temporary progress message, which the bot edits and deletes as the task proceeds. The bot also shows a typing indicator while it works.
-- Reminders and approval prompts use a known `@username` where available and can link display names to native user IDs. Schedule callers can write `[name](tg://user?id=123)` to place a native mention.
+- Reminders and approval prompts use a known `@username` where available and can link display names to native user IDs. Schedule callers can write `[name](tg://user?id=123)` to place a native mention. The plugin declares this link and `t.me/` links as its mention syntax, so the gateway treats them as mentions in schedule approval and delivery checks.
 
 ## Media
 
@@ -92,6 +94,10 @@ The gateway indexes Telegram sticker sets in the background for `sticker.search`
 Set `stickers.model` in `tsugimori.json` to choose a low-cost vision model for that agent. The same model describes uncached single stickers after a chat task. Without it, the gateway uses the connector's economy model when available, then the default agent's configured model. Later turns use a cached English description for stickers from named sets, and the agent can still load the original image with `attachment.get`.
 
 The owner and operators with the `sticker` system grant can list sets with `/sticker` and block or unblock a set for indexing and search across the workspace with `/sticker block <set>` and `/sticker unblock <set>`.
+
+## Operator grants
+
+The plugin declares Telegram's service account `777000`, which posts channel messages forwarded into discussion groups, so it cannot receive `/operator` grants. Typed `/operator` targets must be numeric Telegram user IDs.
 
 ## Approvals
 

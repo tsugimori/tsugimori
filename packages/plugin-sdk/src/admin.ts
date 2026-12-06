@@ -196,11 +196,10 @@ export type TaskContextRef =
         | 'private-guidelines'
         | 'reply-language-en'
         | 'reply-language-zh-TW'
-        | 'schedule-style'
-        | 'teams-mentions'
-        | 'telegram-tables-bullets'
-        | 'telegram-tables-rich';
+        | 'schedule-style';
     }
+  /** Platform guidance text, kept once in the context blob store. */
+  | { kind: 'platform'; sha256: string }
   | { index: number; kind: 'rule' }
   | { kind: 'skills'; scope: 'chat' | 'workspace'; text: string }
   | { kind: 'summary' }

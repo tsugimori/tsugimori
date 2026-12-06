@@ -82,6 +82,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
+import { runDataMigrations } from './data-migrations.ts';
 import {
   decodeRecord,
   decodeText,
@@ -97,6 +98,7 @@ import {
   chatSummaries,
   chatSummaryVersions,
   contextBlobs,
+  dataMigrations,
   grants,
   indexedStickers,
   jobs,
@@ -1305,6 +1307,7 @@ export class SqliteStore implements Store {
     this.#db = db;
     this.#sqlite = sqlite;
     try {
+      db.transaction((tx) => runDataMigrations(tx), { behavior: 'immediate' });
       // Earlier releases recorded the chat alias without moving conversation state.
       db.transaction(
         (tx) => {
@@ -4122,6 +4125,24 @@ export class SqliteStore implements Store {
         content: encodeRecord(content),
         createdAt: Date.now(),
       })
+      .onConflictDoNothing()
+      .run();
+  }
+
+  dataMigrationApplied(name: string) {
+    return (
+      this.#db
+        .select({ name: dataMigrations.name })
+        .from(dataMigrations)
+        .where(eq(dataMigrations.name, name))
+        .get() !== undefined
+    );
+  }
+
+  recordDataMigration(name: string, at: number) {
+    this.#db
+      .insert(dataMigrations)
+      .values({ name, appliedAt: at })
       .onConflictDoNothing()
       .run();
   }

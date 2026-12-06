@@ -10,6 +10,7 @@ import type { Tracer } from '@tsugimori/trace';
 import { defaultCompactAt } from '@tsugimori/plugin-sdk';
 import { scheduleRef } from '@tsugimori/scheduler';
 
+import type { PluginRegistry } from './registry.ts';
 import type { AttachmentStatus, Runtime } from './runtime.ts';
 import type { Tasks } from './tasks.ts';
 
@@ -271,6 +272,7 @@ interface StatusDependencies {
   build?: { revision?: string; version: string };
   ingress?: AdminOverview['ingress'];
   operator?: boolean;
+  registry: Pick<PluginRegistry, 'supportsRichMessages'>;
   runtime: Pick<Runtime, 'attachments' | 'config' | 'environmentReports'>;
   sandboxEnabled: boolean;
   showRecentApproval?: boolean;
@@ -289,6 +291,7 @@ export function statusCard(
     runtime,
     sandboxEnabled,
     operator = false,
+    registry,
     showRecentApproval,
     startedAt,
     ingress = { publications: [], probe: { state: 'unconfigured' } },
@@ -589,7 +592,7 @@ export function statusCard(
     text += `\n${[target.slice('plugin/'.length), translation?.title ?? title, translation?.detail ?? detail, fix?.command?.join(' ') ?? (translation ? translation.hint : fix?.hint)].filter(Boolean).join(separator)}`;
   }
   for (const platform of runtime.config.platforms) {
-    if (platform.kind === 'telegram')
+    if (registry.supportsRichMessages(platform.kind))
       text += `\n${platform.id}${separator}${m.richMessages(platform.richMessages === true)}`;
   }
   text += `\n${m.sandbox(sandboxEnabled)}${separator}${failures ? m.failing(failures) : m.healthy}`;

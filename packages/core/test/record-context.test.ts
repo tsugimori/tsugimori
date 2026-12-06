@@ -12,7 +12,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { reconstructContext, ruleReferences } from '../src/record-context.ts';
+import {
+  platformGuidanceRef,
+  reconstructContext,
+  ruleReferences,
+} from '../src/record-context.ts';
 import { silentReason } from '../src/task-recorder.ts';
 
 function rule(path: string, content: string): AssembledEntry {
@@ -94,23 +98,29 @@ test('reconstructs rules from Git and deduplicated dirty snapshots', async (t) =
     ),
     entries.map(({ block }) => block.content),
   );
+  // Every task references the same guidance by hash, and the text is kept once.
+  const guidance = 'Prefer short lists over tables.';
+  const platformRef = platformGuidanceRef(store, guidance);
+  assert.deepEqual(platformGuidanceRef(store, guidance), platformRef);
+  assert.deepEqual(Object.keys(platformRef).sort(), ['kind', 'sha256']);
+  assert.equal(store.contextBlob(platformRef.sha256), guidance);
   const system = await reconstructContext(store, workspace, task, {
     ...record,
     refs: {
       ...record.refs,
       order: [
         { kind: 'system', name: 'authorization' },
-        { kind: 'system', name: 'telegram-tables-bullets' },
-        { kind: 'system', name: 'telegram-tables-rich' },
+        platformRef,
+        { kind: 'platform', sha256: 'f'.repeat(64) },
       ],
     },
   });
   assert.deepEqual(
-    system.map(({ text }) => text),
+    system.map(({ title, text }) => [title, text]),
     [
-      authorizationBlock.content,
-      'Telegram shows Markdown tables as bullet lists; prefer short lists or sections over tables.',
-      'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.',
+      ['Authorization guidelines', authorizationBlock.content],
+      ['Platform guidance', guidance],
+      ['Platform guidance', undefined],
     ],
   );
   const noRepo = await mkdtemp(join(tmpdir(), 'tsm-records-'));

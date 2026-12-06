@@ -12,6 +12,7 @@ import type {
   WorkspaceServices,
 } from '@tsugimori/plugin-sdk';
 
+import { compileMentionSyntax } from '@tsugimori/plugin-sdk';
 import { resolve } from 'node:path';
 
 export function pluginRuntimeDir(workspace: string, name: string) {
@@ -43,6 +44,26 @@ export function serviceLookup(
       taskId,
       checkAuthority,
     }) as T | undefined;
+}
+
+/** Reject a platform whose declared patterns would fail or misbehave when used. */
+function checkPlatformDeclarations(
+  plugin: string,
+  kind: string,
+  { mentionSyntax, userIdPattern }: PlatformFactory,
+) {
+  if (mentionSyntax)
+    try {
+      compileMentionSyntax(mentionSyntax);
+    } catch (error) {
+      throw new Error(
+        `Plugin ${plugin} declares an invalid mention syntax for platform ${kind}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  if (userIdPattern && (userIdPattern.global || userIdPattern.sticky))
+    throw new Error(
+      `Plugin ${plugin} declares userIdPattern for platform ${kind} with the g or y flag, which makes matching depend on earlier calls`,
+    );
 }
 
 export class PluginRegistry implements PluginKinds {
@@ -83,6 +104,7 @@ export class PluginRegistry implements PluginKinds {
       for (const [kind, factory] of Object.entries(plugin.adapters ?? {})) {
         if (this.#platforms.has(kind))
           throw new Error(`Duplicate platform kind: ${kind}`);
+        checkPlatformDeclarations(plugin.name, kind, factory);
         this.#platforms.set(kind, factory);
       }
       for (const [kind, factory] of Object.entries(plugin.agents ?? {})) {
@@ -207,6 +229,25 @@ export class PluginRegistry implements PluginKinds {
 
   platformLabel(kind: string) {
     return this.#platforms.get(kind)?.label;
+  }
+
+  /** User ID rules a platform declares, or undefined for an unregistered kind. */
+  platformUsers(
+    kind: string,
+  ): Pick<PlatformFactory, 'serviceUserIds' | 'userIdPattern'> | undefined {
+    const factory = this.#platforms.get(kind);
+    if (!factory) return;
+    const { serviceUserIds, userIdPattern } = factory;
+    return { serviceUserIds, userIdPattern };
+  }
+
+  /** Mention link syntax a platform declares, or undefined when it has none. */
+  mentionSyntax(kind: string) {
+    return this.#platforms.get(kind)?.mentionSyntax;
+  }
+
+  supportsRichMessages(kind: string) {
+    return this.#platforms.get(kind)?.richMessages === true;
   }
 
   get agentKinds(): ReadonlySet<string> {

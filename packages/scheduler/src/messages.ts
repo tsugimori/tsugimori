@@ -1,5 +1,6 @@
 import type {
   ChatRef,
+  MentionSyntax,
   ScheduleApprovalRequest,
   TextRange,
 } from '@tsugimori/plugin-sdk';
@@ -105,6 +106,7 @@ export function scheduleMentionAudience(
   store: Store,
   chat: ChatRef,
   locale: ScheduleLocale,
+  mentionSyntax: MentionSyntax | undefined,
   ownerId?: string,
 ) {
   chat = store.resolveChat(chat);
@@ -136,7 +138,7 @@ export function scheduleMentionAudience(
           ? text.slice(offset, offset + length)
           : placeholder,
       })),
-      ...[...userMentionLinks(text), ...userMentionLinks(text, 'teams')].map(
+      ...[...userMentionLinks(text, mentionSyntax)].map(
         ({ start, end, label, userId }) => ({
           start,
           end,
@@ -299,10 +301,12 @@ export function scheduleResult(
   {
     chat: shownIn,
     hideDestination,
+    mentionSyntax,
     ownerId,
   }: {
     chat: ChatRef;
     hideDestination?: boolean;
+    mentionSyntax: MentionSyntax | undefined;
     ownerId?: string;
   },
 ) {
@@ -323,7 +327,13 @@ export function scheduleResult(
     };
   }
   const { action, adapterId, target } = schedule;
-  const audience = scheduleMentionAudience(store, shownIn, locale, ownerId);
+  const audience = scheduleMentionAudience(
+    store,
+    shownIn,
+    locale,
+    mentionSyntax,
+    ownerId,
+  );
   const chat = {
     adapterId,
     chatId:
@@ -341,7 +351,12 @@ export function scheduleResult(
     action.kind === 'message'
       ? action.mentions
         ? { text: action.text, mentions: action.mentions }
-        : prepareReminder(action.text, schedule.mentions, display)
+        : prepareReminder(
+            action.text,
+            schedule.mentions,
+            display,
+            mentionSyntax,
+          )
       : undefined;
   const ids =
     recipient?.kind === 'dm'

@@ -21,7 +21,6 @@ import {
   ContextAssembler,
   guidelineBlock,
   privateGuidelineBlock,
-  teamsMentionBlock,
 } from '../src/index.ts';
 
 test('assembles ordered rules, marked recent messages, and scoped resume context', async (t) => {
@@ -307,7 +306,7 @@ test('uses a single quoted platform identity line with bounded names', async (t)
     privateGuidelineBlock,
     authorizationBlock,
   ]);
-  const [, , teamsName, teamsMentions] = await context.assemble({
+  const [, , teamsName] = await context.assemble({
     ...resumed,
     kind: 'teams-personal',
     botIdentity: { id: '8:live:bot', displayName: '日太 二世' },
@@ -316,10 +315,9 @@ test('uses a single quoted platform identity line with bounded names', async (t)
     teamsName?.content,
     'On this platform you are "日太 二世". A mention of this name or a reply to your message refers to you.',
   );
-  assert.deepEqual(teamsMentions, teamsMentionBlock);
 });
 
-test('includes the current Telegram table capability next to system guidance, including on resume', async (t) => {
+test('includes the adapter guidance next to system guidance, including on resume', async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-context-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const context = new ContextAssembler({
@@ -329,35 +327,41 @@ test('includes the current Telegram table capability next to system guidance, in
   const request = {
     adapterId: 'main',
     chatId: '1',
-    kind: 'telegram',
+    kind: 'fake',
     throughSeq: 1,
     recentMessages: 2,
   };
-  const content = async (
-    options: Partial<typeof request> & {
-      afterSeq?: number;
-      richText?: boolean;
+  const guidance = 'Prefer short lists over tables.';
+  const entries = await context.assembleWithRefs({
+    ...request,
+    platformGuidance: guidance,
+  });
+  assert.deepEqual(
+    entries.find(({ kind }) => kind === 'platform'),
+    {
+      kind: 'platform',
+      block: {
+        scope: 'stable',
+        source: 'system',
+        trust: 'trusted',
+        content: guidance,
+      },
     },
-  ) =>
-    (await context.assemble({ ...request, ...options })).map(
+  );
+  assert.deepEqual(
+    (
+      await context.assemble({
+        ...request,
+        platformGuidance: guidance,
+        afterSeq: 1,
+      })
+    ).map(({ content }) => content),
+    [guidelineBlock.content, authorizationBlock.content, guidance],
+  );
+  assert.deepEqual(
+    (await context.assemble({ ...request, afterSeq: 1 })).map(
       ({ content }) => content,
-    );
-  assert.equal(
-    (await content({}))[2],
-    'Telegram shows Markdown tables as bullet lists; prefer short lists or sections over tables.',
-  );
-  assert.equal(
-    (await content({ richText: true }))[2],
-    'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.',
-  );
-  assert.deepEqual(await content({ richText: true, afterSeq: 1 }), [
-    guidelineBlock.content,
-    authorizationBlock.content,
-    'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.',
-  ]);
-  assert.ok(
-    !(await content({ kind: 'line', richText: true })).some((text) =>
-      text.includes('Telegram'),
     ),
+    [guidelineBlock.content, authorizationBlock.content],
   );
 });

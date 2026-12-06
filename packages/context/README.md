@@ -12,21 +12,21 @@ The package depends on `@tsugimori/plugin-sdk` for the `ContextBlock`, `ContextM
 
 ## Public API
 
-| Export                                                               | Purpose                                                                                                                                                                 |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ContextAssembler`                                                   | Assembles guidance, rules, skills, summary, and messages for a `ContextRequest`. Also resolves chat working directories and skill directories.                          |
-| `ContextRequest`                                                     | Input for one assembly: chat, platform kind, locale, owner ID, sender grants, `recentMessages`, `throughSeq`, and optional `afterSeq`, incognito, and history settings. |
-| `AssembledEntry`                                                     | An assembled block with its reference (rule path, skill versions, system block name, summary revision, or message sequence and revision) for execution records.         |
-| `SummaryProvider`                                                    | Interface that returns the current summary block and the sequence it covers.                                                                                            |
-| `messageContext`                                                     | Converts a stored message row into a `ContextMessage` with sender, time, attachments, reply target, reply chain, and mention flags.                                     |
-| `messageAlbumLookup`, `albumAttachments`                             | Group album members so a message's attachments carry album-wide indexes.                                                                                                |
-| `skillDescription`                                                   | Validates `SKILL.md` frontmatter for a folder name and returns its description.                                                                                         |
-| `pathId`, `chatSkillsDirectory`                                      | Encode adapter and chat IDs as workspace path segments, and return a chat's `skills` directory.                                                                         |
-| `guidelineBlock`, `privateGuidelineBlock`                            | Framework guidelines for regular and incognito turns.                                                                                                                   |
-| `authorizationBlock`                                                 | Framework authorization guidance.                                                                                                                                       |
-| `replyLanguageBlocks`                                                | Reply-language guidance for the `en` and `zh-TW` locales.                                                                                                               |
-| `telegramTableBlocks`, `teamsMentionBlock`, `readsEveryMessageBlock` | Platform guidance for Telegram tables, Teams mentions, and chats that send every message to the agent.                                                                  |
-| `guidelineFileBlock`                                                 | Wraps a rule file's content in a labeled block with the right trust level.                                                                                              |
+| Export                                    | Purpose                                                                                                                                                                 |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ContextAssembler`                        | Assembles guidance, rules, skills, summary, and messages for a `ContextRequest`. Also resolves chat working directories and skill directories.                          |
+| `ContextRequest`                          | Input for one assembly: chat, platform kind, locale, owner ID, sender grants, `recentMessages`, `throughSeq`, and optional `afterSeq`, incognito, and history settings. |
+| `AssembledEntry`                          | An assembled block with its reference (rule path, skill versions, system block name, summary revision, or message sequence and revision) for execution records.         |
+| `SummaryProvider`                         | Interface that returns the current summary block and the sequence it covers.                                                                                            |
+| `messageContext`                          | Converts a stored message row into a `ContextMessage` with sender, time, attachments, reply target, reply chain, and mention flags.                                     |
+| `messageAlbumLookup`, `albumAttachments`  | Group album members so a message's attachments carry album-wide indexes.                                                                                                |
+| `skillDescription`                        | Validates `SKILL.md` frontmatter for a folder name and returns its description.                                                                                         |
+| `pathId`, `chatSkillsDirectory`           | Encode adapter and chat IDs as workspace path segments, and return a chat's `skills` directory.                                                                         |
+| `guidelineBlock`, `privateGuidelineBlock` | Framework guidelines for regular and incognito turns.                                                                                                                   |
+| `authorizationBlock`                      | Framework authorization guidance.                                                                                                                                       |
+| `replyLanguageBlocks`                     | Reply-language guidance for the `en` and `zh-TW` locales.                                                                                                               |
+| `readsEveryMessageBlock`                  | Guidance for chats that send every message to the agent.                                                                                                                |
+| `guidelineFileBlock`                      | Wraps a rule file's content in a labeled block with the right trust level.                                                                                              |
 
 ## Context assembly
 
@@ -35,7 +35,7 @@ The package depends on `@tsugimori/plugin-sdk` for the `ContextBlock`, `ContextM
 1. Framework guidelines (`guidelines`, or `private-guidelines` for incognito turns) and authorization guidance.
 2. Reply-language guidance when the locale is `en` or `zh-TW`.
 3. The bot's identity on the platform, when the adapter reports a display name or username, and the every-message note when the chat triggers on every message.
-4. Telegram table guidance (`richText` selects native tables or bullet lists) or Teams mention guidance.
+4. The adapter's `agentGuidance`, passed as `platformGuidance`, as a stable trusted `platform` entry.
 5. Workspace rule files `AGENTS.md`, `SOUL.md`, `WORDING.md`, and `platforms/<kind>.md`.
 6. The workspace skill list, then the chat skill list.
 7. Chat rules: Markdown files directly in `chats/<adapter-id>/<chat-id>/rules/`, sorted by name.

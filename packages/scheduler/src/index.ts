@@ -1,5 +1,6 @@
 import type {
   ChatRef,
+  MentionSyntax,
   ScheduleApproval,
   ScheduleApprovalReason,
   ScheduleApprovalRequest,
@@ -85,6 +86,8 @@ interface SchedulerDependencies {
   ): Promise<ScheduleRun['status']>;
   expireApprovals?(now: number, adapterIds: readonly string[]): void;
   logError(event: string, id?: string): void;
+  /** Mention link syntax of the adapter's platform, or undefined when it has none. */
+  mentionSyntax(adapterId: string): MentionSyntax | undefined;
   model(chat: ChatRef): string;
   now?(): number;
   operatorGrant?(
@@ -173,7 +176,10 @@ const empty = object({}, []);
 const delegatedMutations =
   'The schedules operator grant authorizes managing existing schedules whose source and delivery are both in this chat. ';
 
-function deliveryKey({ action, mentions, target }: ScheduleRecord) {
+function deliveryKey(
+  { action, mentions, target }: ScheduleRecord,
+  mentionSyntax: MentionSyntax | undefined,
+) {
   const ordinary =
     action.kind === 'agent'
       ? action.prompt
@@ -186,7 +192,7 @@ function deliveryKey({ action, mentions, target }: ScheduleRecord) {
         target.threadId,
         action.kind,
         [...mentions].sort(),
-        [...new Set(textMentionMatches(ordinary))].sort(),
+        [...new Set(textMentionMatches(ordinary, mentionSyntax))].sort(),
       ]),
     )
     .digest('hex');
@@ -287,7 +293,7 @@ export class Scheduler {
       {
         name: 'schedule.create',
         description:
-          'Create a reminder or agent task for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text or write it as [Name](tg://user?id=ID) to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
+          'Create a reminder or agent task for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text, or write a native mention link as the platform guidance describes to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
           triggerGuide +
           scheduleReplyStyle,
         schema: object(fields, ['action', 'trigger']),
@@ -507,6 +513,7 @@ export class Scheduler {
             : schedule.status,
         {
           chat: task.chat,
+          mentionSyntax: this.#deps.mentionSyntax(schedule.adapterId),
           ownerId: this.#deps.owner(task.chat.adapterId),
           hideDestination:
             pending?.ownerReviewDestination ||
@@ -612,6 +619,7 @@ export class Scheduler {
           : schedule.status,
       {
         chat: task.chat,
+        mentionSyntax: this.#deps.mentionSyntax(schedule.adapterId),
         ownerId: this.#deps.owner(task.chat.adapterId),
         hideDestination:
           pending?.ownerReviewDestination ||
@@ -689,10 +697,15 @@ export class Scheduler {
     const ids = [
       ...new Set([...(input.mentions ?? []), ...(input.targets ?? [])]),
     ];
+    const mentionSyntax = this.#deps.mentionSyntax(chat.adapterId);
     const reminder =
       action.kind === 'message'
-        ? prepareReminder(action.text, ids, (userId) =>
-            store.getUserDisplay({ adapterId: chat.adapterId, userId }),
+        ? prepareReminder(
+            action.text,
+            ids,
+            (userId) =>
+              store.getUserDisplay({ adapterId: chat.adapterId, userId }),
+            mentionSyntax,
           )
         : undefined;
     const mentions = reminder
@@ -705,7 +718,7 @@ export class Scheduler {
     const ordinary = reminder
       ? unlinkedText(content, reminder.mentions)
       : content;
-    const explicitMention = containsMention(ordinary);
+    const explicitMention = containsMention(ordinary, mentionSyntax);
     const self =
       target.kind === 'dm' &&
       target.userId === userId &&
@@ -856,7 +869,7 @@ export class Scheduler {
             ? ownerAddress
             : address;
       const agentReason = input.needsApproval ? input.reason : undefined;
-      const key = deliveryKey(schedule);
+      const key = deliveryKey(schedule, mentionSyntax);
       const priorApprover = previous?.deliveryApprovedBy;
       // A foreign reminder can bypass review only with its existing approval.
       const sameDelivery =
@@ -872,7 +885,7 @@ export class Scheduler {
         ((previous.action.kind === 'message' && action.kind === 'message') ||
           isDeepStrictEqual(previous.action, schedule.action)) &&
         sameAddress(previous.address, schedule.address) &&
-        deliveryKey(previous) === key;
+        deliveryKey(previous, mentionSyntax) === key;
       const operatorApproved =
         previous?.operatorDeliveryApproval === 'approved';
       if (

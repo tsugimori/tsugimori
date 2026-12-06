@@ -37,13 +37,9 @@ export function messageParts(
 ) {
   let text = message.text;
   if (message.format === 'markdown' && !message.approval) {
-    const rendered = renderMarkdown(
-      text,
-      new Map(),
-      message.parseTextMentions !== false,
-      true,
-      { tables: 'bullets' },
-    );
+    const rendered = renderMarkdown(text, new Map(), false, true, {
+      tables: 'bullets',
+    });
     let end = 0;
     let plain = '';
     for (const entity of rendered.entities) {

@@ -155,7 +155,7 @@ export async function runSetup(
   const installBrowser =
     browser !== false && browserOptions && browserOptions.enabled !== false;
   const reports = [
-    ...(await checks.core(snapshot)),
+    ...(await checks.core(snapshot, registry)),
     ...(await checks.features(snapshot, registry)),
   ];
   // install.sh provisions system packages before checking out the app.

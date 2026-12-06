@@ -19,7 +19,7 @@ import { AgentFailure, noReplyReason } from '@tsugimori/plugin-sdk';
 import type { Logger } from './hooks.ts';
 
 import { describeError, describeTaskError } from './errors.ts';
-import { ruleReferences } from './record-context.ts';
+import { platformGuidanceRef, ruleReferences } from './record-context.ts';
 
 type EventEntry<T = TaskEvent> = T extends TaskEvent
   ? Omit<T, 'seq' | 'at'>
@@ -131,8 +131,8 @@ export class TaskRecorder {
   }
 
   get references() {
-    const { summary, workspace } = this.#refs;
-    return { summary, workspace };
+    const { order, summary, workspace } = this.#refs;
+    return { order, summary, workspace };
   }
 
   async context(entries: readonly AssembledEntry[], incognito = false) {
@@ -143,6 +143,11 @@ export class TaskRecorder {
       switch (entry.kind) {
         case 'system':
           this.#refs.order.push({ kind: 'system', name: entry.name });
+          break;
+        case 'platform':
+          this.#refs.order.push(
+            platformGuidanceRef(store, this.#deps.redact(entry.block.content)),
+          );
           break;
         case 'rule':
           this.#refs.order.push({ kind: 'rule', index: index++ });

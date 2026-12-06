@@ -2,6 +2,7 @@ import type {
   ContextBlock,
   InboundAttachment,
   PlatformAdapter,
+  PlatformCapabilities,
   ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
@@ -62,14 +63,25 @@ export function visual(
   );
 }
 
-function hasLineStickerId(
-  platformKind: string,
+/** A sticker the adapter can fetch from its sticker ID alone, without a file ID. */
+function stickerById(
+  capabilities: PlatformCapabilities,
   attachment: Pick<InboundAttachment, 'kind' | 'stickerId'>,
 ) {
   return (
-    platformKind === 'line' &&
+    capabilities.stickerDownloadById === true &&
     attachment.kind === 'sticker' &&
     Boolean(attachment.stickerId)
+  );
+}
+
+/** Whether the adapter can download this attachment's content. */
+export function attachmentDownloadable(
+  adapter: Pick<PlatformAdapter, 'capabilities'>,
+  attachment: Pick<InboundAttachment, 'fileId' | 'kind' | 'stickerId'>,
+) {
+  return (
+    Boolean(attachment.fileId) || stickerById(adapter.capabilities, attachment)
   );
 }
 
@@ -121,7 +133,7 @@ export function attachmentTool(
       throw new ToolFailure('Attachment not found in this conversation');
     if (
       !adapter.downloadAttachment ||
-      (!attachment.fileId && !hasLineStickerId(adapter.kind, attachment))
+      !attachmentDownloadable(adapter, attachment)
     )
       throw new ToolFailure(
         'The platform does not provide a download for this attachment',
@@ -272,7 +284,7 @@ export function findAttachments(
 export function turnAttachments(
   store: Store,
   chat: Pick<MessageRecord, 'adapterId' | 'chatId'>,
-  platformKind: string,
+  capabilities: PlatformCapabilities,
   blocks: readonly ContextBlock[],
   migratedFromChatId: string,
   afterSeq: number | undefined,
@@ -280,9 +292,9 @@ export function turnAttachments(
   quotedSources: QuotedAttachmentSources,
   incognitoThreadId?: number,
 ) {
-  // Older LINE stickers have only a sticker ID. The adapter can still fetch them.
+  // Some stickers carry only a sticker ID without a format; the adapter can still fetch them.
   const isVisual = (attachment: InboundAttachment) =>
-    visual(attachment) || hasLineStickerId(platformKind, attachment);
+    visual(attachment) || stickerById(capabilities, attachment);
   const ids = new Map<string, Set<number>>();
   for (const { message } of blocks) {
     for (const part of [
@@ -325,7 +337,7 @@ export function turnAttachments(
       ({ attachment }) =>
         isVisual(attachment) &&
         !described.has(attachment.index) &&
-        (attachment.fileId || hasLineStickerId(platformKind, attachment)),
+        attachmentDownloadable({ capabilities }, attachment),
     );
     if (album === undefined) return images;
     if (groups.has(album) || (afterSeq !== undefined && album <= afterSeq))

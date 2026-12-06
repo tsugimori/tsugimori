@@ -27,6 +27,7 @@ import type { ToolDetails } from './tool-details.ts';
 
 import { runAgent } from './agent-run.ts';
 import { modelThinkingLevels } from './agent-settings.ts';
+import { attachmentDownloadable } from './attachments.ts';
 import { describeStickerError } from './errors.ts';
 import { findFfmpeg, prepareImage, prepareStickerGrid } from './media.ts';
 
@@ -68,22 +69,12 @@ function botId(adapter: PlatformAdapter) {
   return adapter.botIdentity?.id ?? adapter.id;
 }
 
-function stickerSet(attachment: Pick<AttachmentMetadata, 'set'>) {
-  if (attachment.set && namePattern.test(attachment.set))
-    return attachment.set.toLowerCase();
-}
-
 function publicStickerId(
-  kind: string,
+  adapter: PlatformAdapter,
   attachment: Pick<AttachmentMetadata, 'kind' | 'set' | 'stickerId'>,
 ) {
   if (attachment.kind !== 'sticker' || !attachment.stickerId) return;
-  if (
-    (kind === 'line' && /^\d+$/.test(attachment.stickerId)) ||
-    // A named Telegram set can be fetched independently of the conversation.
-    (kind === 'telegram' && stickerSet(attachment))
-  )
-    return attachment.stickerId;
+  return adapter.publicStickerId?.(attachment);
 }
 
 function retryKey(key: string, job: Job) {
@@ -124,7 +115,7 @@ export class StickerIndex {
     const id = botId(adapter);
     for (const attachment of attachments) {
       if (attachment.kind !== 'sticker') continue;
-      const name = stickerSet(attachment);
+      const name = adapter.stickerSetName?.(attachment);
       if (!name) continue;
       this.#enqueue(JSON.stringify(['set', id, name]), {
         adapter,
@@ -142,10 +133,10 @@ export class StickerIndex {
     attachments: readonly T[],
   ): T[] {
     return attachments.map((attachment) => {
-      const id = publicStickerId(adapter.kind, attachment);
+      const id = publicStickerId(adapter, attachment);
       if (!id) return attachment;
       try {
-        const cached = this.#description(adapter.kind, id, attachment);
+        const cached = this.#description(adapter, id, attachment);
         if (cached)
           return {
             ...attachment,
@@ -172,14 +163,13 @@ export class StickerIndex {
   ) {
     if (this.#stop.signal.aborted || !adapter.downloadAttachment) return;
     for (const attachment of attachments) {
-      const stickerId = publicStickerId(adapter.kind, attachment);
-      if (!stickerId || (adapter.kind === 'telegram' && !attachment.fileId))
-        continue;
+      const stickerId = publicStickerId(adapter, attachment);
+      if (!stickerId || !attachmentDownloadable(adapter, attachment)) continue;
       this.#enqueue(JSON.stringify(['single', adapter.kind, stickerId]), {
         adapter,
         attachment,
         kind: 'single',
-        name: adapter.kind === 'telegram' ? stickerSet(attachment) : undefined,
+        name: adapter.stickerSetName?.(attachment),
         queuedAt: Date.now(),
         stickerId,
       });
@@ -187,20 +177,20 @@ export class StickerIndex {
   }
 
   #description(
-    kind: string,
+    adapter: PlatformAdapter,
     id: string,
     attachment: Pick<AttachmentMetadata, 'set'>,
   ):
     | { description: string; emoji?: string | null; keywords?: string[] }
     | undefined {
     const { store } = this.#deps;
-    const name = kind === 'telegram' ? stickerSet(attachment) : undefined;
+    const name = adapter.stickerSetName?.(attachment);
     if (name) {
       const indexed = store.getIndexedSticker(name, id);
       if (indexed) return indexed;
       if (store.isStickerSetBlocked(name)) return;
     }
-    return store.getStickerDescription(kind, id);
+    return store.getStickerDescription(adapter.kind, id);
   }
 
   #enqueue(key: string, job: Job) {
@@ -366,11 +356,7 @@ export class StickerIndex {
             (job.name && store.isStickerSetBlocked(job.name)) ||
             (job.kind === 'set'
               ? store.hasStickerSet(job.name, job.botId)
-              : this.#description(
-                  job.adapter.kind,
-                  job.stickerId,
-                  job.attachment,
-                ))
+              : this.#description(job.adapter, job.stickerId, job.attachment))
           )
             continue;
           trace.record(
@@ -422,12 +408,11 @@ export class StickerIndex {
         .getStickerDescriptions(name)
         .map(({ uniqueId, description }) => [uniqueId, description]),
     );
-    if (adapter.kind === 'telegram') {
-      for (const { uniqueId } of stickers) {
-        if (descriptions.has(uniqueId)) continue;
-        const cached = store.getStickerDescription(adapter.kind, uniqueId);
-        if (cached) descriptions.set(uniqueId, cached.description);
-      }
+    // Reuse descriptions already cached for single stickers from this set.
+    for (const { uniqueId } of stickers) {
+      if (descriptions.has(uniqueId)) continue;
+      const cached = store.getStickerDescription(adapter.kind, uniqueId);
+      if (cached) descriptions.set(uniqueId, cached.description);
     }
     const missing = [
       ...new Map(

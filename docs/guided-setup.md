@@ -40,7 +40,7 @@ Once you own one platform, you can pair others from chat:
 | Terminal | `corepack pnpm exec tsugimori add <agent\|platform> <kind> [--id <id>] [--dir <dir>]`                   |
 | Terminal | `corepack pnpm exec tsugimori setup <agent\|platform> <kind> [--id <id>] [--dir <dir>]` (same as `add`) |
 
-Send `/setup add` or `/setup add agent` without the rest to pick from the installed plugins. Platforms that need a public webhook, such as LINE, are marked until ingress passes its probe; setup stops with a pointer to `/setup add ingress` or `/ingress check` while the webhook is not reachable.
+Send `/setup add` or `/setup add agent` without the rest to pick from the installed plugins. Platforms that need a public webhook, such as LINE, are marked until ingress passes its probe; setup stops with a pointer to `/setup add ingress` or `/ingress check` while the webhook is not reachable. When ingress is set up without a webhook hostname, chat setup for such a platform first asks for the public webhook hostname and verifies it. The platform's declared label names it in these messages.
 
 Workspace plugins such as [Bitwarden](../plugins/bitwarden/README.md) are set up with `/setup add <plugin>` or `corepack pnpm exec tsugimori add <plugin> [--dir <dir>]`. Workspace plugin setup is owner-only.
 

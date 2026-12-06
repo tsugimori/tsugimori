@@ -202,7 +202,7 @@ Removing a target without items removes all its grants in the selected scope. If
 | `all`                        | Every eligible member of this conversation. Chat grants only, and not with `--global`.                                   |
 | _(omitted, as a reply)_      | The sender of the replied-to message, for example `/operator chat add *` or `/operator chat remove`.                     |
 
-The owner and Telegram's service account `777000` cannot receive grants. Bot users can.
+The owner and platform service accounts, such as Telegram's `777000`, cannot receive grants. Each platform plugin declares its service accounts and the shape of its user IDs; on Telegram a typed ID must be numeric. Bot users can receive grants.
 
 ### Grant items
 
@@ -340,7 +340,7 @@ The agent creates and manages schedules with the `schedule.*` tools described in
 
 An operator with `schedules` can change existing schedules and press eligible delivery approval buttons when the source and current delivery destination are both the granted conversation. The gateway checks the grant when the button is pressed. Designated recipients keep their own approval rights. Delivery to a different chat under delegated authority needs owner approval, and operator listings hide those destinations.
 
-Outside the owner's direct message, schedule listings and approval cards show mention names for users known in the chat where the text appears; other mentions use a localized placeholder.
+Schedules recognize only the mention links of their own platform; on Telegram, for example, a `teams://` link stays plain text and mentions no one. Outside the owner's direct message, schedule listings and approval cards show mention names for users known in the chat where the text appears; other mentions use a localized placeholder.
 
 An operator's edit, including an edit to their own schedule, drops earlier approval and checks the updated schedule again. When the requester could approve the resulting card, the gateway skips the card and records the requester as the approver. This covers every request from the owner, and requests from an operator with `schedules` whose card they could press in this conversation. A schedule the agent flags with `needsApproval` still shows a card. An edited agent action runs as the editor.
 

@@ -3,6 +3,7 @@ import type {
   MarkdownBlock,
   MarkdownEntity,
   MarkdownText,
+  MentionSyntax,
   OutboundMessage,
   TextRange,
 } from '@tsugimori/plugin-sdk';
@@ -13,6 +14,13 @@ import {
   renderMarkdownBlocks,
   userMentionLinks,
 } from '@tsugimori/plugin-sdk';
+
+/** `[Name](tg://user?id=1)` places a native mention; t.me links can notify a person too. */
+export const telegramMentionSyntax: MentionSyntax = {
+  linkPrefix: 'tg://user?id=',
+  userId: '[1-9]\\d{0,19}',
+  otherLinks: '(?:https?:\\/\\/)?t\\.me\\/',
+};
 
 export const maxMessage = 4096;
 export const maxRichNesting = 16;
@@ -123,11 +131,16 @@ export function parseTelegramMarkdown(message: OutboundMessage) {
     sourceEntities(message).map((entity) => [entity.offset, entity]),
   );
   const parse = (nesting: number) =>
-    parseMarkdown(message.text, explicit, message.parseTextMentions !== false, {
-      tables: 'bullets',
-      nesting,
-      foldQuotes: nesting > 1,
-    });
+    parseMarkdown(
+      message.text,
+      explicit,
+      message.parseTextMentions !== false && telegramMentionSyntax,
+      {
+        tables: 'bullets',
+        nesting,
+        foldQuotes: nesting > 1,
+      },
+    );
   if (
     message.text.includes('|') &&
     /^ {0,3}>[ \t]? {0,3}>/mu.test(message.text)
@@ -193,11 +206,12 @@ export function telegramMarkdownText(
   let end = 0;
   if (
     message.allowTextMentions === false &&
-    (containsMention(rendered.text) ||
+    (containsMention(rendered.text, telegramMentionSyntax) ||
       rendered.entities.some(
         (entity) =>
           entity.type === 'mention' ||
-          (entity.type === 'text_link' && containsMention(entity.url)),
+          (entity.type === 'text_link' &&
+            containsMention(entity.url, telegramMentionSyntax)),
       ))
   )
     throw new Error('Scheduled response contains an unapproved mention');
@@ -278,6 +292,7 @@ export function telegramMessageParts(
     if (message.parseTextMentions !== false) {
       for (const { start, end: next, label, userId } of userMentionLinks(
         message.text,
+        telegramMentionSyntax,
       )) {
         output.text += message.text.slice(end, start);
         appendMention(

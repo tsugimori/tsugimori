@@ -100,8 +100,10 @@ export type {
   WebhookRoute,
   WebhookStatus,
 } from './webhooks.ts';
-export type { MentionScheme } from './mentions.ts';
+import type { MentionSyntax } from './mentions.ts';
+export type { MentionLink, MentionSyntax } from './mentions.ts';
 export {
+  compileMentionSyntax,
   containsMention,
   textMentionMatches,
   userMentionLinks,
@@ -157,7 +159,11 @@ export interface PlatformCapabilities {
     voice?: boolean;
   };
   deleteEvents?: boolean;
-  files?: { maxBytes: number };
+  files?: {
+    maxBytes: number;
+    /** The platform accepts only MP4 video files, so send.file offers no other file types. */
+    mp4Only?: boolean;
+  };
   images?: {
     /** An image message can carry inline buttons, so an approval card can be one captioned image. */
     buttons?: boolean;
@@ -184,6 +190,8 @@ export interface PlatformCapabilities {
   presence?: { states: readonly PresenceState[]; text: boolean };
   reactions?: boolean;
   richText?: boolean;
+  /** downloadAttachment fetches a received sticker from its stickerId alone, without a fileId. */
+  stickerDownloadById?: boolean;
   stickers?: boolean;
 }
 
@@ -435,6 +443,12 @@ export interface PlatformCommandErrorDetails {
 
 export interface PlatformAdapter {
   /**
+   * Trusted guidance for the agent about this platform, such as how tables
+   * render or how to tag a person. Keep it fixed for the adapter instance so
+   * the start of the agent context stays the same across turns.
+   */
+  readonly agentGuidance?: string;
+  /**
    * The bot's native identity. The username excludes the @ prefix; platforms
    * without handles leave it out.
    */
@@ -469,6 +483,14 @@ export interface PlatformAdapter {
   imageCaptionLength?(message: OutboundMessage): number;
   kind: string;
   readonly login?: 'signed-in' | 'required';
+  /**
+   * The ID of a received sticker whose image is the same in every chat and can
+   * be fetched apart from the conversation. The gateway caches its description
+   * under this ID across chats.
+   */
+  publicStickerId?(
+    attachment: Pick<InboundAttachment, 'kind' | 'set' | 'stickerId'>,
+  ): string | undefined;
   respondToApproval?(feedback: ApprovalFeedback): Promise<void>;
   searchStickers?(query: string, limit: number): readonly StickerChoice[];
   send(
@@ -520,6 +542,10 @@ export interface PlatformAdapter {
   ): Promise<void>;
   /** May be retried after cleanup. Honor ctx.signal during startup I/O. */
   start(ctx: AdapterContext): Promise<void>;
+  /** The normalized name of a received sticker's set when getStickerSet can list that set. */
+  stickerSetName?(
+    attachment: Pick<InboundAttachment, 'set'>,
+  ): string | undefined;
   stop(): Promise<void>;
   tools?(): readonly ToolDefinition[];
   typing?(
@@ -1364,10 +1390,18 @@ export interface PlatformFactory {
     config: PlatformInstanceConfig,
     ctx: PluginFactoryContext,
   ): PlatformAdapter | Promise<PlatformAdapter>;
-  /** Display name for guided setup choices and platform status. */
+  /** Display name for guided setup choices, setup messages, and platform status. */
   label?: string;
+  /** Markdown link syntax that places a native user mention on this platform. */
+  mentionSyntax?: MentionSyntax;
   /** Hosted media also requires verified public webhook ingress. */
   requires?: readonly ('webhook' | 'media-host')[];
+  /** The `richMessages` instance option switches rich rendering. Status reports its value. */
+  richMessages?: boolean;
+  /** Native user IDs that belong to the platform rather than a person, such as a service account. They cannot receive operator grants. */
+  serviceUserIds?: readonly string[];
+  /** Matches a whole native user ID. The gateway uses it to check typed operator targets. */
+  userIdPattern?: RegExp;
 }
 
 export interface AgentFactory {

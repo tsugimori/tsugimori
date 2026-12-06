@@ -58,11 +58,15 @@ import type { WebImageNetwork } from '../src/web-image.ts';
 
 import { LocalSandbox } from '../../../plugins/exec-local-sandbox/src/index.ts';
 import { LineApi } from '../../../plugins/platform-line/src/api.ts';
+import { LineAdapter } from '../../../plugins/platform-line/src/index.ts';
 import { messageParts as lineMessageParts } from '../../../plugins/platform-line/src/message-text.ts';
 import { mapEvent } from '../../../plugins/platform-line/src/updates.ts';
 import { telegramAttachments } from '../../../plugins/platform-telegram/src/inbound-media.ts';
 import { TelegramAdapter } from '../../../plugins/platform-telegram/src/index.ts';
-import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
+import {
+  telegramMentionSyntax,
+  telegramMessageParts,
+} from '../../../plugins/platform-telegram/src/message-text.ts';
 import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
 import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { sessionScope } from '../src/agent-run.ts';
@@ -84,6 +88,18 @@ import {
   staticStickerPng,
   until,
 } from './fixtures/gateway.ts';
+
+/** Give a fake adapter the sticker hooks and capability the LINE adapter declares. */
+function useLineStickers(platform: PlatformAdapter) {
+  platform.capabilities.stickerDownloadById = true;
+  platform.publicStickerId = LineAdapter.prototype.publicStickerId;
+}
+
+/** Give a fake adapter the sticker set hooks the Telegram adapter declares. */
+function useTelegramStickers(platform: PlatformAdapter) {
+  platform.stickerSetName = TelegramAdapter.prototype.stickerSetName;
+  platform.publicStickerId = TelegramAdapter.prototype.publicStickerId;
+}
 
 function sdkTool(name: string): ToolDefinition {
   return {
@@ -10013,6 +10029,7 @@ test(
       true,
       {
         locale: 'zh-TW',
+        platformDeclarations: { mentionSyntax: telegramMentionSyntax },
         reactions: async (_, status) => {
           if (status === 'pending') await pendingReaction.promise;
         },
@@ -10899,6 +10916,7 @@ test(
         yield { type: 'text.final', text: 'Unexpected agent run' };
       },
       false,
+      { platformDeclarations: { mentionSyntax: telegramMentionSyntax } },
     );
     await f.platform.emit(
       inbound('allow-old-reminders', '/allowlist add', { chatKind: 'group' }),
@@ -13209,6 +13227,7 @@ test(
         thinkingLevels: async () => ['low', 'high'],
       },
     );
+    useLineStickers(f.platform.platform);
     async function emitLine(message: Record<string, unknown>) {
       const mapped = mapEvent(
         {
@@ -13369,6 +13388,7 @@ test(
         platformKind: 'line',
       },
     );
+    useLineStickers(f.platform.platform);
     t.after(() => {
       finishTask.resolve();
       failDescription.resolve();
@@ -13444,6 +13464,7 @@ test(
         platformKind: 'telegram',
       },
     );
+    useTelegramStickers(f.platform.platform);
     f.store.saveStickerSet('sticker_set', 'different-bot', chat, [
       {
         description: 'A cat waves.',
@@ -15015,6 +15036,7 @@ test(
       set: 'Surprise_Set',
       stickerFormat: 'static',
     } as const;
+    useTelegramStickers(f.platform.platform);
     f.platform.platform.getStickerSet = async (name) => {
       setCalls.push(name);
       return [
@@ -15159,6 +15181,7 @@ test(
       stickerFormat: 'static',
     } as const;
     let fetches = 0;
+    useTelegramStickers(f.platform.platform);
     f.platform.platform.getStickerSet = async () => {
       fetches++;
       return [sticker];
@@ -15668,6 +15691,10 @@ test('operator usernames use distinct Telegram senders from this chat only', asy
 test('operator replies target the quoted sender unless an explicit target is supplied', async (t) => {
   const f = await fixture(t, async function* () {}, false, {
     platformKind: 'telegram',
+    platformDeclarations: {
+      serviceUserIds: ['777000'],
+      userIdPattern: /^\d+$/u,
+    },
     locale: 'zh-TW',
   });
   const group = { chatKind: 'group' as const };
@@ -15713,9 +15740,14 @@ test('operator replies target the quoted sender unless an explicit target is sup
     (await say('explicit-list', '/operator list')).text,
     /80 · \/stop/,
   );
+  // The platform's userIdPattern rejects a non-numeric typed target.
+  await f.platform.emit(
+    inbound('pattern', '/operator chat add alice /stop', group),
+  );
+  assert.match(f.platform.sent.at(-1)!.text, /請指定有效的授權對象。/);
   const invalid = await say('ineligible', '/operator chat add /stop', '777000');
   assert.equal(invalid.format, 'markdown');
-  assert.match(invalid.text, /服務帳號無法接受授權/);
+  assert.match(invalid.text, /平台服務帳號無法接受授權/);
   assert.match(invalid.text, /`\/operator chat remove 9176769336`/);
 });
 

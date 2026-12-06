@@ -1,6 +1,7 @@
 import type { AssembledEntry } from '@tsugimori/context';
 import type {
   AdminTaskRecord,
+  TaskContextRef,
   TaskExecution,
   TaskRefs,
 } from '@tsugimori/plugin-sdk';
@@ -14,8 +15,6 @@ import {
   messageContext,
   privateGuidelineBlock,
   replyLanguageBlocks,
-  teamsMentionBlock,
-  telegramTableBlocks,
 } from '@tsugimori/context';
 import { scheduleReplyStyle } from '@tsugimori/scheduler';
 import { execFile } from 'node:child_process';
@@ -40,6 +39,16 @@ async function git(workspace: string, args: string[]) {
 
 function sha256(content: string) {
   return createHash('sha256').update(content).digest('hex');
+}
+
+/** Keep each distinct platform guidance text once and reference it by hash. */
+export function platformGuidanceRef(
+  store: Pick<Store, 'saveContextBlob'>,
+  content: string,
+): Extract<TaskContextRef, { kind: 'platform' }> {
+  const hash = sha256(content);
+  store.saveContextBlob(hash, content);
+  return { kind: 'platform', sha256: hash };
 }
 
 export async function ruleReferences(
@@ -143,21 +152,23 @@ export async function reconstructContext(
             title: 'Scheduled reply style',
             text: scheduleReplyStyle,
           },
-          'teams-mentions': {
-            title: 'Teams mentions',
-            text: teamsMentionBlock.content,
-          },
-          'telegram-tables-bullets': {
-            title: 'Telegram table formatting',
-            text: telegramTableBlocks['telegram-tables-bullets'].content,
-          },
-          'telegram-tables-rich': {
-            title: 'Telegram table formatting',
-            text: telegramTableBlocks['telegram-tables-rich'].content,
-          },
         };
         return [
           { kind: 'fixed', ref: refs.tsugimori.commit, ...system[entry.name] },
+        ];
+      }
+      case 'platform': {
+        const text = store.contextBlob(entry.sha256);
+        return [
+          {
+            kind: 'fixed',
+            title: 'Platform guidance',
+            ref: entry.sha256,
+            text:
+              text !== undefined && sha256(text) === entry.sha256
+                ? text
+                : undefined,
+          },
         ];
       }
       case 'rule': {

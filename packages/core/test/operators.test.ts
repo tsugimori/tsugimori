@@ -35,6 +35,7 @@ import {
 import { writeWorkspaceSettings } from '../src/workspace-files.ts';
 
 const chat = { adapterId: 'telegram:main', chatId: 'room' };
+const servicePlatform = { serviceUserIds: ['777000'] };
 
 test('operator permissions expand wildcard exclusions within each grant and reject reserved commands', () => {
   assert.deepEqual(
@@ -101,7 +102,8 @@ test('operator files reload independently and retain the last valid grants after
   t.after(() => rm(workspace, { force: true, recursive: true }));
   const logs: Parameters<Logger>[0][] = [];
   const operators = new Operators({
-    adapterKind: (id) => (id === chat.adapterId ? 'telegram' : undefined),
+    platformUsers: (id) =>
+      id === chat.adapterId ? servicePlatform : undefined,
     log: (entry) => logs.push(entry),
     owner: () => 'owner',
     workspace,
@@ -170,7 +172,7 @@ test('system grants are adapter-wide and never overlap chat items or wildcards',
   );
   t.after(() => rm(workspace, { force: true, recursive: true }));
   const operators = new Operators({
-    adapterKind: () => 'telegram',
+    platformUsers: () => servicePlatform,
     log: () => {},
     owner: () => 'owner',
     workspace,
@@ -275,23 +277,49 @@ test('system grants are adapter-wide and never overlap chat items or wildcards',
   );
 });
 
-test('permission parsing rejects the Telegram service user in local and global grants', () => {
-  for (const [user, scope, adapterKind] of [
-    ['telegram:777000', undefined, undefined],
-    ['telegram:main:777000', chat, undefined],
-    ['telegram%3Amain:777000', undefined, undefined],
-    ['custom:777000', undefined, () => 'telegram'],
+test('permission parsing rejects declared platform service users in local and global grants', () => {
+  const platformUsers = () => servicePlatform;
+  for (const [user, scope] of [
+    ['telegram%3Amain:777000', undefined],
+    ['telegram:main:777000', chat],
+    ['custom:777000', undefined],
   ] as const) {
     assert.throws(
       () =>
         parsePermissions(
           JSON.stringify({ grants: [{ user, items: ['/stop'] }] }),
           scope,
-          adapterKind,
+          platformUsers,
         ),
       /Invalid grant target/,
     );
   }
+  // The adapter ID alone never implies a platform.
+  assert.equal(
+    parsePermissions(
+      JSON.stringify({
+        grants: [{ user: 'telegram%3Amain:777000', items: ['/stop'] }],
+      }),
+      undefined,
+      () => undefined,
+    ).length,
+    1,
+  );
+});
+
+test('eligibility fails closed when the platform cannot be resolved', () => {
+  const operators = new Operators({
+    platformUsers: (id) => (id === chat.adapterId ? {} : undefined),
+    log: () => {},
+    owner: () => 'owner',
+    workspace: tmpdir(),
+  });
+  assert.equal(operators.eligible(chat, '777000'), true);
+  assert.equal(operators.eligible(chat, 'owner'), false);
+  assert.equal(
+    operators.eligible({ ...chat, adapterId: 'removed' }, 'alice'),
+    false,
+  );
 });
 
 test('owner updates replace config files atomically within the same directory', async (t) => {
@@ -300,7 +328,7 @@ test('owner updates replace config files atomically within the same directory', 
   );
   t.after(() => rm(workspace, { force: true, recursive: true }));
   const operators = new Operators({
-    adapterKind: () => 'telegram',
+    platformUsers: () => servicePlatform,
     log: () => {},
     owner: () => 'owner',
     workspace,
@@ -619,7 +647,7 @@ test('grant identity survives hand edits while the same target and scope still g
   const config = join(chatDirectory(workspace, chat), '.config');
   await mkdir(config, { recursive: true });
   const operators = new Operators({
-    adapterKind: () => 'telegram',
+    platformUsers: () => servicePlatform,
     owner: () => 'owner',
     log: () => {},
     workspace,

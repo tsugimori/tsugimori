@@ -93,8 +93,8 @@ The instance looks up `secretEnv` and `tokenEnv` in its private credential store
 
 ### Hosted media
 
-- Hosted images, videos, audio, and previews use `/line/<id>/media/<token>` on the existing HTTPS ingress. Each hosted part has its own 192-bit random token and supports repeated GET and HEAD requests.
-- Media survives restarts in the workspace under `data/platform-line/adapter-<encoded-id>/`. Retention is 14 days by default, with a 1 GiB cap per adapter that evicts the oldest files first.
+- Hosted images, videos, audio, and previews use the gateway's shared media host at `/media/adapter-<id>/<token>` on the existing HTTPS ingress. Each hosted part has its own 192-bit random token and supports repeated GET and HEAD requests.
+- Media survives restarts in the workspace under `data/hosted-media/adapter-<encoded-id>/`. Retention is 14 days by default, with a 1 GiB cap per adapter that evicts the oldest files first. On the first start after the upgrade, the gateway moves media once from the earlier `data/platform-line/adapter-<encoded-id>/` directory into the shared one; links issued under the old `/line/<id>/media/` path stop working. Postback state stays in `data/platform-line/adapter-<encoded-id>/`.
 - Logs record direct delivery and served or missed requests without URLs or tokens.
 
 ### Inbound attachments

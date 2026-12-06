@@ -195,26 +195,56 @@ See [`@tsugimori/ingress`](../ingress/README.md) for how the gateway routes publ
 
 ## Platform adapters
 
-Register an adapter factory in `definePlugin({ adapters: { <kind>: factory } })`. The factory receives the platform entry and a `PluginFactoryContext` with `credential(name)`, `workspace`, and, when requested, `webhookIngress` and `mediaHost`. Set `factory.label` for the display name in `/setup add` and `/status`.
+Register an adapter factory in `definePlugin({ adapters: { <kind>: factory } })`. The factory receives the platform entry and a `PluginFactoryContext` with `credential(name)`, `workspace`, and, when requested, `webhookIngress` and `mediaHost`. Set `factory.label` for the display name in `/setup add`, setup messages, and `/status`.
+
+Declare platform facts that the gateway needs before an adapter starts as factory properties:
+
+| Property        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mentionSyntax` | The Markdown link that places a native user mention, as `{ linkPrefix, userId, otherLinks? }`, for example `{ linkPrefix: 'tg://user?id=', userId: '[1-9]\\d{0,19}' }`. `userId` and `otherLinks` are regular expression sources. The gateway applies only the syntax of the chat's own platform, so a `teams://` link in a Telegram reminder stays plain text. Registering the plugin compiles both patterns and rejects the plugin when one is invalid. |
+| `richMessages`  | The platform accepts the `richMessages` instance option. `/status` reports its value for each instance.                                                                                                                                                                                                                                                                                                                                                   |
 
 ### Capabilities
 
 Declare only what the adapter implements in `capabilities`, with positive byte limits for media:
 
-| Capability                          | Meaning                                                                                                                           |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `images`, `files`, `audio`          | Upload limits for `sendImage`, `sendFile`, and `sendAudio`. `audio.voice` accepts Ogg/Opus voice messages in addition to AAC/M4A. |
-| `reactions`, `stickers`             | Enables `sendReaction` and `sendSticker`. Stickers can be searched natively (`searchStickers`) or indexed from `getStickerSet`.   |
-| `inlineButtons`, `maxInlineButtons` | Choice buttons on outbound prompts.                                                                                               |
-| `outboundPush`                      | `free` (default), `metered` (sends outside a current inbound reply use quota), or `none` (replies only).                          |
-| `maxReplyParts`                     | Maximum native text and media parts that can use one inbound reply token.                                                         |
-| `outboundRate`                      | Minimum interval between task calls in a chat and between progress edits. Defaults to 1 s and 3 s.                                |
-| `ownerReplyTriggers`                | Owner replies to the bot trigger it even outside the allowlist.                                                                   |
-| `deleteEvents`                      | The adapter emits native inbound deletions.                                                                                       |
-| `presence`                          | Supported presence states and whether status text is supported.                                                                   |
-| `richText`, `poll`                  | Rich text and polls.                                                                                                              |
+| Capability                          | Meaning                                                                                                                                                                                                                |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `images`, `files`, `audio`          | Upload limits for `sendImage`, `sendFile`, and `sendAudio`. `audio.voice` accepts Ogg/Opus voice messages in addition to AAC/M4A. `files.mp4Only` limits `send.file` to MP4 video and says so in the tool description. |
+| `reactions`, `stickers`             | Enables `sendReaction` and `sendSticker`. Stickers can be searched natively (`searchStickers`) or indexed from `getStickerSet`.                                                                                        |
+| `stickerDownloadById`               | `downloadAttachment` fetches a received sticker from its `stickerId` alone, so stickers without a `fileId` still reach the agent.                                                                                      |
+| `inlineButtons`, `maxInlineButtons` | Choice buttons on outbound prompts.                                                                                                                                                                                    |
+| `outboundPush`                      | `free` (default), `metered` (sends outside a current inbound reply use quota), or `none` (replies only).                                                                                                               |
+| `maxReplyParts`                     | Maximum native text and media parts that can use one inbound reply token.                                                                                                                                              |
+| `outboundRate`                      | Minimum interval between task calls in a chat and between progress edits. Defaults to 1 s and 3 s.                                                                                                                     |
+| `ownerReplyTriggers`                | Owner replies to the bot trigger it even outside the allowlist.                                                                                                                                                        |
+| `deleteEvents`                      | The adapter emits native inbound deletions.                                                                                                                                                                            |
+| `presence`                          | Supported presence states and whether status text is supported.                                                                                                                                                        |
+| `richText`, `poll`                  | Rich text and polls.                                                                                                                                                                                                   |
 
 The gateway discovers `deleteMessage`, `editMessage`, `updateChoices`, `typing`, and `setPresence` through the methods themselves. Stop typing when its signal aborts.
+
+### Sticker descriptions
+
+The gateway describes received stickers once and reuses the description. Two optional methods tell it which stickers it may share across chats:
+
+- `publicStickerId(attachment)` returns the sticker ID when the same ID shows the same image in every chat and can be fetched apart from the conversation. The gateway caches the description under the platform kind and this ID. LINE returns numeric sticker IDs; Telegram returns the ID of stickers from a named set.
+- `stickerSetName(attachment)` returns the normalized set name when `getStickerSet` can list that set. The gateway indexes whole sets by this name and honors `/sticker block`.
+
+Without these methods, received stickers are still shown to the agent but their descriptions are not cached.
+
+### Platform users
+
+Two optional factory properties describe native user IDs:
+
+- `factory.serviceUserIds` lists IDs that belong to the platform rather than a person, such as Telegram's `777000`. They cannot receive operator grants.
+- `factory.userIdPattern` matches a whole native user ID, such as `/^\d+$/u` on Telegram. `/operator` uses it to reject typed targets that cannot be user IDs. Registering the plugin rejects a pattern with the `g` or `y` flag, because those flags make `test()` depend on earlier calls. Without it, any ID without spaces, `@`, or control characters is accepted.
+
+The gateway resolves a grant's platform from the configured adapter. A grant for an adapter that is no longer configured matches no one.
+
+### Agent guidance
+
+Set `agentGuidance` to short trusted text that tells the agent how this platform behaves, such as how Markdown tables render or how to tag a person. The gateway adds it to the stable part of the agent context after the bot identity, and the task record shows it as "Platform guidance". Keep it fixed for the adapter instance, for example by deriving it from the instance configuration in the factory, because a changing text breaks provider prompt caching and resumed sessions.
 
 ### Sending and progress
 
@@ -244,7 +274,7 @@ Declare `capabilities.presence` and implement `setPresence({ state, text? }, sig
 
 Set `factory.requires = ['webhook']` for inbound HTTPS routes, or `['media-host']` if the platform fetches outbound media by URL. `media-host` also requires public HTTPS webhook ingress and makes `ctx.mediaHost` available. After startup, call `mediaHost.publish(bytes, { mime, ttlMs }, signal)` for each file. It returns `{ url, expires, release }`, where `expires` is an epoch timestamp in milliseconds. Call `release()` when delivery is known to have failed.
 
-The gateway retains publications for up to 14 days by default and evicts the oldest as needed to keep each instance under 1 GiB and 4,096 files. It removes expired files on startup and while the instance is attached. LINE keeps its existing `/line/<instance>/media/<token>` URLs and on-disk metadata; unexpired files stay available with the same instance and public webhook URL, subject to the shared limits.
+Every platform's publications use `/media/adapter-<instance>/<token>` and live in `data/hosted-media/adapter-<instance>/`. The gateway retains publications for up to 14 days by default and evicts the oldest as needed to keep each instance under 1 GiB and 4,096 files. It removes expired files on startup and while the instance is attached. On the first start after the upgrade, it moves media that earlier releases stored for LINE in `data/platform-line/adapter-<instance>/` into the shared directory, logs `hosted_media.migrated` for each instance, and records the move in `data_migrations` so later starts skip it. A failed move logs `hosted_media.migration_failed` and runs again on the next start; URLs issued under the old `/line/<instance>/media/` path no longer resolve.
 
 ### Attachments
 
@@ -338,15 +368,16 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 
 ### Platforms
 
-| Export                                                                                                           | Purpose                            |
-| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| `PlatformAdapter`, `PlatformFactory`, `PlatformCapabilities`, `AdapterContext`, `AdapterCursor`, `PresenceState` | Adapter contract.                  |
-| `InboundMessage`, `InboundEvent`, `PlatformInboundEvent`, `ScheduledInboundEvent`, `ChatMigration`               | Inbound events.                    |
-| `OutboundMessage`, `OutboundPart`, `ChoiceUpdate`, `MessageTarget`, `TextEntity`, `TextRange`                    | Outbound messages.                 |
-| `SendReceipt`, `SendPart`, `SendFailure`, `outboundRetryAfterMs`, `retryableSend`                                | Delivery receipts and send errors. |
-| `PlatformStartError`, `PlatformCommand`, `PlatformCommandScope`, `PlatformCommandErrorDetails`                   | Startup errors and command menus.  |
-| `parseMarkdown`, `renderMarkdown`, `renderMarkdownBlocks`, `MarkdownBlock`, `MarkdownEntity`, `MarkdownText`     | Markdown parsing and rendering.    |
-| `containsMention`, `textMentionMatches`, `userMentionLinks`, `MentionScheme`                                     | Mentions in text.                  |
+| Export                                                                                                           | Purpose                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `PlatformAdapter`, `PlatformFactory`, `PlatformCapabilities`, `AdapterContext`, `AdapterCursor`, `PresenceState` | Adapter contract.                                                                                                  |
+| `InboundMessage`, `InboundEvent`, `PlatformInboundEvent`, `ScheduledInboundEvent`, `ChatMigration`               | Inbound events.                                                                                                    |
+| `OutboundMessage`, `OutboundPart`, `ChoiceUpdate`, `MessageTarget`, `TextEntity`, `TextRange`                    | Outbound messages.                                                                                                 |
+| `SendReceipt`, `SendPart`, `SendFailure`, `outboundRetryAfterMs`, `retryableSend`                                | Delivery receipts and send errors.                                                                                 |
+| `PlatformStartError`, `PlatformCommand`, `PlatformCommandScope`, `PlatformCommandErrorDetails`                   | Startup errors and command menus.                                                                                  |
+| `parseMarkdown`, `renderMarkdown`, `renderMarkdownBlocks`, `MarkdownBlock`, `MarkdownEntity`, `MarkdownText`     | Markdown parsing and rendering.                                                                                    |
+| `containsMention`, `textMentionMatches`, `userMentionLinks`, `MentionSyntax`, `MentionLink`                      | Mentions in text for one platform's syntax. Pass `undefined` for a platform without one; only `@name` then counts. |
+| `compileMentionSyntax`                                                                                           | Compiles a syntax and throws when a pattern is invalid.                                                            |
 
 ### Media
 

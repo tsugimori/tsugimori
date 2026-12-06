@@ -1656,6 +1656,7 @@ const imageUrl = 'https://images.example.test/picture?signature=test';
 test('LINE queues validated stickers, replies with final text and pushes overflow', async (t) => {
   const f = await fixture(t);
   assert.equal(f.adapter.capabilities.reactions, undefined);
+  assert.equal(f.adapter.capabilities.files?.mp4Only, true);
   const sticker = f.adapter.searchStickers('apology bow', 1)[0];
   assert.ok(sticker?.packageId);
   assert.match(sticker.description, /apology/);

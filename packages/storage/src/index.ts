@@ -435,7 +435,7 @@ export interface ToolCallRecord extends AdminToolCall {
 }
 
 export interface ActiveTaskRefs extends ChatRef {
-  refs: Pick<TaskRefs, 'summary' | 'workspace'>;
+  refs: Pick<TaskRefs, 'order' | 'summary' | 'workspace'>;
   taskId: string;
 }
 
@@ -596,6 +596,8 @@ export interface Store {
   createSchedule(schedule: ScheduleRecord, limit: number): boolean;
   createTask(task: TaskRecord): void;
   createToolCall(call: Omit<ToolCallRecord, 'seq'>): number | undefined;
+  /** Whether a one-time data conversion outside the database already ran. */
+  dataMigrationApplied(name: string): boolean;
   decideApproval(
     id: string,
     decision: {
@@ -799,6 +801,8 @@ export interface Store {
       throughSeq: number;
     },
   ): MessageRecord[];
+  /** Record that a one-time data conversion outside the database finished. */
+  recordDataMigration(name: string, at: number): void;
   recordInbound(
     chat: ChatRef & Pick<ChatRecord, 'kind' | 'title'>,
     user: Omit<UserRecord, 'username'> & Partial<Pick<UserRecord, 'username'>>,

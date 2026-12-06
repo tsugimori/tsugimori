@@ -32,6 +32,7 @@ import {
 
 import type { AttachmentReference } from './attachments.ts';
 import type { BeforeDelivery, Outbound, OutboundImage } from './outbound.ts';
+import type { Runtime } from './runtime.ts';
 import type { ToolDetails } from './tool-details.ts';
 
 import {
@@ -109,6 +110,7 @@ type QueuedUpload =
 interface Dependencies {
   backend(): SandboxBackend | undefined;
   outbound: Outbound;
+  runtime: Pick<Runtime, 'mentionSyntax'>;
   scope(workdir: string): SandboxSpec;
   store: Store;
   toolDetails: Pick<ToolDetails, 'redactor'>;
@@ -468,7 +470,10 @@ export function sendTools(
         if (!sources.length || sources.length > (maxGroup ?? 1))
           throw new ToolFailure(`Send up to ${maxGroup ?? 1} images per call`);
         const caption = input.caption?.trim() ?? '';
-        if (address.allowTextMentions === false && containsMention(caption))
+        if (
+          address.allowTextMentions === false &&
+          containsMention(caption, deps.runtime.mentionSyntax(adapter.id))
+        )
           throw new ToolFailure(
             'Scheduled response contains an unapproved mention',
           );
@@ -544,11 +549,11 @@ export function sendTools(
   }
   const fileUpload = adapter.sendFile?.bind(adapter);
   if (adapter.capabilities.files && fileUpload) {
-    const { maxBytes } = adapter.capabilities.files;
+    const { maxBytes, mp4Only } = adapter.capabilities.files;
     tools.push({
       name: 'send.file',
       description:
-        `Send ${adapter.kind === 'line' ? 'MP4 videos' : 'files or MP4 videos'} to this chat. Pass items with one source each, up to ${maxUploads} per call: ${workspaceSource} or an attachment reference from this chat.` +
+        `Send ${mp4Only ? 'MP4 videos' : 'files or MP4 videos'} to this chat. Pass items with one source each, up to ${maxUploads} per call: ${workspaceSource} or an attachment reference from this chat.` +
         ' Items are sent in order. An item that fails has an error in the results, and the call fails only when every item fails.' +
         completeReply,
       schema: uploadsSchema(false),

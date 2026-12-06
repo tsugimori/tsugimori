@@ -3,6 +3,7 @@ import type {
   ApprovalFeedback,
   ApprovalRequest,
   ChatRef,
+  MentionSyntax,
   ScheduleApprovalRequest,
   TextEntity,
   TextRange,
@@ -343,6 +344,7 @@ export function approvalPrompt({
   chat,
   hideScheduleDestination = false,
   locale,
+  mentionSyntax,
   now = Date.now(),
   ownerId,
   request,
@@ -355,6 +357,8 @@ export function approvalPrompt({
   chat: ChatRef;
   hideScheduleDestination?: boolean;
   locale: Config['locale'];
+  /** Mention link syntax of the chat's platform, or undefined when it has none. */
+  mentionSyntax: MentionSyntax | undefined;
   now?: number;
   ownerId?: string;
   request: ApprovalRequest;
@@ -416,6 +420,7 @@ export function approvalPrompt({
     store,
     { adapterId: chat.adapterId, chatId: conversationId(schedule.address) },
     locale,
+    mentionSyntax,
     ownerId,
   );
   const hideDestination = hideScheduleDestination && !audience.ownerDm;

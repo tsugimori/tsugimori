@@ -9,6 +9,8 @@ import { Ajv } from 'ajv';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { teamsMentionSyntax } from '../../../plugins/platform-teams-personal/src/text.ts';
+import { telegramMentionSyntax } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { approvalPrompt } from '../src/approval-messages.ts';
 
 const minute = 60_000;
@@ -73,6 +75,7 @@ test('delegated schedule resumes, retargets, and edits without delivery approval
     canSchedule: () => true,
     deliver: async () => assert.fail('Unexpected schedule run'),
     logError: (event) => assert.fail(event),
+    mentionSyntax: () => telegramMentionSyntax,
     model: () => 'test',
     now: () => now,
     owner: () => 'owner',
@@ -210,6 +213,7 @@ function delegatedSchedules(t: TestContext) {
     canSchedule: () => true,
     deliver: async () => assert.fail('Unexpected schedule run'),
     logError: (event) => assert.fail(event),
+    mentionSyntax: () => telegramMentionSyntax,
     model: () => 'test',
     now: () => now,
     owner: () => 'owner',
@@ -444,6 +448,7 @@ test('schedule lists and approval cards show mention names only in the viewing c
   const card = (chatId: string, locale: 'en' | 'zh-TW' = 'en') =>
     approvalPrompt({
       chat,
+      mentionSyntax: telegramMentionSyntax,
       locale,
       now: dueAt!,
       ownerId: 'owner',
@@ -664,6 +669,7 @@ test('approval reasons deduplicate program text and retain the generic fallback'
   const prompt = (reasons: ('agent' | 'delivery')[], agentReason?: string) =>
     approvalPrompt({
       chat,
+      mentionSyntax: telegramMentionSyntax,
       locale: 'zh-TW',
       request: {
         action: 'schedule.create',
@@ -728,6 +734,7 @@ test('a recurring group approval identifies the delivery and lack of mentions in
     ] as const) {
       const prompt = approvalPrompt({
         chat,
+        mentionSyntax: telegramMentionSyntax,
         locale,
         now,
         request: {
@@ -795,6 +802,7 @@ function selfDeliveryScheduler(t: TestContext, now: () => number) {
       return 'sent';
     },
     logError: (event) => assert.fail(event),
+    mentionSyntax: () => telegramMentionSyntax,
     model: () => 'test',
     now,
     owner: () => principal.userId,
@@ -979,6 +987,7 @@ test('a restarted scheduler claims only the latest missed fire and preserves its
         return 'sent';
       },
       logError: (event) => assert.fail(event),
+      mentionSyntax: () => telegramMentionSyntax,
       model: () => 'test',
       now: () => now,
       owner: () => 'owner',
@@ -1036,6 +1045,7 @@ test('one-time group delivery checks native IDs, user links, and usernames indep
     canSchedule: () => true,
     deliver: async () => 'sent',
     logError: (event) => assert.fail(event),
+    mentionSyntax: () => telegramMentionSyntax,
     model: () => 'test',
     now: () => 0,
     owner: () => 'owner',
@@ -1085,6 +1095,73 @@ test('one-time group delivery checks native IDs, user links, and usernames indep
   );
   assert.equal(reasons.length, 3);
   assert.equal(store.listSchedules(chat).length, 2);
+});
+
+test('a reminder places mention links only in the syntax of its own platform', async (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const telegramChat = { adapterId: 'telegram', chatId: 'room' };
+  const teamsChat = { adapterId: 'teams', chatId: 'room' };
+  for (const chat of [telegramChat, teamsChat])
+    store.recordInbound(
+      { ...chat, kind: 'group', title: 'Room' },
+      { adapterId: chat.adapterId, userId: 'owner', display: 'Owner' },
+      {
+        ...chat,
+        direction: 'inbound',
+        messageId: 'request',
+        raw: null,
+        replyTo: null,
+        text: 'Schedule this',
+        threadId: null,
+        userId: 'owner',
+      },
+    );
+  const scheduler = new Scheduler({
+    attachedAdapters: () => [],
+    approve: async () => assert.fail('The owner needs no approval'),
+    canSchedule: () => true,
+    deliver: async () => 'sent',
+    logError: (event) => assert.fail(event),
+    mentionSyntax: (id) =>
+      id === 'telegram' ? telegramMentionSyntax : teamsMentionSyntax,
+    model: () => 'test',
+    now: () => 0,
+    owner: () => 'owner',
+    settings: () => ({ timezone: 'UTC' }),
+    store,
+  });
+  const create = scheduler
+    .tools()
+    .find(({ name }) => name === 'schedule.create')!;
+  const text =
+    'Ping [Ann](teams://user?id=8:live:ann) and [Bo](tg://user?id=42)';
+  for (const chat of [telegramChat, teamsChat])
+    await create.run(
+      {
+        action: { kind: 'message', text },
+        trigger: { kind: 'once', at: 60_000 },
+      },
+      {
+        chat,
+        principal: { adapterId: chat.adapterId, userId: 'owner' },
+        taskId: 'task',
+        signal: t.signal,
+      },
+    );
+  const [onTelegram] = store.listSchedules(telegramChat);
+  const [onTeams] = store.listSchedules(teamsChat);
+  // A Teams link on Telegram stays text, so delivery never needs a Teams user ID.
+  assert.deepEqual(onTelegram?.mentions, ['42']);
+  assert.equal(
+    onTelegram?.action.kind === 'message' && onTelegram.action.text,
+    'Ping [Ann](teams://user?id=8:live:ann) and Bo',
+  );
+  assert.deepEqual(onTeams?.mentions, ['8:live:ann']);
+  assert.equal(
+    onTeams?.action.kind === 'message' && onTeams.action.text,
+    'Ping Ann and [Bo](tg://user?id=42)',
+  );
 });
 
 test('schedule summaries and short references use the current chat, locale, and permissions', async (t) => {
@@ -1162,6 +1239,7 @@ test('schedule summaries and short references use the current chat, locale, and 
     canSchedule: () => true,
     deliver: async () => 'sent',
     logError: (event) => assert.fail(event),
+    mentionSyntax: () => telegramMentionSyntax,
     model: () => 'test',
     now: () => now,
     owner: () => 'owner',

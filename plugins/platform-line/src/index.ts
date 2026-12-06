@@ -3,6 +3,7 @@ import type {
   ApprovalFeedback,
   AttachmentContent,
   ImageUpload,
+  InboundAttachment,
   MediaDestination,
   MediaHost,
   MediaUpload,
@@ -59,7 +60,7 @@ import { webhook, webhookPath } from './webhook.ts';
 const messagesPerRequest = 5;
 const uploadLimits = {
   audio: { maxBytes: 20 * 1024 * 1024 },
-  files: { maxBytes: 200 * 1024 * 1024 },
+  files: { maxBytes: 200 * 1024 * 1024, mp4Only: true },
   images: {
     maxBytes: 10 * 1024 * 1024,
     maxGroup: messagesPerRequest - 1,
@@ -148,6 +149,7 @@ export class LineAdapter implements PlatformAdapter {
   readonly capabilities: PlatformCapabilities = {
     ...uploadLimits,
     stickers: true,
+    stickerDownloadById: true,
     deleteEvents: false,
     inlineButtons: true,
     maxInlineButtons: maxQuickReplies,
@@ -444,6 +446,13 @@ export class LineAdapter implements PlatformAdapter {
             }
           : { ...inbound, userDisplay },
       );
+  }
+
+  // Numeric LINE sticker IDs show the same public image in every chat.
+  publicStickerId({
+    stickerId,
+  }: Pick<InboundAttachment, 'kind' | 'set' | 'stickerId'>) {
+    if (stickerId && /^\d+$/u.test(stickerId)) return stickerId;
   }
 
   searchStickers(query: string, limit: number) {
@@ -994,6 +1003,7 @@ const line: PlatformFactory = (config, ctx) => {
     replyTokenTtlMs: config.replyTokenTtlMs as number | undefined,
   });
 };
+line.label = 'LINE';
 line.requires = ['media-host'];
 
 export default definePlugin({

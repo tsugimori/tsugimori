@@ -257,14 +257,13 @@ export class GuidedSetup {
           ? webhookMessage.failed(status.reason)
           : webhookMessage.states[status.state];
         throw new SetupError(
-          webhookMessage.blocked(kind === 'line' ? 'LINE' : kind, reason),
+          webhookMessage.blocked(registry.platformLabel(kind) ?? kind, reason),
         );
       }
     };
     if (
       requiresWebhook &&
       mode === 'add' &&
-      kind === 'line' &&
       config.ingress?.provider &&
       !config.ingress.endpoints?.webhooks?.hostname &&
       !io.delegated
@@ -317,10 +316,9 @@ export class GuidedSetup {
               title: m.nameTitle,
               asks: [
                 {
-                  text:
-                    category === 'platform' && kind === 'line'
-                      ? m.lineNameQuestion
-                      : m.nameQuestion,
+                  text: requiresWebhook
+                    ? m.webhookNameQuestion
+                    : m.nameQuestion,
                 },
               ],
             },
@@ -734,7 +732,10 @@ export class GuidedSetup {
         const initial = await loadConfig(workspace, registry);
         const candidate = run.draft.ingress;
         const checkAddress = (config: Config) => {
-          const conflicts = failureText(listenerConflicts(config), locale);
+          const conflicts = failureText(
+            listenerConflicts(config, registry),
+            locale,
+          );
           if (conflicts) throw new SetupError(conflicts);
         };
         if (!isDeepStrictEqual(initial.config.ingress, config.ingress))

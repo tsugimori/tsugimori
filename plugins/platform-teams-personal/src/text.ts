@@ -1,12 +1,19 @@
 import type {
   AdapterContext,
   MarkdownEntity,
+  MentionSyntax,
   OutboundMessage,
 } from '@tsugimori/plugin-sdk';
 
 import { renderMarkdown } from '@tsugimori/plugin-sdk';
 
 import { mri } from './wire.ts';
+
+/** `[Name](teams://user?id=8:live:ann)` places a native mention. */
+export const teamsMentionSyntax: MentionSyntax = {
+  linkPrefix: 'teams://user?id=',
+  userId: '\\d{1,3}(?::|%3A)[\\w.:%-]{1,240}',
+};
 
 export const replySchema = 'http://schema.skype.com/Reply';
 const mentionSchema = 'http://schema.skype.com/Mention';
@@ -164,7 +171,7 @@ export function renderText(
       ? renderMarkdown(
           message.text,
           explicit,
-          message.parseTextMentions !== false && 'teams',
+          message.parseTextMentions !== false && teamsMentionSyntax,
           true,
           {
             tables: 'bullets',

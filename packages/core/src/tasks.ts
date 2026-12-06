@@ -1526,7 +1526,11 @@ export class Tasks {
               text: text ? scheduled.delayNote + text : '',
             }
           : reply(message, text);
-        if (scheduled && !scheduled.allowTextMentions && containsMention(text))
+        if (
+          scheduled &&
+          !scheduled.allowTextMentions &&
+          containsMention(text, runtime.mentionSyntax(adapter.id))
+        )
           throw new Error('Scheduled response contains an unapproved mention');
         let parts: OutboundPart[] | undefined;
         if (
@@ -1793,7 +1797,7 @@ export class Tasks {
       !immediate &&
       scheduled &&
       !scheduled.allowTextMentions &&
-      containsMention(text)
+      containsMention(text, this.#deps.runtime.mentionSyntax(adapter.id))
     )
       throw new ToolFailure(
         'Scheduled response contains an unapproved mention',
@@ -1970,7 +1974,11 @@ export class Tasks {
     const { scheduled, message } = work.input;
     this.#checkTaskAuthority(work);
     if (!message) throw new ToolFailure('Progress needs a source message');
-    if (scheduled && !scheduled.allowTextMentions && containsMention(text))
+    if (
+      scheduled &&
+      !scheduled.allowTextMentions &&
+      containsMention(text, this.#deps.runtime.mentionSyntax(work.adapter.id))
+    )
       throw new ToolFailure(
         'Scheduled response contains an unapproved mention',
       );
@@ -2731,7 +2739,7 @@ export class Tasks {
           botIdentity: adapter.botIdentity,
           kind: adapter.kind,
           locale: runtime.config.locale,
-          richText: adapter.capabilities.richText,
+          platformGuidance: adapter.agentGuidance,
           ownerId: auth.owner(chat.adapterId),
           operatorGrants: input.scheduled
             ? undefined
@@ -3419,7 +3427,7 @@ export class Tasks {
     const attachments = turnAttachments(
       store,
       chat,
-      adapter.kind,
+      adapter.capabilities,
       blocks,
       input.message.migratedFromChatId ?? '',
       afterSeq,
@@ -3950,6 +3958,7 @@ export class Tasks {
           : approvalPrompt({
               chat,
               locale,
+              mentionSyntax: runtime.mentionSyntax(chat.adapterId),
               ownerId: owner,
               request,
               schedule,

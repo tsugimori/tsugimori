@@ -313,11 +313,14 @@ test('startup and doctor report configured listener conflicts and their addresse
     {
       name: 'test-line',
       adapters: {
-        line() {
-          assert.fail(
-            'Startup should check listener conflicts before attaching adapters',
-          );
-        },
+        // Declaring webhook ingress makes the gateway open the webhook listener.
+        line: Object.assign(
+          () =>
+            assert.fail(
+              'Startup should check listener conflicts before attaching adapters',
+            ),
+          { requires: ['webhook'] as const },
+        ),
       },
     },
   ]);

@@ -27,9 +27,13 @@ import { inboundMessages } from './history.ts';
 import { teamsPeople } from './people.ts';
 import { teamsPersonalPresence } from './presence.ts';
 import { checks, loginCheck, teamsPersonalLogin } from './setup.ts';
+import { teamsMentionSyntax } from './text.ts';
 import { listen } from './trouter.ts';
 import { prepareImage, uploadMedia, validateUpload } from './upload.ts';
 import { chatKind, mri, waitFor } from './wire.ts';
+
+export const teamsAgentGuidance =
+  'To tag (mention) someone on Teams, write a Markdown link to teams://user?id= followed by the sender id from their message, for example [Ann](teams://user?id=8:live:ann). This link is the only way to tag; plain @Name text and <at> tags do not notify anyone. Tag people only when they need to see the message.';
 
 const recentChatWindowMs = 7 * 24 * 60 * 60_000;
 const recentChatLimit = 50;
@@ -213,6 +217,7 @@ export function createTeamsPersonalAdapter(
   return {
     id,
     kind: 'teams-personal',
+    agentGuidance: teamsAgentGuidance,
     capabilities: {
       deleteEvents: true,
       files: { maxBytes: fileMaxBytes },
@@ -423,6 +428,7 @@ const teamsPersonal: PlatformFactory = (
   );
 
 teamsPersonal.label = 'Teams Personal';
+teamsPersonal.mentionSyntax = teamsMentionSyntax;
 
 export default definePlugin({
   name: 'platform-teams-personal',

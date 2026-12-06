@@ -20,7 +20,7 @@ When the file does not exist, `SqliteStore` creates it with mode `0600`. An exis
 
 ## Migrations
 
-Opening the store applies every pending migration from `packages/storage-sqlite/drizzle/`. `init`, `start`, and the other CLI commands that open the store migrate the database the same way. There is no separate migrate command.
+Opening the store applies every pending migration from `packages/storage-sqlite/drizzle/`. `init`, `start`, and the other CLI commands that open the store migrate the database the same way. There is no separate migrate command. After the schema migrations, the store runs one-time data conversions and records each name in `data_migrations`. The gateway records one-time file conversions there too, such as moving legacy hosted media, so later starts skip them.
 
 `deploymentSchemaMatches()` compares the applied migrations with the migration files of the running revision. The launcher's post-update health check requires a match. An update proposal reports "Includes database migrations" when the new revision changes files under `drizzle/`; the launcher backs up the database before every switch and restores the backup on rollback.
 
@@ -29,7 +29,7 @@ Opening the store applies every pending migration from `packages/storage-sqlite/
 Execution records grow with every task. The store counts their size as the sum of:
 
 - Task input and output in `task_records`, and transcript events in `task_events`.
-- Guideline content that task records reference, in `context_blobs`.
+- Guideline and platform guidance content that task records reference, in `context_blobs`.
 - Raw platform payloads of messages.
 - Rolling summary versions in `chat_summary_versions`.
 
@@ -39,7 +39,7 @@ Large records are stored compressed with zstd, and the stored size counts.
 
 1. Transcripts and task input/output of the oldest finished tasks. Tool-call arguments and results of those tasks are cleared as well.
 2. Raw message payloads, oldest first.
-3. Guideline blobs and summary versions that no task record and no current summary still reference.
+3. Guideline and platform guidance blobs, and summary versions, that no task record, running task, or current summary still references.
 
 Pruning keeps task outcomes, message text, and tool-call metadata, and it never touches queued or running tasks. Records have no age limit. The gateway logs `records.pruned` with the bytes and task count removed. The admin overview shows current usage, the cap, and the oldest task that still has its full record. See [Memory and context](../../docs/memory-and-context.md) for what execution records contain.
 

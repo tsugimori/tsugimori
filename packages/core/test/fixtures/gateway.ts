@@ -9,6 +9,7 @@ import type {
   OutboundMessage,
   PlatformAdapter,
   PlatformCapabilities,
+  PlatformFactory,
   PluginDefinition,
   SetupDependencies,
 } from '@tsugimori/plugin-sdk';
@@ -146,6 +147,18 @@ export async function fixture(
     now?: () => number;
     onScopedTool?: (args: unknown, userId: string) => void;
     outboundPush?: PlatformCapabilities['outboundPush'];
+    /** Static declarations on the fake platform factory, such as serviceUserIds. */
+    platformDeclarations?: Partial<
+      Pick<
+        PlatformFactory,
+        | 'label'
+        | 'mentionSyntax'
+        | 'requires'
+        | 'richMessages'
+        | 'serviceUserIds'
+        | 'userIdPattern'
+      >
+    >;
     platformKind?: string;
     pluginOptions?: Config['plugins'];
     plugins?: PluginDefinition[];
@@ -190,7 +203,12 @@ export async function fixture(
     ...(options.plugins ?? []),
     {
       name: 'test',
-      adapters: { [platformKind]: () => platform.platform },
+      adapters: {
+        [platformKind]: Object.assign(
+          () => platform.platform,
+          options.platformDeclarations,
+        ),
+      },
       agents: {
         [agentKind]: ({ id }) => ({
           acceptsSupplements: options.acceptsSupplements,

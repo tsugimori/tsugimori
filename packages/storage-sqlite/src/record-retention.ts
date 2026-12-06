@@ -79,10 +79,12 @@ export function pruneRecords(
         const summaries = new Set<string>();
         const preserve = (
           { adapterId, chatId }: ChatRef,
-          refs: Pick<TaskRefs, 'workspace' | 'summary'>,
+          refs: Pick<TaskRefs, 'order' | 'summary' | 'workspace'>,
         ) => {
           for (const file of refs.workspace?.files ?? [])
             if (file.blob) blobs.add(file.sha256);
+          for (const entry of refs.order)
+            if (entry.kind === 'platform') blobs.add(entry.sha256);
           if (refs.summary)
             summaries.add(
               JSON.stringify([

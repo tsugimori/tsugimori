@@ -6,6 +6,7 @@ import type {
   ImageCaption,
   ImageGroupUpload,
   ImageUpload,
+  InboundAttachment,
   InboundMessage,
   MediaDestination,
   MediaUpload,
@@ -16,6 +17,7 @@ import type {
   PlatformCommand,
   PlatformCommandErrorDetails,
   PlatformCommandScope,
+  PlatformFactory,
   SendPart,
   SendReceipt,
   TextEntity,
@@ -38,6 +40,7 @@ import {
   maxMessage,
   parseTelegramMarkdown,
   splitText,
+  telegramMentionSyntax,
   telegramMessageParts,
 } from './message-text.ts';
 import { normalizeReaction, telegramReactions } from './outbound-media.ts';
@@ -50,6 +53,7 @@ import {
 } from './setup.ts';
 import { mapUpdate } from './updates.ts';
 
+const stickerSetPattern = /^[a-z][a-z\d_]{0,63}$/i;
 const telegramUploadLimits = {
   audio: { maxBytes: 50 * 1024 * 1024, voice: true },
   files: { maxBytes: 50 * 1024 * 1024 },
@@ -178,9 +182,19 @@ function commandScope(scope: PlatformCommandScope) {
   }
 }
 
+export function telegramAgentGuidance(richMessages: boolean) {
+  return [
+    richMessages
+      ? 'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.'
+      : 'Telegram shows Markdown tables as bullet lists; prefer short lists or sections over tables.',
+    'To tag (mention) someone on Telegram, write [Name](tg://user?id=ID) with the sender id from their message. Tag people only when they need to see the message.',
+  ].join('\n');
+}
+
 export class TelegramAdapter implements PlatformAdapter {
   readonly id: string;
   readonly kind = 'telegram';
+  readonly agentGuidance: string;
   readonly capabilities: PlatformCapabilities;
   readonly #api: BotApi;
   readonly #fetch: typeof globalThis.fetch;
@@ -207,6 +221,7 @@ export class TelegramAdapter implements PlatformAdapter {
     { richMessages = false }: { richMessages?: boolean } = {},
   ) {
     this.id = id;
+    this.agentGuidance = telegramAgentGuidance(richMessages);
     this.capabilities = {
       deleteEvents: false,
       ...telegramUploadLimits,
@@ -858,6 +873,17 @@ export class TelegramAdapter implements PlatformAdapter {
     }
   }
 
+  stickerSetName({ set }: Pick<InboundAttachment, 'set'>) {
+    if (set && stickerSetPattern.test(set)) return set.toLowerCase();
+  }
+
+  // A sticker from a named set can be fetched independently of the conversation.
+  publicStickerId(
+    attachment: Pick<InboundAttachment, 'kind' | 'set' | 'stickerId'>,
+  ) {
+    if (this.stickerSetName(attachment)) return attachment.stickerId;
+  }
+
   async getStickerSet(name: string, signal: AbortSignal) {
     const response = record(
       await this.#api.call(
@@ -1076,6 +1102,21 @@ function destination({
   };
 }
 
+const telegram: PlatformFactory = (config, ctx) => {
+  const token = config.tokenEnv && ctx.credential(config.tokenEnv);
+  if (!token)
+    throw new Error('Telegram requires tokenEnv with a configured credential');
+  return new TelegramAdapter({ fetch: ctx.fetch }, config.id, token, {
+    richMessages: config.richMessages,
+  });
+};
+telegram.label = 'Telegram';
+telegram.mentionSyntax = telegramMentionSyntax;
+telegram.richMessages = true;
+// Telegram's service account posts channel messages forwarded into discussion groups.
+telegram.serviceUserIds = ['777000'];
+telegram.userIdPattern = /^\d+$/u;
+
 export default definePlugin({
   name: 'platform-telegram',
   checks: telegramChecks,
@@ -1084,16 +1125,5 @@ export default definePlugin({
       ? [entry.tokenEnv]
       : [],
   setupSteps: telegramSetup,
-  adapters: {
-    telegram(config, ctx) {
-      const token = config.tokenEnv && ctx.credential(config.tokenEnv);
-      if (!token)
-        throw new Error(
-          'Telegram requires tokenEnv with a configured credential',
-        );
-      return new TelegramAdapter({ fetch: ctx.fetch }, config.id, token, {
-        richMessages: config.richMessages,
-      });
-    },
-  },
+  adapters: { telegram },
 });

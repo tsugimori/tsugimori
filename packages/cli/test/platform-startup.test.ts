@@ -231,7 +231,7 @@ test('two Telegram startup 502s leave schedules due until the adapter recovers',
   assert.deepEqual(f.getMePaths, ['/bot1:fake/getMe']);
   assert.match(
     (await f.status())!,
-    /^🟡 tsugimori.*\n[\s\S]*telegram:test retrying \(attempt 1\), next retry /u,
+    /^🟡 tsugimori.*\n[\s\S]*telegram:test · Telegram retrying \(attempt 1\), next retry /u,
   );
   const doctorOutput = t.mock.method(console, 'log', () => {});
   assert.equal(
@@ -273,7 +273,10 @@ test('two Telegram startup 502s leave schedules due until the adapter recovers',
   );
   assert.equal(f.store.getSchedule(latest)?.status, 'done');
   assert.equal(f.store.getSchedule(skip)?.status, 'done');
-  assert.match((await f.status())!, /^telegram:test, fake:owner running$/m);
+  assert.match(
+    (await f.status())!,
+    /^telegram:test · Telegram, fake:owner running$/m,
+  );
   await f.gateway.stop();
   assert.deepEqual(
     f.spans
@@ -303,7 +306,7 @@ test('Telegram 401 stops startup retries and sends a localized owner notice once
   assert.equal(f.notices.length, 1);
   assert.match(
     (await f.status())!,
-    /telegram:test 無法使用 · 請檢查機器人權杖/,
+    /telegram:test · Telegram 無法使用 · 請檢查機器人權杖/,
   );
 });
 
@@ -358,7 +361,7 @@ test(
     assert.equal(f.requests, 2);
     assert.match(
       (await f.status())!,
-      /^fake:owner running\ntelegram:test disabled$/m,
+      /^fake:owner running\ntelegram:test · Telegram disabled$/m,
     );
   },
 );

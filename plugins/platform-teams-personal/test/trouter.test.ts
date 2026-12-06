@@ -236,6 +236,10 @@ test('adapter reports rejected refresh as login required and stops repeatedly', 
     },
     { id: 'teams-personal', account: '8:self', workspace, home },
   );
+  assert.match(
+    adapter.agentGuidance ?? '',
+    /\[Ann\]\(teams:\/\/user\?id=8:live:ann\)/u,
+  );
   await assert.rejects(
     adapter.start({ emit: async () => {} }),
     /Teams Personal sign-in required/,

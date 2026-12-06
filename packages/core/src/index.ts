@@ -124,6 +124,7 @@ import {
 import { guideTools } from './guides.ts';
 import { historyTools } from './history.ts';
 import { HookRunner, logToStderr } from './hooks.ts';
+import { moveLegacyHostedMedia } from './hosted-media-migration.ts';
 import {
   hasPrivateArguments,
   isIncognitoPrompt,
@@ -474,7 +475,10 @@ export class Gateway {
         ),
     });
     this.#operators = new Operators({
-      adapterKind: (id) => this.#runtime.adapterKind(id),
+      platformUsers: (id) => {
+        const kind = this.#runtime.adapterKind(id);
+        return kind === undefined ? undefined : registry.platformUsers(kind);
+      },
       owner: (id) => this.#auth.owner(id),
       log,
       workspace,
@@ -672,6 +676,7 @@ export class Gateway {
       adapterAvailableSince: (id) => this.#runtime.availableSince(id),
       logError: (event, scheduleId) =>
         log({ level: 'error', event, scheduleId }),
+      mentionSyntax: (id) => this.#runtime.mentionSyntax(id),
       model: (chat) => {
         const current = store.getChat(chat);
         const settings = store.getWorkspaceSettings(chat);
@@ -989,6 +994,8 @@ export class Gateway {
     if (this.#isStopping()) return;
     store.interruptTasks(Date.now());
     this.#jobs.interrupt();
+    // Before any adapter creates its media host.
+    await moveLegacyHostedMedia(workspace, store, log);
     const cleanupWarning = () =>
       log({ level: 'warn', event: 'web.media_cleanup_failed' });
     void cleanupStaleMedia(
@@ -2801,8 +2808,11 @@ export class Gateway {
         let blocked = false;
         const reminder =
           action.mentions === undefined
-            ? prepareReminder(action.text, schedule.mentions, (userId) =>
-                store.getUserDisplay({ adapterId, userId }),
+            ? prepareReminder(
+                action.text,
+                schedule.mentions,
+                (userId) => store.getUserDisplay({ adapterId, userId }),
+                this.#runtime.mentionSyntax(adapterId),
               )
             : { mentions: action.mentions, text: action.text };
         try {
@@ -5002,6 +5012,7 @@ export class Gateway {
               revision: this.#startup?.revision.slice(0, 7),
             },
             runtime: this.#runtime,
+            registry: this.#registry,
             operator: !owner,
             showRecentApproval:
               (adapter.capabilities.outboundPush ?? 'free') !== 'free',

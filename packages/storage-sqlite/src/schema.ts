@@ -50,6 +50,12 @@ export const runtimeSettings = sqliteTable('runtime_settings', {
   enabled: integer('enabled', { mode: 'boolean' }).notNull(),
 });
 
+/** One-time data conversions that SQL migrations cannot express, such as rewriting encoded records. */
+export const dataMigrations = sqliteTable('data_migrations', {
+  name: text('name').primaryKey().notNull(),
+  appliedAt: integer('applied_at').notNull(),
+});
+
 export const chats = sqliteTable(
   'chats',
   {
