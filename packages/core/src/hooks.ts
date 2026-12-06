@@ -12,6 +12,7 @@ import { untilAborted } from '@tsugimori/plugin-sdk';
 
 import type { PluginRegistry } from './registry.ts';
 
+import { describeError } from './errors.ts';
 import { pluginRuntimeDir } from './registry.ts';
 
 type LifecycleHook = 'config.applied' | 'gateway.started' | 'gateway.stopping';
@@ -29,8 +30,6 @@ export type Logger = (entry: {
   durationMs?: number;
   endpoint?: string;
   error?: string;
-  /** Full redacted error: message, code, stack, and cause chain. */
-  errorDetail?: string;
   event: string;
   jobId?: string;
   kind?: string;
@@ -71,6 +70,7 @@ export class HookRunner {
   readonly #options: () => NonNullable<Config['plugins']>;
   readonly #workspace: string;
   readonly #getService: WorkspaceServiceLookup;
+  readonly #redact: (text: string) => string;
   readonly #background = new Set<Promise<void>>();
   readonly #shutdown = new AbortController();
 
@@ -81,10 +81,12 @@ export class HookRunner {
     options,
     workspace,
     getService,
+    redact,
   }: {
     getService: WorkspaceServiceLookup;
     log: Logger;
     options(): NonNullable<Config['plugins']>;
+    redact(text: string): string;
     registry: PluginRegistry;
     trace: Tracer;
     workspace: string;
@@ -95,6 +97,7 @@ export class HookRunner {
     this.#options = options;
     this.#workspace = workspace;
     this.#getService = getService;
+    this.#redact = redact;
   }
 
   #run<N extends HookName>(
@@ -125,13 +128,14 @@ export class HookRunner {
           timeout.abort();
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (timeoutMs !== undefined || !this.#shutdown.signal.aborted)
           this.#log({
             level: 'error',
             event: 'hook.failed',
             kind: plugin.name,
             step: name,
+            error: describeError(error, this.#redact),
           });
       });
   }
@@ -175,6 +179,13 @@ export class HookRunner {
           hook,
           {
             getService: this.#getService,
+            logError: (event, error) =>
+              this.#log({
+                event,
+                error: describeError(error, this.#redact),
+                kind: plugin.name,
+                level: 'error',
+              }),
             warn: (event, reason) =>
               this.#log({
                 event,

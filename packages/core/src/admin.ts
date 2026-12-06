@@ -32,6 +32,7 @@ import { workspaceEditAction } from './workspace-edit.ts';
 
 interface Dependencies {
   agentInfo(id: string): {
+    failure?: string;
     implementation?: string;
     isDefault: boolean;
     login: 'signed-in' | 'required' | 'unknown';

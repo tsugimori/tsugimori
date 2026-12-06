@@ -26,8 +26,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import type { LineMessage } from '../src/api.ts';
-
+import { LineApiError, type LineMessage } from '../src/api.ts';
 import line, { LineAdapter } from '../src/index.ts';
 
 const secret = 'test-secret';
@@ -266,6 +265,7 @@ async function fixture(
   const events: InboundMessage[] = [];
   const callbacks: Extract<PlatformInboundEvent, { type: 'callback' }>[] = [];
   const warnings: string[] = [];
+  const errors: { error: unknown; event: string }[] = [];
   const debug: string[] = [];
   const info: Parameters<NonNullable<AdapterContext['logInfo']>>[] = [];
   await mediaHost.start(new AbortController().signal, {
@@ -282,6 +282,7 @@ async function fixture(
       await options.emit?.(event);
     },
     logDebug: (event) => debug.push(event),
+    logError: (event, error) => errors.push({ event, error }),
     logInfo: (...event) => info.push(event),
     logWarning: (event) => warnings.push(event),
   });
@@ -292,6 +293,7 @@ async function fixture(
     base,
     debug,
     callbacks,
+    errors,
     info,
     events,
     mediaDirectory,
@@ -1247,12 +1249,12 @@ test('retries a push server error with the same UUID and recognizes prior accept
   assert.equal(keys[1], keys[0]);
 });
 
-test('typing calls the loading endpoint in direct messages only and ignores failures', async (t) => {
+test('typing calls the loading endpoint in direct messages only and logs failures', async (t) => {
   const f = await fixture(
     t,
     fakeApi(({ path }) =>
       path.endsWith('/loading/start')
-        ? Response.json({}, { status: 400 })
+        ? Response.json({ message: 'Invalid chatId' }, { status: 400 })
         : undefined,
     ),
   );
@@ -1267,6 +1269,47 @@ test('typing calls the loading endpoint in direct messages only and ignores fail
   );
   assert.equal(loading.length, 1);
   assert.equal(loading[0]?.body?.chatId, userId);
+  await waitFor(() => f.errors.length > 0);
+  assert.equal(f.errors[0]?.event, 'line.typing_failed');
+  const error = f.errors[0]?.error;
+  assert.ok(error instanceof LineApiError);
+  // The log keeps the reason LINE gave, not only the status.
+  assert.match(error.message, /HTTP 400: .*Invalid chatId/);
+});
+
+test('LINE logs the full error when an inbound event cannot be delivered', async (t) => {
+  const failure = new Error('Gateway rejected the event', {
+    cause: new Error('database is locked'),
+  });
+  const f = await fixture(t, fakeApi(), {
+    emit: () => Promise.reject(failure),
+  });
+  const event = message('m-fail', { type: 'user', userId }, { text: 'hi' });
+  assert.equal(await f.post([event]), 200);
+  await waitFor(() => f.errors.length > 0);
+  assert.deepEqual(f.errors, [
+    { event: 'line.event_emit_failed', error: failure },
+  ]);
+});
+
+test('LINE keeps the network failure as the cause of an API error', async (t) => {
+  const drop = new TypeError('Simulated connection drop');
+  const f = await fixture(
+    t,
+    fakeApi(({ path }) => {
+      if (path.endsWith('/push')) throw drop;
+      return undefined;
+    }),
+  );
+  await assert.rejects(
+    f.adapter.send({ chatId: groupId, text: 'hello' }),
+    (error) => {
+      assert.ok(error instanceof SendFailure);
+      assert.ok(error.cause instanceof LineApiError);
+      assert.equal(error.cause.cause, drop);
+      return true;
+    },
+  );
 });
 
 test('LINE instances share a listener and keep routes, credentials, and event state separate across reloads', async (t) => {

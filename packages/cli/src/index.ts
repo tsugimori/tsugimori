@@ -16,6 +16,7 @@ import {
 } from '@tsugimori/config';
 import {
   connectToLauncher,
+  describeError,
   EnvironmentChecks,
   Gateway,
   GuidedSetup,
@@ -593,6 +594,8 @@ async function start(
         ),
       promptReport: async () => (await gateway()).promptReport(),
       doctor: async () => (await gateway()).doctor(),
+      logError: (event, error) =>
+        void ready.promise.then((active) => active?.logError(event, error)),
     });
     try {
       await startGateway(
@@ -628,11 +631,14 @@ async function startGateway(
 ) {
   const snapshot = await loadConfig(workspace, registry);
   const config = snapshot.config.web;
-  const store = await openStore(workspace, snapshot.config).catch(() => {
-    throw new ConfigError(
-      'Could not open the workspace SQLite database. Check its path and write permissions.',
-    );
-  });
+  const store = await openStore(workspace, snapshot.config).catch(
+    (error: unknown) => {
+      throw new ConfigError(
+        'Could not open the workspace SQLite database. Check its path and write permissions.',
+        { cause: error },
+      );
+    },
+  );
 
   let adminReady = false;
   const gateway = new Gateway({
@@ -650,10 +656,7 @@ async function startGateway(
           {
             reader: gateway.admin,
             ingress: gateway.ingress,
-            logError: () =>
-              console.error(
-                JSON.stringify({ level: 'error', event: 'web.request_failed' }),
-              ),
+            logError: (error) => gateway.logError('web.request_failed', error),
           },
           {
             allowLocalWithoutAccess: config.allowLocalWithoutAccess,
@@ -695,8 +698,14 @@ export function reportError(error: unknown) {
   ) {
     reason = error.code;
   }
+  // No workspace secrets are known here; describeError still removes bot tokens and pairing codes.
   console.error(
-    JSON.stringify({ level: 'error', event: 'cli.failed', reason }),
+    JSON.stringify({
+      level: 'error',
+      event: 'cli.failed',
+      reason,
+      error: describeError(error),
+    }),
   );
 }
 

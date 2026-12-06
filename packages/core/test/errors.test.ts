@@ -4,7 +4,7 @@ import { ToolFailure } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { describeErrorDetail } from '../src/errors.ts';
+import { describeError } from '../src/errors.ts';
 import { ToolDetails } from '../src/tool-details.ts';
 
 const secret = 'fixture-secret-value';
@@ -16,8 +16,8 @@ function failure() {
   return new ToolFailure('Could not reach the server', { cause: root });
 }
 
-test('describeErrorDetail keeps message, code, stack, and the cause chain, redacted', () => {
-  const detail = describeErrorDetail(failure(), (text) =>
+test('describeError keeps message, code, stack, and the cause chain, redacted', () => {
+  const detail = describeError(failure(), (text: string) =>
     text.replaceAll(secret, '[redacted]'),
   );
   assert.match(detail, /^Error: Could not reach the server\n\s+at /);
@@ -26,7 +26,7 @@ test('describeErrorDetail keeps message, code, stack, and the cause chain, redac
     /\nCaused by: Error: socket closed for \[redacted\] \[code ECONNRESET\]\n\s+at /,
   );
   assert.ok(!detail.includes(secret));
-  assert.equal(describeErrorDetail('plain text'), 'plain text');
+  assert.equal(describeError('plain text'), 'plain text');
 });
 
 test('tool records keep the full error, with secrets redacted', () => {
@@ -57,7 +57,7 @@ test('tool records keep the full error, with secrets redacted', () => {
   assert.ok(!JSON.stringify(recorded).includes(secret));
 });
 
-test('tool trace attributes carry the redacted error and its full detail', () => {
+test('tool trace attributes carry the full redacted error', () => {
   const details = new ToolDetails({
     log: () => {},
     secrets: () => [secret],
@@ -65,9 +65,9 @@ test('tool trace attributes carry the redacted error and its full detail', () =>
     store: {} as never,
   });
   const traced = details.traceError(failure());
-  assert.equal(traced?.error, 'Error: Could not reach the server');
+  assert.match(String(traced?.error), /^Error: Could not reach the server\n/);
   assert.match(
-    String(traced?.errorDetail),
+    String(traced?.error),
     /Caused by: Error: socket closed for \[redacted\] \[code ECONNRESET\]/,
   );
   assert.equal(details.traceError({ ok: true }), undefined);

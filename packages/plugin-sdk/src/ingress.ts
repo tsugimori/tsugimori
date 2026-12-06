@@ -142,9 +142,18 @@ export class IngressProviderError extends Error {
     code: string,
     message: string,
     zh?: string,
-    options?: { apiCode?: number; apiMessage?: string; retryAfterMs?: number },
+    options?: {
+      apiCode?: number;
+      apiMessage?: string;
+      /** The underlying error, such as a network failure, for logs. */
+      cause?: unknown;
+      retryAfterMs?: number;
+    },
   ) {
-    super(message);
+    super(
+      message,
+      options?.cause === undefined ? undefined : { cause: options.cause },
+    );
     this.code = code;
     this.apiCode = options?.apiCode;
     this.apiMessage = options?.apiMessage;

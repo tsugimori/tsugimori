@@ -66,7 +66,7 @@ export interface LauncherHello {
 }
 
 export type GatewayRequests = {
-  approval: [{ end?: boolean; id: string }, ApprovalState];
+  approval: [{ id: string }, ApprovalState];
   drain: [{ id: string; sha: string }, DrainResult];
   propose: [UpdateProposal & { boot?: boolean }, UpdateApproval];
   report: [

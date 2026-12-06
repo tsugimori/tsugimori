@@ -30,6 +30,7 @@ import {
 import {
   compactNumber,
   duration,
+  firstLine,
   formatTime,
   number,
 } from '../../lib/format.ts';
@@ -522,40 +523,55 @@ useHead({
                 >
                 · {{ t('Source question edited', '原始問題已編輯') }}
               </p>
-              <p v-else-if="event.kind === 'retry'">
-                <strong
-                  >{{ t('Attempt', '嘗試') }} {{ event.data.attempt }} ·
-                  {{ event.data.code }}</strong
-                >
-                · {{ event.data.message }}
-                <template v-if="event.data.delayMs !== null">
-                  ·
-                  {{
-                    event.data.delayMs
-                      ? t('Retry in', '重試等待') +
-                        ' ' +
-                        duration(event.data.delayMs, locale)
-                      : t('Retry immediately', '立即重試')
-                  }}
-                </template>
-              </p>
-              <p v-else-if="event.kind === 'error'" class="error-text">
-                <strong>{{ event.data.stage }} · {{ event.data.code }}</strong>
-                · {{ event.data.message }}
-                <template v-if="event.data.category">
-                  <br />{{ t('Category', '類別') }} · {{ event.data.category }}
-                </template>
-                <template v-if="event.data.explanation">
-                  <br />{{ event.data.explanation }}
-                </template>
-                <template v-if="event.data.requestId">
-                  <br />{{ t('Request ID', '請求 ID') }} ·
-                  <code>{{ event.data.requestId }}</code>
-                </template>
-                <template v-if="event.data.model">
-                  <br />{{ t('Model', '模型') }} · {{ event.data.model }}
-                </template>
-              </p>
+              <template v-else-if="event.kind === 'retry'">
+                <p>
+                  <strong
+                    >{{ t('Attempt', '嘗試') }} {{ event.data.attempt }} ·
+                    {{ event.data.code }}</strong
+                  >
+                  · {{ event.data.message }}
+                  <template v-if="event.data.delayMs !== null">
+                    ·
+                    {{
+                      event.data.delayMs
+                        ? t('Retry in', '重試等待') +
+                          ' ' +
+                          duration(event.data.delayMs, locale)
+                        : t('Retry immediately', '立即重試')
+                    }}
+                  </template>
+                </p>
+                <ErrorDetail
+                  v-if="event.data.detail"
+                  :detail="event.data.detail"
+                />
+              </template>
+              <template v-else-if="event.kind === 'error'">
+                <p class="error-text">
+                  <strong
+                    >{{ event.data.stage }} · {{ event.data.code }}</strong
+                  >
+                  · {{ event.data.message }}
+                  <template v-if="event.data.category">
+                    <br />{{ t('Category', '類別') }} ·
+                    {{ event.data.category }}
+                  </template>
+                  <template v-if="event.data.explanation">
+                    <br />{{ event.data.explanation }}
+                  </template>
+                  <template v-if="event.data.requestId">
+                    <br />{{ t('Request ID', '請求 ID') }} ·
+                    <code>{{ event.data.requestId }}</code>
+                  </template>
+                  <template v-if="event.data.model">
+                    <br />{{ t('Model', '模型') }} · {{ event.data.model }}
+                  </template>
+                </p>
+                <ErrorDetail
+                  v-if="event.data.detail"
+                  :detail="event.data.detail"
+                />
+              </template>
             </li>
             <li v-if="data.outcome?.delivery" class="execution-event">
               <small
@@ -575,7 +591,11 @@ useHead({
                 {{ data.outcome.delivery.adapterId }} ·
                 {{
                   data.outcome.delivery.parts
-                    .map((part) => part.messageId ?? part.error ?? m.failed)
+                    .map(
+                      (part) =>
+                        part.messageId ??
+                        (part.error ? firstLine(part.error) : m.failed),
+                    )
                     .join(' · ')
                 }}
               </p>
@@ -850,6 +870,10 @@ useHead({
                 : task.error
             }}
           </p>
+          <ErrorDetail
+            v-if="data?.outcome?.error?.detail"
+            :detail="data.outcome.error.detail"
+          />
           <ul v-if="data?.outcome?.delivery">
             <li
               v-for="(part, index) in data.outcome.delivery.parts"
@@ -857,7 +881,10 @@ useHead({
             >
               {{ data.outcome.delivery.adapterId }} ·
               {{ part.messageId ?? (part.ok ? m.done : m.failed)
-              }}<template v-if="part.error"> · {{ part.error }}</template>
+              }}<template v-if="part.error">
+                · {{ firstLine(part.error) }}
+                <ErrorDetail :detail="part.error" />
+              </template>
             </li>
           </ul>
         </div>

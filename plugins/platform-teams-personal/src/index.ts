@@ -68,7 +68,9 @@ export function createTeamsPersonalAdapter(
       : controller.signal;
     const auth = teamsPersonalSession(microsoft, store, account, signal);
     const api = chatApi(fetch, auth);
-    const people = teamsPeople(fetch, auth, (event) => ctx.logWarning?.(event));
+    const logError = (event: string, error: unknown) =>
+      ctx.logError?.(event, error);
+    const people = teamsPeople(fetch, auth, logError);
     const startedAt = Date.now();
     const inbound = inboundMessages(
       ctx,
@@ -91,8 +93,7 @@ export function createTeamsPersonalAdapter(
       },
       () => {},
     );
-    const warn = (event: string) => ctx.logWarning?.(event);
-    const presence = teamsPersonalPresence(fetch, auth, warn, deps.wait);
+    const presence = teamsPersonalPresence(fetch, auth, logError, deps.wait);
     const images = new WeakMap<
       QueuedMedia,
       { message: MediaUpload; size: ReturnType<typeof prepareImage> }
@@ -144,7 +145,7 @@ export function createTeamsPersonalAdapter(
           );
           await auth.waitForLogin();
         },
-        warn,
+        logError,
       },
       endpoint,
       signal,
@@ -167,10 +168,12 @@ export function createTeamsPersonalAdapter(
             );
         } else {
           ready.reject(
-            new Error('Could not start the Teams Personal receiver'),
+            new Error('Could not start the Teams Personal receiver', {
+              cause: error,
+            }),
           );
           if (!signal.aborted)
-            ctx.logWarning?.('teams_personal.receiver_failed');
+            ctx.logError?.('teams_personal.receiver_failed', error);
         }
       },
     );
@@ -183,9 +186,9 @@ export function createTeamsPersonalAdapter(
       inbound,
       listening,
       presence,
+      logError,
       ready: ready.promise,
       signal,
-      warn,
     };
   }
   let active: ReturnType<typeof start> | undefined;
@@ -206,9 +209,9 @@ export function createTeamsPersonalAdapter(
     while (!current.signal.aborted) {
       try {
         await current.session.api.typing(chatId, current.signal);
-      } catch {
+      } catch (error) {
         if (current.signal.aborted) return;
-        current.session.warn('teams_personal.typing_failed');
+        current.session.logError('teams_personal.typing_failed', error);
       }
       await wait(4000, current.signal);
     }
@@ -367,9 +370,9 @@ export function createTeamsPersonalAdapter(
     typing(chat, signal) {
       const current = active;
       if (!current || current.signal.aborted || signal.aborted) return;
-      void typing(chat.chatId, signal).catch(() => {
+      void typing(chat.chatId, signal).catch((error: unknown) => {
         if (!signal.aborted && !current.signal.aborted)
-          current.warn('teams_personal.typing_failed');
+          current.logError('teams_personal.typing_failed', error);
       });
     },
     async setPresence({ state, text }, signal) {

@@ -27,7 +27,7 @@ import type { GuidedSetup, SetupIO, SetupRequest } from './setup.ts';
 
 import { choiceLabel, choiceReply, supportsChoices } from './chat-choices.ts';
 import { failureText } from './checks.ts';
-import { describeError, describeErrorDetail } from './errors.ts';
+import { describeError } from './errors.ts';
 import { conversationId, ownerDirectMessage } from './outbound.ts';
 import { pairingContact } from './pairing.ts';
 import { loginTarget, SetupCancelled } from './setup.ts';
@@ -153,11 +153,12 @@ export class ChatSetup {
       store.markSetupSecret(chat, message.messageId);
       try {
         await adapter.deleteMessage?.(message);
-      } catch {
+      } catch (error) {
         this.#deps.log({
           level: 'warn',
           event: 'setup.secret_delete_failed',
           adapterId: adapter.id,
+          error: describeError(error, this.#deps.redact),
         });
       }
     }
@@ -179,11 +180,12 @@ export class ChatSetup {
       const m = systemMessages(this.#deps.runtime.config.locale).setup;
       const text =
         message.chatKind === 'dm' ? m.replyPrivately : m.useDirectMessage;
-      await adapter.send(reply(message, text)).catch(() =>
+      await adapter.send(reply(message, text)).catch((error: unknown) =>
         this.#deps.log({
           level: 'warn',
           event: 'setup.secret_feedback_failed',
           adapterId: adapter.id,
+          error: describeError(error, this.#deps.redact),
         }),
       );
     }
@@ -263,6 +265,8 @@ export class ChatSetup {
         text = text.replaceAll(secret, '[redacted]');
       return text;
     };
+    const errorText = (error: unknown) =>
+      describeError(error, (text) => redact(redactAnswers(text)));
     const authorize = () => {
       signal.throwIfAborted();
       if (!authorized()) throw new SetupError(m.changedOwner);
@@ -316,9 +320,14 @@ export class ChatSetup {
         try {
           await current.editMessage(statusMessage.target, body, signal);
           return;
-        } catch {
+        } catch (error) {
           signal.throwIfAborted();
-          log({ level: 'warn', event: 'setup.status_edit_failed', adapterId });
+          log({
+            level: 'warn',
+            event: 'setup.status_edit_failed',
+            adapterId,
+            error: errorText(error),
+          });
           await removeStatus();
         }
       const outbound = choiceReply(
@@ -345,8 +354,13 @@ export class ChatSetup {
           removed.target,
           AbortSignal.timeout(5_000),
         );
-      } catch {
-        log({ level: 'warn', event: 'setup.status_delete_failed', adapterId });
+      } catch (error) {
+        log({
+          level: 'warn',
+          event: 'setup.status_delete_failed',
+          adapterId,
+          error: errorText(error),
+        });
       }
     };
     if (this.#running) return false;
@@ -367,12 +381,8 @@ export class ChatSetup {
       category: 'unknown',
       kind: 'unknown',
     };
-    const errorText = (error: unknown) =>
-      describeError(error, (text) => redact(redactAnswers(text)));
-    const errorDetail = (error: unknown) =>
-      describeErrorDetail(error, (text) => redact(redactAnswers(text)));
-    // A SetupError is shown to the user; record it only when it wraps a failure.
-    const recordable = (error: unknown) =>
+    // A setup error that wraps a cause, such as a failed login test, needs the cause recorded.
+    const unexpected = (error: unknown) =>
       !(error instanceof SetupCancelled) &&
       (!(error instanceof SetupError) || error.cause !== undefined);
     const ownerAddress = (ownerId: string) =>
@@ -403,15 +413,13 @@ export class ChatSetup {
               ...setupTarget,
               step,
               error: null as string | null,
-              errorDetail: null as string | null,
             };
             return trace.span('setup.step', attrs, async () => {
               try {
                 return await run();
               } catch (error) {
-                if (recordable(error)) {
+                if (unexpected(error)) {
                   attrs.error = errorText(error);
-                  attrs.errorDetail = errorDetail(error);
                   tracedError = error;
                 }
                 throw error;
@@ -684,13 +692,12 @@ export class ChatSetup {
       } catch (error) {
         if (error instanceof SetupCancelled) return error;
         if (!this.#shutdown.signal.aborted && !cancel.signal.aborted) {
-          if (recordable(error)) {
+          if (unexpected(error)) {
             const attrs = {
               adapterId,
               ...setupTarget,
               step,
               error: errorText(error),
-              errorDetail: errorDetail(error),
             };
             log({
               level: error instanceof SetupError ? 'warn' : 'error',
@@ -701,8 +708,13 @@ export class ChatSetup {
               trace.record('setup.step', attrs, 0, 'error');
           }
           const text = error instanceof SetupError ? error.message : m.failed;
-          await show(text).catch(() =>
-            log({ level: 'warn', event: 'setup.feedback_failed', adapterId }),
+          await show(text).catch((failure: unknown) =>
+            log({
+              level: 'warn',
+              event: 'setup.feedback_failed',
+              adapterId,
+              error: errorText(failure),
+            }),
           );
         } else if (cancel.signal.aborted) {
           return new SetupCancelled(m.failed);

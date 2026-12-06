@@ -99,7 +99,7 @@ test('Trouter registers and renews, acks after delivery, and repairs on loss and
         sockets.push({ socket, url });
         return socket;
       },
-      warn() {},
+      logError() {},
       async catchUp(_signal, lost) {
         recovery.push(lost);
       },
@@ -361,6 +361,7 @@ async function adapterFixture(
   });
   const sockets: FakeSocket[] = [];
   const warnings: string[] = [];
+  const errors: unknown[] = [];
   const entered = Promise.withResolvers<void>();
   let startupCalls = 0;
   let messagingEndpoint: string | null = null;
@@ -417,6 +418,7 @@ async function adapterFixture(
   t.after(() => adapter.stop());
   return {
     adapter,
+    errors,
     sockets,
     warnings,
     startupCalls: () => startupCalls,
@@ -435,6 +437,10 @@ async function connectedAdapter(
   const fixture = await adapterFixture(t, respond, wait);
   await fixture.adapter.start({
     emit: async () => {},
+    logError: (event, error) => {
+      fixture.warnings.push(event);
+      fixture.errors.push(error);
+    },
     logWarning: (event) => fixture.warnings.push(event),
   });
   return fixture;
@@ -488,8 +494,14 @@ for (const loss of [false, true]) {
       emit: async (event) => {
         events.push(event);
       },
-      logWarning(event, reason) {
-        if (event === 'teams_personal.history_gap') warnings.push(reason);
+      logError(event, error) {
+        if (event === 'teams_personal.history_gap') {
+          assert.ok(error instanceof Error);
+          // The read failure stays attached so the log explains the gap.
+          assert.ok(error.cause instanceof Error);
+          assert.match(error.cause.message, /HTTP 404/);
+          warnings.push(error.message);
+        }
       },
     });
     t.mock.timers.reset();
@@ -878,6 +890,11 @@ test('Teams Personal publishes and refreshes an isolated presence endpoint, repa
     'teams_personal.presence_refresh_failed',
     'teams_personal.presence_refresh_failed',
   ]);
+  for (const error of f.errors) {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /HTTP \d{3}/);
+  }
+  assert.equal(f.errors.length, 2);
 });
 
 test(

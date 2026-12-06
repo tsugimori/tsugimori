@@ -305,8 +305,8 @@ class Environment implements SandboxEnvironment {
       if (warm)
         this.#relayDir ??= await mkdtemp(join(tmpdir(), 'tsugimori-podman-'));
       return await mounts(this.#scope, warm ? this.#relayDir : undefined);
-    } catch {
-      throw new ToolFailure(this.#m.scope);
+    } catch (error) {
+      throw new ToolFailure(this.#m.scope, { cause: error });
     }
   }
 

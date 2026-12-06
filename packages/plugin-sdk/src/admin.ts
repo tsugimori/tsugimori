@@ -54,6 +54,8 @@ export interface AdminAgent {
   active: number;
   chats: number;
   failedToday: number;
+  /** Why the agent is unavailable, in the workspace locale. */
+  failure?: string;
   id: string;
   implementation: string;
   isDefault: boolean;
@@ -168,7 +170,13 @@ export type TriggerReason =
   | 'not-allowlisted'
   | 'addressed-to-other'
   | 'deleted'
-  | 'duplicate';
+  | 'duplicate'
+  /** The message would trigger, but the gateway is shutting down. */
+  | 'stopping'
+  /** The message would trigger, but its platform is being removed. */
+  | 'platform-removing'
+  /** The message would trigger, but its chat's agent route is being removed. */
+  | 'route-removing';
 
 export interface TriggerDecision extends ChatRef {
   at: number;
@@ -236,6 +244,8 @@ export interface TaskOutcome {
   };
   error?: AgentFailureDetails & {
     code: string;
+    /** Full redacted error with its cause chain and stack. */
+    detail?: string;
     message: string;
     stage: 'queue' | 'context' | 'agent' | 'delivery' | 'record' | 'other';
   };
@@ -289,6 +299,8 @@ export type TaskEvent = { at: number; seq: number } & (
         attempt: number;
         code: string;
         delayMs: number | null;
+        /** Full redacted error with its cause chain and stack. */
+        detail?: string;
         message: string;
       };
       kind: 'retry';
@@ -413,6 +425,8 @@ export interface AdminWorkspace {
 }
 
 export interface AdminPlatform {
+  /** Why the platform is unavailable, in the workspace locale. */
+  failure?: string;
   id: string;
   kind: string;
   login: 'signed-in' | 'required' | 'unknown';

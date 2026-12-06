@@ -579,7 +579,7 @@ async function browserLogin(ctx: SetupContext, cli: string, home: string) {
     return { ...result, prompted };
   } catch (error) {
     if (error instanceof SetupError) throw error;
-    throw new SetupError(m.incomplete);
+    throw new SetupError(m.incomplete, { cause: error });
   }
 }
 

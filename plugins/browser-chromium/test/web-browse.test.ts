@@ -344,7 +344,13 @@ test('the gateway hides browser tools and reports a fix when the shell cannot lo
   );
   await assert.rejects(
     browseWebPage('https://1.1.1.1/', new AbortController().signal),
-    /playwright-core could not be loaded/,
+    (error: unknown) => {
+      assert.match(String(error), /playwright-core could not be loaded/);
+      // The task trace records the loader error behind the short tool message.
+      assert.ok(error instanceof Error && error.cause instanceof Error);
+      assert.match(error.cause.message, /Module unavailable/);
+      return true;
+    },
   );
 });
 

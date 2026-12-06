@@ -134,7 +134,9 @@ function loginTool(client: Bitwarden, vault: VaultOptions): ToolDefinition {
         parent.throwIfAborted();
         if (error instanceof ToolFailure) throw error;
         if (signal.aborted) throw new ToolFailure('Browser login timed out');
-        throw new ToolFailure('Browser login could not be submitted');
+        throw new ToolFailure('Browser login could not be submitted', {
+          cause: error,
+        });
       }
     },
   };
@@ -196,7 +198,7 @@ function signupTool(client: Bitwarden, vault: VaultOptions): ToolDefinition {
             `${message} The vault item is saved (saved: true). Use web.login next time.`,
           );
         if (error instanceof ToolFailure) throw error;
-        throw new ToolFailure(message);
+        throw new ToolFailure(message, { cause: error });
       }
     },
   };
@@ -225,6 +227,7 @@ export default definePlugin({
   },
   async createTools({
     hasService,
+    logError,
     options,
     runtimeDir,
     warn,
@@ -253,6 +256,7 @@ export default definePlugin({
       runtimeDir,
       server: typeof options.server === 'string' ? options.server : undefined,
       version: pinnedVersion(options.version),
+      logError,
       warn,
     };
     return [loginTool(client, vault), signupTool(client, vault)];

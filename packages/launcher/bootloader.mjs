@@ -114,7 +114,8 @@ async function boot() {
     }
     const { code, signal } = await new Promise((done) => {
       running.once('error', (error) => {
-        console.error(error.message);
+        // console.error prints the stack and every cause.
+        console.error('Bootloader: launcher failed to start:', error);
         done({ code: 1 });
       });
       running.once('exit', (code, signal) => done({ code, signal }));
@@ -145,6 +146,6 @@ process.on('SIGINT', stop);
 try {
   process.exitCode = await boot();
 } catch (error) {
-  console.error('Bootloader: ' + error.message);
+  console.error('Bootloader:', error);
   process.exitCode = stopping ? 0 : 1;
 }

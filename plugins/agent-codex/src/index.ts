@@ -32,7 +32,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { debuglog, promisify } from 'node:util';
+import { promisify } from 'node:util';
 
 import type { ServerFrame, SpawnServer } from './app-server.ts';
 
@@ -102,6 +102,7 @@ interface CodexOptions {
   command?: string;
   compactAt?: number;
   images?: ImageLimits;
+  logError?: PluginFactoryContext['logError'];
   workspace?: string;
 }
 
@@ -119,7 +120,6 @@ interface ThreadContext extends AgentSessionInfo {
 }
 
 const execFileAsync = promisify(execFile);
-const debug = debuglog('tsugimori:codex');
 const defaultImageLimits: ImageLimits = {
   sourceMaxBytes: 32 * 1024 * 1024,
   maxEdge: 2048,
@@ -304,16 +304,25 @@ export class CodexAgent implements AgentConnector {
         this.#backoff = 250;
       this.#restartAt = Date.now() + this.#backoff;
       this.#backoff = Math.min(this.#backoff * 2, 10_000);
-      void this.#connect().catch(() => undefined); // Failed connections schedule another attempt.
+      // A failed reconnect schedules another attempt; record why it failed.
+      void this.#connect().catch((error: unknown) => {
+        if (!lifecycle.signal.aborted)
+          this.#options.logError?.('codex.connect_failed', error);
+      });
     };
     void connection.then(
       (server) => {
         const startedAt = Date.now();
-        if (server.signal.aborted) restart(startedAt);
-        else
-          server.signal.addEventListener('abort', () => restart(startedAt), {
-            once: true,
-          });
+        const stopped = () => {
+          if (!lifecycle.signal.aborted)
+            this.#options.logError?.(
+              'codex.server_stopped',
+              server.signal.reason,
+            );
+          restart(startedAt);
+        };
+        if (server.signal.aborted) stopped();
+        else server.signal.addEventListener('abort', stopped, { once: true });
       },
       () => restart(),
     );
@@ -372,8 +381,8 @@ export class CodexAgent implements AgentConnector {
       else if (frame.id !== undefined)
         void server
           .reject(frame.id)
-          .catch(() =>
-            server.fail('Codex could not reject an unsupported request'),
+          .catch((error: unknown) =>
+            server.fail('Codex could not reject an unsupported request', error),
           );
     });
     try {
@@ -401,10 +410,8 @@ export class CodexAgent implements AgentConnector {
           );
         })
         .catch((error: unknown) => {
-          debug('%j', {
-            event: 'codex.quota_read_failed',
-            code: error instanceof RpcError ? error.code : undefined,
-          });
+          if (!server.signal.aborted)
+            this.#options.logError?.('codex.quota_read_failed', error);
         });
       return server;
     } catch (error) {
@@ -825,7 +832,9 @@ export class CodexAgent implements AgentConnector {
         if (frame.method === 'turn/completed' && turnId && turn.id === turnId) {
           complete = true;
           if (turn.status !== 'completed')
-            throw new Error('Codex compaction turn failed');
+            throw new Error('Codex compaction turn failed', {
+              cause: turn.error,
+            });
           return result;
         }
         if (turnId && frame.params.turnId === turnId) {
@@ -839,7 +848,9 @@ export class CodexAgent implements AgentConnector {
         if (turnId) {
           await server
             .request('turn/interrupt', { threadId, turnId }, 5_000)
-            .catch(() => server.fail('Codex could not interrupt compaction'));
+            .catch((error: unknown) =>
+              server.fail('Codex could not interrupt compaction', error),
+            );
         } else
           server.fail('Codex compaction stopped before receiving a turn ID');
       }
@@ -953,7 +964,9 @@ export class CodexAgent implements AgentConnector {
       if (turnId && !complete && !server.signal.aborted) {
         interruption ??= server
           .request('turn/interrupt', { threadId, turnId }, 5_000)
-          .catch(() => server.fail('Codex could not interrupt an active turn'));
+          .catch((error: unknown) =>
+            server.fail('Codex could not interrupt an active turn', error),
+          );
       }
     };
     request.signal.addEventListener('abort', interrupt, { once: true });
@@ -1032,10 +1045,7 @@ export class CodexAgent implements AgentConnector {
         })().catch((error: unknown) => {
           // The app server may finish before the RPC reaches the turn.
           if (!steerSignal.aborted)
-            debug(
-              'Codex could not steer an active turn (%s)',
-              error instanceof RpcError ? error.code : 'transport',
-            );
+            this.#options.logError?.('codex.steer_failed', error);
         });
       }
       yield { type: 'sessionId', sessionId: stamp + threadId };
@@ -1181,7 +1191,7 @@ export class CodexAgent implements AgentConnector {
         });
       } catch (error) {
         if (!(error instanceof RpcError && error.code === -32601))
-          debug('Could not unload an ephemeral thread');
+          this.#options.logError?.('codex.thread_unload_failed', error);
       }
     }
     this.#threadContexts.get(server)?.delete(threadId);
@@ -1233,9 +1243,13 @@ export default definePlugin({
   name: 'agent-codex',
   agents: {
     codex: Object.assign(
-      (config: AgentInstanceConfig, { workspace }: PluginFactoryContext) =>
+      (
+        config: AgentInstanceConfig,
+        { logError, workspace }: PluginFactoryContext,
+      ) =>
         new CodexAgent({}, config.id, {
           ...codexLocation(config, workspace),
+          logError,
           workspace,
           asyncCompaction: config.options?.asyncCompaction === true,
           compactAt: config.compactAt,

@@ -443,8 +443,12 @@ export function browserCredentials(
         caller.throwIfAborted();
         if (error instanceof ToolFailure) throw error;
         if (call.aborted)
-          throw new ToolFailure('Browser credential entry timed out');
-        throw new ToolFailure('Browser credentials could not be entered');
+          throw new ToolFailure('Browser credential entry timed out', {
+            cause: error,
+          });
+        throw new ToolFailure('Browser credentials could not be entered', {
+          cause: error,
+        });
       }
     },
     redact(values) {

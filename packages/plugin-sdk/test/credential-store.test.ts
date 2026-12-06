@@ -143,3 +143,25 @@ test('credential homes reject final symlinks, outside aliases into the workspace
   }
   assert.deepEqual(await readdir(workspace), []);
 });
+
+test('credential errors keep the file system cause but not the file content', async (t) => {
+  const { path, store } = await fixture(t, 'inside');
+  const saved = await store.save('private');
+  assert.ok(saved);
+  await chmod(path, 0o644);
+  const unsafe = await store.read().then(
+    () => assert.fail('expected a rejection'),
+    (error: unknown) => error as Error,
+  );
+  assert.match(String((unsafe.cause as Error).message), /Unsafe/);
+  await chmod(path, 0o600);
+  await writeFile(path, '{"token": "secret-value"', { mode: 0o600 });
+  const invalid = await store.read().then(
+    () => assert.fail('expected a rejection'),
+    (error: unknown) => error as Error,
+  );
+  assert.doesNotMatch(
+    JSON.stringify([invalid.message, String(invalid.cause)]),
+    /secret-value/,
+  );
+});

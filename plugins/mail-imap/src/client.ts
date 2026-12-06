@@ -7,7 +7,11 @@ import type {
   SearchObject,
 } from 'imapflow';
 
-import { renderContextLine, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  errorDetail,
+  renderContextLine,
+  ToolFailure,
+} from '@tsugimori/plugin-sdk';
 import { ImapFlow } from 'imapflow';
 
 import type { MailLink } from './text.ts';
@@ -107,47 +111,11 @@ export function describeMailError(error: unknown, password: string) {
   return text;
 }
 
-const detailLimit = 8_000;
-
-/**
- * The full, password-free description of an error for logs: name, message,
- * server response, code, stack, and the cause chain.
- */
+/** The full, password-free description of an error for logs. */
 export function describeMailErrorDetail(error: unknown, password: string) {
-  const lines: string[] = [];
-  const seen = new Set<unknown>();
-  let current = error;
-  for (let depth = 0; depth < 5 && current !== undefined; depth++) {
-    if (seen.has(current)) break;
-    seen.add(current);
-    const prefix = depth ? 'Caused by: ' : '';
-    if (!(current instanceof Error)) {
-      lines.push(prefix + String(current));
-      break;
-    }
-    const extra = current as Error & {
-      code?: unknown;
-      responseStatus?: unknown;
-      responseText?: unknown;
-    };
-    const facts = [
-      extra.code !== undefined && `code ${String(extra.code)}`,
-      extra.responseStatus !== undefined &&
-        `status ${String(extra.responseStatus)}`,
-      extra.responseText !== undefined &&
-        `response ${String(extra.responseText)}`,
-    ].filter(Boolean);
-    const stack = current.stack?.split('\n').slice(1).join('\n');
-    lines.push(
-      `${prefix}${current.name}: ${current.message}` +
-        (facts.length ? ` [${facts.join('; ')}]` : '') +
-        (stack ? `\n${stack}` : ''),
-    );
-    current = current.cause;
-  }
-  let text = lines.join('\n');
-  if (password) text = text.replaceAll(password, '[redacted]');
-  return text.slice(0, detailLimit);
+  return errorDetail(error, (text) =>
+    password ? text.replaceAll(password, '[redacted]') : text,
+  );
 }
 
 export type MailLog = (step: string, reason: string) => void;

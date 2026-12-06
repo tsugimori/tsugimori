@@ -75,6 +75,7 @@ interface ClaudeOptions {
   effort?: string;
   home?: string;
   images?: ImageLimits;
+  logError?: PluginFactoryContext['logError'];
   model?: string;
   token?: string;
   workspace?: string;
@@ -250,6 +251,7 @@ export class ClaudeAgent implements AgentConnector {
   readonly #compactAt: number;
   readonly #effort?: string;
   readonly #home?: string;
+  readonly #logError?: PluginFactoryContext['logError'];
   readonly #model?: string;
   readonly #token?: string;
   readonly #workspace?: string;
@@ -286,6 +288,7 @@ export class ClaudeAgent implements AgentConnector {
     this.#compactAt = options?.compactAt ?? defaultCompactAt;
     this.#effort = options?.effort;
     this.#home = options?.home;
+    this.#logError = options?.logError;
     this.#model = options?.model === 'default' ? undefined : options?.model;
     this.#token = options?.token;
     this.#workspace = options?.workspace;
@@ -327,7 +330,7 @@ export class ClaudeAgent implements AgentConnector {
     return (this.#modelFetch ??= this.#fetchModels()
       .then((models) => (this.#models = models))
       .catch((error: unknown) => {
-        console.warn('Claude Agent SDK could not list models');
+        this.#logError?.('claude.models_list_failed', error);
         throw error;
       })
       .finally(() => {
@@ -1157,6 +1160,7 @@ export default definePlugin({
           ...auth,
           compactAt: config.compactAt,
           images: imageLimits(defaultImageLimits, config.options),
+          logError: ctx.logError,
           model: typeof config.model === 'string' ? config.model : undefined,
           effort:
             typeof config.thinking === 'string' ? config.thinking : undefined,

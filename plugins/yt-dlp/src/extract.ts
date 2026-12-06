@@ -267,13 +267,22 @@ function runYtDlp(
       )
         reject(new DownloadLimit());
       else if (code === 0) resolve(stdout);
-      else if (
-        /sign in|log[ -]?in|captcha|not a bot|authentication required|HTTP Error 401/iu.test(
-          stderr,
-        )
-      )
-        reject(new MediaExtractionError('login'));
-      else reject(new MediaExtractionError('failed'));
+      else {
+        // The end of stderr explains the exit for the task trace.
+        const cause = new Error(
+          `yt-dlp exited (${code})${stderr.trim() ? `:\n${stderr.trim()}` : ''}`,
+        );
+        reject(
+          new MediaExtractionError(
+            /sign in|log[ -]?in|captcha|not a bot|authentication required|HTTP Error 401/iu.test(
+              stderr,
+            )
+              ? 'login'
+              : 'failed',
+            { cause },
+          ),
+        );
+      }
     });
   });
 }

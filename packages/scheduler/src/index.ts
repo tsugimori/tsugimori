@@ -85,7 +85,8 @@ interface SchedulerDependencies {
     delayed: boolean,
   ): Promise<ScheduleRun['status']>;
   expireApprovals?(now: number, adapterIds: readonly string[]): void;
-  logError(event: string, id?: string): void;
+  /** Logs a failure with the full error; the gateway redacts it. */
+  logError(event: string, scheduleId: string | undefined, error: unknown): void;
   /** Mention link syntax of the adapter's platform, or undefined when it has none. */
   mentionSyntax(adapterId: string): MentionSyntax | undefined;
   model(chat: ChatRef): string;
@@ -277,14 +278,14 @@ export class Scheduler {
       for (const schedule of this.#deps.store.dueSchedules(now, adapterIds)) {
         if (this.#active.size >= 2) break;
         if (this.#deps.canFire?.(schedule) === false) continue;
-        const execution = this.#fire(schedule, now).catch(() =>
-          this.#deps.logError('schedule.run_failed', schedule.id),
+        const execution = this.#fire(schedule, now).catch((error: unknown) =>
+          this.#deps.logError('schedule.run_failed', schedule.id, error),
         );
         this.#active.set(execution, schedule.adapterId);
         void execution.finally(() => this.#active.delete(execution));
       }
-    } catch {
-      this.#deps.logError('schedule.tick_failed');
+    } catch (error) {
+      this.#deps.logError('schedule.tick_failed', undefined, error);
     }
   }
 

@@ -76,9 +76,9 @@ export async function request(
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     return await fetch(url, { ...init, redirect: 'error', signal: deadline });
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
-    throw new Error('Teams network request failed');
+    throw new Error('Teams network request failed', { cause: error });
   }
 }
 
@@ -100,8 +100,8 @@ export async function readJson(response: Response, allowEmpty = false) {
         data += decoder.decode(value, { stream: true });
       }
       data += decoder.decode();
-    } catch {
-      throw new Error('Could not read Teams response');
+    } catch (error) {
+      throw new Error('Could not read Teams response', { cause: error });
     } finally {
       reader.releaseLock();
     }

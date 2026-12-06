@@ -15,6 +15,8 @@ import { randomUUID } from 'node:crypto';
 
 import type { HookRunner, Logger } from './hooks.ts';
 
+import { describeError } from './errors.ts';
+
 interface PreviewDependencies {
   auth: Auth;
   available(): boolean;
@@ -23,6 +25,8 @@ interface PreviewDependencies {
   ingress: Publications;
   log: Logger;
   maxTtlMinutes(): number;
+  /** Removes configured secrets from logged errors. */
+  redact(text: string): string;
   store: Store;
   trace: Tracer;
 }
@@ -127,8 +131,12 @@ export class Previews {
         this.#attributes(entry.record, reason),
         () => entry.publication.close(),
       );
-    } catch {
-      log({ level: 'error', event: 'preview.close_failed' });
+    } catch (error) {
+      log({
+        level: 'error',
+        event: 'preview.close_failed',
+        error: describeError(error, this.#deps.redact),
+      });
     } finally {
       store.closePreview(id, Date.now(), reason);
       this.#live.delete(id);
@@ -226,8 +234,12 @@ export class Previews {
             store.openPreview(record);
             const onClose = (reason: PreviewCloseReason) => {
               if (active)
-                void this.#close(active, reason).catch(() =>
-                  log({ level: 'error', event: 'preview.close_failed' }),
+                void this.#close(active, reason).catch((error: unknown) =>
+                  log({
+                    level: 'error',
+                    event: 'preview.close_failed',
+                    error: describeError(error, this.#deps.redact),
+                  }),
                 );
             };
             const serviceStopped = () => onClose('service-stopped');

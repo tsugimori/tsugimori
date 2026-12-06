@@ -1045,8 +1045,8 @@ export class GuidedSetup {
         controller.abort();
         await adapter.stop();
       }
-    } catch {
-      throw new SetupError(errorMessage);
+    } catch (error) {
+      throw new SetupError(errorMessage, { cause: error });
     }
   }
 
@@ -1110,8 +1110,8 @@ export class GuidedSetup {
       } finally {
         await agent.stop?.();
       }
-    } catch {
-      throw new SetupError(errorMessage);
+    } catch (error) {
+      throw new SetupError(errorMessage, { cause: error });
     } finally {
       await rm(workdir, { recursive: true, force: true });
     }

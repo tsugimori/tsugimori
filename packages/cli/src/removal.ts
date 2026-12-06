@@ -27,6 +27,8 @@ interface Controller {
   activateLogin?(target: RemovalTarget, restoring: boolean): Promise<void>;
   doctor?(): Promise<DoctorReport>;
   execute(plan: RemovalPlan): Promise<string>;
+  /** Logs an unexpected request failure in full; the requester sees a short message. */
+  logError?(event: string, error: unknown): void;
   plan(target: RemovalTarget): Promise<RemovalPlan>;
   promptReport?(): Promise<PromptReport>;
   webhookInfo?(platformId?: string): Promise<WebhookInfo>;
@@ -192,6 +194,8 @@ async function serve(socket: Socket, controller: Controller) {
           : removalMessages(plan.locale).cancelled,
     };
   } catch (error) {
+    if (!(error instanceof SetupError))
+      controller.logError?.('removal.request_failed', error);
     response = {
       error:
         error instanceof SetupError
@@ -221,7 +225,10 @@ async function claimSocket(
     }
     clients.add(socket);
     socket.once('close', () => clients.delete(socket));
-    void serve(socket, controller).catch(() => socket.destroy());
+    void serve(socket, controller).catch((error: unknown) => {
+      controller.logError?.('removal.socket_failed', error);
+      socket.destroy();
+    });
   });
   try {
     await listen(server, path);

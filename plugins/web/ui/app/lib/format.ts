@@ -69,3 +69,8 @@ export function wasTruncated(text: string | null) {
     (text.search(omission) !== -1 || /…\[truncated \d+ bytes\]/u.test(text))
   );
 }
+
+/** Returns the first line of a multi-line error, such as one with a stack. */
+export function firstLine(text: string) {
+  return text.split('\n', 1)[0]!;
+}

@@ -15,6 +15,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import type { Logger } from './hooks.ts';
 
+import { describeError } from './errors.ts';
 import { systemMessages } from './system-messages.ts';
 
 export const jobLimits = {
@@ -225,6 +226,13 @@ export class Jobs {
         try {
           result = await run(controller.signal);
         } catch (error) {
+          if (!controller.signal.aborted)
+            this.#deps.log({
+              level: 'error',
+              event: 'job.run_failed',
+              jobId: job.id,
+              error: describeError(error, this.#deps.redact),
+            });
           result = {
             status: 'failed',
             output: error instanceof Error ? error.message : String(error),
@@ -239,11 +247,12 @@ export class Jobs {
     if (entry.cancel)
       try {
         await entry.cancel();
-      } catch {
+      } catch (error) {
         this.#deps.log({
           level: 'warn',
           event: 'job.cancel_failed',
           jobId: id,
+          error: describeError(error, this.#deps.redact),
         });
       }
     entry.controller.abort();
@@ -336,11 +345,12 @@ export class Jobs {
           reason: outcome.skipped,
         });
       }
-    } catch {
+    } catch (error) {
       this.#deps.log({
         level: 'error',
         event: 'job.wake_failed',
         jobId: job.id,
+        error: describeError(error, this.#deps.redact),
       });
     } finally {
       this.#delivering.delete(job.id);

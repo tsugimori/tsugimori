@@ -35,6 +35,7 @@ async function workspaceFixture(
   locale = 'zh-TW',
   run: (id: string) => AgentConnector['run'] = () => async function* () {},
   menu: 'telegram' | 'line' | 'none' = 'none',
+  hooks: PluginDefinition['hooks'] = {},
 ) {
   const workspace = await mkdtemp(join(tmpdir(), 'tsm-remove-'));
   const inbox = new Map<string, AdapterContext>();
@@ -48,6 +49,7 @@ async function workspaceFixture(
   const stopped: string[] = [];
   const fake = {
     name: 'fake',
+    hooks,
     adapters: {
       [menu === 'line' ? 'line' : 'fake']: ({ id }) => ({
         id,
@@ -610,6 +612,73 @@ test('removing an agent interrupts its running task and leaves the other agent r
   assert.equal(mainSignal.aborted, false);
   assert.equal(store.listChatTasks(kept)[0]?.status, 'running');
 });
+
+for (const reason of [
+  'stopping',
+  'platform-removing',
+  'route-removing',
+] as const) {
+  test(`a triggered message records ${reason} without a task`, async (t) => {
+    const hold: {
+      interrupt?: () => Promise<{ done: Promise<unknown> }>;
+    } = {};
+    let interrupted: { done: Promise<unknown> } | undefined;
+    const f = await workspaceFixture(t, 'en', undefined, 'none', {
+      'trigger.decided': {
+        mode: 'sync',
+        timeoutMs: 5_000,
+        async run({ message }) {
+          // Start the interruption after the message is stored, before dispatch.
+          if (message.text === 'Hello')
+            interrupted ??= await hold.interrupt?.();
+        },
+      },
+    });
+    const ref =
+      reason === 'platform-removing'
+        ? { adapterId: 'old', chatId: '81' }
+        : { adapterId: 'console', chatId: 'worker-chat' };
+    if (reason === 'route-removing') {
+      seedChat(f.store, ref);
+      f.store.setChatRoute(ref, { agentId: 'worker' }, false);
+    }
+    hold.interrupt = async () => {
+      if (reason === 'stopping') return { done: f.gateway.stop() };
+      const plan = await f.gateway.removal.plan(
+        reason === 'platform-removing'
+          ? { category: 'platform', id: 'old' }
+          : { category: 'agent', id: 'worker' },
+      );
+      return { done: f.gateway.removeInstance(plan) };
+    };
+    const decisions: { reason: string; taskId?: string; triggered: boolean }[] =
+      [];
+    const saveTrigger = f.store.saveTrigger.bind(f.store);
+    t.mock.method(
+      f.store,
+      'saveTrigger',
+      (...args: Parameters<typeof saveTrigger>) => {
+        const [{ reason, taskId, triggered }] = args;
+        decisions.push({ reason, taskId: taskId ?? undefined, triggered });
+        return saveTrigger(...args);
+      },
+    );
+    await f.inbox.get(ref.adapterId)!.emit({
+      type: 'message',
+      chatKind: 'dm',
+      chatId: ref.chatId,
+      userId: ref.adapterId === 'old' ? '81' : '42',
+      messageId: 'hello',
+      text: 'Hello',
+    });
+    await interrupted?.done;
+    assert.deepEqual(decisions, [
+      { reason, taskId: undefined, triggered: false },
+    ]);
+    if (reason !== 'platform-removing')
+      assert.equal(f.store.listChatTasks(ref).length, 0);
+  });
+}
 
 test('a failed SQLite purge reports completed work and preserves the backed-up data', async (t) => {
   const { gateway, registry, store, workspace } = await workspaceFixture(

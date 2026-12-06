@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { Launcher } from './launcher.ts';
-import { errorMessage } from './state.ts';
+import { errorDetail } from './state.ts';
 
 const { values } = parseArgs({
   options: {
@@ -33,7 +33,7 @@ try {
   }).run();
 } catch (error) {
   if (!stopping.signal.aborted) {
-    console.error('Launcher: ' + errorMessage(error));
+    console.error('Launcher: ' + errorDetail(error));
     process.exitCode = 1;
   }
 } finally {

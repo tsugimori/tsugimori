@@ -10,7 +10,7 @@ import { splitToolResult } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
-import { describeError, describeErrorDetail } from './errors.ts';
+import { describeError } from './errors.ts';
 import { workspaceEditAction } from './workspace-edit.ts';
 
 const redacted = '[redacted]';
@@ -139,6 +139,14 @@ function capBytes(text: string, limit: number) {
   return bytes.subarray(0, length).toString() + marker(bytes.length - length);
 }
 
+/** Redacts configured secrets and credential values from free text. */
+export function secretRedactor(
+  snapshot: WorkspaceConfig,
+  secrets?: readonly string[],
+) {
+  return serializer(snapshot, secrets).redact;
+}
+
 function serializer(
   { config }: WorkspaceConfig,
   secrets: readonly string[] = [],
@@ -248,17 +256,13 @@ export class ToolDetails {
   }
 
   redactor() {
-    return serializer(this.#deps.snapshot(), this.#deps.secrets?.()).redact;
+    return secretRedactor(this.#deps.snapshot(), this.#deps.secrets?.());
   }
 
-  /** Redacted short and full descriptions of a tool error, for traces. */
+  /** The full redacted tool error, for traces. */
   traceError(value: unknown) {
     if (!(value instanceof Error)) return;
-    const redact = this.redactor();
-    return {
-      error: describeError(value, redact),
-      errorDetail: describeErrorDetail(value, redact),
-    };
+    return { error: describeError(value, this.redactor()) };
   }
 
   traceResult(tool: ToolMetadata, value: unknown) {
@@ -284,8 +288,13 @@ export class ToolDetails {
     const save = <T>(operation: () => T): T | undefined => {
       try {
         return operation();
-      } catch {
-        log({ level: 'error', event: 'tool.details_write_failed', taskId });
+      } catch (error) {
+        log({
+          level: 'error',
+          event: 'tool.details_write_failed',
+          taskId,
+          error: describeError(error, this.redactor()),
+        });
       }
     };
     const format = save(() => serializer(current, this.#deps.secrets?.()));

@@ -23,6 +23,7 @@ import type { Logger } from './hooks.ts';
 import type { PluginRegistry } from './registry.ts';
 
 import { runCommand } from './commands.ts';
+import { describeError } from './errors.ts';
 import { systemMessages } from './system-messages.ts';
 import { WebhookListener } from './webhook-listener.ts';
 
@@ -32,6 +33,8 @@ interface Dependencies extends SetupDependencies {
   log?: Logger;
   now?: () => number;
   onStatus?(): void;
+  /** Removes configured secrets from logged errors. */
+  redact?(text: string): string;
   registry: PluginRegistry;
   timeout?: () => AbortSignal;
   trace?: Tracer;
@@ -77,7 +80,16 @@ export class Webhooks implements WebhookIngress {
         void this.#enqueue(async () => {
           if (this.#status.state === 'failed' && !this.#status.baseUrl)
             await this.#probe();
-        }).catch(() => {});
+        }).catch((error: unknown) => this.#logFailure('check', error));
+    });
+  }
+
+  #logFailure(step: 'check' | 'listen', error: unknown) {
+    if (this.#stop.signal.aborted) return;
+    this.#deps.log?.({
+      level: 'warn',
+      event: `ingress.webhook_${step}_failed`,
+      error: describeError(error, this.#deps.redact),
     });
   }
 
@@ -128,6 +140,12 @@ export class Webhooks implements WebhookIngress {
       runCommand: this.#deps.runCommand ?? runCommand,
       log: (reason: string) =>
         log?.({ level: 'warn', event: 'ingress.provider', reason }),
+      logError: (event: string, error: unknown) =>
+        log?.({
+          level: 'error',
+          event,
+          error: describeError(error, this.#deps.redact),
+        }),
     } satisfies IngressProviderContext;
   }
 
@@ -195,7 +213,8 @@ export class Webhooks implements WebhookIngress {
         audience: 'public',
         signal: this.#stop.signal,
       });
-    } catch {
+    } catch (error) {
+      this.#logFailure('listen', error);
       if (hostname)
         this.#publish({
           state: 'failed',
@@ -208,18 +227,21 @@ export class Webhooks implements WebhookIngress {
 
   async configure(snapshot: WorkspaceConfig, running = false) {
     const changed = await this.#enqueue(() => this.#configure(snapshot));
-    if (changed && running) void this.check().catch(() => {});
+    if (changed && running) this.#checkInBackground();
   }
 
   start() {
-    this.#timer = setTimeout(
-      () => void this.check().catch(() => {}),
-      5_000,
-    ).unref();
+    this.#timer = setTimeout(() => this.#checkInBackground(), 5_000).unref();
     this.#interval = setInterval(
-      () => void this.check().catch(() => {}),
+      () => this.#checkInBackground(),
       30 * 60_000,
     ).unref();
+  }
+
+  #checkInBackground() {
+    void this.check().catch((error: unknown) =>
+      this.#logFailure('check', error),
+    );
   }
 
   check(ensure = false) {
@@ -277,10 +299,12 @@ export class Webhooks implements WebhookIngress {
         await save(config);
       } catch (error) {
         const restoreFailures: string[] = [];
+        const restoreErrors: unknown[] = [];
         try {
           await undoCredentials?.();
-        } catch {
+        } catch (failure) {
           restoreFailures.push(m.restoreCredentialsFailed);
+          restoreErrors.push(failure);
         }
         try {
           await this.#configure(previous, true, previousContext);
@@ -292,8 +316,9 @@ export class Webhooks implements WebhookIngress {
               webhookOnly,
             ),
           );
-        } catch {
+        } catch (failure) {
           restoreFailures.push(m.restorePublicationsFailed);
+          restoreErrors.push(failure);
         }
         throw new SetupError(
           [
@@ -304,7 +329,14 @@ export class Webhooks implements WebhookIngress {
           ]
             .filter(Boolean)
             .join('\n'),
-          { cause: error },
+          {
+            cause: restoreErrors.length
+              ? new AggregateError(
+                  [error, ...restoreErrors],
+                  'Could not restore the previous ingress',
+                )
+              : error,
+          },
         );
       }
     });
@@ -403,15 +435,18 @@ export class Webhooks implements WebhookIngress {
     const provider = settings.provider;
     const checkedAt = new Date().toISOString();
     const baseUrl = route?.url;
-    const fail = (reasonCode: string, reason: string) => {
-      this.#publish({
-        provider,
-        state: 'failed',
-        checkedAt,
-        baseUrl,
-        reasonCode,
-        reason,
-      });
+    const fail = (reasonCode: string, reason: string, error?: unknown) => {
+      this.#publish(
+        {
+          provider,
+          state: 'failed',
+          checkedAt,
+          baseUrl,
+          reasonCode,
+          reason,
+        },
+        error,
+      );
       return this.status();
     };
     if (route?.state !== 'published' || !baseUrl)
@@ -447,23 +482,27 @@ export class Webhooks implements WebhookIngress {
       if (!probe.ok) return fail('wrong_target', m.wrongTarget(probe.status));
       this.#publish({ provider, state: 'ok', checkedAt, baseUrl });
       return this.status();
-    } catch {
+    } catch (error) {
       return fail(
         'unreachable',
         m.unreachable(timeout.aborted ? 'timeout' : 'connection failed'),
+        error,
       );
     } finally {
       finish?.(this.#status.state === 'ok' ? 'ok' : 'error');
     }
   }
 
-  #publish(status: WebhookStatus) {
+  #publish(status: WebhookStatus, error?: unknown) {
     if (isDeepStrictEqual(status, this.#status)) return;
     if (status.state === 'failed' && this.#lastState !== 'failed')
       this.#deps.log?.({
         level: 'warn',
         event: 'ingress.webhook_probe_failed',
         reasonCode: status.reasonCode,
+        ...(error !== undefined && {
+          error: describeError(error, this.#deps.redact),
+        }),
       });
     if (status.state === 'ok' && this.#lastState !== 'ok')
       this.#deps.log?.({ level: 'info', event: 'ingress.webhook_probe_ok' });

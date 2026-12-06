@@ -429,6 +429,9 @@ const messages = {
     platformUnavailable: (id: string) =>
       `${id} has been unable to start for five minutes. The gateway will keep retrying.`,
     platformRecovered: (id: string) => `${id} is running again.`,
+    withCause: (text: string, cause: string) => `${text} Cause: ${cause}`,
+    startupHoldExpired: (minutes: number) =>
+      `The gateway resumed on its own: the update launcher did not confirm startup within ${minutes} minute${minutes === 1 ? '' : 's'}. Messages and schedules run normally. Check the launcher log for the cause.`,
     delayed: (due: string) => `[Delayed schedule, originally due ${due}]`,
     setup: {
       plan: 'Setup plan',
@@ -904,6 +907,9 @@ const messages = {
     platformUnavailable: (id: string) =>
       `${id} 已有五分鐘無法啟動，閘道器將繼續重試。`,
     platformRecovered: (id: string) => `${id} 已恢復運作。`,
+    withCause: (text: string, cause: string) => `${text}原因：${cause}`,
+    startupHoldExpired: (minutes: number) =>
+      `閘道器已自行恢復運作：更新啟動器在 ${minutes} 分鐘內沒有確認啟動完成。訊息與排程會照常處理。請查看啟動器日誌找出原因。`,
     delayed: (due: string) => `［排程延遲，原定時間 ${due}］`,
     setup: {
       plan: '設定流程',

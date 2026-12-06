@@ -30,9 +30,11 @@ export class BotApiError extends Error {
     code: number | undefined,
     description?: string,
     parameters: BotApiError['parameters'] = {},
+    options?: ErrorOptions,
   ) {
     super(
       `Telegram ${method} failed${code === undefined ? '' : ` (${code})`}${description ? `: ${description}` : ''}`,
+      options,
     );
     this.code = code;
     this.description = description;
@@ -142,7 +144,15 @@ export class BotApi {
       if (error instanceof BotApiError) throw error;
       if (error instanceof Error && error.message === limitError)
         throw new ToolFailure(limitError);
-      throw new BotApiError('file download', undefined);
+      throw new BotApiError(
+        'file download',
+        undefined,
+        undefined,
+        {},
+        {
+          cause: error,
+        },
+      );
     }
   }
 
@@ -177,9 +187,9 @@ export class BotApi {
         body: form ?? JSON.stringify(body),
         signal: AbortSignal.any([signal, timeout]),
       });
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
-      throw new BotApiError(method, undefined);
+      throw new BotApiError(method, undefined, undefined, {}, { cause: error });
     }
 
     const payload = await readPayload(response);

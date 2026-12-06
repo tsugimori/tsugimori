@@ -119,12 +119,13 @@ async function launchHeadedBrowser(
     context.on('page', guardDownloads);
     signal.throwIfAborted();
     return { context, errors, proxy };
-  } catch {
+  } catch (error) {
     await context?.close().catch(() => {});
     proxy.close();
     signal.throwIfAborted();
     throw new ToolFailure(
       `Headed Chromium could not start on DISPLAY=${display}. Check the X display and install Chromium for the gateway service user.`,
+      { cause: error },
     );
   }
 }

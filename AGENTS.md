@@ -30,6 +30,7 @@ This file lists the project principles and development rules for anyone changing
 - Keep original messages; summaries are a lossy view, so the agent must still be able to search the originals.
 - Record what is needed to debug a task, including the input sent to the agent, tool arguments and results, and the reason for every skipped reply, refusal, or block, and show it in the admin console, because a record with only times and IDs cannot explain anything.
 - Store records compactly, for example only the new content of each turn, so they can be kept for a long time.
+- Record every error in full, including its message, cause chain, and stack, after redacting secrets, in logs and traces, and keep chat text short, because short or missing errors made failures impossible to trace.
 - Never fail or withhold silently. When the agent or gateway skips, blocks, or holds back something, tell the user why, because silence looks like a bug. Staying quiet is expected when the sender is not allowed to trigger the agent or the chat has turned triggering off; record those cases in `trigger_decisions` instead.
 - Put retries in the framework, not in each agent or tool, so every agent recovers the same way.
 - Start resource-heavy helpers such as containers or browsers on demand and stop them when idle, because an always-on service wastes memory on a small host.

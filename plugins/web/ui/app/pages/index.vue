@@ -26,7 +26,7 @@ import {
   taskDuration,
   taskHref,
 } from '../lib/display.ts';
-import { duration, number } from '../lib/format.ts';
+import { duration, firstLine, number } from '../lib/format.ts';
 
 const route = useRoute();
 const { locale, m, now, t, updated, workspace } = useConsole();
@@ -240,6 +240,15 @@ function bytes(value: number) {
         <span v-if="endpoint.reason">{{ endpoint.reason }}</span>
       </div>
       <div
+        v-for="platform in data.platforms?.filter((item) => item.failure)"
+        :key="platform.id"
+        class="inline"
+      >
+        <Tag class="state-tag state-err">{{ platform.id }}</Tag>
+        <span>{{ firstLine(platform.failure!) }}</span>
+        <ErrorDetail :detail="platform.failure!" />
+      </div>
+      <div
         v-for="check in data.ingress.checks?.filter(
           (item) => item.status === 'fail',
         )"
@@ -321,6 +330,10 @@ function bytes(value: number) {
                       ? m.loginRequired
                       : m.unknown
                 }}</small>
+                <template v-if="row.failure">
+                  <small class="error-text">{{ firstLine(row.failure) }}</small>
+                  <ErrorDetail :detail="row.failure" />
+                </template>
               </td>
               <td :data-label="m.inUse">
                 <NuxtLink

@@ -660,8 +660,12 @@ export function webActTool(
         task.throwIfAborted();
         if (error instanceof ToolFailure) throw error;
         if (deadline?.aborted)
-          throw new ToolFailure('The browser action timed out');
-        throw new ToolFailure('The browser action could not be completed');
+          throw new ToolFailure('The browser action timed out', {
+            cause: error,
+          });
+        throw new ToolFailure('The browser action could not be completed', {
+          cause: error,
+        });
       } finally {
         if (screenshotHandle !== selected)
           void screenshotHandle?.dispose().catch(() => {});

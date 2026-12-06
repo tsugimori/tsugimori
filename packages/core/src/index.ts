@@ -115,7 +115,7 @@ import {
   rulesWriteAction,
   rulesWriteTool,
 } from './content-write.ts';
-import { describeError, describeErrorDetail } from './errors.ts';
+import { describeError } from './errors.ts';
 import {
   Executions,
   sandboxRequestAction,
@@ -183,6 +183,7 @@ import {
 
 export { decideTrigger, EnvironmentChecks, PluginRegistry, shouldTrigger };
 export { runCommand } from './commands.ts';
+export { describeError } from './errors.ts';
 export type { CheckReport } from './checks.ts';
 export type { Logger };
 export { connectToLauncher } from '@tsugimori/launcher/protocol';
@@ -195,7 +196,12 @@ interface GatewayDependencies {
   store: Store;
   summary?: SummaryProvider;
   trace?: Tracer;
-  updates?: { connection: GatewayConnection; ready?(): boolean };
+  updates?: {
+    connection: GatewayConnection;
+    ready?(): boolean;
+    /** How long the gateway waits for the launcher's resume before releasing the startup hold itself. */
+    startupHoldMs?: number;
+  };
   webImageNetwork?: WebImageNetwork;
   workspace: string;
 }
@@ -250,6 +256,8 @@ function webhookStatusLine(status: WebhookStatus, locale: Config['locale']) {
 }
 
 const defaultChoicesPerPage = 80;
+// Longer than the launcher's post-switch health check and rollback recovery.
+const defaultStartupHoldMs = 10 * 60_000;
 // Approval action of the browser plugin's web.request_site tool.
 const browserSiteAction = 'browser.site_add';
 
@@ -311,6 +319,7 @@ export class Gateway {
   #bootApproval?: PromiseWithResolvers<void>;
   #bootApprovalStarted = false;
   #updateStartupHold: boolean;
+  #updateStartupHoldTimer?: NodeJS.Timeout;
   #updateDrainUntil = 0;
   #updateDrainTimer?: NodeJS.Timeout;
   readonly #updateInbound: {
@@ -341,6 +350,7 @@ export class Gateway {
     this.#now = now;
     this.#memory = new Memory({
       log,
+      redact: (text) => this.#runtime.redactSecrets(text),
       store,
       workspace,
       isOwner: (principal) => this.#auth.isOwner(principal),
@@ -365,13 +375,19 @@ export class Gateway {
     this.#trace =
       trace ??
       new Tracer(store, {
-        onError: () => log({ level: 'error', event: 'trace.flush_failed' }),
+        onError: (error) =>
+          log({
+            level: 'error',
+            event: 'trace.flush_failed',
+            error: this.#describe(error),
+          }),
       });
     this.#webhooks = new Webhooks({
       ...setup,
       registry,
       workspace,
       log,
+      redact: (text) => this.#runtime.redactSecrets(text),
       trace: this.#trace,
       onStatus: () => this.#notifyAdminReload(),
     });
@@ -384,6 +400,7 @@ export class Gateway {
         workspace,
         this.#webhooks,
         sandboxPackages,
+        (text) => this.#runtime.redactSecrets(text),
       ),
       trace: this.#trace,
       store,
@@ -455,6 +472,7 @@ export class Gateway {
       registry,
       trace: this.#trace,
       log,
+      redact: (text) => this.#runtime.redactSecrets(text),
       workspace,
       options: () => this.#runtime.pluginOptions,
       getService: getWorkspaceService,
@@ -509,6 +527,7 @@ export class Gateway {
       locale: () => this.#runtime.config.locale,
       log,
       now,
+      redact: (text) => this.#runtime.redactSecrets(text),
       trace: this.#trace,
     });
     const toolDetails = new ToolDetails({
@@ -659,8 +678,12 @@ export class Gateway {
         this.#tasks.revokeAuthority();
         if (!this.#applyingConfig && !this.#expiry && adapterIds.length)
           this.#expiry = this.#expireApprovals(now, adapterIds)
-            .catch(() =>
-              log({ level: 'error', event: 'approval.expiry_failed' }),
+            .catch((error: unknown) =>
+              log({
+                level: 'error',
+                event: 'approval.expiry_failed',
+                error: this.#describe(error),
+              }),
             )
             .finally(() => {
               this.#expiry = undefined;
@@ -675,8 +698,13 @@ export class Gateway {
       canFire: (schedule) =>
         schedule.action.kind !== 'agent' || !this.#removingAgentRoute(schedule),
       adapterAvailableSince: (id) => this.#runtime.availableSince(id),
-      logError: (event, scheduleId) =>
-        log({ level: 'error', event, scheduleId }),
+      logError: (event, scheduleId, error) =>
+        log({
+          level: 'error',
+          event,
+          ...(scheduleId && { scheduleId }),
+          error: this.#describe(error),
+        }),
       mentionSyntax: (id) => this.#runtime.mentionSyntax(id),
       model: (chat) => {
         const current = store.getChat(chat);
@@ -704,6 +732,7 @@ export class Gateway {
       auth: this.#auth,
       hooks: this.#hooks,
       log,
+      redact: (text) => this.#runtime.redactSecrets(text),
       store,
       trace: this.#trace,
       ingress: this.#webhooks.publications,
@@ -788,6 +817,14 @@ export class Gateway {
                 isOwner: (principal) => this.#auth.isOwner(principal),
                 options,
                 runtimeDir: pluginRuntimeDir(workspace, plugin.name),
+                logError: (step, error) =>
+                  log({
+                    level: 'error',
+                    event: 'plugin.error',
+                    kind: plugin.name,
+                    step,
+                    error: this.#describe(error),
+                  }),
                 warn: (step, reason) =>
                   log({
                     level: 'warn',
@@ -800,13 +837,11 @@ export class Gateway {
                 webAllowed,
               });
             } catch (error) {
-              const redact = toolDetails.redactor();
               log({
                 level: 'warn',
                 event: 'plugin.tools_unavailable',
                 kind: plugin.name,
-                error: describeError(error, redact),
-                errorDetail: describeErrorDetail(error, redact),
+                error: this.#describe(error),
               });
               return [];
             }
@@ -847,11 +882,12 @@ export class Gateway {
               if (contribution.dispose)
                 registerDispose(contribution.dispose.bind(contribution));
               return contribution.tools;
-            } catch {
+            } catch (error) {
               log({
                 level: 'warn',
                 event: 'plugin.task_tools_unavailable',
                 kind: plugin.name,
+                error: this.#describe(error),
               });
               return [];
             }
@@ -870,11 +906,12 @@ export class Gateway {
             return [];
           try {
             return [...plugin.mediaExtractors({ options, workspace })];
-          } catch {
+          } catch (error) {
             log({
               level: 'warn',
               event: 'plugin.media_extractors_unavailable',
               kind: plugin.name,
+              error: this.#describe(error),
             });
             return [];
           }
@@ -1001,8 +1038,12 @@ export class Gateway {
     this.#jobs.interrupt();
     // Before any adapter creates its media host.
     await moveLegacyHostedMedia(workspace, store, log);
-    const cleanupWarning = () =>
-      log({ level: 'warn', event: 'web.media_cleanup_failed' });
+    const cleanupWarning = (error?: unknown) =>
+      log({
+        level: 'warn',
+        event: 'web.media_cleanup_failed',
+        ...(error !== undefined && { error: this.#describe(error) }),
+      });
     void cleanupStaleMedia(
       workspace,
       snapshot.config.web?.media?.cleanupDelayMs ?? defaultMediaCleanupDelayMs,
@@ -1012,14 +1053,19 @@ export class Gateway {
           status === 'running' || status === 'queued' || status === 'sending'
         );
       },
-      cleanupWarning,
+      () => cleanupWarning(),
     ).catch(cleanupWarning);
     void new EnvironmentChecks(this.#deps.setup, workspace).updateAtStartup(
       snapshot,
       this.#registry,
       this.#startupUpdates.signal,
-      (kind) =>
-        log({ level: 'warn', event: 'plugin.startup_update_failed', kind }),
+      (kind, error) =>
+        log({
+          level: 'warn',
+          event: 'plugin.startup_update_failed',
+          kind,
+          error: this.#describe(error),
+        }),
     );
     this.#initialApply = this.#apply(snapshot);
     try {
@@ -1041,10 +1087,12 @@ export class Gateway {
           level: 'error',
           event: 'config.reload_failed',
           reason: error instanceof ConfigError ? error.message : undefined,
+          error: this.#describe(error),
         }),
     });
     if (this.#isStopping()) return;
     this.#state = 'running';
+    this.#scheduleStartupHoldExpiry();
     this.#scheduleRecordPrune(60_000);
     this.#scheduler.start();
     void this.#jobs.deliverPending();
@@ -1076,8 +1124,12 @@ export class Gateway {
           log({ level: 'info', event: 'records.pruned', ...result });
           this.#notifyAdminReload();
         }
-      } catch {
-        log({ level: 'warn', event: 'records.prune_failed' });
+      } catch (error) {
+        log({
+          level: 'warn',
+          event: 'records.prune_failed',
+          error: this.#describe(error),
+        });
       } finally {
         if (this.#state === 'running') this.#scheduleRecordPrune(60 * 60_000);
       }
@@ -1208,8 +1260,12 @@ export class Gateway {
       )
         void this.#deps.updates?.connection
           .request('scheduleChecks', { checkMinutes })
-          .catch(() =>
-            this.#deps.log({ level: 'warn', event: 'update.schedule_failed' }),
+          .catch((error: unknown) =>
+            this.#deps.log({
+              level: 'warn',
+              event: 'update.schedule_failed',
+              error: this.#describe(error),
+            }),
           );
       if (
         this.#platformAttachedDuringApply ||
@@ -1281,8 +1337,12 @@ export class Gateway {
     for (const listener of this.#adminReload) {
       try {
         listener({ kind: 'reload' });
-      } catch {
-        this.#deps.log({ level: 'error', event: 'admin.listener_failed' });
+      } catch (error) {
+        this.#deps.log({
+          level: 'error',
+          event: 'admin.listener_failed',
+          error: this.#describe(error),
+        });
       }
     }
   }
@@ -1324,8 +1384,12 @@ export class Gateway {
         this.#scheduler.tick();
         if (this.#reloadPending && this.#state === 'running') {
           this.#reloadPending = false;
-          void this.#reload().catch(() =>
-            this.#deps.log({ level: 'error', event: 'config.reload_failed' }),
+          void this.#reload().catch((error: unknown) =>
+            this.#deps.log({
+              level: 'error',
+              event: 'config.reload_failed',
+              error: this.#describe(error),
+            }),
           );
         }
       });
@@ -1381,30 +1445,62 @@ export class Gateway {
           approval.resolve();
         }
       },
-      approval: async ({ id, end }) => {
-        if (!end) return this.#updateApproval(id);
-        const expired = this.#deps.store.expirePendingApprovals(
-          deploymentAction,
-          Date.now(),
-          id,
-        );
-        await this.#completeExpiredApprovals(expired);
-        return { status: 'ended' };
-      },
+      approval: ({ id }) => this.#updateApproval(id),
       drain: ({ id, sha }) => this.#drainUpdate(id, sha),
       report: ({ requesterTask, report, approvalId }) =>
         this.#reportUpdate(report, requesterTask, approvalId),
-      resume: () => {
-        const starting = this.#updateStartupHold;
-        this.#updateStartupHold = false;
-        this.#resumeUpdates();
-        if (starting && this.#state === 'running' && !this.#bootApproval) {
-          this.#reportPlatformNotices();
-          void this.#reportStartupNotice();
-          void this.#reportFailures();
-        }
-      },
+      resume: () => this.#releaseStartupHold(),
     };
+  }
+
+  async #endUpdateApproval(id: string) {
+    const expired = this.#deps.store.expirePendingApprovals(
+      deploymentAction,
+      Date.now(),
+      id,
+    );
+    await this.#completeExpiredApprovals(expired);
+  }
+
+  #releaseStartupHold() {
+    clearTimeout(this.#updateStartupHoldTimer);
+    const starting = this.#updateStartupHold;
+    this.#updateStartupHold = false;
+    this.#resumeUpdates();
+    if (starting && this.#state === 'running' && !this.#bootApproval) {
+      this.#reportPlatformNotices();
+      void this.#reportStartupNotice();
+      void this.#reportFailures();
+    }
+  }
+
+  /** Releases a startup hold the launcher never ends, so messages do not wait forever. */
+  #scheduleStartupHoldExpiry() {
+    if (!this.#updateStartupHold) return;
+    const holdMs = this.#deps.updates?.startupHoldMs ?? defaultStartupHoldMs;
+    this.#updateStartupHoldTimer = setTimeout(() => {
+      if (!this.#updateStartupHold || this.#isStopping()) return;
+      const minutes = Math.ceil(holdMs / 60_000);
+      this.#deps.log({
+        level: 'warn',
+        event: 'gateway.startup_hold_expired',
+        durationMs: holdMs,
+      });
+      this.#releaseStartupHold();
+      const route = this.#startupNoticeRoute(new Set());
+      if (!route)
+        return this.#deps.log({
+          level: 'warn',
+          event: 'gateway.startup_hold_notice_skipped',
+          reason: 'no_owner_dm',
+        });
+      void this.#notifyOwner(
+        route.adapter,
+        route.address.chatId,
+        systemMessages(this.#runtime.config.locale).startupHoldExpired(minutes),
+        'gateway.startup_hold',
+      );
+    }, holdMs).unref();
   }
 
   async #checkUpdatesAtBoot() {
@@ -1436,7 +1532,7 @@ export class Gateway {
         this.#deps.log({
           level: 'warn',
           event: 'gateway.boot_update_check_failed',
-          reason: error instanceof Error ? error.message : String(error),
+          error: this.#describe(error),
         });
     } finally {
       this.#bootApproval = undefined;
@@ -1688,6 +1784,9 @@ export class Gateway {
     const { store } = this.#deps;
     const approval = approvalId ? store.getApproval(approvalId) : undefined;
     if (approvalId && approval?.action !== deploymentAction) return;
+    // A report ends the attempt, so it closes a card that is still pending.
+    if (approvalId && approval?.status === 'pending')
+      await this.#endUpdateApproval(approvalId);
     const continuation = approval?.continuation;
     const automatic =
       continuation?.kind === 'deployment' && continuation.automatic;
@@ -1743,7 +1842,9 @@ export class Gateway {
     if (this.#startupNotice)
       return this.#startupNotice.then(() => this.#reportStartupNotice());
     this.#startupNotice = this.#deliverStartupNotice(startup)
-      .catch(() => this.#logStartupNotice('failed'))
+      .catch((error: unknown) =>
+        this.#logStartupNotice('failed', undefined, error),
+      )
       .finally(() => {
         this.#startupNotice = undefined;
       });
@@ -1790,9 +1891,15 @@ export class Gateway {
         return;
       } catch (error) {
         if (deliveryMayHaveSucceeded(error)) {
-          this.#logStartupNotice('delivery_unknown', adapter.id);
+          this.#logStartupNotice('delivery_unknown', adapter.id, error);
           return;
         }
+        this.#deps.log({
+          level: 'warn',
+          event: 'gateway.startup_notice_send_failed',
+          adapterId: adapter.id,
+          error: this.#describe(error),
+        });
       }
     }
   }
@@ -1817,7 +1924,11 @@ export class Gateway {
     }
   }
 
-  #logStartupNotice(outcome: StartupNoticeOutcome, adapterId?: string) {
+  #logStartupNotice(
+    outcome: StartupNoticeOutcome,
+    adapterId?: string,
+    error?: unknown,
+  ) {
     if (this.#startupNoticeOutcome === outcome) return;
     this.#startupNoticeOutcome = outcome;
     this.#deps.log({
@@ -1828,7 +1939,18 @@ export class Gateway {
       event: 'gateway.startup_notice',
       outcome,
       ...(adapterId && { adapterId }),
+      ...(error !== undefined && { error: this.#describe(error) }),
     });
+  }
+
+  /** Logs an error that a host component, such as the admin server, handled, in full with secrets removed. */
+  logError(event: string, error: unknown) {
+    this.#deps.log({ level: 'error', event, error: this.#describe(error) });
+  }
+
+  /** Describes an error in full for logs and traces, with configured secrets removed. */
+  #describe(error: unknown) {
+    return describeError(error, (text) => this.#runtime.redactSecrets(text));
   }
 
   #reportFailures() {
@@ -1839,7 +1961,9 @@ export class Gateway {
     )
       return this.#environmentNotification;
     const { locale } = this.#runtime.config;
-    const failures = failureText(this.#runtime.environmentReports, locale);
+    const failures = failureText(this.#runtime.environmentReports, locale, {
+      withCause: true,
+    });
     if (!failures) return;
     for (const id of this.#runtime.adapterIds) {
       const owner = this.#auth.owner(id);
@@ -1901,7 +2025,7 @@ export class Gateway {
     const text = notices
       .map((notice) => {
         if (notice.kind === 'environment')
-          return `${m.environment}\n${failureText([notice.report], locale)}`;
+          return `${m.environment}\n${failureText([notice.report], locale, { withCause: true })}`;
         return notice.kind === 'unavailable'
           ? m.platformUnavailable(id)
           : m.platformRecovered(id);
@@ -1921,12 +2045,13 @@ export class Gateway {
       .send(adapter, { chatId: owner, text })
       .then(
         () => {},
-        () =>
+        (error: unknown) =>
           this.#deps.log({
             level: 'warn',
             event: 'environment.owner_notification_failed',
             adapterId: adapter.id,
             target,
+            error: this.#describe(error),
           }),
       )
       .finally(() => this.#ownerDeliveries.delete(job));
@@ -1945,11 +2070,13 @@ export class Gateway {
     await this.#startupNotice;
     while (this.#platformNotifications.size)
       await Promise.allSettled(this.#platformNotifications.values());
-    await this.#trace
-      .flush()
-      .catch(() =>
-        this.#deps.log({ level: 'error', event: 'trace.flush_failed' }),
-      );
+    await this.#trace.flush().catch((error: unknown) =>
+      this.#deps.log({
+        level: 'error',
+        event: 'trace.flush_failed',
+        error: this.#describe(error),
+      }),
+    );
   }
 
   stop() {
@@ -1965,6 +2092,7 @@ export class Gateway {
     const routesStopped = this.#routes.close();
     clearTimeout(this.#recordsTimer);
     clearTimeout(this.#updateDrainTimer);
+    clearTimeout(this.#updateStartupHoldTimer);
     this.#updateInbound.length = 0;
     await Promise.allSettled(
       this.#activeRemoval ? [this.#activeRemoval.work] : [],
@@ -2001,10 +2129,11 @@ export class Gateway {
         await this.#trace.flush();
       }
     }
-    await startup?.markCleanShutdown().catch(() =>
+    await startup?.markCleanShutdown().catch((error: unknown) =>
       this.#deps.log({
         level: 'warn',
         event: 'gateway.shutdown_marker_failed',
+        error: this.#describe(error),
       }),
     );
     this.#deps.log({ level: 'info', event: 'gateway.stopped' });
@@ -2025,12 +2154,13 @@ export class Gateway {
     this.#inbound.set(work, adapter.id);
     void work.then(
       () => this.#inbound.delete(work),
-      () => {
+      (error: unknown) => {
         this.#inbound.delete(work);
         this.#deps.log({
           level: 'error',
           event: 'inbound.failed',
           adapterId: adapter.id,
+          error: this.#describe(error),
         });
       },
     );
@@ -2100,12 +2230,13 @@ export class Gateway {
           )
           .then(
             () => undefined,
-            () =>
+            (error: unknown) =>
               log({
                 level: 'error',
                 event: 'approval.migration_prompt_failed',
                 adapterId: adapter.id,
                 taskId: approval.taskId,
+                error: this.#describe(error),
               }),
           )
           .finally(() => this.#migratedPrompts.delete(id));
@@ -2128,13 +2259,14 @@ export class Gateway {
     });
     try {
       store.saveTrigger(decision, seq);
-    } catch {
+    } catch (error) {
       log({
         level: 'warn',
         event: 'task.record_failed',
         adapterId,
         chatId,
         taskId: taskId ?? undefined,
+        error: this.#describe(error),
       });
     }
   }
@@ -2453,7 +2585,7 @@ export class Gateway {
     await received;
     if (this.#isStopping() || parsed === 'other-bot') {
       recordDecision(
-        parsed === 'other-bot' ? 'addressed-to-other' : 'not-addressed',
+        parsed === 'other-bot' ? 'addressed-to-other' : 'stopping',
         false,
         stored.seq,
       );
@@ -2633,13 +2765,18 @@ export class Gateway {
             true,
           )
         : undefined;
+    const held: TriggerDecision['reason'] | undefined = !triggered
+      ? undefined
+      : this.#isStopping()
+        ? 'stopping'
+        : this.#removingPlatform(adapter.id)
+          ? 'platform-removing'
+          : this.#removingAgentRoute(chat)
+            ? 'route-removing'
+            : undefined;
     if (joined) recordDecision(reason, triggered, stored.seq, joined);
-    else if (
-      triggered &&
-      !this.#isStopping() &&
-      !this.#removingPlatform(adapter.id) &&
-      !this.#removingAgentRoute(chat)
-    ) {
+    else if (held) recordDecision(held, false, stored.seq);
+    else if (triggered) {
       this.#trace.span('task.dispatch', { ...chat }, () =>
         this.#tasks.dispatch(
           adapter,
@@ -2748,11 +2885,12 @@ export class Gateway {
             stored.seq,
           ),
       )
-      ?.catch(() =>
+      ?.catch((error: unknown) =>
         this.#deps.log({
           level: 'error',
           event: 'job.wake_task_failed',
           jobId: job.id,
+          error: this.#describe(error),
         }),
       );
     return 'dispatched';
@@ -2850,6 +2988,7 @@ export class Gateway {
             level: 'error',
             event: 'schedule.delivery_failed',
             scheduleId: id,
+            error: this.#describe(error),
           });
           return error instanceof SendFailure && !error.deliveryUnknown
             ? 'failed'
@@ -3126,8 +3265,14 @@ export class Gateway {
           sandboxGrant,
           sandbox.args.domains ?? [],
         );
-      } catch {
+      } catch (error) {
         sandboxGrant = 'failed';
+        this.#deps.log({
+          level: 'error',
+          event: 'approval.sandbox_grant_failed',
+          taskId: record.taskId,
+          error: this.#describe(error),
+        });
       }
     }
     const operator = 'operatorAuthority' in result && result.operatorAuthority;
@@ -3226,11 +3371,12 @@ export class Gateway {
         );
         if (outcome) return outcome.result as ContentWriteOutcome;
       }
-    } catch {
+    } catch (error) {
       this.#deps.log({
         level: 'warn',
         event: 'approval.content_write_failed',
         taskId: source?.id,
+        error: this.#describe(error),
       });
     }
     return { error: 'The content write could not be completed' };
@@ -3401,11 +3547,12 @@ export class Gateway {
           (await this.#tasks.runApprovedTool(adapter, record, source))
         )
           text = m.completed;
-      } catch {
+      } catch (error) {
         log({
           level: 'error',
           event: 'approval.action_failed',
           taskId: source.id,
+          error: this.#describe(error),
         });
       }
     }
@@ -3462,11 +3609,12 @@ export class Gateway {
           threadReplyTo: source.sourceMessageId,
         },
       );
-    } catch {
+    } catch (error) {
       log({
         level: 'error',
         event: 'approval.outcome_failed',
         taskId: source.id,
+        error: this.#describe(error),
       });
     }
   }
@@ -3538,11 +3686,12 @@ export class Gateway {
           prompt,
         }),
       );
-    } catch {
+    } catch (error) {
       this.#deps.log({
         level: 'error',
         event: 'approval.feedback_failed',
         adapterId: adapter.id,
+        error: this.#describe(error),
       });
     }
   }
@@ -3663,11 +3812,12 @@ export class Gateway {
             async () => agent.listModels?.() ?? [],
           )
         : [];
-    } catch {
+    } catch (error) {
       this.#deps.log({
         level: 'warn',
         event: 'choice.models_unavailable',
         ...chat,
+        error: this.#describe(error),
       });
       if (canChoose()) await send(m.choices.unavailable);
       return;
@@ -4212,10 +4362,17 @@ export class Gateway {
       if (args || !connection) return send(settings);
       const result = await connection
         .request('check', {}, AbortSignal.timeout(120_000))
-        .catch((error: unknown): CheckResult => ({
-          status: 'failed',
-          detail: error instanceof Error ? error.message : String(error),
-        }));
+        .catch((error: unknown): CheckResult => {
+          this.#deps.log({
+            level: 'warn',
+            event: 'update.check_failed',
+            error: this.#describe(error),
+          });
+          return {
+            status: 'failed',
+            detail: error instanceof Error ? error.message : String(error),
+          };
+        });
       return send(
         `${m.update.check(connection.hello.sha.slice(0, 7), result)}\n${settings}`,
       );

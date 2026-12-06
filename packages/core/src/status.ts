@@ -15,6 +15,7 @@ import type { AttachmentStatus, Runtime } from './runtime.ts';
 import type { Tasks } from './tasks.ts';
 
 import { formatServiceTier } from './agent-settings.ts';
+import { firstLine } from './checks.ts';
 import { gatewayBuild } from './version.ts';
 import { webhookCheckItem } from './webhooks.ts';
 
@@ -640,9 +641,13 @@ function attachmentState(
     const { failure } = entry;
     const localized =
       locale === 'zh-TW' ? failure?.localized?.[locale] : undefined;
+    // The state word already says it failed, so the cause leads.
     const reason = operator
       ? undefined
-      : (localized?.detail ?? localized?.hint ?? failure?.detail);
+      : ((failure?.cause && firstLine(failure.cause)) ??
+        localized?.detail ??
+        localized?.hint ??
+        failure?.detail);
     return reason
       ? `${m.unavailable}${separator}${shortText(reason, 72)}`
       : m.unavailable;

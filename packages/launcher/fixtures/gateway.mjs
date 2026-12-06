@@ -16,6 +16,9 @@ const send = (message) => {
 };
 let hello;
 let drains = 0;
+let resumeFailures = flag('resume-fail')
+  ? Number(readFileSync(join(fixture, 'resume-fail'), 'utf8'))
+  : 0;
 const proposals = new Map();
 let approvalCount = 0;
 const nextApprovalId = () =>
@@ -32,6 +35,7 @@ process.on('message', ({ id, type, body, ok }) => {
     return;
   }
   const reply = (body) => send({ id, ok: true, body });
+  const fail = (error) => send({ id, ok: false, error });
   switch (type) {
     case 'propose': {
       log('propose', { body });
@@ -63,8 +67,8 @@ process.on('message', ({ id, type, body, ok }) => {
       break;
     }
     case 'approval':
-      log(body.end ? 'end' : 'approval');
-      if (body.end || flag('deny')) reply({ status: 'ended' });
+      log('approval');
+      if (flag('deny')) reply({ status: 'ended' });
       else if (flag('approve'))
         reply({ status: 'approved', decidedAt: Date.now(), automatic: false });
       else reply({ status: 'pending' });
@@ -98,7 +102,8 @@ process.on('message', ({ id, type, body, ok }) => {
       break;
     case 'resume':
       log('resume');
-      reply();
+      if (resumeFailures-- > 0) fail('gateway is still starting');
+      else reply();
       break;
   }
 });

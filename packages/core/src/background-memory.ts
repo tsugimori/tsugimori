@@ -21,6 +21,7 @@ import type { Tasks } from './tasks.ts';
 import type { ToolDetails } from './tool-details.ts';
 
 import { protectTools, runAgent } from './agent-run.ts';
+import { describeError } from './errors.ts';
 import { TaskRecorder } from './task-recorder.ts';
 
 const batchSize = 50;
@@ -167,11 +168,12 @@ export class BackgroundMemory {
         this.#pending.delete(id);
         try {
           await this.#check(chat);
-        } catch {
+        } catch (error) {
           this.#deps.log({
             level: 'error',
             event: 'memory.pass_failed',
             ...chat,
+            error: describeError(error, this.#deps.toolDetails.redactor()),
           });
         }
       }
@@ -462,9 +464,10 @@ export class BackgroundMemory {
       this.observe(chat);
     } catch (error) {
       const cancelled = interrupted.aborted;
+      let failure;
       if (cancelled) recorder.finish({ kind: 'cancelled' });
       else {
-        const failure = recorder.error(error, 'agent');
+        failure = recorder.error(error, 'agent');
         if (memoryBatch.priorFailures + 1 >= maxFailures)
           failure.message += ` Skipped memory batch through sequence ${memoryBatch.throughSeq} after ${maxFailures} failed attempts.`;
         recorder.finish({ kind: 'failed', error: failure });
@@ -474,7 +477,12 @@ export class BackgroundMemory {
         finishedAt: now(),
       });
       if (!cancelled) {
-        log({ level: 'warn', event: 'memory.pass_failed', taskId });
+        log({
+          level: 'warn',
+          event: 'memory.pass_failed',
+          taskId,
+          error: failure?.detail,
+        });
         this.observe(chat);
       }
     } finally {

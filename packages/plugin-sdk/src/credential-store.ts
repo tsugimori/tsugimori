@@ -117,6 +117,15 @@ export function credentialStore<T>(
   )
     throw new Error('Expected a credential filename');
 
+  function decode(text: string) {
+    try {
+      return validate(JSON.parse(text));
+    } catch {
+      // Parse and validation messages can quote the credential; keep them out.
+      throw new Error(`Invalid ${label}`);
+    }
+  }
+
   function encode(value: T) {
     try {
       const output = JSON.stringify(value);
@@ -165,13 +174,16 @@ export function credentialStore<T>(
         }
         if (length !== Number(stat.size))
           throw new Error(`Could not read the ${label}`);
-        const value = validate(JSON.parse(buffer.toString('utf8', 0, length)));
-        return { value, version: version(stat) };
+        return {
+          value: decode(buffer.toString('utf8', 0, length)),
+          version: version(stat),
+        };
       } finally {
         await file.close();
       }
     } catch (error) {
-      if (!missing(error)) throw new Error(`Could not read the ${label}`);
+      if (!missing(error))
+        throw new Error(`Could not read the ${label}`, { cause: error });
     }
   }
 
@@ -253,7 +265,7 @@ export function credentialStore<T>(
         }
       } catch (error) {
         if (error instanceof SetupError) throw error;
-        throw new Error(`Could not save the ${label}`);
+        throw new Error(`Could not save the ${label}`, { cause: error });
       }
     },
     async clear(expected: string) {
@@ -262,7 +274,9 @@ export function credentialStore<T>(
         if (unchanged(path, expected)) unlinkSync(path);
       } catch (error) {
         if (!missing(error))
-          throw new Error(`Could not clear the rejected ${label}`);
+          throw new Error(`Could not clear the rejected ${label}`, {
+            cause: error,
+          });
       }
     },
   };

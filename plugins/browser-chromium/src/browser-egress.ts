@@ -12,6 +12,7 @@ import type {
 
 import { siteFor } from '@tsugimori/egress';
 import {
+  errorDetail,
   splitToolResult,
   ToolFailure,
   toolResultWithImages,
@@ -82,10 +83,6 @@ function frameTarget(address: string) {
   return url.protocol === 'https:' || url.protocol === 'http:'
     ? url.host + url.pathname
     : url.protocol;
-}
-
-function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export function removedFrameNote(locale: 'en' | 'zh-TW', origin: string) {
@@ -298,7 +295,7 @@ export class BrowserEgress {
     const redactedPageOrigin = pageOrigin
       ? this.#redact(pageOrigin.origin)
       : null;
-    const errors = [`attach: ${errorText(error)}`];
+    const errors = [`attach: ${errorDetail(error)}`];
     const outcome = await this.#stopFrame(page, frame, errors);
     const reason = this.#redact(errors.join('\n'));
     if (!tab) return;
@@ -347,7 +344,7 @@ export class BrowserEgress {
         await step();
         return outcome;
       } catch (error) {
-        errors.push(`${outcome}: ${errorText(error)}`);
+        errors.push(`${outcome}: ${errorDetail(error)}`);
       }
     }
     return frame.isDetached() ? 'detached' : 'tab_closed';

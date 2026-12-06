@@ -60,7 +60,7 @@ export async function finishMediaDirectories(
   directories: ReadonlySet<string>,
   taskId: string,
   delayMs: number,
-  onError: () => void,
+  onError: (error: unknown) => void,
 ) {
   if (!directories.size) return;
   const cleanup = () =>
@@ -78,8 +78,8 @@ export async function finishMediaDirectories(
     [...directories].map(async (directory) => {
       try {
         if (await plainDirectory(directory)) await utimes(directory, now, now);
-      } catch {
-        onError();
+      } catch (error) {
+        onError(error);
       }
     }),
   );
@@ -105,7 +105,7 @@ export async function cleanupStaleMedia(
   workspace: string,
   delayMs: number,
   running: (taskId: string) => boolean,
-  onError: () => void,
+  onError: (error: unknown) => void,
   now = Date.now(),
 ) {
   const pending = new Map<
@@ -136,8 +136,8 @@ export async function cleanupStaleMedia(
             );
             pending.set(taskId, task);
           }
-        } catch {
-          onError();
+        } catch (error) {
+          onError(error);
         }
       }
     }

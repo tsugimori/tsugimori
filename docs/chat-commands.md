@@ -163,6 +163,8 @@ With incognito on or off, an explicit reply can bring up to 20 messages and 12,0
 | This chat | Agent implementation and effective model, effort and speed. When available: context usage, cached quota, session age, last compaction and count, incognito state, summary coverage, running or queued work, approvals, and schedules. |
 | System    | Platform and agent states, the rich message setting for each Telegram instance, sandbox availability, and the number of failing environment checks.                                                                                   |
 
+When a platform or agent plugin fails to start or stop, the owner's `/status` shows it as unavailable followed by the redacted error, for example `test unavailable · Error: Sign-in rejected for [redacted]`. The owner's failure notice shows the same first line. The gateway logs `plugin.start_failed` or `plugin.stop_failed` with the full redacted error, including its cause chain and stack, and the admin console shows it under **Full error**. Members who reach the agent, for example with `/ask`, see only that the plugin could not start and should be checked, because the error can name internal hosts and paths.
+
 On platforms with metered push, `/status` also shows the latest approval decision. An operator's `/status` shows cached account quota and rate-limit state, with counts scoped to the chat where it was sent.
 
 ## Operators and grants

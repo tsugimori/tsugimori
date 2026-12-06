@@ -355,9 +355,11 @@ async function connectPublicWeb(
 function publicWebConnectionFailure(error: unknown, kind: string) {
   const code = errorCode(error);
   if (code === 'ETIMEDOUT')
-    return new ToolFailure(`${kind} download timed out`);
+    return new ToolFailure(`${kind} download timed out`, { cause: error });
   if (typeof code === 'string' && connectionErrors.has(code))
-    return new ToolFailure(`${kind} download failed (${code})`);
+    return new ToolFailure(`${kind} download failed (${code})`, {
+      cause: error,
+    });
   return error;
 }
 
@@ -443,7 +445,7 @@ export async function requestPublicWeb<T>(
     parentSignal.throwIfAborted();
     if (signal.aborted) throw new ToolFailure(`${kind} download timed out`);
     if (error instanceof ToolFailure) throw error;
-    throw new ToolFailure(`${kind} download failed`);
+    throw new ToolFailure(`${kind} download failed`, { cause: error });
   }
 }
 

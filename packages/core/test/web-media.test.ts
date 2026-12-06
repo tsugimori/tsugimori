@@ -181,6 +181,30 @@ test('web.media reports the logged-in-site path for a sign-in check', async () =
   );
 });
 
+test('web.media reports each failed extractor error to its observer', async () => {
+  const failure = new Error('extractor crashed', {
+    cause: new Error('exit code 1'),
+  });
+  const observed: { error: unknown; step: string }[][] = [];
+  const tool = webMediaTool({
+    workdir: async () => assert.fail(),
+    task: task(),
+    config: { extractors: ['test'] },
+    extractors: [
+      {
+        name: 'test',
+        supports: () => true,
+        extract: async () => {
+          throw failure;
+        },
+      },
+    ],
+    observe: ({ failures }) => observed.push(failures),
+  });
+  await tool.run({ url, download: false }, context);
+  assert.deepEqual(observed, [[{ error: failure, step: 'test' }]]);
+});
+
 test('the timeout and task cancellation remove an unfinished extraction', async () => {
   for (const cancel of [false, true]) {
     const controller = new AbortController();

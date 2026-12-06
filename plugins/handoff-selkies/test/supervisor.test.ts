@@ -90,6 +90,7 @@ async function fixture(t: TestContext, expose = true) {
   const plugin = handoffSelkies();
   const hooks = plugin.hooks!;
   const warnings: { event: string; reason: string }[] = [];
+  const errors: { error: unknown; event: string }[] = [];
   const workspace = join(root, 'ws');
   const controlUrl = 'https://control.example.test';
   const publications = new Map<string, PublicationStatus>();
@@ -139,6 +140,7 @@ async function fixture(t: TestContext, expose = true) {
     getService: (name) => services[name],
     options: {},
     runtimeDir,
+    logError: (event, error) => errors.push({ event, error }),
     warn: (event, reason) => warnings.push({ event, reason }),
     workspace,
   };
@@ -183,6 +185,7 @@ async function fixture(t: TestContext, expose = true) {
     service: plugin.workspaceServices!['display.handoff']!()!,
     started: () => hooks['gateway.started']!.run(ctx, signal),
     stop,
+    errors,
     warnings,
   };
 }
@@ -352,6 +355,12 @@ test(
       JSON.stringify(f.warnings).includes('fixture-only diagnostic'),
       false,
     );
+    const failure = f.errors.find(
+      ({ event }) => event === 'selkies.process_failed',
+    )?.error;
+    assert.ok(failure instanceof Error, 'the crash is logged with its error');
+    assert.match(failure.message, /exited \((?:\d+|SIG[A-Z]+)\)/u);
+    assert.equal(failure.message.includes('fixture-only diagnostic'), false);
     await writeFile(f.file('group-child'), '');
     await rm(f.file('crash-control'));
     const recovered = await eventually(f.events, (events) =>

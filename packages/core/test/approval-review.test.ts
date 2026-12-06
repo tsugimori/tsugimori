@@ -86,6 +86,7 @@ test('reviewer agent and model overrides resolve independently of chat settings'
     redact: (text: string) => text,
     sandbox: { workdir: '/tmp', writable: [], denyRead: [] },
     signal: new AbortController().signal,
+    trace: { record() {} },
   };
 
   for (const config of [
@@ -113,4 +114,103 @@ test('reviewer agent and model overrides resolve independently of chat settings'
   ]);
   assert.equal(events.length, 5);
   assert.ok(!JSON.stringify(events).includes(privateValue));
+});
+
+test('a failed approval review logs and traces the full redacted error', async () => {
+  const events: Parameters<Logger>[0][] = [];
+  const spans: {
+    attrs: Record<string, unknown>;
+    name: string;
+    status?: string;
+  }[] = [];
+  const secret = 'reviewer-secret-value';
+  const agent: AgentConnector = {
+    id: 'chat',
+    kind: 'chat',
+    loop: 'external',
+    reviewerModel: () => 'small',
+
+    async *run() {
+      throw new Error('Review request failed', {
+        cause: new Error(`upstream 502 for key ${secret}`),
+      });
+    },
+  };
+  const review = await reviewApproval(input, {
+    agent,
+    config: {},
+    getAgent: () => undefined,
+    locale: 'en',
+    log: (entry) => events.push(entry),
+    redact: (text) => text.replaceAll(secret, '[redacted]'),
+    sandbox: { workdir: '/tmp', writable: [], denyRead: [] },
+    signal: new AbortController().signal,
+    trace: {
+      record: (name, attrs, _durationMs, status) =>
+        spans.push({ name, attrs, status }),
+    },
+  });
+  assert.equal(review.verdict, 'escalate');
+  const error = events[0]?.error ?? '';
+  assert.match(error, /^Error: Review request failed\n\s+at /u);
+  assert.match(
+    error,
+    /\nCaused by: Error: upstream 502 for key \[redacted\]\n\s+at /u,
+  );
+  assert.equal(JSON.stringify(events).includes(secret), false);
+  assert.deepEqual(
+    spans.map(({ name, attrs, status }) => [name, attrs.error, status]),
+    [['approval.review', error, 'error']],
+  );
+});
+
+test('a reviewer that fails to close logs the full redacted error', async () => {
+  const events: Parameters<Logger>[0][] = [];
+  const secret = 'reviewer-close-secret';
+  const agent: AgentConnector = {
+    id: 'chat',
+    kind: 'chat',
+    loop: 'external',
+    reviewerModel: () => 'small',
+    run: () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: async () => {
+          throw new Error('Reviewer stream broke');
+        },
+        return: async () => {
+          throw new Error('Reviewer did not stop', {
+            cause: new Error(`process kept ${secret}`),
+          });
+        },
+      }),
+    }),
+  };
+  let resolveLogged: () => void;
+  const logged = new Promise<void>((resolve) => (resolveLogged = resolve));
+  await reviewApproval(input, {
+    agent,
+    config: {},
+    getAgent: () => undefined,
+    locale: 'en',
+    log: (entry) => {
+      events.push(entry);
+      if (entry.event === 'approval.review_close_failed') resolveLogged();
+    },
+    redact: (text) => text.replaceAll(secret, '[redacted]'),
+    sandbox: { workdir: '/tmp', writable: [], denyRead: [] },
+    signal: new AbortController().signal,
+    trace: { record() {} },
+  });
+  await logged;
+  const failure = events.find(
+    ({ event }) => event === 'approval.review_close_failed',
+  );
+  assert.equal(failure?.level, 'warn');
+  assert.equal(failure.chatId, 'room');
+  assert.match(failure.error ?? '', /^Error: Reviewer did not stop\n\s+at /u);
+  assert.match(
+    failure.error ?? '',
+    /Caused by: Error: process kept \[redacted\]/u,
+  );
+  assert.ok(!JSON.stringify(events).includes(secret));
 });

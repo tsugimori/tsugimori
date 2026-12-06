@@ -379,7 +379,9 @@ export class Removal {
         return m.finished(target, backup!, completed);
       } catch (error) {
         if (!backup && error instanceof SetupError) throw error;
-        throw new SetupError(m.failed(step, backup, completed));
+        throw new SetupError(m.failed(step, backup, completed), {
+          cause: error,
+        });
       } finally {
         clearInterval(heartbeat);
         store.releaseRemoval(key, lease);

@@ -534,18 +534,22 @@ function applyWorkspaceEdit(
           commitSha: recordWorkspaceEdit(root, requester, args.summary, paths),
         };
       } catch (error) {
-        let rollbackFailed = false;
+        const rollbackErrors: unknown[] = [];
         for (const { target, file } of staged.toReversed()) {
           try {
             within(target.parent, false, () => file.rollback(), false);
-          } catch {
-            rollbackFailed = true;
+          } catch (rollbackError) {
+            rollbackErrors.push(rollbackError);
           }
         }
-        if (rollbackFailed) {
+        if (rollbackErrors.length) {
           // Leave backups available when a directory or target was moved externally.
           staged.length = 0;
-          throw new Error('Could not restore all workspace edit files');
+          throw new AggregateError(
+            rollbackErrors,
+            'Could not restore all workspace edit files',
+            { cause: error },
+          );
         }
         throw error;
       } finally {
@@ -711,8 +715,11 @@ export function workspaceEditTool(
           } catch (error) {
             if (error instanceof StaleWorkspaceEdit)
               return { stale: error.path };
-            // Git and filesystem errors can include file contents or private paths.
-            throw new ToolFailure('The workspace edit could not be completed');
+            // Git and filesystem errors can include file contents or private paths,
+            // so only the task record gets the cause.
+            throw new ToolFailure('The workspace edit could not be completed', {
+              cause: error,
+            });
           }
         }),
       );

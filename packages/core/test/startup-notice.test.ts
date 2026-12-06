@@ -189,7 +189,12 @@ async function fixture(
       );
     },
     sent,
-    async start({ boot = false, outdated = false } = {}) {
+    async start({
+      boot = false,
+      outdated = false,
+      resume = true,
+      startupHoldMs = undefined as number | undefined,
+    } = {}) {
       const gatewayPort = new Channel();
       const launcherPort = new Channel();
       launcherPort.peer = gatewayPort;
@@ -202,7 +207,7 @@ async function fixture(
           { sha, bootloaderOutdated: outdated },
           {
             bootCheck: async () => {
-              await ipc!.request('resume', undefined);
+              if (resume) await ipc!.request('resume', undefined);
               if (!boot) return {};
               const update = {
                 commitCount: 1,
@@ -228,7 +233,7 @@ async function fixture(
         workspace,
         registry,
         store,
-        updates: connection ? { connection } : undefined,
+        updates: connection ? { connection, startupHoldMs } : undefined,
         log: (entry) => {
           logs.push(entry);
           if (
@@ -349,6 +354,32 @@ test('falls back to a paired owner’s DM when Telegram definitively rejects del
   assert.deepEqual(f.outcomes(), ['sent']);
 });
 
+for (const locale of ['en', 'zh-TW'] as const) {
+  test(`releases a startup hold the launcher never ends and tells the owner in ${locale}`, async (t) => {
+    const f = await fixture(t, 'a'.repeat(40));
+    f.record(telegram, owner);
+    await f.configure({ locale });
+    await f.start({ resume: false, startupHoldMs: 30 });
+    await f.delivered;
+    assert.equal(
+      f.logs.filter(({ event }) => event === 'gateway.startup_hold_expired')
+        .length,
+      1,
+    );
+    // The launcher may have crashed before logging anything, so the notice
+    // must not name a launcher event.
+    const notice =
+      locale === 'en'
+        ? 'The gateway resumed on its own: the update launcher did not confirm startup within 1 minute. Messages and schedules run normally. Check the launcher log for the cause.'
+        : '閘道器已自行恢復運作：更新啟動器在 1 分鐘內沒有確認啟動完成。訊息與排程會照常處理。請查看啟動器日誌找出原因。';
+    while (!f.sent.some(({ text }) => text === notice))
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(f.sent.every(({ chatId }) => chatId === owner));
+    // A late resume from the launcher is harmless.
+    await f.ipc.request('resume', undefined);
+  });
+}
+
 test('uses the hello revision and embeds the owner approval in the startup notice', async (t) => {
   const sha = 'a'.repeat(40);
   const f = await fixture(t, sha, true);
@@ -458,6 +489,33 @@ test('localizes the approval prompt and rollback report in Traditional Chinese',
     f.outbound[1]?.text,
     '已退回 aaaaaaa：健康檢查沒通過：gateway 的版本與 bbbbbbb 不符。\nraw line\n  indented detail',
   );
+});
+
+test('a failure report closes the pending update card', async (t) => {
+  const sha = 'a'.repeat(40);
+  const next = 'b'.repeat(40);
+  const f = await fixture(t, sha);
+  f.record(telegram, owner);
+  await f.configure({ startup: false });
+  await f.start();
+  const pending = await f.ipc.request('propose', {
+    commitCount: 1,
+    commits: [{ sha: next, subject: 'fix: deploy' }],
+    from: sha,
+    to: next,
+    migrations: false,
+  });
+  assert.equal(pending.status, 'pending');
+  const { id } = pending;
+  await f.ipc.request('report', {
+    approvalId: id,
+    report: { kind: 'build_failed', step: 'check', detail: 'tests failed' },
+  });
+  assert.deepEqual(await f.ipc.request('approval', { id }), {
+    status: 'ended',
+  });
+  assert.equal(f.store.getApproval(id)?.status, 'expired');
+  assert.equal(f.outbound.at(-1)?.replyTo, 'sent-1');
 });
 
 test('includes text approval instructions and the bootloader installer when needed', async (t) => {

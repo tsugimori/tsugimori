@@ -9,7 +9,7 @@ import { HttpError, request, retryAfter, waitFor } from './wire.ts';
 export function teamsPersonalPresence(
   fetch: typeof globalThis.fetch,
   auth: ReturnType<typeof teamsPersonalSession>,
-  warn: (event: string) => void,
+  logError: (event: string, error: unknown) => void,
   wait: Wait = waitFor,
 ) {
   const id = randomUUID();
@@ -81,7 +81,7 @@ export function teamsPersonalPresence(
         failures = 0;
       } catch (error) {
         if (signal.aborted) return;
-        warn('teams_personal.presence_refresh_failed');
+        logError('teams_personal.presence_refresh_failed', error);
         if (
           error instanceof LoginRequired ||
           (error instanceof HttpError && [401, 403].includes(error.status))
@@ -107,8 +107,9 @@ export function teamsPersonalPresence(
     const controller = new AbortController();
     const signal = AbortSignal.any([connection, controller.signal]);
     const done = maintain(signal)
-      .catch(() => {
-        if (!signal.aborted) warn('teams_personal.presence_loop_failed');
+      .catch((error: unknown) => {
+        if (!signal.aborted)
+          logError('teams_personal.presence_loop_failed', error);
       })
       .finally(() => {
         running = undefined;
@@ -150,8 +151,8 @@ export function teamsPersonalPresence(
       if (!offlineRequested) {
         try {
           await offline(AbortSignal.timeout(1000));
-        } catch {
-          warn('teams_personal.presence_cleanup_failed');
+        } catch (error) {
+          logError('teams_personal.presence_cleanup_failed', error);
         }
       }
     },

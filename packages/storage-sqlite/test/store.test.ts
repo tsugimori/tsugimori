@@ -1016,3 +1016,21 @@ test('task sort cursors preserve ties and the unfinished partition', (t) => {
     );
   }
 });
+
+test('a failing admin listener is logged with its error and does not stop others', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (line: string) => lines.push(line));
+  const received: string[] = [];
+  store.subscribeAdmin(() => {
+    throw new Error('stream closed', { cause: new Error('EPIPE') });
+  });
+  store.subscribeAdmin((event) => received.push(event.kind));
+  store.setWorkspaceSettings({ adapterId: 'a', chatId: 'c' }, {});
+  assert.deepEqual(received, ['chat']);
+  const entry = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+  assert.equal(entry.event, 'admin.listener_failed');
+  assert.match(String(entry.error), /^Error: stream closed\n\s+at /);
+  assert.match(String(entry.error), /\nCaused by: Error: EPIPE/);
+});

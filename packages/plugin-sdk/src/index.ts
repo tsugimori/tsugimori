@@ -2,6 +2,7 @@ import type { MediaExtractor } from './web-media.ts';
 import type { BrowserSite, WebRoutesService } from './web-routes.ts';
 
 export { untilAborted } from './abort.ts';
+export { errorDetail } from './errors.ts';
 export type {
   BrowserSite,
   WebRoute,
@@ -650,7 +651,8 @@ export type ApprovalImage =
       /** Workspace-relative file holding the image. The approval record keeps this path, not the bytes. */
       path: string;
     }
-  | { failed: string };
+  /** `error` is the original failure; the gateway logs it in full. */
+  | { error?: unknown; failed: string };
 
 export interface ApprovalRequest {
   action: string;
@@ -1195,8 +1197,9 @@ export class AgentFailure extends Error {
     code: string,
     message: string,
     details: AgentFailureDetails = {},
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.code = code;
     this.details = details;
   }
@@ -1231,7 +1234,7 @@ export function agentConnectionFailure(error: unknown) {
     hasTransportCode(error) ||
     hasTransportCode(error.cause)
   )
-    return new AgentFailure('network', error.message);
+    return new AgentFailure('network', error.message, {}, { cause: error });
 }
 
 export type AgentEvent =
@@ -1382,6 +1385,11 @@ export type AgentInstanceConfig = PluginInstanceConfig & {
 export interface PluginFactoryContext {
   credential(name: string): string | undefined;
   fetch?: typeof globalThis.fetch;
+  /**
+   * Records an error the plugin handles without throwing. The gateway logs the
+   * full error, with its cause chain and stack, after removing secrets.
+   */
+  logError?(event: string, error: unknown): void;
   mediaHost?: MediaHost;
   webhookIngress?: WebhookIngress;
   workspace: string;
@@ -1423,6 +1431,8 @@ export interface PluginRuntimeContext {
 
 export interface PluginLifecycleContext extends PluginRuntimeContext {
   getService: WorkspaceServiceLookup;
+  /** Logs a handled error in full, with its cause chain and stack, after the gateway removes secrets. */
+  logError(event: string, error: unknown): void;
   warn(event: string, reason: string): void;
 }
 
@@ -1464,6 +1474,8 @@ export interface WorkspaceToolContext extends PluginRuntimeContext {
   hasService(name: string): boolean;
   /** Whether a principal is the configured owner of its platform. */
   isOwner(principal: PrincipalRef): boolean;
+  /** Logs a handled error in full, with its cause chain and stack, after the gateway removes secrets. */
+  logError(step: string, error: unknown): void;
   warn(step: string, reason: string): void;
   webAllowed: boolean;
 }

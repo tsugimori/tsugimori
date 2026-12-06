@@ -38,13 +38,24 @@ export class LineApiError extends Error {
   constructor(
     deliveryUnknown: boolean,
     status?: number,
-    retryAfterMs?: number,
-    invalidReplyToken = false,
+    {
+      cause,
+      detail,
+      invalidReplyToken = false,
+      retryAfterMs,
+    }: {
+      cause?: unknown;
+      /** The error body LINE returned, which names the rejected field. */
+      detail?: string;
+      invalidReplyToken?: boolean;
+      retryAfterMs?: number;
+    } = {},
   ) {
     super(
-      status === undefined
+      (status === undefined
         ? 'LINE API request failed'
-        : `LINE API returned HTTP ${status}`,
+        : `LINE API returned HTTP ${status}`) + (detail ? `: ${detail}` : ''),
+      cause === undefined ? undefined : { cause },
     );
     this.deliveryUnknown = deliveryUnknown;
     this.status = status;
@@ -110,9 +121,9 @@ export class LineApi {
         redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       },
-    ).catch(() => {
+    ).catch((error: unknown) => {
       signal.throwIfAborted();
-      throw new LineApiError(false);
+      throw new LineApiError(false, undefined, { cause: error });
     });
     if (response.status === 202 || !response.ok) {
       await response.body?.cancel();
@@ -238,9 +249,13 @@ export class LineApi {
             retryError instanceof LineApiError
               ? retryError.status
               : error.status,
-            retryError instanceof LineApiError
-              ? retryError.retryAfterMs
-              : undefined,
+            {
+              cause: retryError,
+              retryAfterMs:
+                retryError instanceof LineApiError
+                  ? retryError.retryAfterMs
+                  : undefined,
+            },
           );
         }
       }
@@ -269,8 +284,8 @@ export class LineApi {
         redirect: 'error',
         signal,
       });
-    } catch {
-      throw new LineApiError(!!body);
+    } catch (error) {
+      throw new LineApiError(!!body, undefined, { cause: error });
     }
     const accepted =
       response.ok ||
@@ -280,20 +295,27 @@ export class LineApi {
     if (accepted) {
       try {
         return await response.json();
-      } catch {
-        throw new LineApiError(!!body);
+      } catch (error) {
+        throw new LineApiError(!!body, undefined, { cause: error });
       }
     }
-    const error: unknown = await response.json().catch(() => undefined);
-    throw new LineApiError(
-      !!body && response.status >= 500,
-      response.status,
-      response.status === 429
-        ? retryAfterMs(response.headers.get('Retry-After'))
-        : undefined,
-      response.status === 400 &&
-        record(error)?.message === 'Invalid reply token',
-    );
+    const detail = (await response.text().catch(() => '')).trim(); // The status still explains the failure.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(detail);
+    } catch {
+      parsed = undefined;
+    }
+    throw new LineApiError(!!body && response.status >= 500, response.status, {
+      detail: detail || undefined,
+      invalidReplyToken:
+        response.status === 400 &&
+        record(parsed)?.message === 'Invalid reply token',
+      retryAfterMs:
+        response.status === 429
+          ? retryAfterMs(response.headers.get('Retry-After'))
+          : undefined,
+    });
   }
 }
 

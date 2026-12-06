@@ -684,3 +684,35 @@ test('task list follows cursors in each sort order', async (t) => {
     }
   }
 });
+
+test('a failed request passes its error to logError', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-web-'));
+  const failure = new Error('database is locked');
+  const logged: unknown[] = [];
+  const server = new AdminServer(
+    {
+      reader: {
+        ...createFixtureReader().reader,
+        chats: () => {
+          throw failure;
+        },
+      },
+      uiDirectory: directory,
+      logError: (error) => logged.push(error),
+    },
+    { listen: '127.0.0.1:0', allowLocalWithoutAccess: true },
+  );
+  const { port } = await server.start();
+  t.after(async () => {
+    await server.stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const status = await new Promise<number | undefined>((resolve, reject) =>
+    get(`http://127.0.0.1:${port}/api/chats`, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    }).on('error', reject),
+  );
+  assert.equal(status, 500);
+  assert.deepEqual(logged, [failure]);
+});

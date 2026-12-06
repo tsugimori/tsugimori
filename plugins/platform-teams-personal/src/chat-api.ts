@@ -205,6 +205,7 @@ export function chatApi(
         BigInt(Date.now()) * 1_000_000n + BigInt(randomInt(1_000_000)),
       );
       let id: string | undefined;
+      let sendError: unknown;
       try {
         id = confirmedId(
           await readJson(
@@ -231,6 +232,7 @@ export function chatApi(
         )
           throw new SendFailure({ deliveryUnknown: false, parts: [] }, error);
         // A timeout, response error or missing receipt can follow a committed write.
+        sendError = error;
       }
       if (id) return { messageId: id };
       try {
@@ -248,16 +250,17 @@ export function chatApi(
           if (!history.next) break;
           next = history.next;
         }
-      } catch {
-        throw unknownDelivery();
+      } catch (error) {
+        throw unknownDelivery([sendError, error]);
       }
       // Absence in a bounded history read does not establish that the write failed.
-      throw unknownDelivery();
+      throw unknownDelivery([sendError]);
     },
 
     async deleteOwn(chat: string, id: string, signal: AbortSignal) {
       const original = await ownMessage(chat, id, signal);
       if (object(original.properties)?.deletetime) return;
+      let deleteError: unknown;
       try {
         const response = await call(
           messageUrl(chat, id) + '?behavior=softDelete',
@@ -269,6 +272,7 @@ export function chatApi(
       } catch (error) {
         if (error instanceof HttpError && error.status === 429) throw error;
         // Reconcile an uncertain deletion by reading the target again.
+        deleteError = error;
       }
       try {
         const observed = await getMessage(chat, id, signal);
@@ -277,7 +281,9 @@ export function chatApi(
         if (error instanceof HttpError && error.status === 404) return;
         throw error;
       }
-      throw new Error('Teams deletion could not be verified');
+      throw new Error('Teams deletion could not be verified', {
+        cause: deleteError,
+      });
     },
 
     async editOwn(
@@ -306,6 +312,7 @@ export function chatApi(
           qtdMsgs: originalProperties.qtdMsgs,
         });
       const { displayName } = await auth.get();
+      let editError: unknown;
       try {
         const response = await call(messageUrl(chat, id), signal, 'PUT', {
           ...rendered,
@@ -322,9 +329,12 @@ export function chatApi(
         if (error instanceof HttpError && error.status === 429) throw error;
         signal.throwIfAborted();
         // Reconcile an uncertain edit by reading the target again.
+        editError = error;
       }
       if ((await getMessage(chat, id, signal)).content !== rendered.content)
-        throw new Error('Teams edit could not be verified');
+        throw new Error('Teams edit could not be verified', {
+          cause: editError,
+        });
     },
 
     async react(chat: string, id: string, emoji: string, signal: AbortSignal) {
@@ -352,9 +362,12 @@ export function chatApi(
   };
 }
 
-function unknownDelivery() {
+function unknownDelivery(errors: unknown[]) {
   return new SendFailure(
     { deliveryUnknown: true, parts: [] },
-    new Error('Teams could not verify message delivery'),
+    new AggregateError(
+      errors.filter((error) => error !== undefined),
+      'Teams could not verify message delivery',
+    ),
   );
 }

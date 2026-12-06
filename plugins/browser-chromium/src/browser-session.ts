@@ -45,14 +45,15 @@ async function loadBrowserRuntime(runtimeDir?: string) {
         throw new Error('Unexpected browser cache path');
       shellPath = join(browserCache(runtimeDir), path);
     }
-  } catch {
+  } catch (error) {
     throw new ToolFailure(
       'playwright-core could not be loaded. Reinstall the gateway app dependencies to use web.browse.',
+      { cause: error },
     );
   }
   if (!shellPath) throw new ToolFailure(chromiumUnavailable);
-  await access(shellPath, constants.X_OK).catch(() => {
-    throw new ToolFailure(chromiumUnavailable);
+  await access(shellPath, constants.X_OK).catch((error: unknown) => {
+    throw new ToolFailure(chromiumUnavailable, { cause: error });
   });
   return { ...playwright, shellPath };
 }

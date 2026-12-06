@@ -276,7 +276,7 @@ The gateway can retry a failed agent turn before any answer or media has been de
 
 Each task has at most three attempts. Stopping the task, deleting its source message, or rerunning it for an edit cancels pending retries.
 
-Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat; a failure notice for a provider error is sent only after the last attempt. The task page in the web console shows the failed attempts, redacted errors, and retry delays.
+Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat; a failure notice for a provider error is sent only after the last attempt. The task page in the web console shows the failed attempts, redacted errors, and retry delays. Each error shows a short summary, and **Full error** expands the redacted message, cause chain, and stack.
 
 ## Execution records
 
@@ -285,6 +285,8 @@ Open a task in the owner web console to inspect what happened:
 - Trigger decision, resolved model, session, new input, transcript, output, delivery receipts, and stage timings.
 - Token totals and the prompt cache hit ratio when the provider reports cached input. Task details show the final context size separately, along with token totals and prompt composition for each agent run. Tool and instruction hashes help identify changes across a resumed session.
 - Raw Telegram and LINE message payloads when available. Private commands omit their raw payload.
+
+A message that arrives while the gateway is stopping, or while its platform or its chat's agent route is being removed, starts no task. Its trigger decision is recorded as not triggered with the reason `stopping`, `platform-removing`, or `route-removing`.
 
 The context view loads referenced message and summary revisions and guideline files on demand. Git-tracked guidelines are read from their recorded commit. Modified or untracked guidelines in a Git workspace are saved by content hash. Guidelines in a workspace without Git have hash references only. Platform guidance is saved once by content hash, and each task record references it by that hash. A managed gateway includes its release commit in task context references.
 

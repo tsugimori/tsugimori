@@ -376,11 +376,9 @@ export async function captureApprovalImage(
     return { data, mime: 'image/jpeg', path };
   } catch (error) {
     task.throwIfAborted();
-    const reason = error instanceof Error ? error.message : String(error);
     return {
-      failed: deadline.aborted
-        ? 'capture-timeout'
-        : `capture-failed: ${reason}`.slice(0, 300),
+      error,
+      failed: deadline.aborted ? 'capture-timeout' : 'capture-failed',
     };
   } finally {
     await unmark();

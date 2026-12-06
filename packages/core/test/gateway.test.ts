@@ -278,6 +278,112 @@ test('a tool plugin startup failure appears in status and rechecks restore all i
   assert.deepEqual(offered, [[], [], tools, [], tools]);
 });
 
+for (const locale of ['en', 'zh-TW'] as const) {
+  test(`an agent startup failure shows its redacted cause in ${locale}`, async (t) => {
+    const secret = 'fixture-credential-value';
+    const { gateway, configure, logs, platform } = await fixture(
+      t,
+      async function* () {},
+      false,
+      {
+        locale,
+        credentials: { apiKey: secret },
+        plugins: [
+          {
+            name: 'broken',
+            agents: {
+              broken: () => {
+                throw new Error(`Sign-in rejected for ${secret}\nstack line`);
+              },
+            },
+          },
+        ],
+      },
+    );
+    await configure(true, {
+      agents: [{ id: 'test', kind: 'broken', model: 'first' }],
+    });
+    await gateway.activateLogin({ category: 'agent', id: 'test' });
+    const cause = 'Error: Sign-in rejected for [redacted]';
+    const detail =
+      locale === 'en'
+        ? `The plugin could not start. Check its configuration and try again. Cause: ${cause}`
+        : `插件無法啟動。請檢查插件設定後重試。原因：${cause}`;
+    const failures = logs.filter(
+      ({ event }) => event === 'plugin.start_failed',
+    );
+    assert.deepEqual(
+      failures.map(({ target }) => target),
+      ['agent/test'],
+    );
+    // The log keeps the full error: every message line and the stack.
+    assert.ok(
+      failures[0]?.error?.startsWith(`${cause}\nstack line\n    at `),
+      failures[0]?.error,
+    );
+    assert.equal(JSON.stringify(logs).includes(secret), false);
+    const [agent] = gateway.admin.agents(Date.now());
+    assert.equal(agent?.state, 'error');
+    assert.ok(agent?.failure?.startsWith(`${detail}\nstack line\n`));
+    await platform.emit(inbound('status', '/status'));
+    await gateway.idle();
+    const status = platform.sent.at(-1)?.text ?? '';
+    const unavailable = locale === 'en' ? 'unavailable' : '無法使用';
+    assert.ok(status.includes(`${unavailable} · ${cause}`), status);
+    assert.equal(status.includes(secret), false);
+
+    // Members can reach the failure text through /ask; the cause is owner-only.
+    const group = { chatKind: 'group' } as const;
+    await platform.emit(inbound('allow', '/allowlist add', group));
+    await gateway.idle();
+    const sent = platform.sent.length;
+    await platform.emit(
+      inbound('member-ask', '/ask hi', { ...group, userId: 'member' }),
+    );
+    await gateway.idle();
+    const replies = platform.sent.slice(sent).map(({ text }) => text ?? '');
+    assert.ok(
+      replies.some((text) =>
+        text.includes(
+          locale === 'en'
+            ? 'Check its configuration and try again.'
+            : '請檢查插件設定後重試。',
+        ),
+      ),
+      replies.join('\n'),
+    );
+    assert.equal(
+      replies.some((text) => text.includes('Sign-in rejected')),
+      false,
+      replies.join('\n'),
+    );
+  });
+}
+
+test('a platform that fails to stop is reported as a stop failure', async (t) => {
+  const f = await fixture(t, async function* () {});
+  f.platform.platform.stop = async () => {
+    throw new Error('socket hang up');
+  };
+  await f.configure(true, { platform: false });
+  await until(t, () =>
+    f.logs.some(({ event }) => event === 'plugin.stop_failed'),
+  );
+  const failures = f.logs.filter(({ event }) =>
+    /^plugin\.(start|stop)_failed$/.test(event),
+  );
+  assert.deepEqual(
+    failures.map(({ event, target }) => ({ event, target })),
+    [
+      {
+        event: 'plugin.stop_failed',
+        target: `platform/${f.platform.platform.id}`,
+      },
+    ],
+  );
+  assert.match(failures[0]?.error ?? '', /^Error: socket hang up\n {4}at /u);
+});
+
 test(
   'gateway hooks receive current options in order and shutdown waits with a deadline',
   { timeout: 5_000 },
@@ -5104,7 +5210,20 @@ for (const scenario of ['escalate', 'malformed', 'error', 'timeout'] as const) {
       assert.equal(events.length, 1);
       assert.equal(events[0]?.model, 'review-override');
       assert.equal(events[0]?.verdict, 'escalate');
-      assert.equal(JSON.stringify(events).includes(unknownSecret), false);
+      // A failed review logs the full error after redaction, stack included.
+      if (scenario !== 'error' && scenario !== 'timeout')
+        assert.equal(events[0]?.error, undefined);
+      else
+        assert.match(
+          events[0]?.error ?? '',
+          scenario === 'error'
+            ? /^Error: private value from the triggering message\n {4}at /u
+            : /^TimeoutError: The operation was aborted due to timeout\n {4}at /u,
+        );
+      // A reviewer error is recorded in full (configured secrets are still
+      // redacted); the model's own reply never reaches the log.
+      if (scenario !== 'error')
+        assert.equal(JSON.stringify(events).includes(unknownSecret), false);
     },
   );
 }
@@ -9488,6 +9607,72 @@ test(
   },
 );
 
+test('an undeliverable task failure notice logs its redacted error', async (t) => {
+  const secret = 'fixture-credential-value';
+  const f = await fixture(
+    t,
+    async function* () {
+      yield* [];
+      throw new AgentFailure('refusal', 'Refused');
+    },
+    true,
+    { credentials: { apiKey: secret } },
+  );
+  f.platform.platform.send = async () => {
+    throw new SendFailure(
+      { deliveryUnknown: false, parts: [] },
+      new Error(`Chat blocked for ${secret}`),
+    );
+  };
+  await f.platform.emit(inbound('fails', 'Fail please'));
+  await f.gateway.idle();
+  const failure = f.logs.find(
+    ({ event }) => event === 'outbound.failure_notice_failed',
+  );
+  assert.ok(failure?.taskId);
+  assert.match(
+    failure.error ?? '',
+    /^Error: Platform send failed\n {4}at [^]*\nCaused by: Error: Chat blocked for \[redacted\]\n {4}at /u,
+  );
+  assert.equal(JSON.stringify(f.logs).includes(secret), false);
+});
+
+test('a failed summary update logs its redacted error', async (t) => {
+  const secret = 'fixture-credential-value';
+  const f = await fixture(
+    t,
+    async function* (request) {
+      yield {
+        type: 'text.final',
+        text: request.purpose === 'summary' ? 'Summary' : 'Done',
+      };
+    },
+    true,
+    {
+      credentials: { apiKey: secret },
+      context: { recentMessages: 2, summary: { minMessages: 2 } },
+    },
+  );
+  t.mock.method(f.store, 'saveSummary', () => {
+    throw new Error(`Database locked by ${secret}`);
+  });
+  const group = { chatKind: 'group' } as const;
+  for (const id of ['one', 'two', 'three', 'four'])
+    await f.platform.emit(inbound(id, `Message ${id}`, group));
+  await f.platform.emit(
+    inbound('trigger', 'Summarize', { ...group, mentionsBot: true }),
+  );
+  await f.gateway.idle();
+  await until(t, () =>
+    f.logs.some(({ event }) => event === 'summary.update_failed'),
+  );
+  const failure = f.logs.find(({ event }) => event === 'summary.update_failed');
+  assert.match(
+    failure?.error ?? '',
+    /^Error: Database locked by \[redacted\]\n {4}at /u,
+  );
+});
+
 test(
   'summary character caps preserve short excerpts and catch up at the saved cursor',
   { timeout: 5_000 },
@@ -12030,7 +12215,7 @@ test('task detail sums usage across runs beyond the trace display limit', async 
   ]);
 });
 
-test('failed agent run records the same short redacted error as the task outcome', async (t) => {
+test('failed agent run records the full redacted error in the trace and a short task outcome', async (t) => {
   const f = await fixture(t, async function* () {
     yield { type: 'sessionId', sessionId: 'private-session' };
     yield { type: 'model', model: 'resolved-model' };
@@ -12065,22 +12250,24 @@ test('failed agent run records the same short redacted error as the task outcome
   assert.equal(detail.cacheWriteTokens, undefined);
   assert.equal(detail.contextTokens, undefined);
   assert.equal(run.attrs.outputChars, 0);
-  const error = run.attrs.error;
+  // The trace keeps the full redacted error; the outcome message is its short first line.
+  const full = run.attrs.error;
+  assert.ok(typeof full === 'string');
+  assert.match(
+    full,
+    /^Error: provider failed \[redacted session\] secret=\[redacted\] x{320}\nsecond line\n {4}at /u,
+  );
+  assert.doesNotMatch(full, /fixture-secret|private-session/);
+  const outcome = f.store.getTaskExecution(task.id)?.outcome.error;
+  const error = outcome?.message;
   assert.ok(typeof error === 'string');
   assert.equal(error.length, 300);
-  assert.match(
-    error,
-    /provider failed \[redacted session\] secret=\[redacted\]/,
-  );
-  assert.doesNotMatch(error, /fixture-secret|private-session|second line/);
-  assert.equal(
-    f.store.getTaskExecution(task.id)?.outcome.error?.message,
-    error,
-  );
-  assert.equal(
-    f.trace.recent.find(({ name }) => name === 'task.failed')?.attrs.error,
-    error,
-  );
+  assert.ok(full.startsWith(error));
+  assert.doesNotMatch(error, /second line/);
+  assert.equal(outcome?.detail, full);
+  const failed = f.trace.recent.find(({ name }) => name === 'task.failed');
+  assert.equal(failed?.attrs.error, error);
+  assert.equal(failed?.attrs.detail, full);
 });
 
 test('an overload retries in the same session with progress and earlier supplements', async (t) => {
@@ -12150,11 +12337,16 @@ test('an overload retries in the same session with progress and earlier suppleme
     delayMs: 5,
     message: 'Error: Busy [redacted session] secret=[redacted]',
   };
+  const retries = record?.events
+    .filter(({ kind }) => kind === 'retry')
+    .map(({ data }) => data as typeof retry & { detail?: string });
   assert.deepEqual(
-    record?.events
-      .filter(({ kind }) => kind === 'retry')
-      .map(({ data }) => data),
-    [retry],
+    retries?.map((data) => ({ ...data, detail: undefined })),
+    [{ ...retry, detail: undefined }],
+  );
+  assert.match(
+    retries?.[0]?.detail ?? '',
+    /^Error: Busy \[redacted session\] secret=\[redacted\] \[code overloaded\]\n {4}at /u,
   );
   assert.equal(record?.task.agentRuns?.length, 2);
   assert.ok(
@@ -12405,12 +12597,19 @@ test('a refusal discards the final reply, cleans up progress, and resets the mai
   assert.equal(record?.task.status, 'failed');
   assert.equal(record?.outcome?.kind, 'failed');
   assert.equal(record?.output, null);
-  assert.deepEqual(record?.events.find(({ kind }) => kind === 'error')?.data, {
+  const refusal = record?.events.find(({ kind }) => kind === 'error')?.data as
+    { detail?: string } | undefined;
+  const { detail: refusalDetail, ...refusalData } = refusal ?? {};
+  assert.deepEqual(refusalData, {
     ...details,
     code: 'refusal',
     message: 'Error: Claude refused the request',
     stage: 'agent',
   });
+  assert.match(
+    refusalDetail ?? '',
+    /^Error: Claude refused the request \[code refusal\]\n {4}at /u,
+  );
   assert.deepEqual(
     f.trace.recent.find(({ name }) => name === 'session.reset')?.attrs,
     {
@@ -12460,13 +12659,21 @@ test('assistant API errors record redacted details and drop the main session', a
     .find(({ sourceMessageId }) => sourceMessageId === 'invalid')!;
   const record = await gateway.admin.task(task.id);
   assert.equal(record?.task.status, 'failed');
-  assert.deepEqual(record?.events.find(({ kind }) => kind === 'error')?.data, {
+  const invalid = record?.events.find(({ kind }) => kind === 'error')?.data as
+    { detail?: string } | undefined;
+  const { detail: invalidDetail, ...invalidData } = invalid ?? {};
+  assert.deepEqual(invalidData, {
     code: 'invalid_request',
     message:
       'Error: API Error: Invalid request. Rejected [redacted session] with secret=[redacted]',
     requestId: 'req_invalid',
     stage: 'agent',
   });
+  // The full error keeps the original line break and the stack.
+  assert.match(
+    invalidDetail ?? '',
+    /^Error: API Error: Invalid request\.\nRejected \[redacted session\] with secret=\[redacted\] \[code invalid_request\]\n {4}at /u,
+  );
   assert.equal(store.getSession(chat, 'test'), undefined);
 });
 
@@ -13277,29 +13484,25 @@ test(
         text.startsWith('Setup could not complete.'),
       ),
     );
-    const { errorDetail, ...logged } = f.logs.find(
-      ({ event }) => event === 'setup.failed',
-    )!;
-    assert.deepEqual(logged, {
+    const { error, ...entry } =
+      f.logs.find(({ event }) => event === 'setup.failed') ?? {};
+    assert.deepEqual(entry, {
       level: 'error',
       event: 'setup.failed',
       adapterId,
       category: 'agent',
       kind: 'broken',
       step: 'check',
-      error: 'Error: Connector broke with [redacted]',
     });
-    // The full detail keeps the stack, still redacted.
     assert.match(
-      String(errorDetail),
-      /^Error: Connector broke with \[redacted\]\n\s+at /,
+      error ?? '',
+      /^Error: Connector broke with \[redacted\]\n\s+at /u,
     );
-    assert.ok(!String(errorDetail).includes('sk-fixture-secret'));
+    assert.equal(error?.includes('sk-fixture-secret'), false);
     const span = f.trace.recent.find(
       ({ name, status }) => name === 'setup.step' && status === 'error',
     );
-    assert.equal(span?.attrs.error, 'Error: Connector broke with [redacted]');
-    assert.equal(span?.attrs.errorDetail, errorDetail);
+    assert.equal(span?.attrs.error, error);
   },
 );
 
@@ -14221,15 +14424,17 @@ test('batch tools bound parallel work, trace item causes, and flag deliveries th
   // Preparation runs one item ahead of delivery, not all items at once.
   assert.equal(results.filePeak, 1);
   const [task] = f.store.listChatTasks(chat);
-  const failures = f.store
+  const spans = f.store
     .taskTrace(task!.id)
-    .filter(({ name }) => name === 'tool.item_failed')
-    .map(({ attrs, status }) => ({
-      status,
-      tool: attrs.tool,
-      item: attrs.item,
-      error: attrs.error,
-    }));
+    .filter(({ name }) => name === 'tool.item_failed');
+  // The trace keeps the full error with its stack; its first line names the cause.
+  for (const { attrs } of spans) assert.match(String(attrs.error), /\n\s+at /u);
+  const failures = spans.map(({ attrs, status }) => ({
+    status,
+    tool: attrs.tool,
+    item: attrs.item,
+    error: String(attrs.error).split('\n')[0],
+  }));
   assert.deepEqual(failures, [
     {
       status: 'error',
@@ -15506,11 +15711,14 @@ test(
     const message = failed()?.error;
     assert.ok(message);
     assert.ok(message.includes(errorMessage));
-    assert.ok(message.length <= 300);
+    // The full error keeps its stack; prompts, images and paths outside stack frames are removed.
+    assert.match(message, /\n {4}at /u);
+    const [heading = '', ...frames] = message.split('\n');
     assert.doesNotMatch(
-      message,
-      /fake-token|internal image|internal sticker|data:image|base64|Describe the first|private continuation|\r|\n/,
+      [heading, ...frames.filter((line) => !/^\s+at /u.test(line))].join('\n'),
+      /fake-token|internal image|internal sticker|data:image|base64|Describe the first|private continuation|\r/,
     );
+    assert.doesNotMatch(message, /fake-token|internal image|data:image/);
     const span = f.trace.recent.find(({ name }) => name === 'sticker.index');
     assert.equal(span?.status, 'error');
     assert.equal(span?.attrs.error, message);

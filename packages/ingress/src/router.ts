@@ -216,22 +216,29 @@ export class Route {
 export class OriginRouter {
   readonly routes = new Map<string, Route>();
   readonly #sockets = new Set<Duplex>();
+  readonly #logError?: (event: string, error: unknown) => void;
   readonly #server = createServer((req, res) => {
-    void this.#handle(req, res).catch(() => {
+    void this.#handle(req, res).catch((error: unknown) => {
+      this.#logError?.('ingress.proxy_failed', error);
       if (res.headersSent) res.destroy();
       else res.writeHead(502).end();
     });
   });
 
-  constructor() {
+  /** `logError` records a request that could not be forwarded to its origin. */
+  constructor(logError?: (event: string, error: unknown) => void) {
+    this.#logError = logError;
     this.#server.on('connection', (socket) => {
       this.#sockets.add(socket);
       socket.once('close', () => this.#sockets.delete(socket));
     });
     this.#server.on('upgrade', (req, socket, head) => {
       socket.on('error', () => socket.destroy());
-      void this.#handle(req, undefined, socket, head).catch(() =>
-        socket.destroy(),
+      void this.#handle(req, undefined, socket, head).catch(
+        (error: unknown) => {
+          this.#logError?.('ingress.proxy_failed', error);
+          socket.destroy();
+        },
       );
     });
   }
@@ -306,7 +313,9 @@ export class OriginRouter {
       headers: forwarded,
       signal: route.closed,
     });
-    upstream.on('error', () => {
+    upstream.on('error', (error) => {
+      if (!route.closed.aborted)
+        this.#logError?.('ingress.upstream_failed', error);
       if (res && !res.headersSent) res.writeHead(502).end();
       else if (res) res.destroy();
       else socket?.destroy();

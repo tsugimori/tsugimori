@@ -100,3 +100,42 @@ export async function activate(app: string, slot: Slot) {
 export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
+
+/**
+ * Describes an error in full for the launcher log: the stack (or name and
+ * message), every `cause`, and the members of an `AggregateError`. The
+ * launcher has no dependencies, so this is a small copy of the SDK's
+ * `errorDetail`; its errors come from git, builds, and IPC and carry no
+ * secrets to redact.
+ */
+export function errorDetail(error: unknown): string {
+  const seen = new Set<unknown>();
+  const lines: string[] = [];
+  const describe = (value: unknown, prefix: string, depth: number) => {
+    if (seen.has(value) || depth > 8) {
+      lines.push(prefix + '[more causes omitted]');
+      return;
+    }
+    seen.add(value);
+    if (!(value instanceof Error)) {
+      lines.push(prefix + String(value));
+      return;
+    }
+    const heading = `${value.name}: ${value.message}`;
+    const stack = value.stack ?? '';
+    lines.push(
+      prefix +
+        (stack.startsWith(heading)
+          ? stack
+          : [heading, ...stack.split('\n').slice(1)].join('\n')),
+    );
+    if (value instanceof AggregateError)
+      value.errors.forEach((item: unknown, index) =>
+        describe(item, `[${index}] `, depth + 1),
+      );
+    if (value.cause !== undefined)
+      describe(value.cause, 'Caused by: ', depth + 1);
+  };
+  describe(error, '', 0);
+  return lines.join('\n').trimEnd();
+}

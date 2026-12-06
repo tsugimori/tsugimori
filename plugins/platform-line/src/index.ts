@@ -227,12 +227,12 @@ export class LineAdapter implements PlatformAdapter {
       void webhook(request, response, this.#options.secret, (events) => {
         try {
           this.#receive(events, ctx, signal);
-        } catch {
-          ctx.logError?.('line.webhook_failed');
+        } catch (error) {
+          ctx.logError?.('line.webhook_failed', error);
         }
-      }).catch(() => {
+      }).catch((error: unknown) => {
         if (signal.aborted || response.destroyed) return;
-        ctx.logError?.('line.webhook_failed');
+        ctx.logError?.('line.webhook_failed', error);
         if (!response.headersSent) response.writeHead(500).end();
         else response.destroy();
       });
@@ -345,8 +345,9 @@ export class LineAdapter implements PlatformAdapter {
         const postback = mapPostback(event, ctx);
         if (postback)
           void this.#receivePostback(postback, receivedAt, ctx, signal).catch(
-            () => {
-              if (!signal.aborted) ctx.logError?.('line.event_emit_failed');
+            (error: unknown) => {
+              if (!signal.aborted)
+                ctx.logError?.('line.event_emit_failed', error);
             },
           );
         continue;
@@ -368,9 +369,11 @@ export class LineAdapter implements PlatformAdapter {
       inbound.repliesToBot =
         replyTo !== undefined &&
         this.#sent.get(messageKey(chatId, replyTo)) === true;
-      void this.#emit(ctx, inbound, profilePath, signal).catch(() => {
-        if (!signal.aborted) ctx.logError?.('line.event_emit_failed');
-      });
+      void this.#emit(ctx, inbound, profilePath, signal).catch(
+        (error: unknown) => {
+          if (!signal.aborted) ctx.logError?.('line.event_emit_failed', error);
+        },
+      );
     }
   }
 
@@ -976,7 +979,11 @@ export class LineAdapter implements PlatformAdapter {
         chatId,
         AbortSignal.any([signal, listener.signal, AbortSignal.timeout(5000)]),
       )
-      .catch(() => undefined); // Loading indicators are best effort.
+      .catch((error: unknown) => {
+        // Loading indicators are best effort; record why one failed.
+        if (!signal.aborted && !listener.signal.aborted)
+          listener.logError?.('line.typing_failed', error);
+      });
   }
 }
 

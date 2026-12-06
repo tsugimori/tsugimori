@@ -31,6 +31,7 @@ const timing = {
   idlePoll: 25,
   health: 800,
   healthPoll: 20,
+  resumeRetry: 20,
 };
 
 interface Event {
@@ -431,7 +432,7 @@ test('an on-request check reports a fetch error as raw detail', async (t) => {
 });
 
 test(
-  'build failure ends the approval and replies with the step and tail',
+  'build failure reports the step and tail with the approval id',
   { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
@@ -446,7 +447,6 @@ test(
       step: 'build',
       detail: 'expected build log tail',
     });
-    assert.ok((await f.events()).some(({ event }) => event === 'end'));
     await assert.rejects(readFile(join(f.app, 'failed', to)), {
       code: 'ENOENT',
     });
@@ -455,11 +455,70 @@ test(
   },
 );
 
+function launcherLogs(t: TestContext) {
+  const lines: Record<string, unknown>[] = [];
+  t.mock.method(console, 'log', (line: string) => {
+    lines.push(JSON.parse(line) as Record<string, unknown>);
+  });
+  return lines;
+}
+
+test('resume retries with backoff and logs each failure until the gateway acknowledges', async (t) => {
+  const f = await fixture(t);
+  const logs = launcherLogs(t);
+  await f.flag('skip-boot');
+  await f.flag('resume-fail', '2');
+  await f.switching('switching');
+  const launcher = f.launch();
+  await f.until(
+    (events) => events.filter(({ event }) => event === 'resume').length === 3,
+  );
+  await f.until(() => logs.some(({ event }) => event === 'update.resumed'));
+  assert.deepEqual(
+    logs
+      .filter(({ event }) => String(event).startsWith('update.resume'))
+      .map(({ event, attempt, gaveUp }) => [event, attempt, gaveUp]),
+    [
+      ['update.resume_failed', 1, false],
+      ['update.resume_failed', 2, false],
+      ['update.resumed', 3, undefined],
+    ],
+  );
+  assert.equal(await launcher.stop(), 0);
+});
+
+test('resume gives up after bounded attempts and logs the last failure', async (t) => {
+  const f = await fixture(t);
+  const logs = launcherLogs(t);
+  await f.flag('skip-boot');
+  await f.flag('resume-fail', '100');
+  await f.switching('switching');
+  const launcher = f.launch();
+  await f.until(() =>
+    logs.some(
+      ({ event, gaveUp }) => event === 'update.resume_failed' && gaveUp,
+    ),
+  );
+  const failures = logs.filter(({ event }) => event === 'update.resume_failed');
+  assert.equal(failures.length, 6);
+  // The log keeps the full error with its stack, not only the message.
+  assert.match(
+    String(failures.at(-1)?.reason),
+    /^Error: gateway is still starting\n\s+at /,
+  );
+  assert.equal(
+    (await f.events()).filter(({ event }) => event === 'resume').length,
+    6,
+  );
+  assert.equal(await launcher.stop(), 0);
+});
+
 test(
   'a backup failure clears the handoff and reports after restarting the gateway',
   { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
+    const logs = launcherLogs(t);
     await f.flag('approve');
     await f.flag('backup-error');
     const launcher = f.launch();
@@ -472,6 +531,9 @@ test(
     assert.equal(result.body?.approvalId, 'card');
     assert.equal(result.body?.report?.kind, 'deploy_failed');
     assert.equal(result.body.report.step, 'backup');
+    const logged = logs.find(({ event }) => event === 'update.deploy_failed');
+    assert.equal(logged?.step, 'backup');
+    assert.match(String(logged?.reason), /\n\s+at /);
     assert.equal(await readlink(f.current), 'slots/a');
     assert.equal(
       (await f.events()).filter(({ event }) => event === 'hello').length,

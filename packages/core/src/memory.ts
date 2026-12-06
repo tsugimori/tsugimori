@@ -26,6 +26,7 @@ import { join } from 'node:path';
 
 import type { Logger } from './hooks.ts';
 
+import { describeError } from './errors.ts';
 import { recordWorkspace } from './workspace-files.ts';
 
 type Source = {
@@ -188,6 +189,8 @@ interface Dependencies {
   invalidate(chat: ChatRef): void;
   isOwner(principal: PrincipalRef): boolean;
   log: Logger;
+  /** Removes configured secrets from logged errors. */
+  redact(text: string): string;
   store: Store;
   workspace: string;
 }
@@ -247,9 +250,22 @@ export class Memory {
     chat?: ChatRef,
     people: readonly string[] = [],
   ): Promise<ContextBlock[]> {
+    // An unreadable memory file leaves its notes out of the turn instead of failing it.
+    const skipped =
+      <T>(scope: string, fallback: T) =>
+      (error: unknown) => {
+        this.#deps.log({
+          level: 'warn',
+          event: 'memory.context_read_failed',
+          scope,
+          ...(chat && { adapterId: chat.adapterId, chatId: chat.chatId }),
+          error: describeError(error, this.#deps.redact),
+        });
+        return fallback;
+      };
     const [global, workdir] = await Promise.all([
-      this.globalNotes().catch(() => []),
-      chat && this.#chatDirectory(chat).catch(() => undefined),
+      this.globalNotes().catch(skipped('global', [])),
+      chat && this.#chatDirectory(chat).catch(skipped('chat', undefined)),
     ]);
     const blocks: ContextBlock[] = global.length
       ? [
@@ -268,7 +284,7 @@ export class Memory {
         const entries = await this.#entries(
           workdir,
           userId === undefined ? undefined : personFile(userId),
-        ).catch(() => undefined);
+        ).catch(skipped(userId === undefined ? 'chat' : 'person', undefined));
         const content = bullets(entries ?? []);
         if (
           Buffer.byteLength(content) >

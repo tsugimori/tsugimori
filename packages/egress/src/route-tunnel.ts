@@ -4,6 +4,7 @@ import type { WebRoute } from '@tsugimori/plugin-sdk';
 import type { ChildProcess } from 'node:child_process';
 
 import {
+  errorDetail,
   parseWebhookListen,
   ToolFailure,
   untilAborted,
@@ -27,8 +28,8 @@ const maxOutputBytes = 4_096;
 export class RouteUnavailable extends ToolFailure {
   readonly route: string;
 
-  constructor(route: string) {
-    super(`Browser route "${route}" is unavailable`);
+  constructor(route: string, options?: ErrorOptions) {
+    super(`Browser route "${route}" is unavailable`, options);
     this.route = route;
   }
 }
@@ -39,8 +40,9 @@ type StopReason =
 type Logger = (entry: {
   bytes?: number;
   code?: number | null;
+  error?: string;
   event: string;
-  level: 'info';
+  level: 'error' | 'info';
   reason?: StopReason | 'connection';
   route: string;
   site?: string;
@@ -51,6 +53,8 @@ interface TunnelRun {
   child?: ChildProcess;
   controller: AbortController;
   done: PromiseWithResolvers<void>;
+  /** Why the start failed, such as a spawn or startup timeout error. */
+  error?: unknown;
   killTimer?: NodeJS.Timeout;
   output: Buffer;
   ready: Promise<void>;
@@ -141,9 +145,9 @@ class RouteTunnel implements WebRoute {
       });
       opened = true;
       return socket;
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
-      throw new RouteUnavailable(this.name);
+      throw new RouteUnavailable(this.name, { cause: error });
     } finally {
       if (!opened) this.#release();
     }
@@ -175,8 +179,9 @@ class RouteTunnel implements WebRoute {
     };
     this.#run = run;
     void ready.promise.catch(() => {});
-    void this.#launch(run).then(ready.resolve, () => {
+    void this.#launch(run).then(ready.resolve, (error: unknown) => {
       if (!run.reason) {
+        run.error ??= error;
         this.#failures.push(Date.now());
         void this.stop('start_failed');
       }
@@ -213,8 +218,10 @@ class RouteTunnel implements WebRoute {
     };
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);
-    child.on('error', () => {
-      if (!child.pid) this.#finish(run, null);
+    child.on('error', (error) => {
+      if (child.pid) return;
+      run.error ??= error;
+      this.#finish(run, null);
     });
     child.once('exit', (code) => this.#finish(run, code));
     while (!(await acceptsConnections(this.#endpoint, signal)))
@@ -245,13 +252,15 @@ class RouteTunnel implements WebRoute {
     run.releaseEndpoint?.();
     run.done.resolve();
     // Command output can repeat argv or credentials. Log the captured size only.
+    // Spawn and timeout errors name the executable but not its arguments.
     this.#log({
-      level: 'info',
+      level: run.error === undefined ? 'info' : 'error',
       event: 'browser.route_stopped',
       route: this.name,
       reason,
       code,
       bytes: run.output.length,
+      ...(run.error !== undefined && { error: errorDetail(run.error) }),
     });
   }
 

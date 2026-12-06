@@ -6,12 +6,14 @@ import type {
   ContextBlock,
   SandboxSpec,
 } from '@tsugimori/plugin-sdk';
+import type { Tracer } from '@tsugimori/trace';
 
 import { untilAborted } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
 import { approvalMessages } from './approval-messages.ts';
+import { describeError } from './errors.ts';
 
 export interface ApprovalReview {
   reason: string;
@@ -79,7 +81,11 @@ export function parseApprovalReview(text: string): ApprovalReview | undefined {
     return { verdict: value.verdict, reason: value.reason };
 }
 
-async function reviewText(agent: AgentConnector, request: AgentRequest) {
+async function reviewText(
+  agent: AgentConnector,
+  request: AgentRequest,
+  onCloseFailed: (error: unknown) => void,
+) {
   const events = agent
     .run(request, {
       requestApproval: async () => false,
@@ -103,7 +109,7 @@ async function reviewText(agent: AgentConnector, request: AgentRequest) {
   } finally {
     void Promise.resolve()
       .then(() => events.return?.())
-      .catch(() => {});
+      .catch(onCloseFailed);
   }
 }
 
@@ -118,6 +124,7 @@ export async function reviewApproval(
     redact,
     sandbox,
     signal: parentSignal,
+    trace,
   }: {
     agent: AgentConnector;
     config: ApprovalReviewConfig;
@@ -127,6 +134,7 @@ export async function reviewApproval(
     redact(text: string): string;
     sandbox: SandboxSpec;
     signal: AbortSignal;
+    trace: Pick<Tracer, 'record'>;
   },
 ): Promise<ApprovalReview> {
   const started = performance.now();
@@ -135,6 +143,7 @@ export async function reviewApproval(
   const messages = approvalMessages(locale).review;
   let model = config.model;
   let auditReason: string | undefined;
+  let failure: string | undefined;
   const review = await (async (): Promise<ApprovalReview> => {
     const escalate = (reason: string): ApprovalReview => ({
       verdict: 'escalate',
@@ -148,17 +157,27 @@ export async function reviewApproval(
       );
       if (!model) return escalate(messages.unavailable);
       signal.throwIfAborted();
-      const text = await reviewText(reviewer, {
-        context: approvalReviewPrompt(input, locale),
-        ephemeral: true,
-        model,
-        purpose: 'approval-review',
-        sandbox: { ...sandbox, writable: [] },
-        signal,
-        tools: [],
-        toolsDisabled: true,
-        workdir: sandbox.workdir,
-      });
+      const text = await reviewText(
+        reviewer,
+        {
+          context: approvalReviewPrompt(input, locale),
+          ephemeral: true,
+          model,
+          purpose: 'approval-review',
+          sandbox: { ...sandbox, writable: [] },
+          signal,
+          tools: [],
+          toolsDisabled: true,
+          workdir: sandbox.workdir,
+        },
+        (error) =>
+          log({
+            level: 'warn',
+            event: 'approval.review_close_failed',
+            ...input.chat,
+            error: describeError(error, redact),
+          }),
+      );
       signal.throwIfAborted();
       const result = parseApprovalReview(text);
       if (!result) return escalate(messages.invalid);
@@ -169,19 +188,21 @@ export async function reviewApproval(
           ? 'Reviewer approved the request.'
           : 'Reviewer escalated the request.';
       return { ...result, reason };
-    } catch {
+    } catch (error) {
+      failure = describeError(error, redact);
       return escalate(deadline.aborted ? messages.timedOut : messages.failed);
     }
   })();
-  log({
-    level: 'info',
-    event: 'approval.review',
+  const durationMs = performance.now() - started;
+  const record = {
     kind: input.kind,
     ...input.chat,
     model: model ? redact(model) : null,
     verdict: review.verdict,
     reason: auditReason ?? review.reason,
-    durationMs: performance.now() - started,
-  });
+    ...(failure && { error: failure }),
+  };
+  log({ level: 'info', event: 'approval.review', ...record, durationMs });
+  trace.record('approval.review', record, durationMs, failure ? 'error' : 'ok');
   return review;
 }

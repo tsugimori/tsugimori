@@ -15,6 +15,7 @@ import { randomBytes } from 'node:crypto';
 import type { Command } from './chat-commands.ts';
 import type { Logger } from './hooks.ts';
 
+import { describeError } from './errors.ts';
 import { conversationId } from './outbound.ts';
 import { systemMessages } from './system-messages.ts';
 
@@ -32,6 +33,8 @@ interface Dependencies {
   locale(): Config['locale'];
   log: Logger;
   now?(): number;
+  /** Removes configured secrets from logged errors. */
+  redact(text: string): string;
   trace: Tracer;
 }
 
@@ -281,11 +284,12 @@ export class ChatChoices {
         },
         () => pending.choose(event),
       );
-    } catch {
+    } catch (error) {
       this.#deps.log({
         level: 'error',
         event: 'choice.action_failed',
         adapterId: adapter.id,
+        error: describeError(error, this.#deps.redact),
       });
       await pending.finish(m.failed, true);
     }
@@ -332,11 +336,12 @@ export class ChatChoices {
         { adapterId: adapter.id, chatId: conversationId({ chatId, threadId }) },
         () => adapter.respondToApproval?.({ chatId, messageId, ...feedback }),
       );
-    } catch {
+    } catch (error) {
       this.#deps.log({
         level: 'warn',
         event: 'choice.feedback_failed',
         adapterId: adapter.id,
+        error: describeError(error, this.#deps.redact),
       });
     }
   }
@@ -377,11 +382,12 @@ export class ChatChoices {
           }),
       );
       return { chatId, messageId, threadId };
-    } catch {
+    } catch (error) {
       this.#deps.log({
         level: 'warn',
         event: 'choice.update_failed',
         adapterId: adapter.id,
+        error: describeError(error, this.#deps.redact),
       });
     }
   }

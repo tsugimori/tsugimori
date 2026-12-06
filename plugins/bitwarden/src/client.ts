@@ -28,6 +28,8 @@ interface VaultLogin {
 }
 
 export interface VaultOptions {
+  /** Logs a handled failure in full; the gateway removes secrets. */
+  logError(step: string, error: unknown): void;
   runtimeDir: string;
   server?: string;
   version?: string;
@@ -266,7 +268,7 @@ export class Bitwarden {
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof ToolFailure) throw error;
-        throw new ToolFailure(failure);
+        throw new ToolFailure(failure, { cause: error });
       }
     });
   }
@@ -372,8 +374,9 @@ export class Bitwarden {
           'Bitwarden unavailable',
         );
         this.#lastSync = performance.now();
-      } catch {
+      } catch (error) {
         this.#lastSync = -Infinity;
+        options.logError('vault.sync_failed', error);
       }
       return password;
     });

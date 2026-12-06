@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { codexTurnFailure } from '../src/failure.ts';
 import { CodexAgent } from '../src/index.ts';
 import { mergeQuota } from '../src/quota.ts';
 import { codexChecks } from '../src/setup.ts';
@@ -1827,4 +1828,58 @@ test('Codex conforms to the agent contract', { timeout: 5000 }, async (t) => {
       previous = session.sessionId;
     }
   });
+});
+
+test(
+  'records why the Codex app-server exited and logs failed reconnects in full',
+  { timeout: 5_000 },
+  async (t) => {
+    const logged: [string, unknown][] = [];
+    const reconnected = Promise.withResolvers<void>();
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn: (_command, _args, options) =>
+          spawn(
+            process.execPath,
+            [
+              '--eval',
+              'process.stderr.write("panic: config is invalid\\n"); setTimeout(() => process.exit(3), 50)',
+            ],
+            options,
+          ),
+      },
+      'codex',
+      {
+        logError(event, error) {
+          logged.push([event, error]);
+          reconnected.resolve();
+        },
+      },
+    );
+    t.after(() => agent.stop());
+    await assert.rejects(agent.start(), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /exited \(3\)/);
+      assert.ok(error.cause instanceof Error);
+      assert.match(error.cause.message, /panic: config is invalid/);
+      return true;
+    });
+    await reconnected.promise;
+    const [event, error] = logged[0]!;
+    assert.equal(event, 'codex.connect_failed');
+    assert.ok(error instanceof Error);
+    assert.ok(error.cause instanceof Error);
+    assert.match(error.cause.message, /panic: config is invalid/);
+  },
+);
+
+test('keeps the raw Codex turn error as the failure cause', () => {
+  const error = {
+    message: 'stream disconnected before completion',
+    additionalDetails: 'upstream 502',
+  };
+  const failure = codexTurnFailure({ status: 'failed', error });
+  assert.equal(failure.message, 'Codex turn failed (unknown)');
+  assert.equal(failure.cause, error);
 });

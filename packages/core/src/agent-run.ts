@@ -31,7 +31,7 @@ import type { HookRunner, Logger } from './hooks.ts';
 import type { TaskRecorder } from './task-recorder.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
 
-import { describeStickerError, describeTaskError } from './errors.ts';
+import { describeError, describeStickerError } from './errors.ts';
 
 interface AgentRunDependencies {
   approvalPending?: AbortSignal;
@@ -292,6 +292,22 @@ export async function runAgent(
     };
     let final: string | undefined;
     let sessionId: string | undefined;
+    const errorDetail = (error: unknown) => {
+      if (recorder) return recorder.errorDetail(error);
+      const redactSecrets = toolDetails?.redactor();
+      const redact = (text: string) => {
+        for (const id of [
+          sessionId,
+          request.resumeSessionId,
+          request.forkSessionId,
+        ])
+          if (id) text = text.replaceAll(id, '[redacted session]');
+        return redactSecrets?.(text) ?? text;
+      };
+      return request.purpose === 'sticker-index'
+        ? describeStickerError(error, redact)
+        : describeError(error, redact);
+    };
     let iterator: AsyncIterator<AgentEvent> | undefined;
     let outcome: 'ok' | 'error' | 'aborted' | 'pending-approval' = 'ok';
     const firstTextAttrs: TraceSpan['attrs'] = { ...attrs };
@@ -539,24 +555,7 @@ export async function runAgent(
       if (signal.aborted || !approvalPending?.aborted) {
         outcome =
           signal.aborted || request.signal.aborted ? 'aborted' : 'error';
-        if (outcome === 'error' && recorder)
-          runAttrs.error = recorder.errorMessage(error);
-        else if (outcome === 'error') {
-          const redactSecrets = toolDetails?.redactor();
-          const redact = (text: string) => {
-            for (const id of [
-              sessionId,
-              request.resumeSessionId,
-              request.forkSessionId,
-            ])
-              if (id) text = text.replaceAll(id, '[redacted session]');
-            return redactSecrets?.(text) ?? text;
-          };
-          runAttrs.error =
-            request.purpose === 'sticker-index'
-              ? describeStickerError(error, redact)
-              : describeTaskError(error, redact);
-        }
+        if (outcome === 'error') runAttrs.error = errorDetail(error);
         throw error;
       }
     } finally {
@@ -582,12 +581,13 @@ export async function runAgent(
       if (!complete && iterator) {
         const closed = Promise.resolve()
           .then(() => iterator?.return?.())
-          .catch(() => {
+          .catch((error: unknown) => {
             onSideEffect?.({});
             log({
               level: 'error',
               event: 'agent.iterator_close_failed',
               taskId,
+              error: errorDetail(error),
             });
           });
         if (waitForClose?.() || (onSideEffect && outcome === 'error')) {

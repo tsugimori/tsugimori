@@ -256,8 +256,10 @@ export class Supervisor {
           state = 'ready';
           this.#ctx.warn('selkies.ready', name + ' is ready.');
         });
-      } catch {
-        // Report the process state without forwarding commands or diagnostics.
+      } catch (error) {
+        // The error names the process and why it stopped; child output is never forwarded.
+        if (!signal.aborted)
+          this.#ctx.logError('selkies.process_failed', error);
       }
       if (signal.aborted) break;
       if (state !== 'unavailable')

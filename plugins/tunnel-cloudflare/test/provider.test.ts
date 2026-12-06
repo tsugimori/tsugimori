@@ -577,3 +577,18 @@ for (const scenario of ['configured', 'hostname', 'domain'] as const)
     );
     assert.deepEqual(config.endpoints, initialEndpoints);
   });
+
+test('an unreachable Cloudflare API keeps the network error as the cause', async () => {
+  const drop = new TypeError('fetch failed', {
+    cause: new Error('connect ECONNREFUSED 104.16.0.1:443'),
+  });
+  const api = cloudflareApi('fake-api-token', async () => {
+    throw drop;
+  });
+  await assert.rejects(api('/user/tokens/verify'), (error: unknown) => {
+    assert.ok(error instanceof IngressProviderError);
+    assert.equal(error.code, 'cloudflare_unreachable');
+    assert.equal(error.cause, drop);
+    return true;
+  });
+});

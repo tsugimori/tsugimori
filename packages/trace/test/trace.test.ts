@@ -51,3 +51,49 @@ test('queues synchronous and asynchronous spans and flushes them as a batch', as
     ),
   );
 });
+
+test('a failed background flush passes the error to onError and keeps the spans', async () => {
+  const failure = new Error('database is locked', {
+    cause: new Error('SQLITE_BUSY'),
+  });
+  const reported = Promise.withResolvers<unknown>();
+  let fail = true;
+  const written: string[] = [];
+  const trace = new Tracer(
+    {
+      writeTraceSpans: (spans) => {
+        if (fail) throw failure;
+        written.push(...spans.map(({ name }) => name));
+      },
+    },
+    { flushDelayMs: 0, onError: reported.resolve },
+  );
+  trace.record('span', {});
+  assert.equal(await reported.promise, failure);
+  fail = false;
+  await trace.flush();
+  assert.deepEqual(written, ['span']);
+});
+
+test('without onError a failed background flush logs the full error', async (t) => {
+  const lines: string[] = [];
+  const logged = Promise.withResolvers<void>();
+  t.mock.method(console, 'error', (line: string) => {
+    lines.push(line);
+    logged.resolve();
+  });
+  const trace = new Tracer(
+    {
+      writeTraceSpans: () => {
+        throw new Error('disk I/O error', { cause: new Error('ENOSPC') });
+      },
+    },
+    { flushDelayMs: 0 },
+  );
+  trace.record('span', {});
+  await logged.promise;
+  const entry = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+  assert.equal(entry.event, 'trace.flush_failed');
+  assert.match(String(entry.error), /^Error: disk I\/O error\n\s+at /);
+  assert.match(String(entry.error), /\[cause\]: Error: ENOSPC/);
+});

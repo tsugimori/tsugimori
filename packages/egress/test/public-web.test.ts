@@ -173,8 +173,11 @@ test('public web does not retry a connection reset after TCP connect', async () 
   };
   await assert.rejects(
     requestPublicWeb({ ...options, io }, async () => {}),
-    {
-      message: 'Web file download failed (ECONNRESET)',
+    (error: Error) => {
+      assert.equal(error.message, 'Web file download failed (ECONNRESET)');
+      // The short tool message keeps the connection error for the trace.
+      assert.equal((error.cause as Error).message, 'Connection reset');
+      return true;
     },
   );
   assert.equal(connect.mock.callCount(), 1);

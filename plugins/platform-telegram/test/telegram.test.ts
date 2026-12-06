@@ -322,9 +322,13 @@ test(
     };
     const adapter = new TelegramAdapter({ fetch: fakeFetch }, 'tg', '1:fake');
     t.after(() => adapter.stop());
+    const errors: unknown[] = [];
     await adapter.start({
       emit: () => Promise.resolve(),
-      logWarning: (event) => warnings.push(event),
+      logError: (event, error) => {
+        warnings.push(event);
+        errors.push(error);
+      },
     });
     const first = 'x'.repeat(4094) + '\n\n';
     const message = {
@@ -355,6 +359,8 @@ test(
       text: '70% weather',
     });
     assert.deepEqual(warnings, ['telegram.entities_rejected']);
+    assert.ok(errors[0] instanceof Error);
+    assert.match(errors[0].message, /can't parse entities: bad offset/);
     for (const text of ['**Other 400**', '**Second failure**']) {
       await assert.rejects(adapter.send({ ...message, text }), (error) => {
         assert.ok(error instanceof SendFailure);
@@ -1006,6 +1012,7 @@ test(
   async (t) => {
     const saved = Promise.withResolvers<number>();
     const logged: string[] = [];
+    const errors: unknown[] = [];
     let polls = 0;
     const fakeFetch: typeof fetch = async (input, init) => {
       if (String(input).endsWith('/getMe')) return ok(me);
@@ -1035,10 +1042,17 @@ test(
         assert.equal(delivered, true);
         saved.resolve(cursor.offset);
       },
-      logError: (event) => logged.push(event),
+      logError: (event, error) => {
+        logged.push(event);
+        errors.push(error);
+      },
     });
     assert.equal(await saved.promise, 6);
     assert.deepEqual(logged, ['telegram.poll_retry']);
+    // The network failure stays attached so the log shows why the call failed.
+    assert.ok(errors[0] instanceof Error);
+    assert.ok(errors[0].cause instanceof TypeError);
+    assert.equal(errors[0].cause.message, 'simulated reset');
   },
 );
 
@@ -1057,7 +1071,7 @@ async function tableAdapter(
   post?: (method: string, count: number) => Promise<Response>,
 ) {
   const calls: { body: Record<string, unknown>; method: string }[] = [];
-  const warnings: { event: string; reason?: string }[] = [];
+  const warnings: { error?: unknown; event: string; reason?: string }[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const method = new URL(String(input)).pathname.split('/').at(-1)!;
     switch (method) {
@@ -1079,6 +1093,7 @@ async function tableAdapter(
     emit: async () => {},
     getUser: (id) =>
       id === '79' ? { display: null, username: 'example_user' } : undefined,
+    logError: (event, error) => warnings.push({ event, error }),
     logWarning: (event, reason) => warnings.push({ event, reason }),
   });
   return { adapter, calls, warnings };
@@ -1399,9 +1414,10 @@ test('falls back to bullets after a rich 400 and preserves the send receipt', as
     entities: [{ type: 'bold', offset: 0, length: 4 }],
   });
   assert.equal(receipt.messageId, '68');
-  assert.deepEqual(warnings, [
-    { event: 'telegram.rich_fallback', reason: 'api_400' },
-  ]);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0]?.event, 'telegram.rich_fallback');
+  assert.ok(warnings[0]?.error instanceof Error);
+  assert.match(warnings[0].error.message, /Rejected message content/);
 });
 
 test('does not send another message after an uncertain rich delivery', async (t) => {
@@ -1745,7 +1761,7 @@ test('Telegram sends an album with a caption and retries rejected entities as pl
   );
   await adapter.start({
     emit: async () => {},
-    logWarning: (event) => warnings.push(event),
+    logError: (event) => warnings.push(event),
   });
   t.after(() => adapter.stop());
   const names = ['first.png', 'second.png', 'third.png'];

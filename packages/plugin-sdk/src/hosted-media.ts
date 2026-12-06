@@ -148,7 +148,7 @@ export class HostedMedia implements MediaHost {
               response.destroyed
             )
               return;
-            ctx.logError?.(this.#eventPrefix + '.media_serve_failed');
+            ctx.logError?.(this.#eventPrefix + '.media_serve_failed', error);
             if (!response.headersSent) response.writeHead(500).end();
             else response.destroy();
           },

@@ -111,8 +111,12 @@ async function resolveVersion(ctx: CheckContext, signal: AbortSignal) {
       versionPattern.test(release.tag_name)
     )
       return release.tag_name;
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
+    throw new SetupError(
+      'Could not check the latest yt-dlp release on GitHub.',
+      { cause: error },
+    );
   }
   throw new SetupError('Could not check the latest yt-dlp release on GitHub.');
 }
@@ -163,10 +167,11 @@ export async function installYtDlp(
           download(ctx, `${base}/${asset}`, 128 * 1024 ** 2, active),
           download(ctx, `${base}/SHA2-256SUMS`, 64 * 1024, active),
         ]);
-      } catch {
+      } catch (error) {
         signal?.throwIfAborted();
         throw new SetupError(
           'Could not download the official yt-dlp binary and checksums.',
+          { cause: error },
         );
       }
       const checksum = checksums

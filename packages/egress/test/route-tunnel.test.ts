@@ -154,3 +154,38 @@ test(
     assert.deepEqual(reasons, ['config_changed', 'config_changed']);
   },
 );
+
+test(
+  'a route command that cannot start logs the spawn error',
+  { timeout: 6_000 },
+  async (t) => {
+    const fake = await fakeRoute(t);
+    const events: Parameters<
+      ConstructorParameters<typeof RouteTunnels>[0]
+    >[0][] = [];
+    const tunnels = new RouteTunnels((entry) => events.push(entry));
+    t.after(() => tunnels.close());
+    await tunnels.configure({
+      tpe: {
+        ...fake.config(),
+        command: ['/nonexistent/route-command', '--token=private'],
+      },
+    });
+    await assert.rejects(
+      tunnels
+        .route('tpe')!
+        .connect(addresses, 443, new AbortController().signal),
+      /route "tpe" is unavailable/,
+    );
+    const stopped = events.find(
+      ({ event }) => event === 'browser.route_stopped',
+    );
+    assert.equal(stopped?.level, 'error');
+    assert.equal(stopped?.reason, 'start_failed');
+    assert.match(
+      String(stopped?.error),
+      /^Error: spawn \/nonexistent\/route-command ENOENT \[[^\n]*code ENOENT[^\n]*\]\n\s+at /,
+    );
+    assert.doesNotMatch(String(stopped?.error), /token=private/);
+  },
+);

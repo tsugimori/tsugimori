@@ -265,7 +265,7 @@ export class TelegramAdapter implements PlatformAdapter {
       this.#botIdentity = bot;
       this.#polling = this.#poll(ctx, bot, active).catch((error: unknown) => {
         if (active.aborted) return;
-        ctx.logError?.('telegram.poll_stopped');
+        ctx.logError?.('telegram.poll_stopped', error);
         throw error;
       });
       void this.#polling.catch(() => undefined); // stop() observes the failure.
@@ -542,7 +542,6 @@ export class TelegramAdapter implements PlatformAdapter {
       throw new SendFailure({ parts, deliveryUnknown: false }, error);
     }
     if (rich) {
-      let reason: string | undefined = rich.reason;
       if (rich.reason === undefined) {
         try {
           const { result, chatId } = await send('sendRichMessage', {
@@ -562,10 +561,9 @@ export class TelegramAdapter implements PlatformAdapter {
               },
               error,
             );
-          reason = 'api_400';
+          this.#ctx?.logError?.('telegram.rich_fallback', error);
         }
-      }
-      this.#ctx?.logWarning?.('telegram.rich_fallback', reason);
+      } else this.#ctx?.logWarning?.('telegram.rich_fallback', rich.reason);
     }
     try {
       messages = telegramMessageParts(message, getUser, markdown?.blocks);
@@ -804,7 +802,7 @@ export class TelegramAdapter implements PlatformAdapter {
     return run(true).catch((error: unknown) => {
       if (!enabled || !(error instanceof BotApiError) || !error.invalidEntities)
         throw error;
-      this.#ctx?.logWarning?.('telegram.entities_rejected');
+      this.#ctx?.logError?.('telegram.entities_rejected', error);
       return run(false, true);
     });
   }
@@ -927,8 +925,8 @@ export class TelegramAdapter implements PlatformAdapter {
           signal,
           0,
         )
-        .catch(() => {
-          if (!signal.aborted) ctx?.logError?.('telegram.typing_failed');
+        .catch((error: unknown) => {
+          if (!signal.aborted) ctx?.logError?.('telegram.typing_failed', error);
         })
         .finally(() => {
           busy = false;

@@ -579,7 +579,7 @@ async function readBrowserPage(
     } catch (error) {
       retained = false;
       if (error instanceof errors.TimeoutError)
-        throw new ToolFailure('Browser page timed out');
+        throw new ToolFailure('Browser page timed out', { cause: error });
       throw error;
     } finally {
       signal.removeEventListener('abort', cancelRead);
@@ -764,7 +764,7 @@ export async function browseWebPage(
           return { ...result, ...controls, ...(capture && { capture }) };
         } catch (error) {
           if (error instanceof errors.TimeoutError)
-            throw new ToolFailure('Browser page timed out');
+            throw new ToolFailure('Browser page timed out', { cause: error });
           throw error;
         }
       };
@@ -830,14 +830,15 @@ export async function browseWebPage(
     parentSignal.throwIfAborted();
     if (error instanceof BrowserOwnerBusy) throw error;
     if (error instanceof RouteUnavailable) throw error;
-    if (signal.aborted) throw new ToolFailure('Browser page timed out');
+    if (signal.aborted)
+      throw new ToolFailure('Browser page timed out', { cause: error });
     if (error instanceof ToolFailure) throw error;
     if (
       error instanceof Error &&
       error.message.includes("Executable doesn't exist")
     )
-      throw new ToolFailure(chromiumUnavailable);
-    throw new ToolFailure('Browser page could not be loaded');
+      throw new ToolFailure(chromiumUnavailable, { cause: error });
+    throw new ToolFailure('Browser page could not be loaded', { cause: error });
   } finally {
     void screenshotHandle?.dispose().catch(() => {});
     if (!task) await browser.close();

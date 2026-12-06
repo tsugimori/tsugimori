@@ -6,6 +6,7 @@ import { teamsPeople } from '../src/people.ts';
 function fixture(respond: (body: unknown) => Response) {
   const calls: { body: unknown; headers: Headers; url: string }[] = [];
   const warnings: string[] = [];
+  const errors: unknown[] = [];
   const invalidated: string[] = [];
   let clock = 0;
   const people = teamsPeople(
@@ -27,11 +28,15 @@ function fixture(respond: (body: unknown) => Response) {
       getMt: async () => ({ token: 'mt', expiresAt: Infinity }),
       invalidateMt: (token) => invalidated.push(token),
     },
-    (event) => warnings.push(event),
+    (event, error) => {
+      warnings.push(event);
+      errors.push(error);
+    },
     () => clock,
   );
   return {
     calls,
+    errors,
     invalidated,
     people,
     warnings,
@@ -90,12 +95,14 @@ test('Teams names look up profiles once and cache them', async () => {
 });
 
 test('Teams names fall back to the sender label when the lookup fails', async () => {
-  const { calls, invalidated, people, warnings, advance } = fixture(
+  const { calls, errors, invalidated, people, warnings, advance } = fixture(
     () => new Response(null, { status: 401 }),
   );
   assert.equal(await people.name('8:peer', 'Label', signal), 'Label');
   assert.deepEqual(invalidated, ['mt']);
   assert.deepEqual(warnings, ['teams_personal.people_lookup_failed']);
+  assert.ok(errors[0] instanceof Error);
+  assert.match(errors[0].message, /HTTP 401/);
   await people.name('8:peer', 'Label', signal);
   assert.equal(calls.length, 1);
   advance(11 * 60 * 1000);

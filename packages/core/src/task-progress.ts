@@ -10,13 +10,20 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
 
+import { describeError } from './errors.ts';
 import { progressEditIntervalMs } from './outbound-rate.ts';
 import { conversationId } from './outbound.ts';
 
 const cleanupTimeoutMs = 45_000;
 
+interface Dependencies {
+  log: Logger;
+  outbound: Outbound;
+  redact(text: string): string;
+}
+
 export class TaskProgress {
-  readonly #deps: { log: Logger; outbound: Outbound };
+  readonly #deps: Dependencies;
   readonly #adapter: PlatformAdapter;
   readonly #address: Omit<OutboundMessage, 'text'>;
   readonly #taskId: string;
@@ -33,7 +40,7 @@ export class TaskProgress {
   #text?: string;
 
   constructor(
-    deps: { log: Logger; outbound: Outbound },
+    deps: Dependencies,
     adapter: PlatformAdapter,
     address: Omit<OutboundMessage, 'text'>,
     taskId: string,
@@ -79,8 +86,9 @@ export class TaskProgress {
           if (!this.#closed) this.#setText(text, targets[0]!.messageId);
           return targets;
         });
-      void this.#first.catch(() => {
-        if (!this.#signal.aborted) this.#warn('outbound.progress_send_failed');
+      void this.#first.catch((error: unknown) => {
+        if (!this.#signal.aborted)
+          this.#warn('outbound.progress_send_failed', error);
       });
       return { queued: true };
     }
@@ -103,8 +111,9 @@ export class TaskProgress {
     )
       return;
     this.#edit = this.#editLatest(target)
-      .catch(() => {
-        if (!this.#signal.aborted) this.#warn('outbound.progress_edit_failed');
+      .catch((error: unknown) => {
+        if (!this.#signal.aborted)
+          this.#warn('outbound.progress_edit_failed', error);
       })
       .finally(() => {
         this.#edit = undefined;
@@ -149,7 +158,7 @@ export class TaskProgress {
         if (signal.aborted) return;
         this.#markEditTime();
         if (outboundRetryAfterMs(error) === undefined)
-          this.#warn('outbound.progress_edit_failed');
+          this.#warn('outbound.progress_edit_failed', error);
       }
     }
   }
@@ -171,8 +180,8 @@ export class TaskProgress {
     let targets;
     try {
       targets = await untilAborted(signal, () => first.catch(() => []));
-    } catch {
-      this.#warn('outbound.progress_delete_failed');
+    } catch (error) {
+      this.#warn('outbound.progress_delete_failed', error);
       return;
     }
     for (const target of targets) {
@@ -191,18 +200,19 @@ export class TaskProgress {
           if (outboundRetryAfterMs(error) === undefined) throw error;
           await remove();
         }
-      } catch {
-        this.#warn('outbound.progress_delete_failed');
+      } catch (error) {
+        this.#warn('outbound.progress_delete_failed', error);
       }
     }
   }
 
-  #warn(event: string) {
+  #warn(event: string, error: unknown) {
     this.#deps.log({
       level: 'warn',
       event,
       taskId: this.#taskId,
       adapterId: this.#adapter.id,
+      error: describeError(error, this.#deps.redact),
     });
   }
 }

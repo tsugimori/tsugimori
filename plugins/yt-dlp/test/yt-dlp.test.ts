@@ -262,3 +262,40 @@ test('yt-dlp skips oversized media before transfer and stops an oversized partia
   assert.equal(partial.file, undefined);
   assert.deepEqual(await readdir(head), []);
 });
+
+test('a failed yt-dlp run keeps its exit code and stderr as the error cause', async (t) => {
+  if (
+    process.platform !== 'linux' ||
+    (process.arch !== 'x64' && process.arch !== 'arm64')
+  )
+    return t.skip('Linux managed binary fixture');
+  const { ctx } = await fixture(t);
+  const version = join(runtimePath(ctx.workspace), '2026.12.01');
+  await mkdir(version, { recursive: true });
+  await writeFile(
+    join(
+      version,
+      process.arch === 'x64' ? 'yt-dlp_linux' : 'yt-dlp_linux_aarch64',
+    ),
+    `#!${process.execPath}
+    console.error('ERROR: [generic] Unable to download webpage: HTTP Error 503');
+    process.exit(2);
+  `,
+    { mode: 0o700 },
+  );
+  const extractor = createYtDlpExtractor(ctx.runtimeDir);
+  const outputDirectory = await mkdtemp(join(ctx.workspace, 'failed-'));
+  await assert.rejects(
+    extractor.extract(request, { ...context, outputDirectory }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, 'failed');
+      assert.ok(error.cause instanceof Error);
+      assert.equal(
+        error.cause.message,
+        'yt-dlp exited (2):\nERROR: [generic] Unable to download webpage: HTTP Error 503',
+      );
+      return true;
+    },
+  );
+});

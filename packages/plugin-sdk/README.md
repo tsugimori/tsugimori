@@ -198,7 +198,7 @@ See [`@tsugimori/ingress`](../ingress/README.md) for how the gateway routes publ
 
 ## Platform adapters
 
-Register an adapter factory in `definePlugin({ adapters: { <kind>: factory } })`. The factory receives the platform entry and a `PluginFactoryContext` with `credential(name)`, `workspace`, and, when requested, `webhookIngress` and `mediaHost`. Set `factory.label` for the display name in `/setup add`, setup messages, and `/status`.
+Register an adapter factory in `definePlugin({ adapters: { <kind>: factory } })`. The factory receives the platform entry and a `PluginFactoryContext` with `credential(name)`, `workspace`, `logError(event, error)`, and, when requested, `webhookIngress` and `mediaHost`. Agent factories receive the same context. Set `factory.label` for the display name in `/setup add`, setup messages, and `/status`.
 
 Declare platform facts that the gateway needs before an adapter starts as factory properties:
 
@@ -334,6 +334,10 @@ An installer can opt in with `supportsStagedInstall` and supply a private candid
 
 Set `workspaceSetup: { label }` to offer the plugin in `/setup add` and `tsugimori add <plugin>`. `setupComplete.run(ctx)` runs after the workspace configuration is saved and returns a setup summary.
 
+## Errors
+
+Pass errors that a plugin handles without throwing to `logError(event, error)` on the factory or adapter context. The gateway logs the full error, including its cause chain and stack, after removing secrets. To build the same text yourself, call `errorDetail(error, redact)`. Keep chat text short, and put the full error only in logs and traces.
+
 ## Testing
 
 Run `checkAdapterContract` from `@tsugimori/plugin-sdk/contract-test` in the plugin's tests. Pass one `{ create, message, media, startupError }` object.
@@ -348,12 +352,13 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 
 ### Plugin definition
 
-| Export                                                                   | Purpose                                           |
-| ------------------------------------------------------------------------ | ------------------------------------------------- |
-| `definePlugin`, `PluginDefinition`                                       | Define a plugin.                                  |
-| `PluginInstanceConfig`, `PlatformInstanceConfig`, `AgentInstanceConfig`  | Platform and agent entries from `tsugimori.json`. |
-| `PluginFactoryContext`, `PluginRuntimeContext`, `PluginLifecycleContext` | Contexts passed to factories and hooks.           |
-| `Hooks`, `Hook`, `HookEvents`, `HookName`                                | Hook registration.                                |
+| Export                                                                   | Purpose                                            |
+| ------------------------------------------------------------------------ | -------------------------------------------------- |
+| `definePlugin`, `PluginDefinition`                                       | Define a plugin.                                   |
+| `PluginInstanceConfig`, `PlatformInstanceConfig`, `AgentInstanceConfig`  | Platform and agent entries from `tsugimori.json`.  |
+| `PluginFactoryContext`, `PluginRuntimeContext`, `PluginLifecycleContext` | Contexts passed to factories and hooks.            |
+| `Hooks`, `Hook`, `HookEvents`, `HookName`                                | Hook registration.                                 |
+| `errorDetail`                                                            | Full error text with code, cause chain, and stack. |
 
 ### Tools and approvals
 

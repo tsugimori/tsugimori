@@ -250,13 +250,17 @@ export class Publications implements Ingress {
       this.#providerError = undefined;
       this.#router = undefined;
       if (context && provider) {
-        const router = new OriginRouter();
+        const router = new OriginRouter((event, error) =>
+          this.#context?.logError?.(event, error),
+        );
         try {
           await router.start(context.listen);
           await provider.start({ ...context, retainedHostnames });
           this.#router = router;
         } catch (error) {
           await router.stop();
+          if (!(error instanceof IngressProviderError))
+            context.logError?.('ingress.provider_start_failed', error);
           this.#providerError =
             error instanceof IngressProviderError
               ? error
@@ -314,7 +318,10 @@ export class Publications implements Ingress {
       entry = { request, remote, armed: new AbortController() };
       this.#entries.set(request.name, entry);
       const current = entry;
-      const close = () => void this.#close(current).catch(() => {});
+      const close = () =>
+        void this.#close(current).catch((error: unknown) =>
+          this.#context?.logError?.('ingress.close_failed', error),
+        );
       request.signal.addEventListener('abort', close, {
         once: true,
         signal: entry.armed.signal,
@@ -524,7 +531,9 @@ export class Publications implements Ingress {
           try {
             const verified = await provider.verify?.(req, endpoint);
             return allowedIdentity(context.config, endpoint.allow, verified);
-          } catch {
+          } catch (error) {
+            // Deny the request; the owner needs the provider's reason.
+            context.logError?.('ingress.verify_failed', error);
             return undefined;
           }
         });
@@ -543,7 +552,9 @@ export class Publications implements Ingress {
             'abort',
             () => {
               if (entry.active === active)
-                void this.#close(entry).catch(() => {});
+                void this.#close(entry).catch((error: unknown) =>
+                  this.#context?.logError?.('ingress.close_failed', error),
+                );
             },
             { once: true, signal: closed.signal },
           );
@@ -557,6 +568,8 @@ export class Publications implements Ingress {
     } catch (error) {
       if (ephemeral) await this.#remove(endpoint, true);
       if (endpoint.signal.aborted) return;
+      if (!(error instanceof IngressProviderError))
+        this.#context?.logError?.('ingress.ensure_failed', error);
       const failure =
         error instanceof IngressProviderError
           ? error
@@ -603,7 +616,8 @@ export class Publications implements Ingress {
       const cleanup = { ...endpoint, signal: AbortSignal.timeout(30_000) };
       if (ephemeral) await this.#provider?.closeLink?.(cleanup);
       else await this.#provider?.remove(cleanup, { unconfigured });
-    } catch {
+    } catch (error) {
+      this.#context?.logError?.('ingress.remove_failed', error);
       this.#context?.log?.(
         'Ingress provider could not remove a publication. Its origin route was closed.',
       );
@@ -645,7 +659,9 @@ export class Publications implements Ingress {
             return;
           if (retryAt > Date.now()) this.#scheduleRetry(entry, retryAt);
           else await this.#ensure(entry);
-        }).catch(() => {});
+        }).catch((error: unknown) =>
+          this.#context?.logError?.('ingress.retry_failed', error),
+        );
       },
       Math.min(2_147_483_647, Math.max(0, retryAt - Date.now())),
     ).unref();
@@ -688,6 +704,8 @@ export class Publications implements Ingress {
     try {
       return await provider.checks(context);
     } catch (error) {
+      if (!(error instanceof IngressProviderError))
+        context.logError?.('ingress.checks_failed', error);
       const detail = (locale: Config['locale']) =>
         error instanceof IngressProviderError
           ? locale === 'en'

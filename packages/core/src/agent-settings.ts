@@ -4,6 +4,8 @@ import { untilAborted } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
+import { describeError } from './errors.ts';
+
 export function acceptsServiceTier(agent: AgentConnector, tier: string) {
   const supported = agent.settings?.serviceTiers;
   return supported === true || supported?.includes(tier) === true;
@@ -13,6 +15,7 @@ export async function modelThinkingLevels(
   agent: AgentConnector | undefined,
   model: string | undefined,
   log: Logger,
+  redact: (text: string) => string,
   signal?: AbortSignal,
 ) {
   if (!agent?.thinkingLevels) return;
@@ -22,12 +25,13 @@ export async function modelThinkingLevels(
       signal ? AbortSignal.any([signal, timeout]) : timeout,
       () => agent.thinkingLevels!(model),
     );
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
     log({
       level: 'warn',
       event: 'agent.thinking_levels_unavailable',
       target: agent.id,
+      error: describeError(error, redact),
     });
     return undefined;
   }

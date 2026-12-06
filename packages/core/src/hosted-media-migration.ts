@@ -5,6 +5,8 @@ import { join } from 'node:path';
 
 import type { Logger } from './hooks.ts';
 
+import { describeError } from './errors.ts';
+
 const tokenPattern = /^[A-Za-z0-9_-]{32}$/;
 const migration = 'hosted-media-directory';
 
@@ -68,7 +70,7 @@ export async function moveLegacyHostedMedia(
     log({
       level: 'warn',
       event: 'hosted_media.migration_failed',
-      reason: error instanceof Error ? error.message : String(error),
+      error: describeError(error),
     });
   }
 }

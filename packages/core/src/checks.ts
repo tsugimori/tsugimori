@@ -20,15 +20,22 @@ import { dirname, resolve } from 'node:path';
 import type { PluginRegistry } from './registry.ts';
 
 import { runCommand } from './commands.ts';
+import { describeError } from './errors.ts';
 import {
   contributesToolsOrServices,
   pluginEnabled,
   pluginRuntimeDir,
 } from './registry.ts';
 import { SandboxPackages } from './sandbox-packages.ts';
+import { systemMessages } from './system-messages.ts';
 import { Webhooks } from './webhooks.ts';
 
 export interface CheckReport extends CheckItem {
+  /**
+   * Full redacted error behind a failure. Only owner-only surfaces show it;
+   * chat text shows its first line.
+   */
+  cause?: string;
   target: string;
 }
 
@@ -37,17 +44,21 @@ export class EnvironmentChecks {
   readonly #deps: SetupDependencies;
   readonly #webhooks?: WebhookIngress;
   readonly #sandboxPackages: SandboxPackages;
+  readonly #redact: (text: string) => string;
 
+  /** `redact` removes configured secrets from the causes that reports record. */
   constructor(
     deps: SetupDependencies,
     workspace: string,
     webhooks?: WebhookIngress,
     sandboxPackages = new SandboxPackages(workspace),
+    redact: (text: string) => string = (text) => text,
   ) {
     this.#workspace = workspace;
     this.#deps = deps;
     this.#webhooks = webhooks;
     this.#sandboxPackages = sandboxPackages;
+    this.#redact = redact;
   }
 
   context(
@@ -173,7 +184,7 @@ export class EnvironmentChecks {
         ...item,
         target,
       }));
-    } catch {
+    } catch (error) {
       return [
         {
           target,
@@ -181,6 +192,7 @@ export class EnvironmentChecks {
           status: 'fail',
           title: 'Plugin checks',
           detail: 'The plugin could not complete its checks.',
+          cause: describeError(error, this.#redact),
           fix: { hint: 'Check the plugin configuration and try again.' },
           localized: {
             'zh-TW': { title: '插件檢查', hint: '請檢查插件設定後重試。' },
@@ -198,7 +210,7 @@ export class EnvironmentChecks {
     snapshot: WorkspaceConfig,
     registry: PluginRegistry,
     signal: AbortSignal,
-    warn: (kind: string) => void,
+    warn: (kind: string, error: unknown) => void,
   ) {
     await Promise.all(
       registry.workspacePlugins.map(async (plugin) => {
@@ -215,8 +227,8 @@ export class EnvironmentChecks {
             this.context({ id: plugin.name, kind: plugin.name, options }),
             { upgrade: true, signal },
           );
-        } catch {
-          if (!signal.aborted) warn(plugin.name);
+        } catch (error) {
+          if (!signal.aborted) warn(plugin.name, error);
         }
       }),
     );
@@ -405,14 +417,19 @@ async function commandWorks(ctx: CheckContext, command: [string, ...string[]]) {
   }
 }
 
+/**
+ * Formats failed checks. Pass `withCause` only for text that reaches the
+ * owner alone, because a cause can name internal hosts and paths.
+ */
 export function failureText(
   items: readonly CheckReport[],
   locale?: Config['locale'],
+  { withCause = false } = {},
 ) {
   const separator = locale === 'zh-TW' ? '：' : ': ';
   return items
     .filter((item) => item.status === 'fail')
-    .map(({ target, title, detail, fix, localized }) => {
+    .map(({ target, title, detail, fix, localized, cause }) => {
       const translation = locale === 'zh-TW' ? localized?.[locale] : undefined;
       // A translated check never falls back to its English hint.
       const hint = translation
@@ -421,10 +438,17 @@ export function failureText(
           translation.detail ??
           detail)
         : ((locale && (fix?.hint || fix?.command?.join(' '))) ?? detail);
-      return `${target} · ${translation?.title ?? title}${separator}${hint}`.replace(
-        /[\r\n\u2028\u2029]+/g,
-        ' ',
-      );
+      const text = `${target} · ${translation?.title ?? title}${separator}${hint}`;
+      return (
+        withCause && cause
+          ? systemMessages(locale ?? 'en').withCause(text, firstLine(cause))
+          : text
+      ).replace(/[\r\n\u2028\u2029]+/g, ' ');
     })
     .join('\n');
+}
+
+/** Returns the first line of a multi-line error, such as one with a stack. */
+export function firstLine(text: string) {
+  return text.split(/[\r\n\u2028\u2029]/u, 1)[0]!;
 }

@@ -82,6 +82,8 @@ interface MediaArgs {
 interface MediaObservation {
   durationMs: number;
   extractor: string | null;
+  /** Failed steps, such as an extractor or frame sampling, with their errors. */
+  failures: { error: unknown; step: string }[];
   incompleteReason: string | null;
   mediaDuration: number | null;
   size: number | null;
@@ -327,6 +329,7 @@ export function webMediaTool({
         mediaDuration: null,
         incompleteReason: null,
         durationMs: 0,
+        failures: [],
       };
       let temporary: string | undefined;
       let kept: string | undefined;
@@ -352,7 +355,10 @@ export function webMediaTool({
           mkdtemp(join(tmpdir(), 'tsugimori-media-')).then(
             (path) => (temporary = path),
           ),
-          ffmpegCommand().catch(() => undefined),
+          ffmpegCommand().catch((error: unknown) => {
+            observation.failures.push({ error, step: 'ffmpeg' });
+            return undefined;
+          }),
         ]);
         const request = {
           url,
@@ -419,6 +425,7 @@ export function webMediaTool({
             );
           } catch (error) {
             signal.throwIfAborted();
+            observation.failures.push({ error, step: name });
             const reason =
               error instanceof MediaExtractionError ? error.reason : 'failed';
             login ||= reason === 'login';
@@ -539,8 +546,9 @@ export function webMediaTool({
                   );
                 } else if (!info.audio && mime.startsWith('video/'))
                   throw new Error('No video stream');
-              } catch {
+              } catch (error) {
                 signal.throwIfAborted();
+                observation.failures.push({ error, step: 'frames' });
                 observation.incompleteReason ??= 'frames';
                 hints.push(
                   'Video frames could not be sampled. Use exec.run on the downloaded file for more detail.',

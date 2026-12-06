@@ -127,7 +127,7 @@ To revoke a wildcard, pass the stored wildcard itself. Only the owner can change
 
 Use `auto-approve` as the workspace default or a chat override to enable automatic review.
 
-The gateway checks standing domain grants first. For an uncovered request, it sends the command, requested domains, stated reason, chat identifiers, and triggering message text to a separate tool-free model run. Approval applies to that request only. If the reviewer escalates, fails, or times out, the usual approval card shows the reason in the workspace locale. The agent receives the review verdict and reason with the tool result.
+The gateway checks standing domain grants first. For an uncovered request, it sends the command, requested domains, stated reason, chat identifiers, and triggering message text to a separate tool-free model run. Approval applies to that request only. If the reviewer escalates, fails, or times out, the usual approval card shows the reason in the workspace locale. Each review is logged and traced as `approval.review` with its verdict; a failed review also records the full redacted error, including its cause chain and stack. The agent receives the review verdict and reason with the tool result.
 
 | Key                          | Default             | Description                                                                                                                                                        |
 | ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

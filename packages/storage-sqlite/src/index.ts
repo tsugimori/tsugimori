@@ -49,6 +49,7 @@ import type {
   WorkspaceSettings,
 } from '@tsugimori/storage';
 
+import { errorDetail } from '@tsugimori/plugin-sdk';
 import { taskTraceLimit } from '@tsugimori/storage';
 import {
   and,
@@ -564,9 +565,15 @@ export class SqliteStore implements Store {
     for (const listener of this.#adminListeners) {
       try {
         listener(event);
-      } catch {
+      } catch (error) {
+        // Listeners are gateway code with no secrets in their failures, and
+        // the store has no redactor.
         console.error(
-          JSON.stringify({ level: 'error', event: 'admin.listener_failed' }),
+          JSON.stringify({
+            level: 'error',
+            event: 'admin.listener_failed',
+            error: errorDetail(error),
+          }),
         );
       }
     }

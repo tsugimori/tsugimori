@@ -10,6 +10,7 @@ import type { Logger } from './hooks.ts';
 import type { Runtime } from './runtime.ts';
 
 import { runAgent } from './agent-run.ts';
+import { describeError } from './errors.ts';
 
 interface SummaryJob {
   agentId: string;
@@ -159,12 +160,13 @@ export class BackgroundSummaries implements SummaryProvider {
         this.#active = { abort, done, job };
         try {
           await done;
-        } catch {
+        } catch (error) {
           if (!this.#stop.signal.aborted && !abort.signal.aborted)
             this.#deps.log({
               level: 'error',
               event: 'summary.update_failed',
               taskId: job.taskId,
+              error: describeError(error, this.#deps.toolDetails.redactor()),
             });
         } finally {
           this.#active = undefined;

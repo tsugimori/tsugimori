@@ -449,11 +449,17 @@ export class TaskRecorder {
     );
   }
 
+  /** Full redacted error for the task trace and the admin console. */
+  errorDetail(error: unknown) {
+    return describeError(error, (text) => this.#redactError(text, false));
+  }
+
   retry(error: unknown, attempt: number, delayMs: number | null) {
     const data = {
       attempt,
       code: this.#errorCode(error),
       delayMs,
+      detail: this.errorDetail(error),
       message: this.errorMessage(error),
     };
     this.event({ kind: 'retry', data });
@@ -488,6 +494,7 @@ export class TaskRecorder {
     const data = {
       ...details,
       code: this.#errorCode(error),
+      detail: this.errorDetail(error),
       message: this.errorMessage(error),
       stage,
     };
@@ -503,7 +510,7 @@ export class TaskRecorder {
     if (error !== undefined)
       delivery.parts.push({
         ok: false,
-        error: describeError(error, this.#deps.redact),
+        error: this.errorDetail(error),
       });
   }
 

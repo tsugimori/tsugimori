@@ -46,6 +46,13 @@ export class CommandMenus {
     this.#deps = deps;
   }
 
+  /** Describes an error in full for logs and traces, with configured secrets removed. */
+  #describe(error: unknown) {
+    return describeError(error, (text) =>
+      this.#deps.runtime.redactSecrets(text),
+    );
+  }
+
   refresh() {
     const { log, runtime, store, trace } = this.#deps;
     const adapters = runtime.adapterIds.flatMap((id) => {
@@ -64,8 +71,12 @@ export class CommandMenus {
           state.groups.add(store.deliveryAddress(chat)?.chatId ?? chat.chatId);
         }
       });
-    } catch {
-      log({ level: 'error', event: 'platform.command_groups_failed' });
+    } catch (error) {
+      log({
+        level: 'error',
+        event: 'platform.command_groups_failed',
+        error: this.#describe(error),
+      });
     }
     for (const adapter of adapters) this.sync(adapter);
   }
@@ -237,7 +248,7 @@ export class CommandMenus {
         await run();
         end();
       } catch (error) {
-        attrs.error = describeError(error);
+        attrs.error = this.#describe(error);
         end('error');
         log({ level: 'error', event: 'platform.commands_failed', ...attrs });
       }
@@ -311,7 +322,7 @@ export class CommandMenus {
     } catch (error) {
       state.applied.delete(key);
       const details = adapter.describeCommandError?.(error);
-      attrs.error = describeError(error);
+      attrs.error = this.#describe(error);
       if (details?.code !== undefined) attrs.code = details.code;
       if (details?.migratedToChatId)
         attrs.migratedToChatId = details.migratedToChatId;

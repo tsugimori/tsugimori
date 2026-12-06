@@ -17,11 +17,11 @@ interface Dependencies {
   catchUp(signal: AbortSignal, loss: boolean): Promise<void>;
   fetch: typeof globalThis.fetch;
   invalidate(token: string): void;
+  logError(event: string, error: unknown): void;
   receive(body: Data, signal: AbortSignal): Promise<void>;
   registered(signal: AbortSignal): void;
   socket(url: URL): Socket;
   waitForLogin?(): Promise<void>;
-  warn(event: string): void;
 }
 
 const entryHost = 'go.trouter.teams.microsoft.com';
@@ -368,7 +368,7 @@ export async function listen(
         continue;
       }
       if (!established || error instanceof LoginRequired) throw error;
-      deps.warn('teams_personal.trouter_disconnected');
+      deps.logError('teams_personal.trouter_disconnected', error);
     }
     if (!established && (!redirected || failures >= 3) && !signal.aborted)
       throw new Error('Teams disconnected before registration');

@@ -41,12 +41,13 @@ export function cloudflareApi(
         redirect: 'error',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted();
       throw new IngressProviderError(
         'cloudflare_unreachable',
         'Could not reach the Cloudflare API.',
         '無法連線到 Cloudflare API。',
+        { cause: error },
       );
     }
     if (method === 'DELETE' && response.status === 404) return {};

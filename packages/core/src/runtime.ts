@@ -30,6 +30,8 @@ import type { PluginRegistry } from './registry.ts';
 import { failureText } from './checks.ts';
 import { describeError } from './errors.ts';
 import { contributesToolsOrServices, pluginEnabled } from './registry.ts';
+import { systemMessages } from './system-messages.ts';
+import { secretRedactor } from './tool-details.ts';
 
 type AgentConfig = Config['agents'][number];
 type AgentEntry = {
@@ -119,6 +121,18 @@ export class Runtime {
 
   get credentialValues() {
     return this.#namedSecrets;
+  }
+
+  /** Removes configured secrets from text. Before the first config load no secret is known yet. */
+  redactSecrets(text: string) {
+    return this.#snapshot
+      ? secretRedactor(this.#snapshot, this.#namedSecrets)(text)
+      : text;
+  }
+
+  /** Describes an error in full for logs and traces, with configured secrets removed. */
+  #describe(error: unknown) {
+    return describeError(error, (text) => this.redactSecrets(text));
   }
 
   get config() {
@@ -250,17 +264,47 @@ export class Runtime {
   }
 
   adminPlatforms() {
-    return this.attachments.platforms.map(({ id, state }) => ({
-      id,
-      kind: this.adapterKind(id)!,
-      state,
-      login:
-        this.#adapters.get(id)?.adapter.login ??
-        this.reports.find(
-          (item) => item.target === `platform/${id}` && item.login,
-        )?.login ??
-        ('unknown' as const),
-    }));
+    return this.attachments.platforms.map((attachment) => {
+      const { id, state } = attachment;
+      const failure =
+        state === 'unavailable' && attachment.failure
+          ? this.#failureText(attachment.failure)
+          : undefined;
+      return {
+        id,
+        kind: this.adapterKind(id)!,
+        state,
+        ...(failure && { failure }),
+        login:
+          this.#adapters.get(id)?.adapter.login ??
+          this.reports.find(
+            (item) => item.target === `platform/${id}` && item.login,
+          )?.login ??
+          ('unknown' as const),
+      };
+    });
+  }
+
+  /** Logs a plugin's error in full, with the current secrets redacted when it is written. */
+  #pluginErrorLog(target: string) {
+    return (event: string, error: unknown) =>
+      this.#deps.log({
+        level: 'error',
+        event,
+        target,
+        error: this.#describe(error),
+      });
+  }
+
+  /** Returns a failure's detail and cause in the workspace locale for the admin console. */
+  #failureText(report: CheckReport) {
+    const { locale } = this.config;
+    const translation =
+      locale === 'zh-TW' ? report.localized?.['zh-TW'] : undefined;
+    const detail = translation?.detail ?? translation?.hint ?? report.detail;
+    return report.cause
+      ? systemMessages(locale).withCause(detail, report.cause)
+      : detail;
   }
 
   availableSince(id: string) {
@@ -285,7 +329,12 @@ export class Runtime {
         target === `agent/${id}` &&
         ['claude-login', 'codex-login', 'login-pending'].includes(check),
     );
+    const failure =
+      attachment?.state === 'unavailable' && attachment.failure
+        ? this.#failureText(attachment.failure)
+        : undefined;
     return {
+      ...(failure && { failure }),
       implementation: attachment?.implementation,
       isDefault:
         id === (this.config.defaultAgent ?? this.defaultAgent()?.agent.id),
@@ -467,18 +516,27 @@ export class Runtime {
           (item.capabilities ?? [category]).includes(category),
       );
     };
-    const failedStart = (category: 'agent' | 'platform', id: string) => {
-      reports.push({
-        target: `${category}/${id}`,
-        id: 'attach',
-        title: 'Plugin startup',
-        status: 'fail',
-        detail:
-          'The plugin could not start. Check its configuration and try again.',
-        localized: {
-          'zh-TW': { title: '插件啟動', hint: '請檢查插件設定後重試。' },
-        },
+    const failed = (
+      phase: 'start' | 'stop',
+      category: 'agent' | 'platform',
+      id: string,
+      error: unknown,
+    ) => {
+      const target = `${category}/${id}`;
+      const cause = describeError(
+        error,
+        secretRedactor(
+          current,
+          instanceSecrets.flatMap((entry) => Object.values(entry ?? {})),
+        ),
+      );
+      this.#deps.log({
+        level: 'error',
+        event: `plugin.${phase}_failed`,
+        target,
+        error: cause,
       });
+      reports.push(attachFailedReport(phase, target, cause));
     };
     const nextAgents = new Map<string, AgentEntry>();
     const nextAdapters = new Map<string, AdapterEntry>();
@@ -530,10 +588,10 @@ export class Runtime {
           if (!(await check('agent', entry))) continue;
           let agent: AgentConnector | undefined;
           try {
-            agent = await registry.agent(entry.kind)(
-              entry,
-              await checks.instance(entry, 'agent'),
-            );
+            agent = await registry.agent(entry.kind)(entry, {
+              ...(await checks.instance(entry, 'agent')),
+              logError: this.#pluginErrorLog(`agent/${entry.id}`),
+            });
             checkIdentity(entry, agent);
             if (startup && refreshing('agent', entry.id))
               await untilAborted(startup.signal, async () => agent?.start?.());
@@ -541,9 +599,9 @@ export class Runtime {
             const next = { config: entry, agent };
             createdAgents.push(next);
             nextAgents.set(entry.id, next);
-          } catch {
+          } catch (error) {
             await this.#stop(() => agent?.stop?.());
-            failedStart('agent', entry.id);
+            failed('start', 'agent', entry.id, error);
           }
         }
       }
@@ -576,6 +634,7 @@ export class Runtime {
             }
             const adapter = await registry.platform(entry.kind)(entry, {
               ...context,
+              logError: this.#pluginErrorLog(`platform/${entry.id}`),
               mediaHost,
             });
             checkIdentity(entry, adapter);
@@ -587,8 +646,8 @@ export class Runtime {
               attempt: 0,
               notices: [],
             });
-          } catch {
-            failedStart('platform', entry.id);
+          } catch (error) {
+            failed('start', 'platform', entry.id, error);
           }
         }
       }
@@ -608,11 +667,12 @@ export class Runtime {
         let defaults: AgentDefaults | undefined;
         try {
           defaults = await entry.agent.describeDefaults();
-        } catch {
+        } catch (error) {
           this.#deps.log({
             level: 'warn',
             event: 'agent.defaults_failed',
             target: `agent/${id}`,
+            error: this.#describe(error),
           });
         }
         nextAgents.set(id, { ...entry, defaults });
@@ -678,9 +738,9 @@ export class Runtime {
       for (const entry of stoppedAdapters) {
         try {
           await this.#stopAdapter(entry);
-        } catch {
+        } catch (error) {
           nextAdapters.delete(entry.adapter.id);
-          failedStart('platform', entry.adapter.id);
+          failed('stop', 'platform', entry.adapter.id, error);
           if (
             removal?.category === 'platform' &&
             removal.id === entry.adapter.id
@@ -697,11 +757,12 @@ export class Runtime {
         try {
           await this.#stopAdapter(entry);
           await this.#resume(entry);
-        } catch {
+        } catch (failure) {
           this.#deps.log({
             level: 'error',
             event: 'platform.restore_failed',
             adapterId: entry.adapter.id,
+            error: this.#describe(failure),
           });
         }
       }
@@ -713,12 +774,13 @@ export class Runtime {
       if (removal?.category === 'agent' && removal.id === id) {
         try {
           await stop();
-        } catch {
+        } catch (error) {
           removalStopFailed = true;
           this.#deps.log({
             level: 'error',
             event: 'plugin.stop_failed',
             target: `agent/${id}`,
+            error: this.#describe(error),
           });
         }
       } else {
@@ -857,7 +919,7 @@ export class Runtime {
               level: 'error',
               event,
               adapterId: adapter.id,
-              ...(error === undefined ? {} : { error: describeError(error) }),
+              ...(error === undefined ? {} : { error: this.#describe(error) }),
             }),
           logWarning: (event, reason) =>
             log({
@@ -895,15 +957,17 @@ export class Runtime {
         : unavailableReport(adapter.id);
       entry.failedAt ??= now;
       entry.retryAt = nextDelayMs === null ? undefined : now + nextDelayMs;
+      const detail = this.#describe(error);
       log({
         level: 'warn',
         event: 'platform.start_failed',
         ...attrs,
         nextDelayMs,
+        error: detail,
       });
       trace.record(
         'platform.start_failed',
-        { ...attrs, nextDelayMs },
+        { ...attrs, nextDelayMs, error: detail },
         0,
         'error',
       );
@@ -941,8 +1005,13 @@ export class Runtime {
     while (buffered.length && !signal.aborted) {
       try {
         await this.#deps.receive(adapter, buffered.shift()!);
-      } catch {
-        log({ level: 'error', event: 'inbound.failed', adapterId: adapter.id });
+      } catch (error) {
+        log({
+          level: 'error',
+          event: 'inbound.failed',
+          adapterId: adapter.id,
+          error: this.#describe(error),
+        });
       }
     }
     if (signal.aborted) return;
@@ -968,11 +1037,12 @@ export class Runtime {
           this.#schedule(entry);
           return;
         }
-        void this.#launch(entry).catch(() =>
+        void this.#launch(entry).catch((error: unknown) =>
           this.#deps.log({
             level: 'error',
             event: 'platform.retry_failed',
             adapterId: entry.adapter.id,
+            error: this.#describe(error),
           }),
         );
       },
@@ -1019,13 +1089,14 @@ export class Runtime {
         }),
         aborted.promise,
       ]);
-    } catch {
+    } catch (error) {
       if (!active?.aborted)
         this.#deps.log({
           level: 'warn',
           event: 'platform.presence_failed',
           adapterId: adapter.id,
           reason: state,
+          error: this.#describe(error),
         });
     } finally {
       clearTimeout(timer);
@@ -1071,8 +1142,12 @@ export class Runtime {
   async #stop(stop: () => void | Promise<void>) {
     try {
       await stop();
-    } catch {
-      this.#deps.log({ level: 'error', event: 'plugin.stop_failed' });
+    } catch (error) {
+      this.#deps.log({
+        level: 'error',
+        event: 'plugin.stop_failed',
+        error: this.#describe(error),
+      });
     }
   }
 
@@ -1087,6 +1162,33 @@ export class Runtime {
     this.#adapters.clear();
     this.#agents.clear();
   }
+}
+
+/**
+ * Reports a plugin that failed to start or stop. The redacted cause stays in
+ * its own field so that only owner-only surfaces show it.
+ */
+function attachFailedReport(
+  phase: 'start' | 'stop',
+  target: string,
+  cause: string,
+): CheckReport {
+  const start = phase === 'start';
+  return {
+    target,
+    id: 'attach',
+    title: start ? 'Plugin startup' : 'Plugin shutdown',
+    status: 'fail',
+    detail: `The plugin could not ${phase}. Check its configuration and try again.`,
+    cause,
+    localized: {
+      'zh-TW': {
+        title: start ? '插件啟動' : '插件停止',
+        detail: `插件無法${start ? '啟動' : '停止'}。請檢查插件設定後重試。`,
+        hint: '請檢查插件設定後重試。',
+      },
+    },
+  };
 }
 
 function unavailableReport(id: string): CheckReport {

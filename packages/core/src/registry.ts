@@ -58,6 +58,7 @@ function checkPlatformDeclarations(
     } catch (error) {
       throw new Error(
         `Plugin ${plugin} declares an invalid mention syntax for platform ${kind}: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
       );
     }
   if (userIdPattern && (userIdPattern.global || userIdPattern.sticky))

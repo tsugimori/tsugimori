@@ -19,7 +19,8 @@ import { taskFilter, taskPage } from './tasks.ts';
 
 interface WebDependencies {
   ingress?: Ingress;
-  logError?(): void;
+  /** Logs a failed request with its full error; the caller redacts it. */
+  logError?(error: unknown): void;
   now?(): number;
   pingMs?: number;
   reader: AdminReader;
@@ -115,8 +116,8 @@ export class AdminServer {
       response.setHeader('Content-Security-Policy', csp);
       response.setHeader('Referrer-Policy', 'no-referrer');
       response.setHeader('X-Content-Type-Options', 'nosniff');
-      void this.#handle(request, response).catch(() => {
-        this.#deps.logError?.();
+      void this.#handle(request, response).catch((error: unknown) => {
+        this.#deps.logError?.(error);
         if (response.headersSent) response.destroy();
         else if (request.url?.startsWith('/api'))
           apiError(response, 500, 'internal');
@@ -184,7 +185,8 @@ export class AdminServer {
   #fallbackMessages() {
     try {
       return this.#messages();
-    } catch {
+    } catch (error) {
+      this.#deps.logError?.(error);
       return webMessages.en;
     }
   }

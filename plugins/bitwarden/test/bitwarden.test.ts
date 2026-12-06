@@ -82,6 +82,10 @@ setTimeout(() => {
     if (['sync', 'list', 'get', 'generate', 'encode', 'create'].includes(command)) {
       assert.equal(process.env.BW_SESSION, ${JSON.stringify(session)});
     }
+    if (command === 'sync' && fs.existsSync(at('sync-fail'))) {
+      console.error('Sync failed');
+      process.exitCode = 1;
+    }
     if (command === 'list') {
       assert.deepEqual(args.slice(1, -1), ['items', '--url', ${JSON.stringify(origin)}]);
       if (fs.existsSync(at('fail'))) {
@@ -152,9 +156,13 @@ setTimeout(() => {
   const options = { server: 'https://vault.example.com', version };
   const warn = (step: string, reason: string) =>
     warnings.push(step + ' ' + reason);
+  const errors: { error: unknown; step: string }[] = [];
+  const logError = (step: string, error: unknown) =>
+    errors.push({ step, error });
   return {
     credentials,
-    options: { ...options, runtimeDir, warn },
+    errors,
+    options: { ...options, logError, runtimeDir, warn },
     warnings,
     workspace,
     async moveBinaryToPath() {
@@ -179,6 +187,7 @@ setTimeout(() => {
       return bitwarden.createTools!({
         hasService: (name) => provider && name === 'browser.credentials',
         isOwner: () => true,
+        logError,
         options,
         runtimeDir,
         warn,
@@ -458,6 +467,30 @@ test('web.signup redacts the generated password and creates and syncs the item b
       'A vault item for https://example.com and this username already exists. Use web.login.',
   });
   assert.equal((await f.commands()).at(-1)?.[0], 'list');
+});
+
+test('web.signup logs a failed sync after saving the item and still fills', async (t) => {
+  const f = await signupFixture(t, {
+    async checkNewPassword() {
+      await f.set('sync-fail');
+    },
+    fillCredentials: async () => ({
+      filled: ['username', 'newPassword'],
+      submitted: false,
+      url: origin,
+    }),
+  });
+  assert.deepEqual(await f.run(), {
+    filled: ['username', 'newPassword'],
+    saved: true,
+  });
+  assert.deepEqual(
+    f.errors.map(({ step, error }) => [
+      step,
+      error instanceof Error ? error.message : error,
+    ]),
+    [['vault.sync_failed', 'Bitwarden unavailable']],
+  );
 });
 
 test('web.signup stops before generation for an existing item or missing new-password field', async (t) => {

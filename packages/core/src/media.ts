@@ -260,7 +260,10 @@ export async function prepareAudio(
     if (error instanceof ToolFailure) throw error;
     if (error instanceof FfmpegMissing) throw missing();
     if (error instanceof FfmpegOutputLimit) throw tooLarge();
-    throw new ToolFailure('Could not decode and encode this audio with ffmpeg');
+    throw new ToolFailure(
+      'Could not decode and encode this audio with ffmpeg',
+      { cause: error },
+    );
   } finally {
     if (directory !== undefined)
       await rm(directory, { recursive: true, force: true });
@@ -525,9 +528,11 @@ export function mediaUpload(
           ffmpeg,
         );
         return { bytes: Buffer.from(image.data, 'base64'), mime: image.mime };
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
-        throw new ToolFailure('Could not prepare this media preview');
+        throw new ToolFailure('Could not prepare this media preview', {
+          cause: error,
+        });
       }
     },
   };

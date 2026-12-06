@@ -89,7 +89,7 @@ The launcher builds the update in the inactive slot as soon as it is proposed, i
 2. Check out the revision detached and run `git clean -ffdx`.
 3. Run `corepack pnpm install --frozen-lockfile`, `corepack pnpm -s build`, and `corepack pnpm -s check`, each with a 30-minute limit.
 
-When a build fails, the launcher logs `update.build_failed` with the failing step and the end of the output. The owner receives a shortened report: the failing tests from a Node.js test run, or the last lines of output. A manual approval card for that revision is closed. An automatically approved revision is marked as failed.
+When a build fails, the launcher logs `update.build_failed` with the failing step and the end of the output. The owner receives a shortened report: the failing tests from a Node.js test run, or the last lines of output. When the failure report arrives, the gateway closes a manual approval card for that revision that is still pending. An automatically approved revision is marked as failed.
 
 ## Slot switching
 
@@ -117,6 +117,12 @@ A failed health check causes a rollback:
 
 If the previous revision is also unhealthy, the owner receives a report that the rollback did not recover. Checks skip revisions marked as failed. Delete the file under `app/failed/` to retry a revision.
 
+## Startup hold
+
+A gateway started by the launcher holds incoming messages, schedule runs, startup notices, and updates until the launcher sends `resume`. The launcher sends it after startup recovery, and after a drain that did not switch. If the request fails, the launcher logs `update.resume_failed` and retries with doubling delays, up to six attempts, until that gateway process acknowledges or exits. The last failed attempt is logged with `gaveUp: true`.
+
+If the gateway is still held ten minutes after it started, it releases the hold itself, logs `gateway.startup_hold_expired`, and tells the owner in a direct message that it resumed without the launcher's confirmation and that the launcher log has the cause.
+
 ## Update reports
 
 For manual updates, the gateway replies to the original approval card with the outcome. For automatic updates, the owner receives a direct message with the revision change and commit summary after a successful switch, or with the reason for a build failure, deploy failure, idle timeout, or rollback.
@@ -127,7 +133,7 @@ The launcher keeps the three newest update backups, counted by directories under
 
 ## Logs
 
-The launcher writes one JSON object per line to stdout. Events include `update.check`, `update.approval_requested`, `update.build_failed`, `update.switching`, `update.switched`, `update.rollback`, `update.rollback_failed`, `update.idle_timeout`, `update.backups_pruned`, and `gateway.exited`. Under systemd these lines appear in the service journal together with the gateway's stderr.
+The launcher writes one JSON object per line to stdout. Events include `update.check`, `update.approval_requested`, `update.build_failed`, `update.switching`, `update.switched`, `update.rollback`, `update.rollback_failed`, `update.idle_timeout`, `update.drain_failed`, `update.resume_failed`, `update.approval_poll_failed`, `update.deploy_failed`, `update.report_failed`, `update.error`, `update.backups_pruned`, and `gateway.exited`. Events about a failure carry the full error in `reason`: the stack, every `Caused by:` error, and the members of an aggregate error. The launcher's errors come from git, builds, and the update channel, so they are not redacted. Under systemd these lines appear in the service journal together with the gateway's stderr.
 
 ## Development
 

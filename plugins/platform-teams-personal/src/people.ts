@@ -37,7 +37,7 @@ export function teamsPeople(
     ReturnType<typeof teamsPersonalSession>,
     'get' | 'getMt' | 'invalidateMt'
   >,
-  warn?: (event: string) => void,
+  logError?: (event: string, error: unknown) => void,
   now = Date.now,
 ) {
   const mentioned = new Map<string, string>();
@@ -106,7 +106,7 @@ export function teamsPeople(
           },
           (error: unknown) => {
             if (signal.aborted) throw error;
-            warn?.('teams_personal.people_lookup_failed');
+            logError?.('teams_personal.people_lookup_failed', error);
             remember(profiles, id, { expiresAt: now() + failureTtlMs });
             return undefined;
           },

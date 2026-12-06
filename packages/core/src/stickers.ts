@@ -488,6 +488,7 @@ export class StickerIndex {
       agent,
       model === 'default' ? (selected.defaults?.model ?? model) : model,
       log,
+      this.#deps.toolDetails.redactor(),
       signal,
     );
     const thinking = levels?.[0];
@@ -589,6 +590,7 @@ export class StickerIndex {
           level: 'debug',
           event: 'sticker.thumbnail_fallback',
           adapterId: adapter.id,
+          error: describeStickerError(error, this.#deps.toolDetails.redactor()),
         });
         images.push(await thumbnail(sticker.thumbnail));
       }

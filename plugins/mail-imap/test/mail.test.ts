@@ -325,6 +325,7 @@ async function fixture(
       hasService: () => false,
       isOwner: ({ adapterId, userId }: { adapterId: string; userId: string }) =>
         adapterId === 'test' && userId === 'owner',
+      logError: () => {},
       options: {
         host: 'imap.gmail.com',
         port: 993,
@@ -957,7 +958,10 @@ test('tool errors keep the original error as cause and log it in full', async (t
   );
   const [step, detail] = f.logs.at(-1)!;
   assert.equal(step, 'mail.read');
-  assert.match(detail, /^Error: AUTH failed \[redacted\]\n\s+at /);
+  assert.match(
+    detail,
+    /^Error: AUTH failed \[redacted\] \[authenticationFailed true\]\n\s+at /,
+  );
   assert.ok(!detail.includes(password));
 });
 

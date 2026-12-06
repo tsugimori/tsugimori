@@ -441,3 +441,64 @@ test('publication retries back off, honor Retry-After, and reset after success',
   assert.equal(retryAt(), Date.now() + 30_000);
   assert.ok(!operations.includes('remove webhooks'));
 });
+
+test('unexpected provider errors reach the plugin error log', async (t) => {
+  const backend = provider();
+  const failure = new Error('fetch failed', {
+    cause: new Error('getaddrinfo ENOTFOUND api.example.test'),
+  });
+  backend.ensure = async () => {
+    throw failure;
+  };
+  const f = await fixture(
+    t,
+    {
+      provider: 'test',
+      endpoints: { webhooks: { hostname: 'hooks.example.test' } },
+    },
+    backend,
+  );
+  const logged: [string, unknown][] = [];
+  f.ctx.logError = (event, error) => logged.push([event, error]);
+  assert.equal(
+    await f.service.publish({
+      name: 'webhooks',
+      audience: 'public',
+      signal: f.signal,
+      port: 8789,
+    }),
+    undefined,
+  );
+  assert.equal(
+    f.service.status().find(({ name }) => name === 'webhooks')?.reasonCode,
+    'ensure_failed',
+  );
+  assert.deepEqual(logged, [['ingress.ensure_failed', failure]]);
+});
+
+test('a request the router cannot forward returns 502 and logs why', async (t) => {
+  const f = await fixture(t, {
+    provider: 'test',
+    endpoints: { webhooks: { hostname: 'hooks.example.test' } },
+  });
+  const logged: [string, unknown][] = [];
+  f.ctx.logError = (event, error) => logged.push([event, error]);
+  const closedPort = await listen(t, createServer());
+  await f.service.publish({
+    name: 'webhooks',
+    port: closedPort,
+    audience: 'public',
+    signal: f.signal,
+  });
+  const response = await fetchOrigin(`http://127.0.0.1:${f.router}`, {
+    headers: { host: 'hooks.example.test' },
+  });
+  assert.equal(response.status, 502);
+  assert.deepEqual(
+    logged.map(([event, error]) => [
+      event,
+      error instanceof Error && 'code' in error ? error.code : error,
+    ]),
+    [['ingress.upstream_failed', 'ECONNREFUSED']],
+  );
+});

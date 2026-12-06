@@ -12,6 +12,8 @@ export type SpawnServer = (
 ) => ChildProcess;
 export type RpcId = number | string;
 
+const stderrTailChars = 16_384;
+
 export interface ServerFrame {
   id?: RpcId;
   method: string;
@@ -82,14 +84,35 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
       ],
       {
         env,
-        stdio: ['pipe', 'pipe', 'ignore'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       },
     );
-    this.#child.on('error', () =>
-      this.fail('Could not launch Codex app-server'),
+    // Keep the end of stderr so an unexpected exit records why Codex stopped.
+    let stderr = '';
+    this.#child.stderr?.setEncoding('utf8');
+    this.#child.stderr?.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-stderrTailChars);
+    });
+    this.#child.on('error', (error) =>
+      this.fail('Could not launch Codex app-server', error),
     );
     this.#child.once('exit', (code, signal) => {
-      this.fail(`Codex app-server exited (${code ?? signal ?? 'unknown'})`);
+      const report = () =>
+        this.fail(
+          `Codex app-server exited (${code ?? signal ?? 'unknown'})`,
+          stderr.trim()
+            ? new Error(`Codex stderr:\n${stderr.trim()}`)
+            : undefined,
+        );
+      // Stderr can still be draining when the process exits.
+      const output = this.#child.stderr;
+      if (!output || output.destroyed) return report();
+      const timer = setTimeout(report, 200);
+      timer.unref();
+      output.once('close', () => {
+        clearTimeout(timer);
+        report();
+      });
     });
     this.#child.once('close', () => this.#closed.resolve());
     const { stdin, stdout } = this.#child;
@@ -97,10 +120,16 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
       this.fail('Codex app-server requires piped stdin and stdout');
       return;
     }
-    stdin.on('error', () => this.fail('Codex app-server stdin closed'));
-    stdout.on('error', () => this.fail('Codex app-server stdout closed'));
+    stdin.on('error', (error) =>
+      this.fail('Codex app-server stdin closed', error),
+    );
+    stdout.on('error', (error) =>
+      this.fail('Codex app-server stdout closed', error),
+    );
     const lines = createInterface({ input: stdout, crlfDelay: Infinity });
-    lines.on('error', () => this.fail('Codex app-server output stream failed'));
+    lines.on('error', (error) =>
+      this.fail('Codex app-server output stream failed', error),
+    );
     lines.on('line', (line) => this.#receive(line));
   }
 
@@ -108,9 +137,14 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
     return this.#failure.signal;
   }
 
-  fail(message: string) {
+  fail(message: string, cause?: unknown) {
     if (this.signal.aborted) return;
-    const error = new AgentFailure('network', message);
+    const error = new AgentFailure(
+      'network',
+      message,
+      {},
+      cause === undefined ? undefined : { cause },
+    );
     this.#failure.abort(error);
     for (const pending of this.#requests.values()) pending.reject(error);
     void this.close();
@@ -177,7 +211,7 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
       return Promise.reject(new Error('Codex app-server stdin missing'));
     stdin.write(JSON.stringify(message) + '\n', (error) => {
       if (error) {
-        this.fail('Could not write to Codex app-server');
+        this.fail('Could not write to Codex app-server', error);
         done.reject(this.signal.reason);
       } else done.resolve();
     });
@@ -189,8 +223,8 @@ export class AppServer extends EventEmitter<{ frame: [ServerFrame] }> {
     let payload: Record<string, unknown>;
     try {
       payload = asRecord(JSON.parse(line));
-    } catch {
-      this.fail('Codex app-server sent invalid JSON');
+    } catch (error) {
+      this.fail('Codex app-server sent invalid JSON', error);
       return;
     }
     const { id, method } = payload;

@@ -46,12 +46,15 @@ export async function withChild(
   });
   const exited = new AbortController();
   const done = Promise.withResolvers<void>();
-  const exit = () => {
-    exited.abort();
+  // The abort reason records why the child stopped, without its output.
+  const exit = (reason: Error) => {
+    exited.abort(reason);
     done.resolve();
   };
   child.once('error', exit);
-  child.once('exit', exit);
+  child.once('exit', (code, exitSignal) =>
+    exit(new Error(`${command[0]} exited (${code ?? exitSignal})`)),
+  );
   const active = AbortSignal.any([signal, exited.signal]);
   const started = Promise.withResolvers<void>();
   let buffer = '';

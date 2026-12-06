@@ -78,9 +78,13 @@ export function codexTurnFailure(turn: Record<string, unknown>) {
   if (turn.status === 'interrupted')
     return new AgentFailure('interrupted', 'Codex turn interrupted');
   const code = failureCode(error) ?? (detail ? 'invalid_request' : 'unknown');
-  return new AgentFailure(code, detail ?? `Codex turn failed (${code})`, {
-    retryAfterMs: retryAfter(error),
-  });
+  return new AgentFailure(
+    code,
+    detail ?? `Codex turn failed (${code})`,
+    { retryAfterMs: retryAfter(error) },
+    // The raw Codex error keeps its message and details for the task trace.
+    Object.keys(error).length ? { cause: turn.error } : undefined,
+  );
 }
 
 export function codexRpcFailure(error: RpcError) {
@@ -93,7 +97,10 @@ export function codexRpcFailure(error: RpcError) {
         : error.code === -32603
           ? 'server_error'
           : 'rpc_error');
-  return new AgentFailure(code, error.message, {
-    retryAfterMs: retryAfter(error.data),
-  });
+  return new AgentFailure(
+    code,
+    error.message,
+    { retryAfterMs: retryAfter(error.data) },
+    { cause: error },
+  );
 }

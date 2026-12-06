@@ -619,10 +619,11 @@ export function cloudflareProvider(): IngressProvider {
       try {
         const { settings, api } = await context(ctx);
         await reconcile(settings, api, ctx);
-      } catch {
+      } catch (error) {
         ctx.log?.(
           'Cloudflare ingress could not reconcile managed publications.',
         );
+        ctx.logError?.('cloudflare.reconcile_failed', error);
       }
     },
     async stop() {
@@ -784,20 +785,28 @@ export function cloudflareProvider(): IngressProvider {
           try {
             await removeRule(hostname, settings, api, cleanup, owned);
             ruleWritten = false;
-          } catch {}
+          } catch (rollbackError) {
+            ctx?.logError?.('cloudflare.rule_rollback_failed', rollbackError);
+          }
         }
         if (dnsCreated) {
           try {
             await removeDns(hostname, owned, api, cleanup, marker);
             dnsCreated = false;
             delete owned.dnsId;
-          } catch {}
+          } catch (rollbackError) {
+            ctx?.logError?.('cloudflare.dns_rollback_failed', rollbackError);
+          }
         }
         if (!ruleWritten && !dnsCreated) {
           if (managed) current.routes[hostname] = managed;
           else delete current.routes[hostname];
         }
-        await store!.save(current).catch(() => {});
+        await store!
+          .save(current)
+          .catch((saveError: unknown) =>
+            ctx?.logError?.('cloudflare.state_save_failed', saveError),
+          );
         throw error;
       }
       if (aud) audiences.set(name, aud);

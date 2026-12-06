@@ -159,7 +159,7 @@ test('mail tools are offered in every turn and run only for the owner', async (t
   );
   assert.equal(spans.length, 2);
   assert.match(String(spans[0]?.attrs.error), /^Error: Permission denied/);
-  assert.match(String(spans[0]?.attrs.errorDetail), /\n\s+at /);
+  assert.match(String(spans[0]?.attrs.error), /\n\s+at /);
   const tasks = f.store.listChatTasks(chat).map(({ id }) => id);
   const records = f.store
     .taskToolCalls(tasks, true)

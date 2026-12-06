@@ -664,3 +664,30 @@ function prepareStore(store: SqliteStore) {
     ),
   );
 }
+
+test('failure text adds the cause only for owner-only surfaces', () => {
+  const report = {
+    target: 'agent/test',
+    id: 'attach',
+    title: 'Plugin startup',
+    status: 'fail' as const,
+    detail:
+      'The plugin could not start. Check its configuration and try again.',
+    cause: 'Error: connect ECONNREFUSED 10.0.3.7:8443',
+    localized: {
+      'zh-TW': { title: '插件啟動', hint: '請檢查插件設定後重試。' },
+    },
+  };
+  assert.equal(
+    failureText([report], 'en'),
+    'agent/test · Plugin startup: The plugin could not start. Check its configuration and try again.',
+  );
+  assert.equal(
+    failureText([report], 'en', { withCause: true }),
+    'agent/test · Plugin startup: The plugin could not start. Check its configuration and try again. Cause: Error: connect ECONNREFUSED 10.0.3.7:8443',
+  );
+  assert.equal(
+    failureText([report], 'zh-TW', { withCause: true }),
+    'agent/test · 插件啟動：請檢查插件設定後重試。原因：Error: connect ECONNREFUSED 10.0.3.7:8443',
+  );
+});

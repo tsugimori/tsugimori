@@ -3768,8 +3768,19 @@ function frameFixture(
   const audited: BrowserEgressAudit[] = [];
   f.browser.registerTask(signal, 'frames', task.persistent.redactions, {
     audit: (row) => void audited.push(row),
-    frameUnchecked: (outcome, target, reason) =>
-      logged.push([outcome, target, reason]),
+    frameUnchecked: (outcome, target, reason) => {
+      // Each step's full error keeps its stack; compare the steps by heading.
+      assert.match(reason, /\n\s+at /u);
+      logged.push([
+        outcome,
+        target,
+        reason
+          .split('\n')
+          .filter((line) => !/^\s+at /u.test(line))
+          .join('\n')
+          .replace(/^(\w+): Error: /gmu, '$1: '),
+      ]);
+    },
     notify: () => {},
   });
   const takeRemovedFrames = () => f.browser.takeRemovedFrames(signal);

@@ -54,8 +54,9 @@ export type MediaExtractionFailure =
 export class MediaExtractionError extends Error {
   readonly reason: MediaExtractionFailure;
 
-  constructor(reason: MediaExtractionFailure) {
-    super(reason);
+  /** `options.cause` keeps the extractor's own error for the task trace. */
+  constructor(reason: MediaExtractionFailure, options?: ErrorOptions) {
+    super(reason, options);
     this.reason = reason;
   }
 }

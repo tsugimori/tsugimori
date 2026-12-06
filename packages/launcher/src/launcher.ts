@@ -26,6 +26,7 @@ import {
   activate,
   atomicWrite,
   currentSlot,
+  errorDetail,
   errorMessage,
   readOptional,
   readSwitch,
@@ -59,7 +60,9 @@ const defaultTiming = {
   idlePoll: 30_000,
   health: 120_000,
   healthPoll: 2_000,
+  resumeRetry: 1_000,
 };
+const resumeAttempts = 6;
 
 export class Launcher {
   readonly #options: Options;
@@ -146,7 +149,7 @@ export class Launcher {
     const state = await readSwitch(this.#switchFile).catch(
       async (error: unknown) => {
         if (!(error instanceof SyntaxError)) throw error;
-        this.#log('update.invalid_switch', { reason: error.message });
+        this.#log('update.invalid_switch', { reason: errorDetail(error) });
         await rm(this.#switchFile, { force: true });
       },
     );
@@ -214,9 +217,7 @@ export class Launcher {
     }
     this.#recovering = false;
     if (this.#gateway.current) {
-      await this.#gateway
-        .request('resume', undefined, this.#timeout())
-        .catch(() => {});
+      await this.#resume();
     } else {
       this.#gateway.start();
     }
@@ -231,7 +232,7 @@ export class Launcher {
     try {
       await this.#releases.clean(slot);
     } catch (error) {
-      this.#log('update.clean_failed', { slot, reason: errorMessage(error) });
+      this.#log('update.clean_failed', { slot, reason: errorDetail(error) });
     }
     try {
       const removed = await pruneUpdateBackups(
@@ -239,7 +240,7 @@ export class Launcher {
       );
       if (removed.length) this.#log('update.backups_pruned', { removed });
     } catch (error) {
-      this.#log('update.prune_failed', { reason: errorMessage(error) });
+      this.#log('update.prune_failed', { reason: errorDetail(error) });
     }
     await this.#report(report, undefined, approvalId);
   }
@@ -275,6 +276,38 @@ export class Launcher {
 
   #log(event: string, fields: Record<string, unknown>) {
     console.log(JSON.stringify({ event, ...fields }));
+  }
+
+  /**
+   * Ends the gateway's startup or drain hold. Retries with capped backoff until
+   * that gateway process acknowledges or goes away; the gateway also releases
+   * the hold itself after a timeout and tells the owner.
+   */
+  async #resume() {
+    const session = this.#gateway.current;
+    const { signal } = this.#options;
+    const gone = () => signal.aborted || this.#gateway.current !== session;
+    for (let attempt = 1; session && !gone(); attempt++) {
+      try {
+        await this.#gateway.request('resume', undefined, this.#timeout());
+        if (attempt > 1) this.#log('update.resumed', { attempt });
+        return;
+      } catch (error) {
+        if (gone()) return;
+        const gaveUp = attempt >= resumeAttempts;
+        this.#log('update.resume_failed', {
+          attempt,
+          gaveUp,
+          reason: errorDetail(error),
+        });
+        if (gaveUp) return;
+      }
+      await delay(
+        Math.min(this.#timing.resumeRetry * 2 ** (attempt - 1), 30_000),
+        undefined,
+        { signal },
+      ).catch(() => {});
+    }
   }
 
   async #startAndCheck(sha: string): Promise<UpdateHealthFailure | undefined> {
@@ -324,7 +357,7 @@ export class Launcher {
     this.#job = work()
       .catch((error: unknown) => {
         if (!this.#options.signal.aborted)
-          this.#log('update.error', { reason: errorMessage(error) });
+          this.#log('update.error', { reason: errorDetail(error) });
       })
       .finally(() => {
         this.#job = undefined;
@@ -437,7 +470,7 @@ export class Launcher {
         this.#timeout(30_000),
       )
       .catch((error: unknown) =>
-        this.#log('update.report_failed', { reason: errorMessage(error) }),
+        this.#log('update.report_failed', { reason: errorDetail(error) }),
       );
   }
 
@@ -493,10 +526,7 @@ export class Launcher {
       } as const;
       if (decision.status === 'approved' && decision.automatic)
         await this.#markFailed(update.to, failure);
-      else
-        await this.#gateway
-          .request('approval', { id, end: true }, this.#timeout())
-          .catch(() => {});
+      // The report ends the attempt; the gateway closes a still-pending card.
       await this.#report(failure, undefined, id);
       return;
     }
@@ -534,7 +564,14 @@ export class Launcher {
     if (!pending) return;
     const decision = await this.#gateway
       .request('approval', { id: pending.id }, this.#timeout())
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        if (!this.#options.signal.aborted)
+          this.#log('update.approval_poll_failed', {
+            approvalId: pending.id,
+            reason: errorDetail(error),
+          });
+        return undefined;
+      });
     if (decision?.status === 'approved') {
       this.#pending = undefined;
       this.#attemptedApproval = pending.id;
@@ -570,27 +607,37 @@ export class Launcher {
           { id: pending.id, sha: pending.from },
           this.#timeout(),
         )
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          this.#log('update.drain_failed', {
+            approvalId: pending.id,
+            reason: errorDetail(error),
+          });
+          return undefined;
+        });
       if (result && 'database' in result) {
         try {
           const failure = await this.#deploy(
             pending,
             slot,
             result.database,
-          ).catch((error: unknown): DeployFailure => ({
-            kind: 'deploy_failed',
-            step: 'switch',
-            detail: errorMessage(error),
-          }));
+          ).catch((error: unknown): DeployFailure => {
+            this.#log('update.deploy_failed', {
+              approvalId: pending.id,
+              step: 'switch',
+              reason: errorDetail(error),
+            });
+            return {
+              kind: 'deploy_failed',
+              step: 'switch',
+              detail: errorMessage(error),
+            };
+          });
           if (failure && !signal.aborted) {
             if (pending.automatic) await this.#markFailed(pending.to, failure);
             await this.#report(failure, undefined, pending.id);
           }
         } finally {
-          if (this.#gateway.current)
-            await this.#gateway
-              .request('resume', undefined, this.#timeout())
-              .catch(() => {});
+          if (this.#gateway.current) await this.#resume();
         }
         return;
       }
@@ -646,6 +693,11 @@ export class Launcher {
     } catch (error) {
       await rm(this.#switchFile, { force: true });
       if (signal.aborted) return;
+      this.#log('update.deploy_failed', {
+        approvalId: pending.id,
+        step,
+        reason: errorDetail(error),
+      });
       this.#gateway.start();
       const deadline = Date.now() + 30_000;
       while (!signal.aborted && Date.now() < deadline) {

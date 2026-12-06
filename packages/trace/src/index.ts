@@ -5,6 +5,8 @@ import type {
   TraceSpan,
 } from '@tsugimori/storage';
 
+import { inspect } from 'node:util';
+
 const batchSize = 100;
 
 type TraceStore = Pick<Store, 'writeTraceSpans'> &
@@ -159,7 +161,12 @@ export class Tracer {
           if (this.#options.onError) this.#options.onError(error);
           else
             console.error(
-              JSON.stringify({ level: 'error', event: 'trace.flush_failed' }),
+              JSON.stringify({
+                level: 'error',
+                event: 'trace.flush_failed',
+                // Store errors carry no secrets; inspect keeps stack and causes.
+                error: inspect(error),
+              }),
             );
         });
       }, this.#options.flushDelayMs ?? 20);

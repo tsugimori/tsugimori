@@ -80,6 +80,8 @@ export function webDownloadTool({
   io?: PublicWebNetwork;
   observe?: (data: {
     durationMs: number;
+    /** Why the download or its image preview failed. */
+    error?: unknown;
     mime?: string;
     ok: boolean;
     size?: number;
@@ -117,6 +119,7 @@ export function webDownloadTool({
       let size: number | undefined;
       let final: URL | undefined;
       let ok = false;
+      let failure: unknown;
       try {
         const url = parsePublicWebUrl(original, kind);
         final = url;
@@ -177,15 +180,17 @@ export function webDownloadTool({
             command,
           );
           return toolResultWithImages(result, [image]);
-        } catch {
+        } catch (error) {
           caller.throwIfAborted();
           task.signal.throwIfAborted();
+          failure = error;
           return {
             ...result,
             note: 'The downloaded image could not be prepared for this model.',
           };
         }
       } catch (error) {
+        failure = error;
         caller.throwIfAborted();
         task.signal.throwIfAborted();
         if (deadline.aborted)
@@ -194,6 +199,7 @@ export function webDownloadTool({
       } finally {
         observe?.({
           durationMs: performance.now() - started,
+          error: failure,
           mime,
           ok,
           size,

@@ -181,11 +181,13 @@ export function inboundMessages(
         signal.throwIfAborted();
         try {
           await recover(chat, state, signal);
-        } catch {
+        } catch (error) {
           signal.throwIfAborted();
-          ctx.logWarning?.(
+          ctx.logError?.(
             'teams_personal.history_gap',
-            `${chat}: history read or delivery failed`,
+            new Error(`${chat}: history read or delivery failed`, {
+              cause: error,
+            }),
           );
         }
       }

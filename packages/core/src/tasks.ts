@@ -514,6 +514,7 @@ export class Tasks {
         ? route.selected?.defaults?.model
         : model,
       this.#deps.log,
+      this.#deps.toolDetails.redactor(),
       signal,
     );
   }
@@ -706,7 +707,7 @@ export class Tasks {
             level: 'error',
             event: 'task.dispatch_failed',
             taskId: work.id,
-            error: describeError(error),
+            error: describeError(error, this.#deps.toolDetails.redactor()),
           });
         })
         .finally(() => {
@@ -847,11 +848,12 @@ export class Tasks {
     work.abort.abort();
     work.stopExec = this.#deps
       .stopExec(work.chat, work.id, taskOnly)
-      .catch(() =>
+      .catch((error: unknown) =>
         log({
           level: 'error',
           event: 'task.exec_stop_failed',
           taskId: work.id,
+          error: describeError(error, this.#deps.toolDetails.redactor()),
         }),
       );
   }
@@ -1256,12 +1258,26 @@ export class Tasks {
       return { result: await guarded!.run(call.args) };
     } finally {
       lifetime.abort();
-      await Promise.allSettled(disposers.map(async (dispose) => dispose()));
-      await removeTemporaryFiles(temporaryFiles, () =>
+      await Promise.all(
+        disposers.map(async (dispose) => {
+          try {
+            await dispose();
+          } catch (error) {
+            this.#deps.log({
+              level: 'warn',
+              event: 'plugin.task_tools_dispose_failed',
+              taskId: source.id,
+              error: describeError(error, this.#deps.toolDetails.redactor()),
+            });
+          }
+        }),
+      );
+      await removeTemporaryFiles(temporaryFiles, (error) =>
         this.#deps.log({
           level: 'error',
           event: 'media.cleanup_failed',
           taskId: source.id,
+          error: describeError(error, this.#deps.toolDetails.redactor()),
         }),
       );
     }
@@ -1322,17 +1338,23 @@ export class Tasks {
           taskTools.disposers.map(async (dispose) => {
             try {
               await dispose();
-            } catch {
+            } catch (error) {
               log({
                 level: 'warn',
                 event: 'plugin.task_tools_dispose_failed',
                 taskId: id,
+                error: recorder.errorDetail(error),
               });
             }
           }),
         );
-        await removeTemporaryFiles(taskTools.temporaryFiles, () =>
-          log({ level: 'error', event: 'media.cleanup_failed', taskId: id }),
+        await removeTemporaryFiles(taskTools.temporaryFiles, (error) =>
+          log({
+            level: 'error',
+            event: 'media.cleanup_failed',
+            taskId: id,
+            error: recorder.errorDetail(error),
+          }),
         );
       }
       await finishMediaDirectories(
@@ -1340,8 +1362,13 @@ export class Tasks {
         id,
         this.#deps.runtime.config.web?.media?.cleanupDelayMs ??
           defaultMediaCleanupDelayMs,
-        () =>
-          log({ level: 'warn', event: 'web.media_cleanup_failed', taskId: id }),
+        (error) =>
+          log({
+            level: 'warn',
+            event: 'web.media_cleanup_failed',
+            taskId: id,
+            error: recorder.errorDetail(error),
+          }),
       );
     }
   }
@@ -1578,8 +1605,13 @@ export class Tasks {
             reply: 'silent',
             silentReason: reason,
           });
-        await this.#deps.trace.flush().catch(() => {
-          log({ level: 'error', event: 'trace.flush_failed', taskId: id });
+        await this.#deps.trace.flush().catch((error: unknown) => {
+          log({
+            level: 'error',
+            event: 'trace.flush_failed',
+            taskId: id,
+            error: recorder.errorDetail(error),
+          });
         });
         this.#restartIfEdited(work);
         abort.signal.throwIfAborted();
@@ -1653,15 +1685,17 @@ export class Tasks {
       if (!delivered && !work.stopExec && !(error instanceof DeliveryError))
         finish(abort.signal.aborted ? 'cancelled' : 'failed');
       if (!abort.signal.aborted || error instanceof DeliveryError) {
-        const { code, message, ...details } = outcome.error;
+        const { code, detail, message, ...details } = outcome.error;
         const showDetails = runtime.config.web?.toolDetails?.enabled !== false;
         this.#deps.trace.record(
           'task.failed',
           {
             taskId: id,
             error: showDetails ? message : null,
-            ...(showDetails &&
-              error instanceof AgentFailure && { code, ...details }),
+            ...(showDetails && {
+              detail,
+              ...(error instanceof AgentFailure && { code, ...details }),
+            }),
           },
           0,
           'error',
@@ -1670,10 +1704,7 @@ export class Tasks {
           level: 'error',
           event: 'task.failed',
           taskId: id,
-          error:
-            error instanceof AgentFailure
-              ? message
-              : describeError(error, redactor),
+          error: detail,
         });
         if (stage === 'agent' && error instanceof AgentFailure)
           await this.#notifyTaskFailure(work);
@@ -1686,7 +1717,7 @@ export class Tasks {
           level: 'error',
           event: 'media.cleanup_failed',
           taskId: id,
-          error: describeError(error),
+          error: recorder.errorDetail(error),
         });
       if (!work.rerunRequested) work.supplements.closeContext();
       this.#closeProgress(work);
@@ -1721,12 +1752,13 @@ export class Tasks {
         onDelivery: (ids, error) => this.#recordDelivery(work, ids, error),
         onParts: (parts) => work.recorder?.deliveredParts(parts, true),
       });
-    } catch {
+    } catch (error) {
       if (!abort.signal.aborted)
         log({
           level: 'warn',
           event: 'outbound.failure_notice_failed',
           taskId: id,
+          error: describeError(error, this.#deps.toolDetails.redactor()),
         });
     }
   }
@@ -1994,7 +2026,11 @@ export class Tasks {
       );
     // Keep the closed progress slot on a source-edit rerun.
     work.progressMessage ??= new TaskProgress(
-      this.#deps,
+      {
+        log: this.#deps.log,
+        outbound: this.#deps.outbound,
+        redact: (text) => this.#deps.toolDetails.redactor()(text),
+      },
       adapter,
       scheduled?.target ?? reply(message, ''),
       work.id,
@@ -2251,7 +2287,11 @@ export class Tasks {
                 signal: work.abort.signal,
                 temporaryFiles: work.temporaryFiles,
               },
-              observe: ({ durationMs, ok, ...attrs }) => {
+              observe: ({ durationMs, error, ok, ...attrs }) => {
+                const detail =
+                  error === undefined
+                    ? undefined
+                    : describeError(error, toolDetails.redactor());
                 trace.record(
                   'web.download',
                   {
@@ -2260,6 +2300,7 @@ export class Tasks {
                     status: attrs.status ?? null,
                     size: attrs.size ?? null,
                     mime: attrs.mime ?? null,
+                    error: detail ?? null,
                   },
                   durationMs,
                   ok ? 'ok' : 'error',
@@ -2273,6 +2314,7 @@ export class Tasks {
                   bytes: attrs.size,
                   kind: attrs.mime,
                   reasonCode: ok ? 'ok' : 'error',
+                  error: detail,
                 });
               },
             }),
@@ -2286,10 +2328,18 @@ export class Tasks {
                 mediaDirectories: work.mediaDirectories,
                 redact: this.#registeredRedactor(work),
               },
-              observe: ({ durationMs, ...attrs }) => {
+              observe: ({ durationMs, failures, ...attrs }) => {
+                const redact = toolDetails.redactor();
+                const error =
+                  failures
+                    .map(
+                      ({ error, step }) =>
+                        `${step}: ${describeError(error, redact)}`,
+                    )
+                    .join('\n\n') || undefined;
                 trace.record(
                   'web.media',
-                  { ...attrs },
+                  { ...attrs, error: error ?? null },
                   durationMs,
                   attrs.extractor ? 'ok' : 'error',
                 );
@@ -2305,6 +2355,7 @@ export class Tasks {
                   kind: attrs.extractor ?? undefined,
                   bytes: attrs.size ?? undefined,
                   reasonCode: attrs.incompleteReason ?? 'ok',
+                  error,
                 });
               },
             }),
@@ -2477,7 +2528,7 @@ export class Tasks {
       end();
       return m.compactSuccess;
     } catch (error) {
-      recorder?.error(error, 'agent');
+      const failure = recorder?.error(error, 'agent');
       end('error');
       abort.signal.throwIfAborted();
       log({
@@ -2485,6 +2536,9 @@ export class Tasks {
         event: 'agent.compaction_failed',
         taskId: id,
         target: `agent/${agent.id}`,
+        error:
+          failure?.detail ??
+          describeError(error, this.#deps.toolDetails.redactor()),
       });
       return m.compactFailed;
     }
@@ -3491,7 +3545,12 @@ export class Tasks {
               log({ level: 'warn', event: 'media.ffmpeg_missing', taskId: id });
               break;
             }
-            log({ level: 'warn', event: 'media.prepare_failed', taskId: id });
+            log({
+              level: 'warn',
+              event: 'media.prepare_failed',
+              taskId: id,
+              error: describeError(error, this.#deps.toolDetails.redactor()),
+            });
           }
         }
         return ready;
@@ -3656,6 +3715,7 @@ export class Tasks {
             redact: (text) => redact(redactTask(text)),
             sandbox: this.#deps.scope(workdir),
             signal,
+            trace: this.#deps.trace,
           },
         );
         this.#checkTaskAuthority(work);
@@ -4075,12 +4135,16 @@ export class Tasks {
                 },
               },
             )
-            .catch(() => {
+            .catch((error: unknown) => {
               if (!signal.aborted)
                 log({
                   level: 'warn',
                   event: 'approval.pending_reply_failed',
                   taskId: id,
+                  error: describeError(
+                    error,
+                    this.#deps.toolDetails.redactor(),
+                  ),
                 });
             });
         }
@@ -4134,12 +4198,14 @@ export class Tasks {
         ...chat,
         taskId,
         reason,
-        ...(error !== undefined && { error: describeError(error) }),
+        ...(error !== undefined && {
+          error: describeError(error, this.#deps.toolDetails.redactor()),
+        }),
       });
     };
     if (!image) return sendCard();
     if ('failed' in image) {
-      skip(image.failed);
+      skip(image.failed, image.error);
       return sendCard();
     }
     const limits = adapter.capabilities.images;
