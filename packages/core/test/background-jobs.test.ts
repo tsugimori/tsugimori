@@ -340,6 +340,22 @@ test('per-chat job limits refuse with a clear tool result', async (t) => {
   );
 });
 
+test('exec.request rejects conflicting package versions before the approval card', async (t) => {
+  const f = await jobsFixture(t);
+  const result = await f.startJob(
+    'bad-packages',
+    {
+      cmd: ['true'],
+      reason: 'Install tools',
+      packages: { pip: ['requests==2.0', 'requests==2.1'] },
+    },
+    'exec.request',
+  );
+  assert.match(result.error!, /valid apt package names/);
+  assert.equal(f.platform.sent.filter(({ approval }) => approval).length, 0);
+  assert.equal(f.runs.length, 0);
+});
+
 test('exec.request with background still needs approval and a denial creates no job', async (t) => {
   const f = await jobsFixture(t);
   const request = {

@@ -696,18 +696,15 @@ export class Executions {
         permission: {
           action: sandboxRequestAction,
           preflight: (args) => {
-            const { background, timeoutMs } = args as SandboxRequest;
+            const { background, packages, timeoutMs } = args as SandboxRequest;
             this.#checkRun(background, timeoutMs);
-            return undefined;
-          },
-          authorize: (args) => {
-            if (args && typeof args === 'object' && 'packages' in args) {
-              try {
-                requestedPackages(args.packages);
-              } catch {
-                throw new ToolFailure(pm.invalid);
-              }
+            // Reject invalid package names before an approval card shows them.
+            try {
+              requestedPackages(packages);
+            } catch {
+              throw new ToolFailure(pm.invalid);
             }
+            return undefined;
           },
           resource: (_args, { chat }) => ({ type: 'chat', ...chat }),
         },
