@@ -39,6 +39,10 @@ const descriptions = {
     en: 'View or check ingress',
     'zh-TW': '查看或檢查入口',
   },
+  jobs: {
+    en: `List this chat’s background jobs, or ${c('cancel')} <id> one`,
+    'zh-TW': `列出此聊天室的背景工作，或用 ${c('cancel')} <id> 取消一個`,
+  },
   memory: {
     en: 'Show or set background memory consolidation (on or off)',
     'zh-TW': '查看或設定背景記憶整理（on 或 off）',
@@ -118,6 +122,7 @@ export const commandScopes = {
   // Delegation applies to the conversation where the command is issued.
   compact: 'chat',
   fast: 'chat',
+  jobs: 'chat',
   memory: 'chat',
   model: 'chat',
   parallel: 'chat',

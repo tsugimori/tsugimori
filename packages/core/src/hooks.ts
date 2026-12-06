@@ -30,6 +30,7 @@ export type Logger = (entry: {
   endpoint?: string;
   error?: string;
   event: string;
+  jobId?: string;
   kind?: string;
   level: 'debug' | 'error' | 'info' | 'warn';
   match?: string;

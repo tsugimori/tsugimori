@@ -39,12 +39,13 @@ Built-in read restrictions cover workspace credentials, agent login directories,
 
 ## Tools and limits
 
-| Agent tool                | Behavior                                                                                                                                                                                                                                                      |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `exec.run`                | Runs an argument vector `cmd` with no network. Optional `timeoutMs` and `backgroundPort`. The default timeout is 30 seconds for a foreground command and 10 seconds to start a background service. An explicit timeout can be 1–300,000 ms.                   |
-| `exec.request`            | Runs one command through a per-run HTTP proxy. Takes `cmd`, a `reason` of up to 300 characters, optional `domains`, and optional `timeoutMs`. Domain filtering requires 1–20 entries in `domains`. `open` makes `domains` optional. `strict` refuses at once. |
-| `exec.read`, `exec.write` | Read and write UTF-8 files inside the current chat's workdir, subject to path restrictions.                                                                                                                                                                   |
-| `exec.stop`               | Stops this chat's execution session and its background services.                                                                                                                                                                                              |
+| Agent tool                          | Behavior                                                                                                                                                                                                                                                                |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exec.run`                          | Runs an argument vector `cmd` with no network. Optional `timeoutMs`, and `backgroundPort` or `background`. The default timeout is 30 seconds for a foreground command and 10 seconds to start a background service. An explicit foreground timeout can be 1–300,000 ms. |
+| `exec.request`                      | Runs one command through a per-run HTTP proxy. Takes `cmd`, a `reason` of up to 300 characters, optional `domains`, `timeoutMs`, and `background`. Domain filtering requires 1–20 entries in `domains`. `open` makes `domains` optional. `strict` refuses at once.      |
+| `exec.read`, `exec.write`           | Read and write UTF-8 files inside the current chat's workdir, subject to path restrictions.                                                                                                                                                                             |
+| `exec.stop`                         | Cancels this chat's running background jobs, then stops its execution session and background services.                                                                                                                                                                  |
+| `job.list`, `job.get`, `job.cancel` | List this chat's last 20 background jobs, read one job with its output tail, or cancel one. Jobs belong to the chat that started them.                                                                                                                                  |
 
 | Limit               | Value                                        |
 | ------------------- | -------------------------------------------- |
@@ -56,6 +57,16 @@ Built-in read restrictions cover workspace credentials, agent login directories,
 Commands run with a minimal environment and an isolated network. Persistent writes go to the chat workdir, mounted as `/workspace` inside the sandbox. The chat's `rules` and `skills` directories are mounted read-only inside it. Rule and skill edits can be recorded by the gateway when Git is available. Agent connectors have their own built-in tool policies in addition to these gateway tools.
 
 ### Background services and previews
+
+### Background jobs
+
+`background: true` starts the command as a background job after the usual approval and returns its `jobId` at once, so the agent can end its turn. When the job finishes, the gateway wakes the agent in the same chat and thread as the user who started it, with the status, exit code, duration, and the last 16 KiB of output marked as data. The wake-up waits behind running tasks in the chat.
+
+- Background runs default to a one-hour timeout and allow up to six hours.
+- Each chat can run 4 jobs at once, and the gateway 16.
+- Ending a task or `/stop` leaves background jobs running. Cancel them with `/jobs cancel <id>`, `job.cancel`, or `exec.stop`.
+- After a gateway restart, jobs that were running are reported as interrupted.
+- Self-updates wait until running jobs finish.
 
 `exec.run` with `backgroundPort` starts a persistent HTTP service on that port inside the sandbox. The service counts as started when it first writes to stdout. The agent can then publish it with `preview.open`; see [Previews](../../packages/ingress/README.md#previews).
 

@@ -5,6 +5,7 @@ import type {
   AdminTaskSummary,
   ChatRef,
   ContextBlock,
+  JobRecord,
   PreviewCloseReason,
   PrincipalRef,
   ReplyTarget,
@@ -98,6 +99,7 @@ import {
   contextBlobs,
   grants,
   indexedStickers,
+  jobs,
   messageEdits,
   messages,
   owners,
@@ -149,6 +151,7 @@ function chatScope(
     | typeof agentSessions
     | typeof approvals
     | typeof grants
+    | typeof jobs
     | typeof schedules
     | typeof tasks
     | typeof unavailableCommandScopes
@@ -231,6 +234,7 @@ const platformTables = [
   agentSessions,
   tasks,
   schedules,
+  jobs,
   previews,
   workspaceSettings,
   setupSecrets,
@@ -497,6 +501,7 @@ function moveChatState(tx: Transaction, ref: ChatRef, chatId: string) {
     })
     .where(chatScope(tasks, ref))
     .run();
+  tx.update(jobs).set({ chatId }).where(chatScope(jobs, ref)).run();
   moveSummary(tx, ref, next);
   tx.update(messages)
     .set({
@@ -2530,6 +2535,80 @@ export class SqliteStore implements Store {
         ? ref.chatId
         : ref.chatId.slice(0, -(threadId.length + 1));
     return { chatId, threadId, kind: chat.kind, userId: last.userId };
+  }
+
+  createJob(job: JobRecord, limits: { chat: number; total: number }) {
+    return this.#db.transaction(
+      (tx) => {
+        const running = (scope?: ChatRef) =>
+          tx
+            .select({ value: count() })
+            .from(jobs)
+            .where(
+              and(eq(jobs.status, 'running'), scope && chatScope(jobs, scope)),
+            )
+            .get()?.value ?? 0;
+        if (running() >= limits.total) return 'total' as const;
+        if (running(job) >= limits.chat) return 'chat' as const;
+        tx.insert(jobs).values(job).run();
+        return 'created' as const;
+      },
+      { behavior: 'immediate' },
+    );
+  }
+
+  finishJob(
+    id: string,
+    result: Pick<JobRecord, 'endedAt' | 'exitCode' | 'output' | 'status'>,
+  ) {
+    return this.#db
+      .update(jobs)
+      .set(result)
+      .where(and(eq(jobs.id, id), eq(jobs.status, 'running')))
+      .returning()
+      .get();
+  }
+
+  getJob(id: string) {
+    return this.#db.select().from(jobs).where(eq(jobs.id, id)).get();
+  }
+
+  listJobs(ref: ChatRef, limit: number) {
+    return this.#db
+      .select()
+      .from(jobs)
+      .where(chatScope(jobs, ref))
+      .orderBy(desc(jobs.startedAt), desc(jobs.id))
+      .limit(limit)
+      .all();
+  }
+
+  interruptJobs(now: number, output: string) {
+    return this.#db
+      .update(jobs)
+      .set({ status: 'interrupted', endedAt: now, output })
+      .where(eq(jobs.status, 'running'))
+      .returning()
+      .all();
+  }
+
+  markJobNotified(id: string, at: number) {
+    return (
+      this.#db
+        .update(jobs)
+        .set({ notifiedAt: at })
+        .where(and(eq(jobs.id, id), isNull(jobs.notifiedAt)))
+        .run().changes > 0
+    );
+  }
+
+  unnotifiedJobs() {
+    return this.#db
+      .select()
+      .from(jobs)
+      .where(and(ne(jobs.status, 'running'), isNull(jobs.notifiedAt)))
+      .orderBy(asc(jobs.endedAt), asc(jobs.id))
+      .all();
   }
 
   createSchedule(schedule: ScheduleRecord, limit: number) {

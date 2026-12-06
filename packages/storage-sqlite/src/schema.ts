@@ -1,4 +1,5 @@
 import type {
+  JobStatus,
   ResourceRef,
   TaskEvent,
   TriggerReason,
@@ -635,4 +636,31 @@ export const stickerDescriptions = sqliteTable(
     createdAt: integer('created_at').notNull(),
   },
   (table) => [primaryKey({ columns: [table.platformKind, table.stickerId] })],
+);
+
+export const jobs = sqliteTable(
+  'jobs',
+  {
+    ...chatScope(),
+    id: text('id').primaryKey().notNull(),
+    threadId: text('thread_id'),
+    userId: text('user_id').notNull(),
+    taskId: text('task_id'),
+    provider: text('provider').notNull(),
+    label: text('label').notNull(),
+    status: text('status').$type<JobStatus>().notNull(),
+    exitCode: integer('exit_code'),
+    output: text('output').notNull(),
+    startedAt: integer('started_at').notNull(),
+    endedAt: integer('ended_at'),
+    notifiedAt: integer('notified_at'),
+  },
+  (table) => [
+    index('jobs_chat_started').on(
+      table.adapterId,
+      table.chatId,
+      table.startedAt,
+    ),
+    index('jobs_status').on(table.status),
+  ],
 );

@@ -225,6 +225,7 @@ test(
         'help',
         'incognito',
         'ingress',
+        'jobs',
         'memory',
         'model',
         'new',

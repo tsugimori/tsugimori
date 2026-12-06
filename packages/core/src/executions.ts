@@ -3,6 +3,8 @@ import type { EgressProxy } from '@tsugimori/egress';
 import type {
   AgentInstanceConfig,
   ChatRef,
+  JobResult,
+  RunResult,
   SandboxBackend,
   SandboxEnvironment,
   SandboxSpec,
@@ -30,14 +32,16 @@ import {
   pluginHomes,
   ToolFailure,
 } from '@tsugimori/plugin-sdk';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import type { Logger } from './hooks.ts';
+import type { Jobs } from './jobs.ts';
 import type { Manager, SandboxPackages } from './sandbox-packages.ts';
 
+import { jobLimits, outputTail } from './jobs.ts';
 import { permissionsFilename } from './operators.ts';
 import { SandboxEgress, sandboxEgressFilename } from './sandbox-egress.ts';
 import {
@@ -63,12 +67,39 @@ const command = {
   maxItems: 128,
   items: { type: 'string', maxLength: 4096 },
 };
-const timeout = { type: 'integer', minimum: 1, maximum: 300_000 };
+const foregroundTimeoutMs = 300_000;
+const timeout = {
+  type: 'integer',
+  minimum: 1,
+  maximum: jobLimits.maxTimeoutMs,
+  description: `Up to ${foregroundTimeoutMs} ms in the foreground. Background runs default to 1 hour and allow up to 6 hours.`,
+};
+const background = {
+  type: 'boolean',
+  description:
+    'Run as a background job and return its jobId at once. The agent is woken in this chat when it finishes.',
+};
 
 export const sandboxRequestAction = 'exec.request';
+export const execJobProvider = 'exec';
+
+/** Converts a sandbox run result, or a refusal returned instead of a run, into a job result. */
+function execJobResult(value: unknown): JobResult {
+  const result = (value ?? {}) as Partial<RunResult> & { message?: string };
+  const output = [result.stdout, result.stderr, result.message]
+    .filter((part): part is string => typeof part === 'string' && part !== '')
+    .join('\n');
+  const exitCode = typeof result.exitCode === 'number' ? result.exitCode : null;
+  return {
+    status: exitCode === 0 ? 'succeeded' : 'failed',
+    exitCode,
+    output: outputTail(output),
+  };
+}
 export const sandboxApprovalTtlMs = 120_000;
 
 export interface SandboxRequest {
+  background?: boolean;
   cmd: string[];
   domains?: string[];
   packages?: { apt?: string[]; pip?: string[] };
@@ -171,6 +202,7 @@ interface Dependencies {
   backend(): SandboxBackend | undefined;
   idleMinutes(): number | undefined;
   invalidateSession(chat: ChatRef): void;
+  jobs: Jobs;
   locale(): Config['locale'];
   log: Logger;
   networkDefault(): SandboxNetworkMode | undefined;
@@ -478,8 +510,12 @@ export class Executions {
     const [env] = await Promise.allSettled([entry.env]);
     if (env.status === 'fulfilled') {
       if (env.value.stopTask) await env.value.stopTask(taskId);
-      // A chat-wide stop would also stop other tasks.
-      else if (!taskOnly) await this.#stopEntry(key, entry);
+      // A chat-wide stop would also stop other tasks and background jobs.
+      else if (
+        !taskOnly &&
+        !this.#deps.jobs.running({ adapterId, chatId }, execJobProvider).length
+      )
+        await this.#stopEntry(key, entry);
     }
   }
 
@@ -497,6 +533,51 @@ export class Executions {
         entry.stopping = undefined;
       });
     await entry.stopping;
+  }
+
+  #checkRun(
+    background: boolean | undefined,
+    timeoutMs: number | undefined,
+    backgroundPort?: number,
+  ) {
+    const m = systemMessages(this.#deps.locale()).jobs;
+    if (background && backgroundPort !== undefined)
+      throw new ToolFailure(m.exclusive);
+    if (
+      !background &&
+      timeoutMs !== undefined &&
+      timeoutMs > foregroundTimeoutMs
+    )
+      throw new ToolFailure(m.foregroundTimeout(foregroundTimeoutMs));
+  }
+
+  /** Starts a run as a chat job. It uses the job's signal so the task ending does not stop it. */
+  #background(
+    task: ToolContext,
+    cmd: readonly string[],
+    timeoutMs: number | undefined,
+    execute: (signal: AbortSignal, owner: string) => Promise<unknown>,
+  ) {
+    // Backends stop processes by owner; a job owner keeps /stop and task cleanup away from it.
+    const owner = `job:${randomUUID()}`;
+    const job = this.#deps.jobs.start(
+      {
+        chat: task.chat,
+        taskId: task.taskId,
+        userId: task.principal.userId,
+      },
+      {
+        provider: execJobProvider,
+        label: cmd.join(' '),
+        timeoutMs,
+        run: async (signal) => execJobResult(await execute(signal, owner)),
+      },
+    );
+    return {
+      jobId: job.id,
+      status: job.status,
+      message: systemMessages(this.#deps.locale()).jobs.started,
+    };
   }
 
   workspaceTools(): ToolDefinition[] {
@@ -556,31 +637,36 @@ export class Executions {
             cmd: command,
             timeoutMs: timeout,
             backgroundPort: port,
+            background,
           },
           ['cmd'],
         ),
         run: async (args, task) => {
-          const { cmd, timeoutMs, backgroundPort } = args as {
+          const { cmd, timeoutMs, backgroundPort, background } = args as {
+            background?: boolean;
             backgroundPort?: number;
             cmd: string[];
             timeoutMs?: number;
           };
+          this.#checkRun(background, timeoutMs, backgroundPort);
           const { backend, env } = await environment(task);
-          return this.packages.useImage(
-            backend,
-            task.chat,
-            task.signal,
-            (image) =>
+          const execute = (signal: AbortSignal, taskId: string) =>
+            this.packages.useImage(backend, task.chat, signal, (image) =>
               backend.run(env, {
                 argv: cmd,
                 image,
                 network: { mode: 'none' },
-                timeoutMs,
+                timeoutMs: background
+                  ? (timeoutMs ?? jobLimits.defaultTimeoutMs)
+                  : timeoutMs,
                 backgroundPort,
-                signal: task.signal,
-                taskId: task.taskId,
+                signal,
+                taskId,
               }),
-          );
+            );
+          return background
+            ? this.#background(task, cmd, timeoutMs, execute)
+            : execute(task.signal, task.taskId);
         },
       },
       {
@@ -603,11 +689,17 @@ export class Executions {
             packages: packageRequestSchema,
             reason: { type: 'string', maxLength: 300 },
             timeoutMs: timeout,
+            background,
           },
           ['cmd', 'reason'],
         ),
         permission: {
           action: sandboxRequestAction,
+          preflight: (args) => {
+            const { background, timeoutMs } = args as SandboxRequest;
+            this.#checkRun(background, timeoutMs);
+            return undefined;
+          },
           authorize: (args) => {
             if (args && typeof args === 'object' && 'packages' in args) {
               try {
@@ -622,11 +714,16 @@ export class Executions {
         run: async (args, task) => {
           const { mode } = this.networkMode(task.chat);
           const {
+            background,
             cmd,
-            timeoutMs,
+            timeoutMs: requestedTimeout,
             domains: requested = [],
             packages,
           } = args as SandboxRequest;
+          this.#checkRun(background, requestedTimeout);
+          const timeoutMs = background
+            ? (requestedTimeout ?? jobLimits.defaultTimeoutMs)
+            : requestedTimeout;
           const installs = requestedPackages(packages);
           const install = hasPackages(installs);
           const current = () =>
@@ -652,102 +749,121 @@ export class Executions {
           const { backend, env } = await environment(task);
           task.signal.throwIfAborted();
           if (!current()) return deniedResult();
-          const run = async (image?: string, ephemeral = false) => {
-            if (!current()) return deniedResult();
-            const options = {
-              argv: cmd,
-              image,
-              ephemeral:
-                ephemeral || (task.sandboxPackageScope === 'once' && install),
-              timeoutMs,
-              signal: task.signal,
-              taskId: task.taskId,
-            };
-            if (!domains.length && install) {
-              const result = await backend.run(env, {
-                ...options,
-                network: { mode: 'none' },
-              });
-              return { ...result, mode };
-            }
-            const directory = await mkdtemp(
-              join(tmpdir(), 'tsugimori-egress-'),
-            );
-            const socketPath = join(directory, 'proxy.sock');
-            const denied = new Set<string>();
-            let proxy: EgressProxy | undefined;
-            try {
-              proxy = await startEgressProxy(task.signal, {
-                kind: 'Sandbox egress',
-                allowlist: {
-                  allows: (host) =>
-                    mode === 'open' ||
-                    domains.some((domain) => coversSandboxDomain(domain, host)),
-                  deny: (host) => {
-                    if (denied.size < 10) denied.add(host.replace(/\.$/u, ''));
-                  },
-                  socketPath,
-                },
-              });
-              task.signal.throwIfAborted();
-              if (!current()) return deniedResult();
-              const result = await backend.run(env, {
-                ...options,
-                network: { mode: 'proxy', domains, socketPath },
-              });
-              const m = systemMessages(this.#deps.locale()).sandbox;
-              const hosts = [...denied].join(', ');
-              return {
-                ...result,
-                mode,
-                ...(denied.size && {
-                  message:
-                    mode === 'open'
-                      ? m.networkMode.blockedHosts(hosts)
-                      : m.deniedHosts(hosts),
-                }),
+          const execute = async (
+            signal: AbortSignal,
+            owner: string,
+            valid: () => boolean,
+          ) => {
+            const run = async (image?: string, ephemeral = false) => {
+              if (!valid()) return deniedResult();
+              const options = {
+                argv: cmd,
+                image,
+                ephemeral:
+                  ephemeral || (task.sandboxPackageScope === 'once' && install),
+                timeoutMs,
+                signal,
+                taskId: owner,
               };
-            } finally {
-              proxy?.close();
-              await rm(directory, { recursive: true, force: true });
+              if (!domains.length && install) {
+                const result = await backend.run(env, {
+                  ...options,
+                  network: { mode: 'none' },
+                });
+                return { ...result, mode };
+              }
+              const directory = await mkdtemp(
+                join(tmpdir(), 'tsugimori-egress-'),
+              );
+              const socketPath = join(directory, 'proxy.sock');
+              const denied = new Set<string>();
+              let proxy: EgressProxy | undefined;
+              try {
+                proxy = await startEgressProxy(signal, {
+                  kind: 'Sandbox egress',
+                  allowlist: {
+                    allows: (host) =>
+                      mode === 'open' ||
+                      domains.some((domain) =>
+                        coversSandboxDomain(domain, host),
+                      ),
+                    deny: (host) => {
+                      if (denied.size < 10)
+                        denied.add(host.replace(/\.$/u, ''));
+                    },
+                    socketPath,
+                  },
+                });
+                signal.throwIfAborted();
+                if (!valid()) return deniedResult();
+                const result = await backend.run(env, {
+                  ...options,
+                  network: { mode: 'proxy', domains, socketPath },
+                });
+                const m = systemMessages(this.#deps.locale()).sandbox;
+                const hosts = [...denied].join(', ');
+                return {
+                  ...result,
+                  mode,
+                  ...(denied.size && {
+                    message:
+                      mode === 'open'
+                        ? m.networkMode.blockedHosts(hosts)
+                        : m.deniedHosts(hosts),
+                  }),
+                };
+              } finally {
+                proxy?.close();
+                await rm(directory, { recursive: true, force: true });
+              }
+            };
+            let running = false;
+            try {
+              return (
+                (await this.packages.useImage(
+                  backend,
+                  task.chat,
+                  signal,
+                  (image, ephemeral) => {
+                    running = true;
+                    return run(image, ephemeral);
+                  },
+                  {
+                    requested: installs,
+                    scope: task.sandboxPackageScope,
+                    current: valid,
+                  },
+                )) ?? deniedResult()
+              );
+            } catch (error) {
+              signal.throwIfAborted();
+              if (running) throw error;
+              this.logNetworkDecision(
+                task.chat,
+                task.taskId,
+                mode,
+                'build-failed',
+              );
+              return {
+                mode,
+                message: systemMessages(
+                  this.#deps.locale(),
+                ).sandbox.packages.buildFailed(
+                  error instanceof Error ? error.message : String(error),
+                ),
+              };
             }
           };
-          let running = false;
-          try {
-            return (
-              (await this.packages.useImage(
-                backend,
-                task.chat,
-                task.signal,
-                (image, ephemeral) => {
-                  running = true;
-                  return run(image, ephemeral);
-                },
-                {
-                  requested: installs,
-                  scope: task.sandboxPackageScope,
-                  current,
-                },
-              )) ?? deniedResult()
-            );
-          } catch (error) {
-            task.signal.throwIfAborted();
-            if (running) throw error;
-            this.logNetworkDecision(
-              task.chat,
-              task.taskId,
-              mode,
-              'build-failed',
-            );
-            return {
-              mode,
-              message: systemMessages(
-                this.#deps.locale(),
-              ).sandbox.packages.buildFailed(
-                error instanceof Error ? error.message : String(error),
-              ),
-            };
-          }
+          // The approval was checked above; a background run keeps rechecking the network mode.
+          return background
+            ? this.#background(task, cmd, requestedTimeout, (signal, owner) =>
+                execute(
+                  signal,
+                  owner,
+                  () => mode === this.networkMode(task.chat).mode,
+                ),
+              )
+            : execute(task.signal, task.taskId, current);
         },
       },
       {
@@ -794,11 +910,21 @@ export class Executions {
       },
       {
         name: 'exec.stop',
-        description: 'Stop this chat’s sandbox and its background services.',
+        description:
+          'Stop this chat’s sandbox, its background services and its running background exec jobs.',
         schema: object({}, []),
-        run: async (_args, task) => ({
-          stopped: await this.stopChat(task.chat),
-        }),
+        run: async (_args, task) => {
+          // Cancelled jobs end first so they still record their output and wake the chat.
+          const jobs = this.#deps.jobs.running(
+            this.#deps.store.resolveChat(task.chat),
+            execJobProvider,
+          );
+          await Promise.all(jobs.map(({ id }) => this.#deps.jobs.cancel(id)));
+          return {
+            stopped: await this.stopChat(task.chat),
+            ...(jobs.length && { cancelledJobs: jobs.map(({ id }) => id) }),
+          };
+        },
       },
     ];
   }

@@ -61,6 +61,7 @@ import type { QuotedAttachmentSources } from './attachments.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Executions, SandboxRequest } from './executions.ts';
 import type { HookRunner, Logger } from './hooks.ts';
+import type { Jobs } from './jobs.ts';
 import type { Memory } from './memory.ts';
 import type { OutboundImage } from './outbound.ts';
 import type { Runtime } from './runtime.ts';
@@ -160,6 +161,7 @@ interface TaskDependencies {
   execution: Executions;
   hasSystemGrant(principal: PrincipalRef, item: string): boolean;
   hooks: HookRunner;
+  jobs: Jobs;
   log: Logger;
   mediaExtractors(): readonly MediaExtractor[];
   memory: Memory;
@@ -1184,6 +1186,11 @@ export class Tasks {
               hasSystemGrant: (principal, item) =>
                 this.#deps.hasSystemGrant(principal, item),
               isOwner: (principal) => this.#deps.auth.isOwner(principal),
+              jobs: this.#deps.jobs.forTask({
+                chat,
+                taskId: source.id,
+                userId: approval.requester,
+              }),
               locale: this.#deps.runtime.config.locale,
               notifyOwner: unavailable,
               redact: this.#deps.toolDetails.redactor(),
@@ -2034,6 +2041,11 @@ export class Tasks {
           hasSystemGrant: (principal, item) =>
             this.#deps.hasSystemGrant(principal, item),
           isOwner: (principal) => this.#deps.auth.isOwner(principal),
+          jobs: this.#deps.jobs.forTask({
+            chat,
+            taskId: id,
+            userId: work.input.message.userId,
+          }),
           locale: this.#deps.runtime.config.locale,
           notifyOwner: async (text, category) => {
             signal.throwIfAborted();

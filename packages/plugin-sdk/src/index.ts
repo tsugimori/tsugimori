@@ -1421,6 +1421,8 @@ export interface TaskToolContext extends PluginRuntimeContext, ServiceContext {
   /** Whether the user holds an operator system grant item, such as `browser`. */
   hasSystemGrant(principal: PrincipalRef, item: string): boolean;
   isOwner(principal: PrincipalRef): boolean;
+  /** Background jobs of this task's chat. A finished job wakes the agent in the same chat. */
+  jobs: TaskJobs;
   locale: 'en' | 'zh-TW';
   log(entry: {
     approverId?: string;
@@ -1449,6 +1451,58 @@ export interface TaskToolContext extends PluginRuntimeContext, ServiceContext {
   ): Promise<void>;
   webAllowed: boolean;
   workdir(chat: ChatRef): Promise<string>;
+}
+
+export type JobStatus =
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+  | 'timed_out';
+
+export interface JobRecord extends ChatRef {
+  endedAt: number | null;
+  exitCode: number | null;
+  id: string;
+  label: string;
+  notifiedAt: number | null;
+  /** Output tail, capped at 16 KiB and redacted. */
+  output: string;
+  provider: string;
+  startedAt: number;
+  status: JobStatus;
+  taskId: string | null;
+  threadId: string | null;
+  /** The actor who caused the job. The wake-up turn runs as this user. */
+  userId: string;
+}
+
+export interface JobResult {
+  exitCode?: number | null;
+  output: string;
+  status: Exclude<JobStatus, 'running' | 'interrupted'>;
+}
+
+export interface JobStart {
+  /** Called by `cancel` for work that runs outside this process. */
+  cancel?(): void | Promise<void>;
+  /** Short text shown in job lists, up to 200 characters. */
+  label: string;
+  provider: string;
+  /** Runs in the background. Omit it when the provider reports the result through `complete`. */
+  run?(signal: AbortSignal): Promise<JobResult>;
+  /** Defaults to 1 hour; at most 6 hours. */
+  timeoutMs?: number;
+}
+
+export interface TaskJobs {
+  cancel(id: string): Promise<boolean>;
+  complete(id: string, result: JobResult): Promise<boolean>;
+  get(id: string): JobRecord | undefined;
+  list(): readonly JobRecord[];
+  /** Throws a ToolFailure when the chat or gateway job limit is reached. */
+  start(job: JobStart): JobRecord;
 }
 
 export interface TaskTools {

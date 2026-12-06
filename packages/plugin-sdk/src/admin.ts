@@ -163,6 +163,7 @@ export type TriggerReason =
   | 'off'
   | 'command'
   | 'scheduled'
+  | 'job'
   | 'not-addressed'
   | 'not-allowlisted'
   | 'addressed-to-other'

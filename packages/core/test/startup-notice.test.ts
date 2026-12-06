@@ -3,6 +3,8 @@ import type {
   AdapterContext,
   OutboundMessage,
   PlatformAdapter,
+  PluginDefinition,
+  TaskJobs,
 } from '@tsugimori/plugin-sdk';
 
 import { Auth } from '@tsugimori/auth';
@@ -39,7 +41,12 @@ class Channel extends EventEmitter {
   }
 }
 
-async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
+async function fixture(
+  t: TestContext,
+  sha?: string,
+  inlineButtons = false,
+  plugins: PluginDefinition[] = [],
+) {
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-startup-notice-'));
   const marker = join(workspace, 'data', 'gateway', 'clean-shutdown');
   const store = new SqliteStore(sha ? join(workspace, 'test.db') : ':memory:');
@@ -73,6 +80,7 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
   });
   const preferred = adapter(telegram, 'telegram');
   const registry = new PluginRegistry([
+    ...plugins,
     {
       name: 'test',
       adapters: {
@@ -93,11 +101,13 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
   return {
     scheduled,
     async configure({
+      agents,
       checkMinutes,
       locale = 'en',
       startup,
       telegramEnabled = true,
     }: {
+      agents?: { id: string; kind: string; model: string }[];
       checkMinutes?: number;
       locale?: 'en' | 'zh-TW';
       startup?: boolean;
@@ -106,6 +116,7 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
       await writeFile(
         join(workspace, 'tsugimori.json'),
         JSON.stringify({
+          ...(agents && { agents, defaultAgent: agents[0]?.id }),
           locale,
           notifications: startup === undefined ? undefined : { startup },
           update: checkMinutes === undefined ? undefined : { checkMinutes },
@@ -628,4 +639,89 @@ test('sends automatic outcome notices directly to the owner in the configured lo
     '建置失敗：expected build failure\n版本 bbbbbbb 已標記為失敗，之後檢查更新時會略過。',
   );
   assert.ok(f.outbound.every(({ buttons, replyTo }) => !buttons && !replyTo));
+});
+
+test('update drain reports busy while a background job runs', async (t) => {
+  const sha = 'a'.repeat(40);
+  let jobs: TaskJobs | undefined;
+  let jobId: string | undefined;
+  const f = await fixture(t, sha, false, [
+    {
+      name: 'jobs-test',
+      agents: {
+        fake: ({ id }) => ({
+          id,
+          kind: 'fake',
+          loop: 'external',
+          start: async () => {},
+          stop: async () => {},
+          async *run(request) {
+            const prompt = request.context.findLast(
+              ({ source }) => source === 'message',
+            )?.content;
+            if (prompt === 'start') {
+              const tool = request.tools.find(
+                ({ name }) => name === 'runner.start',
+              )!;
+              jobId = ((await tool.run({})) as { id: string }).id;
+            }
+            yield { type: 'text.final', text: 'Done' };
+          },
+        }),
+      },
+      createTaskTools(ctx) {
+        jobs = ctx.jobs;
+        return {
+          tools: [
+            {
+              name: 'runner.start',
+              description: 'Start a remote job',
+              schema: { type: 'object' },
+              run: async () =>
+                ctx.jobs.start({ provider: 'runner', label: 'remote' }),
+            },
+          ],
+        };
+      },
+    },
+  ]);
+  f.record(telegram, owner);
+  await f.configure({
+    startup: false,
+    agents: [{ id: 'test', kind: 'fake', model: 'm' }],
+  });
+  const gateway = await f.start();
+  await f.emit({
+    type: 'message',
+    chatId: owner,
+    chatKind: 'dm',
+    messageId: 'go',
+    userId: owner,
+    text: 'start',
+  });
+  while (!jobId) await new Promise((resolve) => setTimeout(resolve, 5));
+  await gateway.idle();
+  f.store.setAutoUpdate(true);
+  const approved = await f.ipc.request('propose', {
+    from: sha,
+    to: 'b'.repeat(40),
+    commitCount: 1,
+    commits: [{ sha: 'b'.repeat(40), subject: 'fix: deploy' }],
+    migrations: false,
+  });
+  assert.equal(approved.status, 'approved');
+  f.store.setAutoUpdate(false);
+  assert.deepEqual(await f.ipc.request('drain', { id: approved.id, sha }), {
+    busy: true,
+  });
+  assert.equal(
+    await jobs!.complete(jobId, { status: 'succeeded', output: 'ok' }),
+    true,
+  );
+  while (!f.store.getJob(jobId)?.notifiedAt)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  await gateway.idle();
+  assert.ok(
+    'database' in (await f.ipc.request('drain', { id: approved.id, sha })),
+  );
 });

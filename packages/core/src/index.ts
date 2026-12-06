@@ -16,6 +16,7 @@ import type {
   ApprovalFeedback,
   ChatRef,
   InboundMessage,
+  JobRecord,
   OutboundMessage,
   PlatformAdapter,
   PlatformInboundEvent,
@@ -81,6 +82,7 @@ import type {
 import type { Command } from './chat-commands.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Logger } from './hooks.ts';
+import type { JobWake } from './jobs.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
 import type { WebImageNetwork } from './web-image.ts';
@@ -129,6 +131,7 @@ import {
   redactPairingCodes,
   resolveReplyTarget,
 } from './inbound-message.ts';
+import { jobDuration, Jobs, shortJobId } from './jobs.ts';
 import { Memory } from './memory.ts';
 import { operatorCommand } from './operator-command.ts';
 import { Operators } from './operators.ts';
@@ -274,6 +277,7 @@ export class Gateway {
   readonly #scheduler: Scheduler;
   readonly #previews: Previews;
   readonly #execution: Executions;
+  readonly #jobs: Jobs;
   readonly #memory: Memory;
   readonly #backgroundMemory: BackgroundMemory;
   readonly #chatSetup: ChatSetup;
@@ -394,6 +398,7 @@ export class Gateway {
           this.#scheduler.tick();
           void this.#reportFailures();
           void this.#reportStartupNotice();
+          void this.#jobs.deliverPending();
         }
         this.#reportPlatformNotices();
       },
@@ -507,6 +512,15 @@ export class Gateway {
       secrets: () => this.#runtime.credentialValues,
       store,
     });
+    this.#jobs = new Jobs({
+      locale: () => this.#runtime.config.locale,
+      log,
+      now,
+      redact: (text) => toolDetails.redactor()(text),
+      store,
+      trace: this.#trace,
+      wake: (job, text) => this.#wakeJob(job, text),
+    });
     this.#chatSetup = new ChatSetup({
       activateLogin: (target, signal) => this.activateLogin(target, signal),
       auth: this.#auth,
@@ -583,6 +597,7 @@ export class Gateway {
       locale: () => this.#runtime.config.locale,
       log,
       idleMinutes: () => this.#runtime.config.exec?.idleMinutes,
+      jobs: this.#jobs,
       networkDefault: () => this.#runtime.config.exec?.network?.mode,
       scope,
       store,
@@ -730,6 +745,7 @@ export class Gateway {
       },
       runtime: this.#runtime,
       execution: this.#execution,
+      jobs: this.#jobs,
       stickers: this.#stickers,
       stopExec: (chat, taskId, taskOnly) =>
         this.#execution.stopTask(chat, taskId, taskOnly),
@@ -939,6 +955,7 @@ export class Gateway {
             this.#operators.hasSystem(adapterId, userId, 'workspace'),
         ),
         ...this.#execution.workspaceTools(),
+        ...this.#jobs.tools(),
       ],
     });
     this.#backgroundMemory = new BackgroundMemory({
@@ -971,6 +988,7 @@ export class Gateway {
     this.#startUpdates();
     if (this.#isStopping()) return;
     store.interruptTasks(Date.now());
+    this.#jobs.interrupt();
     const cleanupWarning = () =>
       log({ level: 'warn', event: 'web.media_cleanup_failed' });
     void cleanupStaleMedia(
@@ -1017,6 +1035,7 @@ export class Gateway {
     this.#state = 'running';
     this.#scheduleRecordPrune(60_000);
     this.#scheduler.start();
+    void this.#jobs.deliverPending();
     this.#backgroundMemory.start();
     this.#webhooks.start();
     this.#previews.start();
@@ -1167,6 +1186,7 @@ export class Gateway {
     if (this.#state === 'running') {
       this.#notifyAdminReload();
       this.#scheduler.tick();
+      void this.#jobs.deliverPending();
       this.#reportPlatformNotices();
       const { config } = this.#runtime;
       const checkMinutes = this.#updateCheckMinutes();
@@ -1469,6 +1489,7 @@ export class Gateway {
       this.#updateStartupHold ||
       this.#activeRemoval ||
       this.#tasks.busy ||
+      this.#jobs.busy ||
       this.#scheduler.busy ||
       this.#inbound.size ||
       this.#applyingConfig ||
@@ -1497,6 +1518,7 @@ export class Gateway {
         void this.#receive(adapter, event);
     }
     this.#scheduler.tick();
+    void this.#jobs.deliverPending();
   }
 
   async #proposeUpdate({
@@ -1939,6 +1961,8 @@ export class Gateway {
     this.#runtime.cancelStarts();
     this.#commandMenus.stop();
     this.#scheduler.stop();
+    // Jobs still running stay recorded as running; the next start interrupts them.
+    this.#jobs.close();
     try {
       await this.#closeWatch?.();
       await this.#initialApply;
@@ -2612,6 +2636,106 @@ export class Gateway {
         ),
       );
     } else recordDecision(reason, triggered, stored.seq);
+  }
+
+  async #wakeJob(job: JobRecord, text: string): Promise<JobWake> {
+    const { store } = this.#deps;
+    const { adapterId, userId: actor } = job;
+    const chat = store.resolveChat({ adapterId, chatId: job.chatId });
+    const attrs = { ...chat, jobId: job.id };
+    const adapter = this.#runtime.getAdapter(adapterId);
+    if (
+      this.#state !== 'running' ||
+      !adapter ||
+      this.#updatesBlocked() ||
+      this.#removingPlatform(adapterId)
+    )
+      return 'deferred';
+    const origin = store.getChat(chat);
+    const authorized = () =>
+      !this.#removingAgentRoute(chat) &&
+      (this.#auth.isAllowlisted(chat) ||
+        this.#auth.isOwner({ adapterId, userId: actor }));
+    if (!origin) return { skipped: 'chat-missing' };
+    if (this.#removingAgentRoute(chat)) return { skipped: 'agent-removing' };
+    if (!authorized()) return { skipped: 'not-allowlisted' };
+    const threadId = job.threadId ?? undefined;
+    // Thread conversations are stored per thread; the platform addresses the parent chat.
+    const platformChatId =
+      threadId !== undefined && chat.chatId.endsWith(`_${threadId}`)
+        ? chat.chatId.slice(0, -(threadId.length + 1))
+        : chat.chatId;
+    const message: InboundMessage = {
+      type: 'message',
+      chatId: platformChatId,
+      ...(threadId !== undefined && { threadId }),
+      chatKind: origin.kind,
+      userId: actor,
+      messageId: `job:${job.id}`,
+      text,
+    };
+    const stored = this.#trace.span('inbound.job', attrs, () =>
+      store.recordInbound(
+        { ...chat, kind: origin.kind, title: origin.title },
+        { adapterId, userId: actor, display: null },
+        {
+          ...chat,
+          messageId: message.messageId,
+          direction: 'inbound',
+          userId: actor,
+          replyTo: null,
+          threadId: threadId ?? null,
+          text,
+          raw: { jobId: job.id },
+        },
+      ),
+    );
+    if (!stored) {
+      this.#recordTrigger({
+        ...chat,
+        messageId: message.messageId,
+        at: Date.now(),
+        triggered: false,
+        reason: 'duplicate',
+      });
+      return { skipped: 'duplicate' };
+    }
+    // Queues behind running tasks of the chat like any other inbound message.
+    void this.#tasks
+      .dispatch(
+        adapter,
+        chat,
+        {
+          message,
+          seq: stored.seq,
+          scheduled: {
+            authorized,
+            target: { chatId: platformChatId, threadId },
+            delayNote: '',
+            allowTextMentions: false,
+          },
+        },
+        (taskId) =>
+          this.#recordTrigger(
+            {
+              ...chat,
+              messageId: message.messageId,
+              at: Date.now(),
+              triggered: true,
+              reason: 'job',
+              taskId,
+            },
+            stored.seq,
+          ),
+      )
+      ?.catch(() =>
+        this.#deps.log({
+          level: 'error',
+          event: 'job.wake_task_failed',
+          jobId: job.id,
+        }),
+      );
+    return 'dispatched';
   }
 
   async #fireSchedule(
@@ -4117,7 +4241,7 @@ export class Gateway {
       return;
     }
     if (
-      !(name === 'stop' && allowlisted) &&
+      !((name === 'stop' || name === 'jobs') && allowlisted) &&
       !canRunCommand(name, owner, allowlisted) &&
       !holdsGrant(name, operatorGrant) &&
       !(
@@ -4658,6 +4782,51 @@ export class Gateway {
           if (finish) await finish(selectedCommand);
         }
         break;
+      case 'jobs': {
+        // Like /stop: requesters manage their own jobs; the owner and granted operators manage all.
+        const resolved = store.resolveChat(chat);
+        const cancel = /^cancel\s+(\S+)$/u.exec(args)?.[1];
+        if (args && !cancel) {
+          await send(m.jobs.usage);
+          break;
+        }
+        if (cancel) {
+          const job = this.#jobs.find(resolved, cancel);
+          if (!job) await send(m.jobs.notFound(cancel));
+          else if (!isCurrentAuthorized() && job.userId !== message.userId)
+            await send(m.choices.unavailable);
+          else
+            await send(
+              (await this.#jobs.cancel(job.id))
+                ? m.jobs.cancelled(shortJobId(job.id))
+                : m.jobs.notRunning(shortJobId(job.id)),
+            );
+          break;
+        }
+        const jobs = this.#jobs
+          .list(resolved, 20)
+          .sort(
+            (a, b) =>
+              Number(b.status === 'running') - Number(a.status === 'running'),
+          );
+        await send(
+          jobs.length
+            ? [
+                m.jobs.title,
+                ...jobs.map((job) =>
+                  m.jobs.line(
+                    shortJobId(job.id),
+                    m.jobs.status[job.status],
+                    jobDuration(job),
+                    job.exitCode,
+                    job.label,
+                  ),
+                ),
+              ].join('\n')
+            : m.jobs.empty,
+        );
+        break;
+      }
       case 'stop':
       case 'context':
         if (

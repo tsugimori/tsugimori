@@ -26,18 +26,19 @@ Ordinary messages enter chat history even when they do not trigger a turn. Group
 
 ### Conversation
 
-| Command                | Who                                                       | What it does                                                                                                                  |
-| ---------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `/help`                | Owner, members                                            | Lists the commands the sender can run in this chat.                                                                           |
-| `/new`                 | Owner, members                                            | Resets the agent session and ends incognito mode. Trailing text is ignored.                                                   |
-| `/ask <message>`       | Owner, members                                            | Answers in a fresh one-off session with history tools available on demand. Send it bare as a reply to ask about that message. |
-| `/btw <message>`       | Owner, members                                            | Asks a side question about this conversation. Send it bare as a reply to ask about that message.                              |
-| `/incognito [on\|off]` | Owner, members                                            | Toggles incognito mode, or sets it explicitly with `on` or `off`.                                                             |
-| `/incognito <message>` | Owner, members                                            | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                                   |
-| `/context`             | Owner, members                                            | Shows session counts, token usage, context and tool definition sizes, and incognito mode.                                     |
-| `/stop`                | Owner, operator with `/stop`, members (own tasks only)    | Stops running tasks and clears queued ones. As a reply, targets only the matching task.                                       |
-| `/compact`             | Owner, operator with `/compact`                           | Requests compaction of this chat's current agent session.                                                                     |
-| `/memory [on\|off]`    | Members can view; owner or operator with `/memory` change | Shows background memory consolidation status for this chat, or turns it on or off.                                            |
+| Command                      | Who                                                       | What it does                                                                                                                  |
+| ---------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `/help`                      | Owner, members                                            | Lists the commands the sender can run in this chat.                                                                           |
+| `/new`                       | Owner, members                                            | Resets the agent session and ends incognito mode. Trailing text is ignored.                                                   |
+| `/ask <message>`             | Owner, members                                            | Answers in a fresh one-off session with history tools available on demand. Send it bare as a reply to ask about that message. |
+| `/btw <message>`             | Owner, members                                            | Asks a side question about this conversation. Send it bare as a reply to ask about that message.                              |
+| `/incognito [on\|off]`       | Owner, members                                            | Toggles incognito mode, or sets it explicitly with `on` or `off`.                                                             |
+| `/incognito <message>`       | Owner, members                                            | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                                   |
+| `/context`                   | Owner, members                                            | Shows session counts, token usage, context and tool definition sizes, and incognito mode.                                     |
+| `/stop`                      | Owner, operator with `/stop`, members (own tasks only)    | Stops running tasks and clears queued ones. As a reply, targets only the matching task.                                       |
+| `/jobs`, `/jobs cancel <id>` | Owner, operator with `/jobs`, members (own jobs only)     | Lists this chat's running and recent background jobs, or cancels one. `/stop` does not stop background jobs.                  |
+| `/compact`                   | Owner, operator with `/compact`                           | Requests compaction of this chat's current agent session.                                                                     |
+| `/memory [on\|off]`          | Members can view; owner or operator with `/memory` change | Shows background memory consolidation status for this chat, or turns it on or off.                                            |
 
 ### Agent settings for this chat
 
@@ -207,16 +208,16 @@ The owner and Telegram's service account `777000` cannot receive grants. Bot use
 
 Chat items:
 
-| Item                                                                                    | Allows                                                                                                                                      | Needs confirmation              |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| `/stop`, `/compact`, `/trigger`, `/memory`, `/model`, `/thinking`, `/fast`, `/parallel` | The command in this chat (or every chat with `--global`).                                                                                   | No                              |
-| `/status`, `/preview`, `/previews`, `/sandbox`, `/cancel`                               | The command. These reach adapter or gateway functions; the operator's view of previews and chat details stays confined to the conversation. | Yes                             |
-| `approvals`                                                                             | Pressing approval buttons for plain content writes in the same chat.                                                                        | When granted to `all`           |
-| `memory`                                                                                | Viewing or editing other people's memory entries and listing the chat's memory files.                                                       | When granted to `all`           |
-| `rules`                                                                                 | Writing chat rules and skills directly with `rules.write`.                                                                                  | When granted to `all`           |
-| `sandbox`                                                                               | Sandbox network and package approval buttons, `/sandbox network <mode>`, and `/sandbox remove <apt\|pip> <name>`.                           | When granted to `all`           |
-| `schedules`                                                                             | Changing existing schedules and pressing eligible delivery approval buttons in the granted conversation.                                    | When granted to `all`           |
-| `*`                                                                                     | Every chat item above. It covers no system item.                                                                                            | If it expands to a guarded item |
+| Item                                                                                             | Allows                                                                                                                                      | Needs confirmation              |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `/stop`, `/jobs`, `/compact`, `/trigger`, `/memory`, `/model`, `/thinking`, `/fast`, `/parallel` | The command in this chat (or every chat with `--global`).                                                                                   | No                              |
+| `/status`, `/preview`, `/previews`, `/sandbox`, `/cancel`                                        | The command. These reach adapter or gateway functions; the operator's view of previews and chat details stays confined to the conversation. | Yes                             |
+| `approvals`                                                                                      | Pressing approval buttons for plain content writes in the same chat.                                                                        | When granted to `all`           |
+| `memory`                                                                                         | Viewing or editing other people's memory entries and listing the chat's memory files.                                                       | When granted to `all`           |
+| `rules`                                                                                          | Writing chat rules and skills directly with `rules.write`.                                                                                  | When granted to `all`           |
+| `sandbox`                                                                                        | Sandbox network and package approval buttons, `/sandbox network <mode>`, and `/sandbox remove <apt\|pip> <name>`.                           | When granted to `all`           |
+| `schedules`                                                                                      | Changing existing schedules and pressing eligible delivery approval buttons in the granted conversation.                                    | When granted to `all`           |
+| `*`                                                                                              | Every chat item above. It covers no system item.                                                                                            | If it expands to a guarded item |
 
 System items:
 

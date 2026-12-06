@@ -221,6 +221,41 @@ const messages = {
     compactSuccess: 'Agent session compacted.',
     contextUsage: `Usage: ${c('/context')}`,
     stopUsage: `Usage: ${c('/stop')}`,
+    jobs: {
+      started:
+        'The job runs in the background. You will be woken in this chat when it finishes, so end your turn now instead of waiting.',
+      chatLimit: (limit: number) =>
+        `This chat already has ${limit} running background jobs. Wait for one to finish or cancel one first.`,
+      totalLimit: (limit: number) =>
+        `The gateway already has ${limit} running background jobs. Wait for one to finish first.`,
+      timeout: (max: number) =>
+        `A background job timeout can be at most ${max} ms.`,
+      foregroundTimeout: (max: number) =>
+        `A foreground command timeout can be at most ${max} ms. Use background: true for longer commands.`,
+      exclusive: 'background and backgroundPort cannot be used together.',
+      empty: 'No background jobs in this chat.',
+      title: 'Background jobs in this chat:',
+      status: {
+        running: 'running',
+        succeeded: 'succeeded',
+        failed: 'failed',
+        cancelled: 'cancelled',
+        interrupted: 'interrupted',
+        timed_out: 'timed out',
+      },
+      line: (
+        id: string,
+        status: string,
+        duration: string,
+        exit: number | null,
+        label: string,
+      ) =>
+        `${c(id)} · ${status} · ${duration}${exit === null ? '' : ` · exit ${exit}`} · ${label}`,
+      cancelled: (id: string) => `Cancelled background job ${c(id)}.`,
+      notFound: (id: string) => `No background job ${c(id)} in this chat.`,
+      notRunning: (id: string) => `Background job ${c(id)} is not running.`,
+      usage: `Usage: ${c('/jobs')} [cancel <id>]`,
+    },
     parallel: {
       current: (limit: number, running: number) =>
         `Parallel task limit: ${limit}. Running now: ${running}.`,
@@ -667,6 +702,40 @@ const messages = {
     compactSuccess: '已壓縮代理程式的工作階段。',
     contextUsage: `用法：${c('/context')}`,
     stopUsage: `用法：${c('/stop')}`,
+    jobs: {
+      started:
+        '工作已在背景執行。完成時會在這個聊天室喚醒你，請現在結束這一輪，不要等待。',
+      chatLimit: (limit: number) =>
+        `這個聊天室已有 ${limit} 個執行中的背景工作。請等其中一個完成，或先取消一個。`,
+      totalLimit: (limit: number) =>
+        `閘道已有 ${limit} 個執行中的背景工作。請等其中一個完成。`,
+      timeout: (max: number) => `背景工作的逾時上限為 ${max} 毫秒。`,
+      foregroundTimeout: (max: number) =>
+        `前景指令的逾時上限為 ${max} 毫秒。較久的指令請使用 background: true。`,
+      exclusive: 'background 與 backgroundPort 不能同時使用。',
+      empty: '這個聊天室沒有背景工作。',
+      title: '這個聊天室的背景工作：',
+      status: {
+        running: '執行中',
+        succeeded: '成功',
+        failed: '失敗',
+        cancelled: '已取消',
+        interrupted: '已中斷',
+        timed_out: '已逾時',
+      },
+      line: (
+        id: string,
+        status: string,
+        duration: string,
+        exit: number | null,
+        label: string,
+      ) =>
+        `${c(id)} · ${status} · ${duration}${exit === null ? '' : ` · 結束碼 ${exit}`} · ${label}`,
+      cancelled: (id: string) => `已取消背景工作 ${c(id)}。`,
+      notFound: (id: string) => `這個聊天室沒有背景工作 ${c(id)}。`,
+      notRunning: (id: string) => `背景工作 ${c(id)} 不在執行中。`,
+      usage: `用法：${c('/jobs')} [cancel <id>]`,
+    },
     parallel: {
       current: (limit: number, running: number) =>
         `同時執行任務上限：${limit}。目前執行中：${running} 個。`,

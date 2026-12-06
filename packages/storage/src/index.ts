@@ -10,6 +10,7 @@ import type {
   Grant,
   InboundMessage,
   IngressConfig,
+  JobRecord,
   PluginInstanceConfig,
   PreviewCloseReason,
   PrincipalRef,
@@ -582,6 +583,11 @@ export interface Store {
   countPendingApprovals(now: number): number;
   countStickerDescriptions(): number;
   createApproval(approval: ApprovalRecord): void;
+  /** Inserts a running job unless the chat or gateway limit of running jobs is reached. */
+  createJob(
+    job: JobRecord,
+    limits: { chat: number; total: number },
+  ): 'chat' | 'created' | 'total';
   createSchedule(schedule: ScheduleRecord, limit: number): boolean;
   createTask(task: TaskRecord): void;
   createToolCall(call: Omit<ToolCallRecord, 'seq'>): number | undefined;
@@ -626,6 +632,11 @@ export interface Store {
     action: string,
     revision: string,
   ): ApprovalRecord | undefined;
+  /** Records a final status for a running job. Returns the job only when it was running. */
+  finishJob(
+    id: string,
+    result: Pick<JobRecord, 'endedAt' | 'exitCode' | 'output' | 'status'>,
+  ): JobRecord | undefined;
   finishScheduleRun(run: ScheduleRun): void;
   getApproval(id: string): ApprovalRecord | undefined;
   getChat(ref: ChatRef): ChatRecord | undefined;
@@ -637,6 +648,7 @@ export interface Store {
     uniqueId: string,
   ): Pick<IndexedSticker, 'description' | 'emoji'> | undefined;
   /** Unfiltered lookup for administration and message bookkeeping. */
+  getJob(id: string): JobRecord | undefined;
   getMessage(
     ref: ChatRef,
     messageId: string,
@@ -680,6 +692,8 @@ export interface Store {
     fileRoutes: readonly ChatRef[],
   ): RemovalRows;
   instanceSetupRuns(target: RemovalTarget): SetupRun[];
+  /** Marks every running job interrupted and returns them. */
+  interruptJobs(now: number, output: string): JobRecord[];
   interruptScheduleRuns(now: number): void;
   interruptTasks(now: number): void;
   isSetupSecret(
@@ -707,6 +721,8 @@ export interface Store {
   listChats(): ChatRecord[];
   listChatTasks(ref: ChatRef): TaskRecord[];
   listGrants(): StoredGrant[];
+  /** Newest first. */
+  listJobs(ref: ChatRef, limit: number): JobRecord[];
   listMigratedApprovalPrompts(adapterId: string, now: number): ApprovalRecord[];
   listOperatorSchedules(ref?: ChatRef): ScheduleRecord[];
   listPendingApprovals(ref: ChatRef): ApprovalRecord[];
@@ -726,6 +742,7 @@ export interface Store {
     messageId: string,
     migratedFromChatId?: string,
   ): void;
+  markJobNotified(id: string, at: number): boolean;
   markSetupSecret(ref: ChatRef, messageId: string): void;
   memoryMessages(
     ref: ChatRef,
@@ -861,6 +878,8 @@ export interface Store {
   triggersForMessages(
     seqs: readonly number[],
   ): ReadonlyMap<number, TriggerDecision>;
+  /** Final jobs whose wake-up has not been dispatched, oldest first. */
+  unnotifiedJobs(): JobRecord[];
   updateSchedule(
     schedule: ScheduleRecord,
     expected: ScheduleRecord,
