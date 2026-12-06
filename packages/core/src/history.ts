@@ -137,9 +137,12 @@ function historyPage(
 }
 
 export function historyTools({
+  sourcePrefix,
   store,
   timezone,
 }: {
+  /** Limits a task's history to one source chat of a ticket work chat. */
+  sourcePrefix?(taskId: string): string | undefined;
   store: Pick<Store, 'historyMessages' | 'messageAlbum'>;
   timezone(): string;
 }): ToolDefinition[] {
@@ -168,7 +171,8 @@ export function historyTools({
           beforeSeq: seqSchema,
         },
       },
-      run: async (args, { chat }) => {
+      run: async (args, { chat, taskId }) => {
+        const scope = sourcePrefix?.(taskId);
         const {
           limit = 20,
           match = 'any',
@@ -191,6 +195,7 @@ export function historyTools({
           throw new ToolFailure('fromTime must be at or before toTime');
         const rows = store.historyMessages(chat, {
           ...filters,
+          sourcePrefix: scope,
           limit: limit + 1,
           match,
           terms: typeof query === 'string' ? [query] : query,
@@ -219,7 +224,8 @@ export function historyTools({
           offset: { ...seqSchema, minimum: 0 },
         },
       },
-      run: async (args, { chat }) => {
+      run: async (args, { chat, taskId }) => {
+        const scope = sourcePrefix?.(taskId);
         const {
           seq,
           seqs,
@@ -243,7 +249,11 @@ export function historyTools({
               'seqs cannot be combined with seq, throughSeq, or offset',
             );
           return historyPage(
-            store.historyMessages(chat, { seqs, limit: seqs.length }),
+            store.historyMessages(chat, {
+              seqs,
+              limit: seqs.length,
+              sourcePrefix: scope,
+            }),
             limit,
             timezone(),
             messageAlbumLookup(store, chat),
@@ -255,6 +265,7 @@ export function historyTools({
         if (end < seq)
           throw new ToolFailure('throughSeq must be at or after seq');
         const rows = store.historyMessages(chat, {
+          sourcePrefix: scope,
           fromSeq: seq,
           throughSeq: end,
           limit: limit + 1,

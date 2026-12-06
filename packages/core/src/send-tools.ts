@@ -48,6 +48,7 @@ import {
 } from './batch-items.ts';
 import { mediaUpload, prepareAudio } from './media.ts';
 import { deliveryMayHaveSucceeded } from './outbound.ts';
+import { inSource } from './work-adapter.ts';
 
 const string = { type: 'string', minLength: 1, maxLength: 1024 };
 const id = { type: 'string', minLength: 1, maxLength: 512 };
@@ -131,7 +132,11 @@ interface Round {
   onReplyRecorded(chat: ChatRef, seq: number): void;
   sessionCommand?: 'ask' | 'btw';
   source: string;
+  /** The source chat prefix a scoped work chat turn is limited to. */
+  sourcePrefix?: string;
 }
+
+type Scope = Pick<Round, 'incognitoThreadId' | 'sourcePrefix'>;
 
 export function sendTools(
   deps: Dependencies,
@@ -295,6 +300,7 @@ export function sendTools(
           source,
           incognitoThreadId,
           onDelivery,
+          sourcePrefix,
         } = current();
         const { emoji, messageId = source } = args as {
           emoji: string;
@@ -304,6 +310,7 @@ export function sendTools(
         const target = deps.store.getMessage(chat, messageId, '');
         if (
           !target ||
+          !inSource(messageId, sourcePrefix) ||
           !deps.store.messageVisible(chat, messageId, '', incognitoThreadId) ||
           target.threadId !== (address.threadId ?? null) ||
           deps.store.resolveChat({
@@ -381,7 +388,7 @@ export function sendTools(
         completeReply,
       schema: uploadsSchema(true, voice),
       run(args, task) {
-        const { incognitoThreadId } = current();
+        const scope = current();
         const { items } = args as {
           items: (ImageSource & { music?: boolean })[];
         };
@@ -394,14 +401,7 @@ export function sendTools(
             const file =
               'url' in source
                 ? await deps.outbound.fetchAudio(source.url, maxBytes, task)
-                : await loadMedia(
-                    deps,
-                    adapter,
-                    source,
-                    task,
-                    maxBytes,
-                    incognitoThreadId,
-                  );
+                : await loadMedia(deps, adapter, source, task, maxBytes, scope);
             const media = await deps.trace.span(
               'outbound.prepare_audio',
               { ...task.chat, taskId: task.taskId },
@@ -490,7 +490,7 @@ export function sendTools(
                     source,
                     task,
                     maxBytes,
-                    incognitoThreadId,
+                    current(),
                   ),
                 },
           );
@@ -558,7 +558,7 @@ export function sendTools(
         completeReply,
       schema: uploadsSchema(false),
       run(args, task) {
-        const { incognitoThreadId } = current();
+        const scope = current();
         const { items } = args as { items: Source[] };
         return sendItems(task, 'send.file', items, '[file]', async (source) => {
           const file = await loadMedia(
@@ -567,7 +567,7 @@ export function sendTools(
             source,
             task,
             maxBytes,
-            incognitoThreadId,
+            scope,
           );
           return (address, active) =>
             fileUpload(mediaUpload(address, { file }, active), active);
@@ -584,7 +584,7 @@ async function loadMedia(
   source: Source,
   { chat, signal }: ToolContext,
   limit: number,
-  incognitoThreadId?: number,
+  { incognitoThreadId, sourcePrefix }: Scope,
 ): Promise<MediaFile> {
   const error = () =>
     new ToolFailure(
@@ -599,6 +599,7 @@ async function loadMedia(
       '',
       undefined,
       incognitoThreadId,
+      sourcePrefix,
     );
     const attachment = items.find(
       (item) => item.attachment.index === index,

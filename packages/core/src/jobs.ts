@@ -5,6 +5,7 @@ import type {
   JobResult,
   JobStart,
   TaskJobs,
+  ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
@@ -17,6 +18,7 @@ import type { Logger } from './hooks.ts';
 
 import { describeError } from './errors.ts';
 import { systemMessages } from './system-messages.ts';
+import { ticketMember, ticketOfWorkChat } from './work-adapter.ts';
 
 export const jobLimits = {
   chat: 4,
@@ -39,6 +41,8 @@ interface Dependencies {
   locale(): Config['locale'];
   log: Logger;
   now?(): number;
+  /** Records job starts and results on the job's ticket. */
+  recordTicketEvent?(job: JobRecord): void;
   redact(text: string): string;
   store: Store;
   trace: Tracer;
@@ -160,9 +164,18 @@ export class Jobs {
     );
   }
 
+  /** Only the owner starts or controls jobs from a ticket work chat. */
+  #checkTicketOwner(chat: ChatRef, userId: string) {
+    if (ticketMember(chat, userId))
+      throw new ToolFailure(
+        systemMessages(this.#deps.locale()).jobs.ticketOwnerOnly,
+      );
+  }
+
   start(owner: JobOwner, start: JobStart): JobRecord {
     const m = systemMessages(this.#deps.locale()).jobs;
     if (this.#closed) throw new ToolFailure('The gateway is stopping');
+    this.#checkTicketOwner(owner.chat, owner.userId);
     const timeoutMs = start.timeoutMs ?? jobLimits.defaultTimeoutMs;
     if (
       !Number.isInteger(timeoutMs) ||
@@ -190,6 +203,7 @@ export class Jobs {
       startedAt: this.#now(),
       endedAt: null,
       notifiedAt: null,
+      ticketId: ticketOfWorkChat(chat) ?? null,
     };
     const created = this.#deps.store.createJob(job, jobLimits);
     if (created !== 'created')
@@ -219,6 +233,7 @@ export class Jobs {
       }, timeoutMs).unref(),
     };
     this.#running.set(job.id, entry);
+    this.#deps.recordTicketEvent?.(job);
     const run = start.run;
     if (run)
       void (async () => {
@@ -296,6 +311,7 @@ export class Jobs {
     });
     entry.ended();
     if (!job) return false;
+    this.#deps.recordTicketEvent?.(job);
     this.#deps.trace.record(
       'job.finish',
       {
@@ -396,7 +412,10 @@ export class Jobs {
       start: (job) => this.start(owner, job),
       complete: (id, result) =>
         own(id) ? this.complete(id, result) : Promise.resolve(false),
-      cancel: (id) => (own(id) ? this.cancel(id) : Promise.resolve(false)),
+      cancel: (id) => {
+        this.#checkTicketOwner(owner.chat, owner.userId);
+        return own(id) ? this.cancel(id) : Promise.resolve(false);
+      },
       get: own,
       list: () => this.list(owner.chat),
     };
@@ -417,8 +436,9 @@ export class Jobs {
       duration: jobDuration(job),
       ...(output && { output: job.output }),
     });
-    const owned = (chat: ChatRef, jobId: string) => {
-      const job = this.find(chat, jobId);
+    const owned = (task: ToolContext, jobId: string) => {
+      this.#checkTicketOwner(task.chat, task.principal.userId);
+      const job = this.find(task.chat, jobId);
       if (!job)
         throw new ToolFailure(
           systemMessages(this.#deps.locale()).jobs.notFound(jobId),
@@ -440,10 +460,12 @@ export class Jobs {
         description:
           'List this chat’s background jobs, newest first (last 20). Jobs belong to the chat that started them.',
         schema: object({}, []),
-        run: (_args, task) =>
-          Promise.resolve({
+        run: (_args, task) => {
+          this.#checkTicketOwner(task.chat, task.principal.userId);
+          return Promise.resolve({
             jobs: this.list(task.chat).map((job) => view(job)),
-          }),
+          });
+        },
       },
       {
         name: 'job.get',
@@ -452,7 +474,7 @@ export class Jobs {
         schema: object({ jobId: id }, ['jobId']),
         run: (args, task) =>
           Promise.resolve(
-            view(owned(task.chat, (args as { jobId: string }).jobId), true),
+            view(owned(task, (args as { jobId: string }).jobId), true),
           ),
       },
       {
@@ -461,7 +483,7 @@ export class Jobs {
           'Cancel one of this chat’s running background jobs. Jobs belong to the chat that started them; a cancelled job still wakes this chat.',
         schema: object({ jobId: id }, ['jobId']),
         run: async (args, task) => {
-          const job = owned(task.chat, (args as { jobId: string }).jobId);
+          const job = owned(task, (args as { jobId: string }).jobId);
           const cancelled = await this.cancel(job.id);
           return { jobId: job.id, cancelled, status: this.get(job.id)?.status };
         },

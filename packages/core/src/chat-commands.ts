@@ -82,6 +82,10 @@ const descriptions = {
     en: 'Stop this chat’s tasks, or reply to stop only the matching task',
     'zh-TW': '停止此聊天室的任務，或回覆訊息來停止對應的單一任務',
   },
+  tickets: {
+    en: `List open tickets, what waits on you, or today’s changes (${c('remaining')}, ${c('waiting')}, ${c('today')})`,
+    'zh-TW': `列出未完成的工單、等你處理的項目或今天的變更（${c('remaining')}、${c('waiting')}、${c('today')}）`,
+  },
   thinking: {
     en: `Show or set reasoning effort (${c('default')} to reset)`,
     'zh-TW': `查看或設定推理強度（${c('default')} 還原）`,
@@ -144,8 +148,9 @@ export const commandScopes = {
   setup: 'system',
   sticker: 'system',
   update: 'system',
-  // Grant management stays with the owner.
+  // Grant management and cross-chat ticket views stay with the owner.
   operator: 'owner',
+  tickets: 'owner',
 } as const satisfies Record<
   Command['name'],
   'chat' | 'global' | 'member' | 'owner' | 'system'

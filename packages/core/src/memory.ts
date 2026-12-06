@@ -42,6 +42,11 @@ type Turn = {
   chat: ChatRef;
   isAbout(userId: string): boolean;
   isOwner(): boolean;
+  /**
+   * The turn is limited to one source chat of a work chat that also holds other
+   * chats' messages, so the work chat's shared notes may repeat them.
+   */
+  scoped?: boolean;
   source: Source;
 };
 
@@ -449,6 +454,13 @@ export class Memory {
     const validate = () => {
       signal.throwIfAborted();
       const { owner } = this.#target(turn, args);
+      if (
+        addressed?.scoped &&
+        (args.list || userId !== addressed.source.userId)
+      )
+        throw new ToolFailure(
+          'This turn only sees messages from its own chat. The shared notes of this conversation and other people’s entries can include other chats’ content, so only the sender’s own entries and global notes are available.',
+        );
       if (
         addressed &&
         !owner &&

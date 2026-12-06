@@ -42,6 +42,14 @@ import type {
   StoredGrant,
   StoredPreview,
   TaskRecord,
+  TicketArtifact,
+  TicketEvent,
+  TicketFilter,
+  TicketPlanItem,
+  TicketQuestion,
+  TicketRecord,
+  TicketRelation,
+  TicketStatus,
   ToolCallRecord,
   TraceSpan,
   TriggerMode,
@@ -50,13 +58,14 @@ import type {
 } from '@tsugimori/storage';
 
 import { errorDetail } from '@tsugimori/plugin-sdk';
-import { taskTraceLimit } from '@tsugimori/storage';
+import { taskTraceLimit, workAdapterId } from '@tsugimori/storage';
 import {
   and,
   asc,
   count,
   desc,
   eq,
+  exists,
   getColumns,
   getTableName,
   gt,
@@ -120,6 +129,12 @@ import {
   taskEvents,
   taskRecords,
   tasks,
+  ticketArtifacts,
+  ticketEvents,
+  ticketPlan,
+  ticketQuestions,
+  ticketRelations,
+  tickets,
   toolCalls,
   traceSpans,
   triggerDecisions,
@@ -203,6 +218,15 @@ function readMessage<Row extends typeof messages.$inferSelect>({
   ...row
 }: Row) {
   return { ...row, raw: rawZ === null ? row.raw : decodeRecord(rawZ) };
+}
+
+/** Mirrors of one platform conversation, plus messages that are not mirrors. */
+function fromSource(prefix: string | undefined) {
+  if (prefix === undefined) return;
+  return or(
+    sql`instr(${messages.messageId}, '/') = 0`,
+    sql`substr(${messages.messageId}, 1, ${prefix.length}) = ${prefix}`,
+  );
 }
 
 function visibleToAgent(
@@ -2621,6 +2645,529 @@ export class SqliteStore implements Store {
       .all();
   }
 
+  listTicketJobs(ticketId: number, running?: boolean) {
+    return this.#db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.ticketId, ticketId),
+          running === undefined
+            ? undefined
+            : running
+              ? eq(jobs.status, 'running')
+              : ne(jobs.status, 'running'),
+        ),
+      )
+      .orderBy(desc(jobs.startedAt), desc(jobs.id))
+      .all();
+  }
+
+  createTicket(ticket: Omit<TicketRecord, 'id'>) {
+    return this.#db.insert(tickets).values(ticket).returning().get();
+  }
+
+  getTicket(id: number) {
+    return this.#db.select().from(tickets).where(eq(tickets.id, id)).get();
+  }
+
+  updateTicket(id: number, patch: Parameters<Store['updateTicket']>[1]) {
+    return this.#db
+      .update(tickets)
+      .set(patch)
+      .where(eq(tickets.id, id))
+      .returning()
+      .get();
+  }
+
+  listTickets(filter: TicketFilter) {
+    return this.#db
+      .select()
+      .from(tickets)
+      .where(
+        and(
+          filter.ids ? inArray(tickets.id, [...filter.ids]) : undefined,
+          filter.statuses
+            ? inArray(tickets.status, [...filter.statuses])
+            : undefined,
+          filter.kind === undefined ? undefined : eq(tickets.kind, filter.kind),
+          filter.project === undefined
+            ? undefined
+            : eq(tickets.project, filter.project),
+          filter.parentId === undefined
+            ? undefined
+            : eq(tickets.parentId, filter.parentId),
+        ),
+      )
+      .orderBy(desc(tickets.updatedAt), desc(tickets.id))
+      .limit(filter.limit ?? -1)
+      .all();
+  }
+
+  chatTickets(
+    ref: ChatRef,
+    statuses: readonly TicketStatus[],
+    limit: number,
+    openedIn?: ChatRef,
+  ) {
+    ref = this.resolveChat(ref);
+    // A ticket belongs to a chat when it holds a message of the chat or was
+    // opened there, such as a split child that has no message yet. Joining a
+    // message updates the ticket, so updated_at also orders by activity.
+    const tagged = this.#db
+      .select({ one: sql`1` })
+      .from(messages)
+      .where(and(chatScope(messages, ref), eq(messages.ticketId, tickets.id)));
+    return this.#db
+      .select(getColumns(tickets))
+      .from(tickets)
+      .where(
+        and(
+          inArray(tickets.status, [...statuses]),
+          or(
+            and(
+              eq(tickets.originAdapterId, ref.adapterId),
+              eq(tickets.originChatId, ref.chatId),
+            ),
+            exists(tagged),
+          ),
+          openedIn &&
+            and(
+              eq(tickets.visibility, 'chat'),
+              eq(tickets.originAdapterId, openedIn.adapterId),
+              eq(tickets.originChatId, openedIn.chatId),
+            ),
+        ),
+      )
+      .orderBy(desc(tickets.updatedAt), desc(tickets.id))
+      .limit(limit)
+      .all();
+  }
+
+  reportedTickets(ref: ChatRef, userId: string, limit: number) {
+    ref = this.resolveChat(ref);
+    const reported = this.#db
+      .select({ one: sql`1` })
+      .from(messages)
+      .where(
+        and(
+          chatScope(messages, ref),
+          eq(messages.ticketId, tickets.id),
+          eq(messages.direction, 'inbound'),
+          eq(messages.userId, userId),
+        ),
+      );
+    return this.#db
+      .select(getColumns(tickets))
+      .from(tickets)
+      .where(exists(reported))
+      .orderBy(desc(tickets.updatedAt), desc(tickets.id))
+      .limit(limit)
+      .all();
+  }
+
+  addTicketRelation(relation: TicketRelation) {
+    return (
+      this.#db
+        .insert(ticketRelations)
+        .values(relation)
+        .onConflictDoNothing()
+        .run().changes > 0
+    );
+  }
+
+  ticketRelations(ticketId: number) {
+    return this.#db
+      .select()
+      .from(ticketRelations)
+      .where(
+        or(
+          eq(ticketRelations.fromId, ticketId),
+          eq(ticketRelations.toId, ticketId),
+        ),
+      )
+      .orderBy(asc(ticketRelations.createdAt))
+      .all();
+  }
+
+  addTicketEvent(event: Omit<TicketEvent, 'reviewedAt' | 'seq'>) {
+    return this.#db.insert(ticketEvents).values(event).returning().get();
+  }
+
+  ticketEvents(query: Parameters<Store['ticketEvents']>[0]) {
+    return this.#db
+      .select()
+      .from(ticketEvents)
+      .where(
+        and(
+          query.ticketId === undefined
+            ? undefined
+            : eq(ticketEvents.ticketId, query.ticketId),
+          query.since === undefined
+            ? undefined
+            : gte(ticketEvents.at, query.since),
+          query.needsReview === undefined
+            ? undefined
+            : and(
+                eq(ticketEvents.needsReview, query.needsReview),
+                query.needsReview ? isNull(ticketEvents.reviewedAt) : undefined,
+              ),
+        ),
+      )
+      .orderBy(desc(ticketEvents.seq))
+      .limit(query.limit)
+      .all()
+      .reverse();
+  }
+
+  reviewTicketEvents(ticketId: number, at: number) {
+    return Number(
+      this.#db
+        .update(ticketEvents)
+        .set({ reviewedAt: at })
+        .where(
+          and(
+            eq(ticketEvents.ticketId, ticketId),
+            eq(ticketEvents.needsReview, true),
+            isNull(ticketEvents.reviewedAt),
+          ),
+        )
+        .run().changes,
+    );
+  }
+
+  addTicketQuestions(
+    ticketId: number,
+    questions: readonly Pick<TicketQuestion, 'proposal' | 'text'>[],
+    createdAt: number,
+  ) {
+    return this.#db.transaction(
+      (tx) => {
+        let n =
+          tx
+            .select({ value: max(ticketQuestions.n) })
+            .from(ticketQuestions)
+            .where(eq(ticketQuestions.ticketId, ticketId))
+            .get()?.value ?? 0;
+        return questions.map((question) =>
+          tx
+            .insert(ticketQuestions)
+            .values({
+              ticketId,
+              n: ++n,
+              text: question.text,
+              proposal: question.proposal,
+              status: 'open',
+              createdAt,
+            })
+            .returning()
+            .get(),
+        );
+      },
+      { behavior: 'immediate' },
+    );
+  }
+
+  setTicketQuestionMessage(ticketId: number, n: number, messageRef: string) {
+    this.#db
+      .update(ticketQuestions)
+      .set({ messageRef })
+      .where(
+        and(eq(ticketQuestions.ticketId, ticketId), eq(ticketQuestions.n, n)),
+      )
+      .run();
+  }
+
+  updateTicketQuestion(
+    ticketId: number,
+    n: number,
+    patch: Parameters<Store['updateTicketQuestion']>[2],
+  ) {
+    return this.#db
+      .update(ticketQuestions)
+      .set(patch)
+      .where(
+        and(eq(ticketQuestions.ticketId, ticketId), eq(ticketQuestions.n, n)),
+      )
+      .returning()
+      .get();
+  }
+
+  ticketQuestions(filter: Parameters<Store['ticketQuestions']>[0]) {
+    return this.#db
+      .select()
+      .from(ticketQuestions)
+      .where(
+        and(
+          filter.ticketId === undefined
+            ? undefined
+            : eq(ticketQuestions.ticketId, filter.ticketId),
+          filter.status === undefined
+            ? undefined
+            : eq(ticketQuestions.status, filter.status),
+        ),
+      )
+      .orderBy(asc(ticketQuestions.ticketId), asc(ticketQuestions.n))
+      .all();
+  }
+
+  ticketQuestionByMessage(messageRef: string) {
+    return this.#db
+      .select()
+      .from(ticketQuestions)
+      .where(eq(ticketQuestions.messageRef, messageRef))
+      .get();
+  }
+
+  addTicketArtifact(artifact: Omit<TicketArtifact, 'version'>) {
+    return this.#db.transaction(
+      (tx) => {
+        const version =
+          (tx
+            .select({ value: max(ticketArtifacts.version) })
+            .from(ticketArtifacts)
+            .where(
+              and(
+                eq(ticketArtifacts.ticketId, artifact.ticketId),
+                eq(ticketArtifacts.kind, artifact.kind),
+              ),
+            )
+            .get()?.value ?? 0) + 1;
+        return tx
+          .insert(ticketArtifacts)
+          .values({ ...artifact, version })
+          .returning()
+          .get();
+      },
+      { behavior: 'immediate' },
+    );
+  }
+
+  ticketArtifacts(ticketId: number, latestOnly = false) {
+    const rows = this.#db
+      .select()
+      .from(ticketArtifacts)
+      .where(eq(ticketArtifacts.ticketId, ticketId))
+      .orderBy(asc(ticketArtifacts.createdAt), asc(ticketArtifacts.version))
+      .all();
+    if (!latestOnly) return rows;
+    const latest = new Map<string, TicketArtifact>();
+    for (const row of rows) {
+      const current = latest.get(row.kind);
+      if (!current || current.version < row.version) latest.set(row.kind, row);
+    }
+    return [...latest.values()];
+  }
+
+  setTicketPlan(ticketId: number, items: readonly TicketPlanItem[]) {
+    this.#db.transaction((tx) => {
+      tx.delete(ticketPlan).where(eq(ticketPlan.ticketId, ticketId)).run();
+      if (items.length)
+        tx.insert(ticketPlan)
+          .values(items.map((item) => ({ ...item, ticketId })))
+          .run();
+    });
+  }
+
+  ticketPlan(ticketId: number) {
+    return this.#db
+      .select({
+        position: ticketPlan.position,
+        text: ticketPlan.text,
+        status: ticketPlan.status,
+      })
+      .from(ticketPlan)
+      .where(eq(ticketPlan.ticketId, ticketId))
+      .orderBy(asc(ticketPlan.position))
+      .all();
+  }
+
+  ensureChat(
+    chat: ChatRef & Pick<ChatRecord, 'kind' | 'title'>,
+    allowlisted: boolean,
+  ) {
+    this.#db
+      .insert(chats)
+      .values({ ...chat, allowlisted, allowlistConfigured: true })
+      .onConflictDoUpdate({
+        target: [chats.adapterId, chats.chatId],
+        set: { allowlisted, title: chat.title ?? undefined },
+      })
+      .run();
+  }
+
+  messageBySeq(seq: number) {
+    const row = this.#db
+      .select()
+      .from(messages)
+      .where(eq(messages.seq, seq))
+      .get();
+    return row && readMessage(row);
+  }
+
+  deleteTicketQuestion(ticketId: number, n: number) {
+    this.#db
+      .delete(ticketQuestions)
+      .where(
+        and(eq(ticketQuestions.ticketId, ticketId), eq(ticketQuestions.n, n)),
+      )
+      .run();
+  }
+
+  rewindChat(ref: ChatRef, seq: number) {
+    ref = this.resolveChat(ref);
+    this.#db.transaction((tx) => {
+      repairSummary(tx, ref, seq);
+      tx.update(chats)
+        .set({ sessionAgentId: null, sessionModel: null })
+        .where(chatScope(chats, ref))
+        .run();
+    });
+  }
+
+  setMessageDeleted(seq: number, deleted: boolean) {
+    this.#db
+      .update(messages)
+      .set({ deleted })
+      .where(eq(messages.seq, seq))
+      .run();
+  }
+
+  setMessageTicket(seq: number, ticketId: number | null) {
+    this.#db
+      .update(messages)
+      .set({ ticketId })
+      .where(eq(messages.seq, seq))
+      .run();
+  }
+
+  moveMessage(seq: number, chatId: string) {
+    // A row already present in the target conversation stays where it is.
+    return (
+      this.#db.run(
+        sql`UPDATE OR IGNORE messages SET chat_id = ${chatId} WHERE seq = ${seq}`,
+      ).changes > 0
+    );
+  }
+
+  mergeTickets(from: number, into: number) {
+    return this.#db.transaction(
+      (tx) => {
+        const target = String(into);
+        const moved = tx
+          .update(messages)
+          .set({ ticketId: into })
+          .where(eq(messages.ticketId, from))
+          .run().changes;
+        // The merged ticket's own conversation joins the target conversation.
+        tx.run(
+          sql`UPDATE OR IGNORE messages SET chat_id = ${target} WHERE adapter_id = ${workAdapterId} AND chat_id = ${String(from)}`,
+        );
+        // Jobs report to the target ticket, and its work chat wakes for them.
+        tx.update(jobs)
+          .set({ ticketId: into })
+          .where(eq(jobs.ticketId, from))
+          .run();
+        tx.update(jobs)
+          .set({ chatId: target })
+          .where(
+            and(
+              eq(jobs.adapterId, workAdapterId),
+              eq(jobs.chatId, String(from)),
+            ),
+          )
+          .run();
+        tx.update(tickets)
+          .set({ parentId: into })
+          .where(and(eq(tickets.parentId, from), ne(tickets.id, into)))
+          .run();
+        // Relations carry over; ones that would point at the target itself drop.
+        const relations = tx
+          .select()
+          .from(ticketRelations)
+          .where(
+            or(
+              eq(ticketRelations.fromId, from),
+              eq(ticketRelations.toId, from),
+            ),
+          )
+          .all();
+        for (const relation of relations) {
+          const moved = {
+            ...relation,
+            fromId: relation.fromId === from ? into : relation.fromId,
+            toId: relation.toId === from ? into : relation.toId,
+          };
+          if (moved.fromId === moved.toId) continue;
+          tx.insert(ticketRelations).values(moved).onConflictDoNothing().run();
+        }
+        const artifacts = tx
+          .select()
+          .from(ticketArtifacts)
+          .where(eq(ticketArtifacts.ticketId, from))
+          .orderBy(asc(ticketArtifacts.version))
+          .all();
+        for (const artifact of artifacts) {
+          const version =
+            (tx
+              .select({ value: max(ticketArtifacts.version) })
+              .from(ticketArtifacts)
+              .where(
+                and(
+                  eq(ticketArtifacts.ticketId, into),
+                  eq(ticketArtifacts.kind, artifact.kind),
+                ),
+              )
+              .get()?.value ?? 0) + 1;
+          tx.insert(ticketArtifacts)
+            .values({ ...artifact, ticketId: into, version })
+            .run();
+        }
+        tx.delete(ticketArtifacts)
+          .where(eq(ticketArtifacts.ticketId, from))
+          .run();
+        const questions = tx
+          .select()
+          .from(ticketQuestions)
+          .where(
+            and(
+              eq(ticketQuestions.ticketId, from),
+              // Answered questions still wait for a decision in the target.
+              inArray(ticketQuestions.status, ['open', 'answered']),
+            ),
+          )
+          .orderBy(asc(ticketQuestions.n))
+          .all();
+        let n =
+          tx
+            .select({ value: max(ticketQuestions.n) })
+            .from(ticketQuestions)
+            .where(eq(ticketQuestions.ticketId, into))
+            .get()?.value ?? 0;
+        for (const question of questions) {
+          tx.insert(ticketQuestions)
+            .values({ ...question, ticketId: into, n: ++n })
+            .run();
+          tx.update(ticketQuestions)
+            .set({ status: 'deferred', messageRef: null })
+            .where(
+              and(
+                eq(ticketQuestions.ticketId, from),
+                eq(ticketQuestions.n, question.n),
+              ),
+            )
+            .run();
+        }
+        return {
+          artifacts: artifacts.length,
+          messages: Number(moved),
+          questions: questions.length,
+        };
+      },
+      { behavior: 'immediate' },
+    );
+  }
+
   createSchedule(schedule: ScheduleRecord, limit: number) {
     const changed = this.#db.transaction(
       () => this.#saveSchedule(schedule, limit),
@@ -3733,6 +4280,7 @@ export class SqliteStore implements Store {
       options.skipSeq?.length
         ? notInArray(messages.seq, [...options.skipSeq])
         : undefined,
+      fromSource(options.sourcePrefix),
       resumed
         ? or(
             eq(messages.direction, 'inbound'),
@@ -3824,6 +4372,7 @@ export class SqliteStore implements Store {
                 ? undefined
                 : eq(messages.userId, options.userId),
             );
+    const scoped = and(filter, fromSource(options.sourcePrefix));
     return this.#db
       .select({
         seq: messages.seq,
@@ -3859,7 +4408,7 @@ export class SqliteStore implements Store {
           visibleToAgent(incognitoId),
           eq(messages.deleted, false),
           sql`json_extract(${messages.metadata}, '$.sideQuestion') is not 1`,
-          filter,
+          scoped,
         ),
       )
       .orderBy(search ? desc(messages.seq) : asc(messages.seq))

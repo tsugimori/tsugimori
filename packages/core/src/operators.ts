@@ -237,6 +237,14 @@ export interface PlatformUsers {
 
 interface Dependencies {
   log: Logger;
+  /**
+   * Maps a user and chat that stand in for another one, such as a ticket work
+   * chat user, to the platform user and chat whose grants apply.
+   */
+  origin?(
+    chat: ChatRef,
+    userId: string,
+  ): { chat: ChatRef; userId: string } | undefined;
   owner(id: string): string | undefined;
   /** Undefined when the adapter's platform cannot be resolved. */
   platformUsers(adapterId: string): PlatformUsers | undefined;
@@ -261,7 +269,13 @@ export class Operators {
     return this.#deps.platformUsers(adapterId);
   }
 
-  eligible({ adapterId }: ChatRef, userId: string) {
+  #resolve(chat: ChatRef, userId: string) {
+    return this.#deps.origin?.(chat, userId) ?? { chat, userId };
+  }
+
+  eligible(chat: ChatRef, userId: string) {
+    ({ chat, userId } = this.#resolve(chat, userId));
+    const { adapterId } = chat;
     const users = this.#deps.platformUsers(adapterId);
     return (
       users !== undefined &&
@@ -295,6 +309,7 @@ export class Operators {
   }
 
   effectiveItems(chat: ChatRef, userId: string) {
+    ({ chat, userId } = this.#resolve(chat, userId));
     const grants = [...this.#matchingGrants(chat, userId)];
     return [...items].filter((item) =>
       grants.some(({ grant }) => allows(grant.items, item)),
@@ -303,6 +318,7 @@ export class Operators {
 
   /** Returns the grant identity when the user holds a chat or system item. */
   grant(chat: ChatRef, userId: string, item: string, requiredId?: string) {
+    ({ chat, userId } = this.#resolve(chat, userId));
     const system = isSystemItem(item);
     if (!system && !isItem(item)) return;
     for (const { grant, scope } of this.#matchingGrants(chat, userId, system)) {

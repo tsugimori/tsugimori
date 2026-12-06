@@ -21,6 +21,8 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 
+import { chatTicketGuidance, ticketWorkGuidance } from './tickets.ts';
+
 const exec = promisify(execFile);
 
 async function git(workspace: string, args: string[]) {
@@ -151,6 +153,11 @@ export async function reconstructContext(
           'schedule-style': {
             title: 'Scheduled reply style',
             text: scheduleReplyStyle,
+          },
+          tickets: { title: 'Ticket guidelines', text: chatTicketGuidance },
+          'ticket-work': {
+            title: 'Ticket work chat guidelines',
+            text: ticketWorkGuidance,
           },
         };
         return [

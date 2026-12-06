@@ -52,6 +52,8 @@ export type Logger = (entry: {
   scheduleId?: string;
   scope?: string;
   site?: string;
+  /** Stack frames of `error`, without its message. */
+  stack?: string;
   step?: string;
   target?: string;
   taskId?: string;

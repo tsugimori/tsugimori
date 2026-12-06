@@ -238,6 +238,7 @@ test(
         'setup',
         'sticker',
         'stop',
+        'tickets',
         'thinking',
         'trigger',
         'update',

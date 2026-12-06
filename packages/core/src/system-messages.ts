@@ -234,6 +234,8 @@ const messages = {
       foregroundTimeout: (max: number) =>
         `A foreground command timeout can be at most ${max} ms. Use background: true for longer commands.`,
       exclusive: 'background and backgroundPort cannot be used together.',
+      ticketOwnerOnly:
+        'Only the owner can start or manage background jobs in a ticket thread. Tell the sender this needs the owner.',
       empty: 'No background jobs in this chat.',
       title: 'Background jobs in this chat:',
       status: {
@@ -718,6 +720,8 @@ const messages = {
       foregroundTimeout: (max: number) =>
         `前景指令的逾時上限為 ${max} 毫秒。較久的指令請使用 background: true。`,
       exclusive: 'background 與 backgroundPort 不能同時使用。',
+      ticketOwnerOnly:
+        '只有擁有者能在工單討論串中啟動或管理背景工作。請告訴發送者這需要擁有者處理。',
       empty: '這個聊天室沒有背景工作。',
       title: '這個聊天室的背景工作：',
       status: {

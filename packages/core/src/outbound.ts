@@ -22,6 +22,7 @@ import {
   ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
+import { workAdapterId } from '@tsugimori/storage';
 
 import type { HookRunner, Logger } from './hooks.ts';
 import type { WebImageNetwork } from './web-image.ts';
@@ -46,6 +47,8 @@ export function ownerDirectMessage(
   adapterId: string,
   ownerId: string,
 ) {
+  // Ticket work chats are conversations about one ticket, not direct messages.
+  if (adapterId === workAdapterId) return;
   const direct = (chatId: string) => {
     const address = store.deliveryAddress({ adapterId, chatId });
     if (address?.kind === 'dm' && address.userId === ownerId) return address;
@@ -73,6 +76,8 @@ interface ReplyRecording {
   onReplyRecorded?(chat: ChatRef, seq: number): void;
   sessionCommand?: 'ask' | 'btw';
   threadReplyTo?: string;
+  /** Tags the recorded messages with this ticket. */
+  ticketId?: number;
 }
 
 export interface OutboundImage {
@@ -274,6 +279,7 @@ export class Outbound {
       sessionBoundary,
       sessionCommand,
       threadReplyTo,
+      ticketId,
     }: ReplyRecording & {
       completedTaskId?: string;
       sessionBoundary?: boolean;
@@ -297,6 +303,7 @@ export class Outbound {
             threadId: address.threadId ?? null,
             text: part.text,
             raw: part.raw ?? null,
+            ...(ticketId !== undefined && { ticketId }),
             metadata: {
               agentReply: onReplyRecorded !== undefined || undefined,
               botMessage: true,
@@ -385,6 +392,7 @@ export class Outbound {
       sessionCommand: options.sessionCommand,
       sessionBoundary: options.sessionBoundary,
       threadReplyTo,
+      ticketId: options.ticketId,
     };
     const attrs = { ...chat, taskId };
     await hooks.emit('outbound.before', { chat, message });
@@ -727,6 +735,7 @@ export class Outbound {
       sessionBoundary: options.sessionBoundary,
       sessionCommand: options.sessionCommand,
       threadReplyTo,
+      ticketId: options.ticketId,
     };
     const push = adapter.capabilities.outboundPush ?? 'free';
     const metered =

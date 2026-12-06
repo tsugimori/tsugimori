@@ -26,19 +26,20 @@ Ordinary messages enter chat history even when they do not trigger a turn. Group
 
 ### Conversation
 
-| Command                      | Who                                                       | What it does                                                                                                                  |
-| ---------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `/help`                      | Owner, members                                            | Lists the commands the sender can run in this chat.                                                                           |
-| `/new`                       | Owner, members                                            | Resets the agent session and ends incognito mode. Trailing text is ignored.                                                   |
-| `/ask <message>`             | Owner, members                                            | Answers in a fresh one-off session with history tools available on demand. Send it bare as a reply to ask about that message. |
-| `/btw <message>`             | Owner, members                                            | Asks a side question about this conversation. Send it bare as a reply to ask about that message.                              |
-| `/incognito [on\|off]`       | Owner, members                                            | Toggles incognito mode, or sets it explicitly with `on` or `off`.                                                             |
-| `/incognito <message>`       | Owner, members                                            | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                                   |
-| `/context`                   | Owner, members                                            | Shows session counts, token usage, context and tool definition sizes, and incognito mode.                                     |
-| `/stop`                      | Owner, operator with `/stop`, members (own tasks only)    | Stops running tasks and clears queued ones. As a reply, targets only the matching task.                                       |
-| `/jobs`, `/jobs cancel <id>` | Owner, operator with `/jobs`, members (own jobs only)     | Lists this chat's running and recent background jobs, or cancels one. `/stop` does not stop background jobs.                  |
-| `/compact`                   | Owner, operator with `/compact`                           | Requests compaction of this chat's current agent session.                                                                     |
-| `/memory [on\|off]`          | Members can view; owner or operator with `/memory` change | Shows background memory consolidation status for this chat, or turns it on or off.                                            |
+| Command                                | Who                                                       | What it does                                                                                                                                                    |
+| -------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/help`                                | Owner, members                                            | Lists the commands the sender can run in this chat.                                                                                                             |
+| `/new`                                 | Owner, members                                            | Resets the agent session and ends incognito mode. Trailing text is ignored.                                                                                     |
+| `/ask <message>`                       | Owner, members                                            | Answers in a fresh one-off session with history tools available on demand. Send it bare as a reply to ask about that message.                                   |
+| `/btw <message>`                       | Owner, members                                            | Asks a side question about this conversation. Send it bare as a reply to ask about that message.                                                                |
+| `/incognito [on\|off]`                 | Owner, members                                            | Toggles incognito mode, or sets it explicitly with `on` or `off`.                                                                                               |
+| `/incognito <message>`                 | Owner, members                                            | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                                                                     |
+| `/context`                             | Owner, members                                            | Shows session counts, token usage, context and tool definition sizes, and incognito mode.                                                                       |
+| `/stop`                                | Owner, operator with `/stop`, members (own tasks only)    | Stops running tasks and clears queued ones, including turns of this chat's [tickets](tickets.md). As a reply, targets only the matching task.                   |
+| `/jobs`, `/jobs cancel <id>`           | Owner, operator with `/jobs`, members (own jobs only)     | Lists this chat's running and recent background jobs, or cancels one. `/stop` does not stop background jobs.                                                    |
+| `/compact`                             | Owner, operator with `/compact`                           | Requests compaction of this chat's current agent session.                                                                                                       |
+| `/memory [on\|off]`                    | Members can view; owner or operator with `/memory` change | Shows background memory consolidation status for this chat, or turns it on or off.                                                                              |
+| `/tickets [remaining\|waiting\|today]` | Owner                                                     | Shows open tickets, what waits on the owner, and today's ticket changes, limited to tickets visible in this chat. See [Tickets](tickets.md#cross-ticket-views). |
 
 ### Agent settings for this chat
 

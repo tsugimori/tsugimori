@@ -22,6 +22,14 @@ const scheduleGrantAction = 'schedule.delivery';
 interface AuthDependencies {
   configuredOwner?(adapterId: string): string | undefined;
   now?: () => number;
+  /**
+   * Maps a principal or chat that stands in for another one, such as a ticket
+   * work chat user, to the platform identity and chat whose rights apply.
+   */
+  origin?: {
+    chat(chat: ChatRef): ChatRef | undefined;
+    principal(principal: PrincipalRef): PrincipalRef | undefined;
+  };
   store: Store;
 }
 
@@ -115,12 +123,15 @@ export class Auth {
   readonly #store: Store;
   readonly #configuredOwner: NonNullable<AuthDependencies['configuredOwner']>;
   readonly #now: () => number;
+  readonly #origin: AuthDependencies['origin'];
 
   constructor({
     store,
     configuredOwner = () => undefined,
     now = Date.now,
+    origin,
   }: AuthDependencies) {
+    this.#origin = origin;
     this.#store = store;
     this.#configuredOwner = configuredOwner;
     this.#now = now;
@@ -130,11 +141,14 @@ export class Auth {
     return this.#configuredOwner(adapterId) ?? this.#store.getOwner(adapterId);
   }
 
-  isOwner({ adapterId, userId }: PrincipalRef) {
+  isOwner(principal: PrincipalRef) {
+    const { adapterId, userId } =
+      this.#origin?.principal(principal) ?? principal;
     return this.owner(adapterId) === userId;
   }
 
   isAllowlisted(chat: ChatRef) {
+    chat = this.#origin?.chat(chat) ?? chat;
     return this.#store.getChat(chat)?.allowlisted ?? false;
   }
 

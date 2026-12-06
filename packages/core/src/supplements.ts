@@ -9,6 +9,11 @@ import type { TriggerMode } from '@tsugimori/storage';
 export interface TaskInput {
   commandAuthorized?(): boolean;
   compact?: boolean;
+  /**
+   * A work chat turn that a non-owner triggered from one chat sees only the
+   * messages mirrored from that chat; the value is their mirror ID prefix.
+   */
+  historySource?: string;
   incognitoPrompt?: string;
   incognitoThreadId?: number;
   message: InboundMessage & {
@@ -76,6 +81,20 @@ export class Supplements {
     const context =
       now === undefined ? undefined : this.takeContext(now, false);
     return { replies, context };
+  }
+
+  /** Stored sequence numbers of the messages one sender added as context. */
+  contextSeqsFrom(userId: string): number[] {
+    return [
+      ...new Set(
+        this.#collected
+          .filter(
+            ({ message, seq }) =>
+              message.userId === userId && this.#contextSeqs.has(seq),
+          )
+          .map(({ seq }) => seq),
+      ),
+    ];
   }
 
   hasContextMessage(seq: number) {

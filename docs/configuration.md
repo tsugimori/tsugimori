@@ -112,12 +112,12 @@ See [`@tsugimori/storage-sqlite`](../packages/storage-sqlite/README.md).
 
 Fields common to every entry:
 
-| Field     | Default  | Description                                                                                                                        |
-| --------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `id`      | required | Unique within its list. Letters, digits, `_`, `.`, `:`, and `-`, not starting with `.`, `:`, or `-`.                               |
-| `kind`    | required | Plugin kind, such as `telegram`, `line`, `teams-personal`, `codex`, or `claude-sdk`. An enabled entry must name an installed kind. |
-| `enabled` | `true`   | Set to `false` to keep the entry without starting it. A disabled entry may name a kind that is not installed.                      |
-| `options` | none     | Kind-specific options object.                                                                                                      |
+| Field     | Default  | Description                                                                                                                                                                                                                            |
+| --------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`      | required | Unique within its list. Letters, digits, `_`, `.`, `:`, and `-`, not starting with `.`, `:`, or `-`. The built-in [ticket](tickets.md#the-work-chat) adapter uses `~work`, which no entry can collide with because `~` is not allowed. |
+| `kind`    | required | Plugin kind, such as `telegram`, `line`, `teams-personal`, `codex`, or `claude-sdk`. An enabled entry must name an installed kind.                                                                                                     |
+| `enabled` | `true`   | Set to `false` to keep the entry without starting it. A disabled entry may name a kind that is not installed.                                                                                                                          |
+| `options` | none     | Kind-specific options object.                                                                                                                                                                                                          |
 
 Platform entries:
 

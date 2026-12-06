@@ -204,7 +204,9 @@ export type TaskContextRef =
         | 'private-guidelines'
         | 'reply-language-en'
         | 'reply-language-zh-TW'
-        | 'schedule-style';
+        | 'schedule-style'
+        | 'ticket-work'
+        | 'tickets';
     }
   /** Platform guidance text, kept once in the context blob store. */
   | { kind: 'platform'; sha256: string }

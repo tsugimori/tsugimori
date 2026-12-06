@@ -14,6 +14,25 @@ import {
   webhookListen,
 } from '../src/index.ts';
 
+test('platform IDs never collide with the built-in ticket adapter ~work', () => {
+  // `work` was a valid platform ID before tickets and stays valid.
+  const config = parseConfig(
+    JSON.stringify({
+      platforms: [{ id: 'work', kind: 'other', enabled: false }],
+    }),
+  );
+  assert.equal(config.platforms[0]?.id, 'work');
+  assert.throws(
+    () =>
+      parseConfig(
+        JSON.stringify({
+          platforms: [{ id: '~work', kind: 'other', enabled: false }],
+        }),
+      ),
+    /Invalid tsugimori\.json/,
+  );
+});
+
 test('validates workspace JSON and accepts disabled, unregistered plugin kinds', () => {
   const config = parseConfig(
     JSON.stringify({

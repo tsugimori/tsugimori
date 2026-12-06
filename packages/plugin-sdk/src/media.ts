@@ -137,10 +137,24 @@ type ContextReply = Omit<ReplyTarget, 'attachments' | 'replyChain'> & {
   attachments: AttachmentMetadata[];
 };
 
+/** Where a forwarded message was originally sent, when the platform reports it. */
+export interface ForwardOrigin {
+  /** Original send time in epoch milliseconds. */
+  at?: number;
+  /** The chat or channel the message was first posted in. */
+  chat?: { id?: string; title?: string };
+  /** The original message ID in `chat`, when known. */
+  messageId?: string;
+  /** The original author. Hidden users have only a name. */
+  sender?: { id?: string; name?: string };
+}
+
 export interface ContextMessage {
   albumId?: string;
   at: number | null;
   attachments: AttachmentMetadata[];
+  /** Set on forwarded messages, with the original sender, chat and time when known. */
+  forwarded?: ForwardOrigin | true;
   id: string;
   mentionsYou?: true;
   repliesToYou?: true;

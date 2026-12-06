@@ -32,6 +32,7 @@ import type {
   AgentImage,
   AttachmentContent,
   ContextMessage,
+  ForwardOrigin,
   ImageGroupUpload,
   ImageLimits,
   ImageUpload,
@@ -122,6 +123,7 @@ export type {
   AttachmentContent,
   AttachmentMetadata,
   ContextMessage,
+  ForwardOrigin,
   HostedMediaReceipt,
   ImageCaption,
   ImageGroupUpload,
@@ -212,6 +214,8 @@ export interface InboundMessage extends InboundBase {
   chatTitle?: string;
   edited?: boolean;
   forwarded?: boolean;
+  /** Original sender, chat and time of a forwarded message, when the platform reports them. */
+  forwardOrigin?: ForwardOrigin;
   mentionsBot?: boolean;
   messageId: string;
   repliesToBot?: boolean;
@@ -1545,6 +1549,8 @@ export interface JobRecord extends ChatRef {
   status: JobStatus;
   taskId: string | null;
   threadId: string | null;
+  /** The ticket whose work chat started the job. */
+  ticketId: number | null;
   /** The actor who caused the job. The wake-up turn runs as this user. */
   userId: string;
 }

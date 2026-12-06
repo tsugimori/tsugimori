@@ -32,11 +32,14 @@ import type {
 import type {
   ApprovalRecord,
   ChatRoute,
+  MessageRecord,
   RemovalTarget,
   ScheduleRecord,
   ScheduleRun,
   Store,
   TaskRecord,
+  TicketQuestion,
+  TriggerMode,
 } from '@tsugimori/storage';
 
 import { approvalCallbackId, Auth } from '@tsugimori/auth';
@@ -69,6 +72,7 @@ import {
   Scheduler,
   scheduleRecordTime,
 } from '@tsugimori/scheduler';
+import { workAdapterId } from '@tsugimori/storage';
 import { Tracer } from '@tsugimori/trace';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -85,6 +89,7 @@ import type { Logger } from './hooks.ts';
 import type { JobWake } from './jobs.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
+import type { TaskInput } from './supplements.ts';
 import type { WebImageNetwork } from './web-image.ts';
 
 import { adminReader } from './admin.ts';
@@ -163,6 +168,8 @@ import {
   updateReportText,
 } from './system-messages.ts';
 import { reply, Tasks } from './tasks.ts';
+import { ticketMessages } from './ticket-messages.ts';
+import { openTicketStatuses, Tickets } from './tickets.ts';
 import { ToolDetails } from './tool-details.ts';
 import {
   shouldTrigger as decideTrigger,
@@ -176,6 +183,13 @@ import {
 } from './web-media-storage.ts';
 import { Webhooks } from './webhooks.ts';
 import {
+  mirrorId,
+  ticketOfWorkChat,
+  WorkAdapter,
+  workChat,
+  workOwnerId,
+} from './work-adapter.ts';
+import {
   isWorkspaceEditApproval,
   workspaceEditAction,
   workspaceEditTool,
@@ -187,6 +201,19 @@ export { describeError } from './errors.ts';
 export type { CheckReport } from './checks.ts';
 export type { Logger };
 export { connectToLauncher } from '@tsugimori/launcher/protocol';
+
+interface TicketRouting {
+  at: number;
+  owner: boolean;
+  reason: TriggerDecision['reason'];
+  recordDecision(
+    reason: TriggerDecision['reason'],
+    triggered: boolean,
+    seq?: number,
+    taskId?: string,
+  ): void;
+  triggered: boolean;
+}
 
 interface GatewayDependencies {
   log?: Logger;
@@ -288,6 +315,7 @@ export class Gateway {
   readonly #previews: Previews;
   readonly #execution: Executions;
   readonly #jobs: Jobs;
+  readonly #tickets: Tickets;
   readonly #memory: Memory;
   readonly #backgroundMemory: BackgroundMemory;
   readonly #chatSetup: ChatSetup;
@@ -486,12 +514,20 @@ export class Gateway {
     });
     this.#auth = new Auth({
       store,
+      // The gateway owner owns ticket work chats.
       configuredOwner: (id) =>
-        configuredOwner(
-          this.#runtime.config,
-          id,
-          this.#runtime.adapterKind(id),
-        ),
+        id === workAdapterId
+          ? workOwnerId
+          : configuredOwner(
+              this.#runtime.config,
+              id,
+              this.#runtime.adapterKind(id),
+            ),
+      // Rights in a work chat are those of the platform user in the ticket's origin chat.
+      origin: {
+        chat: (chat) => this.#tickets.originChat(chat),
+        principal: (principal) => this.#tickets.originPrincipal(principal),
+      },
     });
     this.#operators = new Operators({
       platformUsers: (id) => {
@@ -499,6 +535,7 @@ export class Gateway {
         return kind === undefined ? undefined : registry.platformUsers(kind);
       },
       owner: (id) => this.#auth.owner(id),
+      origin: (chat, userId) => this.#tickets.originGrantee(chat, userId),
       log,
       workspace,
     });
@@ -541,10 +578,30 @@ export class Gateway {
       log,
       now,
       redact: (text) => toolDetails.redactor()(text),
+      recordTicketEvent: (job) => this.#tickets.recordJob(job),
       store,
       trace: this.#trace,
       wake: (job, text) => this.#wakeJob(job, text),
     });
+    this.#tickets = new Tickets({
+      adapter: (id) =>
+        id === workAdapterId ? undefined : this.#runtime.getAdapter(id),
+      adapters: () =>
+        this.#runtime.adapterIds.flatMap((id) => {
+          const adapter = this.#runtime.getAdapter(id);
+          return adapter && id !== workAdapterId ? [adapter] : [];
+        }),
+      auth: this.#auth,
+      cancelJob: (id) => this.#jobs.cancel(id),
+      invalidateSessions: (chat) => this.#tasks.invalidateSession(chat),
+      config: () => this.#runtime.config,
+      log,
+      now,
+      outbound: this.#outbound,
+      store,
+      trace: this.#trace,
+    });
+    this.#runtime.registerBuiltinAdapter(this.#tickets.workAdapter);
     this.#chatSetup = new ChatSetup({
       activateLogin: (target, signal) => this.activateLogin(target, signal),
       auth: this.#auth,
@@ -692,9 +749,13 @@ export class Gateway {
       attachedAdapters: () =>
         this.#isStopping() || this.#updatesBlocked() || this.#runtime.transition
           ? []
-          : this.#runtime.adapterIds.filter(
-              (id) => !this.#removingPlatform(id),
-            ),
+          : [
+              ...this.#runtime.adapterIds.filter(
+                (id) => !this.#removingPlatform(id),
+              ),
+              // Ticket work chats relay schedules and approvals to their origin chats.
+              workAdapterId,
+            ],
       canFire: (schedule) =>
         schedule.action.kind !== 'agent' || !this.#removingAgentRoute(schedule),
       adapterAvailableSince: (id) => this.#runtime.availableSince(id),
@@ -768,10 +829,29 @@ export class Gateway {
         if (!summary) this.#summaries.enqueue(job);
       },
       notifyOwner: (adapter, text, category) => {
-        const owner = this.#auth.owner(adapter.id);
-        return owner
-          ? this.#notifyOwner(adapter, owner, text, category ?? 'plugin.notice')
+        // Work chats reach the owner through a platform DM.
+        const target =
+          adapter.id === workAdapterId
+            ? this.#tickets.ownerDirect()?.adapter
+            : adapter;
+        const owner = target && this.#auth.owner(target.id);
+        return target && owner
+          ? this.#notifyOwner(target, owner, text, category ?? 'plugin.notice')
           : Promise.resolve();
+      },
+      ownerDirectMessage: (adapter, chat) => {
+        if (chat.adapterId === workAdapterId)
+          return this.#tickets.ownerDirect(chat);
+        const owner = this.#auth.owner(adapter.id);
+        const address = owner
+          ? ownerDirectMessage(this.#deps.store, adapter.id, owner)
+          : undefined;
+        return (
+          address && {
+            adapter,
+            address: { chatId: address.chatId, threadId: address.threadId },
+          }
+        );
       },
       outbound: this.#outbound,
       pluginsReady: async () => {
@@ -781,6 +861,25 @@ export class Gateway {
       runtime: this.#runtime,
       execution: this.#execution,
       jobs: this.#jobs,
+      platformOf: (chat, adapter) => {
+        const origin = this.#tickets.originChat(chat);
+        // A ticket turn replies on the platform its work adapter was made for.
+        const replies =
+          adapter instanceof WorkAdapter ? adapter.platform() : undefined;
+        const platform =
+          replies ?? (origin && this.#runtime.getAdapter(origin.adapterId));
+        return (
+          (origin || platform) && {
+            ...(platform && { adapter: platform }),
+            ...(origin && { chat: origin }),
+          }
+        );
+      },
+      ticketContext: (chat, trigger, sender) =>
+        this.#tickets.context(chat, trigger, sender),
+      replyRecorded: (taskId, chat, seq) =>
+        this.#tickets.replyRecorded(taskId, chat, seq),
+      taskFinished: (taskId) => this.#tickets.taskFinished(taskId),
       stickers: this.#stickers,
       stopExec: (chat, taskId, taskOnly) =>
         this.#execution.stopTask(chat, taskId, taskOnly),
@@ -939,6 +1038,7 @@ export class Gateway {
             ]
           : []),
         ...historyTools({
+          sourcePrefix: (taskId) => this.#tasks.historySource(taskId),
           store,
           timezone: () => this.#runtime.config.timezone,
         }),
@@ -1003,6 +1103,7 @@ export class Gateway {
         ),
         ...this.#execution.workspaceTools(),
         ...this.#jobs.tools(),
+        ...this.#tickets.tools(),
       ],
     });
     this.#backgroundMemory = new BackgroundMemory({
@@ -2322,6 +2423,15 @@ export class Gateway {
           store.getMessage(chat, event.messageId, migratedFrom ?? '')?.seq,
         );
         this.#tasks.cancelSource(chat, event.messageId, migratedFrom);
+        // The ticket copy of a deleted message is deleted too.
+        const origin = store.getMessage(
+          chat,
+          event.messageId,
+          migratedFrom ?? '',
+          false,
+        );
+        const mirror = origin && this.#tickets.deleted(origin);
+        if (mirror) this.#tasks.cancelSource(mirror.chat, mirror.messageId);
       });
       return;
     }
@@ -2340,21 +2450,34 @@ export class Gateway {
         )
       )
         return;
+      // Approval cards of ticket work chats are relayed platform messages.
+      const relayed =
+        migratedFrom === undefined
+          ? this.#tickets.relayed(chat, event.messageId)
+          : undefined;
+      const cardAdapter = relayed ? this.#tickets.workAdapter : adapter;
+      const cardChat = relayed?.chat ?? chat;
+      const cardId = relayed?.messageId ?? event.messageId;
       const result =
         migratedFrom === undefined
-          ? this.#resolveApproval(adapter, {
-              ...chat,
+          ? this.#resolveApproval(cardAdapter, {
+              ...cardChat,
               callbackId: event.callbackId,
-              messageId: event.messageId,
-              userId: event.userId,
+              messageId: cardId,
+              userId: relayed
+                ? this.#tickets.workUser({
+                    adapterId: adapter.id,
+                    userId: event.userId,
+                  })
+                : event.userId,
             })
           : undefined;
       await this.#approvalFeedback(
-        adapter,
-        chat,
+        cardAdapter,
+        cardChat,
         {
-          chatId: event.chatId,
-          messageId: event.messageId,
+          chatId: relayed ? cardChat.chatId : event.chatId,
+          messageId: cardId,
           queryId: event.queryId,
           decision:
             result?.decision === 'owner-required'
@@ -2377,11 +2500,11 @@ export class Gateway {
             result &&
             'record' in result &&
             sandboxReview(result.record)?.packageApproval,
-          threadId: event.threadId,
+          threadId: relayed ? undefined : event.threadId,
         },
       );
       if (result && 'record' in result)
-        await this.#approvalOutcome(adapter, result);
+        await this.#approvalOutcome(cardAdapter, result);
       return;
     }
     const user = {
@@ -2476,6 +2599,8 @@ export class Gateway {
             attachments: event.attachments,
             botMessage: event.botMessage === true,
             forwarded: event.forwarded === true,
+            ...(event.forwarded &&
+              event.forwardOrigin && { forwardOrigin: event.forwardOrigin }),
             replyTo,
             sender: event.sender,
             userDisplay: event.userDisplay,
@@ -2544,6 +2669,21 @@ export class Gateway {
           revision: stored.revision ?? 0,
           seq: stored.seq,
         });
+      // An edited ticket message updates its copy and reaches a running ticket turn.
+      const mirror = stored.deleted ? undefined : this.#tickets.edited(stored);
+      if (mirror && !this.#isStopping()) {
+        const work = this.#tickets.workMessage(message, mirror, {
+          adapterId: adapter.id,
+          userId: message.userId,
+        });
+        this.#tasks.collectContext(mirror, {
+          message: { ...work, at: message.at ?? stored.recordedAt ?? at },
+          receivedAt: at,
+          revision: mirror.revision ?? 0,
+          seq: mirror.seq,
+          historySource: this.#tickets.historyScope(mirror, work),
+        });
+      }
       recordDecision('duplicate', false, stored.seq);
       return;
     }
@@ -2593,10 +2733,19 @@ export class Gateway {
     }
 
     if (replyId && command?.name !== 'stop') {
-      const result = this.#resolveApproval(adapter, {
-        ...chat,
-        userId: event.userId,
-        replyTo: replyId,
+      const relayed = this.#tickets.relayed(chat, replyId, migratedFrom);
+      const cardAdapter = relayed ? this.#tickets.workAdapter : adapter;
+      const cardChat = relayed?.chat ?? chat;
+      const cardId = relayed?.messageId ?? replyId;
+      const result = this.#resolveApproval(cardAdapter, {
+        ...cardChat,
+        userId: relayed
+          ? this.#tickets.workUser({
+              adapterId: adapter.id,
+              userId: event.userId,
+            })
+          : event.userId,
+        replyTo: cardId,
         text: event.text,
       });
       if (result) {
@@ -2611,11 +2760,11 @@ export class Gateway {
           );
         } else if ('record' in result) {
           await this.#approvalFeedback(
-            adapter,
-            chat,
+            cardAdapter,
+            cardChat,
             {
-              chatId: event.chatId,
-              messageId: replyId,
+              chatId: relayed ? cardChat.chatId : event.chatId,
+              messageId: cardId,
               decision: result.decision,
               ...result.record.promptFormat,
             },
@@ -2623,10 +2772,14 @@ export class Gateway {
               sandbox: result.record.action === sandboxRequestAction,
               sandboxGrant: result.sandboxGrant,
               sandboxPackages: sandboxReview(result.record)?.packageApproval,
-              threadId: event.threadId,
+              threadId: relayed ? undefined : event.threadId,
             },
           );
-          await this.#approvalOutcome(adapter, result, message);
+          await this.#approvalOutcome(
+            cardAdapter,
+            result,
+            relayed ? undefined : message,
+          );
         }
         return;
       }
@@ -2750,6 +2903,116 @@ export class Gateway {
       recordDecision('off', false, stored.seq);
       return;
     }
+    // A reply to a ticket message joins the ticket; nothing here delays a turn.
+    const routesTickets =
+      incognitoThreadId === undefined &&
+      stored.incognitoId == null &&
+      !this.#isStopping() &&
+      !this.#removingPlatform(adapter.id);
+    const routing: TicketRouting = {
+      at,
+      owner,
+      reason,
+      recordDecision,
+      triggered,
+    };
+    if (routesTickets) {
+      const inherited = this.#tickets.inherited(
+        chat,
+        stored.replyTo ?? undefined,
+        stored.migratedFromChatId,
+      );
+      // A message that cannot be mirrored still gets its ordinary turn.
+      if (
+        inherited &&
+        this.#joinTicket(
+          adapter,
+          message,
+          stored,
+          inherited.ticket.id,
+          routing,
+          inherited.question,
+        )
+      )
+        return;
+    }
+    // A forward and an instruction from the same sender start a turn at once;
+    // while that turn runs, later ones join it as context instead of starting another.
+    if (triggered && !stored.replyTo && !this.#isStopping()) {
+      const forwarded = message.forwarded === true;
+      const joined = this.#tasks.collectContext(
+        chat,
+        {
+          message: { ...message, at: message.at ?? stored.recordedAt ?? at },
+          receivedAt: at,
+          seq: stored.seq,
+        },
+        false,
+        (source) =>
+          source.userId === message.userId &&
+          (forwarded || source.forwarded === true),
+      );
+      if (joined) {
+        recordDecision(reason, triggered, stored.seq, joined);
+        return;
+      }
+      // A forward after an instruction that started a ticket turn joins that ticket turn.
+      const ticketId =
+        forwarded && routesTickets
+          ? this.#tickets.runningTicket(chat, message.userId)
+          : undefined;
+      const mirror =
+        ticketId === undefined
+          ? undefined
+          : this.#tickets.join(stored, ticketId);
+      if (ticketId !== undefined && mirror) {
+        const work = this.#tickets.workMessage(message, mirror, {
+          adapterId: adapter.id,
+          userId: message.userId,
+        });
+        const joinedTicket = this.#tasks.collectContext(
+          workChat(ticketId),
+          {
+            message: { ...work, at: message.at ?? stored.recordedAt ?? at },
+            receivedAt: at,
+            seq: mirror.seq,
+            historySource: this.#tickets.historyScope(mirror, work),
+          },
+          false,
+          (source) => source.userId === work.userId,
+        );
+        if (joinedTicket) {
+          recordDecision(reason, triggered, stored.seq, joinedTicket);
+          return;
+        }
+        // The ticket turn ended meanwhile; the forward stays an ordinary message.
+        this.#tickets.leave(store.messageBySeq(stored.seq) ?? stored);
+      }
+    }
+    this.#dispatchOrdinary(adapter, chat, message, stored, {
+      ...routing,
+      incognitoThreadId,
+      triggerMode,
+    });
+  }
+
+  #dispatchOrdinary(
+    adapter: PlatformAdapter,
+    chat: ChatRef,
+    message: TaskInput['message'],
+    stored: MessageRecord,
+    {
+      at,
+      incognitoThreadId,
+      reason,
+      recordDecision,
+      triggered,
+      triggerMode,
+    }: TicketRouting & {
+      incognitoThreadId?: number;
+      triggerMode: TriggerMode | null | undefined;
+    },
+  ) {
     const joined =
       triggered && reason === 'always' && incognitoThreadId === undefined
         ? this.#tasks.collectContext(
@@ -2794,12 +3057,119 @@ export class Gateway {
     } else recordDecision(reason, triggered, stored.seq);
   }
 
+  /**
+   * Puts a platform message into a ticket. A triggering message runs as a
+   * task on the ticket's work chat; the reply goes back to the message.
+   */
+  #joinTicket(
+    adapter: PlatformAdapter,
+    message: TaskInput['message'],
+    stored: MessageRecord,
+    ticketId: number,
+    { at, owner, reason, recordDecision, triggered }: TicketRouting,
+    question?: TicketQuestion,
+  ) {
+    const tickets = this.#tickets;
+    const { store } = this.#deps;
+    const chat = workChat(ticketId);
+    const starts =
+      triggered &&
+      !this.#isStopping() &&
+      !this.#removingPlatform(adapter.id) &&
+      !this.#removingAgentRoute(chat);
+    // A turn that a forward from this sender started in the chat hands its
+    // messages to the ticket ahead of the instruction, so the ticket turn, with
+    // its header, answers both, in either order.
+    const forwardTurn = starts
+      ? this.#tasks.contextTask(
+          stored,
+          at,
+          (source) =>
+            source.userId === message.userId && source.forwarded === true,
+        )
+      : undefined;
+    for (const seq of forwardTurn?.seqs ?? []) {
+      const record = store.messageBySeq(seq);
+      if (record && record.ticketId == null) tickets.join(record, ticketId);
+    }
+    const mirror = tickets.join(stored, ticketId);
+    if (!mirror) {
+      this.#deps.log({
+        level: 'warn',
+        event: 'ticket.mirror_failed',
+        adapterId: adapter.id,
+        chatId: stored.chatId,
+        target: `#${ticketId}`,
+      });
+      return false;
+    }
+    // Only database updates happen before the turn starts.
+    if (question) tickets.answer(question, stored, owner);
+    else tickets.blanket(ticketId, stored, owner);
+    if (!starts) {
+      recordDecision(reason, triggered, stored.seq);
+      return true;
+    }
+    if (forwardTurn) {
+      // A forward turn that has not answered yet stops; one that has keeps its
+      // reply, and the ticket turn still sees the forward in its history.
+      const stopped =
+        !forwardTurn.replied &&
+        this.#tasks.stop(
+          stored,
+          { adapterId: adapter.id, userId: message.userId },
+          true,
+          {
+            chatId: stored.chatId,
+            messageId: forwardTurn.source.message.messageId,
+            seq: forwardTurn.source.seq,
+          },
+        ) !== undefined;
+      this.#trace.record('ticket.forward_handed_over', {
+        taskId: forwardTurn.taskId,
+        ticketId,
+        stopped,
+      });
+    }
+    const work = tickets.workMessage(message, mirror, {
+      adapterId: adapter.id,
+      userId: message.userId,
+    });
+    const input = {
+      message: work,
+      seq: mirror.seq,
+      receivedAt: at,
+      historySource: tickets.historyScope(chat, work),
+    };
+    this.#trace.span('task.dispatch', { ...chat }, () =>
+      this.#tasks.dispatch(
+        // Capabilities follow the platform the reply goes to.
+        tickets.workAdapter.forTicket(ticketId, adapter.id),
+        chat,
+        input,
+        (taskId) => {
+          tickets.turnStarted(taskId, stored, message.userId, ticketId);
+          recordDecision(reason, triggered, stored.seq, taskId);
+        },
+      ),
+    );
+    return true;
+  }
+
+  /** The adapter for a task in a chat; ticket work chats use their ticket's view. */
+  #chatAdapter(chat: ChatRef) {
+    const ticketId = ticketOfWorkChat(chat);
+    return ticketId === undefined
+      ? this.#runtime.getAdapter(chat.adapterId)
+      : this.#tickets.workAdapter.forTicket(ticketId);
+  }
+
   async #wakeJob(job: JobRecord, text: string): Promise<JobWake> {
     const { store } = this.#deps;
     const { adapterId, userId: actor } = job;
     const chat = store.resolveChat({ adapterId, chatId: job.chatId });
     const attrs = { ...chat, jobId: job.id };
-    const adapter = this.#runtime.getAdapter(adapterId);
+    const adapter = this.#chatAdapter(chat);
     if (
       this.#state !== 'running' ||
       !adapter ||
@@ -2864,6 +3234,7 @@ export class Gateway {
         {
           message,
           seq: stored.seq,
+          // Only the owner starts jobs in a ticket work chat, so wakes are never scoped.
           scheduled: {
             authorized,
             memory: false,
@@ -2938,7 +3309,7 @@ export class Gateway {
     return this.#trace.span('schedule.fire', attrs, async () => {
       await this.#hooks.emit('schedule.fired', { scheduleId: id });
       const chat = store.resolveChat({ adapterId, chatId });
-      const adapter = this.#runtime.getAdapter(adapterId);
+      const adapter = this.#chatAdapter(chat);
       const origin = store.getChat(chat);
       if (
         !adapter ||
@@ -3045,6 +3416,7 @@ export class Gateway {
         {
           message,
           seq: stored.seq,
+          historySource: this.#tickets.scopeForUser(chat, actor),
           scheduled: {
             authorized,
             memory: true,
@@ -3490,7 +3862,7 @@ export class Gateway {
   }
 
   async #approvalOutcome(
-    adapter: PlatformAdapter,
+    cardAdapter: PlatformAdapter,
     result: LinkedApproval,
     message?: InboundMessage,
   ) {
@@ -3504,6 +3876,13 @@ export class Gateway {
       record.action === sandboxRequestAction
     )
       return;
+    // A ticket's private card is decided in the owner's DM; its outcome goes to the ticket.
+    const sameAdapter = source.adapterId === cardAdapter.id;
+    const adapter = sameAdapter
+      ? cardAdapter
+      : this.#runtime.getAdapter(source.adapterId);
+    if (!adapter) return;
+    if (!sameAdapter) message = undefined;
     const { locale } = this.#runtime.config;
     const m = approvalMessages(locale).outcomes;
     if (result.contentOutcome) {
@@ -4963,6 +5342,20 @@ export class Gateway {
           if (finish) await finish(selectedCommand);
         }
         break;
+      case 'tickets': {
+        const view =
+          args === ''
+            ? undefined
+            : (['remaining', 'waiting', 'today'] as const).find(
+                (name) => name === args,
+              );
+        await send(
+          args && !view
+            ? ticketMessages(this.#runtime.config.locale).usage
+            : this.#tickets.views(store.resolveChat(chat), view),
+        );
+        break;
+      }
       case 'jobs': {
         // Like /stop: requesters manage their own jobs; the owner and granted operators manage all.
         const resolved = store.resolveChat(chat);
@@ -5031,7 +5424,7 @@ export class Gateway {
                     false,
                   );
             const canStopAny = isCurrentAuthorized();
-            const result = this.#tasks.stop(
+            let result = this.#tasks.stop(
               chat,
               principal,
               canStopAny,
@@ -5043,6 +5436,51 @@ export class Gateway {
                     seq: target?.seq,
                   },
             );
+            // Turns of this chat's tickets run in their work chats.
+            const workPrincipal = {
+              adapterId: workAdapterId,
+              userId: this.#tickets.workUser(principal),
+            };
+            const ticketIds =
+              targetId === undefined
+                ? store
+                    .chatTickets(
+                      store.resolveChat(chat),
+                      openTicketStatuses,
+                      50,
+                    )
+                    .map(({ id }) => id)
+                : target?.ticketId != null
+                  ? [target.ticketId]
+                  : [];
+            for (const ticketId of ticketIds) {
+              const work = workChat(ticketId);
+              const mirror =
+                target && store.getMessage(work, mirrorId(target), '', false);
+              const stopped = this.#tasks.stop(
+                work,
+                workPrincipal,
+                canStopAny,
+                target
+                  ? {
+                      chatId: work.chatId,
+                      messageId: mirrorId(target),
+                      seq: mirror?.seq,
+                    }
+                  : undefined,
+              );
+              if (typeof stopped === 'object')
+                result = {
+                  stopped:
+                    stopped.stopped +
+                    (typeof result === 'object' ? result.stopped : 0),
+                  cleared:
+                    stopped.cleared +
+                    (typeof result === 'object' ? result.cleared : 0),
+                };
+              else if (stopped === 'denied' && result === undefined)
+                result = stopped;
+            }
             const memory =
               (targetId === undefined ||
                 (target !== undefined && result === undefined)) &&

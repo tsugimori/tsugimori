@@ -53,6 +53,7 @@ import {
   untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { containsMention, scheduleReplyStyle } from '@tsugimori/scheduler';
+import { workAdapterId } from '@tsugimori/storage';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -112,12 +113,7 @@ import {
 import { asksForScheduling, promisedFollowUp } from './follow-through.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
-import {
-  conversationId,
-  DeliveryError,
-  Outbound,
-  ownerDirectMessage,
-} from './outbound.ts';
+import { conversationId, DeliveryError, Outbound } from './outbound.ts';
 import { serviceLookup } from './registry.ts';
 import { hasPackages, requestedPackages } from './sandbox-packages.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
@@ -125,6 +121,7 @@ import { Supplements } from './supplements.ts';
 import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
+import { chatTicketGuidance, ticketWorkGuidance } from './tickets.ts';
 import { canTrigger } from './trigger.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
@@ -133,6 +130,7 @@ import {
   finishMediaDirectories,
 } from './web-media-storage.ts';
 import { webMediaTool } from './web-media.ts';
+import { ticketOfWorkChat } from './work-adapter.ts';
 import {
   prepareWorkspaceEdit,
   workspaceEditAction,
@@ -175,8 +173,29 @@ interface TaskDependencies {
   now(): number;
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
+  /** The owner's direct chat for private cards from this chat, possibly on another adapter. */
+  ownerDirectMessage(
+    adapter: PlatformAdapter,
+    chat: ChatRef,
+  ):
+    | {
+        adapter: PlatformAdapter;
+        address: { chatId: string; threadId?: string };
+      }
+    | undefined;
+  /**
+   * For a ticket work chat: its origin platform chat, if any, whose rules,
+   * skills and agent settings apply, and the platform a turn on `adapter`
+   * replies on, whose kind, bot identity and guidance the agent gets.
+   */
+  platformOf?(
+    chat: ChatRef,
+    adapter?: PlatformAdapter,
+  ): { adapter?: PlatformAdapter; chat?: ChatRef } | undefined;
   pluginsReady(): Promise<void>;
   pluginTools(): readonly ToolDefinition[];
+  /** Called for each recorded reply of a task. */
+  replyRecorded?(taskId: string, chat: ChatRef, seq: number): void;
   revision: string;
   rulesGrant(
     chat: ChatRef,
@@ -190,6 +209,13 @@ interface TaskDependencies {
   stopExec(chat: ChatRef, taskId: string, taskOnly: boolean): Promise<void>;
   store: Store;
   summarize: BackgroundSummaries['enqueue'];
+  taskFinished?(taskId: string): void;
+  /** Ticket context for a turn: the ticket header in work chats, open tickets elsewhere. */
+  ticketContext?(
+    chat: ChatRef,
+    trigger: string,
+    sender: string,
+  ): readonly ContextBlock[];
   toolDetails: ToolDetails;
   tools: readonly ToolDefinition[];
   trace: Tracer;
@@ -455,7 +481,10 @@ export class Tasks {
     current: ChatRecord | undefined = this.#deps.store.getChat(chat),
   ) {
     const { store, runtime } = this.#deps;
-    const settings = store.getWorkspaceSettings(chat);
+    // A ticket work chat uses the agent settings of its origin chat.
+    const origin = this.#deps.platformOf?.(chat)?.chat;
+    if (origin) current = store.getChat(origin);
+    const settings = store.getWorkspaceSettings(origin ?? chat);
     const agentId = current?.agentId ?? settings?.agentId;
     const configuredId = agentId ?? runtime.config.defaultAgent;
     const unavailable = runtime.unavailable(configuredId);
@@ -578,6 +607,8 @@ export class Tasks {
       const work = [...activity.running].findLast(
         (work) =>
           work.acceptsSupplements &&
+          // A turn limited to one source chat never takes in other content, and the reverse.
+          work.input.historySource === input.historySource &&
           !work.input.message.migratedFromChatId &&
           !work.abort.signal.aborted &&
           work.messageIds.has(replyTo.id),
@@ -714,6 +745,7 @@ export class Tasks {
           const destination = store.resolveChat(work.chat);
           this.#chats.get(chatKey(destination))?.running.delete(work);
           this.#work.delete(work.id);
+          this.#deps.taskFinished?.(work.id);
           work.resolve();
           this.#startAvailable(destination);
           if (!work.abort.signal.aborted && work.stickerCandidates?.length)
@@ -729,18 +761,22 @@ export class Tasks {
   /**
    * Adds a message to the context of a task in this chat and returns the task ID.
    * `queuedOnly` skips running tasks, so a message that may need its own
-   * reply joins the next queued task instead.
+   * reply joins the next queued task instead. `accepts` limits it to tasks
+   * whose source message passes the check.
    */
   collectContext(
     chat: ChatRef,
     input: TaskInput & { receivedAt: number },
     queuedOnly = false,
+    accepts?: (source: TaskInput['message']) => boolean,
   ): string | undefined {
     chat = this.#deps.store.resolveChat(chat);
     const activity = this.#chats.get(chatKey(chat));
     if (!activity) return;
     const { edited, replyTo, migratedFromChatId } = input.message;
     const matches = (work: Work) =>
+      (!accepts || accepts(work.input.message)) &&
+      work.input.historySource === input.historySource &&
       !work.cancel.signal.aborted &&
       (!work.abort.signal.aborted || work.rerunRequested) &&
       work.supplements.contextDeadline !== undefined &&
@@ -1058,8 +1094,60 @@ export class Tasks {
       work.sessionValid = false;
   }
 
+  /** The history scope of a running task, for its history tools. */
+  historySource(taskId: string) {
+    return this.#work.get(taskId)?.input.historySource;
+  }
+
+  /**
+   * The latest task in this chat that is still collecting context at
+   * `receivedAt` and whose source passes `accepts`, with the stored messages its
+   * sender gave it and whether it has sent anything yet.
+   */
+  contextTask(
+    chat: ChatRef,
+    receivedAt: number,
+    accepts: (source: TaskInput['message']) => boolean,
+  ) {
+    const activity = this.#chats.get(
+      chatKey(this.#deps.store.resolveChat(chat)),
+    );
+    if (!activity) return;
+    const work = [...activity.running, ...activity.queued].findLast((work) => {
+      const deadline = work.supplements.contextDeadline;
+      return (
+        accepts(work.input.message) &&
+        work.input.historySource === undefined &&
+        !work.cancel.signal.aborted &&
+        (!work.abort.signal.aborted || work.rerunRequested === true) &&
+        deadline !== undefined &&
+        receivedAt >= deadline - contextWindowMs &&
+        receivedAt < deadline
+      );
+    });
+    return (
+      work && {
+        taskId: work.id,
+        source: work.input,
+        // Context from other people, such as an unrelated group message,
+        // stays outside the hand-over.
+        seqs: [
+          work.input.seq,
+          ...work.supplements.contextSeqsFrom(work.input.message.userId),
+        ],
+        replied:
+          work.outboundCommitted === true ||
+          work.intermediateDelivered === true ||
+          work.outboundInFlight > 0 ||
+          work.replySequences.length > 0,
+      }
+    );
+  }
+
   #canWriteSession(work: Work) {
     return (
+      // A turn with a limited history must not save a session that later turns resume.
+      work.input.historySource === undefined &&
       work.sessionValid &&
       !work.sessionSuperseded &&
       !work.cancel.signal.aborted &&
@@ -1805,6 +1893,7 @@ export class Tasks {
 
   #recordReply(work: Work, chat: ChatRef, seq: number) {
     const { store } = this.#deps;
+    this.#deps.replyRecorded?.(work.id, chat, seq);
     if (
       chatKey(store.resolveChat(chat)) === chatKey(store.resolveChat(work.chat))
     )
@@ -2214,6 +2303,7 @@ export class Tasks {
               time: message.at ?? work.input.receivedAt ?? work.createdAt,
             },
             canManage: () => canManageMemory(work.chat, message.userId),
+            scoped: work.input.historySource !== undefined,
             isAbout: (userId: string) => {
               if (
                 message.replyTo?.sender?.id === userId ||
@@ -2266,6 +2356,7 @@ export class Tasks {
           (!incognito ||
             (inIncognito !== false &&
               !name.startsWith('history.') &&
+              !name.startsWith('ticket.') &&
               name !== 'schedule.create' &&
               name !== 'schedule.update')) &&
           (!name.startsWith('exec.') || Boolean(this.#deps.backend())),
@@ -2377,6 +2468,7 @@ export class Tasks {
                   source: message.messageId,
                   incognitoId: work.incognitoId,
                   incognitoThreadId: work.input.incognitoThreadId,
+                  sourcePrefix: work.input.historySource,
                   sessionCommand: work.input.sessionCommand?.mode,
                   onDelivery: (ids, error) => {
                     if (signal.aborted) return;
@@ -2431,6 +2523,7 @@ export class Tasks {
               work?.temporaryFiles,
               work?.quotedAttachments,
               work?.input.incognitoThreadId,
+              work?.input.historySource,
             ),
           ]
         : []),
@@ -2759,7 +2852,9 @@ export class Tasks {
       },
     );
     const previousSession =
-      incognitoThreadId === undefined && work.sessionValid
+      incognitoThreadId === undefined &&
+      work.sessionValid &&
+      input.historySource === undefined
         ? work.storedSession
         : undefined;
     const committedSession =
@@ -2802,12 +2897,17 @@ export class Tasks {
           input.triggerMode === undefined
             ? store.getChat(chat)?.triggerMode
             : input.triggerMode;
+        // A ticket work chat follows its origin chat's rules and skills, and
+        // the platform it replies on.
+        const platform = this.#deps.platformOf?.(chat, adapter);
+        const platformAdapter = platform?.adapter ?? adapter;
         const contextRequest: ContextRequest = {
           ...chat,
-          botIdentity: adapter.botIdentity,
-          kind: adapter.kind,
+          botIdentity: platformAdapter.botIdentity,
+          kind: platformAdapter.kind,
           locale: runtime.config.locale,
-          platformGuidance: adapter.agentGuidance,
+          platformGuidance: platformAdapter.agentGuidance,
+          ...(platform?.chat && { rulesChat: platform.chat }),
           ownerId: auth.owner(chat.adapterId),
           operatorGrants: input.scheduled
             ? undefined
@@ -2817,6 +2917,9 @@ export class Tasks {
             input.message.chatKind !== 'dm' && triggerMode === 'always',
           throughSeq: input.seq,
           ...(ephemeral && { history: 'none' }),
+          ...(input.historySource !== undefined && {
+            sourcePrefix: input.historySource,
+          }),
           incognitoId,
           incognitoThreadId,
         };
@@ -2833,6 +2936,20 @@ export class Tasks {
               content: scheduleReplyStyle,
             },
           });
+        // Like schedule-style, every non-incognito turn shares this stable guidance.
+        if (incognitoId === undefined) {
+          const work = ticketOfWorkChat(chat) !== undefined;
+          guidance.push({
+            kind: 'system',
+            name: work ? 'ticket-work' : 'tickets',
+            block: {
+              scope: 'stable',
+              source: 'system',
+              trust: 'trusted',
+              content: work ? ticketWorkGuidance : chatTicketGuidance,
+            },
+          });
+        }
         const instructions = instructionComposition(
           guidance.map(({ block }) => block),
           // Chat rules and skills are outside the stable prompt with member trust.
@@ -2942,10 +3059,12 @@ export class Tasks {
           },
           guidance,
         );
+        // A turn scoped to one source chat skips the work chat's memory notes.
         if (
           incognitoId === undefined &&
           incognitoThreadId === undefined &&
-          incognitoPrompt === undefined
+          incognitoPrompt === undefined &&
+          input.historySource === undefined
         ) {
           const local =
             !input.scheduled || this.#deliversHere(chat, input.scheduled);
@@ -2972,6 +3091,26 @@ export class Tasks {
           );
           entries.unshift(
             ...memory.map((block) => ({ kind: 'new' as const, block })),
+          );
+        }
+        if (!ephemeral && incognitoId === undefined) {
+          // Ticket context precedes the triggering message.
+          const at = entries.findIndex(
+            (entry) => entry.kind === 'new' && entry.seq === input.seq,
+          );
+          entries.splice(
+            at < 0 ? entries.length : at,
+            0,
+            ...(
+              this.#deps.ticketContext?.(
+                chat,
+                input.message.messageId,
+                input.message.userId,
+              ) ?? []
+            ).map((block) => ({
+              kind: 'new' as const,
+              block,
+            })),
           );
         }
         if (input.scheduled && !input.scheduled.allowTextMentions)
@@ -3931,18 +4070,26 @@ export class Tasks {
       if (!owner && !schedule?.approverId) return;
       const workspaceEdit = request.action === workspaceEditAction;
       const sandbox = request.action === sandboxRequestAction;
-      const ownerAddress =
+      // Private cards go to the owner's DM, which for a ticket work chat is on a platform.
+      const ownerTarget =
         workspaceEdit && owner
-          ? ownerDirectMessage(store, chat.adapterId, owner)
+          ? this.#deps.ownerDirectMessage(adapter, chat)
           : undefined;
+      // A private card from a ticket thread is never posted in that thread.
+      if (workspaceEdit && chat.adapterId === workAdapterId && !ownerTarget)
+        return;
+      const cardAdapter = ownerTarget?.adapter ?? adapter;
+      const ownerAddress = ownerTarget?.address;
       const address =
         schedule?.address ??
-        (ownerAddress && conversationId(ownerAddress) !== chat.chatId
+        (ownerAddress &&
+        (cardAdapter !== adapter ||
+          conversationId(ownerAddress) !== chat.chatId)
           ? { chatId: ownerAddress.chatId, threadId: ownerAddress.threadId }
           : undefined);
       const approvalChat = address
         ? {
-            adapterId: chat.adapterId,
+            adapterId: cardAdapter.id,
             chatId: conversationId(address),
           }
         : chat;
@@ -4012,10 +4159,10 @@ export class Tasks {
         const review = sandboxReview(approval);
         const buttons = approvalButtons(approval, locale);
         const useButtons =
-          adapter.capabilities.inlineButtons === true &&
+          cardAdapter.capabilities.inlineButtons === true &&
           (!review ||
             buttons.length <=
-              (adapter.capabilities.maxInlineButtons ?? Infinity));
+              (cardAdapter.capabilities.maxInlineButtons ?? Infinity));
         const { text, pre, entities } = review
           ? sandboxApprovalPrompt(
               review,
@@ -4055,6 +4202,7 @@ export class Tasks {
         };
         const receipt = await this.#sendApprovalCard(
           work,
+          cardAdapter,
           {
             ...(address ? { ...address, text } : reply(input.message, text)),
             approval: true,
@@ -4117,7 +4265,8 @@ export class Tasks {
         });
         if (
           !input.scheduled &&
-          destination.chatId !== store.resolveChat(chat).chatId &&
+          (destination.adapterId !== chat.adapterId ||
+            destination.chatId !== store.resolveChat(chat).chatId) &&
           store.getApproval(approval.id)?.status === 'pending'
         ) {
           await outbound
@@ -4164,7 +4313,8 @@ export class Tasks {
    * and sends the text card.
    */
   async #sendApprovalCard(
-    { adapter, chat, id: taskId }: Work,
+    { chat, id: taskId }: Work,
+    adapter: PlatformAdapter,
     card: OutboundMessage,
     image: ApprovalImage | undefined,
     {

@@ -233,6 +233,7 @@ test('startup interrupts running jobs and delivers unnotified results', async (t
     startedAt: 1,
     endedAt: null,
     notifiedAt: null,
+    ticketId: null,
   };
   f.store.createJob(
     { ...base, id: 'a', status: 'running' },
@@ -312,6 +313,7 @@ test('output keeps the last 16 KiB without splitting characters', () => {
     startedAt: 0,
     endedAt: 61_000,
     notifiedAt: null,
+    ticketId: null,
   } satisfies JobRecord;
   assert.match(
     jobWakeText(job, Buffer.alloc(6)),

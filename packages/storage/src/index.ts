@@ -64,6 +64,7 @@ export type MessageMetadata = Pick<
   | 'attachments'
   | 'botMessage'
   | 'forwarded'
+  | 'forwardOrigin'
   | 'mentionsBot'
   | 'repliesToBot'
   | 'replyTo'
@@ -96,7 +97,134 @@ export interface MessageRecord extends ChatRef {
   seq: number;
   text: string;
   threadId: string | null;
+  /** The ticket this message belongs to. */
+  ticketId?: number | null;
   userId: string | null;
+}
+
+export type TicketKind = 'dev' | 'ops';
+
+export type TicketStatus =
+  'discussing' | 'todo' | 'in_progress' | 'done' | 'deferred' | 'dropped';
+
+export type TicketVisibility = 'owner' | 'chat';
+
+export interface TicketRecord {
+  closedAt: number | null;
+  createdAt: number;
+  id: number;
+  kind: TicketKind;
+  /**
+   * The work chat has held a message from a chat other than the origin chat.
+   * Member turns stay limited to their own chat from then on, because the
+   * session, summary and memory notes can repeat that message.
+   */
+  mixed: boolean;
+  originAdapterId: string | null;
+  originChatId: string | null;
+  originMessageId: string | null;
+  parentId: number | null;
+  project: string | null;
+  status: TicketStatus;
+  title: string;
+  updatedAt: number;
+  visibility: TicketVisibility;
+}
+
+export interface TicketFilter {
+  ids?: readonly number[];
+  kind?: TicketKind;
+  limit?: number;
+  parentId?: number;
+  project?: string;
+  statuses?: readonly TicketStatus[];
+}
+
+export type TicketRelationKind = 'blocks' | 'regression_of' | 'release';
+
+export interface TicketRelation {
+  createdAt: number;
+  fromId: number;
+  kind: TicketRelationKind;
+  toId: number;
+}
+
+export type TicketEventKind =
+  | 'opened'
+  | 'status'
+  | 'decision'
+  | 'artifact'
+  | 'question'
+  | 'answer'
+  | 'plan'
+  | 'split'
+  | 'merged'
+  | 'moved'
+  | 'attached'
+  | 'relation'
+  | 'job_started'
+  | 'job_finished'
+  | 'jobs_voided';
+
+export interface TicketEvent {
+  at: number;
+  data: Record<string, unknown> | null;
+  kind: TicketEventKind;
+  /** An autonomous decision waiting for the owner to acknowledge it. */
+  needsReview: boolean;
+  reviewedAt: number | null;
+  seq: number;
+  text: string;
+  ticketId: number;
+}
+
+/** `answered`: the owner replied and the agent has not recorded the decision yet. */
+export type TicketQuestionStatus =
+  'open' | 'answered' | 'accepted' | 'changed' | 'deferred';
+
+export interface TicketQuestion {
+  answer: string | null;
+  /** The message that closed the question. */
+  answerRef: string | null;
+  closedAt: number | null;
+  createdAt: number;
+  /** The chat message that carries the question. */
+  messageRef: string | null;
+  n: number;
+  proposal: string | null;
+  status: TicketQuestionStatus;
+  text: string;
+  ticketId: number;
+}
+
+export type TicketArtifactKind =
+  | 'requirements'
+  | 'design'
+  | 'mockup'
+  | 'diff'
+  | 'test_report'
+  | 'deploy_record'
+  | 'evidence'
+  | 'note';
+
+export interface TicketArtifact {
+  approvedAt: number | null;
+  approvedBy: string | null;
+  blobSha256: string | null;
+  body: string | null;
+  createdAt: number;
+  kind: TicketArtifactKind;
+  ticketId: number;
+  title: string;
+  version: number;
+}
+
+export type TicketPlanStatus = 'pending' | 'doing' | 'done' | 'skipped';
+
+export interface TicketPlanItem {
+  position: number;
+  status: TicketPlanStatus;
+  text: string;
 }
 
 export type MemoryMessage = Pick<
@@ -113,7 +241,11 @@ export type MemoryMessage = Pick<
 
 export type AlbumMessage = MessageRecord & { attachmentOffset: number };
 
-export type HistoryQuery = { limit: number } & (
+export type HistoryQuery = {
+  limit: number;
+  /** Keep only work chat mirrors with this prefix, and messages that are not mirrors. */
+  sourcePrefix?: string;
+} & (
   | { fromSeq: number; throughSeq: number }
   | { seqs: number[] }
   | {
@@ -312,6 +444,13 @@ export interface TraceSpan {
 
 export const taskTraceLimit = 2000;
 
+/**
+ * The built-in adapter whose conversations are ticket work chats; the chat ID
+ * is the ticket number. Configured IDs cannot contain `~`, so no platform
+ * entry can collide with it.
+ */
+export const workAdapterId = '~work';
+
 export type NewMessage = Omit<
   MessageRecord,
   'seq' | 'deleted' | 'migratedFromChatId' | 'recordedAt'
@@ -464,6 +603,18 @@ export interface StickerSetStatus {
 }
 
 export interface Store {
+  addTicketArtifact(
+    artifact: Omit<TicketArtifact, 'version'>,
+  ): TicketArtifact | undefined;
+  addTicketEvent(
+    event: Omit<TicketEvent, 'reviewedAt' | 'seq'>,
+  ): TicketEvent | undefined;
+  addTicketQuestions(
+    ticketId: number,
+    questions: readonly Pick<TicketQuestion, 'proposal' | 'text'>[],
+    createdAt: number,
+  ): TicketQuestion[];
+  addTicketRelation(relation: TicketRelation): boolean;
   adminAgentActivity(
     agentId: string,
     since: number,
@@ -538,6 +689,16 @@ export interface Store {
     sourceMessageId?: string,
     sourceChatId?: string,
   ): string[];
+  /**
+   * Tickets with messages in this conversation, most recent message first.
+   * `openedIn` keeps only chat-visible tickets opened in that conversation.
+   */
+  chatTickets(
+    ref: ChatRef,
+    statuses: readonly TicketStatus[],
+    limit: number,
+    openedIn?: ChatRef,
+  ): TicketRecord[];
   claimPairing(principal: PrincipalRef, digest: string, now: number): boolean;
   claimScheduleRun(
     schedule: ScheduleRecord,
@@ -550,6 +711,7 @@ export interface Store {
     now: number,
     sameActor?: boolean,
   ): SetupRun | undefined;
+
   clearAgentSessions(agentId: string): void;
   clearSession(ref: ChatRef, incognitoId?: number | null): void;
   clearUnavailableCommandScopes(ref: CommandScopeChat): void;
@@ -559,7 +721,6 @@ export interface Store {
     closedAt: number,
     closedReason: PreviewCloseReason,
   ): void;
-
   closePreviewsOnRestart(now: number): StoredPreview[];
   consumeGrant(
     query: GrantQuery,
@@ -595,6 +756,7 @@ export interface Store {
   ): 'chat' | 'created' | 'total';
   createSchedule(schedule: ScheduleRecord, limit: number): boolean;
   createTask(task: TaskRecord): void;
+  createTicket(ticket: Omit<TicketRecord, 'id'>): TicketRecord;
   createToolCall(call: Omit<ToolCallRecord, 'seq'>): number | undefined;
   /** Whether a one-time data conversion outside the database already ran. */
   dataMigrationApplied(name: string): boolean;
@@ -616,6 +778,8 @@ export interface Store {
     now: number,
   ): Record<string, number>;
   deletePairingCode(adapterId: string): void;
+  /** Removes a question that was never delivered. */
+  deleteTicketQuestion(ticketId: number, n: number): void;
   deliveryAddress(
     ref: ChatRef,
   ):
@@ -625,6 +789,11 @@ export interface Store {
   deploymentDatabase(): string;
   deploymentSchemaMatches(): boolean;
   dueSchedules(now: number, adapterIds: readonly string[]): ScheduleRecord[];
+  /** Creates the chat row when missing and sets its allowlist state. */
+  ensureChat(
+    chat: ChatRef & Pick<ChatRecord, 'kind' | 'title'>,
+    allowlisted: boolean,
+  ): void;
   expireApprovals(now: number, adapterIds: readonly string[]): ApprovalRecord[];
   expirePendingApprovals(
     action: string,
@@ -686,6 +855,7 @@ export interface Store {
   getTask(id: string): TaskRecord | undefined;
   getTaskEvents(taskId: string): readonly TaskEvent[];
   getTaskExecution(taskId: string): TaskExecution | undefined;
+  getTicket(id: number): TicketRecord | undefined;
   getUser(ref: PrincipalRef): UserRecord | undefined;
   getUserDisplay(ref: PrincipalRef): string | undefined;
   getWorkspaceSettings(ref: ChatRef): WorkspaceSettings | undefined;
@@ -740,6 +910,9 @@ export interface Store {
   };
   listSchedules(ref: ChatRef): ScheduleRecord[];
   listStickerSets(): StickerSetStatus[];
+  listTicketJobs(ticketId: number, running?: boolean): JobRecord[];
+  /** Most recently updated first. */
+  listTickets(filter: TicketFilter): TicketRecord[];
   listUnavailableCommandScopes(
     ref: Omit<CommandScopeChat, 'chatId'>,
   ): { chatId: string; scope: string }[];
@@ -760,12 +933,19 @@ export interface Store {
   memoryRuns(
     ref: ChatRef,
   ): Pick<TaskRecord, 'createdAt' | 'finishedAt' | 'memoryBatch' | 'status'>[];
+  /** Moves messages, artifacts and questions of one ticket into another. */
+  mergeTickets(
+    from: number,
+    into: number,
+  ): { artifacts: number; messages: number; questions: number };
   messageAlbum(
     ref: ChatRef,
     albumId: string,
     migratedFromChatId: string,
     incognitoThreadId?: number,
   ): AlbumMessage[];
+  /** Unfiltered lookup by sequence for ticket bookkeeping. */
+  messageBySeq(seq: number): MessageRecord | undefined;
   messageRaw(ref: ChatRef, seq: number): unknown;
   /** Unknown targets can use platform-supplied reply data only outside incognito. */
   messageVisible(
@@ -775,6 +955,8 @@ export interface Store {
     incognitoThreadId?: number,
   ): boolean;
   migrateChat(ref: ChatRef, newChatId: string, title?: string): boolean;
+  /** Moves a stored message row to another conversation of the same adapter. */
+  moveMessage(seq: number, chatId: string): boolean;
   openPreview(preview: StoredPreview): void;
   pruneRecords(
     maxBytes: number,
@@ -798,6 +980,8 @@ export interface Store {
       incognitoThreadId?: number;
       limit?: number;
       skipSeq?: readonly number[];
+      /** Keep only work chat mirrors with this prefix, and messages that are not mirrors. */
+      sourcePrefix?: string;
       throughSeq: number;
     },
   ): MessageRecord[];
@@ -821,7 +1005,19 @@ export interface Store {
     messageId: string,
     migratedFromChatId: string,
   ): boolean;
+  /**
+   * Tickets, of any status, that hold an inbound message of this user in this
+   * conversation, most recently updated first.
+   */
+  reportedTickets(ref: ChatRef, userId: string, limit: number): TicketRecord[];
   resolveChat(ref: ChatRef): ChatRef;
+  /** Marks a ticket's autonomous decisions as reviewed. */
+  reviewTicketEvents(ticketId: number, at: number): number;
+  /**
+   * Older messages entered a conversation: drop its stored session and the
+   * summary that covers `seq`, so the next turn loads them from history.
+   */
+  rewindChat(ref: ChatRef, seq: number): void;
   saveContextBlob(sha256: string, content: string): void;
   saveCursor(adapterId: string, stream: string, cursor: AdapterCursor): void;
   savePairingCode(adapterId: string, digest: string, expiresAt: number): void;
@@ -864,9 +1060,17 @@ export interface Store {
   setMemoryCursor(ref: ChatRef, throughSeq: number): void;
   setMemoryEnabled(ref: ChatRef, enabled: boolean): void;
   setMemoryForget(ref: ChatRef, key: string, throughSeq: number): void;
+  setMessageDeleted(seq: number, deleted: boolean): void;
+  setMessageTicket(seq: number, ticketId: number | null): void;
   setParallelLimit(ref: ChatRef, limit: number | null): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;
+  setTicketPlan(ticketId: number, items: readonly TicketPlanItem[]): void;
+  setTicketQuestionMessage(
+    ticketId: number,
+    n: number,
+    messageRef: string,
+  ): void;
   setTriggerMode(ref: ChatRef, mode: TriggerMode | null): void;
   setWorkspaceSettings(ref: ChatRef, settings: WorkspaceSettings): void;
   subscribeAdmin?(listener: (event: AdminEvent) => void): () => void;
@@ -883,6 +1087,23 @@ export interface Store {
     details?: boolean | 'args',
   ): ToolCallRecord[];
   taskTrace(taskId: string): TraceSpan[];
+  /** All versions oldest first, or only the latest version of each kind. */
+  ticketArtifacts(ticketId: number, latestOnly?: boolean): TicketArtifact[];
+  /** Oldest first. */
+  ticketEvents(query: {
+    limit: number;
+    needsReview?: boolean;
+    since?: number;
+    ticketId?: number;
+  }): TicketEvent[];
+  ticketPlan(ticketId: number): TicketPlanItem[];
+  ticketQuestionByMessage(messageRef: string): TicketQuestion | undefined;
+  ticketQuestions(filter: {
+    status?: TicketQuestionStatus;
+    ticketId?: number;
+  }): TicketQuestion[];
+  /** Relations in either direction. */
+  ticketRelations(ticketId: number): TicketRelation[];
   triggerForTask(task: TaskRecord): TriggerDecision | undefined;
   triggersForMessages(
     seqs: readonly number[],
@@ -898,6 +1119,26 @@ export interface Store {
     id: string,
     patch: Partial<Omit<TaskRecord, keyof ChatRef | 'id' | 'sourceMessageId'>>,
   ): void;
+  updateTicket(
+    id: number,
+    patch: Partial<
+      Pick<
+        TicketRecord,
+        | 'closedAt'
+        | 'kind'
+        | 'mixed'
+        | 'parentId'
+        | 'project'
+        | 'status'
+        | 'title'
+      >
+    > & { updatedAt: number },
+  ): TicketRecord | undefined;
+  updateTicketQuestion(
+    ticketId: number,
+    n: number,
+    patch: Pick<TicketQuestion, 'answer' | 'answerRef' | 'closedAt' | 'status'>,
+  ): TicketQuestion | undefined;
   updateToolCall(
     seq: number,
     patch: Partial<

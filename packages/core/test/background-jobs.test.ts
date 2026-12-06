@@ -488,6 +488,7 @@ test('startup interrupts running jobs and delivers pending wake-ups', async (t) 
     startedAt: 1_000,
     endedAt: null,
     notifiedAt: null,
+    ticketId: null,
     ...job,
   });
   const f = await jobsFixture(t, {

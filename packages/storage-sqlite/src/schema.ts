@@ -17,6 +17,14 @@ import type {
   StoredPreview,
   TaskRecord,
   TaskStatus,
+  TicketArtifactKind,
+  TicketEventKind,
+  TicketKind,
+  TicketPlanStatus,
+  TicketQuestionStatus,
+  TicketRelationKind,
+  TicketStatus,
+  TicketVisibility,
   ToolCallRecord,
   TraceSpan,
   TriggerMode,
@@ -134,6 +142,7 @@ export const messages = sqliteTable(
     metadata: text('metadata', { mode: 'json' }).$type<
       NonNullable<MessageRecord['metadata']>
     >(),
+    ticketId: integer('ticket_id'),
   },
   (table) => [
     uniqueIndex('messages_platform_id').on(
@@ -166,6 +175,12 @@ export const messages = sqliteTable(
       table.chatId,
       table.seq,
     ),
+    index('messages_ticket')
+      .on(table.ticketId, table.seq)
+      .where(sql`${table.ticketId} is not null`),
+    index('messages_chat_ticket')
+      .on(table.adapterId, table.chatId, table.ticketId)
+      .where(sql`${table.ticketId} is not null`),
   ],
 );
 
@@ -661,6 +676,7 @@ export const jobs = sqliteTable(
     startedAt: integer('started_at').notNull(),
     endedAt: integer('ended_at'),
     notifiedAt: integer('notified_at'),
+    ticketId: integer('ticket_id'),
   },
   (table) => [
     index('jobs_chat_started').on(
@@ -669,5 +685,151 @@ export const jobs = sqliteTable(
       table.startedAt,
     ),
     index('jobs_status').on(table.status),
+    index('jobs_ticket')
+      .on(table.ticketId, table.status)
+      .where(sql`${table.ticketId} is not null`),
+  ],
+);
+
+export const tickets = sqliteTable(
+  'tickets',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    kind: text('kind').$type<TicketKind>().notNull(),
+    title: text('title').notNull(),
+    status: text('status').$type<TicketStatus>().notNull(),
+    parentId: integer('parent_id'),
+    project: text('project'),
+    originAdapterId: text('origin_adapter_id'),
+    originChatId: text('origin_chat_id'),
+    originMessageId: text('origin_message_id'),
+    visibility: text('visibility')
+      .$type<TicketVisibility>()
+      .notNull()
+      .default('owner'),
+    mixed: integer('mixed', { mode: 'boolean' }).notNull().default(false),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    closedAt: integer('closed_at'),
+  },
+  (table) => [
+    index('tickets_status').on(table.status, table.updatedAt),
+    index('tickets_parent')
+      .on(table.parentId)
+      .where(sql`${table.parentId} is not null`),
+    index('tickets_origin').on(table.originAdapterId, table.originChatId),
+  ],
+);
+
+export const ticketRelations = sqliteTable(
+  'ticket_relations',
+  {
+    fromId: integer('from_id').notNull(),
+    toId: integer('to_id').notNull(),
+    kind: text('kind').$type<TicketRelationKind>().notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.fromId, table.toId, table.kind] }),
+    index('ticket_relations_to').on(table.toId),
+  ],
+);
+
+export const ticketEvents = sqliteTable(
+  'ticket_events',
+  {
+    seq: integer('seq').primaryKey({ autoIncrement: true }),
+    ticketId: integer('ticket_id').notNull(),
+    at: integer('at').notNull(),
+    kind: text('kind').$type<TicketEventKind>().notNull(),
+    text: text('text').notNull(),
+    data: text('data', { mode: 'json' }).$type<Record<string, unknown>>(),
+    needsReview: integer('needs_review', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    reviewedAt: integer('reviewed_at'),
+  },
+  (table) => [
+    index('ticket_events_ticket').on(table.ticketId, table.seq),
+    index('ticket_events_at').on(table.at),
+    index('ticket_events_review')
+      .on(table.ticketId)
+      .where(sql`${table.needsReview} = 1`),
+  ],
+);
+
+export const ticketQuestions = sqliteTable(
+  'ticket_questions',
+  {
+    ticketId: integer('ticket_id').notNull(),
+    n: integer('n').notNull(),
+    text: text('text').notNull(),
+    proposal: text('proposal'),
+    status: text('status').$type<TicketQuestionStatus>().notNull(),
+    answer: text('answer'),
+    messageRef: text('message_ref'),
+    answerRef: text('answer_ref'),
+    createdAt: integer('created_at').notNull(),
+    closedAt: integer('closed_at'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ticketId, table.n] }),
+    index('ticket_questions_message')
+      .on(table.messageRef)
+      .where(sql`${table.messageRef} is not null`),
+    index('ticket_questions_status').on(table.status),
+  ],
+);
+
+export const ticketArtifacts = sqliteTable(
+  'ticket_artifacts',
+  {
+    ticketId: integer('ticket_id').notNull(),
+    kind: text('kind').$type<TicketArtifactKind>().notNull(),
+    version: integer('version').notNull(),
+    title: text('title').notNull(),
+    body: text('body'),
+    blobSha256: text('blob_sha256'),
+    approvedAt: integer('approved_at'),
+    approvedBy: text('approved_by'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ticketId, table.kind, table.version] }),
+  ],
+);
+
+export const ticketPlan = sqliteTable(
+  'ticket_plan',
+  {
+    ticketId: integer('ticket_id').notNull(),
+    position: integer('position').notNull(),
+    text: text('text').notNull(),
+    status: text('status').$type<TicketPlanStatus>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.ticketId, table.position] })],
+);
+
+export const ticketRemotes = sqliteTable(
+  'ticket_remotes',
+  {
+    ticketId: integer('ticket_id').notNull(),
+    provider: text('provider').notNull(),
+    externalId: text('external_id').notNull(),
+    url: text('url'),
+    detailLevel: text('detail_level').notNull(),
+    statusMap: text('status_map', { mode: 'json' }).$type<
+      Record<string, string>
+    >(),
+    lastSyncedAt: integer('last_synced_at'),
+    lastError: text('last_error'),
+    externalChanged: integer('external_changed', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.ticketId, table.provider, table.externalId],
+    }),
   ],
 );

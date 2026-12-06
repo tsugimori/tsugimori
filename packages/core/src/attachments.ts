@@ -24,6 +24,7 @@ import {
   maxBatchItems,
   runItem,
 } from './batch-items.ts';
+import { inSource } from './work-adapter.ts';
 
 /** Downloads per `attachment.get` call that run at once, to bound memory and platform requests. */
 const parallelDownloads = 3;
@@ -116,6 +117,7 @@ export function attachmentTool(
   temporaryFiles?: Set<string>,
   quotedSources?: QuotedAttachmentSources,
   incognitoThreadId?: number,
+  sourcePrefix?: string,
 ): ToolDefinition {
   const download = async (
     { messageId, index }: AttachmentReference,
@@ -128,6 +130,7 @@ export function attachmentTool(
       '',
       quotedSources,
       incognitoThreadId,
+      sourcePrefix,
     ).find((item) => item.attachment.index === index)?.attachment;
     if (!attachment)
       throw new ToolFailure('Attachment not found in this conversation');
@@ -219,7 +222,10 @@ export function findAttachments(
   migratedFromChatId = '',
   quotedSources?: QuotedAttachmentSources,
   incognitoThreadId?: number,
+  sourcePrefix?: string,
 ) {
+  // A turn limited to one source chat cannot reach other chats' messages.
+  if (!inSource(id, sourcePrefix)) return [];
   const row =
     store.getMessage(chat, id, migratedFromChatId, false) ??
     (migratedFromChatId === ''

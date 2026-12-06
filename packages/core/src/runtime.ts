@@ -3,6 +3,7 @@ import type {
   AdapterContext,
   AgentConnector,
   AgentDefaults,
+  MentionSyntax,
   PlatformAdapter,
   PlatformInboundEvent,
   PlatformInstanceConfig,
@@ -103,6 +104,9 @@ interface RuntimeDeps {
 export class Runtime {
   readonly #deps: RuntimeDeps;
   #adapters = new Map<string, AdapterEntry>();
+  /** Built-in adapters, such as ticket work chats. They have no platform service and no configuration entry. */
+  readonly #builtin = new Map<string, PlatformAdapter>();
+  #relaySyntax?: { key: string; syntax: MentionSyntax };
   #agents = new Map<string, AgentEntry>();
   #snapshot?: WorkspaceConfig;
   #namedSecrets: readonly string[] = [];
@@ -237,15 +241,57 @@ export class Runtime {
     );
   }
 
-  /** Mention link syntax of an adapter's platform, or undefined when it has none. */
-  mentionSyntax(id: string) {
+  /**
+   * Mention link syntax of an adapter's platform, or undefined when it has none.
+   * A built-in adapter relays to any configured platform, so it gets a syntax
+   * that matches the mention links of all of them.
+   */
+  mentionSyntax(id: string): MentionSyntax | undefined {
+    if (this.#builtin.has(id)) return this.#relayMentionSyntax();
     const kind = this.adapterKind(id);
     return kind === undefined
       ? undefined
       : this.#deps.registry.mentionSyntax(kind);
   }
 
+  #relayMentionSyntax() {
+    const syntaxes = [
+      ...new Set(
+        this.config.platforms.flatMap(
+          ({ kind }) => this.#deps.registry.mentionSyntax(kind) ?? [],
+        ),
+      ),
+    ];
+    const [first, ...rest] = syntaxes;
+    if (!first || !rest.length) return first;
+    const key = JSON.stringify(syntaxes);
+    // Keep one object per combination, because compiled patterns are cached per object.
+    if (this.#relaySyntax?.key !== key) {
+      const others = [
+        ...(first.otherLinks ? [first.otherLinks] : []),
+        ...rest.flatMap(({ linkPrefix, otherLinks }) => [
+          linkPrefix.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&'),
+          ...(otherLinks ? [otherLinks] : []),
+        ]),
+      ];
+      this.#relaySyntax = {
+        key,
+        syntax: {
+          ...first,
+          otherLinks: others.map((source) => `(?:${source})`).join('|'),
+        },
+      };
+    }
+    return this.#relaySyntax.syntax;
+  }
+
+  registerBuiltinAdapter(adapter: PlatformAdapter) {
+    this.#builtin.set(adapter.id, adapter);
+  }
+
   getAdapter(id: string) {
+    const builtin = this.#builtin.get(id);
+    if (builtin) return builtin;
     const entry = this.#adapters.get(id);
     if (entry?.state === 'active' && entry.adapter.login !== 'required')
       return entry.adapter;

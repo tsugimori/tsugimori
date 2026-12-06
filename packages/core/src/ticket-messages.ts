@@ -1,0 +1,312 @@
+import type { Config } from '@tsugimori/config';
+import type { JobStatus } from '@tsugimori/plugin-sdk';
+import type {
+  TicketArtifactKind,
+  TicketEvent,
+  TicketKind,
+  TicketQuestionStatus,
+  TicketRelationKind,
+  TicketStatus,
+} from '@tsugimori/storage';
+
+import { setupCode as c } from '@tsugimori/plugin-sdk';
+
+interface EventTemplates {
+  answer(questions: string, status: string, blanket: boolean): string;
+  artifact(kind: string, version: number, title: string): string;
+  attached(count: number): string;
+  decision(text: string, autonomous: boolean): string;
+  jobFinished(label: string, status: string): string;
+  jobStarted(label: string): string;
+  jobsVoided(count: number, version: number): string;
+  mergedFrom(id: number): string;
+  mergedInto(id: number): string;
+  moved(from: number | null, to: number | null): string;
+  opened(title: string, kind: string): string;
+  plan(done: number, items: number): string;
+  question(id: string, text: string): string;
+  relation(kind: string, id: number): string;
+  splitChild(id: number, title: string): string;
+  splitParent(id: number): string;
+  status(from: string, to: string, note?: string): string;
+}
+
+const messages = {
+  en: {
+    status: {
+      discussing: 'discussing',
+      todo: 'to do',
+      in_progress: 'in progress',
+      done: 'done',
+      deferred: 'deferred',
+      dropped: 'dropped',
+    } satisfies Record<TicketStatus, string>,
+    kind: { dev: 'dev', ops: 'ops' } satisfies Record<TicketKind, string>,
+    questionStatus: {
+      open: 'open',
+      answered: 'answered',
+      accepted: 'accepted',
+      changed: 'changed',
+      deferred: 'deferred',
+    } satisfies Record<TicketQuestionStatus, string>,
+    artifactKind: {
+      requirements: 'requirements',
+      design: 'design',
+      mockup: 'mockup',
+      diff: 'diff',
+      test_report: 'test report',
+      deploy_record: 'deploy record',
+      evidence: 'evidence',
+      note: 'note',
+    } satisfies Record<TicketArtifactKind, string>,
+    relationKind: {
+      blocks: 'blocks',
+      regression_of: 'regression of',
+      release: 'released with',
+    } satisfies Record<TicketRelationKind, string>,
+    jobStatus: {
+      running: 'running',
+      succeeded: 'succeeded',
+      failed: 'failed',
+      cancelled: 'cancelled',
+      interrupted: 'interrupted',
+      timed_out: 'timed out',
+    } satisfies Record<JobStatus, string>,
+    events: {
+      answer: (questions, status, blanket) =>
+        `${questions} ${status}${blanket ? ' (blanket answer)' : ''}`,
+      artifact: (kind, version, title) => `${kind} v${version}: ${title}`,
+      attached: (count) =>
+        `${count} ${count === 1 ? 'message' : 'messages'} attached`,
+      decision: (text, autonomous) =>
+        `${autonomous ? 'Decided while you were away' : 'Decision'}: ${text}`,
+      jobFinished: (label, status) => `Job ${status}: ${label}`,
+      jobStarted: (label) => `Job started: ${label}`,
+      jobsVoided: (count, version) =>
+        `Requirements v${version} cancelled ${count} running ${count === 1 ? 'job' : 'jobs'}`,
+      mergedFrom: (id) => `#${id} merged in`,
+      mergedInto: (id) => `Merged into #${id}`,
+      moved: (from, to) =>
+        `Message moved ${from === null ? 'in' : `from #${from}`} ${to === null ? 'out of tickets' : `to #${to}`}`,
+      opened: (title, kind) => `Opened (${kind}): ${title}`,
+      plan: (done, items) => `Plan updated: ${done}/${items} done`,
+      question: (id, text) => `Asked ${id}: ${text}`,
+      relation: (kind, id) => `${kind} #${id}`,
+      splitChild: (id, title) => `Split into #${id}: ${title}`,
+      splitParent: (id) => `Split from #${id}`,
+      status: (from, to, note) =>
+        `Status ${from} → ${to}${note ? `: ${note}` : ''}`,
+    } satisfies EventTemplates,
+    question: (id: string, text: string, proposal: string | null) =>
+      `${id} ${text}` + (proposal ? `\nProposal: ${proposal}` : ''),
+    remaining: 'Open tickets',
+    waiting: 'Waiting on you',
+    today: 'Changed today',
+    noTickets: 'No open tickets.',
+    nothingWaiting: 'Nothing is waiting on you.',
+    noChanges: 'No ticket changes today.',
+    ticketLine: (id: number, title: string, kind: string, project?: string) =>
+      `#${id} ${title} (${kind}${project ? `, ${project}` : ''})`,
+    openQuestion: (id: string, text: string) => `${id} ${text}`,
+    answeredQuestion: (id: string, text: string) =>
+      `${id} ${text} · answered, waiting for your decision`,
+    pendingApproval: (id: number, count: number) =>
+      `#${id}: ${count} pending ${count === 1 ? 'approval' : 'approvals'}`,
+    decisionToReview: (id: number, text: string) =>
+      `#${id}: decision made while you were away · ${text}`,
+    eventLine: (time: string, id: number, text: string) =>
+      `${time} #${id} ${text}`,
+    usage: `Usage: ${c('/tickets')} [remaining|waiting|today]`,
+    ownerOnly: (what: string) =>
+      `Only the owner can use ${what}. Other senders can report a problem or request (ticket.open, ticket.attach_messages, ticket.attach_evidence), see the status of tickets they reported in the turn context, and answer questions asked in their chat. Tell the sender politely that this needs the owner.`,
+    notOwnMessage: (ref: string) =>
+      `Message ${ref} was not sent by this sender in this chat. Other senders can only add their own messages from their own chat to a ticket.`,
+  },
+  'zh-TW': {
+    status: {
+      discussing: '討論中',
+      todo: '待辦',
+      in_progress: '進行中',
+      done: '完成',
+      deferred: '延後',
+      dropped: '不做',
+    } satisfies Record<TicketStatus, string>,
+    kind: { dev: '開發', ops: '維運' } satisfies Record<TicketKind, string>,
+    questionStatus: {
+      open: '待回答',
+      answered: '已回覆，待確認',
+      accepted: '照建議',
+      changed: '已改答',
+      deferred: '延後',
+    } satisfies Record<TicketQuestionStatus, string>,
+    artifactKind: {
+      requirements: '需求',
+      design: '設計',
+      mockup: '模型稿',
+      diff: '變更',
+      test_report: '測試報告',
+      deploy_record: '部署紀錄',
+      evidence: '證據',
+      note: '筆記',
+    } satisfies Record<TicketArtifactKind, string>,
+    relationKind: {
+      blocks: '擋住',
+      regression_of: '回歸自',
+      release: '同批發布',
+    } satisfies Record<TicketRelationKind, string>,
+    jobStatus: {
+      running: '執行中',
+      succeeded: '成功',
+      failed: '失敗',
+      cancelled: '已取消',
+      interrupted: '已中斷',
+      timed_out: '已逾時',
+    } satisfies Record<JobStatus, string>,
+    events: {
+      answer: (questions, status, blanket) =>
+        `${questions} ${status}${blanket ? '（整批回覆）' : ''}`,
+      artifact: (kind, version, title) => `${kind} v${version}：${title}`,
+      attached: (count) => `加入 ${count} 則訊息`,
+      decision: (text, autonomous) =>
+        `${autonomous ? '你不在時做的決定' : '決定'}：${text}`,
+      jobFinished: (label, status) => `背景工作${status}：${label}`,
+      jobStarted: (label) => `背景工作開始：${label}`,
+      jobsVoided: (count, version) =>
+        `需求 v${version} 取消了 ${count} 個執行中的背景工作`,
+      mergedFrom: (id) => `#${id} 已併入`,
+      mergedInto: (id) => `已併入 #${id}`,
+      moved: (from, to) =>
+        `訊息${from === null ? '移入' : `從 #${from} 移出`}${to === null ? '，不屬於任何工單' : `，移到 #${to}`}`,
+      opened: (title, kind) => `開單（${kind}）：${title}`,
+      plan: (done, items) => `更新計畫：完成 ${done}/${items}`,
+      question: (id, text) => `提問 ${id}：${text}`,
+      relation: (kind, id) => `${kind} #${id}`,
+      splitChild: (id, title) => `拆出 #${id}：${title}`,
+      splitParent: (id) => `從 #${id} 拆出`,
+      status: (from, to, note) =>
+        `狀態 ${from} → ${to}${note ? `：${note}` : ''}`,
+    } satisfies EventTemplates,
+    question: (id: string, text: string, proposal: string | null) =>
+      `${id} ${text}` + (proposal ? `\n建議：${proposal}` : ''),
+    remaining: '未完成的工單',
+    waiting: '等你處理',
+    today: '今天的變更',
+    noTickets: '沒有未完成的工單。',
+    nothingWaiting: '沒有等你處理的項目。',
+    noChanges: '今天沒有工單變更。',
+    ticketLine: (id: number, title: string, kind: string, project?: string) =>
+      `#${id} ${title}（${kind}${project ? `，${project}` : ''}）`,
+    openQuestion: (id: string, text: string) => `${id} ${text}`,
+    answeredQuestion: (id: string, text: string) =>
+      `${id} ${text} · 已回覆，等你決定`,
+    pendingApproval: (id: number, count: number) =>
+      `#${id}：${count} 個待核准項目`,
+    decisionToReview: (id: number, text: string) =>
+      `#${id}：你不在時做的決定 · ${text}`,
+    eventLine: (time: string, id: number, text: string) =>
+      `${time} #${id} ${text}`,
+    usage: `用法：${c('/tickets')} [remaining|waiting|today]`,
+    ownerOnly: (what: string) =>
+      `只有擁有者能使用 ${what}。其他發送者可以回報問題或需求（ticket.open、ticket.attach_messages、ticket.attach_evidence）、在本輪脈絡中查看自己回報的工單狀態，並回答在自己聊天室提出的問題。請禮貌地告訴發送者這需要擁有者處理。`,
+    notOwnMessage: (ref: string) =>
+      `訊息 ${ref} 不是這位發送者在這個聊天室傳的。其他發送者只能把自己在自己聊天室的訊息加入工單。`,
+  },
+};
+
+type Messages = (typeof messages)['en'];
+
+const number = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
+const string = (value: unknown) => (typeof value === 'string' ? value : '');
+
+/** A ticket event as one localized line, built from its kind and data. */
+function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
+  const data = event.data ?? {};
+  const e: EventTemplates = m.events;
+  const status = (value: unknown) =>
+    m.status[string(value) as TicketStatus] ?? string(value);
+  switch (event.kind) {
+    case 'opened':
+      return e.opened(
+        event.text,
+        m.kind[string(data.kind) as TicketKind] ?? string(data.kind),
+      );
+    case 'status':
+      return e.status(
+        status(data.from),
+        status(data.to),
+        string(data.note) || undefined,
+      );
+    case 'decision':
+      return e.decision(event.text, data.autonomous === true);
+    case 'artifact': {
+      const kind = string(data.kind) as TicketArtifactKind;
+      return e.artifact(
+        m.artifactKind[kind] ?? kind,
+        number(data.version),
+        string(data.title),
+      );
+    }
+    case 'question':
+      return e.question(
+        `#${ticketId}-Q${number(data.n)}`,
+        string(data.text) || event.text,
+      );
+    case 'answer': {
+      const questions = Array.isArray(data.questions)
+        ? data.questions.map((n) => `#${ticketId}-Q${number(n)}`).join(', ')
+        : '';
+      const value = string(data.status) as TicketQuestionStatus;
+      return e.answer(
+        questions,
+        m.questionStatus[value] ?? value,
+        data.blanket === true,
+      );
+    }
+    case 'plan':
+      return e.plan(number(data.done), number(data.items));
+    case 'split':
+      return data.child !== undefined
+        ? e.splitChild(number(data.child), string(data.title))
+        : e.splitParent(number(data.parent));
+    case 'merged':
+      return data.into !== undefined
+        ? e.mergedInto(number(data.into))
+        : e.mergedFrom(number(data.from));
+    case 'moved':
+      return e.moved(
+        data.from == null ? null : number(data.from),
+        data.to == null ? null : number(data.to),
+      );
+    case 'attached':
+      return e.attached(
+        Array.isArray(data.messages) ? data.messages.length : 0,
+      );
+    case 'relation': {
+      const kind = string(data.kind) as TicketRelationKind;
+      return e.relation(m.relationKind[kind] ?? kind, number(data.to));
+    }
+    case 'job_started':
+      return e.jobStarted(string(data.label) || event.text);
+    case 'job_finished': {
+      const value = string(data.status) as JobStatus;
+      return e.jobFinished(
+        string(data.label) || event.text,
+        m.jobStatus[value] ?? value,
+      );
+    }
+    case 'jobs_voided':
+      return e.jobsVoided(
+        Array.isArray(data.jobs) ? data.jobs.length : 0,
+        number(data.version),
+      );
+  }
+}
+
+export function ticketMessages(locale: Config['locale']) {
+  const m = messages[locale];
+  return {
+    ...m,
+    event: (event: TicketEvent) => renderEvent(m, event.ticketId, event),
+  };
+}

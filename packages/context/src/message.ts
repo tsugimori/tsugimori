@@ -108,6 +108,9 @@ export function messageContext(
       }),
     },
     attachments: publicAttachments(attachments),
+    ...(metadata?.forwarded === true && {
+      forwarded: metadata.forwardOrigin ?? true,
+    }),
     ...(metadata?.mentionsBot === true && { mentionsYou: true }),
     ...(metadata?.repliesToBot === true && { repliesToYou: true }),
   };

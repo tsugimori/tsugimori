@@ -141,6 +141,8 @@ When a provider asks an agent connector to approve a native operation, such as a
 - The timeout defaults to one hour and can be up to six hours.
 - When a job ends, the gateway wakes the agent in the same chat as the user who started it, with the output tail marked as data.
 - `jobs.get`, `jobs.list`, and `jobs.cancel` only reach jobs of the same chat.
+- A job started in a ticket work chat records the ticket in `ticketId`. A new requirements version of the ticket cancels its running jobs.
+- In a ticket work chat only the owner's turns can start or cancel jobs; `start` and `cancel` throw a `ToolFailure` for other senders.
 
 ## Services
 
@@ -248,6 +250,12 @@ The gateway resolves a grant's platform from the configured adapter. A grant for
 ### Agent guidance
 
 Set `agentGuidance` to short trusted text that tells the agent how this platform behaves, such as how Markdown tables render or how to tag a person. The gateway adds it to the stable part of the agent context after the bot identity, and the task record shows it as "Platform guidance". Keep it fixed for the adapter instance, for example by deriving it from the instance configuration in the factory, because a changing text breaks provider prompt caching and resumed sessions.
+
+### Inbound messages
+
+Set `forwarded: true` on a forwarded message, and `forwardOrigin` with what the platform reports about the original: the sender (`id` and `name`, or only `name` for hidden users), the chat or channel (`id` and `title`), the original `messageId`, and the original time `at` in epoch milliseconds. Ticket evidence uses these details; see [Tickets](../../docs/tickets.md#forwarded-evidence).
+
+The gateway's built-in ticket adapter uses the ID `~work`, which no configured adapter ID can collide with.
 
 ### Sending and progress
 

@@ -54,7 +54,11 @@ export interface ContextRequest extends ChatRef {
   /** The chat triggers on every eligible message, not only mentions. */
   readsEveryMessage?: boolean;
   recentMessages: number;
+  /** The conversation whose chat rules and skills apply, when it differs from the chat. */
+  rulesChat?: ChatRef;
   skipSeq?: readonly number[];
+  /** Load only work chat mirrors with this prefix, without the chat summary. */
+  sourcePrefix?: string;
   throughSeq: number;
 }
 
@@ -79,6 +83,7 @@ type GuidanceRequest = Pick<
   | 'locale'
   | 'platformGuidance'
   | 'readsEveryMessage'
+  | 'rulesChat'
 >;
 
 export function pathId(id: string) {
@@ -307,7 +312,7 @@ export class ContextAssembler {
     const workspace = await realpath(this.#workspace);
     const [rules, skills] = await Promise.all([
       this.#loadRules(workspace, request),
-      this.#loadSkills(workspace, request),
+      this.#loadSkills(workspace, request.rulesChat ?? request),
     ]);
     entries.push(
       ...rules.filter(({ block }) => block.scope === 'stable'),
@@ -389,7 +394,9 @@ export class ContextAssembler {
     let afterSummarySeq: number | undefined;
     if (request.afterSeq === undefined) {
       const summary =
-        request.history === 'none' || incognitoId !== undefined
+        request.history === 'none' ||
+        incognitoId !== undefined ||
+        request.sourcePrefix !== undefined
           ? undefined
           : await this.#summary.get(request);
       if (summary && summary.throughSeq < request.throughSeq) {
@@ -415,6 +422,7 @@ export class ContextAssembler {
       afterSummarySeq,
       incognitoThreadId: request.incognitoThreadId,
       skipSeq: request.skipSeq,
+      sourcePrefix: request.sourcePrefix,
       includeRaw: false,
     });
     const album = this.#store.messageAlbum
@@ -460,11 +468,12 @@ export class ContextAssembler {
   }
 
   async #loadRules(workspace: string, request: GuidanceRequest) {
+    const { adapterId, chatId } = request.rulesChat ?? request;
     const chatRules = join(
       workspace,
       'chats',
-      pathId(request.adapterId),
-      pathId(request.chatId),
+      pathId(adapterId),
+      pathId(chatId),
       'rules',
     );
     const blocks: RuleEntry[] = [];
@@ -497,7 +506,7 @@ export class ContextAssembler {
       for (const filename of filenames) {
         const content = await this.#readRule(join(chatRules, filename));
         if (content !== undefined) {
-          const path = `chats/${pathId(request.adapterId)}/${pathId(request.chatId)}/rules/${filename}`;
+          const path = `chats/${pathId(adapterId)}/${pathId(chatId)}/rules/${filename}`;
           blocks.push({
             kind: 'rule',
             path,

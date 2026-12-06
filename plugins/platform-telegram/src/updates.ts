@@ -1,4 +1,5 @@
 import type {
+  ForwardOrigin,
   InboundMessage,
   PlatformInboundEvent,
 } from '@tsugimori/plugin-sdk';
@@ -60,6 +61,56 @@ function mentions(entities: unknown, text: string, bot: BotIdentity) {
       text.slice(offset, offset + length).toLowerCase() === `@${bot.username}`
     );
   });
+}
+
+/** Original sender, chat and time of a forwarded message from Telegram's MessageOrigin. */
+export function forwardOrigin(value: unknown): ForwardOrigin | undefined {
+  const origin = record(value);
+  if (!origin) return;
+  const title = (chat: Record<string, unknown> | undefined) =>
+    typeof chat?.title === 'string'
+      ? chat.title
+      : displayName(chat) || undefined;
+  const date = origin.date;
+  const at =
+    typeof date === 'number' && Number.isSafeInteger(date * 1000)
+      ? date * 1000
+      : undefined;
+  const signature =
+    typeof origin.author_signature === 'string'
+      ? origin.author_signature
+      : undefined;
+  const result: ForwardOrigin = {};
+  if (at !== undefined) result.at = at;
+  switch (origin.type) {
+    case 'user': {
+      const user = record(origin.sender_user);
+      result.sender = {
+        id: nativeId(user?.id),
+        name: displayName(user) || undefined,
+      };
+      break;
+    }
+    case 'hidden_user':
+      if (typeof origin.sender_user_name === 'string')
+        result.sender = { name: origin.sender_user_name };
+      break;
+    case 'chat': {
+      const chat = record(origin.sender_chat);
+      result.chat = { id: nativeId(chat?.id), title: title(chat) };
+      if (signature) result.sender = { name: signature };
+      break;
+    }
+    case 'channel': {
+      const chat = record(origin.chat);
+      result.chat = { id: nativeId(chat?.id), title: title(chat) };
+      const messageId = nativeId(origin.message_id);
+      if (messageId) result.messageId = messageId;
+      if (signature) result.sender = { name: signature };
+      break;
+    }
+  }
+  return result;
 }
 
 function displayName(user: Record<string, unknown> | undefined) {
@@ -183,7 +234,10 @@ function mapMessage(
     ...((sender?.is_bot === true || userId === bot.id) && { botMessage: true }),
     ...(addressedToOther && { addressedToOther: true }),
     edited,
-    ...(record(message.forward_origin) && { forwarded: true }),
+    ...(record(message.forward_origin) && {
+      forwarded: true,
+      forwardOrigin: forwardOrigin(message.forward_origin),
+    }),
     sender:
       senderChatId === undefined
         ? { id: userId, name: userDisplay || undefined }
