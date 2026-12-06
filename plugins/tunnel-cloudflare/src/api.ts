@@ -111,11 +111,11 @@ export class CloudflareApiError extends IngressProviderError {
       invalid ? 'cloudflare_token' : 'cloudflare_api',
       `Cloudflare API error ${detail}.` +
         (invalid
-          ? ' The API token is invalid or revoked. Run /ingress setup with a new token.'
+          ? ' The API token is invalid or revoked. Run /setup login ingress with a new token.'
           : ''),
       `Cloudflare API 錯誤 ${detail}。` +
         (invalid
-          ? ' API 權杖無效或已撤銷。請使用新權杖執行 /ingress setup。'
+          ? ' API 權杖無效或已撤銷。請使用新權杖執行 /setup login ingress。'
           : ''),
       { apiCode: code, apiMessage, retryAfterMs },
     );

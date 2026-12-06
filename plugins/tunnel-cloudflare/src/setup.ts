@@ -38,7 +38,7 @@ const messages = {
     token:
       'Enter a Cloudflare API token with Cloudflare Tunnel Edit, DNS Edit, Zone Read, and Access: Apps and Policies Edit permissions. Add Access: Service Tokens Read if an allow list uses a service token.',
     tokenInvalid:
-      'The Cloudflare API token is invalid or revoked. Run /ingress setup with a new token.',
+      'The Cloudflare API token is invalid or revoked. Run /setup login ingress with a new token.',
     domain:
       'Enter the domain your endpoints live under (for example example.com).',
     domainInvalid: 'Enter a valid DNS domain.',
@@ -50,7 +50,7 @@ const messages = {
     token:
       '請輸入具備 Cloudflare Tunnel Edit、DNS Edit、Zone Read 與 Access: Apps and Policies Edit 權限的 Cloudflare API 權杖。如果允許清單使用服務權杖，也需要 Access: Service Tokens Read 權限。',
     tokenInvalid:
-      'Cloudflare API 權杖無效或已撤銷。請使用新權杖執行 /ingress setup。',
+      'Cloudflare API 權杖無效或已撤銷。請使用新權杖執行 /setup login ingress。',
     domain: '請輸入入口端點所在的網域（例如 example.com）。',
     domainInvalid: '請輸入有效的 DNS 網域名稱。',
     noZone: '找不到符合端點主機名稱或網域的 Cloudflare DNS 區域。',
@@ -79,8 +79,8 @@ export function cloudflareSettings(value: unknown): CloudflareSettings {
   )
     throw new IngressProviderError(
       'cloudflare_config',
-      'Cloudflare ingress settings are incomplete. Run /ingress setup.',
-      'Cloudflare 入口設定不完整。請執行 /ingress setup。',
+      'Cloudflare ingress settings are incomplete. Run /setup add ingress.',
+      'Cloudflare 入口設定不完整。請執行 /setup add ingress。',
     );
   const team =
     typeof accessTeam === 'string'

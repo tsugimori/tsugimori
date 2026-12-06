@@ -4117,34 +4117,7 @@ export class Gateway {
       }
       case 'ingress': {
         const w = m.ingress;
-        const providers = this.#registry.ingressProviders(this.#runtime.config);
-        if (args === 'setup') {
-          const { accountId, zoneId, tunnelId } =
-            this.#runtime.config.ingress?.cloudflare ?? {};
-          if (
-            accountId &&
-            zoneId &&
-            tunnelId &&
-            providers.includes('cloudflare')
-          )
-            await setup({
-              mode: 'add',
-              category: 'ingress',
-              kind: 'cloudflare',
-            });
-          else
-            await send(
-              w.providers,
-              providers.map((id) => ({
-                value: 'setup ' + id,
-                label: id === 'cloudflare' ? 'Cloudflare Tunnel' : id,
-              })),
-            );
-        } else if (args.startsWith('setup ')) {
-          const kind = args.slice('setup '.length);
-          if (!providers.includes(kind)) await send(w.missingProvider(kind));
-          else await setup({ mode: 'add', category: 'ingress', kind });
-        } else if (args === 'check' || !args) {
+        if (args === 'check' || !args) {
           if (args) await this.#webhooks.check(true);
           await send(
             [
@@ -4177,15 +4150,35 @@ export class Gateway {
                 ),
               webhookStatusLine(this.#webhooks.status(), locale),
             ].join('\n'),
-            [
-              { value: 'setup', label: w.setup },
-              { value: 'check', label: w.check },
-            ],
+            [{ value: 'check', label: w.check }],
           );
         } else await send(w.use);
         break;
       }
       case 'add': {
+        const ingressRequest = /^ingress(?:\s+(\S+))?$/.exec(args);
+        if (ingressRequest) {
+          if (!owner) {
+            await send(m.setup.ownerStep);
+            break;
+          }
+          const providers = this.#registry.ingressProviders(
+            this.#runtime.config,
+          );
+          const kind = ingressRequest[1];
+          if (!kind)
+            await send(
+              m.ingress.providers,
+              providers.map((id) => ({
+                value: `ingress ${id}`,
+                label: id === 'cloudflare' ? 'Cloudflare Tunnel' : id,
+              })),
+            );
+          else if (!providers.includes(kind))
+            await send(m.ingress.missingProvider(kind));
+          else await setup({ mode: 'add', category: 'ingress', kind });
+          break;
+        }
         const plugins = this.#registry.workspacePlugins;
         const plugin = plugins.find(({ name }) => name === args);
         if (plugin) {
@@ -4207,10 +4200,22 @@ export class Gateway {
               localized: { 'zh-TW': '平台' },
             },
             ...(owner
-              ? plugins.map(({ name, workspaceSetup }) => ({
-                  value: name,
-                  label: workspaceSetup.label,
-                }))
+              ? [
+                  ...(this.#registry.ingressProviders(this.#runtime.config)
+                    .length
+                    ? [
+                        {
+                          value: 'ingress',
+                          label: 'Ingress',
+                          localized: { 'zh-TW': '入口' },
+                        },
+                      ]
+                    : []),
+                  ...plugins.map(({ name, workspaceSetup }) => ({
+                    value: name,
+                    label: workspaceSetup.label,
+                  })),
+                ]
               : []),
           ]);
           break;
@@ -4264,11 +4269,30 @@ export class Gateway {
         });
         break;
       }
-      case 'login':
-        if (!args)
+      case 'login': {
+        const ingressProvider = this.#runtime.config.ingress?.provider;
+        if (args === 'ingress') {
+          if (!owner) await send(m.setup.ownerStep);
+          else if (
+            !ingressProvider ||
+            !this.#registry
+              .ingressProviders(this.#runtime.config)
+              .includes(ingressProvider)
+          )
+            await send(m.ingress.notConfigured);
+          else
+            await setup({
+              mode: 'add',
+              category: 'ingress',
+              kind: ingressProvider,
+            });
+        } else if (!args)
           await send(
             m.loginUsage,
-            commandChoices(this.#runtime.config.agents.map(({ id }) => id)),
+            commandChoices([
+              ...this.#runtime.config.agents.map(({ id }) => id),
+              ...(owner && ingressProvider ? ['ingress'] : []),
+            ]),
           );
         else
           await setup({
@@ -4276,6 +4300,7 @@ export class Gateway {
             id: args,
           });
         break;
+      }
       case 'remove': {
         if (message.edited) break;
         const removal = removalMessages(locale);

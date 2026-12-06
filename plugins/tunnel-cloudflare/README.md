@@ -1,6 +1,6 @@
 # Cloudflare ingress
 
-Run `/ingress setup` in an owner chat and enter the API token when prompted
+Run `/setup add ingress cloudflare` in an owner chat and enter the API token when prompted
 privately. If the account, zone, and tunnel IDs are already configured, setup
 asks only for the token and probes permissions on those resources. On
 first-time setup, choose **Cloudflare Tunnel** and configure hostnames in

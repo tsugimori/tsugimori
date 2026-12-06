@@ -313,13 +313,15 @@ The permissions in this table apply equally to human and bot senders.
 | `/setup pair new <adapterId>`                          | Owner in a DM to a bot they own, or system operator         | Issues a fresh pairing code for an unowned platform. An operator's code goes to the owner's DM.                                     |
 | `/setup add <agent\|platform> <kind> [--id <id>]`      | Owner or system operator                                    | Runs guided setup for a plugin instance.                                                                                            |
 | `/setup login <id>`                                    | Owner or system operator                                    | Signs a configured agent or platform in again.                                                                                      |
+| `/setup add ingress [provider]`                        | Owner                                                       | Configures an ingress provider.                                                                                                     |
+| `/setup login ingress`                                 | Owner                                                       | Replaces the configured ingress provider's credentials.                                                                             |
 | `/setup remove <platform\|agent> <id>`                 | Owner or system operator                                    | Lists categories or IDs when omitted, and asks for confirmation before removal.                                                     |
 | `/cancel`                                              | Owner, or setup initiator with a `/cancel` grant or `setup` | Cancels guided setup or a pending removal.                                                                                          |
 | `/previews`                                            | Owner or granted operator                                   | Lists open previews on this adapter.                                                                                                |
 | `/preview close <id>`                                  | Owner or granted operator                                   | Closes a preview on this adapter.                                                                                                   |
 | `/trigger [always\|mention\|off]`                      | Owner or granted operator                                   | Shows or sets the group’s trigger mode.                                                                                             |
 | `/memory` [on\|off]                                    | Allowlisted members, owner or granted operator              | Shows background consolidation status. The owner or a granted operator can change it.                                               |
-| `/ingress [check\|setup]`                              | Owner or system operator                                    | Lists publications, verifies ingress, or configures a provider. Only the owner can run `setup`.                                     |
+| `/ingress [check]`                                     | Owner or system operator                                    | Lists publications and the webhook probe, or re-ensures the endpoints and reruns the probe.                                         |
 | `/operator chat`, `/operator system`, `/operator list` | Owner                                                       | Manages and lists chat and system operator grants.                                                                                  |
 
 A requester’s `/stop` permission covers only the tasks they started, whether the requester is human or a bot. Owners and operators with a `/stop` grant can stop any task in the chat, including scheduled and background tasks.
@@ -497,16 +499,18 @@ Route names use 1–32 lowercase letters, digits, or hyphens, start with a lette
 ## Ingress
 
 The gateway uses Cloudflare Tunnel to publish loopback services. Use `/ingress`
-in an owner chat to view the publications and the webhook probe. Use
-`/ingress setup` to configure Cloudflare and `/ingress check` to re-ensure the
-endpoints and rerun the public probe.
+in an owner chat to view the publications and the webhook probe, and
+`/ingress check` to re-ensure the endpoints and rerun the public probe. Only
+the owner configures ingress: `/setup add ingress` chooses a provider and
+runs its setup, and `/setup login ingress` replaces the configured
+provider's credentials. The `setup` system grant does not cover ingress.
 
 Set `ingress.provider` to `cloudflare` to enable publication. The loopback
 origin router defaults to `127.0.0.1:8788`. Set `ingress.listen` to
 change it. Set each publication's hostname under `ingress.endpoints`.
 
 When the Cloudflare account, zone, and tunnel are already configured,
-`/ingress setup` asks only for a new API token. On first-time setup it
+`/setup login ingress` and `/setup add ingress cloudflare` ask only for a new API token. On first-time setup it
 discovers the zone from the configured hostnames, starting with webhooks.
 If there are no hostnames, it asks for the domain the endpoints live under.
 It automatically selects the tunnel when exactly one healthy remotely

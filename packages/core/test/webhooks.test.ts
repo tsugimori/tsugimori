@@ -372,11 +372,15 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
       text,
       replyTo: replyTo ? { id: replyTo } : undefined,
     });
-  await receive('/ingress setup cloudflare', undefined, 'other');
+  await receive('/setup add ingress cloudflare', undefined, 'other');
   assert.equal(sent.length, 0);
   await receive('/webhook');
   assert.equal(sent.length, 0);
+  await receive('/setup login ingress');
+  assert.match(sent.at(-1)?.text ?? '', /尚未設定入口.*\/setup add ingress/);
   await receive('/ingress setup');
+  assert.match(sent.at(-1)?.text ?? '', /設定入口請用.*\/setup add ingress/);
+  await receive('/setup add ingress');
   assert.ok(
     sent
       .at(-1)
@@ -391,7 +395,7 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
       await delay(5, undefined, { signal });
     }
   };
-  await receive('/ingress setup cloudflare');
+  await receive('/setup add ingress cloudflare');
   await find(({ text }) => text.includes('入口服務已設定'));
   const key = JSON.stringify(['add', 'platform', 'new-line']);
   const setup = async () => {
@@ -424,6 +428,12 @@ test('owner ingress setup and LINE prompt require a successful public probe', as
   await receive('/ingress check');
   assert.match(sent.at(-1)?.text ?? '', /webhooks.*published/);
   assert.equal(store.getSetupRun(key)?.status, 'complete');
+  const before = sent.length;
+  await receive('/setup login ingress');
+  await find(
+    ({ id, text }) =>
+      Number(id) > before && text.includes('公開 Webhook 探測通過'),
+  );
 });
 
 test('Cloudflare setup rotates credentials in place and restores publications after verification fails', async (t) => {

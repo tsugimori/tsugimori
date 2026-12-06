@@ -36,8 +36,8 @@ const descriptions = {
     'zh-TW': `切換無痕模式（on 或 off），或用 ${c('/incognito')} <訊息> 開始無痕串`,
   },
   ingress: {
-    en: 'Configure or check ingress',
-    'zh-TW': '設定或檢查入口',
+    en: 'View or check ingress',
+    'zh-TW': '查看或檢查入口',
   },
   memory: {
     en: 'Show or set background memory consolidation (on or off)',

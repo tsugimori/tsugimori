@@ -15357,11 +15357,11 @@ for (const locale of ['en', 'zh-TW'] as const) {
       ['/stop unknown', ['/stop'], []],
       ['/btw', ['/btw'], [`/btw <${message}>`]],
       ['/ask', ['/ask'], [`/ask <${message}>`]],
-      ['/setup login', ['/setup login'], ['/setup login <id>']],
+      ['/setup login', ['/setup login'], ['/setup login <id|ingress>']],
       ['/preview unknown', ['/preview close'], ['/preview close <id>']],
       [
         '/ingress unknown',
-        ['/ingress', '/ingress setup', '/ingress check'],
+        ['/ingress', '/ingress check', '/setup add ingress'],
         [],
       ],
       ['/setup pair new', ['/setup pair new'], ['/setup pair new <adapterId>']],
@@ -15372,7 +15372,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
       ],
       [
         '/setup add unknown',
-        ['/setup add'],
+        ['/setup add', '/setup add ingress'],
         ['/setup add <agent|platform> <kind> [--id <id>]'],
       ],
       [
