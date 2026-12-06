@@ -197,7 +197,8 @@ test(
     const viewer = await occupiedPort();
     await Promise.all([reservation.close(), viewer.close()]);
     const lock = f.file('owner.lock');
-    await writeFile(lock, '');
+    await mkdir(lock, { recursive: true });
+    await writeFile(join(lock, 'client.test'), '');
     await f.apply({ controlPort, viewer: { port: viewer.port } });
     await f.started();
     await eventually(
@@ -262,6 +263,11 @@ test(
       (events) => events.length === 1,
     );
     assert.deepEqual(changes, [true]);
+    await runHook('--run-after-connect');
+    await runHook('--run-after-disconnect');
+    await delay(300);
+    assert.equal(f.service.ownerActive(), true);
+    assert.deepEqual(changes, [true]);
     await runHook('--run-after-disconnect');
     await eventually(
       () => changes,
@@ -273,7 +279,8 @@ test(
     const path = f.file('viewer-secret');
     const password = await readFile(path, 'utf8');
     assert.equal((await stat(path)).mode & 0o777, 0o600);
-    await writeFile(lock, '');
+    await mkdir(lock, { recursive: true });
+    await writeFile(join(lock, 'client.test'), '');
     assert.equal(f.service.ownerActive(), true);
     const check = await f.checks();
     assert.ok(check.every(({ startup, status }) => startup && status === 'ok'));
@@ -310,7 +317,8 @@ test(
     assert.ok(reused);
     assert.equal(JSON.stringify(f.warnings).includes(password), false);
 
-    await writeFile(lock, '');
+    await mkdir(lock, { recursive: true });
+    await writeFile(join(lock, 'client.test'), '');
     await f.stop();
     assert.equal(f.service.ownerActive(), false);
     assert.equal(f.service.controlUrl(), undefined);

@@ -4,7 +4,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import { browserDisplaySize, untilAborted } from '@tsugimori/plugin-sdk';
-import { lstatSync, rmSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -215,9 +215,11 @@ export class Supervisor {
     if (!this.#monitor) return false;
     let connected = true;
     try {
-      connected = Boolean(lstatSync(this.#lockPath, { throwIfNoEntry: false }));
-    } catch {
+      // One file per connected control client; the owner holds control until the last one leaves.
+      connected = readdirSync(this.#lockPath).length > 0;
+    } catch (error) {
       // Keep the browser unavailable to the agent if the lock cannot be read.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') connected = false;
     }
     if (this.#connected !== connected) {
       this.#connected = connected;
@@ -361,7 +363,7 @@ export class Supervisor {
   async #control(signal: AbortSignal, ready: () => void) {
     await mkdir(this.#ctx.runtimeDir, { recursive: true, mode: 0o700 });
     signal.throwIfAborted();
-    rmSync(this.#lockPath, { force: true });
+    rmSync(this.#lockPath, { force: true, recursive: true });
     this.#monitor = setInterval(this.ownerActive, 100).unref();
     const lock = shellQuote(this.#lockPath);
     try {
@@ -371,9 +373,9 @@ export class Supervisor {
           '--enable-basic-auth',
           'false',
           '--run-after-connect',
-          'touch -- ' + lock,
+          `mkdir -p -m 700 -- ${lock} && mktemp -- ${lock}/client.XXXXXX >/dev/null`,
           '--run-after-disconnect',
-          'rm -f -- ' + lock,
+          `for client in ${lock}/client.*; do rm -f -- "$client"; break; done`,
         ],
         {},
         signal,
@@ -399,7 +401,7 @@ export class Supervisor {
     } finally {
       clearInterval(this.#monitor);
       this.#monitor = undefined;
-      rmSync(this.#lockPath, { force: true });
+      rmSync(this.#lockPath, { force: true, recursive: true });
       if (this.#connected) {
         this.#connected = false;
         this.#ownerChanged();

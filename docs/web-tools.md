@@ -59,10 +59,10 @@ The tool extracts text from HTML and includes the page title when present. It re
 
 ### Hints in the result
 
-| Field                     | When                                                                                                                                           | What the agent does                                                                                                     |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `loggedInAvailable: true` | The requested or final hostname matches a site in `plugins["browser-chromium"].sites` and the logged-in browser is available to the chat       | Uses `web.browse` for the signed-in version unless the user asked for anonymous access                                  |
-| `incomplete: true`        | For other sites: HTTP 401 or 403, an HTML page with fewer than 200 characters of text, or a sign-in page (a password field or sign-in wording) | Tries `sourceFind` or anonymous `web.browse`, then asks the owner with `web.request_site` if an account is still needed |
+| Field                     | When                                                                                                                                                                         | What the agent does                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `loggedInAvailable: true` | The requested or final hostname matches a site in `plugins["browser-chromium"].sites` and the chat may use web tools. The flag does not check whether the browser is running | Uses `web.browse` for the signed-in version unless the user asked for anonymous access                                  |
+| `incomplete: true`        | For other sites: HTTP 401 or 403, an HTML page with fewer than 200 characters of text, or a sign-in page (a password field or sign-in wording)                               | Tries `sourceFind` or anonymous `web.browse`, then asks the owner with `web.request_site` if an account is still needed |
 
 ## Search the page source
 
