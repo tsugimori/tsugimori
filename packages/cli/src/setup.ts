@@ -15,7 +15,10 @@ export function doctorText(items: CheckReport[], locale?: 'en' | 'zh-TW') {
       return [
         `[${status.toUpperCase()}] ${target} · ${translation?.title ?? title}: ${translation?.detail ?? detail}`,
         ...(fix?.command ? [`  ${fix.command.join(' ')}`] : []),
-        ...(fix?.hint ? [`  ${translation?.hint ?? fix.hint}`] : []),
+        // A translated check never falls back to its English hint.
+        ...(fix?.hint && (!translation || translation.hint)
+          ? [`  ${translation?.hint ?? fix.hint}`]
+          : []),
       ].join('\n');
     })
     .join('\n');

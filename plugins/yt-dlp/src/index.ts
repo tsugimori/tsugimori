@@ -50,6 +50,14 @@ export default definePlugin({
         detail: installed
           ? `Installed ${installed.version}. ${installed.version === latest ? 'Matches the latest known release.' : latest ? `Latest known release is ${latest}.` : 'Latest release is unknown.'}`
           : 'Managed yt-dlp is unavailable.',
+        localized: {
+          'zh-TW': {
+            title: 'yt-dlp',
+            detail: installed
+              ? `已安裝 ${installed.version}。${installed.version === latest ? '與已知的最新版本相同。' : latest ? `已知的最新版本為 ${latest}。` : '無法得知最新版本。'}`
+              : '無法使用受管理的 yt-dlp。',
+          },
+        },
         fix:
           installed?.version && installed.version === latest
             ? undefined

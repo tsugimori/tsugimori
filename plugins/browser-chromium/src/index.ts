@@ -18,6 +18,7 @@ import {
   validateConfig,
 } from './config.ts';
 import { browserChecks, installBrowser } from './install.ts';
+import { browserMessages } from './messages.ts';
 import { PersistentBrowser } from './persistent-browser.ts';
 import { webActTool } from './web-act.ts';
 import { browserRedactor, webBrowseTool } from './web-browse.ts';
@@ -118,10 +119,11 @@ export default function browserChromium() {
       const egress = {
         audit: ctx.auditBrowserEgress,
         notify: (host: string, site: string) => {
-          const text =
-            ctx.locale === 'zh-TW'
-              ? `已阻擋瀏覽器傳送機密資料。任務 ${ctx.taskId}，目的主機 ${host}，機密資料所屬網站 ${site}。`
-              : `Blocked browser secret egress. Task ${ctx.taskId}, destination host ${host}, secret site ${site}.`;
+          const text = browserMessages[ctx.locale].egressBlocked(
+            ctx.taskId,
+            host,
+            site,
+          );
           void ctx.notifyOwner(text, 'browser.egress').catch(() => {});
         },
       };

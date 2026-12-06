@@ -1482,7 +1482,22 @@ test('setup hides credentials, validates the token, and confirms the bot', async
       }),
     },
   });
-  assert.equal(checks?.find(({ id }) => id === 'line-token')?.status, 'ok');
+  assert.deepEqual(
+    checks?.find(({ id }) => id === 'line-token'),
+    {
+      id: 'line-token',
+      title: 'LINE channel access token',
+      capabilities: ['platform'],
+      status: 'ok',
+      detail: 'LINE accepted the channel access token.',
+      localized: {
+        'zh-TW': {
+          title: 'LINE 頻道存取權杖',
+          detail: 'LINE 已接受頻道存取權杖。',
+        },
+      },
+    },
+  );
   assert.equal(checks?.find(({ id }) => id === 'line-webhook')?.status, 'fail');
   assert.equal(
     checks?.find(({ id }) => id === 'line-webhook')?.detail,

@@ -104,6 +104,38 @@ async function fixture(
   return { service, signal, ctx, router };
 }
 
+test('localizes publication and provider check fallbacks in en and zh-TW', async (t) => {
+  const f = await fixture(
+    t,
+    {
+      provider: 'test',
+      endpoints: { custom: { hostname: 'custom.example.test' } },
+    },
+    {
+      ...provider(),
+      async checks() {
+        throw new Error('internal detail');
+      },
+    },
+  );
+  assert.deepEqual(await f.service.providerChecks(), [
+    {
+      id: 'ingress-provider',
+      title: 'Ingress provider',
+      status: 'fail',
+      detail: 'Ingress provider checks failed.',
+      localized: {
+        'zh-TW': { title: '入口服務', detail: '入口服務檢查失敗。' },
+      },
+    },
+  ]);
+  const custom = f.service.checks().find(({ id }) => id === 'ingress-custom');
+  assert.equal(custom?.detail, 'Configured.');
+  assert.deepEqual(custom?.localized, {
+    'zh-TW': { title: 'custom', detail: '已設定。' },
+  });
+});
+
 test('refuses unconfigured and unenforceable endpoints', async (t) => {
   const backend = {
     ...provider(),

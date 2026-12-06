@@ -30,9 +30,21 @@ import {
   sep,
 } from 'node:path';
 
+import type { AttachmentReference } from './attachments.ts';
 import type { BeforeDelivery, Outbound, OutboundImage } from './outbound.ts';
+import type { ToolDetails } from './tool-details.ts';
 
-import { findAttachments } from './attachments.ts';
+import {
+  attachmentLabel,
+  attachmentReferenceSchema,
+  findAttachments,
+} from './attachments.ts';
+import {
+  failed,
+  itemFailureTrace,
+  itemResults,
+  runItem,
+} from './batch-items.ts';
 import { mediaUpload, prepareAudio } from './media.ts';
 import { deliveryMayHaveSucceeded } from './outbound.ts';
 
@@ -44,17 +56,10 @@ const properties = (
   properties: Record<string, unknown>,
   required: string[],
 ) => ({ type: 'object', properties, required, additionalProperties: false });
-const attachmentSchema = properties(
-  {
-    messageId: id,
-    index: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-  },
-  ['messageId', 'index'],
-);
 const uploadSchema = (web: boolean, music = false) => {
   const sources = {
     path: string,
-    attachment: attachmentSchema,
+    attachment: attachmentReferenceSchema,
     ...(web && { url: { ...string, maxLength: 8192 } }),
   };
   return {
@@ -65,9 +70,37 @@ const uploadSchema = (web: boolean, music = false) => {
     oneOf: Object.keys(sources).map((source) => ({ required: [source] })),
   };
 };
-type Source =
-  { attachment: { index: number; messageId: string } } | { path: string };
+/** Audio and file uploads per call; each is a separate platform message. */
+const maxUploads = 10;
+const uploadsSchema = (web: boolean, music = false) =>
+  properties(
+    {
+      items: {
+        type: 'array',
+        items: uploadSchema(web, music),
+        minItems: 1,
+        maxItems: maxUploads,
+      },
+    },
+    ['items'],
+  );
+type Source = { attachment: AttachmentReference } | { path: string };
 type ImageSource = Source | { url: string };
+
+/** A send that may have reached the chat must not invite a duplicate resend. */
+function deliveryFailure(cause: unknown) {
+  return deliveryMayHaveSucceeded(cause)
+    ? 'Delivery status unknown; check the chat before resending'
+    : 'Delivery failed';
+}
+
+function sourceLabel(source: ImageSource) {
+  return 'path' in source
+    ? source.path
+    : 'url' in source
+      ? 'URL'
+      : attachmentLabel(source.attachment);
+}
 
 type QueuedUpload =
   | { caption?: string; media: readonly QueuedMedia[] }
@@ -78,6 +111,7 @@ interface Dependencies {
   outbound: Outbound;
   scope(workdir: string): SandboxSpec;
   store: Store;
+  toolDetails: Pick<ToolDetails, 'redactor'>;
   trace: Tracer;
   workdir(chat: ChatRef): Promise<string>;
 }
@@ -150,6 +184,57 @@ export function sendTools(
       return { queued: true };
     }
     return result;
+  };
+  /**
+   * Delivers items in order and prepares the next item while the current one
+   * is sent, so at most two prepared payloads are held at once. Queued media go
+   * to the platform together with the reply; other platforms get one message each.
+   */
+  const sendItems = async <T extends ImageSource>(
+    task: ToolContext,
+    tool: string,
+    items: readonly T[],
+    text: string,
+    prepareItem: (item: T) => Promise<Parameters<Outbound['sendMedia']>[4]>,
+  ) => {
+    const onQueued = current().onMedia(task);
+    const prepare = (index: number) =>
+      runItem(task.signal, 'Could not prepare this item', async () => ({
+        run: await prepareItem(items[index]!),
+      }));
+    const queued: QueuedMedia[] = [];
+    const results = [];
+    let next = prepare(0);
+    try {
+      for (let index = 0; index < items.length; index++) {
+        const item = await next;
+        if (index + 1 < items.length) next = prepare(index + 1);
+        results.push(
+          failed(item)
+            ? item
+            : await runItem(task.signal, deliveryFailure, () =>
+                send(task, text, item.run, (upload) => {
+                  if ('media' in upload) queued.push(...upload.media);
+                }),
+              ),
+        );
+      }
+    } finally {
+      // An aborted delivery leaves the next preparation running; it fails on its own.
+      next.catch(() => {});
+    }
+    if (queued.length) onQueued({ media: queued });
+    return {
+      items: itemResults(
+        results,
+        (index) => sourceLabel(items[index]!),
+        itemFailureTrace(deps.trace, deps.toolDetails.redactor(), {
+          ...task.chat,
+          taskId: task.taskId,
+          tool,
+        }),
+      ),
+    };
   };
   tools.push({
     name: 'send.message',
@@ -286,40 +371,49 @@ export function sendTools(
     tools.push({
       name: 'send.audio',
       description:
-        `Send audio to this chat from one source. Use ${workspaceSource}, a chat attachment, or an HTTPS URL.` +
+        `Send audio to this chat. Pass items with one source each, up to ${maxUploads} per call: ${workspaceSource}, a chat attachment, or an HTTPS URL.` +
         (voice
-          ? ' Sends a voice message by default. Set music=true for an audio track.'
+          ? ' Each item is a voice message by default. Set music=true on an item for an audio track.'
           : '') +
+        ' Items are sent in order. An item that fails has an error in the results, and the call fails only when every item fails.' +
         completeReply,
-      schema: uploadSchema(true, voice),
-      async run(args, task) {
-        const { incognitoThreadId, onMedia } = current();
-        const onQueued = onMedia(task);
-        const source = args as (Source | { url: string }) & { music?: boolean };
-        const file =
-          'url' in source
-            ? await deps.outbound.fetchAudio(source.url, maxBytes, task)
-            : await loadMedia(
-                deps,
-                adapter,
-                source,
-                task,
-                maxBytes,
-                incognitoThreadId,
-              );
-        const media = await deps.trace.span(
-          'outbound.prepare_audio',
-          { ...task.chat, taskId: task.taskId },
-          () =>
-            prepareAudio(file, voice && !source.music, maxBytes, task.signal),
-        );
-        task.signal.throwIfAborted();
-        return send(
+      schema: uploadsSchema(true, voice),
+      run(args, task) {
+        const { incognitoThreadId } = current();
+        const { items } = args as {
+          items: (ImageSource & { music?: boolean })[];
+        };
+        return sendItems(
           task,
+          'send.audio',
+          items,
           '[audio]',
-          (address, active) =>
-            upload(mediaUpload(address, media, active), active),
-          onQueued,
+          async (source) => {
+            const file =
+              'url' in source
+                ? await deps.outbound.fetchAudio(source.url, maxBytes, task)
+                : await loadMedia(
+                    deps,
+                    adapter,
+                    source,
+                    task,
+                    maxBytes,
+                    incognitoThreadId,
+                  );
+            const media = await deps.trace.span(
+              'outbound.prepare_audio',
+              { ...task.chat, taskId: task.taskId },
+              () =>
+                prepareAudio(
+                  file,
+                  voice && !source.music,
+                  maxBytes,
+                  task.signal,
+                ),
+            );
+            return (address, active) =>
+              upload(mediaUpload(address, media, active), active);
+          },
         );
       },
     });
@@ -454,28 +548,25 @@ export function sendTools(
     tools.push({
       name: 'send.file',
       description:
-        `Send ${adapter.kind === 'line' ? 'an MP4 video' : 'a file or MP4 video'} to this chat from one source. Use ${workspaceSource} or an attachment reference from this chat.` +
+        `Send ${adapter.kind === 'line' ? 'MP4 videos' : 'files or MP4 videos'} to this chat. Pass items with one source each, up to ${maxUploads} per call: ${workspaceSource} or an attachment reference from this chat.` +
+        ' Items are sent in order. An item that fails has an error in the results, and the call fails only when every item fails.' +
         completeReply,
-      schema: uploadSchema(false),
-      async run(args, task) {
-        const { incognitoThreadId, onMedia } = current();
-        const onQueued = onMedia(task);
-        const file = await loadMedia(
-          deps,
-          adapter,
-          args as Source,
-          task,
-          maxBytes,
-          incognitoThreadId,
-        );
-        task.signal.throwIfAborted();
-        return send(
-          task,
-          '[file]',
-          (address, active) =>
-            fileUpload(mediaUpload(address, { file }, active), active),
-          onQueued,
-        );
+      schema: uploadsSchema(false),
+      run(args, task) {
+        const { incognitoThreadId } = current();
+        const { items } = args as { items: Source[] };
+        return sendItems(task, 'send.file', items, '[file]', async (source) => {
+          const file = await loadMedia(
+            deps,
+            adapter,
+            source,
+            task,
+            maxBytes,
+            incognitoThreadId,
+          );
+          return (address, active) =>
+            fileUpload(mediaUpload(address, { file }, active), active);
+        });
       },
     });
   }

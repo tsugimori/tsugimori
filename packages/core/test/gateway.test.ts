@@ -1417,10 +1417,10 @@ test('/incognito with text opens an isolated reply thread', async (t) => {
         const get = request.tools.find(
           ({ name }) => name === 'attachment.get',
         )!;
-        const result = (await get.run({ messageId: source, index: 0 })) as {
-          path: string;
-        };
-        attachmentPath = result.path;
+        const result = (await get.run({
+          items: [{ messageId: source, index: 0 }],
+        })) as { items: [{ path: string }] };
+        attachmentPath = result.items[0].path;
         await request.tools
           .find(({ name }) => name === 'send.sticker')!
           .run({ fileId: 'sticker' });
@@ -1668,22 +1668,22 @@ test('/incognito limits context and tools across turns, model changes, compactio
     );
     assert.deepEqual(batch.missing, [hiddenSeq]);
     assert.doesNotMatch(JSON.stringify(batch), /incognito-only|private\.pdf/);
-    await get.run({ messageId: 'private-first', index: 0 });
+    await getAttachment(get, 'private-first', 0);
     for (const messageId of [
       'private-sticker',
       'outbound-sticker',
       hiddenReplyId,
     ])
       await assert.rejects(
-        get.run({ messageId, index: 0 }),
+        getAttachment(get, messageId, 0),
         /Attachment not found/,
       );
     // The first private turn shared an album with a public message.
     await assert.rejects(
-      get.run({ messageId: 'previous', index: 1 }),
+      getAttachment(get, 'previous', 1),
       /Attachment not found/,
     );
-    await get.run({ messageId: 'previous', index: 0 });
+    await getAttachment(get, 'previous', 0);
   };
   const f = await fixture(
     t,
@@ -1692,12 +1692,12 @@ test('/incognito limits context and tools across turns, model changes, compactio
       if (request.context.at(-1)?.content === 'First private turn') {
         const get = request.tools.find(({ name }) => name === 'attachment.get');
         assert.ok(get);
-        await get.run({ messageId: 'previous', index: 0 });
+        await getAttachment(get, 'previous', 0);
         await assert.rejects(
-          get.run({ messageId: 'private-first', index: 0 }),
+          getAttachment(get, 'private-first', 0),
           /Attachment not found/,
         );
-        await get.run({ messageId: 'private-first', index: 1 });
+        await getAttachment(get, 'private-first', 1);
         const sticker = request.tools.find(
           ({ name }) => name === 'send.sticker',
         );
@@ -2110,7 +2110,7 @@ test('incognito explicit replies expose only the quoted thread and its attachmen
           );
           assert.ok(get);
           const fetch = (messageId: string, index = 0) =>
-            get.run({ messageId, index });
+            getAttachment(get, messageId, index);
           if (source === 'read-thread') {
             await fetch('old-private');
             await fetch('root');
@@ -12989,23 +12989,48 @@ test('renders an old quoted file and downloads only attachments in the current c
       requests.push(request);
       const tool = request.tools.find(({ name }) => name === 'attachment.get');
       assert.ok(tool);
-      const saved = (await tool.run({ messageId: 'original', index: 0 })) as {
-        mime: string;
-        path: string;
-        size: number;
+      const { items } = (await tool.run({
+        items: [
+          { messageId: 'original', index: 0 },
+          { messageId: 'other-chat-file', index: 0 },
+          { messageId: 'never-seen', index: 0 },
+        ],
+      })) as {
+        items: {
+          error?: string;
+          index: number;
+          messageId: string;
+          mime?: string;
+          path?: string;
+          size?: number;
+        }[];
       };
+      const [saved, foreign, embedded] = items;
+      assert.ok(saved?.path && embedded?.path);
+      assert.equal(saved.messageId, 'original');
       assert.equal(saved.mime, 'application/pdf');
       assert.equal(saved.size, 3);
       assert.ok(saved.path.startsWith(request.workdir + '/'));
       assert.equal(await readFile(saved.path, 'utf8'), 'PDF');
-      const embedded = (await tool.run({
-        messageId: 'never-seen',
+      assert.deepEqual(foreign, {
+        messageId: 'other-chat-file',
         index: 0,
-      })) as { path: string };
+        error: 'Attachment not found in this conversation',
+      });
+      assert.equal(embedded.messageId, 'never-seen');
       assert.equal(await readFile(embedded.path, 'utf8'), 'PDF');
       await assert.rejects(
-        tool.run({ messageId: 'other-chat-file', index: 0 }),
-        /not found in this conversation/,
+        tool.run({
+          items: [
+            { messageId: 'other-chat-file', index: 0 },
+            { messageId: 'original', index: 3 },
+          ],
+        }),
+        {
+          message:
+            'Attachment 0 of message other-chat-file: Attachment not found in this conversation\n' +
+            'Attachment 3 of message original: Attachment not found in this conversation',
+        },
       );
       yield { type: 'text.final', text: 'pong' };
     },
@@ -13099,7 +13124,6 @@ test('renders an old quoted file and downloads only attachments in the current c
     f.store.taskToolCalls([task.id]).map(({ name, status }) => [name, status]),
     [
       ['attachment.get', 'ok'],
-      ['attachment.get', 'ok'],
       ['attachment.get', 'error'],
     ],
   );
@@ -13169,13 +13193,7 @@ test(
             ({ name }) => name === 'attachment.get',
           );
           assert.ok(tool);
-          const saved = (await tool.run({
-            messageId: current.replyTo?.id,
-            index: 0,
-          })) as {
-            mime: string;
-            path: string;
-          };
+          const saved = await getAttachment(tool, current.replyTo?.id, 0);
           assert.equal(saved.mime, 'image/png');
           assert.deepEqual(await readFile(saved.path), png);
         }
@@ -13557,9 +13575,7 @@ test('offers the first four album images once and removes explicitly downloaded 
           ({ name }) => name === 'attachment.get',
         );
         assert.ok(tool);
-        const saved = (await tool.run({ messageId: 'album-0', index: 5 })) as {
-          path: string;
-        };
+        const saved = await getAttachment(tool, 'album-0', 5);
         assert.deepEqual(await readFile(saved.path), photo);
         explicitPath = saved.path;
       }
@@ -13659,20 +13675,28 @@ test('send tools require advertised capabilities and keep files and reactions in
       await writeFile(join(request.workdir, 'large.txt'), Buffer.alloc(17));
       await symlink('/dev/null', join(request.workdir, 'outside'));
       await assert.rejects(
-        file.run({ path: 'outside' }),
+        file.run({ items: [{ path: 'outside' }] }),
         /accessible chat workspace/,
       );
       await assert.rejects(
-        file.run({ path: 'https://example.test/file' }),
+        file.run({ items: [{ path: 'https://example.test/file' }] }),
         /accessible chat workspace/,
       );
-      await assert.rejects(file.run({ path: 'large.txt' }), /size limit/);
       await assert.rejects(
-        file.run({ path, attachment: { messageId: 'source', index: 0 } }),
+        file.run({ items: [{ path: 'large.txt' }] }),
+        /size limit/,
+      );
+      await assert.rejects(
+        file.run({
+          items: [{ path, attachment: { messageId: 'source', index: 0 } }],
+        }),
         /Invalid tool arguments/,
       );
+      await assert.rejects(file.run({ path }), /Invalid tool arguments/);
       await assert.rejects(
-        file.run({ attachment: { messageId: 'foreign', index: 0 } }),
+        file.run({
+          items: [{ attachment: { messageId: 'foreign', index: 0 } }],
+        }),
         /not found in this conversation/,
       );
       await assert.rejects(
@@ -13683,17 +13707,25 @@ test('send tools require advertised capabilities and keep files and reactions in
         await reaction.run({ emoji: '👍' }, undefined, 'reaction'),
         { messageId: 'source' },
       );
-      assert.deepEqual(await file.run({ path }, undefined, 'disk'), {
-        messageId: 'upload-1',
-        messageIds: ['upload-1'],
-      });
       assert.deepEqual(
         await file.run(
-          { attachment: { messageId: 'source', index: 0 } },
+          {
+            items: [
+              { path },
+              { attachment: { messageId: 'foreign', index: 0 } },
+              { attachment: { messageId: 'source', index: 0 } },
+            ],
+          },
           undefined,
-          'attachment',
+          'batch',
         ),
-        { messageId: 'upload-2', messageIds: ['upload-2'] },
+        {
+          items: [
+            { messageId: 'upload-1', messageIds: ['upload-1'] },
+            { error: 'Attachment not found in this conversation' },
+            { messageId: 'upload-2', messageIds: ['upload-2'] },
+          ],
+        },
       );
       yield { type: 'text.final', text: 'Here is the report.' };
     },
@@ -13753,15 +13785,18 @@ test('send tools require advertised capabilities and keep files and reactions in
   assert.equal(task.status, 'sent');
   const calls = f.store.taskToolCalls([task.id]);
   assert.equal(calls.length, 9);
-  for (const [callId, result] of [
-    ['reaction', 'source'],
-    ['disk', 'upload-1'],
-    ['attachment', 'upload-2'],
-  ]) {
+  const result = (callId: string) => {
     const call = calls.find((call) => call.callId === callId);
     assert.equal(call?.status, 'ok');
-    assert.equal(JSON.parse(call.result!).messageId, result);
-  }
+    return JSON.parse(call.result!) as Record<string, unknown>;
+  };
+  assert.equal(result('reaction').messageId, 'source');
+  assert.deepEqual(
+    (result('batch').items as { messageId?: string }[]).map(
+      ({ messageId }) => messageId,
+    ),
+    ['upload-1', undefined, 'upload-2'],
+  );
   assert.deepEqual(
     f.store
       .getTaskExecution(task.id)
@@ -13772,7 +13807,142 @@ test('send tools require advertised capabilities and keep files and reactions in
   assert.equal(f.platform.sent.at(-1)?.text, 'Here is the report.');
 });
 
+test('batch tools bound parallel work, trace item causes, and flag deliveries that may have gone through', async (t) => {
+  let active = 0;
+  let peak = 0;
+  const downloads: string[] = [];
+  const results: Record<string, unknown> = {};
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const get = request.tools.find(({ name }) => name === 'attachment.get')!;
+      const file = request.tools.find(({ name }) => name === 'send.file')!;
+      const items = [0, 1, 2, 3, 4, 5].map((index) => ({
+        messageId: 'source',
+        index,
+      }));
+      results.get = await get.run({ items });
+      results.getPeak = peak;
+      peak = 0;
+      downloads.length = 0;
+      results.file = await file.run({
+        items: [0, 1, 2].map((index) => ({
+          attachment: { messageId: 'source', index },
+        })),
+      });
+      results.filePeak = peak;
+      yield { type: 'text.final', text: 'NO_REPLY: done' };
+    },
+    true,
+    {
+      downloadAttachment: async ({ fileId }) => {
+        downloads.push(fileId!);
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        active--;
+        if (fileId === 'file-1')
+          throw new Error(
+            'EACCES: permission denied https://files.example.test/a?token=private-query',
+          );
+        return { bytes: Buffer.from(fileId!), mime: 'text/plain' };
+      },
+    },
+  );
+  const { platform } = f.platform;
+  platform.capabilities.files = { maxBytes: 64 };
+  platform.sendFile = async ({ file }) => {
+    if (Buffer.from(file.bytes).toString() === 'file-2')
+      // A non-retryable adapter error may hide a delivery that went through.
+      throw new Error('socket hang up');
+    // The next item is prepared while this one is delivered.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return { messageId: 'sent-' + Buffer.from(file.bytes).toString() };
+  };
+  await f.platform.emit(
+    inbound('source', 'Fetch and resend these', {
+      attachments: [0, 1, 2, 3, 4, 5].map((index) => ({
+        index,
+        kind: 'file',
+        name: `note-${index}.txt`,
+        size: 6,
+        fileId: `file-${index}`,
+      })),
+    }),
+  );
+  await f.gateway.idle();
+  await f.trace.flush();
+  const got = results.get as { items: { error?: string }[] };
+  assert.deepEqual(
+    got.items.map(({ error }) => error),
+    [
+      undefined,
+      'Attachment download failed',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ],
+  );
+  // Downloads run in parallel, but never more than three at once.
+  assert.equal(results.getPeak, 3);
+  assert.deepEqual(results.file, {
+    items: [
+      { messageId: 'sent-file-0', messageIds: ['sent-file-0'] },
+      { error: 'Could not prepare this item' },
+      { error: 'Delivery status unknown; check the chat before resending' },
+    ],
+  });
+  // Preparation runs one item ahead of delivery, not all items at once.
+  assert.equal(results.filePeak, 1);
+  const [task] = f.store.listChatTasks(chat);
+  const failures = f.store
+    .taskTrace(task!.id)
+    .filter(({ name }) => name === 'tool.item_failed')
+    .map(({ attrs, status }) => ({
+      status,
+      tool: attrs.tool,
+      item: attrs.item,
+      error: attrs.error,
+    }));
+  assert.deepEqual(failures, [
+    {
+      status: 'error',
+      tool: 'attachment.get',
+      item: 1,
+      error: 'Error: EACCES: permission denied https://files.example.test/a',
+    },
+    {
+      status: 'error',
+      tool: 'send.file',
+      item: 1,
+      error: 'Error: EACCES: permission denied https://files.example.test/a',
+    },
+    {
+      status: 'error',
+      tool: 'send.file',
+      item: 2,
+      error: 'Error: socket hang up',
+    },
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify(f.store.taskTrace(task!.id)),
+    /private-query/,
+  );
+});
+
 const webPng = Buffer.from('89504e470d0a1a0a', 'hex');
+
+/** Downloads one attachment; a single failed item fails the call. */
+async function getAttachment(
+  tool: AgentRequest['tools'][number],
+  messageId: string | undefined,
+  index: number,
+) {
+  const { items } = (await tool.run({ items: [{ messageId, index }] })) as {
+    items: { mime: string; path: string; size: number }[];
+  };
+  return items[0]!;
+}
 
 test('send.image maps sandbox paths and enforces chat workspace file checks', async (t) => {
   const uploaded: string[] = [];
@@ -13858,26 +14028,45 @@ test('send.audio validates sources, encodes voice and music, and records deliver
         return;
       }
       await assert.rejects(
-        audio.run({ music: true }),
+        audio.run({ items: [{ music: true }] }),
         /Invalid tool arguments/,
       );
       await assert.rejects(
-        audio.run({ url, path: 'local.wav' }),
+        audio.run({ items: [{ url, path: 'local.wav' }] }),
         /Invalid tool arguments/,
       );
+      await assert.rejects(audio.run({ url }), /Invalid tool arguments/);
       await assert.rejects(
-        audio.run({ url: url.replace('https:', 'http:') }),
+        audio.run({ items: [{ url: url.replace('https:', 'http:') }] }),
         /HTTPS audio URL/,
       );
       await writeFile(join(request.workdir, 'fake.wav'), webPng);
-      await assert.rejects(
-        audio.run({ path: 'fake.wav' }),
-        /decode and encode this audio/,
-      );
       await writeFile(join(request.workdir, 'local.wav'), wav);
-      await audio.run({ path: 'local.wav' });
-      await audio.run({ attachment: { messageId: 'audio-source', index: 0 } });
-      await audio.run({ url, music: true }, undefined, 'web-audio');
+      await assert.rejects(
+        audio.run({ items: [{ path: 'fake.wav' }, { path: 'missing.wav' }] }),
+        {
+          message:
+            'fake.wav: Could not decode and encode this audio with ffmpeg\n' +
+            'missing.wav: File is outside the accessible chat workspace or is unavailable',
+        },
+      );
+      const sentAudio = (await audio.run({
+        items: [
+          { path: 'local.wav' },
+          { path: 'fake.wav' },
+          { attachment: { messageId: 'audio-source', index: 0 } },
+        ],
+      })) as { items: { error?: string; messageId?: string }[] };
+      assert.deepEqual(
+        sentAudio.items.map(({ messageId }) => messageId),
+        ['local.ogg', undefined, 'attached.ogg'],
+      );
+      assert.match(sentAudio.items[1]!.error!, /decode and encode this audio/);
+      await audio.run(
+        { items: [{ url, music: true }] },
+        undefined,
+        'web-audio',
+      );
       yield { type: 'text.final', text: 'NO_REPLY: Audio sent' };
     },
     true,
@@ -13948,8 +14137,7 @@ test('send.audio validates sources, encodes voice and music, and records deliver
     .taskToolCalls([task.id])
     .find(({ callId }) => callId === 'web-audio');
   assert.deepEqual(JSON.parse(call!.args!), {
-    url: 'https://audio.example.test/web.wav',
-    music: true,
+    items: [{ url: 'https://audio.example.test/web.wav', music: true }],
   });
   assert.doesNotMatch(
     JSON.stringify(f.store.taskTrace(task.id)),
@@ -14586,6 +14774,74 @@ test('LINE batches send.image uploads followed by the caption bubble', async (t)
   assert.deepEqual(JSON.parse(call?.result ?? ''), {
     messageId: 'image-1',
     messageIds: ['image-1', 'image-2'],
+  });
+});
+
+test('queued send.file items go out in one reply batch and report per-item failures', async (t) => {
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const tool = request.tools.find(({ name }) => name === 'send.file')!;
+      await writeFile(join(request.workdir, 'a.mp4'), 'first');
+      await writeFile(join(request.workdir, 'b.mp4'), 'second');
+      assert.deepEqual(
+        await tool.run(
+          {
+            items: [
+              { path: 'a.mp4' },
+              { path: 'missing.mp4' },
+              { path: 'b.mp4' },
+            ],
+          },
+          undefined,
+          'line-files',
+        ),
+        {
+          items: [
+            { queued: true },
+            {
+              error:
+                'File is outside the accessible chat workspace or is unavailable',
+            },
+            { queued: true },
+          ],
+        },
+      );
+      yield { type: 'text.final', text: 'NO_REPLY: Files queued' };
+    },
+    true,
+    { outboundPush: 'metered' },
+  );
+  const { platform } = f.platform;
+  platform.capabilities.files = { maxBytes: 16 };
+  platform.sendFile = async ({ file }) => ({
+    id: `line-${file.name}`,
+    queued: true,
+  });
+  const batches: (string[] | undefined)[] = [];
+  platform.send = async (_message, options) => {
+    const media = options?.media;
+    batches.push(media?.map(({ id }) => id));
+    return {
+      messageId: 'video-1',
+      parts: (media ?? []).map(({ id }, index) => ({
+        messageId: `video-${index + 1}`,
+        mediaId: id,
+        text: '[file]',
+      })),
+    };
+  };
+  await f.platform.emit(inbound('source', 'Send both videos'));
+  await f.gateway.idle();
+  assert.deepEqual(batches, [['line-a.mp4', 'line-b.mp4']]);
+  const [task] = f.store.listChatTasks(chat);
+  assert.equal(task?.status, 'sent');
+  const call = f.store
+    .taskToolCalls([task!.id])
+    .find(({ callId }) => callId === 'line-files');
+  assert.deepEqual(JSON.parse(call?.result ?? ''), {
+    messageId: 'video-1',
+    messageIds: ['video-1', 'video-2'],
   });
 });
 

@@ -6,6 +6,7 @@ import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { failureText } from '../src/checks.ts';
 import { statusCard } from '../src/status.ts';
 
 type Dependencies = Parameters<typeof statusCard>[0];
@@ -273,6 +274,36 @@ for (const locale of ['en', 'zh-TW'] as const) {
         .includes(
           zh ? 'Codex App Server 無法使用' : 'Codex App Server unavailable',
         ),
+    );
+
+    // A translation without a hint must not fall back to the English hint.
+    const browser = {
+      target: 'plugin/browser',
+      startup: true,
+      id: 'chromium',
+      title: 'Chromium',
+      status: 'fail',
+      detail: 'Chromium is missing.',
+      fix: { hint: 'Install Chromium.' },
+      localized: {
+        'zh-TW': { title: 'Chromium 瀏覽器', detail: '缺少 Chromium。' },
+      },
+    } as const;
+    runtime.environmentReports = [browser];
+    assert.ok(
+      render()
+        .split('\n')
+        .includes(
+          zh
+            ? 'browser · Chromium 瀏覽器 · 缺少 Chromium。'
+            : 'browser · Chromium · Chromium is missing. · Install Chromium.',
+        ),
+    );
+    assert.equal(
+      failureText([browser], locale),
+      zh
+        ? 'plugin/browser · Chromium 瀏覽器：缺少 Chromium。'
+        : 'plugin/browser · Chromium: Install Chromium.',
     );
   });
 

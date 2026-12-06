@@ -362,6 +362,30 @@ test('Cloudflare verifies Access JWT audience, signature, expiry and token ident
     assert.equal(await verify(invalid), undefined);
 });
 
+test('Cloudflare permission probes name the verified permission in both locales', async () => {
+  const fetch: typeof globalThis.fetch = async () =>
+    Response.json({ success: true, result: {} });
+  const api = cloudflareApi('fake-api-token', fetch);
+  const [zone] = await probePermissions(
+    api,
+    { accountId, zoneId },
+    { provider: 'cloudflare' },
+    new AbortController().signal,
+  );
+  assert.deepEqual(zone, {
+    id: 'cloudflare-zone-read',
+    title: 'Zone Read',
+    status: 'ok',
+    detail: 'Cloudflare permission Zone Read verified.',
+    localized: {
+      'zh-TW': {
+        title: 'Zone Read',
+        detail: '已驗證 Cloudflare 的 Zone Read 權限。',
+      },
+    },
+  });
+});
+
 test('Cloudflare permission probes report every missing permission', async () => {
   const fetch: typeof globalThis.fetch = async () =>
     Response.json(

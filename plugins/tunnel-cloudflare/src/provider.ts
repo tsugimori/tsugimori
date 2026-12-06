@@ -37,6 +37,41 @@ import {
   tunnelPath,
 } from './setup.ts';
 
+const checkText = {
+  en: {
+    cli: 'Cloudflare Tunnel CLI',
+    cliReady: 'cloudflared is available.',
+    cliMissing: 'cloudflared is unavailable. Quick previews cannot open.',
+    route: (name: string) => `${name} Cloudflare route`,
+    accessConflict:
+      'An unmanaged Cloudflare Access application covers the hostname.',
+    ruleDiffers: 'Tunnel rule differs from the publication.',
+    dnsDiffers: 'DNS record differs from the publication.',
+    verified: 'Tunnel rule and DNS verified.',
+    awaiting: 'Awaiting publication.',
+    join: ' ',
+    previewAccess: 'Named preview Cloudflare Access',
+    previewConflict:
+      'An unmanaged Cloudflare Access application covers the preview hostname pattern.',
+  },
+  'zh-TW': {
+    cli: 'Cloudflare Tunnel CLI',
+    cliReady: 'cloudflared 可以使用。',
+    cliMissing: '無法使用 cloudflared，無法開啟快速預覽。',
+    route: (name: string) => `${name} Cloudflare 路由`,
+    accessConflict: '有不受管理的 Cloudflare Access 應用程式涵蓋此網域名稱。',
+    ruleDiffers: 'Tunnel 規則與發布設定不同。',
+    dnsDiffers: 'DNS 紀錄與發布設定不同。',
+    verified: '已驗證 Tunnel 規則與 DNS。',
+    awaiting: '等待發布。',
+    join: '',
+    previewAccess: '具名預覽的 Cloudflare Access',
+    previewConflict:
+      '有不受管理的 Cloudflare Access 應用程式涵蓋預覽網域名稱的樣式。',
+  },
+};
+type CheckText = (typeof checkText)['en'];
+
 interface ManagedRoute {
   dnsId?: string;
   name: string;
@@ -807,16 +842,28 @@ export function cloudflareProvider(): IngressProvider {
         if (!available) throw new Error('Quick Tunnels unavailable');
         items.push({
           id: 'cloudflared',
-          title: 'Cloudflare Tunnel CLI',
+          title: checkText.en.cli,
           status: 'ok',
-          detail: 'cloudflared is available.',
+          detail: checkText.en.cliReady,
+          localized: {
+            'zh-TW': {
+              title: checkText['zh-TW'].cli,
+              detail: checkText['zh-TW'].cliReady,
+            },
+          },
         });
       } catch {
         items.push({
           id: 'cloudflared',
-          title: 'Cloudflare Tunnel CLI',
+          title: checkText.en.cli,
           status: 'warn',
-          detail: 'cloudflared is unavailable. Quick previews cannot open.',
+          detail: checkText.en.cliMissing,
+          localized: {
+            'zh-TW': {
+              title: checkText['zh-TW'].cli,
+              detail: checkText['zh-TW'].cliMissing,
+            },
+          },
         });
       }
       if (
@@ -879,25 +926,30 @@ export function cloudflareProvider(): IngressProvider {
             covers(row, domain, host) &&
             (!app || row.id !== app.id || row.name !== app.name),
         );
+        const detail = (text: CheckText) =>
+          [
+            conflict && text.accessConflict,
+            !routesClean && text.ruleDiffers,
+            !dnsClean && text.dnsDiffers,
+          ]
+            .filter(Boolean)
+            .join(text.join) || (owned ? text.verified : text.awaiting);
         items.push({
           id: 'cloudflare-route-' + name,
-          title: name + ' Cloudflare route',
+          title: checkText.en.route(name),
           status:
             conflict || !routesClean || !dnsClean
               ? 'fail'
               : owned
                 ? 'ok'
                 : 'info',
-          detail:
-            [
-              conflict &&
-                'An unmanaged Cloudflare Access application covers the hostname.',
-              !routesClean && 'Tunnel rule differs from the publication.',
-              !dnsClean && 'DNS record differs from the publication.',
-            ]
-              .filter(Boolean)
-              .join(' ') ||
-            (owned ? 'Tunnel rule and DNS verified.' : 'Awaiting publication.'),
+          detail: detail(checkText.en),
+          localized: {
+            'zh-TW': {
+              title: checkText['zh-TW'].route(name),
+              detail: detail(checkText['zh-TW']),
+            },
+          },
         });
       }
       const domain = contextValue.config.cloudflare?.previewDomain;
@@ -912,10 +964,15 @@ export function cloudflareProvider(): IngressProvider {
         if (conflict)
           items.push({
             id: 'cloudflare-preview-access',
-            title: 'Named preview Cloudflare Access',
+            title: checkText.en.previewAccess,
             status: 'fail',
-            detail:
-              'An unmanaged Cloudflare Access application covers the preview hostname pattern.',
+            detail: checkText.en.previewConflict,
+            localized: {
+              'zh-TW': {
+                title: checkText['zh-TW'].previewAccess,
+                detail: checkText['zh-TW'].previewConflict,
+              },
+            },
           });
       }
       return items;

@@ -64,14 +64,12 @@ function redactSourceUrl(args: unknown) {
 }
 
 function redactToolUrls(args: unknown) {
-  const clean = redactSourceUrl(args);
-  if (
-    clean &&
-    typeof clean === 'object' &&
-    'images' in clean &&
-    Array.isArray(clean.images)
-  )
-    clean.images = clean.images.map(redactSourceUrl);
+  const clean = redactSourceUrl(args) as Record<string, unknown> | undefined;
+  if (clean && typeof clean === 'object')
+    for (const key of ['images', 'items']) {
+      const sources = clean[key];
+      if (Array.isArray(sources)) clean[key] = sources.map(redactSourceUrl);
+    }
   return clean;
 }
 

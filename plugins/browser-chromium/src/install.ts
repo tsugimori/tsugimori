@@ -67,6 +67,15 @@ export async function browserChecks(ctx: CheckContext): Promise<CheckItem[]> {
           hint: 'Run tsugimori setup --yes as the gateway service user.',
         },
       }),
+      localized: {
+        'zh-TW': {
+          title: 'Chromium headless shell',
+          detail: running ? 'Chromium 可以啟動。' : 'Chromium 無法啟動。',
+          ...(!running && {
+            hint: '請以 gateway 服務使用者身分執行 tsugimori setup --yes。',
+          }),
+        },
+      },
     },
   ];
 }

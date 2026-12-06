@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { Assets } from './assets.ts';
 import { addHistoryLink, chatHistory } from './chat-history.ts';
 import { AdminEvents } from './events.ts';
+import { webMessages } from './messages.ts';
 import { taskFilter, taskPage } from './tasks.ts';
 
 interface WebDependencies {
@@ -119,7 +120,7 @@ export class AdminServer {
         if (response.headersSent) response.destroy();
         else if (request.url?.startsWith('/api'))
           apiError(response, 500, 'internal');
-        else respond(response, 500, 'Internal server error.');
+        else respond(response, 500, this.#fallbackMessages().internal);
       });
     });
   }
@@ -179,6 +180,19 @@ export class AdminServer {
     await closed.promise;
   }
 
+  /** Error pages must render even when reading the workspace locale fails. */
+  #fallbackMessages() {
+    try {
+      return this.#messages();
+    } catch {
+      return webMessages.en;
+    }
+  }
+
+  #messages() {
+    return webMessages[this.#deps.reader.workspace().locale];
+  }
+
   async #handle(request: IncomingMessage, response: ServerResponse) {
     const { allowLocalWithoutAccess } = this.#options;
     const raw = request.url ?? '/';
@@ -195,10 +209,11 @@ export class AdminServer {
       this.#publication = await this.#deps.ingress.publish(
         this.#publishRequest,
       );
+    const m = this.#messages();
     const role = webRole(request, this.#publication, allowLocalWithoutAccess);
     if (!role) {
       if (api) apiError(response, 403, 'forbidden');
-      else respond(response, 403, 'Access denied.');
+      else respond(response, 403, m.forbidden);
       return;
     }
     if (this.#stopping || response.destroyed) {
@@ -208,7 +223,7 @@ export class AdminServer {
     if (request.method !== 'GET') {
       response.setHeader('Allow', 'GET');
       if (api) apiError(response, 405, 'method');
-      else respond(response, 405, 'Only GET is supported.');
+      else respond(response, 405, m.method);
       return;
     }
     // Inspect the path before URL normalizes dot segments and backslashes.
@@ -216,7 +231,7 @@ export class AdminServer {
       /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)|%(?:2f|5c)|\\/i.test(path) &&
       !/^\/(?:chat|trace|task)\//.test(path)
     ) {
-      respond(response, 404, 'Not found.');
+      respond(response, 404, m.notFound);
       return;
     }
     const url = new URL(raw, 'http://127.0.0.1');
@@ -226,7 +241,7 @@ export class AdminServer {
       !/^\/(?:chat|trace|task)\//.test(path)
     ) {
       const asset = await this.#assets.get(path.slice(1));
-      if (!asset) return respond(response, 404, 'Not found.');
+      if (!asset) return respond(response, 404, m.notFound);
       return respond(response, 200, asset.body, asset.type, asset.cache);
     }
     const query = url.searchParams;
@@ -276,7 +291,7 @@ export class AdminServer {
             }
           });
         if (!adapterId || !chatId || (cursor !== null && before === undefined))
-          return respond(response, 400, 'Invalid chat or message cursor.');
+          return respond(response, 400, m.invalidChat);
         const { reader } = this.#deps;
         const data = reader.chat({ adapterId, chatId }, before);
         return data
@@ -286,16 +301,21 @@ export class AdminServer {
               chatHistory(source, path, data, reader.workspace()),
               html,
             )
-          : respond(response, 404, 'Chat not found.');
+          : respond(response, 404, m.chatNotFound);
       }
-      return respond(response, 200, addHistoryLink(source, path, before), html);
+      return respond(
+        response,
+        200,
+        addHistoryLink(source, path, m.viewHistory, before),
+        html,
+      );
     }
     return index
       ? respond(response, 200, index, html)
       : respond(
           response,
           503,
-          '<!doctype html><html lang="en"><title>Console unavailable</title><p>The admin UI is not built.</p></html>',
+          `<!doctype html><html lang="${this.#deps.reader.workspace().locale}"><title>${m.unavailableTitle}</title><p>${m.unavailable}</p></html>`,
           html,
         );
   }

@@ -1,5 +1,7 @@
 import type { AdminConversation, AdminWorkspace } from '@tsugimori/plugin-sdk';
 
+import { webMessages } from './messages.ts';
+
 function escapeHtml(text: string) {
   return text.replace(/[&<>"']/g, (character) => {
     switch (character) {
@@ -23,11 +25,16 @@ function historyLink(path: string, before?: number) {
   return escapeHtml(path + '?' + query + '#newest');
 }
 
-export function addHistoryLink(index: string, path: string, before?: number) {
+export function addHistoryLink(
+  index: string,
+  path: string,
+  label: string,
+  before?: number,
+) {
   return index.replace(
     '</body>',
     () =>
-      `<noscript><p class="wrap"><a href="${historyLink(path, before)}">View chat history · 查看聊天紀錄</a></p></noscript></body>`,
+      `<noscript><p class="wrap"><a href="${historyLink(path, before)}">${escapeHtml(label)}</a></p></noscript></body>`,
   );
 }
 
@@ -37,7 +44,7 @@ export function chatHistory(
   data: AdminConversation,
   { locale, timezone }: AdminWorkspace,
 ) {
-  const zh = locale === 'zh-TW';
+  const m = webMessages[locale];
   const title = escapeHtml(data.chat.title || data.chat.chatId);
   const stylesheet = (
     index.match(/<link\b[^>]*\brel="stylesheet"[^>]*>/g) ?? []
@@ -52,11 +59,7 @@ export function chatHistory(
     .map((message) => {
       const out = message.direction === 'outbound';
       const sender = out ? 'bot' : message.displayName || message.userId || '—';
-      const text = message.deleted
-        ? zh
-          ? '［訊息已刪除］'
-          : '[Deleted message]'
-        : message.text || (zh ? '［附件］' : '[Attachment]');
+      const text = message.deleted ? m.deleted : message.text || m.attachment;
       const stamp =
         message.recordedAt === null ? '' : time.format(message.recordedAt);
       return `<li id="m-${message.seq}" class="msg${out ? ' out' : ''}">
@@ -66,16 +69,14 @@ export function chatHistory(
     .join('');
   const older =
     data.older === undefined
-      ? zh
-        ? '已到最早的訊息'
-        : 'Beginning of the conversation'
-      : `<a class="btn" href="${historyLink(path, data.older)}">${zh ? '載入更早的訊息' : 'Load older messages'}</a>`;
+      ? m.oldest
+      : `<a class="btn" href="${historyLink(path, data.older)}">${m.older}</a>`;
   return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} · tsugimori</title>${stylesheet}</head>
 <body><div class="chat-shell"><header class="top"><div class="wrap"><a href="/">tsugimori</a></div></header>
 <main class="wrap"><section class="chat-column chat-history"><div class="chat-head">
-<h1 class="ellipsis">${title}</h1><a class="btn" href="${historyLink(path)}">${zh ? '↓ 最新' : '↓ Latest'}</a>
-</div><div class="timeline-scroll chat-pane" role="region" aria-label="${zh ? '訊息' : 'Messages'}" tabindex="0">
+<h1 class="ellipsis">${title}</h1><a class="btn" href="${historyLink(path)}">${m.newest}</a>
+</div><div class="timeline-scroll chat-pane" role="region" aria-label="${m.messages}" tabindex="0">
 <div class="timeline-content"><p class="paging meta">${older}</p>
 <ol class="timeline">${messages}</ol><span id="newest"></span></div></div></section></main></div></body></html>`;
 }

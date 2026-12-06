@@ -48,7 +48,7 @@ With either locale, agents are instructed to reply in the sender's language when
 Chat context includes attachment metadata and replied-to messages when the platform provides them. Album members are grouped with their message.
 
 - With `ffmpeg` on PATH, supported inbound images reach the model directly from memory, without a file in the workspace.
-- `attachment.get` downloads an attachment into the current chat workspace, given a message ID and attachment index from chat history. It works on platforms that provide attachment downloads, such as Telegram, LINE, and Teams. On LINE, the LINE content API serves attachments hosted by LINE.
+- `attachment.get` downloads attachments into the current chat workspace. It takes `items`, up to 20 per call, each with a message ID and attachment index from chat history, for example `{ "items": [{ "messageId": "...", "index": 0 }, { "messageId": "...", "index": 1 }] }`. Up to three downloads run at once, and results follow the order of `items`. An item that cannot be downloaded has an `error` instead of a `path`, and the call fails only when every item fails. The task trace in the admin console records the cause of each failed item as a `tool.item_failed` span. It works on platforms that provide attachment downloads, such as Telegram, LINE, and Teams. On LINE, the LINE content API serves attachments hosted by LINE.
 - Image downloads made with `attachment.get`, and every download in an incognito chat or thread, are removed when the task ends.
 - For LINE stickers and stickers from named Telegram sets, later turns use a cached English description when available. The agent can still load the original image with `attachment.get`.
 
@@ -56,13 +56,15 @@ Chat context includes attachment metadata and replied-to messages when the platf
 
 Agents send media to the current conversation with the tools its platform supports.
 
-| Tool         | Sources                                                              | Notes                                                                                                                                                                         |
-| ------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `send.image` | Chat workspace `path`, chat `attachment`, or a public HTTP(S) `url`. | Pass `images` with one source per item to send several together, up to the platform's group limit. Put a short explanation or question about the images in `caption`.         |
-| `send.file`  | Chat workspace `path` or chat `attachment`.                          | Sends a file or MP4 video. On LINE, only MP4 video.                                                                                                                           |
-| `send.audio` | Chat workspace `path`, chat `attachment`, or a public HTTPS `url`.   | Needs `ffmpeg` on PATH to decode and convert the audio. Telegram sends a voice message by default and an audio track with `music: true`. LINE sends an AAC/M4A audio message. |
+| Tool         | Sources                                                                                 | Notes                                                                                                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `send.image` | Chat workspace `path`, chat `attachment`, or a public HTTP(S) `url`.                    | Pass `images` with one source per item to send several together, up to the platform's group limit. Put a short explanation or question about the images in `caption`.                     |
+| `send.file`  | Per item in `items`: chat workspace `path` or chat `attachment`.                        | Sends files or MP4 videos. On LINE, only MP4 video.                                                                                                                                       |
+| `send.audio` | Per item in `items`: chat workspace `path`, chat `attachment`, or a public HTTPS `url`. | Needs `ffmpeg` on PATH to decode and convert the audio. Telegram sends a voice message by default and an audio track for an item with `music: true`. LINE sends an AAC/M4A audio message. |
 
 An attachment source has the form `{ "attachment": { "messageId": "...", "index": 0 } }`. With a sandbox backend, a path can also be an absolute path under the sandbox root. Media over the platform's size limit is rejected.
+
+`send.file` and `send.audio` take `items`, up to 10 per call, with one source per item, for example `{ "items": [{ "path": "report.pdf" }, { "attachment": { "messageId": "...", "index": 0 } }] }`. The gateway sends items in order and loads and converts the next item while the current one is sent, so at most two prepared items are held in memory. On platforms that queue media for the reply, such as LINE, the items go out in one reply batch; elsewhere each item is its own message. The result lists one entry per item: the message IDs, `queued: true`, or an `error`. When a send fails in a way that may still have reached the chat, the item's error says the delivery status is unknown, so the agent checks the chat instead of resending. The call fails only when every item fails, and the task trace records the cause of each failed item as a `tool.item_failed` span.
 
 To share a picture from the web, agents use `send.image` with its URL and leave Markdown images out of the text.
 

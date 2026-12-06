@@ -2348,7 +2348,12 @@ export class Tasks {
       ...(adapter.downloadAttachment
         ? [
             attachmentTool(
-              { store, workdir: (chat) => context.workdir(chat) },
+              {
+                redact: toolDetails.redactor(),
+                store,
+                trace,
+                workdir: (chat) => context.workdir(chat),
+              },
               adapter,
               work?.temporaryFiles,
               work?.quotedAttachments,

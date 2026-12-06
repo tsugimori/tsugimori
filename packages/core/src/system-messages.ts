@@ -151,6 +151,7 @@ const messages = {
       restorePublicationsFailed:
         'Could not re-ensure the previous ingress publications.',
       checked: (age: string) => `Checked ${age}`,
+      nextRetry: (date: string) => `Next retry at ${date}.`,
       use: `Use ${c('/ingress')} or ${c('/ingress check')}. Set up ingress with ${c('/setup add ingress')}.`,
       notConfigured: `Ingress is not configured. Use ${c('/setup add ingress')}.`,
       changed: `Ingress settings changed during setup. Run ${c('/setup add ingress')} again.`,
@@ -638,6 +639,7 @@ const messages = {
       restoreCredentialsFailed: '無法還原先前的入口憑證。',
       restorePublicationsFailed: '無法重新確認先前的入口端點已發布。',
       checked: (age: string) => `${age}檢查`,
+      nextRetry: (date: string) => `下次重試時間為 ${date}。`,
       use: `請使用 ${c('/ingress')} 或 ${c('/ingress check')}。設定入口請用 ${c('/setup add ingress')}。`,
       notConfigured: `尚未設定入口，請使用 ${c('/setup add ingress')}。`,
       changed: `設定期間 Webhook 設定已變更，請重新執行 ${c('/setup add ingress')}。`,

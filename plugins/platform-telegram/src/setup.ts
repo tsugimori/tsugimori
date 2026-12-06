@@ -62,6 +62,12 @@ export async function telegramChecks(ctx: CheckContext): Promise<CheckItem[]> {
           ...identity,
           status: 'ok',
           detail: 'Telegram accepted the bot token.',
+          localized: {
+            'zh-TW': {
+              title: 'Telegram 機器人權杖',
+              detail: 'Telegram 已接受機器人權杖。',
+            },
+          },
         },
       ];
     } catch (error) {

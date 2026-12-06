@@ -1012,9 +1012,11 @@ for (const scenario of compactionCases) {
           };
         },
       };
-      const report = (await codexChecks(ctx)).find(
-        ({ id }) => id === 'codex-compaction',
-      );
+      const reports = await codexChecks(ctx);
+      // Doctor and setup show ok items too, so each one needs zh-TW text.
+      for (const { id, localized } of reports)
+        assert.ok(localized?.['zh-TW']?.detail, id);
+      const report = reports.find(({ id }) => id === 'codex-compaction');
       assert.equal(report?.status, mode === 'unsupported' ? 'warn' : 'ok');
       assert.match(
         report?.detail ?? '',

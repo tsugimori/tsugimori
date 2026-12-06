@@ -14,6 +14,16 @@ import {
 
 const clients = new Map<string, Bitwarden>();
 const missingProvider = new WeakSet<Bitwarden>();
+const messages = {
+  en: {
+    invalid: 'Bitwarden credentials must be non-empty text.',
+    saved: 'Bitwarden credentials saved.',
+  },
+  'zh-TW': {
+    invalid: 'Bitwarden 憑證不得為空白。',
+    saved: '已儲存 Bitwarden 憑證。',
+  },
+};
 const setupQuestions = {
   client_id: {
     text: 'Enter the Bitwarden API client_id.',
@@ -50,10 +60,7 @@ const setupSteps: SetupStep[] = [
       localized: { 'zh-TW': 'Bitwarden 憑證' },
     },
     async run(ctx) {
-      const invalid =
-        ctx.locale === 'zh-TW'
-          ? 'Bitwarden 憑證不得為空白。'
-          : 'Bitwarden credentials must be non-empty text.';
+      const { invalid } = messages[ctx.locale ?? 'en'];
       for (const name of credentialNames) {
         const { text, localized } = setupQuestions[name];
         const answer = await ctx.prompt({
@@ -214,10 +221,7 @@ export default definePlugin({
     title: 'Finish Bitwarden setup',
     localized: { 'zh-TW': '完成 Bitwarden 設定' },
     asks: [],
-    run: ({ locale }) =>
-      locale === 'zh-TW'
-        ? '已儲存 Bitwarden 憑證。'
-        : 'Bitwarden credentials saved.',
+    run: ({ locale }) => messages[locale ?? 'en'].saved,
   },
   async createTools({
     hasService,

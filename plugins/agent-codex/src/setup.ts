@@ -228,7 +228,14 @@ export async function codexChecks(ctx: CheckContext): Promise<CheckItem[]> {
   );
   const compaction = compactionMessages[mode];
   return [
-    { ...cli, status: 'ok', detail: 'The Codex CLI is available.' },
+    {
+      ...cli,
+      status: 'ok',
+      detail: 'The Codex CLI is available.',
+      localized: {
+        'zh-TW': { title: cli.title, detail: 'Codex CLI 可以使用。' },
+      },
+    },
     {
       id: 'codex-login',
       title: 'Codex login',
@@ -242,6 +249,9 @@ export async function codexChecks(ctx: CheckContext): Promise<CheckItem[]> {
       localized: {
         'zh-TW': {
           title: 'Codex 登入',
+          detail: login
+            ? 'Codex 回報已登入。'
+            : '此代理的主目錄中沒有 Codex 登入。',
           hint: `請主人執行 /setup login ${ctx.entry.id}。`,
         },
       },

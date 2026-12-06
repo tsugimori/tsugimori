@@ -407,10 +407,13 @@ export function failureText(
     .filter((item) => item.status === 'fail')
     .map(({ target, title, detail, fix, localized }) => {
       const translation = locale === 'zh-TW' ? localized?.[locale] : undefined;
-      const hint =
-        translation?.hint ??
-        (locale && (fix?.hint || fix?.command?.join(' '))) ??
-        detail;
+      // A translated check never falls back to its English hint.
+      const hint = translation
+        ? (translation.hint ??
+          fix?.command?.join(' ') ??
+          translation.detail ??
+          detail)
+        : ((locale && (fix?.hint || fix?.command?.join(' '))) ?? detail);
       return `${target} · ${translation?.title ?? title}${separator}${hint}`.replace(
         /[\r\n\u2028\u2029]+/g,
         ' ',

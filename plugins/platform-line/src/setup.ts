@@ -131,6 +131,12 @@ export async function lineChecks(ctx: CheckContext): Promise<CheckItem[]> {
         ...identity,
         status: 'ok',
         detail: 'LINE accepted the channel access token.',
+        localized: {
+          'zh-TW': {
+            title: 'LINE 頻道存取權杖',
+            detail: 'LINE 已接受頻道存取權杖。',
+          },
+        },
       });
     } catch {
       items.push(lineIdentityFailure);

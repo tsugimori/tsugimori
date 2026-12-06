@@ -79,6 +79,12 @@ export async function handoffChecks(
             status: displayReady ? 'ok' : 'fail',
             detail: displayReady ? 'Xvfb is available.' : 'Xvfb is missing.',
             ...(!displayReady && { fix: install }),
+            localized: {
+              'zh-TW': {
+                title: 'Xvfb 執行檔',
+                detail: displayReady ? 'Xvfb 可以使用。' : '缺少 Xvfb。',
+              },
+            },
           } as const,
         ]
       : []),
@@ -91,6 +97,14 @@ export async function handoffChecks(
         ? 'Selkies is available.'
         : 'The Selkies virtual environment is missing its executable.',
       ...(!selkiesReady && { fix: install }),
+      localized: {
+        'zh-TW': {
+          title: 'Selkies 執行檔',
+          detail: selkiesReady
+            ? 'Selkies 可以使用。'
+            : 'Selkies 虛擬環境缺少執行檔。',
+        },
+      },
     },
     {
       id: 'control-port',
@@ -106,6 +120,17 @@ export async function handoffChecks(
           hint: 'Stop the service using the port or configure a different controlPort.',
         },
       }),
+      localized: {
+        'zh-TW': {
+          title: 'Selkies 控制連接埠',
+          detail: portReady
+            ? `控制連接埠 ${controlPort} 可供 gateway 使用。`
+            : `控制連接埠 ${controlPort} 已被占用。`,
+          ...(!portReady && {
+            hint: '請停止占用此連接埠的服務，或設定其他 controlPort。',
+          }),
+        },
+      },
     },
   ];
 }

@@ -10,6 +10,29 @@ import {
 import { microsoftAuth } from './auth.ts';
 import { credentialStore } from './credentials.ts';
 
+const messages = {
+  en: {
+    openCode: (url: string) => `Open ${url} and enter this code:`,
+    switchAccount: (identity: string, existing: string) =>
+      `Signed in as ${identity}. Switch Teams Personal from ${existing} to this account?`,
+    confirmAccount: (identity: string) =>
+      `Signed in as ${identity}. Confirm this Teams Personal account?`,
+    declined:
+      'Teams Personal account was declined. Run setup again to sign in.',
+    unreadable:
+      'The saved Teams Personal login could not be read. Sign in again.',
+  },
+  'zh-TW': {
+    openCode: (url: string) => `請開啟 ${url} 並輸入以下代碼：`,
+    switchAccount: (identity: string, existing: string) =>
+      `已登入 ${identity}。要將 Teams 個人版從 ${existing} 改為此帳號嗎？`,
+    confirmAccount: (identity: string) =>
+      `已登入 ${identity}。要確認此 Teams 個人版帳號嗎？`,
+    declined: '未確認 Teams 個人版帳號。請重新執行設定以登入。',
+    unreadable: '無法讀取已儲存的 Teams 個人版登入，請重新登入。',
+  },
+};
+
 export function loginCheck(id: string, signedIn = false): CheckItem {
   return {
     id: 'teams-personal-login',
@@ -50,11 +73,15 @@ export async function checks({ entry, workspace }: CheckContext) {
       ),
     ];
   } catch {
+    const check = loginCheck(entry.id);
+    const zh = check.localized?.['zh-TW'];
     return [
       {
-        ...loginCheck(entry.id),
-        detail:
-          'The saved Teams Personal login could not be read. Sign in again.',
+        ...check,
+        detail: messages.en.unreadable,
+        localized: zh && {
+          'zh-TW': { ...zh, detail: messages['zh-TW'].unreadable },
+        },
       },
     ];
   }
@@ -81,15 +108,9 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
     },
     async run(ctx) {
       const { delegated, entry, fetch, locale, signal, workspace } = ctx;
-      const zh = locale === 'zh-TW';
+      const m = messages[locale ?? 'en'];
       const signedIn = await microsoftAuth(fetch, Date.now, wait).signIn(
-        (url, code) =>
-          ctx.show(
-            zh
-              ? `請開啟 ${url.href} 並輸入以下代碼：`
-              : `Open ${url.href} and enter this code:`,
-            { code },
-          ),
+        (url, code) => ctx.show(m.openCode(url.href), { code }),
         signal,
       );
       const existing =
@@ -102,19 +123,11 @@ export function teamsPersonalLogin(wait?: Parameters<typeof microsoftAuth>[2]) {
           choices: yesNoChoices,
           text:
             existing && existing !== signedIn.account
-              ? zh
-                ? `已登入 ${identity}。要將 Teams 個人版從 ${setupCode(existing)} 改為此帳號嗎？`
-                : `Signed in as ${identity}. Switch Teams Personal from ${setupCode(existing)} to this account?`
-              : zh
-                ? `已登入 ${identity}。要確認此 Teams 個人版帳號嗎？`
-                : `Signed in as ${identity}. Confirm this Teams Personal account?`,
+              ? m.switchAccount(identity, setupCode(existing))
+              : m.confirmAccount(identity),
         });
         if (answer.trim().toLowerCase() !== 'yes')
-          throw new SetupError(
-            zh
-              ? '未確認 Teams 個人版帳號。請重新執行設定以登入。'
-              : 'Teams Personal account was declined. Run setup again to sign in.',
-          );
+          throw new SetupError(m.declined);
       }
       signal.throwIfAborted();
       const store = credentialStore(

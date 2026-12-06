@@ -399,7 +399,15 @@ async function checked(
 ): Promise<CheckItem> {
   try {
     await run();
-    return { id, title, status: 'ok', detail: title + ' verified.' };
+    return {
+      id,
+      title,
+      status: 'ok',
+      detail: `Cloudflare permission ${title} verified.`,
+      localized: {
+        'zh-TW': { title, detail: `已驗證 Cloudflare 的 ${title} 權限。` },
+      },
+    };
   } catch (error) {
     const reason = error instanceof IngressProviderError ? error : undefined;
     const zh = `無法驗證 Cloudflare 的 ${title} 權限。`;

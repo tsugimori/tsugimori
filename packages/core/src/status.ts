@@ -82,6 +82,7 @@ const messages = {
     failed: 'failed',
     due: (time: string) => `, next ${time}`,
     system: 'System',
+    webhookProbe: 'Ingress · webhook probe',
     richMessages: (enabled: boolean) =>
       `rich messages ${enabled ? 'on' : 'off'}`,
     componentSeparator: ', ',
@@ -161,6 +162,7 @@ const messages = {
     failed: '失敗',
     due: (time: string) => `，下次 ${time}`,
     system: '系統',
+    webhookProbe: '入口 · Webhook 探測',
     richMessages: (enabled: boolean) => `富文字訊息：${enabled ? '開' : '關'}`,
     componentSeparator: '、',
     disabled: '已停用',
@@ -538,7 +540,7 @@ export function statusCard(
   section('🖥', m.system);
   text += '\n';
   inlineField(
-    locale === 'zh-TW' ? '入口 · Webhook 探測' : 'Ingress · webhook probe',
+    m.webhookProbe,
     [
       locale === 'zh-TW'
         ? (probe.localized?.[locale]?.detail ?? probe.detail)
@@ -553,8 +555,15 @@ export function statusCard(
       if (state !== 'unconfigured')
         text +=
           '\n' + [name, state, url, reason].filter(Boolean).join(separator);
-    for (const { title, status, detail } of ingress.checks ?? [])
-      if (status === 'fail') text += '\n' + [title, detail].join(separator);
+    for (const { title, status, detail, localized } of ingress.checks ?? []) {
+      if (status !== 'fail') continue;
+      const translation = locale === 'zh-TW' ? localized?.[locale] : undefined;
+      text +=
+        '\n' +
+        [translation?.title ?? title, translation?.detail ?? detail].join(
+          separator,
+        );
+    }
   }
   const runningNames = components
     .filter(({ entry }) => entry.state === 'running')
@@ -577,7 +586,7 @@ export function statusCard(
     if (!target.startsWith('plugin/') || !startup || status !== 'fail')
       continue;
     const translation = locale === 'zh-TW' ? localized?.[locale] : undefined;
-    text += `\n${[target.slice('plugin/'.length), translation?.title ?? title, translation?.detail ?? detail, fix?.command?.join(' ') ?? translation?.hint ?? fix?.hint].filter(Boolean).join(separator)}`;
+    text += `\n${[target.slice('plugin/'.length), translation?.title ?? title, translation?.detail ?? detail, fix?.command?.join(' ') ?? (translation ? translation.hint : fix?.hint)].filter(Boolean).join(separator)}`;
   }
   for (const platform of runtime.config.platforms) {
     if (platform.kind === 'telegram')

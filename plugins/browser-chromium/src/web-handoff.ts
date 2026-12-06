@@ -4,6 +4,7 @@ import { ToolFailure } from '@tsugimori/plugin-sdk';
 
 import type { BrowseTask } from './web-browse.ts';
 
+import { browserMessages } from './messages.ts';
 import {
   CurrentBrowserTabUnavailable,
   webHandoffTimeoutMs,
@@ -63,10 +64,7 @@ export function webHandoffTool({
       const browser = persistent.browser();
       if (!persistent.sites().length || !browser?.hasTab(persistent.task))
         throw new CurrentBrowserTabUnavailable();
-      const prefix =
-        locale() === 'zh-TW'
-          ? '需要你接手瀏覽器：'
-          : 'I need you to take over the browser: ';
+      const prefix = browserMessages[locale()].handoff;
       const handoff: { publication?: Awaited<ReturnType<typeof begin>> } = {};
       return browser
         .handoff(persistent.task, signal, async (active) => {

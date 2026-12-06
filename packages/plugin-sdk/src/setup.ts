@@ -65,7 +65,7 @@ export interface CheckItem {
   detail: string;
   fix?: { command?: string[]; hint?: string; sudo?: boolean };
   id: string;
-  localized?: { 'zh-TW'?: { detail?: string; hint: string; title: string } };
+  localized?: { 'zh-TW'?: { detail?: string; hint?: string; title: string } };
   login?: 'signed-in' | 'required';
   /** A failure hides the plugin's tools and task services until a recheck passes. */
   startup?: true;

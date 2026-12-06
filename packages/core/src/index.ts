@@ -4325,7 +4325,7 @@ export class Gateway {
                     state,
                     reason,
                     retryAt !== undefined &&
-                      this.#webhooks.publications.retryMessage(retryAt),
+                      w.nextRetry(new Date(retryAt).toISOString()),
                   ]
                     .filter(Boolean)
                     .join(' · '),
@@ -4333,14 +4333,14 @@ export class Gateway {
               ...this.#webhooks
                 .overview()
                 .checks.filter(({ status }) => status === 'fail')
-                .map(({ title, detail, localized }) =>
-                  [
-                    title,
-                    locale === 'zh-TW'
-                      ? (localized?.[locale]?.detail ?? detail)
-                      : detail,
-                  ].join(' · '),
-                ),
+                .map(({ title, detail, localized }) => {
+                  const translation =
+                    locale === 'zh-TW' ? localized?.[locale] : undefined;
+                  return [
+                    translation?.title ?? title,
+                    translation?.detail ?? detail,
+                  ].join(' · ');
+                }),
               webhookStatusLine(this.#webhooks.status(), locale),
             ].join('\n'),
             [{ value: 'check', label: w.check }],

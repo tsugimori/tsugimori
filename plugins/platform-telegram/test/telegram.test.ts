@@ -1,4 +1,8 @@
-import type { AdapterCursor, InboundEvent } from '@tsugimori/plugin-sdk';
+import type {
+  AdapterCursor,
+  InboundEvent,
+  PlatformInstanceConfig,
+} from '@tsugimori/plugin-sdk';
 
 import { SendFailure } from '@tsugimori/plugin-sdk';
 import { checkAdapterContract } from '@tsugimori/plugin-sdk/contract-test';
@@ -7,6 +11,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { splitText, TelegramAdapter } from '../src/index.ts';
+import { telegramChecks } from '../src/setup.ts';
 
 function ok(result: unknown) {
   return Response.json({ ok: true, result });
@@ -2022,3 +2027,35 @@ test(
     });
   },
 );
+
+test('the accepted bot token check carries zh-TW text', async () => {
+  const checks = await telegramChecks({
+    arch: process.arch,
+    platform: process.platform,
+    runtimeDir: '/tmp/runtime/platform-telegram',
+    workspace: '/tmp/work',
+    entry: {
+      id: 'tg',
+      kind: 'telegram',
+      tokenEnv: 'TELEGRAM_TOKEN',
+    } as PlatformInstanceConfig,
+    credential: (key) => (key === 'TELEGRAM_TOKEN' ? '1:fake' : undefined),
+    fetch: async () => ok(me),
+    runCommand: () => assert.fail('No command expected'),
+  });
+  assert.deepEqual(checks, [
+    {
+      id: 'telegram-token',
+      title: 'Telegram bot token',
+      capabilities: ['platform'],
+      status: 'ok',
+      detail: 'Telegram accepted the bot token.',
+      localized: {
+        'zh-TW': {
+          title: 'Telegram 機器人權杖',
+          detail: 'Telegram 已接受機器人權杖。',
+        },
+      },
+    },
+  ]);
+});

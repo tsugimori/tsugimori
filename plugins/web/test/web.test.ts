@@ -25,7 +25,7 @@ const tool = {
   status: 'error' as const,
 };
 
-async function fixture() {
+async function fixture(overrides: Partial<AdminReader> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-web-'));
   const listeners = new Set<(event: AdminEvent) => void>();
   const demo = createFixtureReader().reader;
@@ -145,6 +145,7 @@ async function fixture() {
         listeners.delete(listener);
       };
     },
+    ...overrides,
   };
   const server = new AdminServer(
     {
@@ -322,12 +323,27 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
   assert.equal((await fetch(f.url, { headers, method: 'POST' })).status, 405);
 });
 
+test('error pages still render when the workspace locale cannot be read', async (t) => {
+  const f = await fixture({
+    workspace: () => {
+      throw new Error('config unavailable');
+    },
+  });
+  t.after(f.stop);
+  const page = await fetch(f.url + '/', { headers });
+  assert.equal(page.status, 500);
+  assert.match(await page.text(), /An internal server error occurred\./);
+});
+
 test('offers the APIs before the UI is built and redirects bookmarked routes', async (t) => {
   const f = await fixture();
   t.after(f.stop);
   const index = await fetch(f.url + '/', { headers });
   assert.equal(index.status, 503);
-  assert.match(await index.text(), /UI is not built/);
+  assert.match(
+    await index.text(),
+    /<html lang="zh-TW"><title>無法使用管理介面<\/title><p>管理介面尚未建置。/,
+  );
   const conversation = await fetch(
     f.url + '/api/chat?adapter=telegram%3Amain&id=room',
     { headers },

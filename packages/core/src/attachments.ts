@@ -2,9 +2,11 @@ import type {
   ContextBlock,
   InboundAttachment,
   PlatformAdapter,
+  ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
 import type { MessageRecord, Store } from '@tsugimori/storage';
+import type { Tracer } from '@tsugimori/trace';
 
 import { albumAttachments } from '@tsugimori/context';
 import {
@@ -13,6 +15,32 @@ import {
   writeDownloadFile,
 } from '@tsugimori/egress/download-file';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
+
+import {
+  itemFailureTrace,
+  itemResults,
+  mapLimit,
+  maxBatchItems,
+  runItem,
+} from './batch-items.ts';
+
+/** Downloads per `attachment.get` call that run at once, to bound memory and platform requests. */
+const parallelDownloads = 3;
+
+export interface AttachmentReference {
+  index: number;
+  messageId: string;
+}
+
+export const attachmentReferenceSchema = {
+  type: 'object',
+  properties: {
+    messageId: { type: 'string', minLength: 1, maxLength: 512 },
+    index: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  },
+  required: ['messageId', 'index'],
+  additionalProperties: false,
+};
 
 export function visual(
   attachment: Pick<
@@ -62,10 +90,14 @@ export function rememberQuotedAttachments(
 
 export function attachmentTool(
   {
+    redact,
     store,
+    trace,
     workdir,
   }: {
+    redact(text: string): string;
     store: Store;
+    trace: Pick<Tracer, 'record'>;
     workdir(chat: Pick<MessageRecord, 'adapterId' | 'chatId'>): Promise<string>;
   },
   adapter: PlatformAdapter,
@@ -73,77 +105,99 @@ export function attachmentTool(
   quotedSources?: QuotedAttachmentSources,
   incognitoThreadId?: number,
 ): ToolDefinition {
+  const download = async (
+    { messageId, index }: AttachmentReference,
+    { chat, signal }: Pick<ToolContext, 'chat' | 'signal'>,
+  ) => {
+    const attachment = findAttachments(
+      store,
+      chat,
+      messageId,
+      '',
+      quotedSources,
+      incognitoThreadId,
+    ).find((item) => item.attachment.index === index)?.attachment;
+    if (!attachment)
+      throw new ToolFailure('Attachment not found in this conversation');
+    if (
+      !adapter.downloadAttachment ||
+      (!attachment.fileId && !hasLineStickerId(adapter.kind, attachment))
+    )
+      throw new ToolFailure(
+        'The platform does not provide a download for this attachment',
+      );
+    const { bytes, mime } = await adapter.downloadAttachment(
+      attachment,
+      signal,
+    );
+    signal.throwIfAborted();
+    const contentType = mime ?? attachment.mime ?? 'application/octet-stream';
+    const ephemeral =
+      incognitoThreadId !== undefined ||
+      store.getChat(chat)?.incognitoId != null ||
+      visual({ ...attachment, mime: contentType }) ||
+      contentType.startsWith('image/');
+    if (ephemeral && !temporaryFiles)
+      throw new ToolFailure('Temporary downloads require an active chat task');
+    const suffix =
+      safeExtension(attachment.name ?? '') ||
+      mediaExtensions.get(contentType) ||
+      '';
+    const path = await writeDownloadFile(
+      await workdir(chat),
+      'attachment-',
+      suffix,
+      bytes,
+      signal,
+      ephemeral ? temporaryFiles : undefined,
+    );
+    return { path, mime: contentType, size: bytes.byteLength };
+  };
   return {
     name: 'attachment.get',
     readOnly: true,
-    description:
-      'Download an attachment from this conversation into the chat workspace. Use a message ID and attachment index from chat history. Image files are available until the task ends.',
+    description: `Download attachments from this conversation into the chat workspace. Pass items with a message ID and attachment index from chat history, up to ${maxBatchItems} per call. Results follow the order of items. An item that cannot be downloaded has an error instead of a path, and the call fails only when every item fails. Image files are available until the task ends.`,
     schema: {
       type: 'object',
       properties: {
-        messageId: { type: 'string', minLength: 1 },
-        index: {
-          type: 'integer',
-          minimum: 0,
-          maximum: Number.MAX_SAFE_INTEGER,
+        items: {
+          type: 'array',
+          items: attachmentReferenceSchema,
+          minItems: 1,
+          maxItems: maxBatchItems,
         },
       },
-      required: ['messageId', 'index'],
+      required: ['items'],
       additionalProperties: false,
     },
-    async run(args, { chat, signal }) {
-      const { messageId, index } = args as { index: number; messageId: string };
-      chat = store.resolveChat(chat);
-      const items = findAttachments(
-        store,
-        chat,
-        messageId,
-        '',
-        quotedSources,
-        incognitoThreadId,
+    async run(args, { chat, signal, taskId }) {
+      const { items } = args as { items: AttachmentReference[] };
+      const context = { chat: store.resolveChat(chat), signal };
+      const results = await mapLimit(items, parallelDownloads, (item) =>
+        runItem(signal, 'Attachment download failed', async () => ({
+          ...item,
+          ...(await download(item, context)),
+        })),
       );
-      const attachment = items.find(
-        (item) => item.attachment.index === index,
-      )?.attachment;
-      if (!attachment)
-        throw new ToolFailure('Attachment not found in this conversation');
-      if (
-        !adapter.downloadAttachment ||
-        (!attachment.fileId && !hasLineStickerId(adapter.kind, attachment))
-      )
-        throw new ToolFailure(
-          'The platform does not provide a download for this attachment',
-        );
-      const { bytes, mime } = await adapter.downloadAttachment(
-        attachment,
-        signal,
-      );
-      signal.throwIfAborted();
-      const contentType = mime ?? attachment.mime ?? 'application/octet-stream';
-      const ephemeral =
-        incognitoThreadId !== undefined ||
-        store.getChat(chat)?.incognitoId != null ||
-        visual({ ...attachment, mime: contentType }) ||
-        contentType.startsWith('image/');
-      if (ephemeral && !temporaryFiles)
-        throw new ToolFailure(
-          'Temporary downloads require an active chat task',
-        );
-      const suffix =
-        safeExtension(attachment.name ?? '') ||
-        mediaExtensions.get(contentType) ||
-        '';
-      const path = await writeDownloadFile(
-        await workdir(chat),
-        'attachment-',
-        suffix,
-        bytes,
-        signal,
-        ephemeral ? temporaryFiles : undefined,
-      );
-      return { path, mime: contentType, size: bytes.byteLength };
+      return {
+        items: itemResults(
+          results,
+          (index) => attachmentLabel(items[index]!),
+          itemFailureTrace(trace, redact, {
+            ...context.chat,
+            taskId,
+            tool: 'attachment.get',
+          }),
+        ).map((result, index) =>
+          'error' in result ? { ...items[index]!, ...result } : result,
+        ),
+      };
     },
   };
+}
+
+export function attachmentLabel({ messageId, index }: AttachmentReference) {
+  return `Attachment ${index} of message ${messageId}`;
 }
 
 export function findAttachments(

@@ -65,6 +65,21 @@ const emptyAllow = [
   '端點的允許清單是空的。',
 ] as const;
 
+const checkMessages = {
+  en: {
+    configured: 'Configured.',
+    provider: 'Ingress provider',
+    providerFailed: 'Ingress provider checks failed.',
+    nextRetry: (date: string) => `Next retry at ${date}.`,
+  },
+  'zh-TW': {
+    configured: '已設定。',
+    provider: '入口服務',
+    providerFailed: '入口服務檢查失敗。',
+    nextRetry: (date: string) => `下次重試時間為 ${date}。`,
+  },
+};
+
 export class Publications implements Ingress {
   readonly #entries = new Map<string, Entry>();
   readonly #statuses = new Map<string, PublicationStatus>();
@@ -645,25 +660,25 @@ export class Publications implements Ingress {
   }
 
   checks(): readonly CheckItem[] {
-    return this.status().map(({ name, state, reason, retryAt, url }) => ({
-      id: 'ingress-' + name,
-      title: name,
-      status:
-        state === 'failed' ? 'fail' : state === 'published' ? 'ok' : 'info',
-      detail: [
-        reason ?? url ?? 'Configured.',
-        retryAt && this.retryMessage(retryAt),
-      ]
-        .filter(Boolean)
-        .join(' '),
-    }));
-  }
-
-  retryMessage(retryAt: number) {
-    const date = new Date(retryAt).toISOString();
-    return this.#locale === 'zh-TW'
-      ? `下次重試時間為 ${date}。`
-      : `Next retry at ${date}.`;
+    // Reasons are already written in the workspace locale where they arise.
+    return this.status().map(({ name, state, reason, retryAt, url }) => {
+      const detail = (locale: Config['locale']) =>
+        [
+          reason ?? url ?? checkMessages[locale].configured,
+          retryAt &&
+            checkMessages[locale].nextRetry(new Date(retryAt).toISOString()),
+        ]
+          .filter(Boolean)
+          .join(' ');
+      return {
+        id: 'ingress-' + name,
+        title: name,
+        status:
+          state === 'failed' ? 'fail' : state === 'published' ? 'ok' : 'info',
+        detail: detail('en'),
+        localized: { 'zh-TW': { title: name, detail: detail('zh-TW') } },
+      };
+    });
   }
 
   async providerChecks(): Promise<readonly CheckItem[]> {
@@ -673,15 +688,24 @@ export class Publications implements Ingress {
     try {
       return await provider.checks(context);
     } catch (error) {
+      const detail = (locale: Config['locale']) =>
+        error instanceof IngressProviderError
+          ? locale === 'en'
+            ? error.message
+            : (error.zh ?? error.message)
+          : checkMessages[locale].providerFailed;
       return [
         {
           id: 'ingress-provider',
-          title: 'Ingress provider',
+          title: checkMessages.en.provider,
           status: 'fail',
-          detail:
-            error instanceof IngressProviderError
-              ? this.#message(error)
-              : 'Ingress provider checks failed.',
+          detail: detail('en'),
+          localized: {
+            'zh-TW': {
+              title: checkMessages['zh-TW'].provider,
+              detail: detail('zh-TW'),
+            },
+          },
         },
       ];
     }
