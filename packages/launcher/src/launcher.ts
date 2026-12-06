@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 
 import type {
+  CheckResult,
   UpdateHealthFailure,
   UpdateProposal,
   UpdateReport,
@@ -68,6 +69,7 @@ export class Launcher {
   readonly #exit = Promise.withResolvers<number>();
   #gateway!: Gateway;
   #slot!: Slot;
+  #latest: string | undefined;
   #sha!: string;
   #recovering = true;
   #job?: Promise<void>;
@@ -120,10 +122,7 @@ export class Launcher {
             this.#scheduleChecks(checkMinutes);
             return this.#bootCheck();
           },
-          check: ({ requesterTask }) => {
-            this.#check(requesterTask);
-            return { status: 'checking' };
-          },
+          check: async ({ requesterTask }) => this.#check(requesterTask),
           scheduleChecks: ({ checkMinutes }) =>
             this.#scheduleChecks(checkMinutes),
         },
@@ -378,33 +377,41 @@ export class Launcher {
     return response.promise;
   }
 
-  #check(requesterTask?: string) {
-    if (this.#options.signal.aborted) return;
+  /** Starts a check and resolves with the latest revision once it is known. */
+  #check(requesterTask?: string): Promise<CheckResult> {
+    if (this.#options.signal.aborted)
+      return Promise.resolve({ status: 'busy', latest: this.#latest });
     if (this.#recovering || this.#job) {
       if (requesterTask)
         void this.#report({ kind: 'check_in_progress' }, requesterTask);
       else this.#checkQueued = true;
-      return;
+      return Promise.resolve({ status: 'busy', latest: this.#latest });
     }
+    const result = Promise.withResolvers<CheckResult>();
     this.#run(async () => {
       try {
-        const update = await this.#findUpdate(requesterTask);
+        const update = await this.#findUpdate(requesterTask, (latest) =>
+          result.resolve({ status: 'checked', latest }),
+        );
         if (update) await this.#propose(update, { requesterTask });
       } catch (error) {
-        await this.#report(
-          { kind: 'check_failed', detail: errorMessage(error) },
-          requesterTask,
-        );
+        const detail = errorMessage(error);
+        result.resolve({ status: 'failed', detail, latest: this.#latest });
+        await this.#report({ kind: 'check_failed', detail }, requesterTask);
         throw error;
       }
     });
+    return result.promise;
   }
 
   async #findUpdate(
     requesterTask?: string,
+    found?: (latest: string) => void,
   ): Promise<UpdateProposal | undefined> {
     const from = this.#sha;
     const to = await this.#releases.latest();
+    this.#latest = to;
+    found?.(to);
     if (from === to) {
       this.#log('update.check', { from, to, result: 'up to date' });
       await this.#report({ kind: 'up_to_date', sha: from }, requesterTask);

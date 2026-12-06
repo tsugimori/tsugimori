@@ -172,7 +172,9 @@ export function systemCommandItem(
     case 'sticker':
       return name;
     case 'update':
-      return /^auto(?:\s|$)/u.test(args) ? 'update.auto' : 'update';
+      return /^(?:auto|interval)(?:\s|$)/u.test(args)
+        ? 'update.auto'
+        : 'update';
   }
 }
 

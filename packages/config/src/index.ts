@@ -26,6 +26,7 @@ const schema: Record<string, unknown> = JSON.parse(
 export const configFilename = 'tsugimori.json';
 export const defaultRecordsMaxBytes = 2 * 1024 ** 3;
 export const defaultUpdateCheckMinutes = 60;
+export const minUpdateCheckMinutes = 5;
 export const sandboxNetworkModes = [
   'strict',
   'allowlist',

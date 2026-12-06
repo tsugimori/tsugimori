@@ -420,6 +420,13 @@ test('an on-request check reports a fetch error as raw detail', async (t) => {
     kind: 'check_failed',
     detail: 'expected fetch error',
   });
+  const response = await f.until((events) =>
+    events.find(({ id }) => id === 'check'),
+  );
+  assert.deepEqual(response.body, {
+    status: 'failed',
+    detail: 'expected fetch error',
+  });
   assert.equal(await launcher.stop(), 0);
 });
 
@@ -602,6 +609,10 @@ test(
       kind: 'previously_failed',
       sha: to,
     });
+    const response = await f.until((events) =>
+      events.find(({ id }) => id === 'check'),
+    );
+    assert.deepEqual(response.body, { status: 'checked', latest: to });
     assert.ok(!(await f.events()).some(({ event }) => event === 'propose'));
     assert.equal(await launcher.stop(), 0);
   },

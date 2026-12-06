@@ -2,6 +2,7 @@ import type { Config, WorkspaceConfig } from '@tsugimori/config';
 import type { SummaryProvider } from '@tsugimori/context';
 import type {
   ApprovalState,
+  CheckResult,
   DrainResult,
   GatewayConnection,
   UpdateApproval,
@@ -44,6 +45,7 @@ import {
   defaultRecordsMaxBytes,
   defaultUpdateCheckMinutes,
   loadConfig,
+  minUpdateCheckMinutes,
   updateSettings,
   watch,
 } from '@tsugimori/config';
@@ -4041,20 +4043,34 @@ export class Gateway {
     const allowlisted = this.#auth.isAllowlisted(chat);
     if (name === 'update') {
       if (!isCurrentAuthorized()) return send(m.update.ownerRequired);
-      const setting = /^auto\s+(on|off)$/.exec(args)?.[1];
-      if (args && !setting) return send(m.update.usage);
-      if (setting) store.setAutoUpdate(setting === 'on');
-      await send(
-        m.update.settings(
-          store.autoUpdateEnabled(),
-          this.#updateCheckMinutes(),
-        ),
+      const auto = /^auto\s+(on|off)$/.exec(args)?.[1];
+      const interval = /^interval\s+(\d+)$/.exec(args)?.[1];
+      if (args && !auto && !interval) return send(m.update.usage);
+      if (auto) store.setAutoUpdate(auto === 'on');
+      if (interval) {
+        const checkMinutes = Number(interval);
+        if (checkMinutes < minUpdateCheckMinutes)
+          return send(m.update.intervalMinimum(minUpdateCheckMinutes));
+        await updateSettings(this.#deps.workspace, this.#registry, (config) => {
+          config.update = { ...config.update, checkMinutes };
+        });
+        await this.#reload();
+      }
+      const settings = m.update.settings(
+        store.autoUpdateEnabled(),
+        this.#updateCheckMinutes(),
       );
-      if (!args)
-        await this.#deps.updates?.connection
-          .request('check', {})
-          .catch(() => {});
-      return;
+      const connection = this.#deps.updates?.connection;
+      if (args || !connection) return send(settings);
+      const result = await connection
+        .request('check', {}, AbortSignal.timeout(120_000))
+        .catch((error: unknown): CheckResult => ({
+          status: 'failed',
+          detail: error instanceof Error ? error.message : String(error),
+        }));
+      return send(
+        `${m.update.check(connection.hello.sha.slice(0, 7), result)}\n${settings}`,
+      );
     }
     const packageArgs =
       name === 'sandbox' &&

@@ -48,6 +48,7 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
   const gateways: Gateway[] = [];
   const logs: Parameters<Logger>[0][] = [];
   const sent: { adapterId: string; chatId: string; text: string }[] = [];
+  const scheduled: number[] = [];
   const delivered = Promise.withResolvers<void>();
   let ipc: ReturnType<typeof connectToGateway> | undefined;
   let bootApproved: Awaited<ReturnType<typeof proposeAtBoot>> | undefined;
@@ -90,6 +91,7 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
     }
   });
   return {
+    scheduled,
     async configure({
       checkMinutes,
       locale = 'en',
@@ -203,8 +205,10 @@ async function fixture(t: TestContext, sha?: string, inlineButtons = false) {
               });
               return { update };
             },
-            check: () => ({ status: 'checking' }),
-            scheduleChecks: () => {},
+            check: () => ({ status: 'checked', latest: 'c'.repeat(40) }),
+            scheduleChecks: ({ checkMinutes }) => {
+              scheduled.push(checkMinutes);
+            },
           },
           () => {},
         );
@@ -498,7 +502,7 @@ test('reuses pending and denied proposals across checks and expires older cards'
   assert.equal(f.sent.length, 2);
 });
 
-test('only the owner can change auto updates and status shows the stored setting and interval', async (t) => {
+test('only the owner can change update settings and /update shows the running and latest revisions', async (t) => {
   const f = await fixture(t, 'a'.repeat(40));
   f.record(telegram, owner);
   await f.configure({ checkMinutes: 5, startup: false, locale: 'zh-TW' });
@@ -514,7 +518,10 @@ test('only the owner can change auto updates and status shows the stored setting
       userId,
     });
   await command('1', '/update');
-  assert.equal(f.sent.at(-1)?.text, '自動更新已關閉。每 5 分鐘檢查一次更新。');
+  assert.equal(
+    f.sent.at(-1)?.text,
+    '目前版本 aaaaaaa，最新版本 ccccccc。\n自動更新已關閉。每 5 分鐘檢查一次更新。',
+  );
   await command('2', '/update auto on', '55');
   assert.equal(
     f.sent.at(-1)?.text,
@@ -523,12 +530,20 @@ test('only the owner can change auto updates and status shows the stored setting
   assert.equal(f.store.autoUpdateEnabled(), false);
   await command('3', '/update auto on');
   assert.equal(f.sent.at(-1)?.text, '自動更新已開啟。每 5 分鐘檢查一次更新。');
+  await command('4', '/update interval 4');
+  assert.equal(f.sent.at(-1)?.text, '檢查間隔至少要 5 分鐘。');
+  await command('5', '/update interval 30', '55');
+  assert.equal(
+    f.sent.at(-1)?.text,
+    '只有擁有者或具備對應更新授權的代理操作者可以管理更新。',
+  );
+  await command('6', '/update interval 30');
+  assert.equal(f.sent.at(-1)?.text, '自動更新已開啟。每 30 分鐘檢查一次更新。');
+  assert.deepEqual(f.scheduled, [30]);
   await gateway.stop();
   await f.start();
-  await command('4', '/update');
-  assert.equal(f.sent.at(-1)?.text, '自動更新已開啟。每 5 分鐘檢查一次更新。');
-  await command('5', '/update auto off');
-  assert.equal(f.sent.at(-1)?.text, '自動更新已關閉。每 5 分鐘檢查一次更新。');
+  await command('7', '/update auto off');
+  assert.equal(f.sent.at(-1)?.text, '自動更新已關閉。每 30 分鐘檢查一次更新。');
 });
 
 test('the system supersedes a pending card and keeps its approval valid after auto updates are disabled', async (t) => {

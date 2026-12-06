@@ -1,5 +1,6 @@
 import type { Config, SandboxNetworkMode } from '@tsugimori/config';
 import type {
+  CheckResult,
   UpdateHealthFailure,
   UpdateProposal,
   UpdateReport,
@@ -27,7 +28,19 @@ const messages = {
       title: 'Framework update available',
       ownerRequired:
         'Only the owner or an operator with the matching update grant can manage updates.',
-      usage: `Use ${c('/update')}, ${c('/update auto on')}, or ${c('/update auto off')}.`,
+      usage: `Use ${c('/update')} to check now, ${c('/update auto on|off')} to switch automatic updates, or ${c('/update interval <minutes>')} to set how often checks run.`,
+      intervalMinimum: (minutes: number) =>
+        `The check interval must be at least ${minutes} minutes.`,
+      check: (current: string, result: CheckResult) => {
+        const latest = result.latest?.slice(0, 7);
+        if (result.status === 'failed')
+          return `Current version ${current}. The latest version could not be checked: ${result.detail}`;
+        if (latest === current) return `Already up to date (${current}).`;
+        const line = `Current version ${current}, latest version ${latest ?? 'unknown'}.`;
+        return result.status === 'busy'
+          ? `${line} An update check or deployment is already running.`
+          : line;
+      },
       settings: (enabled: boolean, minutes: number) =>
         `Automatic updates are ${enabled ? 'on' : 'off'}. Checks run every ${minutes} minutes.`,
       versions: (from: string, to: string, count: number) =>
@@ -480,7 +493,18 @@ const messages = {
     update: {
       title: '有框架更新可用，要部署嗎？',
       ownerRequired: '只有擁有者或具備對應更新授權的代理操作者可以管理更新。',
-      usage: `請使用 ${c('/update')}、${c('/update auto on')} 或 ${c('/update auto off')}。`,
+      usage: `${c('/update')} 立即檢查更新，${c('/update auto on|off')} 開關自動更新，${c('/update interval <分鐘>')} 設定檢查間隔。`,
+      intervalMinimum: (minutes: number) => `檢查間隔至少要 ${minutes} 分鐘。`,
+      check: (current: string, result: CheckResult) => {
+        const latest = result.latest?.slice(0, 7);
+        if (result.status === 'failed')
+          return `目前版本 ${current}，查詢最新版本失敗：${result.detail}`;
+        if (latest === current) return `已是最新版本（${current}）。`;
+        const line = `目前版本 ${current}，最新版本 ${latest ?? '未知'}。`;
+        return result.status === 'busy'
+          ? `${line}目前已有更新檢查或部署在進行中。`
+          : line;
+      },
       settings: (enabled: boolean, minutes: number) =>
         `自動更新已${enabled ? '開啟' : '關閉'}。每 ${minutes} 分鐘檢查一次更新。`,
       versions: (from: string, to: string, count: number) =>

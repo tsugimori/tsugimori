@@ -77,9 +77,15 @@ export type GatewayRequests = {
   status: [undefined, UpdateStatus];
 };
 
+/** The latest revision is the last one fetched when a check is already running or fails. */
+export type CheckResult =
+  | { latest: string; status: 'checked' }
+  | { latest?: string; status: 'busy' }
+  | { detail: string; latest?: string; status: 'failed' };
+
 type LauncherRequests = {
   bootCheck: [{ checkMinutes: number }, { update?: UpdateProposal }];
-  check: [{ requesterTask?: string }, { status: 'checking' }];
+  check: [{ requesterTask?: string }, CheckResult];
   scheduleChecks: [{ checkMinutes: number }, void];
 };
 
