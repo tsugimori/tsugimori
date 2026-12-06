@@ -518,6 +518,12 @@ export class PersistentBrowser {
     owner.throwIfAborted();
   }
 
+  /** Return and clear the frames removed from the task's tab since the last call. */
+  takeRemovedFrames(task: AbortSignal) {
+    const egress = this.#tasks.get(task)?.browserTab.egress;
+    return egress?.removedFrames?.splice(0) ?? [];
+  }
+
   trackSecret(task: AbortSignal, value: string, site: string, totp: boolean) {
     const tab = this.#tasks.get(task);
     if (value && tab) {

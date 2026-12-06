@@ -1483,7 +1483,9 @@ export interface TaskToolContext extends PluginRuntimeContext, ServiceContext {
     level: 'info' | 'warn';
     match?: string;
     profile?: string;
+    reason?: string;
     route?: string;
+    target?: string;
     userId?: string;
   }): void;
   notifyOwner(text: string, category?: string): Promise<void>;

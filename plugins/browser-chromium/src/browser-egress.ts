@@ -1,4 +1,4 @@
-import type { BrowserSite } from '@tsugimori/plugin-sdk';
+import type { BrowserSite, ToolDefinition } from '@tsugimori/plugin-sdk';
 import type { BrowserEgressAudit } from '@tsugimori/plugin-sdk';
 import type {
   BrowserContext,
@@ -11,7 +11,11 @@ import type {
 } from 'playwright-core';
 
 import { siteFor } from '@tsugimori/egress';
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  splitToolResult,
+  ToolFailure,
+  toolResultWithImages,
+} from '@tsugimori/plugin-sdk';
 
 import {
   parseBrowserSocketUrl,
@@ -23,6 +27,12 @@ export interface BrowserEgressTask {
   audit(
     row: BrowserEgressAudit,
   ): ((update: Partial<BrowserEgressAudit>) => void) | undefined;
+  /** Record an embedded frame whose traffic could not be checked. */
+  frameUnchecked?(
+    outcome: UncheckedFrameOutcome,
+    target: string,
+    reason: string,
+  ): void;
   notify(host: string, site: string): void;
 }
 
@@ -35,10 +45,90 @@ interface BrowserSecret {
   variants: string[];
 }
 
+/**
+ * What happened to a frame whose traffic could not be checked: its element was
+ * removed, it was navigated to about:blank, its tab was closed, or it had
+ * already detached on its own.
+ */
+export type UncheckedFrameOutcome =
+  'removed' | 'blanked' | 'tab_closed' | 'detached';
+
 export interface BrowserEgressTab {
   audit?: BrowserEgressTask;
+  /** Redacted origins of removed frames that the next tool result reports. */
+  removedFrames?: string[];
   secrets: BrowserSecret[];
   sites(): readonly BrowserSite[];
+}
+
+// Playwright's only signal that a frame shares its parent's renderer, and so
+// its requests already pause in the page's Fetch session.
+const inProcessFrameError =
+  "This frame does not have a separate CDP session, it is a part of the parent frame's session";
+
+export function isInProcessFrame(error: unknown) {
+  return error instanceof Error && error.message.includes(inProcessFrameError);
+}
+
+function frameOrigin(address: string) {
+  const url = URL.parse(address);
+  if (!url) return 'unknown';
+  return url.origin === 'null' ? url.protocol : url.origin;
+}
+
+function frameTarget(address: string) {
+  const url = URL.parse(address);
+  if (!url) return 'unknown';
+  return url.protocol === 'https:' || url.protocol === 'http:'
+    ? url.host + url.pathname
+    : url.protocol;
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function removedFrameNote(locale: 'en' | 'zh-TW', origin: string) {
+  return locale === 'zh-TW'
+    ? `已移除一個內嵌框架，因為無法檢查它的網路流量：${origin}`
+    : `An embedded frame was removed because its network traffic could not be checked: ${origin}`;
+}
+
+/** Add notes about removed frames to the next result of a browser tool. */
+export function withRemovedFrameNotes(
+  tool: ToolDefinition,
+  takeRemovedFrames: () => readonly string[] | undefined,
+  locale: () => 'en' | 'zh-TW',
+): ToolDefinition {
+  return {
+    ...tool,
+    async run(args, ctx) {
+      const notes = () =>
+        [...new Set(takeRemovedFrames())].map((origin) =>
+          removedFrameNote(locale(), origin),
+        );
+      let value;
+      try {
+        value = await tool.run(args, ctx);
+      } catch (error) {
+        // A failed removal closes the tab, which usually fails this call.
+        const pending = notes();
+        if (!pending.length) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new ToolFailure([message, ...pending].join('\n'), {
+          cause: error,
+        });
+      }
+      const pending = notes();
+      if (!pending.length) return value;
+      const { images, result } = splitToolResult(value);
+      const noted =
+        result && typeof result === 'object' && !Array.isArray(result)
+          ? { ...result, notes: pending }
+          : { result, notes: pending };
+      return images.length ? toolResultWithImages(noted, images) : noted;
+    },
+  };
 }
 
 export function browserSecretVariants(value: string) {
@@ -164,18 +254,103 @@ export class BrowserEgress {
     const attached = new WeakSet<Frame>();
     page.on('framenavigated', (frame) => {
       if (!frame.parentFrame() || attached.has(frame)) return;
-      // Out-of-process frames have a separate Fetch session.
+      // Out-of-process frames have a separate Fetch session. In-process frames
+      // have none, and their requests already pause in the page session.
+      let claimed = false;
       void page
         .context()
         .newCDPSession(frame)
         .then(async (session) => {
-          if (attached.has(frame)) return session.detach();
+          if (attached.has(frame)) return void session.detach().catch(() => {});
           attached.add(frame);
-          await this.#intercept(session, page);
+          claimed = true;
+          try {
+            await this.#intercept(session, page);
+          } catch (error) {
+            void session.detach().catch(() => {});
+            throw error;
+          }
+        })
+        .catch(async (error: unknown) => {
+          // Another attach for this frame already succeeded or failed.
+          if (isInProcessFrame(error) || (!claimed && attached.has(frame)))
+            return;
+          attached.add(frame);
+          await this.#removeFrame(page, frame, error);
         })
         .catch(() => {});
     });
     page.on('framedetached', (frame) => attached.delete(frame));
+  }
+
+  // Fail closed for a frame whose traffic cannot be checked: remove it from
+  // its parent, or navigate it to about:blank, so the rest of the page keeps
+  // working. Close the tab only when both fail.
+  async #removeFrame(page: Page, frame: Frame, error: unknown) {
+    if (page.isClosed()) return;
+    const tab = this.#pages.get(page);
+    const address = frame.url();
+    // Redact before a failed removal closes the tab and drops its secrets.
+    const origin = this.#redact(frameOrigin(address));
+    const target = this.#redact(frameTarget(address));
+    const hostname = URL.parse(address)?.hostname ?? '';
+    const pageOrigin = publicOrigin(page.url());
+    const redactedPageOrigin = pageOrigin
+      ? this.#redact(pageOrigin.origin)
+      : null;
+    const errors = [`attach: ${errorText(error)}`];
+    const outcome = await this.#stopFrame(page, frame, errors);
+    const reason = this.#redact(errors.join('\n'));
+    if (!tab) return;
+    tab.audit?.frameUnchecked?.(outcome, target, reason);
+    if (outcome === 'detached') return;
+    // Show the frame in the task's request audit next to blocked requests.
+    tab.audit?.audit({
+      destination: target,
+      flag: 'red',
+      method: 'FRAME',
+      origin: redactedPageOrigin,
+      responseBytes: null,
+      route: this.#routeName(hostname),
+      status: null,
+    });
+    (tab.removedFrames ??= []).push(origin);
+  }
+
+  async #stopFrame(
+    page: Page,
+    frame: Frame,
+    errors: string[],
+  ): Promise<UncheckedFrameOutcome> {
+    const steps: [UncheckedFrameOutcome, () => Promise<unknown>][] = [
+      [
+        'removed',
+        async () => {
+          const element = await frame.frameElement();
+          try {
+            await element.evaluate((node) => (node as Element).remove());
+          } finally {
+            void element.dispose().catch(() => {});
+          }
+        },
+      ],
+      [
+        'blanked',
+        () =>
+          frame.goto('about:blank', { timeout: 5_000, waitUntil: 'commit' }),
+      ],
+      ['tab_closed', () => page.close()],
+    ];
+    for (const [outcome, step] of steps) {
+      if (frame.isDetached()) return 'detached';
+      try {
+        await step();
+        return outcome;
+      } catch (error) {
+        errors.push(`${outcome}: ${errorText(error)}`);
+      }
+    }
+    return frame.isDetached() ? 'detached' : 'tab_closed';
   }
 
   blockedNavigationCheck(page: Page) {

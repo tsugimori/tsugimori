@@ -46,6 +46,11 @@ import {
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import {
+  isInProcessFrame,
+  removedFrameNote,
+  withRemovedFrameNotes,
+} from '../src/browser-egress.ts';
+import {
   browserStartupWarning,
   TaskBrowserSession,
 } from '../src/browser-session.ts';
@@ -424,16 +429,21 @@ async function fakeProfile(
       tabs.push(tab);
       return tab;
     },
-    async newCDPSession(tab: Tab) {
+    async newCDPSession(
+      tab: Tab & { cdpError?: Error; detached?: number; fetchError?: Error },
+    ) {
+      if (tab.cdpError) throw tab.cdpError;
       const session = new EventEmitter();
       if (tab.redirectSession) tab.devtools = session;
       else tab.redirectSession = session;
       return Object.assign(session, {
         async detach() {
+          tab.detached = (tab.detached ?? 0) + 1;
           if (tab.devtools === session) tab.devtools = undefined;
         },
         async send(method: string, options: unknown) {
           tab.cdpCalls.push({ method, options });
+          if (method === 'Fetch.enable' && tab.fetchError) throw tab.fetchError;
           if (method === 'Page.getFrameTree')
             return { frameTree: { frame: { id: 'main' } } };
         },
@@ -3746,3 +3756,343 @@ test('headed Chromium cancels downloads unless the handoff service reports an ac
   page.emit('download', download);
   assert.equal(cancelled, 2);
 });
+
+function frameFixture(
+  t: TestContext,
+  f: Awaited<ReturnType<typeof fakeProfile>>,
+) {
+  const task = conversationBrowseTask(f.browser, 'frames', [serialSite]);
+  const { signal } = task.lifetime;
+  t.after(() => task.lifetime.abort());
+  const logged: [string, string, string][] = [];
+  const audited: BrowserEgressAudit[] = [];
+  f.browser.registerTask(signal, 'frames', task.persistent.redactions, {
+    audit: (row) => void audited.push(row),
+    frameUnchecked: (outcome, target, reason) =>
+      logged.push([outcome, target, reason]),
+    notify: () => {},
+  });
+  const takeRemovedFrames = () => f.browser.takeRemovedFrames(signal);
+  const browse = withRemovedFrameNotes(
+    webBrowseTool(async () => assert.fail('Unexpected screenshot'), task),
+    takeRemovedFrames,
+    () => 'en',
+  );
+  const read = async () =>
+    (await browse.run(
+      { url: 'https://threads.com/', wait: 0 },
+      actContext(signal),
+    )) as { notes?: string[] };
+  const child = (
+    address: string,
+    options: {
+      blankError?: Error;
+      cdpError?: Error;
+      fetchError?: Error;
+      // The frame element cannot be found, or the frame vanishes meanwhile.
+      stuck?: 'element' | 'vanished';
+    } = {},
+  ) => {
+    const tab = f.tabs[0]!;
+    let detached = false;
+    const frame = Object.assign(new EventEmitter(), {
+      ...options,
+      blanked: false,
+      cdpCalls: [] as { method: string; options: unknown }[],
+      detached: 0,
+      redirectSession: undefined as EventEmitter | undefined,
+      removed: false,
+      frameElement: async () => {
+        if (options.stuck === 'vanished') detached = true;
+        if (options.stuck) throw new Error('Frame has been detached.');
+        return {
+          dispose: async () => {},
+          evaluate: async () => {
+            frame.removed = true;
+            detached = true;
+            tab.emit('framedetached', frame);
+          },
+        };
+      },
+      goto: async (url: string, goto: unknown) => {
+        assert.equal(url, 'about:blank');
+        assert.deepEqual(goto, { timeout: 5_000, waitUntil: 'commit' });
+        if (options.blankError) throw options.blankError;
+        frame.blanked = true;
+      },
+      isDetached: () => detached,
+      page: () => tab,
+      parentFrame: () => tab,
+      url: () => address,
+    });
+    tab.emit('framenavigated', frame);
+    return frame;
+  };
+  return { audited, child, logged, read, signal, takeRemovedFrames };
+}
+
+const removedNote =
+  'An embedded frame was removed because its network traffic could not be checked: https://ads.test';
+
+test('frame egress skips in-process frames, intercepts out-of-process frames, and removes frames it cannot check', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const { audited, child, logged, read, signal } = frameFixture(t, f);
+  assert.equal((await read()).notes, undefined);
+  const tab = f.tabs[0]!;
+  const secret = 'frame-secret-value';
+  f.browser.trackSecret(signal, secret, 'threads.com', false);
+
+  const inProcess = child('https://threads.com/embed', {
+    cdpError: new Error(
+      "browserContext.newCDPSession: This frame does not have a separate CDP session, it is a part of the parent frame's session",
+    ),
+  });
+  const attached = child('https://x.com/embed');
+  await setImmediate();
+  assert.equal(inProcess.removed, false);
+  assert.deepEqual(attached.cdpCalls, [
+    {
+      method: 'Fetch.enable',
+      options: { patterns: [{ urlPattern: '*', requestStage: 'Request' }] },
+    },
+  ]);
+  attached.redirectSession!.emit('Fetch.requestPaused', {
+    request: { method: 'POST', postData: secret, url: 'https://x.com/save' },
+    requestId: 'frame-post',
+    resourceType: 'Fetch',
+  });
+  await setImmediate();
+  assert.equal(attached.removed, false);
+  assert.deepEqual(attached.cdpCalls.at(-1), {
+    method: 'Fetch.failRequest',
+    options: { errorReason: 'BlockedByClient', requestId: 'frame-post' },
+  });
+  assert.deepEqual(logged, []);
+  assert.equal((await read()).notes, undefined);
+  audited.length = 0;
+
+  const unchecked = child(`https://ads.test/frame/${secret}?q=1`, {
+    cdpError: new Error(`Target closed: ${secret}`),
+  });
+  await setImmediate();
+  assert.equal(unchecked.removed, true);
+  assert.equal(tab.closed, false);
+  assert.deepEqual(logged, [
+    [
+      'removed',
+      'ads.test/frame/[redacted]',
+      'attach: Target closed: [redacted]',
+    ],
+  ]);
+  assert.deepEqual(audited, [
+    {
+      destination: 'ads.test/frame/[redacted]',
+      flag: 'red',
+      method: 'FRAME',
+      origin: 'https://threads.com',
+      responseBytes: null,
+      route: 'direct',
+      status: null,
+    },
+  ]);
+  assert.deepEqual((await read()).notes, [removedNote]);
+  assert.equal((await read()).notes, undefined);
+  assert.equal(
+    removedFrameNote('zh-TW', 'https://ads.test'),
+    '已移除一個內嵌框架，因為無法檢查它的網路流量：https://ads.test',
+  );
+});
+
+test('frame egress removes a frame whose Fetch session fails after attaching', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const { audited, child, logged, read } = frameFixture(t, f);
+  await read();
+  audited.length = 0;
+  const frame = child('https://ads.test/frame', {
+    fetchError: new Error('Session closed'),
+  });
+  await setImmediate();
+  assert.equal(frame.removed, true);
+  assert.equal(frame.detached, 1);
+  assert.equal(f.tabs[0]!.closed, false);
+  assert.deepEqual(logged, [
+    ['removed', 'ads.test/frame', 'attach: Session closed'],
+  ]);
+  assert.deepEqual(
+    audited.map(({ destination, method }) => [method, destination]),
+    [['FRAME', 'ads.test/frame']],
+  );
+  assert.deepEqual((await read()).notes, [removedNote]);
+});
+
+test('frame egress navigates a frame it cannot remove to about:blank and keeps the tab', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const { audited, child, logged, read } = frameFixture(t, f);
+  await read();
+  audited.length = 0;
+  const frame = child('https://ads.test/frame', {
+    cdpError: new Error('Target closed'),
+    stuck: 'element',
+  });
+  await setImmediate();
+  assert.equal(frame.removed, false);
+  assert.equal(frame.blanked, true);
+  assert.equal(f.tabs[0]!.closed, false);
+  assert.deepEqual(logged, [
+    [
+      'blanked',
+      'ads.test/frame',
+      'attach: Target closed\nremoved: Frame has been detached.',
+    ],
+  ]);
+  assert.deepEqual(
+    audited.map(({ destination, method }) => [method, destination]),
+    [['FRAME', 'ads.test/frame']],
+  );
+  assert.deepEqual((await read()).notes, [removedNote]);
+});
+
+test('frame egress records a frame that vanishes before it can be removed without a note', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const { audited, child, logged, read } = frameFixture(t, f);
+  await read();
+  audited.length = 0;
+  const frame = child('https://ads.test/frame', {
+    cdpError: new Error('Target closed'),
+    stuck: 'vanished',
+  });
+  await setImmediate();
+  assert.equal(frame.blanked, false);
+  assert.equal(f.tabs[0]!.closed, false);
+  assert.deepEqual(logged, [
+    [
+      'detached',
+      'ads.test/frame',
+      'attach: Target closed\nremoved: Frame has been detached.',
+    ],
+  ]);
+  assert.deepEqual(audited, []);
+  assert.equal((await read()).notes, undefined);
+});
+
+test('frame egress closes the tab when it can neither remove nor blank a frame, and a failing tool still reports it', async (t) => {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const { child, logged, read, signal, takeRemovedFrames } = frameFixture(t, f);
+  await read();
+  child('https://ads.test/frame', {
+    blankError: new Error('Navigation failed'),
+    cdpError: new Error('Target closed'),
+    stuck: 'element',
+  });
+  await setImmediate();
+  assert.equal(f.tabs[0]!.closed, true);
+  assert.deepEqual(logged, [
+    [
+      'tab_closed',
+      'ads.test/frame',
+      'attach: Target closed\nremoved: Frame has been detached.\nblanked: Navigation failed',
+    ],
+  ]);
+  const failing = withRemovedFrameNotes(
+    {
+      description: 'Fails because the tab closed',
+      name: 'fixture.closed',
+      schema: { type: 'object' },
+      async run() {
+        throw new Error('Target page, context or browser has been closed');
+      },
+    },
+    takeRemovedFrames,
+    () => 'zh-TW',
+  );
+  await assert.rejects(failing.run({}, actContext(signal)), (error) => {
+    assert.ok(error instanceof ToolFailure);
+    assert.equal(
+      error.message,
+      'Target page, context or browser has been closed\n已移除一個內嵌框架，因為無法檢查它的網路流量：https://ads.test',
+    );
+    return true;
+  });
+  await assert.rejects(
+    failing.run({}, actContext(signal)),
+    /^Error: Target page, context or browser has been closed$/u,
+  );
+});
+
+test('removed-frame notes wrap results that are not objects', async () => {
+  let pending = ['https://ads.test', 'https://ads.test'];
+  const tool = withRemovedFrameNotes(
+    {
+      description: 'Returns text',
+      name: 'fixture.text',
+      schema: { type: 'object' },
+      run: async () => 'page text',
+    },
+    () => pending.splice(0),
+    () => 'en',
+  );
+  const ctx = actContext(new AbortController().signal);
+  assert.deepEqual(await tool.run({}, ctx), {
+    notes: [removedNote],
+    result: 'page text',
+  });
+  pending = [];
+  assert.equal(await tool.run({}, ctx), 'page text');
+});
+
+test(
+  'Chromium reports same-process frames with the error that frame egress skips',
+  { timeout: 15_000 },
+  async (t) => {
+    const warning = await browserStartupWarning();
+    if (warning) return t.skip(warning);
+    const runtime = await chromium.launch({ timeout: 5_000 });
+    t.after(() => runtime.close());
+    const page = await runtime.newPage();
+    await page.setContent('<iframe srcdoc="<p>Same process</p>"></iframe>');
+    const frame = page.frames().find((frame) => frame.parentFrame());
+    assert.ok(frame);
+    await assert.rejects(page.context().newCDPSession(frame), (error) => {
+      assert.equal(isInProcessFrame(error), true);
+      return true;
+    });
+  },
+);
+
+test(
+  'Chromium navigates an out-of-process frame to about:blank',
+  { timeout: 15_000 },
+  async (t) => {
+    const warning = await browserStartupWarning();
+    if (warning) return t.skip(warning);
+    const runtime = await chromium.launch({
+      args: ['--site-per-process'],
+      timeout: 5_000,
+    });
+    t.after(() => runtime.close());
+    const context = await runtime.newContext();
+    await context.route('https://page.test/', (route) =>
+      route.fulfill({
+        body: '<iframe src="https://frame.test/"></iframe>',
+        contentType: 'text/html',
+      }),
+    );
+    await context.route('https://frame.test/', (route) =>
+      route.fulfill({ body: '<p>Frame</p>', contentType: 'text/html' }),
+    );
+    const page = await context.newPage();
+    await page.goto('https://page.test/');
+    const frame = page.frames().find((frame) => frame.parentFrame());
+    assert.ok(frame);
+    // A separate session means Chromium put the frame in its own renderer.
+    await (await context.newCDPSession(frame)).detach();
+    await frame.goto('about:blank', { timeout: 5_000, waitUntil: 'commit' });
+    assert.equal(frame.url(), 'about:blank');
+    assert.equal(frame.isDetached(), false);
+  },
+);

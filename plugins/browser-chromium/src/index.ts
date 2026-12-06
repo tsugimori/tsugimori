@@ -1,15 +1,18 @@
 import type {
   PluginLifecycleContext,
   TaskToolContext,
+  ToolDefinition,
 } from '@tsugimori/plugin-sdk';
 
 import { definePlugin, ToolFailure } from '@tsugimori/plugin-sdk';
 import { resolve } from 'node:path';
 
+import type { UncheckedFrameOutcome } from './browser-egress.ts';
 import type { BrowseTask } from './web-browse.ts';
 
 import { browserCredentials } from './browser-credentials.ts';
 import { BrowserDownloads } from './browser-downloads.ts';
+import { withRemovedFrameNotes } from './browser-egress.ts';
 import { launchBrowser, TaskBrowserSession } from './browser-session.ts';
 import {
   browserOptions,
@@ -118,6 +121,17 @@ export default function browserChromium() {
       );
       const egress = {
         audit: ctx.auditBrowserEgress,
+        frameUnchecked: (
+          outcome: UncheckedFrameOutcome,
+          target: string,
+          reason: string,
+        ) =>
+          ctx.log({
+            event: `browser.frame_${outcome}`,
+            level: 'warn',
+            reason: ctx.redact(reason),
+            target: ctx.redact(target),
+          }),
         notify: (host: string, site: string) => {
           const text = browserMessages[ctx.locale].egressBlocked(
             ctx.taskId,
@@ -223,12 +237,21 @@ export default function browserChromium() {
         persistent,
         redact: ctx.redact,
       });
+    const noted = (tool: ToolDefinition) =>
+      withRemovedFrameNotes(
+        tool,
+        () => {
+          const scope = getTask()?.persistent;
+          return scope?.browser()?.takeRemovedFrames(scope.task);
+        },
+        () => ctx.locale,
+      );
     return {
       tools: [
-        webBrowseTool(ctx.workdir, task, handoff || undefined, routes),
+        noted(webBrowseTool(ctx.workdir, task, handoff || undefined, routes)),
         ...siteTools,
-        ...(browser ? [webActTool(persistent, ctx.workdir)] : []),
-        ...(handoff ? [handoff] : []),
+        ...(browser ? [noted(webActTool(persistent, ctx.workdir))] : []),
+        ...(handoff ? [noted(handoff)] : []),
       ],
       async dispose() {
         if (tasks.get(ctx.taskId) === getTask) tasks.delete(ctx.taskId);

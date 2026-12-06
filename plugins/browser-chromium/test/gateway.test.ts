@@ -42,6 +42,33 @@ import { webActTool } from '../src/web-act.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
 import { fakeHandoff } from './fixtures/handoff.ts';
 
+// Navigate an out-of-process frame whose Fetch session cannot attach.
+function uncheckedFrame(page: EventEmitter, address: string) {
+  const frame = Object.assign(new EventEmitter(), {
+    removed: false,
+    frameElement: async () => ({
+      dispose: async () => {},
+      evaluate: async () => {
+        frame.removed = true;
+      },
+    }),
+    isDetached: () => frame.removed,
+    parentFrame: () => page,
+    url: () => address,
+  });
+  page.emit('framenavigated', frame);
+  return frame;
+}
+
+function cdpSession(page: unknown) {
+  return async (target: unknown) => {
+    if (target !== page) throw new Error('Target closed');
+    return Object.assign(new EventEmitter(), {
+      send: async () => ({ frameTree: { frame: { id: 'main' } } }),
+    });
+  };
+}
+
 function browserFixture(
   t: TestContext,
   run: AgentConnector['run'],
@@ -727,12 +754,8 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
     close: async () => {
       page.emit('close');
     },
-    context: () => ({
-      newCDPSession: async () =>
-        Object.assign(new EventEmitter(), {
-          send: async () => ({ frameTree: { frame: { id: 'main' } } }),
-        }),
-    }),
+    context: () => ({ newCDPSession: cdpSession(page) }),
+    isClosed: () => false,
     content: async () => '<p>Account recovery</p>',
     evaluate: async (fn: unknown, arg?: unknown) =>
       arg === undefined
@@ -835,6 +858,8 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
         yield { type: 'text.final', text: 'This is another topic.' };
       } else {
         assert.equal(act.available?.(), true);
+        const frame = uncheckedFrame(page, 'https://ads.test/frame');
+        await until(t, () => frame.removed);
         const { images, result } = splitToolResult(
           await act.run({
             ref,
@@ -846,10 +871,14 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
         );
         const action = result as {
           done: boolean;
+          notes: string[];
           screenshot: string;
           url: string;
         };
         assert.equal(action.done, true);
+        assert.deepEqual(action.notes, [
+          'An embedded frame was removed because its network traffic could not be checked: https://ads.test',
+        ]);
         assert.equal(action.url, url);
         actPath = action.screenshot;
         assert.match(actPath, /^\.tsugimori\/browser\/[\da-f]{8}\.png$/u);
@@ -967,12 +996,8 @@ test(
           close: async () => {
             page.emit('close');
           },
-          context: () => ({
-            newCDPSession: async () =>
-              Object.assign(new EventEmitter(), {
-                send: async () => ({ frameTree: { frame: { id: 'main' } } }),
-              }),
-          }),
+          context: () => ({ newCDPSession: cdpSession(page) }),
+          isClosed: () => false,
           content: async () => '<p>Page body</p>',
           evaluate: async (_fn: unknown, arg?: unknown) =>
             arg === undefined
@@ -1029,6 +1054,11 @@ test(
                 reason: '  CAPTCHA token=fixture-secret  ',
               }),
               {
+                notes: [
+                  locale === 'en'
+                    ? 'An embedded frame was removed because its network traffic could not be checked: https://ads.test'
+                    : '已移除一個內嵌框架，因為無法檢查它的網路流量：https://ads.test',
+                ],
                 returned: true,
                 title: 'Owner page title',
                 url: returned,
@@ -1075,6 +1105,8 @@ test(
         );
 
         await owner.setOwner(true);
+        const frame = uncheckedFrame(page, 'https://ads.test/frame');
+        await until(t, () => frame.removed);
         await assert.rejects(
           browsers[0]!.use(
             new AbortController().signal,
