@@ -149,6 +149,7 @@ import { readStartupState } from './startup-state.ts';
 import { contextCard, statusCard } from './status.ts';
 import { StickerIndex } from './stickers.ts';
 import { BackgroundSummaries } from './summary.ts';
+import { applyChanges, systemConfigureTool } from './system-configure.ts';
 import {
   systemMessages,
   updatePrompt,
@@ -877,6 +878,51 @@ export class Gateway {
           timezone: () => this.#runtime.config.timezone,
         }),
         ...guideTools({ context, log, workspace }),
+        systemConfigureTool({
+          config: () => this.#runtime.config,
+          apply: async (request, changes) => {
+            if (changes.length) {
+              try {
+                await updateSettings(workspace, registry, (config) => {
+                  applyChanges(config, changes);
+                });
+              } catch (error) {
+                if (error instanceof ConfigError)
+                  throw new ToolFailure(error.message);
+                throw error;
+              }
+              if (!(await this.#reload()))
+                throw new ToolFailure(
+                  'The settings were saved and apply after the running removal finishes.',
+                );
+            }
+            let clearedChats = 0;
+            if (request.clearChatOverrides)
+              for (const record of store.listChats())
+                if (
+                  record.agentId !== null ||
+                  record.model !== null ||
+                  record.thinking !== null ||
+                  record.serviceTier !== null
+                ) {
+                  store.setChatRoute(
+                    record,
+                    {
+                      agentId: null,
+                      model: null,
+                      serviceTier: null,
+                      thinking: null,
+                    },
+                    true,
+                  );
+                  clearedChats++;
+                }
+            return {
+              changed: changes.map(({ path }) => path.join('.')),
+              ...(request.clearChatOverrides && { clearedChats }),
+            };
+          },
+        }),
         contentWriteTool(workspace),
         rulesWriteTool(
           workspace,

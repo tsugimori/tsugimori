@@ -15997,6 +15997,71 @@ test('workspace.edit applies only fresh approvals, including after restart, with
   }
 });
 
+test('system.configure changes allowed settings after the owner approves and rejects owner-only settings', async (t) => {
+  const results: unknown[] = [];
+  const f = await fixture(t, async function* (request) {
+    const tool = request.tools.find(({ name }) => name === 'system.configure')!;
+    const text = request.context.at(-1)!.content;
+    try {
+      results.push(
+        await tool.run(
+          text === 'owner-only'
+            ? {
+                summary: 'Change the owner',
+                changes: [{ path: ['owner', 'fake'], value: 'mallory' }],
+              }
+            : {
+                summary: 'Use the new model everywhere',
+                changes: [
+                  { path: ['agents', 'test', 'model'], value: 'second' },
+                  { path: ['timezone'], value: 'Asia/Taipei' },
+                ],
+                clearChatOverrides: true,
+              },
+        ),
+      );
+    } catch (error) {
+      results.push((error as Error).message);
+    }
+  });
+  f.store.setChatRoute(chat, { agentId: 'test', thinking: 'high' });
+  await f.platform.emit(inbound('owner-only', 'owner-only'));
+  await f.gateway.idle();
+  assert.match(String(results.at(-1)), /owner\.fake.*Ask the owner/);
+  assert.equal(f.platform.sent.filter(({ approval }) => approval).length, 0);
+
+  await f.platform.emit(inbound('configure', 'configure'));
+  await f.gateway.idle();
+  const card = f.platform.sent.find(({ approval }) => approval);
+  assert.ok(card?.buttons);
+  assert.match(card.text, /agents\.test\.model: "first" → "second"/);
+  assert.match(card.text, /timezone: .* → "Asia\/Taipei"/);
+  assert.match(card.text, /Every chat: clear/);
+  await f.platform.emit({
+    type: 'callback',
+    chatId: card.chatId,
+    callbackId: card.buttons[0]!.id,
+    messageId: card.messageId,
+    userId: 'owner',
+  });
+  await f.gateway.idle();
+  const saved = async () => JSON.parse(await readFile(f.path, 'utf8'));
+  for (
+    let attempt = 0;
+    (await saved()).agents[0].model !== 'second';
+    attempt++
+  ) {
+    assert.ok(attempt < 200, 'settings were not saved');
+    await delay(10);
+  }
+  const config = await saved();
+  assert.equal(config.timezone, 'Asia/Taipei');
+  assert.equal(config.owner.fake, 'owner');
+  await until(t, () => f.store.getChat(chat)?.agentId === null);
+  assert.equal(f.store.getChat(chat)?.agentId, null);
+  assert.equal(f.store.getChat(chat)?.thinking, null);
+});
+
 test('workspace.edit rolls back files already changed when a later rename fails', async (t) => {
   const f = await fixture(t, async function* (request) {
     await request.tools
