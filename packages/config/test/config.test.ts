@@ -15,13 +15,29 @@ import {
 } from '../src/index.ts';
 
 test('platform IDs never collide with the built-in ticket adapter ~work', () => {
-  // `work` was a valid platform ID before tickets and stays valid.
   const config = parseConfig(
     JSON.stringify({
-      platforms: [{ id: 'work', kind: 'other', enabled: false }],
+      platforms: [{ id: 'other-work', kind: 'other', enabled: false }],
     }),
   );
-  assert.equal(config.platforms[0]?.id, 'work');
+  assert.equal(config.platforms[0]?.id, 'other-work');
+  for (const id of [
+    'other:work',
+    'work',
+    'telegram-work',
+    'other-',
+    'other-.x',
+  ])
+    assert.throws(
+      () =>
+        parseConfig(
+          JSON.stringify({
+            platforms: [{ id, kind: 'other', enabled: false }],
+          }),
+        ),
+      /Invalid tsugimori\.json: \/platforms\/0\/id/,
+      id,
+    );
   assert.throws(
     () =>
       parseConfig(
@@ -33,11 +49,30 @@ test('platform IDs never collide with the built-in ticket adapter ~work', () => 
   );
 });
 
+test('agent IDs use the same characters as platform instance names', () => {
+  const agents = (id: string) =>
+    parseConfig(
+      JSON.stringify({ agents: [{ id, kind: 'other', enabled: false }] }),
+    );
+  for (const id of ['codex', 'claude-sdk', 'a_b.c'])
+    assert.equal(agents(id).agents[0]?.id, id);
+  for (const id of ['claude:work', '-a', '.a', 'a b'])
+    assert.throws(
+      () => agents(id),
+      /Invalid tsugimori\.json: \/agents\/0\/id/,
+      id,
+    );
+  assert.throws(
+    () => parseConfig(JSON.stringify({ defaultAgent: 'claude:work' })),
+    /\/defaultAgent/,
+  );
+});
+
 test('validates workspace JSON and accepts disabled, unregistered plugin kinds', () => {
   const config = parseConfig(
     JSON.stringify({
       platforms: [
-        { id: 'other:main', kind: 'other', enabled: false, custom: true },
+        { id: 'other-main', kind: 'other', enabled: false, custom: true },
       ],
       agents: [{ id: 'test', kind: 'fake', model: 'test-model' }],
     }),
@@ -96,7 +131,7 @@ test('validates approval reviewer settings', () => {
   assert.equal(parseConfig('{}').approvals, undefined);
   assert.deepEqual(review({}), { timeoutMs: 30_000 });
   const settings = {
-    agent: 'claude:review',
+    agent: 'claude-review',
     model: 'haiku',
     timeoutMs: 1_000,
   };
@@ -104,6 +139,7 @@ test('validates approval reviewer settings', () => {
   for (const invalid of [
     { kinds: ['exec.request'] },
     { agent: '' },
+    { agent: 'claude:review' },
     { model: '' },
     { timeoutMs: 0 },
     { timeoutMs: 2_147_483_648 },
@@ -326,7 +362,12 @@ test('defaults rich messages to off and validates the setting for Telegram only'
     parseConfig(
       JSON.stringify({
         platforms: [
-          { id: 'main', kind: 'telegram', tokenEnv: 'TEST_TOKEN', ...entry },
+          {
+            kind: 'telegram',
+            tokenEnv: 'TEST_TOKEN',
+            ...entry,
+            id: `${(entry as { kind?: string }).kind ?? 'telegram'}-main`,
+          },
         ],
       }),
       {

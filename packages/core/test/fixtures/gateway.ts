@@ -29,7 +29,7 @@ import type { WebImageNetwork } from '../../src/web-image.ts';
 
 import { Gateway, PluginRegistry } from '../../src/index.ts';
 
-export const adapterId = 'fake:main';
+export const adapterId = 'fake-main';
 export const chat = { adapterId, chatId: 'room' };
 
 export function inbound(
@@ -196,7 +196,10 @@ export async function fixture(
   }
   const platformKind = options.platformKind ?? 'fake';
   const agentKind = options.agentKind ?? 'fake';
+  // Platform IDs start with their kind.
+  const platformId = `${platformKind}-main`;
   platform.platform.kind = platformKind;
+  platform.platform.id = platformId;
   let agentStarts = 0;
   let agentStops = 0;
   const registry = new PluginRegistry([
@@ -315,7 +318,7 @@ export async function fixture(
             ? []
             : [
                 {
-                  id: adapterId,
+                  id: platformId,
                   kind: platformKind,
                   ...(platformKind === 'telegram' && {
                     tokenEnv: 'FIXTURE_TELEGRAM_TOKEN',
@@ -364,6 +367,7 @@ export async function fixture(
   options.beforeStart?.(store);
   await gateway.start();
   return {
+    adapterId: platformId,
     gateway,
     configure,
     dbPath,

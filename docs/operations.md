@@ -60,31 +60,49 @@ Send `/status` to the bot in a direct message, then send a message to start a co
 
 An installer-managed installation has this layout under the installation root.
 
-| Path               | Contents                                                                               |
-| ------------------ | -------------------------------------------------------------------------------------- |
-| `bootloader.mjs`   | Starts the active slot's launcher. See [the launcher](../packages/launcher/README.md). |
-| `app/repo.git`     | Shared bare Git repository.                                                            |
-| `app/slots/a`, `b` | Detached Git worktrees, one active and one used to build updates.                      |
-| `app/current`      | Relative symlink to the active slot.                                                   |
-| `app/switch.json`  | Handoff record while an update switches slots.                                         |
-| `app/failed/<sha>` | Reason a revision was marked as failed.                                                |
-| `runtime/bin/`     | Installer-managed Node.js and Corepack.                                                |
-| `runtime/<name>/`  | Plugin runtimes, such as managed agent CLIs and the browser.                           |
-| `ws/`              | The workspace: `tsugimori.json`, `data/`, rules, skills, and chat directories.         |
+| Path               | Contents                                                                                                                    |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `bootloader.mjs`   | Starts the active slot's launcher. See [the launcher](../packages/launcher/README.md).                                      |
+| `app/repo.git`     | Shared bare Git repository.                                                                                                 |
+| `app/slots/a`, `b` | Detached Git worktrees, one active and one used to build updates.                                                           |
+| `app/current`      | Relative symlink to the active slot.                                                                                        |
+| `app/switch.json`  | Handoff record while an update switches slots.                                                                              |
+| `app/failed/<sha>` | Reason a revision was marked as failed.                                                                                     |
+| `runtime/bin/`     | Installer-managed Node.js and Corepack.                                                                                     |
+| `runtime/<name>/`  | Plugin runtimes, such as managed Codex releases in `runtime/codex/<version>/` and the browser. Sandboxes cannot write here. |
+| `ws/`              | The workspace: `tsugimori.json`, `data/`, rules, skills, and chat directories.                                              |
 
 Inside the workspace, these paths matter for operations:
 
-| Path                          | Contents                                                                        |
-| ----------------------------- | ------------------------------------------------------------------------------- |
-| `tsugimori.json`              | Configuration. See [Configuration](configuration.md).                           |
-| `data/tsugimori.db`           | Default SQLite database, with `-wal` and `-shm` sidecar files while it is open. |
-| `data/backups/`               | Update backups (`<approval-id>/`) and removal backups (`remove-*`).             |
-| `data/platforms/<id>/home/`   | Private platform credential homes.                                              |
-| `agents/<id>/home/`           | Private agent credential homes.                                                 |
-| `data/gateway/clean-shutdown` | Marker written on a clean stop and read at the next start.                      |
-| `data/.remove/gateway.sock`   | Local socket that CLI commands use to reach the running gateway.                |
+| Path                          | Contents                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `tsugimori.json`              | Configuration. See [Configuration](configuration.md).                                    |
+| `data/tsugimori.db`           | Default SQLite database, with `-wal` and `-shm` sidecar files while it is open.          |
+| `data/backups/`               | Database backups from updates (`<approval-id>/`), removals (`remove-*`), and migrations. |
+| `data/adapters/<id>/home/`    | Private credential home of one platform instance.                                        |
+| `data/adapters/<id>/media/`   | Media the platform instance hosts for its platform to fetch by URL.                      |
+| `data/adapters/<id>/state/`   | Adapter state, such as LINE postback data.                                               |
+| `agents/<id>/home/`           | Private agent credential homes.                                                          |
+| `data/gateway/clean-shutdown` | Marker written on a clean stop and read at the next start.                               |
+| `data/run/gateway.sock`       | Local socket that CLI commands use to reach the running gateway.                         |
+| `data/migrations/`            | State that a one-time migration keeps, such as the layout migration's ID map.            |
 
-[Memory and context](memory-and-context.md) describes the rest of the workspace, and [Guided setup](guided-setup.md) describes credential files.
+Sandboxes, including `exec.run` and the setup test turn, cannot read anything under `data/adapters/`. [Memory and context](memory-and-context.md) describes the rest of the workspace, and [Guided setup](guided-setup.md) describes credential files.
+
+### Layout migration
+
+The first start after an update to this layout converts the workspace once. It runs after the gateway claims `data/run/gateway.sock` and before it loads the configuration, and it refuses to run while a gateway of an earlier release still answers on `data/.remove/gateway.sock`. Until a start has converted the workspace, other commands such as `setup`, `add`, `pair`, and `doctor` stop and ask you to run `tsugimori start` once.
+
+1. It saves the old-to-new platform and agent ID maps to `data/migrations/workspace-layout.json` and backs up the database to `data/backups/workspace-layout/tsugimori.db`. Just before the first database change, the file records that the renames have started. Until then, every attempt replaces the backup with a fresh copy; after that, the backup is never replaced, even when a later step fails and the next start finishes the renames. So the backup is always the database right before the renames.
+2. It renames platform instance IDs to `<kind>-<name>` in the database. For example, `telegram:main` becomes `telegram-main`, a LINE instance `5d1dc2` becomes `line-5d1dc2`, `LINE-6cfb83` becomes `line-6cfb83`, and a Teams instance `e05404109:52` becomes `teams-personal-e05404109-52`. Agent IDs with `:` use `-` instead, such as `claude:work` becoming `claude-work`. Operator schedules keep the grant that approved them. Agent sessions of chats whose directory moves are cleared and logged as `workspace.layout_sessions_reset`, so their next turn starts a new session.
+3. It moves each instance's files from `data/platforms/<id>/home`, `data/hosted-media/adapter-<id>`, and `data/platform-line/adapter-<id>` into `data/adapters/<id>/`, moves `agents/<old-id>/` to `agents/<new-id>/`, and renames saved credentials. Agent options that point into `agents/<old-id>/`, such as `claudeHome`, follow the move and keep their form: relative, `./` relative, or absolute.
+4. It re-encodes chat directories and person memory files, and renames IDs in chat settings, permission and sandbox files, global memory, and the mirrored message IDs that work chat memory cites.
+5. It renames `platforms/` to `platform-guides/` and removes the old `data/.remove/` socket directory. It moves each managed Codex release from the workspace's `runtime/codex/<version>/` to `runtime/codex/<version>/` in the installation root, next to the workspace; a version already there wins and the workspace copy is deleted. If the installation's `runtime/` cannot be created or written, for example because the workspace's parent belongs to another user, the release stays in the workspace, `workspace.codex_runtime_kept` is logged with the full error, and the start goes on; Codex uses only the installation's copy, so install it again once that directory is writable. It then removes the workspace `runtime/` directory, or keeps it and logs `workspace.runtime_kept` if it holds anything else. It moves SQLite copies found in the workspace root or directly in `data/` into `data/backups/`. The live database and any database with a `-wal` file next to it stay in place.
+6. It rewrites `tsugimori.json` last, then records the migration in the database and keeps the ten newest plain database backups in `data/backups/`, as described in [Backups](#backups).
+
+A failed run logs `workspace.layout_migration_failed` with the full error and stops the start, and nothing is pruned. `tsugimori.json` keeps the earlier IDs unless the failure happens while it is rewritten. The next start continues where it stopped. The database renames come from the saved maps, so a database restored from before the migration, for example by an update rollback, converges on the next start even though the files are already converted. Directories that an earlier build recreated under a converted ID in its old places merge into the new layout. Earlier releases cannot run on the converted layout; there is no rollback to it.
+
+A LINE instance whose ID changed has a new webhook path, `/line/<new-id>/`. When the LINE platform starts with a known ingress base URL, it sets the new URL in LINE itself and logs `line.webhook_endpoint_updated`; see [LINE](../plugins/platform-line/README.md#webhook-endpoint). Earlier paths, hosted media URLs, and IDs are not read after the migration.
 
 ## Run as a service
 
@@ -162,10 +180,13 @@ For a file copy, stop the service first and back up the workspace, including `da
 
 The gateway and launcher also create backups of their own under `data/backups/`:
 
-| Backup                                | Created when                        | Kept                                                |
-| ------------------------------------- | ----------------------------------- | --------------------------------------------------- |
-| `<approval-id>/before.db`             | Before every update switch          | The three newest. `failed.db` is added on rollback. |
-| `remove-<category>-<id>-<timestamp>/` | When you remove a platform or agent | Until you delete it                                 |
+| Backup                                | Created when                                   | Kept                                                |
+| ------------------------------------- | ---------------------------------------------- | --------------------------------------------------- |
+| `<approval-id>/before.db`             | Before every update switch                     | The three newest. `failed.db` is added on rollback. |
+| `remove-<category>-<id>-<timestamp>/` | When you remove a platform or agent            | Until you delete it                                 |
+| `workspace-layout/tsugimori.db`       | Before the layout migration's database renames | Until you delete it                                 |
+
+The layout migration also moves stray SQLite copies into `data/backups/`. Once it is recorded, it keeps the ten newest plain database backups there and deletes older ones. A plain backup is a SQLite file, such as a stray copy, or a directory that holds only SQLite files, such as `<approval-id>/`. It never deletes removal backups, `workspace-layout/`, or a directory that holds any other file.
 
 A removal backup includes a SQLite snapshot, the removed settings, and the instance's directories, including its credential home. Keep it private and delete it once you are satisfied with the removal. See [Guided setup](guided-setup.md) for removal.
 

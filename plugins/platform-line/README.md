@@ -11,9 +11,9 @@ The LINE plugin connects a LINE Messaging API channel to the gateway through sig
 ## Setup
 
 1. Configure the gateway's ingress provider, then create a LINE Messaging API channel.
-2. In an owner chat, run `/setup add platform line [--id <id>]`. Without `--id`, setup suggests a random six-character hex instance ID. Setup asks for the public webhook hostname if needed and verifies it before it continues.
-3. Enter the channel secret and the channel access token at the secret prompts, then confirm the bot name that LINE reports. Setup saves verified credentials to `data/platforms/<id>/home/credentials.json`, appending the uppercase UTF-8 hex instance ID to the credential names.
-4. Setup gets the webhook URL from the gateway, for example `https://hooks.example.com/line/main/`. It sets an empty LINE endpoint automatically and asks before it replaces a different endpoint. It runs a LINE webhook test and reports the connection only if the test passes. If the test fails, read the reason and verify the endpoint in the LINE Developers Console.
+2. In an owner chat, run `/setup add platform line [--id <id>]`. Without `--id`, setup suggests the ID `line-<name>` with a random six-digit hex name; `--id` takes the full ID, such as `line-shop`. Setup asks for the public webhook hostname if needed and verifies it before it continues.
+3. Enter the channel secret and the channel access token at the secret prompts, then confirm the bot name that LINE reports. Setup saves verified credentials to `data/adapters/<id>/home/credentials.json`, appending the uppercase UTF-8 hex instance ID to the credential names.
+4. Setup gets the webhook URL from the gateway, for example `https://hooks.example.com/line/line-main/`, and sets it as the channel's webhook endpoint through the LINE Messaging API, replacing any different endpoint and naming the one it replaced. It runs a LINE webhook test and reports the connection only if the test passes. If the test fails, read the reason; the full error is in the gateway log.
 5. When prompted, enable **Use webhook** in the LINE Developers Console. To receive group and room messages, also enable **Allow bot to join group chats**.
 6. Set the owner's native user ID in `owner` by adapter ID or platform kind, or pair in a DM once the webhook is live.
 
@@ -23,7 +23,18 @@ Terminal setup also requires verified ingress:
 corepack pnpm exec tsugimori add platform line --dir ./ws
 ```
 
-If the gateway is stopped during terminal setup, set and verify the LINE endpoint in the LINE Developers Console after the gateway starts. See [Guided setup](../../docs/guided-setup.md) for owners and pairing.
+See [Guided setup](../../docs/guided-setup.md) for owners and pairing.
+
+### Webhook endpoint
+
+You never enter the webhook URL in LINE by hand. Whenever the LINE platform starts, and whenever the gateway's ingress status changes, including the periodic ingress check about every 30 minutes, the adapter reads the channel's endpoint from LINE once. If it is missing or differs from the instance's URL, the adapter sets the instance's URL and logs `line.webhook_endpoint_updated` with the old and new values. This also updates LINE after an instance ID changes, for example after the [layout migration](../../docs/operations.md#layout-migration), and takes the endpoint back if something else, such as another gateway using the same channel, replaced it.
+
+- The log entry is a warning when the replaced endpoint was not this gateway's own: neither a URL on its current ingress base URL nor one the adapter set earlier since it started.
+- When chat setup finishes, its summary names the endpoint that was replaced, including one the started adapter replaced first.
+
+- Start does not wait for LINE; the update runs in the background.
+- While the ingress base URL is unknown, the adapter changes nothing. `tsugimori doctor` and `/status` report the unavailable ingress, and the update runs once the base URL is known.
+- A failed read or update is logged in full as `line.webhook_endpoint_failed` and does not stop the platform. The next ingress status change retries it, and `doctor` reports the differing endpoint.
 
 ## Configuration
 
@@ -31,7 +42,7 @@ Add an entry under `platforms` in `tsugimori.json`. The example shows the defaul
 
 ```json
 {
-  "id": "main",
+  "id": "line-main",
   "kind": "line",
   "enabled": true,
   "secretEnv": "LINE_CHANNEL_SECRET",
@@ -94,7 +105,7 @@ The instance looks up `secretEnv` and `tokenEnv` in its private credential store
 ### Hosted media
 
 - Hosted images, videos, audio, and previews use the gateway's shared media host at `/media/adapter-<id>/<token>` on the existing HTTPS ingress. Each hosted part has its own 192-bit random token and supports repeated GET and HEAD requests.
-- Media survives restarts in the workspace under `data/hosted-media/adapter-<encoded-id>/`. Retention is 14 days by default, with a 1 GiB cap per adapter that evicts the oldest files first. On the first start after the upgrade, the gateway moves media once from the earlier `data/platform-line/adapter-<encoded-id>/` directory into the shared one; links issued under the old `/line/<id>/media/` path stop working. Postback state stays in `data/platform-line/adapter-<encoded-id>/`.
+- Media survives restarts in the workspace under `data/adapters/<id>/media/`. Retention is 14 days by default, with a 1 GiB cap per adapter that evicts the oldest files first. Postback state lives in `data/adapters/<id>/state/postbacks.json`.
 - Logs record direct delivery and served or missed requests without URLs or tokens.
 
 ### Inbound attachments

@@ -19,7 +19,7 @@ corepack pnpm exec tsugimori add platform telegram --dir ./ws
 
 From an existing owner chat, send `/setup add platform telegram [--id <id>]`. Telegram shows inline buttons for setup choices, and you can also type your answers.
 
-1. Enter the bot token in the terminal's hidden prompt, or reply to the bot's secret prompt in a DM. Setup validates the token with `getMe` and saves it in `data/platforms/<id>/home/credentials.json` under `TELEGRAM_BOT_TOKEN_<ID_HEX>`, where `ID_HEX` is the uppercase UTF-8 hex encoding of the instance ID.
+1. Enter the bot token in the terminal's hidden prompt, or reply to the bot's secret prompt in a DM. Setup validates the token with `getMe` and saves it in `data/adapters/<id>/home/credentials.json` under `TELEGRAM_BOT_TOKEN_<ID_HEX>`, where `ID_HEX` is the uppercase UTF-8 hex encoding of the instance ID.
 2. Enter the owner's numeric user ID. Setup checks the instance, then writes the platform entry and owner mapping to `tsugimori.json`. A running gateway attaches the bot on reload.
 
 You can also set the owner later in the top-level `owner` map or pair from a DM. See [Guided setup](../../docs/guided-setup.md) for owners, pairing, and credential files.
@@ -30,7 +30,7 @@ Add an entry under `platforms` in `tsugimori.json`:
 
 ```json
 {
-  "id": "telegram",
+  "id": "telegram-main",
   "kind": "telegram",
   "enabled": true,
   "richMessages": false,

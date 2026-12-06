@@ -140,6 +140,64 @@ export interface TicketDependencies {
 
 type TicketArg = number | string;
 
+/** The platform identity behind a work chat user; undefined for the owner and other users. */
+export function originPrincipal(
+  principal: PrincipalRef,
+): PrincipalRef | undefined {
+  if (principal.adapterId !== workAdapterId) return;
+  const parts = principal.userId.split('/');
+  if (parts.length !== 2 || parts.some((part) => !part)) return;
+  try {
+    const [adapterId, userId] = parts.map(decodeURIComponent) as [
+      string,
+      string,
+    ];
+    return { adapterId, userId };
+  } catch {
+    // A malformed escape is not one of our IDs; it is not an error to record.
+    return;
+  }
+}
+
+/** The platform chat whose rights apply in a work chat: the ticket's origin chat. */
+export function originChat(
+  store: Pick<Store, 'getTicket'>,
+  chat: ChatRef,
+): ChatRef | undefined {
+  const ticketId = ticketOfWorkChat(chat);
+  const ticket = ticketId === undefined ? undefined : store.getTicket(ticketId);
+  if (!ticket?.originAdapterId || !ticket.originChatId) return;
+  return { adapterId: ticket.originAdapterId, chatId: ticket.originChatId };
+}
+
+/**
+ * The platform user and chat whose operator grants apply to a work chat user.
+ * Members only reach a work chat from its ticket's origin chat.
+ */
+export function originGrantee(
+  store: Pick<Store, 'getTicket'>,
+  chat: ChatRef,
+  userId: string,
+) {
+  if (chat.adapterId !== workAdapterId) return;
+  const principal = originPrincipal({ adapterId: workAdapterId, userId });
+  if (!principal) return;
+  const origin = chat.chatId === '' ? undefined : originChat(store, chat);
+  return {
+    userId: principal.userId,
+    chat: {
+      adapterId: principal.adapterId,
+      chatId:
+        chat.chatId === ''
+          ? ''
+          : origin?.adapterId === principal.adapterId
+            ? origin.chatId
+            : // No chat of this adapter: only global grants apply.
+              `${workAdapterId}-${chat.chatId}`,
+    },
+  };
+}
+
 function parseTicketId(value: TicketArg) {
   const match = /^#?([1-9]\d*)$/u.exec(String(value).trim());
   return match ? Number(match[1]) : undefined;
@@ -255,27 +313,12 @@ export class Tickets {
 
   /** The platform identity behind a work chat user; undefined for the owner and other users. */
   originPrincipal(principal: PrincipalRef): PrincipalRef | undefined {
-    if (principal.adapterId !== workAdapterId) return;
-    const parts = principal.userId.split('/');
-    if (parts.length !== 2 || parts.some((part) => !part)) return;
-    try {
-      const [adapterId, userId] = parts.map(decodeURIComponent) as [
-        string,
-        string,
-      ];
-      return { adapterId, userId };
-    } catch {
-      // A malformed escape is not one of our IDs; it is not an error to record.
-      return;
-    }
+    return originPrincipal(principal);
   }
 
   /** The platform chat whose rights apply in a work chat: the ticket's origin chat. */
   originChat(chat: ChatRef): ChatRef | undefined {
-    const ticketId = ticketOfWorkChat(chat);
-    const ticket = ticketId === undefined ? undefined : this.get(ticketId);
-    if (!ticket?.originAdapterId || !ticket.originChatId) return;
-    return { adapterId: ticket.originAdapterId, chatId: ticket.originChatId };
+    return originChat(this.#deps.store, chat);
   }
 
   /**
@@ -283,26 +326,7 @@ export class Tickets {
    * Members only reach a work chat from its ticket's origin chat.
    */
   originGrantee(chat: ChatRef, userId: string) {
-    if (chat.adapterId !== workAdapterId) return;
-    const principal = this.originPrincipal({
-      adapterId: workAdapterId,
-      userId,
-    });
-    if (!principal) return;
-    const origin = chat.chatId === '' ? undefined : this.originChat(chat);
-    return {
-      userId: principal.userId,
-      chat: {
-        adapterId: principal.adapterId,
-        chatId:
-          chat.chatId === ''
-            ? ''
-            : origin?.adapterId === principal.adapterId
-              ? origin.chatId
-              : // No chat of this adapter: only global grants apply.
-                `${workAdapterId}-${chat.chatId}`,
-      },
-    };
+    return originGrantee(this.#deps.store, chat, userId);
   }
 
   get(id: number) {

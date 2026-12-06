@@ -285,7 +285,7 @@ Declare `capabilities.presence` and implement `setPresence({ state, text? }, sig
 
 Set `factory.requires = ['webhook']` for inbound HTTPS routes, or `['media-host']` if the platform fetches outbound media by URL. `media-host` also requires public HTTPS webhook ingress and makes `ctx.mediaHost` available. After startup, call `mediaHost.publish(bytes, { mime, ttlMs }, signal)` for each file. It returns `{ url, expires, release }`, where `expires` is an epoch timestamp in milliseconds. Call `release()` when delivery is known to have failed.
 
-Every platform's publications use `/media/adapter-<instance>/<token>` and live in `data/hosted-media/adapter-<instance>/`. The gateway retains publications for up to 14 days by default and evicts the oldest as needed to keep each instance under 1 GiB and 4,096 files. It removes expired files on startup and while the instance is attached. On the first start after the upgrade, it moves media that earlier releases stored for LINE in `data/platform-line/adapter-<instance>/` into the shared directory, logs `hosted_media.migrated` for each instance, and records the move in `data_migrations` so later starts skip it. A failed move logs `hosted_media.migration_failed` and runs again on the next start; URLs issued under the old `/line/<instance>/media/` path no longer resolve.
+Every platform's publications use `/media/adapter-<id>/<token>` and live in `data/adapters/<id>/media/`. The gateway retains publications for up to 14 days by default and evicts the oldest as needed to keep each instance under 1 GiB and 4,096 files. It removes expired files on startup and while the instance is attached.
 
 ### Attachments
 
@@ -425,13 +425,13 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 
 ### Setup, checks, and credentials
 
-| Export                                                                                                                                           | Purpose                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| `SetupStep`, `SetupContext`, `SetupCompletion`, `SetupPrompt`, `PromptChoice`, `SetupPatch`, `StagedLogin`, `StagedInstall`, `SetupDependencies` | Guided setup.                 |
-| `CheckContext`, `CheckItem`, `CommandRunner`, `CommandOptions`                                                                                   | Checks and command execution. |
-| `SetupError`, `setupCode`, `plainSetupText`, `chatSetupText`, `yesNoChoices`                                                                     | Setup text and errors.        |
-| `credentialStore`, `credentialDirectory`, `namedCredentialStore`, `stageNativeLogin`, `credentialKey`                                            | Credential storage.           |
-| `agentHome`, `platformHome`, `platformHomes`, `pluginHomes`, `ingressHomes`                                                                      | Credential home paths.        |
+| Export                                                                                                                                           | Purpose                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SetupStep`, `SetupContext`, `SetupCompletion`, `SetupPrompt`, `PromptChoice`, `SetupPatch`, `StagedLogin`, `StagedInstall`, `SetupDependencies` | Guided setup.                                                                                                                                            |
+| `CheckContext`, `CheckItem`, `CommandRunner`, `CommandOptions`                                                                                   | Checks and command execution.                                                                                                                            |
+| `SetupError`, `setupCode`, `plainSetupText`, `chatSetupText`, `yesNoChoices`                                                                     | Setup text and errors.                                                                                                                                   |
+| `credentialStore`, `credentialDirectory`, `namedCredentialStore`, `stageNativeLogin`, `credentialKey`                                            | Credential storage.                                                                                                                                      |
+| `agentHome`, `platformHome`, `adapterDirectory`, `adaptersDirectory`, `pluginHomes`, `ingressHomes`                                              | Credential home and per-instance paths. A platform instance keeps `home/`, `media/`, and `state/` in `data/adapters/<id>/`, which sandboxes cannot read. |
 
 ### Workspace, ingress, and web
 

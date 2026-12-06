@@ -15,12 +15,13 @@ import type { Tracer } from '@tsugimori/trace';
 
 import { ConfigError, parseConfig } from '@tsugimori/config';
 import {
+  adapterDirectory,
   namedCredentialStore,
   PlatformStartError,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -1277,12 +1278,11 @@ function platformMediaHost(
 ) {
   if (!webhookIngress)
     throw new Error('Hosted media needs gateway webhook ingress.');
-  const instance = encodeURIComponent(id);
   return new HostedMedia({
-    directory: join(workspace, 'data', 'hosted-media', 'adapter-' + instance),
+    directory: adapterDirectory(workspace, id, 'media'),
     eventPrefix: kind,
     ingress: webhookIngress,
-    path: `/media/adapter-${instance}/`,
+    path: `/media/adapter-${id}/`,
     workspace,
   });
 }

@@ -20,12 +20,16 @@ import {
   EnvironmentChecks,
   Gateway,
   GuidedSetup,
+  migrateWorkspaceLayout,
+  platformGuidesDirectory,
   PluginRegistry,
   Removal,
   removalMessages,
+  requireCurrentWorkspaceLayout,
   SetupCancelled,
   systemInstallPlan,
   Webhooks,
+  workspaceLayoutMigration,
 } from '@tsugimori/core';
 import { plainSetupText, SetupError } from '@tsugimori/core';
 import sandbox from '@tsugimori/exec-local-sandbox';
@@ -152,6 +156,7 @@ export async function main(
     const { dir, yes } = parsed.values;
     const workspace = resolve(typeof dir === 'string' ? dir : '.');
     const target = { category, id } as const;
+    await requireCurrentWorkspaceLayout(workspace);
     await runRemoval(workspace, target, yes === true, async (confirmPlan) => {
       const store = await openStore(
         workspace,
@@ -204,11 +209,15 @@ export async function main(
     const workspace = resolve(
       typeof parsed.values.dir === 'string' ? parsed.values.dir : '.',
     );
+    await requireCurrentWorkspaceLayout(workspace);
     await runGuidedSetup(workspace, registry, deps, request);
     return;
   }
   if (parsed.positionals.length > 1) throw new UsageError(usage);
   const workspace = resolve(parsed.positionals[0] ?? '.');
+  // Only the gateway start converts a workspace from an earlier layout.
+  if (command !== 'start' && command !== 'init')
+    await requireCurrentWorkspaceLayout(workspace);
 
   switch (command) {
     case 'prompt-report': {
@@ -495,6 +504,8 @@ function cliWebhookSetup(
       async register() {
         throw new Error('Webhook routes are registered by the gateway');
       },
+      // Adapters run in the gateway, which reports status changes itself.
+      onStatus() {},
     },
   };
 }
@@ -504,7 +515,7 @@ async function initialize(
   registry: PluginRegistry,
   exec?: Config['exec'],
 ) {
-  for (const dir of ['data', 'rules', 'platforms', 'chats']) {
+  for (const dir of ['data', 'rules', platformGuidesDirectory, 'chats']) {
     await mkdir(join(workspace, dir), { recursive: true });
   }
   const config = {
@@ -525,6 +536,9 @@ async function initialize(
     workspace,
     await loadSettings(workspace, registry),
   );
+  // A new workspace starts in the current layout.
+  if (!store.dataMigrationApplied(workspaceLayoutMigration))
+    store.recordDataMigration(workspaceLayoutMigration, Date.now());
   store.close();
 }
 
@@ -583,6 +597,7 @@ async function start(
     return active;
   };
   try {
+    // The socket claim refuses to start while another gateway answers.
     const close = await listenForRemoval(workspace, {
       plan: async (target) => (await gateway()).removal.plan(target),
       execute: async (plan) => (await gateway()).removeInstance(plan),
@@ -598,6 +613,10 @@ async function start(
         void ready.promise.then((active) => active?.logError(event, error)),
     });
     try {
+      // Before the configuration is validated.
+      await migrateWorkspaceLayout(workspace, {
+        openStore: (path) => new SqliteStore(path),
+      });
       await startGateway(
         workspace,
         registry,

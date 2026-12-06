@@ -12,7 +12,7 @@ Run commands from the repository root, or from `app/current` in a managed instal
 corepack pnpm exec tsugimori <command> [arguments]
 ```
 
-In a managed installation, put the private runtime first on `PATH`: `PATH="$HOME/tsugimori/runtime/bin:$PATH"`. Run commands as the gateway's OS account. Commands that reach a running gateway use the workspace socket at `data/.remove/gateway.sock`, which only that account can open.
+In a managed installation, put the private runtime first on `PATH`: `PATH="$HOME/tsugimori/runtime/bin:$PATH"`. Run commands as the gateway's OS account. Commands that reach a running gateway use the workspace socket at `data/run/gateway.sock`, which only that account can open.
 
 ## Entry points
 
@@ -47,11 +47,11 @@ An unknown command or invalid argument prints the usage line as a `cli.failed` e
 
 ### init
 
-Creates `data/`, `rules/`, `platforms/`, and `chats/` and writes `tsugimori.json` with mode `0600` when it does not exist. The new configuration has an empty `owner` map, the `Asia/Taipei` time zone, SQLite storage at `data/tsugimori.db`, no platforms or agents, and `context.recentMessages` set to 30. `init` then opens the database, which applies migrations. An existing `tsugimori.json` is left unchanged.
+Creates `data/`, `rules/`, `platform-guides/`, and `chats/` and writes `tsugimori.json` with mode `0600` when it does not exist. The new configuration has an empty `owner` map, the `Asia/Taipei` time zone, SQLite storage at `data/tsugimori.db`, no platforms or agents, and `context.recentMessages` set to 30. `init` then opens the database, which applies migrations, and records the workspace as already in the current layout. An existing `tsugimori.json` is left unchanged.
 
 ### start
 
-Loads the workspace, opens the database, starts the gateway, and starts the admin web server when `web` is configured and not disabled. SIGINT or SIGTERM stops the gateway and flushes traces. When the launcher starts the command, it also connects to the launcher for updates. See [Operations](../../docs/operations.md#run-as-a-service).
+Converts a workspace from an earlier layout once (see [Operations](../../docs/operations.md#layout-migration)), loads the workspace, opens the database, starts the gateway, and starts the admin web server when `web` is configured and not disabled. SIGINT or SIGTERM stops the gateway and flushes traces. When the launcher starts the command, it also connects to the launcher for updates. See [Operations](../../docs/operations.md#run-as-a-service).
 
 ### doctor
 

@@ -2,6 +2,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 
 import type {
   AgentInstanceConfig,
+  PlatformAdapter,
   PlatformInstanceConfig,
   PluginFactoryContext,
   PluginInstanceConfig,
@@ -164,7 +165,11 @@ export interface SetupCompletion extends Pick<
 > {
   /** Runs after the workspace configuration is saved and returns a setup summary. */
   run(
-    ctx: CheckContext & Pick<SetupContext, 'locale' | 'prompt' | 'signal'>,
+    ctx: CheckContext &
+      Pick<SetupContext, 'locale' | 'prompt' | 'signal'> & {
+        /** The platform's adapter, when the gateway in this process started it. */
+        adapter?: PlatformAdapter;
+      },
   ): string | Promise<string>;
 }
 
@@ -221,14 +226,55 @@ export function agentHome(workspace: string, id: string, override?: string) {
   return home;
 }
 
-export function platformHomes(workspace: string) {
-  return resolve(workspace, 'data', 'platforms');
+// Names and whole IDs share one character set, which excludes `:`.
+const instanceIdPattern = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+
+/**
+ * An agent ID or a platform instance name: letters, digits, `_`, `.`, and
+ * `-`, not starting with `.` or `-`.
+ */
+export function isInstanceId(id: string) {
+  return instanceIdPattern.test(id);
+}
+
+/**
+ * A platform instance ID: the full platform kind, a hyphen, and a name, such
+ * as `telegram-main` or `line-5d1dc2`. Without a name, setup generates a
+ * random six-digit hex name.
+ */
+export function platformInstanceId(kind: string, name: string) {
+  return `${kind}-${name}`;
+}
+
+export function isPlatformInstanceId(kind: string, id: string) {
+  return (
+    id.startsWith(kind + '-') &&
+    isInstanceId(id) &&
+    isInstanceId(id.slice(kind.length + 1))
+  );
+}
+
+/**
+ * Every platform instance keeps its files in `data/adapters/<id>/`: `home/`
+ * for private credentials, `media/` for hosted media, and `state/` for adapter
+ * state. Sandboxes deny the whole directory.
+ */
+export function adaptersDirectory(workspace: string) {
+  return resolve(workspace, 'data', 'adapters');
+}
+
+export function adapterDirectory(
+  workspace: string,
+  id: string,
+  area?: 'home' | 'media' | 'state',
+) {
+  if (!isInstanceId(id)) throw new SetupError('Invalid platform instance ID');
+  const directory = join(adaptersDirectory(workspace), id);
+  return area ? join(directory, area) : directory;
 }
 
 export function platformHome(workspace: string, id: string) {
-  if (!/^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(id))
-    throw new SetupError('Invalid platform instance ID');
-  return join(platformHomes(workspace), id, 'home');
+  return adapterDirectory(workspace, id, 'home');
 }
 
 export function credentialKey(prefix: string, id: string) {

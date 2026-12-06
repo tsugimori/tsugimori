@@ -24,6 +24,8 @@ import type {
   TriggerDecision,
 } from '@tsugimori/plugin-sdk';
 
+export { adapterIdRewriter, agentIdRewriter } from './adapter-rename.ts';
+
 export interface ChatRecord extends ChatRef {
   agentId: string | null;
   allowlisted: boolean;
@@ -772,6 +774,11 @@ export interface Store {
     scheduleLimit?: number,
     scheduleAuthority?: 'owner' | { operatorGrant: string },
   ): { scheduleApplied?: boolean } | undefined;
+  /**
+   * Deletes the resumable agent sessions of the chats that match and returns
+   * those chats, so their next turn starts a new session.
+   */
+  deleteAgentSessions(matches: (chat: ChatRef) => boolean): ChatRef[];
   deleteInstanceData(
     target: RemovalTarget,
     fileRoutes: readonly ChatRef[],
@@ -999,6 +1006,18 @@ export interface Store {
     user: Omit<UserRecord, 'username'> & Partial<Pick<UserRecord, 'username'>>,
   ): void;
   releaseRemoval(id: string, lease: string): void;
+  /**
+   * Rewrite platform instance IDs in every table in one transaction. Message
+   * text, raw payloads, summaries, and task records keep their original
+   * content. Returns the changed row count per table.
+   */
+  renameAdapters(renames: ReadonlyMap<string, string>): Record<string, number>;
+  /**
+   * Rewrite agent IDs in every table in one transaction: agent ID columns,
+   * `agentId` values in stored JSON, and agent setup runs. Returns the
+   * changed row count per table.
+   */
+  renameAgents(renames: ReadonlyMap<string, string>): Record<string, number>;
   /** Whether an explicit reply can expose this known target. */
   replyTargetVisible(
     ref: ChatRef,

@@ -4,7 +4,10 @@ import type {
   StagedInstall,
 } from '@tsugimori/plugin-sdk';
 
-import { SetupError } from '@tsugimori/plugin-sdk';
+import {
+  installationRuntimeDirectory,
+  SetupError,
+} from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { constants, createWriteStream, lstatSync, readFileSync } from 'node:fs';
 import {
@@ -238,8 +241,9 @@ export async function installCodex(
   }
 }
 
+/** Managed releases live in the installation's runtime, shared by its workspace. */
 export function packageDirectory(workspace: string, version: string) {
-  return join(workspace, 'runtime', 'codex', version);
+  return join(installationRuntimeDirectory(workspace), 'codex', version);
 }
 
 function isPackagePath(path: string) {

@@ -20,6 +20,7 @@ import type {
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import {
+  adapterDirectory,
   definePlugin,
   PlatformStartError,
   SendFailure,
@@ -176,6 +177,11 @@ export class LineAdapter implements PlatformAdapter {
   }>(256);
   #botIdentity?: Awaited<ReturnType<LineApi['identity']>>;
   #listener?: Listener;
+  #webhookSync = Promise.resolve();
+  /** URLs this adapter set or found in LINE since it started. */
+  readonly #ownEndpoints = new Set<string>();
+  /** The last endpoint the adapter replaced since it started. */
+  #replacedEndpoint?: string;
 
   constructor(
     {
@@ -251,6 +257,60 @@ export class LineAdapter implements PlatformAdapter {
       await this.stop();
       throw error;
     }
+    // The public base URL can appear after start, once ingress publishes it.
+    this.#options.ingress.onStatus(
+      () => this.#syncWebhookEndpoint(ctx, signal),
+      signal,
+    );
+    this.#syncWebhookEndpoint(ctx, signal);
+  }
+
+  /**
+   * Points the LINE channel's webhook at this instance's URL when the
+   * ingress base URL is known, without delaying start. Every ingress status
+   * change, including the periodic probe, reads the endpoint once and sets it
+   * only when it differs, so an endpoint that something else replaced is
+   * taken back. Replacing an endpoint that this gateway did not set logs a
+   * warning. A failure is logged in full; the next status change retries it,
+   * and `doctor` reports a differing endpoint.
+   */
+  #syncWebhookEndpoint(ctx: AdapterContext, signal: AbortSignal) {
+    this.#webhookSync = this.#webhookSync.then(async () => {
+      const base = this.#options.ingress.status().baseUrl;
+      if (!base || signal.aborted) return;
+      const expected = base + webhookPath(this.id);
+      const timeout = () =>
+        AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+      try {
+        const current = (await this.#api.webhookEndpoint(timeout()))?.endpoint;
+        if (current !== expected) {
+          await this.#api.setWebhookEndpoint(expected, timeout());
+          const reason = `old: ${current || '(none)'}; new: ${expected}`;
+          // This gateway's own earlier URLs: ones it set, or ones on its base URL.
+          if (
+            !current ||
+            this.#ownEndpoints.has(current) ||
+            current.startsWith(base + '/')
+          )
+            ctx.logInfo?.('line.webhook_endpoint_updated', { reason });
+          else ctx.logWarning?.('line.webhook_endpoint_updated', reason);
+          if (current) this.#replacedEndpoint = current;
+        }
+        this.#ownEndpoints.add(expected);
+      } catch (error) {
+        if (!signal.aborted)
+          ctx.logError?.('line.webhook_endpoint_failed', error);
+      }
+    });
+  }
+
+  /**
+   * Settles once pending webhook endpoint updates finish. Returns the last
+   * endpoint this adapter replaced since it started, if any.
+   */
+  async webhookEndpointSettled() {
+    await this.#webhookSync;
+    return this.#replacedEndpoint;
   }
 
   async #start(route: WebhookRoute, signal: AbortSignal) {
@@ -322,6 +382,8 @@ export class LineAdapter implements PlatformAdapter {
     } finally {
       await this.#postbacks.flush();
       this.#botIdentity = undefined;
+      this.#ownEndpoints.clear();
+      this.#replacedEndpoint = undefined;
       this.#seen.clear();
       this.#sent.clear();
       this.#quotes.clear();
@@ -1001,12 +1063,7 @@ const line: PlatformFactory = (config, ctx) => {
     token,
     ingress: ctx.webhookIngress,
     mediaHost: ctx.mediaHost,
-    postbackDirectory: join(
-      ctx.workspace,
-      'data',
-      'platform-line',
-      `adapter-${encodeURIComponent(config.id)}`,
-    ),
+    postbackDirectory: adapterDirectory(ctx.workspace, config.id, 'state'),
     replyTokenTtlMs: config.replyTokenTtlMs as number | undefined,
   });
 };

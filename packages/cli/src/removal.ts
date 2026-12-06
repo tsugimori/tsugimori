@@ -77,7 +77,7 @@ async function endpoint(workspace: string, create = true) {
     throw new SetupError(
       'The workspace data directory must not be a symbolic link.',
     );
-  const directory = join(data, '.remove');
+  const directory = join(data, 'run');
   if (create) await mkdir(directory, { recursive: true, mode: 0o700 });
   const stat = await lstat(directory);
   if (
@@ -86,14 +86,14 @@ async function endpoint(workspace: string, create = true) {
     (stat.mode & 0o077) !== 0
   )
     throw new SetupError(
-      'The workspace removal socket directory must belong to the current user and have mode 0700.',
+      'The workspace gateway socket directory must belong to the current user and have mode 0700.',
     );
   const path = join(directory, 'gateway.sock');
   // A pathname UNIX socket has a short, platform-specific limit. Reject it before listen can truncate it.
   if (Buffer.byteLength(path) < 104) return { path };
   if (process.platform !== 'linux')
     throw new SetupError(
-      'The workspace path is too long for its local removal socket.',
+      'The workspace path is too long for its local gateway socket.',
     );
   const directoryHandle = await openFile(directory, 'r');
   return {
@@ -239,7 +239,7 @@ async function claimSocket(
     });
     if (!stale) return claimSocket(path, controller);
     if (!stale.isSocket())
-      throw new SetupError('The workspace removal socket path is occupied.');
+      throw new SetupError('The workspace gateway socket path is occupied.');
     try {
       return { socket: await open(path) };
     } catch (connectError) {

@@ -6,6 +6,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
 
+import { pathId } from '@tsugimori/plugin-sdk';
 import { constants } from 'node:fs';
 import { mkdir, open, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -19,6 +20,9 @@ export {
   messageContext,
 } from './message.ts';
 export { skillDescription } from './skills.ts';
+
+/** Workspace directory with one rule file per platform kind, such as `telegram.md`. */
+export const platformGuidesDirectory = 'platform-guides';
 
 export interface SummaryProvider {
   get(chat: ChatRef): Promise<
@@ -85,13 +89,6 @@ type GuidanceRequest = Pick<
   | 'readsEveryMessage'
   | 'rulesChat'
 >;
-
-export function pathId(id: string) {
-  if (id === '.') return '%2E';
-  if (id === '..') return '%2E%2E';
-  if (!id) throw new Error('Expected a non-empty workspace path identifier');
-  return encodeURIComponent(id).replaceAll('%3A', ':');
-}
 
 export function chatSkillsDirectory({ adapterId, chatId }: ChatRef) {
   return `chats/${pathId(adapterId)}/${pathId(chatId)}/skills`;
@@ -481,7 +478,7 @@ export class ContextAssembler {
       'AGENTS.md',
       'SOUL.md',
       'WORDING.md',
-      `platforms/${pathId(request.kind)}.md`,
+      `${platformGuidesDirectory}/${pathId(request.kind)}.md`,
     ]) {
       const content = await this.#readRule(join(workspace, path));
       if (content !== undefined)

@@ -22,9 +22,12 @@ test('the webhook listener counts only when an enabled platform declares webhook
       { requiresWebhook: (kind) => kind === 'hook' },
     ).map(({ id }) => id);
 
-  assert.deepEqual(conflicts([{ id: 'a', kind: 'hook' }]), [
+  assert.deepEqual(conflicts([{ id: 'hook-a', kind: 'hook' }]), [
     'listener-conflict',
   ]);
-  assert.deepEqual(conflicts([{ id: 'a', kind: 'poll' }]), []);
-  assert.deepEqual(conflicts([{ id: 'a', kind: 'hook', enabled: false }]), []);
+  assert.deepEqual(conflicts([{ id: 'poll-a', kind: 'poll' }]), []);
+  assert.deepEqual(
+    conflicts([{ id: 'hook-a', kind: 'hook', enabled: false }]),
+    [],
+  );
 });

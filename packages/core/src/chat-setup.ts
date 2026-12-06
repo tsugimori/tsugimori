@@ -429,8 +429,11 @@ export class ChatSetup {
           waitForAttach: async (id) => {
             const wait = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
             try {
-              while (!runtime.getAdapter(id))
+              for (;;) {
+                const adapter = runtime.getAdapter(id);
+                if (adapter) return adapter;
                 await delay(50, undefined, { signal: wait });
+              }
             } catch (error) {
               if (signal.aborted) throw error;
             }

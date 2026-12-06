@@ -12,7 +12,7 @@ import { statusCard } from '../src/status.ts';
 type Dependencies = Parameters<typeof statusCard>[0];
 type Work = ReturnType<Dependencies['tasks']['status']>;
 
-const chat = { adapterId: 'telegram:main', chatId: 'room_9' };
+const chat = { adapterId: 'telegram-main', chatId: 'room_9' };
 const other = { ...chat, chatId: 'elsewhere' };
 const target = { chatId: 'room', threadId: '9' };
 const now = localTime(13, 33, 52);
@@ -38,7 +38,7 @@ const fullSnapshots = {
     '',
     '🖥 System',
     'Ingress · webhook probe: Unconfigured',
-    'telegram:main, Codex App Server running',
+    'telegram-main, Codex App Server running',
     'Sandbox enabled · checks passing',
   ],
   'zh-TW': [
@@ -59,7 +59,7 @@ const fullSnapshots = {
     '',
     '🖥 系統',
     '入口 · Webhook 探測：未設定',
-    'telegram:main、Codex App Server 運作中',
+    'telegram-main、Codex App Server 運作中',
     '沙箱已啟用 · 環境檢查正常',
   ],
 };
@@ -203,13 +203,13 @@ for (const locale of ['en', 'zh-TW'] as const) {
         locale,
         platforms: [
           {
-            id: 'rich',
+            id: 'telegram-rich',
             kind: 'telegram',
             tokenEnv: 'TOKEN_A',
             richMessages: true,
           },
-          { id: 'rich-off', kind: 'telegram', tokenEnv: 'TOKEN_B' },
-          { id: 'plain', kind: 'other' },
+          { id: 'telegram-rich-off', kind: 'telegram', tokenEnv: 'TOKEN_B' },
+          { id: 'other-plain', kind: 'other' },
         ],
       }),
       { agentKinds: new Set(), platformKinds: new Set(['telegram', 'other']) },
@@ -229,7 +229,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
     );
     assert.deepEqual(
       rich.map((line) => line.split(/ · /u)[0]),
-      ['rich', 'rich-off'],
+      ['telegram-rich', 'telegram-rich-off'],
     );
     assert.match(rich[0]!, zh ? /開$/u : /on$/iu);
     assert.match(rich[1]!, zh ? /關$/u : /off$/iu);
@@ -241,14 +241,14 @@ for (const locale of ['en', 'zh-TW'] as const) {
     const deps = dependencies(store, locale, { agentId: 'claude' });
     const attachments: Dependencies['runtime']['attachments'] = {
       platforms: [
-        { id: 'telegram:main', state: 'running' },
+        { id: 'telegram-main', state: 'running' },
         {
-          id: 'telegram:backup',
+          id: 'telegram-backup',
           state: 'retrying',
           attempt: 2,
           retryAt: localTime(13, 40),
         },
-        { id: 'telegram:new', state: 'starting' },
+        { id: 'telegram-new', state: 'starting' },
       ],
       agents: [
         { ...codex },
@@ -278,18 +278,18 @@ for (const locale of ['en', 'zh-TW'] as const) {
         ? [
             '🖥 系統',
             '入口 · Webhook 探測：未設定',
-            'telegram:main、Codex App Server、claude · Claude Agent SDK 運作中',
-            'telegram:backup 重試中（第 2 次），下次 13:40',
-            'telegram:new 啟動中',
+            'telegram-main、Codex App Server、claude · Claude Agent SDK 運作中',
+            'telegram-backup 重試中（第 2 次），下次 13:40',
+            'telegram-new 啟動中',
             'custom · other 已停用',
             '沙箱已啟用 · 環境檢查正常',
           ]
         : [
             '🖥 System',
             'Ingress · webhook probe: Unconfigured',
-            'telegram:main, Codex App Server, claude · Claude Agent SDK running',
-            'telegram:backup retrying (attempt 2), next retry 13:40',
-            'telegram:new starting',
+            'telegram-main, Codex App Server, claude · Claude Agent SDK running',
+            'telegram-backup retrying (attempt 2), next retry 13:40',
+            'telegram-new starting',
             'custom · other disabled',
             'Sandbox enabled · checks passing',
           ],
@@ -508,7 +508,7 @@ function dependencies(
       config: parseConfig(JSON.stringify({ locale })),
       environmentReports: [],
       attachments: {
-        platforms: [{ id: 'telegram:main', state: 'running' }],
+        platforms: [{ id: 'telegram-main', state: 'running' }],
         agents: [codex],
       },
     },

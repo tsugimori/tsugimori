@@ -34,7 +34,7 @@ import {
 } from '../src/operators.ts';
 import { writeWorkspaceSettings } from '../src/workspace-files.ts';
 
-const chat = { adapterId: 'telegram:main', chatId: 'room' };
+const chat = { adapterId: 'telegram-main', chatId: 'room' };
 const servicePlatform = { serviceUserIds: ['777000'] };
 
 test('operator permissions expand wildcard exclusions within each grant and reject reserved commands', () => {
@@ -121,14 +121,14 @@ test('operator files reload independently and retain the last valid grants after
     JSON.stringify({
       grants: [
         { chat: true, items: ['*', '-/status'] },
-        { user: 'telegram%3Amain:alice', items: ['/status'] },
+        { user: 'telegram-main:alice', items: ['/status'] },
       ],
     }),
   );
   await writeFile(
     global,
     JSON.stringify({
-      grants: [{ user: 'telegram%3Amain:alice', items: ['/model'] }],
+      grants: [{ user: 'telegram-main:alice', items: ['/model'] }],
     }),
   );
   assert.equal(operators.has(chat, 'alice', '/status'), true);
@@ -280,8 +280,8 @@ test('system grants are adapter-wide and never overlap chat items or wildcards',
 test('permission parsing rejects declared platform service users in local and global grants', () => {
   const platformUsers = () => servicePlatform;
   for (const [user, scope] of [
-    ['telegram%3Amain:777000', undefined],
-    ['telegram:main:777000', chat],
+    ['telegram-main:777000', undefined],
+    ['telegram-main:777000', chat],
     ['custom:777000', undefined],
   ] as const) {
     assert.throws(
@@ -298,7 +298,7 @@ test('permission parsing rejects declared platform service users in local and gl
   assert.equal(
     parsePermissions(
       JSON.stringify({
-        grants: [{ user: 'telegram%3Amain:777000', items: ['/stop'] }],
+        grants: [{ user: 'telegram-main:777000', items: ['/stop'] }],
       }),
       undefined,
       () => undefined,

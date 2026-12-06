@@ -2,7 +2,12 @@ import type { Config } from '@tsugimori/config';
 import type { ChatRef } from '@tsugimori/plugin-sdk';
 
 import { configFilename } from '@tsugimori/config';
-import { agentHome, chatConfigDirectory } from '@tsugimori/plugin-sdk';
+import { platformGuidesDirectory } from '@tsugimori/context';
+import {
+  agentHome,
+  chatConfigDirectory,
+  installationRuntimeDirectory,
+} from '@tsugimori/plugin-sdk';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -150,11 +155,14 @@ export async function agentDirectories(
     join(workspace, permissionsFilename),
     resolve(workspace, config.storage.path),
     join(workspace, configFilename),
-    ...['data', 'chats', 'platforms', 'rules', '.git'].map((name) =>
+    ...['data', 'chats', platformGuidesDirectory, 'rules', '.git'].map((name) =>
       join(workspace, name),
     ),
   ];
-  const roots = [join(workspace, 'agents'), join(workspace, 'runtime')];
+  const roots = [
+    join(workspace, 'agents'),
+    installationRuntimeDirectory(workspace),
+  ];
   const kept = directories.filter((path) =>
     inUse.some((other) => overlaps(path, other)),
   );

@@ -30,15 +30,15 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
     store.close();
     await rm(workspace, { recursive: true, force: true });
   });
-  const chat = { adapterId: 'fake:main', chatId: 'group' };
+  const chat = { adapterId: 'fake-main', chatId: 'group' };
   const rules = join(workspace, 'chats', chat.adapterId, chat.chatId, 'rules');
   await mkdir(rules, { recursive: true });
-  await mkdir(join(workspace, 'platforms'));
+  await mkdir(join(workspace, 'platform-guides'));
   await writeFile(join(workspace, 'AGENTS.md'), 'workspace rules');
   await writeFile(join(workspace, 'SOUL.md'), 'persona');
   await writeFile(join(workspace, 'WORDING.md'), 'wording');
   await writeFile(join(workspace, 'MEMORY.md'), 'memory');
-  await writeFile(join(workspace, 'platforms/fake.md'), 'platform');
+  await writeFile(join(workspace, 'platform-guides/fake.md'), 'platform');
   await writeFile(join(rules, '02.md'), 'chat second');
   await writeFile(join(rules, '01.md'), 'chat first');
   await writeFile(join(rules, 'ignore.txt'), 'not a rule');
@@ -131,7 +131,7 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       ['rule', 'trusted', '--- AGENTS.md ---\nworkspace rules'],
       ['rule', 'trusted', '--- SOUL.md ---\npersona'],
       ['rule', 'trusted', '--- WORDING.md ---\nwording'],
-      ['rule', 'trusted', '--- platforms/fake.md ---\nplatform'],
+      ['rule', 'trusted', '--- platform-guides/fake.md ---\nplatform'],
       ['rule', 'member', '--- chat rules: 01.md ---\nchat first'],
       ['rule', 'member', '--- chat rules: 02.md ---\nchat second'],
       ['message', 'owner', 'owner message'],
@@ -200,7 +200,7 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       .map(({ content }) => content),
     [
       '--- SOUL.md ---\npersona',
-      '--- platforms/fake.md ---\nplatform',
+      '--- platform-guides/fake.md ---\nplatform',
       '--- chat rules: 01.md ---\nupdated',
       '--- chat rules: 02.md ---\nchat second',
     ],
@@ -213,7 +213,7 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
       guidelineBlock.content,
       authorizationBlock.content,
       '--- SOUL.md ---\npersona',
-      '--- platforms/fake.md ---\nplatform',
+      '--- platform-guides/fake.md ---\nplatform',
       'owner message',
       'member message',
     ],
@@ -228,7 +228,7 @@ test('adds one stable, trusted reply instruction for a supported locale', async 
     workspace,
   });
   const request = {
-    adapterId: 'fake:main',
+    adapterId: 'fake-main',
     chatId: 'group',
     kind: 'fake',
     throughSeq: 1,

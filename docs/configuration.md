@@ -28,7 +28,7 @@ Add a `$schema` key pointing at [`schema/tsugimori.schema.json`](../schema/tsugi
   "timezone": "Asia/Taipei",
   "platforms": [
     {
-      "id": "telegram:main",
+      "id": "telegram-main",
       "kind": "telegram",
       "tokenEnv": "TELEGRAM_BOT_TOKEN"
     }
@@ -73,10 +73,10 @@ Unknown top-level keys are rejected.
 
 ## Owner
 
-`owner` maps an adapter ID (such as `telegram:main`) or a platform kind (such as `telegram`) to the owner's native user ID on that platform. An adapter ID entry takes precedence over a kind entry. A configured owner takes precedence over an owner recorded by pairing.
+`owner` maps an adapter ID (such as `telegram-main`) or a platform kind (such as `telegram`) to the owner's native user ID on that platform. An adapter ID entry takes precedence over a kind entry. A configured owner takes precedence over an owner recorded by pairing.
 
 ```json
-{ "owner": { "telegram:main": "123456789" } }
+{ "owner": { "telegram-main": "123456789" } }
 ```
 
 Most deployments leave `owner` empty and claim ownership by pairing instead. See [Guided setup](guided-setup.md).
@@ -112,12 +112,12 @@ See [`@tsugimori/storage-sqlite`](../packages/storage-sqlite/README.md).
 
 Fields common to every entry:
 
-| Field     | Default  | Description                                                                                                                                                                                                                            |
-| --------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`      | required | Unique within its list. Letters, digits, `_`, `.`, `:`, and `-`, not starting with `.`, `:`, or `-`. The built-in [ticket](tickets.md#the-work-chat) adapter uses `~work`, which no entry can collide with because `~` is not allowed. |
-| `kind`    | required | Plugin kind, such as `telegram`, `line`, `teams-personal`, `codex`, or `claude-sdk`. An enabled entry must name an installed kind.                                                                                                     |
-| `enabled` | `true`   | Set to `false` to keep the entry without starting it. A disabled entry may name a kind that is not installed.                                                                                                                          |
-| `options` | none     | Kind-specific options object.                                                                                                                                                                                                          |
+| Field     | Default  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`      | required | Unique within its list. A platform ID is `<kind>-<name>` with the full kind, such as `telegram-main`, `line-5d1dc2`, or `teams-personal-a1b2c3`; the name uses letters, digits, `_`, `.`, and `-` and does not start with `.` or `-`. Platform IDs never contain `:`. Agent IDs use the same characters as a platform name: letters, digits, `_`, `.`, and `-`, not starting with `.` or `-`, and never `:`. The built-in [ticket](tickets.md#the-work-chat) adapter uses `~work`, which no entry can collide with because `~` is not allowed. |
+| `kind`    | required | Plugin kind, such as `telegram`, `line`, `teams-personal`, `codex`, or `claude-sdk`. An enabled entry must name an installed kind.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `enabled` | `true`   | Set to `false` to keep the entry without starting it. A disabled entry may name a kind that is not installed.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `options` | none     | Kind-specific options object.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Platform entries:
 

@@ -5,7 +5,13 @@ import codex from '@tsugimori/agent-codex';
 import { Auth } from '@tsugimori/auth';
 import bitwarden from '@tsugimori/bitwarden';
 import { loadSettings } from '@tsugimori/config';
-import { GuidedSetup, plainSetupText, PluginRegistry } from '@tsugimori/core';
+import {
+  GuidedSetup,
+  migrateWorkspaceLayout,
+  plainSetupText,
+  PluginRegistry,
+  workspaceLayoutMigration,
+} from '@tsugimori/core';
 import line from '@tsugimori/platform-line';
 import telegram from '@tsugimori/platform-telegram';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
@@ -33,8 +39,12 @@ const asset = 'codex-package-x86_64-unknown-linux-musl.tar.gz';
 const tarball = Buffer.from('fake archive');
 
 async function fixture(t: TestContext, config = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-phase-d-'));
-  t.after(() => rm(directory, { force: true, recursive: true }));
+  // The workspace sits inside the installation root, whose runtime/ holds
+  // managed releases.
+  const root = await mkdtemp(join(tmpdir(), 'tsugimori-phase-d-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const directory = join(root, 'ws');
+  await mkdir(directory);
   await writeFile(join(directory, 'tsugimori.json'), JSON.stringify(config));
   return directory;
 }
@@ -49,6 +59,44 @@ test('CLI init does not create a workspace environment file', async (t) => {
     'data/tsugimori.db',
   );
   await assert.rejects(readFile(join(workspace, '.env')), { code: 'ENOENT' });
+});
+
+test('a fresh workspace starts in the current layout and needs no migration', async (t) => {
+  const root = await fixture(t);
+  const workspace = join(root, 'fresh');
+  t.mock.method(console, 'log', () => {});
+  await main(['init', workspace]);
+  assert.deepEqual((await readdir(workspace)).sort(), [
+    'chats',
+    'data',
+    'platform-guides',
+    'rules',
+    'tsugimori.json',
+  ]);
+  assert.deepEqual(
+    (await readdir(join(workspace, 'data'))).filter(
+      (name) => !name.startsWith('tsugimori.db'),
+    ),
+    [],
+  );
+  const store = new SqliteStore(join(workspace, 'data', 'tsugimori.db'));
+  try {
+    assert.ok(store.dataMigrationApplied(workspaceLayoutMigration));
+  } finally {
+    store.close();
+  }
+  const logs: string[] = [];
+  await migrateWorkspaceLayout(workspace, {
+    log: ({ event }) => logs.push(event),
+    openStore: (path) => new SqliteStore(path),
+  });
+  assert.deepEqual(logs, []);
+  assert.deepEqual(
+    (await readdir(join(workspace, 'data'))).filter(
+      (name) => !name.startsWith('tsugimori.db'),
+    ),
+    [],
+  );
 });
 
 test('setup prints the guided platform and registered agent commands for an empty workspace', async (t) => {
@@ -109,7 +157,7 @@ test('guided setup sends localized plans before any prompts', async (t) => {
       plan: [
         '設定流程',
         '1. 驗證 LINE 頻道憑證 · 頻道密鑰（私訊） / 長效存取權杖（私訊） / 確認機器人名稱（yes/no）',
-        '2. 儲存設定後檢查 LINE 的 Webhook 網址 · LINE 已設定其他 Webhook 網址時，確認是否替換',
+        '2. 儲存設定後在 LINE 設定 Webhook 網址 · 自動執行',
         '儲存時機：第 1 步在你確認機器人名稱後將頻道密鑰與存取權杖儲存至執行個體的私有目錄；所有步驟及檢查通過後儲存工作區設定。',
         '隨時可以傳 /cancel 取消',
       ],
@@ -151,7 +199,12 @@ test('guided setup sends localized plans before any prompts', async (t) => {
     const messages: string[] = [];
     await assert.rejects(
       setup.run(
-        { mode: 'add', category, kind, id: kind },
+        {
+          mode: 'add',
+          category,
+          kind,
+          id: category === 'platform' ? `${kind}-main` : kind,
+        },
         {
           locale,
           webhookStatus: async () => ({ state: 'ok' }),
@@ -262,7 +315,7 @@ function cliRunner(
 test('doctor reads only enabled checks, reports repairs and leaves the workspace untouched', async (t) => {
   const workspace = await fixture(t, {
     storage: { path: 'uncreated/data.db' },
-    platforms: [{ id: 'off', kind: 'telegram', enabled: false }],
+    platforms: [{ id: 'telegram-off', kind: 'telegram', enabled: false }],
     agents: [{ id: 'off', kind: 'codex', enabled: false }],
   });
   const logs = t.mock.method(console, 'log', () => {});
@@ -389,14 +442,14 @@ test('doctor reports webhook ingress and the LINE endpoint check', async (t) => 
   const workspace = await fixture(t, {
     platforms: [
       {
-        id: 'main',
+        id: 'line-main',
         kind: 'line',
         secretEnv: 'TEST_LINE_SECRET',
         tokenEnv: 'TEST_LINE_TOKEN',
       },
     ],
   });
-  await namedCredentialStore(workspace, 'platform', 'main').save({
+  await namedCredentialStore(workspace, 'platform', 'line-main').save({
     TEST_LINE_SECRET: 'fake-channel-secret',
     TEST_LINE_TOKEN: 'fake-channel-token',
   });
@@ -458,7 +511,7 @@ test('setup prints package installs, verifies Codex archives and bumps pins only
     arch: 'x64',
     runCommand: cliRunner(commands),
   };
-  const runtime = join(workspace, 'runtime', 'codex');
+  const runtime = join(workspace, '..', 'runtime', 'codex');
   const previous = join(runtime, '1.2.3');
   await mkdir(previous, { recursive: true });
   await writeFile(join(previous, 'codex'), 'old single-binary install');
@@ -576,7 +629,7 @@ test('managed Codex setup rejects unsafe archive members and invalid manifests',
     });
     const logs = t.mock.method(console, 'log', () => {});
     const commands: string[][] = [];
-    const runtime = join(workspace, 'runtime', 'codex');
+    const runtime = join(workspace, '..', 'runtime', 'codex');
     const previous = join(runtime, '1.2.3');
     await mkdir(previous, { recursive: true });
     await writeFile(join(previous, 'codex'), 'old single-binary install');
@@ -643,7 +696,9 @@ test('managed Codex setup selects the Windows package and reports when it is mis
   );
   assert.equal(basename(release.requested.at(-1)!), archiveName);
   assert.deepEqual(
-    (await readdir(join(workspace, 'runtime', 'codex', '1.2.3', 'bin'))).sort(),
+    (
+      await readdir(join(workspace, '..', 'runtime', 'codex', '1.2.3', 'bin'))
+    ).sort(),
     ['codex-code-mode-host.exe', 'codex.exe'],
   );
 });
@@ -679,7 +734,7 @@ test('Codex add and /login confirm the device-login account before testing it at
       if (bin === 'tar') return runner(args, options);
       assert.equal(
         bin,
-        join(workspace, 'runtime', 'codex', '1.2.3', entrypoint),
+        join(workspace, '..', 'runtime', 'codex', '1.2.3', entrypoint),
       );
       const commandHome = options?.env?.CODEX_HOME;
       assert.ok(commandHome);
@@ -769,7 +824,7 @@ test('delegated Codex add keeps a fresh CLI and device login staged until the ch
   t.after(() => store.close());
   const registry = new PluginRegistry([codex]);
   const runTar = cliRunner([]);
-  const runtime = join(workspace, 'runtime', 'codex');
+  const runtime = join(workspace, '..', 'runtime', 'codex');
   const home = join(workspace, 'agents', 'trial', 'home');
   const fixed = join(home, 'auth.json');
   const email = 'delegated@example.test';

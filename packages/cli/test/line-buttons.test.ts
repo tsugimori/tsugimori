@@ -92,6 +92,7 @@ async function fixture(
         line: ({ id }) =>
           new LineAdapter({ fetch: mockApi }, id, {
             ingress: {
+              onStatus() {},
               async register(path, route) {
                 routes.set(path, route);
                 return async () => {

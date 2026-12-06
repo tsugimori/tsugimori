@@ -799,11 +799,11 @@ test('ranks sticker search by matched keywords and keeps a stable order for ties
 test('lists task summaries with indexed filters and stable pagination on timestamp ties', (t) => {
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
-  const group = { adapterId: 'tg:main', chatId: 'group' };
-  const dm = { adapterId: 'line:main', chatId: 'direct' };
+  const group = { adapterId: 'telegram-main', chatId: 'group' };
+  const dm = { adapterId: 'line-main', chatId: 'direct' };
   const platforms = new Map([
-    ['tg:main', 'telegram'],
-    ['line:main', 'line'],
+    ['telegram-main', 'telegram'],
+    ['line-main', 'line'],
   ]);
   const source = store.recordInbound(
     { ...group, title: 'Example chat', kind: 'group' },
@@ -929,7 +929,7 @@ test('lists task summaries with indexed filters and stable pagination on timesta
     ['tie-z'],
   );
   assert.deepEqual(ids({ limit: 10, platform: 'line' }), ['tie-a']);
-  assert.deepEqual(ids({ limit: 10, platform: 'tg:main' }), []);
+  assert.deepEqual(ids({ limit: 10, platform: 'telegram-main' }), []);
   assert.deepEqual(ids({ limit: 10, platform: 'missing' }), []);
   assert.deepEqual(ids({ limit: 10, q: '100%X' }), []);
   assert.deepEqual(ids({ limit: 10, q: 'TAIL MARKER' }), [
@@ -974,7 +974,7 @@ test('task sort cursors preserve ties and the unfinished partition', (t) => {
     ['fallback', 1000, null, 1300],
   ] as const) {
     store.createTask({
-      adapterId: 'tg:main',
+      adapterId: 'telegram-main',
       chatId: 'group',
       id,
       createdAt,

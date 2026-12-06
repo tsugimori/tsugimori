@@ -10,8 +10,11 @@ import {
   credentialKey,
   setupCode,
   SetupError,
+  untilAborted,
   yesNoChoices,
 } from '@tsugimori/plugin-sdk';
+
+import type { LineAdapter } from './index.ts';
 
 import { LineApi } from './api.ts';
 import { webhookPath } from './webhook.ts';
@@ -138,7 +141,8 @@ export async function lineChecks(ctx: CheckContext): Promise<CheckItem[]> {
           },
         },
       });
-    } catch {
+    } catch (error) {
+      ctx.logError?.('line.identity_check_failed', error);
       items.push(lineIdentityFailure);
     }
   }
@@ -169,8 +173,9 @@ export async function lineChecks(ctx: CheckContext): Promise<CheckItem[]> {
           status = 'ok';
           message = 'matched';
         }
-      } catch {
+      } catch (error) {
         // Keep the endpoint check at warn when LINE cannot report its settings.
+        ctx.logError?.('line.webhook_endpoint_check_failed', error);
       }
     }
     if (ctx.startup) return items;
@@ -204,13 +209,12 @@ const messages = {
     unconfirmed: 'LINE bot identity was not confirmed.',
     ingress: 'Gateway webhook ingress is unavailable.',
     missing: 'LINE has no configured webhook endpoint.',
-    mismatch: 'The webhook endpoint configured in LINE differs.',
+    mismatch: `The webhook endpoint configured in LINE differs. The running LINE platform sets it again on the next ingress check, or restart the LINE platform to set it now. The gateway log records each change as ${setupCode('line.webhook_endpoint_updated')} and each failure as ${setupCode('line.webhook_endpoint_failed')}.`,
     unknown: 'Could not read the configured webhook endpoint from LINE.',
     matched: 'The webhook endpoint configured in LINE matches.',
     disabled: 'The endpoint matches, but “Use webhook” is disabled in LINE.',
-    confirmWebhook: (url: string) =>
-      `Replace the current LINE webhook endpoint with ${url} and test it?`,
-    declined: 'The existing endpoint was left in place.',
+    replaced: (previous: string) =>
+      `Replaced the earlier endpoint: ${previous}`,
     saveFailed: 'LINE could not save the webhook endpoint.',
     testFailed: 'The LINE webhook test failed.',
     passed: (url: string) =>
@@ -230,13 +234,11 @@ const messages = {
     unconfirmed: '尚未確認 LINE 機器人身分。',
     ingress: '閘道器的 Webhook 尚未就緒。',
     missing: 'LINE 尚未設定 Webhook 網址。',
-    mismatch: 'LINE 已設定的 Webhook 網址不同。',
+    mismatch: `LINE 已設定的 Webhook 網址不同。執行中的 LINE 平台會在下次 ingress 檢查時重新設定，也可以重新啟動 LINE 平台立即設定。閘道記錄以 ${setupCode('line.webhook_endpoint_updated')} 記錄每次變更，以 ${setupCode('line.webhook_endpoint_failed')} 記錄失敗。`,
     unknown: '無法從 LINE 讀取已設定的 Webhook 網址。',
     matched: 'LINE 已設定的 Webhook 網址相符。',
     disabled: 'Webhook 網址相符，但 LINE 尚未啟用「Use webhook」。',
-    confirmWebhook: (url: string) =>
-      `要將 LINE 目前的 Webhook 網址換成 ${url} 並測試嗎？`,
-    declined: '保留了原有的 Webhook 網址。',
+    replaced: (previous: string) => `已取代原本的網址：${previous}`,
     saveFailed: 'LINE 無法儲存 Webhook 網址。',
     testFailed: 'LINE Webhook 測試未通過。',
     passed: (url: string) => `已接上。Webhook 網址：${url} （LINE 測試通過）`,
@@ -312,14 +314,9 @@ export const lineSetup: SetupStep[] = [
 ];
 
 export const lineCompletion: SetupCompletion = {
-  title: 'Check the webhook endpoint in LINE after saving',
-  localized: { 'zh-TW': '儲存設定後檢查 LINE 的 Webhook 網址' },
-  asks: [
-    {
-      text: 'Confirm replacement if LINE already has a different endpoint',
-      localized: { 'zh-TW': 'LINE 已設定其他 Webhook 網址時，確認是否替換' },
-    },
-  ],
+  title: 'Set the webhook endpoint in LINE after saving',
+  localized: { 'zh-TW': '儲存設定後在 LINE 設定 Webhook 網址' },
+  asks: [],
   async run(ctx) {
     const m = messages[ctx.locale ?? 'en'];
     const ingress = ctx.webhookIngress;
@@ -330,36 +327,48 @@ export const lineCompletion: SetupCompletion = {
     const api = new LineApi(ctx.fetch, token);
     const signal = () =>
       AbortSignal.any([ctx.signal, AbortSignal.timeout(8000)]);
+    // The started adapter sets the endpoint too; wait for it and keep what it replaced.
+    const adapter = ctx.adapter as
+      Partial<Pick<LineAdapter, 'webhookEndpointSettled'>> | undefined;
+    const replaced = await untilAborted(ctx.signal, async () =>
+      adapter?.webhookEndpointSettled?.(),
+    );
     let current;
     try {
       current = await api.webhookEndpoint(signal());
-    } catch {
+    } catch (error) {
       ctx.signal.throwIfAborted();
+      ctx.logError?.('line.webhook_endpoint_failed', error);
       return m.saved(m.unknown);
-    }
-    if (current?.endpoint && current.endpoint !== url) {
-      const answer = await ctx.prompt({
-        choices: yesNoChoices,
-        text: m.confirmWebhook(url),
-      });
-      if (answer.trim().toLowerCase() !== 'yes') return m.saved(m.declined);
     }
     if (current?.endpoint !== url) {
       try {
         await api.setWebhookEndpoint(url, signal());
-      } catch {
+      } catch (error) {
         ctx.signal.throwIfAborted();
+        ctx.logError?.('line.webhook_endpoint_failed', error);
         return m.saved(m.saveFailed);
       }
     }
     try {
       if (!(await api.testWebhookEndpoint(url, signal())))
         return m.saved(m.testFailed);
-    } catch {
+    } catch (error) {
       ctx.signal.throwIfAborted();
+      ctx.logError?.('line.webhook_test_failed', error);
       return m.saved(m.testFailed);
     }
-    return [m.passed(url), current?.active === true ? undefined : m.reminder]
+    const previous =
+      current?.endpoint && current.endpoint !== url
+        ? current.endpoint
+        : replaced !== url
+          ? replaced
+          : undefined;
+    return [
+      m.passed(url),
+      previous ? m.replaced(previous) : undefined,
+      current?.active === true ? undefined : m.reminder,
+    ]
       .filter(Boolean)
       .join('\n');
   },

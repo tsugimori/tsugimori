@@ -25,8 +25,8 @@ import { test, type TestContext } from 'node:test';
 import { Gateway, type Logger, PluginRegistry } from '../src/index.ts';
 
 const owner = '79';
-const fallback = 'fake:owner';
-const telegram = 'telegram:owner';
+const fallback = 'fake-owner';
+const telegram = 'telegram-owner';
 
 class Channel extends EventEmitter {
   connected = true;
@@ -139,9 +139,7 @@ async function fixture(
       await writeFile(
         join(workspace, 'permissions.json'),
         JSON.stringify({
-          grants: [
-            { user: `${encodeURIComponent(telegram)}:${userId}`, items: ['*'] },
-          ],
+          grants: [{ user: `${telegram}:${userId}`, items: ['*'] }],
         }),
       );
     },

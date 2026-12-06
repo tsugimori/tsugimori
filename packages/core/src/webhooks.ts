@@ -53,6 +53,7 @@ export class Webhooks implements WebhookIngress {
   readonly #listener: WebhookListener;
   readonly #stop = new AbortController();
   #status: WebhookStatus = unavailable;
+  readonly #listeners = new Set<() => void>();
   #lastState?: WebhookStatus['state'];
   #snapshot?: WorkspaceConfig;
   #providerChecks: readonly CheckItem[] = [];
@@ -509,6 +510,25 @@ export class Webhooks implements WebhookIngress {
     if (status.state !== 'checking') this.#lastState = status.state;
     this.#status = status;
     this.#deps.onStatus?.();
+    for (const listener of this.#listeners) {
+      try {
+        listener();
+      } catch (error) {
+        this.#deps.log?.({
+          level: 'error',
+          event: 'ingress.status_listener_failed',
+          error: describeError(error, this.#deps.redact),
+        });
+      }
+    }
+  }
+
+  onStatus(listener: () => void, signal: AbortSignal) {
+    if (signal.aborted) return;
+    this.#listeners.add(listener);
+    signal.addEventListener('abort', () => this.#listeners.delete(listener), {
+      once: true,
+    });
   }
 
   #enqueue<T>(run: () => Promise<T>) {

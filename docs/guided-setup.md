@@ -40,7 +40,7 @@ Once you own one platform, you can pair others from chat:
 | Terminal | `corepack pnpm exec tsugimori add <agent\|platform> <kind> [--id <id>] [--dir <dir>]`                   |
 | Terminal | `corepack pnpm exec tsugimori setup <agent\|platform> <kind> [--id <id>] [--dir <dir>]` (same as `add`) |
 
-Send `/setup add` or `/setup add agent` without the rest to pick from the installed plugins. Platforms that need a public webhook, such as LINE, are marked until ingress passes its probe; setup stops with a pointer to `/setup add ingress` or `/ingress check` while the webhook is not reachable. When ingress is set up without a webhook hostname, chat setup for such a platform first asks for the public webhook hostname and verifies it. The platform's declared label names it in these messages.
+Send `/setup add` or `/setup add agent` without the rest to pick from the installed plugins. Platforms that need a public webhook, such as LINE, are marked until ingress passes its probe; setup stops with a pointer to `/setup add ingress` or `/ingress check` while the webhook is not reachable. When ingress is set up without a webhook hostname, chat setup for such a platform first asks for the public webhook hostname and verifies it. The platform's declared label names it in these messages. LINE setup then sets the channel's webhook URL in LINE itself, and the LINE platform sets it again whenever it starts with a different URL, so the URL is never entered by hand; see [LINE](../plugins/platform-line/README.md#setup).
 
 Workspace plugins such as [Bitwarden](../plugins/bitwarden/README.md) and [IMAP mail](../plugins/mail-imap/README.md) are set up with `/setup add <plugin>` or `corepack pnpm exec tsugimori add <plugin> [--dir <dir>]`. Workspace plugin setup is owner-only.
 
@@ -48,12 +48,12 @@ Workspace plugins such as [Bitwarden](../plugins/bitwarden/README.md) and [IMAP 
 
 Without `--id`, setup first asks for an instance name. Reply `default` or `-` to accept the suggestion:
 
-| Category | Suggested ID                                                     |
-| -------- | ---------------------------------------------------------------- |
-| Platform | A random six-character hex ID.                                   |
-| Agent    | The plugin kind, or `<kind>-2`, `<kind>-3` and so on when taken. |
+| Category | ID                                                                                                                                 |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Platform | `<kind>-<name>` with the full platform kind, such as `telegram-main` or `line-5d1dc2`. The suggested name is random six-digit hex. |
+| Agent    | The name itself. The suggestion is the plugin kind, or `<kind>-2`, `<kind>-3` and so on when taken.                                |
 
-IDs start with a letter, digit or underscore and may contain letters, digits, `_`, `.`, `:` and `-`. The ID appears in paths and credential names. An ID shared by an agent and a platform is ambiguous for `/setup login`; rename one instance first.
+Names and IDs start with a letter, digit or underscore and may contain letters, digits, `_`, `.` and `-`. Agent and platform IDs never contain `:`, and the configuration rejects one that does. `--id` takes the full platform ID, such as `--id teams-personal-work`, and setup and the configuration reject an ID that does not start with its kind. The ID appears in paths and credential names. An ID shared by an agent and a platform is ambiguous for `/setup login`; rename one instance first.
 
 ### Follow the wizard
 
@@ -109,8 +109,8 @@ Guided setup saves credentials to private files: mode `0600` inside private home
 
 | Instance                      | Credential file                                                       |
 | ----------------------------- | --------------------------------------------------------------------- |
-| Telegram, LINE                | `data/platforms/<id>/home/credentials.json`                           |
-| Teams Personal                | `data/platforms/<id>/home/refresh-token.json`                         |
+| Telegram, LINE                | `data/adapters/<id>/home/credentials.json`                            |
+| Teams Personal                | `data/adapters/<id>/home/refresh-token.json`                          |
 | Claude setup token or API key | `agents/<id>/home/credentials.json`                                   |
 | Codex CLI sign-in             | `auth.json` in the agent's configured home                            |
 | Claude CLI sign-in            | `.credentials.json` in the agent's configured home                    |
@@ -142,11 +142,11 @@ The gateway detaches the instance without a restart and removes its configuratio
 
 Removal saves a backup under `data/backups/remove-<category>-<id>-<timestamp>/` before changing anything:
 
-| Entry                    | Contents                                                                     |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `tsugimori.db`           | A SQLite snapshot taken before removal.                                      |
-| `entry.json`             | The removed configuration entry and its owner mapping.                       |
-| `chat-defaults-<n>.json` | Each chat agent settings file that was changed.                              |
-| `directory-<n>/`         | The removed instance's directories, moved in, including its credential home. |
+| Entry                    | Contents                                                                                                                                                                  |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsugimori.db`           | A SQLite snapshot taken before removal.                                                                                                                                   |
+| `entry.json`             | The removed configuration entry and its owner mapping.                                                                                                                    |
+| `chat-defaults-<n>.json` | Each chat agent settings file that was changed.                                                                                                                           |
+| `directory-<n>/`         | The removed instance's directories, moved in. For a platform, these are its chat directories and `data/adapters/<id>/` with its credential home, hosted media, and state. |
 
 Configured homes must be on the same filesystem as the backup so removal can move them. The backup includes credentials and chat data, so keep it private, and delete it once you are satisfied with the removal. If removal stops partway through, its report lists the completed steps and the backup path so you can check what changed.

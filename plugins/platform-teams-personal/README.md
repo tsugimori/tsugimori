@@ -55,7 +55,7 @@ Setup writes the platform entry. A minimal entry looks like this:
 | `enabled`            | `true`     | Set to `false` to detach the account.                                      |
 | `options.accountMri` | (none)     | MRI of the confirmed account, in the form `8:<id>`. Setup writes this key. |
 
-The refresh credential lives at `data/platforms/<id>/home/refresh-token.json` in the workspace. Keep that directory private. Changing accounts keeps the platform ID and its existing framework configuration.
+The refresh credential lives at `data/adapters/<id>/home/refresh-token.json` in the workspace. Keep that directory private. Changing accounts keeps the platform ID and its existing framework configuration.
 
 ## Features
 

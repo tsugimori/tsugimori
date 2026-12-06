@@ -92,6 +92,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
+import { renameAdapters, renameAgents } from './adapter-rename.ts';
 import { runDataMigrations } from './data-migrations.ts';
 import {
   decodeRecord,
@@ -4543,6 +4544,22 @@ export class SqliteStore implements Store {
     });
   }
 
+  deleteAgentSessions(matches: (chat: ChatRef) => boolean) {
+    return this.#db.transaction((tx) => {
+      const found = tx
+        .selectDistinct({
+          adapterId: agentSessions.adapterId,
+          chatId: agentSessions.chatId,
+        })
+        .from(agentSessions)
+        .all()
+        .filter(matches);
+      for (const chat of found)
+        tx.delete(agentSessions).where(chatScope(agentSessions, chat)).run();
+      return found;
+    });
+  }
+
   clearAgentSessions(agentId: string) {
     this.#db
       .update(chats)
@@ -4693,6 +4710,14 @@ export class SqliteStore implements Store {
         .where(eq(dataMigrations.name, name))
         .get() !== undefined
     );
+  }
+
+  renameAdapters(renames: ReadonlyMap<string, string>) {
+    return renameAdapters(this.#sqlite, renames);
+  }
+
+  renameAgents(renames: ReadonlyMap<string, string>) {
+    return renameAgents(this.#sqlite, renames);
   }
 
   recordDataMigration(name: string, at: number) {

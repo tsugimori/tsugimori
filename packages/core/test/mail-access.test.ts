@@ -147,7 +147,7 @@ test('mail tools are offered in every turn and run only for the owner', async (t
   );
   assert.deepEqual(
     denials.map(({ reason }) => String(reason).split(': ')[0]),
-    ['principal fake:main/member', 'principal fake:main/helper-bot'],
+    ['principal fake-main/member', 'principal fake-main/helper-bot'],
   );
   assert.match(
     String(denials[0]?.reason),

@@ -36,7 +36,7 @@ The package depends on `@tsugimori/plugin-sdk` for the `ContextBlock`, `ContextM
 2. Reply-language guidance when the locale is `en` or `zh-TW`.
 3. The bot's identity on the platform, when the adapter reports a display name or username, and the every-message note when the chat triggers on every message.
 4. The adapter's `agentGuidance`, passed as `platformGuidance`, as a stable trusted `platform` entry.
-5. Workspace rule files `AGENTS.md`, `SOUL.md`, `WORDING.md`, and `platforms/<kind>.md`.
+5. Workspace rule files `AGENTS.md`, `SOUL.md`, `WORDING.md`, and `platform-guides/<kind>.md`.
 6. The workspace skill list, then the chat skill list.
 7. Chat rules: Markdown files directly in `chats/<adapter-id>/<chat-id>/rules/`, sorted by name.
 
@@ -63,4 +63,4 @@ The catalog truncates descriptions to 200 characters, lists at most 50 skills so
 
 ## Chat working directories
 
-`ContextAssembler.workdir(chat)` returns `chats/<adapter-id>/<chat-id>` under the workspace, creating it if needed. `pathId` percent-encodes IDs (keeping `:`) and encodes `.` and `..`, so every chat gets one directory that stays inside the workspace.
+`ContextAssembler.workdir(chat)` returns `chats/<adapter-id>/<chat-id>` under the workspace, creating it if needed. `pathId` (from the plugin SDK) percent-encodes every special character, including `:`, and encodes `.` and `..`, so every chat gets one directory that stays inside the workspace. The same helper names person memory files and the adapter part of permission keys.

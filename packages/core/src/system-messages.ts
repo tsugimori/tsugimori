@@ -16,6 +16,11 @@ import type { PreviousStop } from './startup-state.ts';
 const messages = {
   en: {
     environment: 'Environment checks failed:',
+    workspaceLayout: {
+      startOnce: `This workspace uses an earlier layout. Run ${c('tsugimori start')} once to convert it, then run this command again.`,
+      earlierGateway:
+        'A gateway from an earlier release is still running in this workspace. Stop it, then start again to convert the workspace.',
+    },
     startup: (revision: string, previousStop: PreviousStop) =>
       `Gateway started${revision ? ` (version ${revision})` : ''}.` +
       {
@@ -444,6 +449,10 @@ const messages = {
         'Instance name (used in the webhook path and credential names)',
       askName: (suggested: string) =>
         `Enter the instance name, or reply ${c('default')} or ${c('-')} to use ${c(suggested)}.`,
+      askPlatformName: (kind: string, suggested: string) =>
+        `Enter the instance name. The platform ID becomes ${c(`${kind}-<name>`)}. Reply ${c('default')} or ${c('-')} to use ${c(`${kind}-${suggested}`)}.`,
+      invalidPlatformId: (kind: string) =>
+        `Platform IDs are ${c(`${kind}-<name>`)}, where the name uses letters, digits, ${c('_')}, ${c('.')}, or ${c('-')}.`,
       completeCancelled: (id: string) =>
         `Setup for ${id} is saved. The optional final step was cancelled.`,
       completeFailed: (id: string) =>
@@ -501,7 +510,7 @@ const messages = {
       checkStatus: `Check ${c('/status')} for the latest state.`,
       failed:
         'Setup could not complete. Check the workspace and rerun the command to resume.',
-      invalidId: 'Use a valid plugin instance ID.',
+      invalidId: `Use an instance ID made of letters, digits, ${c('_')}, ${c('.')}, or ${c('-')}, starting with a letter, digit, or ${c('_')}.`,
       loginMissing: 'No configured agent or platform has that ID.',
       ambiguousLogin:
         'That ID matches an agent and a platform. Rename one instance before signing in.',
@@ -524,6 +533,11 @@ const messages = {
   },
   'zh-TW': {
     environment: '環境檢查有問題：',
+    workspaceLayout: {
+      startOnce: `這個工作區使用舊版的目錄配置。請先執行一次 ${c('tsugimori start')} 轉換工作區，再重新執行這個指令。`,
+      earlierGateway:
+        '這個工作區仍有舊版的閘道在執行。請先停止它，再重新啟動以轉換工作區。',
+    },
     startup: (revision: string, previousStop: PreviousStop) =>
       `已啟動${revision ? `（版本 ${revision}）` : ''}。` +
       {
@@ -922,6 +936,10 @@ const messages = {
       webhookNameQuestion: '實例名稱（用於 Webhook 路徑和憑證名稱）',
       askName: (suggested: string) =>
         `請輸入實例名稱，或回覆 ${c('default')} 或 ${c('-')} 使用 ${c(suggested)}。`,
+      askPlatformName: (kind: string, suggested: string) =>
+        `請輸入實例名稱，平台識別碼會是 ${c(`${kind}-<名稱>`)}。回覆 ${c('default')} 或 ${c('-')} 使用 ${c(`${kind}-${suggested}`)}。`,
+      invalidPlatformId: (kind: string) =>
+        `平台識別碼格式為 ${c(`${kind}-<名稱>`)}，名稱可使用英文字母、數字、${c('_')}、${c('.')} 或 ${c('-')}。`,
       completeCancelled: (id: string) =>
         `${id} 的設定已儲存，已取消最後的選用步驟。`,
       completeFailed: (id: string) =>
@@ -971,7 +989,7 @@ const messages = {
       saved: (id: string) => `${c(id)} 的設定已儲存，目前尚未接上。`,
       checkStatus: `請執行 ${c('/status')} 查看最新狀態。`,
       failed: '無法完成設定。請檢查工作區後重新執行指令繼續。',
-      invalidId: '請使用有效的插件實例識別碼。',
+      invalidId: `實例識別碼只能使用英文字母、數字、${c('_')}、${c('.')} 或 ${c('-')}，且須以英文字母、數字或 ${c('_')} 開頭。`,
       loginMissing: '找不到使用此識別碼的代理程式或平台。',
       ambiguousLogin:
         '代理程式和平台使用了相同的識別碼。請先變更其中一個識別碼再登入。',

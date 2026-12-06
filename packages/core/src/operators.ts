@@ -1,9 +1,9 @@
 import type { ChatRef } from '@tsugimori/plugin-sdk';
 
-import { pathId } from '@tsugimori/context';
 import {
   chatConfigDirectory,
   ensureChatConfigDirectory,
+  pathId,
 } from '@tsugimori/plugin-sdk';
 import { createHash } from 'node:crypto';
 import {
@@ -132,8 +132,23 @@ export function operatorGrantItems(
   return { expanded, guarded };
 }
 
-function userKey(adapterId: string, userId: string) {
-  return `${encodeURIComponent(adapterId)}:${userId}`;
+export function userKey(adapterId: string, userId: string) {
+  return `${pathId(adapterId)}:${userId}`;
+}
+
+/**
+ * The identity of the grant that lets a holder use an item in a scope. Records
+ * that depend on a grant, such as operator schedules, store it and lose their
+ * authority when it no longer matches.
+ */
+export function grantIdentity(
+  scope: readonly [adapterId: string, chatId: string] | 'system' | null,
+  holder: string | true,
+  item: string,
+) {
+  return createHash('sha256')
+    .update(JSON.stringify([scope, holder, item]))
+    .digest('hex');
 }
 
 function parseUserKey(value: unknown) {
@@ -323,15 +338,11 @@ export class Operators {
     if (!system && !isItem(item)) return;
     for (const { grant, scope } of this.#matchingGrants(chat, userId, system)) {
       if (!allows(grant.items, item)) continue;
-      const identity = createHash('sha256')
-        .update(
-          JSON.stringify([
-            scope ? [scope.adapterId, scope.chatId] : system ? 'system' : null,
-            'chat' in grant ? true : this.userKey(chat.adapterId, userId),
-            item,
-          ]),
-        )
-        .digest('hex');
+      const identity = grantIdentity(
+        scope ? [scope.adapterId, scope.chatId] : system ? 'system' : null,
+        'chat' in grant ? true : this.userKey(chat.adapterId, userId),
+        item,
+      );
       if (requiredId === undefined || requiredId === identity) return identity;
     }
   }

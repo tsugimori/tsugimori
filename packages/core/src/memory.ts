@@ -6,8 +6,8 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
 
-import { pathId } from '@tsugimori/context';
 import {
+  pathId,
   withWorkspaceChanges,
   writeWorkspaceFile,
 } from '@tsugimori/plugin-sdk';

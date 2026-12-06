@@ -2,6 +2,7 @@ import type { Config } from '@tsugimori/config';
 import type {
   AgentInstanceConfig,
   IngressConfig,
+  PlatformAdapter,
   PlatformInstanceConfig,
   SetupContext,
   SetupDependencies,
@@ -21,10 +22,13 @@ import {
   updateSettings,
 } from '@tsugimori/config';
 import {
+  adaptersDirectory,
   ingressHomes,
   ingressHostnamePattern,
+  isInstanceId,
+  isPlatformInstanceId,
   namedCredentialStore,
-  platformHomes,
+  platformInstanceId,
   SetupError,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
@@ -33,6 +37,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import type { Logger } from './hooks.ts';
 import type { PluginRegistry } from './registry.ts';
 import type { Webhooks } from './webhooks.ts';
 
@@ -62,7 +67,8 @@ export interface SetupIO {
    * edited message; without this method they are shown like other text.
    */
   status?(text: string, kind: 'plan' | 'step'): Promise<void>;
-  waitForAttach?(id: string): Promise<void>;
+  /** Waits until the gateway attaches the platform; returns its adapter when it runs in this process. */
+  waitForAttach?(id: string): Promise<PlatformAdapter | void>;
   webhookStatus?(): Promise<WebhookStatus>;
 }
 
@@ -72,10 +78,13 @@ export type SetupRequest =
   | { category: Category; id?: string; kind: string; mode: 'add' }
   | { id: string; mode: 'login' };
 
-const validId = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/;
 const leaseLength = 30_000;
 
 interface Dependencies extends SetupDependencies {
+  /** Records errors that plugin setup steps handle. */
+  log?: Logger;
+  /** Removes configured secrets from logged errors. */
+  redact?(text: string): string;
   registry: PluginRegistry;
   store: Store;
   webhookIngress?: WebhookIngress;
@@ -99,20 +108,21 @@ export function loginTarget(
   const agent = config.agents.find((entry) => entry.id === id);
   const platform = config.platforms.find((entry) => entry.id === id);
   const m = systemMessages(locale).setup;
-  if (!validId.test(id)) throw new SetupError(m.invalidId);
+  if (!isInstanceId(id)) throw new SetupError(m.invalidId);
   if (agent && platform) throw new SetupError(m.ambiguousLogin);
   if (agent) return { category: 'agent' as const, kind: agent.kind };
   if (platform) return { category: 'platform' as const, kind: platform.kind };
   throw new SetupError(m.loginMissing);
 }
 
-function suggestedId(config: Config, category: Category, kind: string) {
+/** A suggested instance name; platform IDs prefix it with `<kind>-`. */
+function suggestedName(config: Config, category: Category, kind: string) {
   const used = new Set(entries(config, category).map(({ id }) => id));
   if (category === 'platform') {
-    let id: string;
-    do id = randomBytes(3).toString('hex');
-    while (used.has(id));
-    return id;
+    let name: string;
+    do name = randomBytes(3).toString('hex');
+    while (used.has(platformInstanceId(kind, name)));
+    return name;
   }
   if (!used.has(kind)) return kind;
   let suffix = 2;
@@ -173,6 +183,9 @@ export class GuidedSetup {
       deps,
       deps.workspace,
       deps.webhooks ?? deps.webhookIngress,
+      undefined,
+      deps.redact,
+      deps.log,
     );
   }
 
@@ -200,10 +213,17 @@ export class GuidedSetup {
       );
     };
     let id = request.id;
-    if (id !== undefined && !validId.test(id))
+    if (id !== undefined && !isInstanceId(id))
       throw new SetupError(m.invalidId);
     const { category, kind } =
       mode === 'login' ? loginTarget(config, request.id, locale) : request;
+    if (
+      mode === 'add' &&
+      category === 'platform' &&
+      id !== undefined &&
+      !isPlatformInstanceId(kind, id)
+    )
+      throw new SetupError(m.invalidPlatformId(kind));
     const ingress = category === 'ingress';
     const singleton = category === 'plugin';
     if ((ingress || singleton) && io.delegated)
@@ -343,11 +363,14 @@ export class GuidedSetup {
     if (id === undefined) {
       try {
         await showPlan(inputSignal, 0);
-        const suggested = suggestedId(config, category, kind);
+        const platform = category === 'platform';
+        const suggested = suggestedName(config, category, kind);
         const progress = m.progress(1, plan.length);
         let reason: string | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
-          const question = m.askName(suggested);
+          const question = platform
+            ? m.askPlatformName(kind, suggested)
+            : m.askName(suggested);
           const ask = () =>
             untilAborted(inputSignal, () =>
               prompt(
@@ -364,17 +387,20 @@ export class GuidedSetup {
           const answer = (
             await (io.measure ? io.measure('instance-name', ask) : ask())
           ).trim();
-          const candidate =
+          const name =
             !answer || answer === '-' || answer.toLowerCase() === 'default'
               ? suggested
               : answer;
+          const candidate = platform ? platformInstanceId(kind, name) : name;
           config = await loadSettings(workspace, registry);
           inputSignal.throwIfAborted();
-          reason = !validId.test(candidate)
+          reason = !isInstanceId(candidate)
             ? m.invalidId
-            : entries(config, category).some((item) => item.id === candidate)
-              ? m.configuredId
-              : undefined;
+            : platform && !isPlatformInstanceId(kind, candidate)
+              ? m.invalidPlatformId(kind)
+              : entries(config, category).some((item) => item.id === candidate)
+                ? m.configuredId
+                : undefined;
           if (!reason) {
             id = candidate;
             break;
@@ -909,12 +935,15 @@ export class GuidedSetup {
       saved = true;
       let summary: string | undefined;
       if (completion) {
-        if (requiresWebhook && io.waitForAttach)
-          await untilAborted(signal, () => io.waitForAttach!(id));
+        const adapter =
+          requiresWebhook && io.waitForAttach
+            ? await untilAborted(signal, () => io.waitForAttach!(id))
+            : undefined;
         const progress = m.progress(plan.length, plan.length);
         const complete = async () =>
           completion.run({
             ...(await snapshot()),
+            adapter: adapter || undefined,
             signal,
             locale,
             prompt: ({ choices, secret, text }) =>
@@ -1059,9 +1088,9 @@ export class GuidedSetup {
     const { registry, workspace, testAgent } = this.#deps;
     const signal = AbortSignal.any([outerSignal, AbortSignal.timeout(60_000)]);
     if (testAgent) return testAgent(entry, ctx, signal);
-    const runtime = join(workspace, 'runtime');
-    await mkdir(runtime, { recursive: true, mode: 0o700 });
-    const workdir = await mkdtemp(join(runtime, 'test-turn-'));
+    const run = join(workspace, 'data', 'run');
+    await mkdir(run, { recursive: true, mode: 0o700 });
+    const workdir = await mkdtemp(join(run, 'test-turn-'));
     try {
       const agent = await registry.agent(entry.kind)(entry, ctx);
       try {
@@ -1085,7 +1114,7 @@ export class GuidedSetup {
               denyRead: [
                 join(workspace, '.env'),
                 join(workspace, 'agents'),
-                platformHomes(workspace),
+                adaptersDirectory(workspace),
                 ingressHomes(workspace),
                 join(workspace, 'data', 'previews'),
                 join(workspace, 'data', 'webhooks'),

@@ -67,20 +67,23 @@ test('the work adapter claims media only when every platform has it', () => {
 
 test('mirrored attachments download from their own platform', async () => {
   const work = adapter([
-    platform('tg:main', { download: true }),
+    platform('telegram-main', { download: true }),
     platform('line', { download: true }),
   ]);
-  const attachment = mirrorAttachment('tg:main', {
+  const attachment = mirrorAttachment('telegram-main', {
     index: 0,
     kind: 'image',
     fileId: 'file/42',
   });
-  assert.equal(attachment.fileId, 'tg%3Amain/file/42');
+  assert.equal(attachment.fileId, 'telegram-main/file/42');
   const content = await work.downloadAttachment!(
     attachment,
     AbortSignal.timeout(1_000),
   );
-  assert.equal(new TextDecoder().decode(content.bytes), 'tg:main:file/42');
+  assert.equal(
+    new TextDecoder().decode(content.bytes),
+    'telegram-main:file/42',
+  );
 });
 
 test('the work adapter claims buttons and rich text only when every platform has them', () => {

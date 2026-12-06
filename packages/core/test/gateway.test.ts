@@ -3348,7 +3348,7 @@ test('bot commands use the normal command permissions', async (t) => {
     JSON.stringify({
       grants: [
         {
-          user: `${encodeURIComponent(adapterId)}:${bot.userId}`,
+          user: `${adapterId}:${bot.userId}`,
           items: ['*'],
         },
       ],
@@ -11226,7 +11226,7 @@ test('LINE isSelf mentions and the bot identity reach the agent and the mention 
   );
   assert.equal(historical?.message?.mentionsYou, true);
   const task = f.store
-    .listChatTasks(chat)
+    .listChatTasks({ ...chat, adapterId: f.adapterId })
     .find(({ sourceMessageId }) => sourceMessageId === 'follow-up');
   assert.ok(task);
   const execution = await f.gateway.admin.task(task.id);
@@ -11235,7 +11235,8 @@ test('LINE isSelf mentions and the bot identity reach the agent and the mention 
     'history',
   );
   assert.equal(
-    f.store.getMessage(chat, 'mention')?.metadata?.mentionsBot,
+    f.store.getMessage({ ...chat, adapterId: f.adapterId }, 'mention')?.metadata
+      ?.mentionsBot,
     true,
   );
 });
@@ -13030,7 +13031,7 @@ test(
             .run({ scope: 'global' }),
           {
             entries: [
-              'Agent birthday (2026-12-02, msg global, chat fake:main/room)',
+              'Agent birthday (2026-12-02, msg global, chat fake-main/room)',
             ],
           },
         );
@@ -13077,7 +13078,7 @@ test(
     await mkdir(join(dirname(path), 'memory'));
     await writeFile(
       join(dirname(path), 'memory', 'global.md'),
-      '- Agent birthday (2026-12-02, msg global, chat fake:main/room)\n',
+      '- Agent birthday (2026-12-02, msg global, chat fake-main/room)\n',
     );
     const base: Omit<ScheduleRecord, 'id' | 'action'> = {
       ...chat,
@@ -13777,7 +13778,7 @@ test(
     assert.deepEqual(cached?.message?.attachments[0]?.keywords, ['happy']);
     assert.equal(downloads.length, 2);
     const againTask = f.store
-      .listChatTasks(chat)
+      .listChatTasks({ ...chat, adapterId: f.adapterId })
       .find(({ sourceMessageId }) => sourceMessageId === 'again');
     assert.ok(againTask);
     const execution = await f.gateway.admin.task(againTask.id);
@@ -15939,7 +15940,7 @@ test('system operator grants are adapter-wide, confirmed by the owner and revoke
   const root = join(dirname(path), 'permissions.json');
   assert.deepEqual(JSON.parse(await readFile(root, 'utf8')).grants, [
     {
-      user: `${encodeURIComponent(adapterId)}:alice`,
+      user: `${adapterId}:alice`,
       system: true,
       items: ['*'],
     },
@@ -15996,7 +15997,7 @@ test('system update grants split the update check from automatic update settings
     JSON.stringify({
       grants: [
         {
-          user: `${encodeURIComponent(adapterId)}:alice`,
+          user: `${adapterId}:alice`,
           system: true,
           items: ['update'],
         },
@@ -16069,7 +16070,7 @@ test('Telegram operator grants keep every item after a text mention', async (t) 
       : local;
     const { grants } = JSON.parse(await readFile(file, 'utf8'));
     assert.deepEqual(grants.at(-1), {
-      user: `${encodeURIComponent(adapterId)}:${id}`,
+      user: `${adapterId}:${id}`,
       items: ['/stop', '/trigger'],
     });
   }
@@ -16171,8 +16172,8 @@ test('operator usernames use distinct Telegram senders from this chat only', asy
   await seeBot(3, 80, -1002, 'other_bot');
   await seeBot(4, 81, -1002, 'foreign_bot');
   assert.equal(
-    f.store.getMessage({ adapterId, chatId: group.chatId }, '1')?.metadata
-      ?.userUsername,
+    f.store.getMessage({ adapterId: f.adapterId, chatId: group.chatId }, '1')
+      ?.metadata?.userUsername,
     'other_bot',
   );
   assert.equal(
@@ -16740,8 +16741,9 @@ test('workspace.edit rejects members, global operators, and invalid changes befo
       'agents/file',
       'memory/file',
       'runtime/file',
-      'platforms/instance/guide.md',
-      'platforms/file.txt',
+      'platforms/telegram.md',
+      'platform-guides/instance/guide.md',
+      'platform-guides/file.txt',
       '.gitignore',
       '.git/config',
       'rules/global.md',
@@ -17508,9 +17510,7 @@ test('operator status counts pending approvals by task origin instead of prompt 
   await writeFile(
     join(dirname(f.path), 'permissions.json'),
     JSON.stringify({
-      grants: [
-        { user: `${encodeURIComponent(adapterId)}:alice`, items: ['/status'] },
-      ],
+      grants: [{ user: `${adapterId}:alice`, items: ['/status'] }],
     }),
   );
   const other = { ...chat, chatId: 'other' };
@@ -17878,9 +17878,7 @@ test('a command chooser cannot switch from its opening grant to another scope', 
   await writeFile(
     join(workspace, 'permissions.json'),
     JSON.stringify({
-      grants: [
-        { user: `${encodeURIComponent(adapterId)}:alice`, items: ['/model'] },
-      ],
+      grants: [{ user: `${adapterId}:alice`, items: ['/model'] }],
     }),
   );
   const operator = { ...group, userId: 'alice' };
@@ -17934,9 +17932,7 @@ test('owner and operator status cards show agent quota and rate limits', async (
   await writeFile(
     join(dirname(f.path), 'permissions.json'),
     JSON.stringify({
-      grants: [
-        { user: `${encodeURIComponent(adapterId)}:alice`, items: ['/status'] },
-      ],
+      grants: [{ user: `${adapterId}:alice`, items: ['/status'] }],
     }),
   );
   await f.platform.emit(inbound('owner-quota-status', '/status', group));
@@ -18082,7 +18078,7 @@ test('addressed chat memory has source attribution, forgets entries, and separat
   assert.equal(git('show', `HEAD:${path}`), `- ${bullet}\n`);
   assert.match(
     git('log', '-1', '--format=%an%n%B'),
-    /alice\n.*\n\nChat: "room"\nAdapter: "fake:main"\nSender: "alice"\nMessage: "preference \(primary\)"/u,
+    /alice\n.*\n\nChat: "room"\nAdapter: "fake-main"\nSender: "alice"\nMessage: "preference \(primary\)"/u,
   );
   await say('new', '/new');
   await say('try-other', 'Does this chat discourage malice?', 'bob');
@@ -18117,7 +18113,7 @@ test('addressed chat memory has source attribution, forgets entries, and separat
 
 test('global memory is owner-written, readable across chats, and excluded from incognito', async (t) => {
   const birthday = 'Agent birthday is 2001/01/22';
-  const entry = `${birthday} (2026-12-02, msg birthday, chat fake:main/room)`;
+  const entry = `${birthday} (2026-12-02, msg birthday, chat fake-main/room)`;
   const corrected = 'Agent birthday is 2001/01/23';
   const dm = { ...chat, chatId: 'global-dm' };
   const f = await fixture(t, async function* (request) {
@@ -18217,7 +18213,7 @@ test('global memory is owner-written, readable across chats, and excluded from i
   );
   assert.equal(
     await readFile(path, 'utf8'),
-    `- ${corrected} (2026-12-02, msg correct-birthday, chat fake:main/room)\n`,
+    `- ${corrected} (2026-12-02, msg correct-birthday, chat fake-main/room)\n`,
   );
   assert.equal(
     (await emit('forget-birthday', 'Forget your birthday.'))?.status,
@@ -18232,7 +18228,7 @@ test('background memory promotes owner facts and rejects global changes sourced 
   const paraphrase = 'Agent was born January 22, 2001';
   const remaining = '- Local note (2026-12-01, msg local)\n';
   const previousGlobal =
-    '- Agent speaks Taiwanese (2026-12-01, msg other, chat fake:main/dm)\n';
+    '- Agent speaks Taiwanese (2026-12-01, msg other, chat fake-main/dm)\n';
   const f = await fixture(t, async function* (request) {
     assert.equal(request.purpose, 'memory');
     const source = (id: string) =>
@@ -18328,7 +18324,7 @@ test('background memory promotes owner facts and rejects global changes sourced 
   );
   assert.equal(
     await readFile(globalPath, 'utf8'),
-    `${previousGlobal}- ${birthday} (2026-12-02, msg owner-birthday, chat fake:main/room)\n`,
+    `${previousGlobal}- ${birthday} (2026-12-02, msg owner-birthday, chat fake-main/room)\n`,
   );
   assert.equal(await readFile(localPath, 'utf8'), remaining);
 });

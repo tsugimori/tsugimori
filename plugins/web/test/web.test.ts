@@ -12,7 +12,7 @@ import { createFixtureReader } from '../scripts/fixtures.ts';
 import { AdminServer, webRole } from '../src/index.ts';
 
 const payload = '<script>alert(1)</script> "><img src=x onerror=alert(1)>';
-const ref = { adapterId: 'telegram:main', chatId: 'room' };
+const ref = { adapterId: 'telegram-main', chatId: 'room' };
 const headers = { 'X-Fixture-Identity': 'trusted' };
 const tool = {
   args: '{"name":"example"}',
@@ -47,7 +47,7 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
   };
   const reader: AdminReader = {
     globalMemory: async () => [
-      'Agent birthday is January 22 (2026-12-02, msg 1, chat fake:main/room)',
+      'Agent birthday is January 22 (2026-12-02, msg 1, chat fake-main/room)',
     ],
     agents: () => [],
     workspace: () => ({ locale: 'zh-TW', timezone: 'Asia/Taipei' }),
@@ -275,10 +275,10 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
   assert.equal(memory.status, 200);
   assert.deepEqual(await memory.json(), {
     entries: [
-      'Agent birthday is January 22 (2026-12-02, msg 1, chat fake:main/room)',
+      'Agent birthday is January 22 (2026-12-02, msg 1, chat fake-main/room)',
     ],
   });
-  for (const route of ['/', '/chat/telegram%3Amain/room/66', '/unknown']) {
+  for (const route of ['/', '/chat/telegram-main/room/66', '/unknown']) {
     const response = await fetch(f.url + route, { headers });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Admin SPA/);
@@ -345,7 +345,7 @@ test('offers the APIs before the UI is built and redirects bookmarked routes', a
     /<html lang="zh-TW"><title>無法使用管理介面<\/title><p>管理介面尚未建置。/,
   );
   const conversation = await fetch(
-    f.url + '/api/chat?adapter=telegram%3Amain&id=room',
+    f.url + '/api/chat?adapter=telegram-main&id=room',
     { headers },
   );
   assert.equal(conversation.headers.get('cache-control'), 'no-store');
@@ -365,7 +365,7 @@ test('offers the APIs before the UI is built and redirects bookmarked routes', a
   );
   const taskUrl = f.url + '/api/task?id=task';
   const rawUrl =
-    f.url + '/api/message-raw?adapter=telegram%3Amain&chat=room&seq=1';
+    f.url + '/api/message-raw?adapter=telegram-main&chat=room&seq=1';
   for (const url of [taskUrl, rawUrl])
     assert.equal((await fetch(url)).status, 403);
   const execution = await (await fetch(taskUrl, { headers })).json();
@@ -400,8 +400,8 @@ test('offers the APIs before the UI is built and redirects bookmarked routes', a
   );
   for (const [previous, next] of [
     [
-      '/chat?adapter=telegram%3Amain&id=room&before=12',
-      '/chat/telegram%3Amain/room?before=12',
+      '/chat?adapter=telegram-main&id=room&before=12',
+      '/chat/telegram-main/room?before=12',
     ],
     ['/trace?task=task', '/task/task'],
     ['/trace/t%2F1?before=12', '/task/t%2F1?before=12'],
@@ -430,7 +430,7 @@ test('chat history works through authorized links without JavaScript', async (t)
     join(f.directory, 'files.json'),
     JSON.stringify(['index.html']),
   );
-  const url = f.url + '/chat/telegram%3Amain/room/66';
+  const url = f.url + '/chat/telegram-main/room/66';
   const app = await fetch(url, { headers });
   assert.match(await app.text(), /<noscript>.*view=history#newest/);
   assert.equal((await fetch(url + '?view=history')).status, 403);

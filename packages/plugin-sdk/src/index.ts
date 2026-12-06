@@ -23,6 +23,8 @@ export {
   chatConfigDirectory,
   chatMemoryDirectory,
   ensureChatConfigDirectory,
+  installationRuntimeDirectory,
+  pathId,
   withWorkspaceChanges,
   writeWorkspaceFile,
 } from './workspace.ts';
@@ -78,12 +80,16 @@ export {
   pluginHomes,
 } from './named-credentials.ts';
 export {
+  adapterDirectory,
+  adaptersDirectory,
   agentHome,
   chatSetupText,
   credentialKey,
+  isInstanceId,
+  isPlatformInstanceId,
   plainSetupText,
   platformHome,
-  platformHomes,
+  platformInstanceId,
   setupCode,
   SetupError,
   yesNoChoices,

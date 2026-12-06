@@ -12,11 +12,14 @@ import type {
   WorkspaceServices,
 } from '@tsugimori/plugin-sdk';
 
-import { compileMentionSyntax } from '@tsugimori/plugin-sdk';
-import { resolve } from 'node:path';
+import {
+  compileMentionSyntax,
+  installationRuntimeDirectory,
+} from '@tsugimori/plugin-sdk';
+import { join } from 'node:path';
 
 export function pluginRuntimeDir(workspace: string, name: string) {
-  return resolve(workspace, '..', 'runtime', name);
+  return join(installationRuntimeDirectory(workspace), name);
 }
 
 export function pluginEnabled(config: Pick<Config, 'plugins'>, name: string) {

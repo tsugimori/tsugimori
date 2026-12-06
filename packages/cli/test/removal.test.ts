@@ -5,6 +5,7 @@ import { PluginRegistry } from '@tsugimori/core';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -30,7 +31,7 @@ async function workspace(t: TestContext, kind: string, long = false) {
     JSON.stringify({
       platforms: [
         {
-          id: 'old',
+          id: `${kind}-old`,
           kind,
           enabled: kind !== 'telegram',
           tokenEnv: 'OLD_TEST_TOKEN',
@@ -41,14 +42,19 @@ async function workspace(t: TestContext, kind: string, long = false) {
   return root;
 }
 
-function removeFromShell(root: string, answer: string, args: string[] = []) {
+function removeFromShell(
+  root: string,
+  answer: string,
+  args: string[] = [],
+  id = 'fake-old',
+) {
   const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
   return new Promise<string>((resolve, reject) => {
     const processHandle = spawn(process.execPath, [
       cli,
       'remove',
       'platform',
-      'old',
+      id,
       '--dir',
       root,
       ...args,
@@ -72,18 +78,18 @@ function removeFromShell(root: string, answer: string, args: string[] = []) {
 
 test('CLI prints the plan, accepts an interactive cancellation and supports --yes', async (t) => {
   const root = await workspace(t, 'telegram');
-  const cancelled = await removeFromShell(root, 'no\n');
+  const cancelled = await removeFromShell(root, 'no\n', [], 'telegram-old');
   assert.match(cancelled, /Removal plan/);
   assert.match(cancelled, /Type yes to delete/);
   assert.match(cancelled, /Removal cancelled/);
   assert.equal(
     JSON.parse(await readFile(join(root, 'tsugimori.json'), 'utf8'))
       .platforms[0]?.id,
-    'old',
+    'telegram-old',
   );
-  const removed = await removeFromShell(root, '', ['--yes']);
+  const removed = await removeFromShell(root, '', ['--yes'], 'telegram-old');
   assert.match(removed, /Removal plan/);
-  assert.match(removed, /Removed platform old/);
+  assert.match(removed, /Removed platform telegram-old/);
   assert.doesNotMatch(removed, /Type yes to delete/);
   assert.deepEqual((await loadSettings(root)).platforms, []);
   assert.equal((await readdir(join(root, 'data', 'backups'))).length, 1);
@@ -124,13 +130,23 @@ test('CLI removal in a running workspace waits for the gateway to stop the adapt
   });
   try {
     await Promise.race([active.promise, daemon]);
-    assert.deepEqual(await readGatewayWebhook(root, 'old'), {
+    assert.ok(
+      (await lstat(join(root, 'data', 'run', 'gateway.sock'))).isSocket(),
+    );
+    await assert.rejects(lstat(join(root, 'data', '.remove')), {
+      code: 'ENOENT',
+    });
+    await assert.rejects(lstat(join(root, 'runtime')), { code: 'ENOENT' });
+    assert.deepEqual(await readGatewayWebhook(root, 'fake-old'), {
       attached: true,
       paths: [],
       status: { state: 'unconfigured' },
     });
-    await main(['remove', 'platform', 'old', '--dir', root, '--yes'], registry);
-    assert.deepEqual(stops, ['old']);
+    await main(
+      ['remove', 'platform', 'fake-old', '--dir', root, '--yes'],
+      registry,
+    );
+    assert.deepEqual(stops, ['fake-old']);
     assert.match(
       String(logs.mock.calls.at(-1)?.arguments[0]),
       /Detached the instance/,

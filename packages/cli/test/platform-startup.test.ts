@@ -17,8 +17,8 @@ import { main } from '../src/index.ts';
 type AdapterContext = Parameters<TelegramAdapter['start']>[0];
 type ScheduleRecord = Parameters<SqliteStore['createSchedule']>[0];
 
-const adapterId = 'telegram:test';
-const fallbackId = 'fake:owner';
+const adapterId = 'telegram-test';
+const fallbackId = 'fake-owner';
 const owner = '79';
 const chat = { adapterId, chatId: owner };
 const tokenEnv = 'TSUGIMORI_TEST_STARTUP_TOKEN';
@@ -231,7 +231,7 @@ test('two Telegram startup 502s leave schedules due until the adapter recovers',
   assert.deepEqual(f.getMePaths, ['/bot1:fake/getMe']);
   assert.match(
     (await f.status())!,
-    /^🟡 tsugimori.*\n[\s\S]*telegram:test · Telegram retrying \(attempt 1\), next retry /u,
+    /^🟡 tsugimori.*\n[\s\S]*telegram-test · Telegram retrying \(attempt 1\), next retry /u,
   );
   const doctorOutput = t.mock.method(console, 'log', () => {});
   assert.equal(
@@ -275,7 +275,7 @@ test('two Telegram startup 502s leave schedules due until the adapter recovers',
   assert.equal(f.store.getSchedule(skip)?.status, 'done');
   assert.match(
     (await f.status())!,
-    /^telegram:test · Telegram, fake:owner running$/m,
+    /^telegram-test · Telegram, fake-owner running$/m,
   );
   await f.gateway.stop();
   assert.deepEqual(
@@ -295,7 +295,7 @@ test('Telegram 401 stops startup retries and sends a localized owner notice once
   await f.gateway.idle();
   assert.equal(f.requests, 1);
   assert.deepEqual(f.notices, [
-    '環境檢查有問題：\nplatform/telegram:test · Telegram 機器人權杖：請檢查機器人權杖以及與 Telegram 的連線。',
+    '環境檢查有問題：\nplatform/telegram-test · Telegram 機器人權杖：請檢查機器人權杖以及與 Telegram 的連線。',
   ]);
   assert.deepEqual(
     f.attempts.map(({ attempt, nextDelayMs }) => [attempt, nextDelayMs]),
@@ -306,7 +306,7 @@ test('Telegram 401 stops startup retries and sends a localized owner notice once
   assert.equal(f.notices.length, 1);
   assert.match(
     (await f.status())!,
-    /telegram:test · Telegram 無法使用 · 請檢查機器人權杖/,
+    /telegram-test · Telegram 無法使用 · 請檢查機器人權杖/,
   );
 });
 
@@ -322,14 +322,14 @@ test('Telegram retry-after delays the next attempt and the owner gets one outage
   assert.equal(f.notices.length, 0);
   await f.advance(1);
   assert.deepEqual(f.notices, [
-    'telegram:test 已有五分鐘無法啟動，閘道器將繼續重試。',
+    'telegram-test 已有五分鐘無法啟動，閘道器將繼續重試。',
   ]);
   await f.advance(59_999);
   assert.equal(f.requests, 1);
   assert.equal(f.notices.length, 1);
   await f.advance(1);
   assert.equal(f.requests, 2);
-  assert.deepEqual(f.sent, ['telegram:test 已恢復運作。']);
+  assert.deepEqual(f.sent, ['telegram-test 已恢復運作。']);
   await f.advance(360_000);
   assert.equal(f.sent.length, 1);
   assert.equal(f.notices.length, 1);
@@ -361,7 +361,7 @@ test(
     assert.equal(f.requests, 2);
     assert.match(
       (await f.status())!,
-      /^fake:owner running\ntelegram:test · Telegram disabled$/m,
+      /^fake-owner running\ntelegram-test · Telegram disabled$/m,
     );
   },
 );
@@ -374,19 +374,19 @@ test(
     await f.gateway.start();
     assert.match(
       (await f.status()) ?? '',
-      /^telegram:test · rich messages off$/m,
+      /^telegram-test · rich messages off$/m,
     );
     await f.configure(true, true);
     while (f.requests < 2 && !t.signal.aborted) await f.advance(75);
     assert.match(
       (await f.status()) ?? '',
-      /^telegram:test · rich messages on$/m,
+      /^telegram-test · rich messages on$/m,
     );
     await f.configure(true, false);
     while (f.requests < 3 && !t.signal.aborted) await f.advance(75);
     assert.match(
       (await f.status()) ?? '',
-      /^telegram:test · rich messages off$/m,
+      /^telegram-test · rich messages off$/m,
     );
   },
 );

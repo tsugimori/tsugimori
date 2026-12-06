@@ -37,7 +37,7 @@ Messages that belong to a ticket are mirrored into its work chat. A mirrored mes
 
 Messages the agent sends in a work chat are relayed to the platform conversation of the message they reply to, or, without a reply target, to the ticket's origin chat as a reply to the message that opened the ticket. A ticket without a platform origin sends to the owner's DM on the first running platform that has one. When no chat can receive the message, the send fails instead of being dropped. The platform copy is tagged with the ticket, so replying to it continues the ticket. This includes approval cards: buttons and text replies on a relayed card decide the approval in the work chat. Private cards, such as `workspace.edit` cards with their diffs, go to the owner's DM on the ticket's origin platform (or on any platform where the owner has a DM) and never into the ticket thread; when the owner has no DM, the card is not sent and the request is not approved. Typing indicators and progress messages are relayed the same way.
 
-The work adapter's ID is `~work`. Configured platform IDs cannot contain `~`, so any platform ID in `tsugimori.json`, including `work`, stays available; see [Configuration](configuration.md#platforms-and-agents).
+The work adapter's ID is `~work`. Configured platform IDs have the form `<kind>-<name>` and cannot contain `~`, so no platform ID in `tsugimori.json` can take it; see [Configuration](configuration.md#platforms-and-agents).
 
 ## How a chat message joins a ticket
 

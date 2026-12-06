@@ -2,10 +2,33 @@ import { randomUUID } from 'node:crypto';
 import { open, rename, rm } from 'node:fs/promises';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const chatMemoryDirectory = 'memory';
 export const chatConfigDirectory = '.config';
+
+/**
+ * The one encoding for an ID used as a workspace directory or file name, such
+ * as chat directories, person memory files, and permission keys. Every special
+ * character, including `:`, is percent-encoded, and `.` and `..` are encoded so
+ * each ID stays one path segment inside its parent.
+ */
+export function pathId(id: string) {
+  if (id === '.') return '%2E';
+  if (id === '..') return '%2E%2E';
+  if (!id) throw new Error('Expected a non-empty workspace path identifier');
+  return encodeURIComponent(id);
+}
+
+/**
+ * The installation's shared runtime directory, `runtime/` next to the
+ * workspace. In an installer-managed installation it is
+ * `<installation root>/runtime`, which also holds the private Node.js.
+ * Plugins install managed tools such as agent CLIs and the browser there.
+ */
+export function installationRuntimeDirectory(workspace: string) {
+  return resolve(workspace, '..', 'runtime');
+}
 
 export function pathWithin(parent: string, path: string) {
   const parts = relative(parent, path);

@@ -513,7 +513,9 @@ test('installer uses a bare clone and two worktrees, installs the service, and r
     join(app, 'slots/b/packages/cli/dist/index.js'),
   );
   const configured = {
-    platforms: [{ id: 'my-bot', kind: 'telegram', tokenEnv: 'TEST_TOKEN' }],
+    platforms: [
+      { id: 'telegram-my-bot', kind: 'telegram', tokenEnv: 'TEST_TOKEN' },
+    ],
     agents: [{ id: 'my-agent', kind: 'codex', web: { fetch: false } }],
     exec: { kind: 'local-sandbox', network: { mode: 'strict' } },
   };
@@ -820,7 +822,7 @@ test(
       ['Sandbox backend [podman/bubblewrap, default podman]', 'bubblewrap'],
       ['Proceed with installation? [y/N]', 'yes'],
       ['Set up Telegram? [y/N]', 'yes'],
-      ['Choices: default', 'telegram-test'],
+      ['Choices: default', 'test'],
       ['Enter the Telegram bot token.', fakeToken],
       ['Enter the Telegram owner’s numeric user ID.', '123456789'],
       ['Choose an agent (1. codex, 2. claude-sdk)', '1'],
@@ -842,7 +844,8 @@ test(
     );
     assert.equal(config.agents[0].kind, 'codex');
     assert.equal(config.platforms[0].kind, 'telegram');
-    assert.equal(config.owner[config.platforms[0].id], '123456789');
+    assert.equal(config.platforms[0].id, 'telegram-test');
+    assert.equal(config.owner['telegram-test'], '123456789');
     assert.equal(config.exec.kind, 'local-sandbox');
     assert.equal(config.plugins, undefined);
   },

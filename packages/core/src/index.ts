@@ -130,7 +130,6 @@ import {
 import { guideTools } from './guides.ts';
 import { historyTools } from './history.ts';
 import { HookRunner, logToStderr } from './hooks.ts';
-import { moveLegacyHostedMedia } from './hosted-media-migration.ts';
 import {
   hasPrivateArguments,
   isIncognitoPrompt,
@@ -429,6 +428,7 @@ export class Gateway {
         this.#webhooks,
         sandboxPackages,
         (text) => this.#runtime.redactSecrets(text),
+        log,
       ),
       trace: this.#trace,
       store,
@@ -616,6 +616,8 @@ export class Gateway {
         workspace,
         registry,
         webhooks: this.#webhooks,
+        log,
+        redact: (text) => this.#runtime.redactSecrets(text),
       }),
       runtime: this.#runtime,
       outbound: this.#outbound,
@@ -1137,8 +1139,6 @@ export class Gateway {
     if (this.#isStopping()) return;
     store.interruptTasks(Date.now());
     this.#jobs.interrupt();
-    // Before any adapter creates its media host.
-    await moveLegacyHostedMedia(workspace, store, log);
     const cleanupWarning = (error?: unknown) =>
       log({
         level: 'warn',
@@ -5667,6 +5667,12 @@ export class Gateway {
 }
 
 export { GuidedSetup, SetupCancelled } from './setup.ts';
+export {
+  migrateWorkspaceLayout,
+  requireCurrentWorkspaceLayout,
+  workspaceLayoutMigration,
+} from './workspace-layout-migration.ts';
+export { platformGuidesDirectory } from '@tsugimori/context';
 export { Removal } from './removal.ts';
 export { formatRemovalPlan, removalMessages } from './removal-messages.ts';
 export type { RemovalPlan } from './removal.ts';

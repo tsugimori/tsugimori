@@ -402,8 +402,8 @@ export const codexSetup: SetupStep[] = [
     localized: { 'zh-TW': '安裝指定版本的 Codex CLI' },
     asks: [],
     saves: {
-      text: 'installs the CLI into the workspace runtime',
-      localized: { 'zh-TW': '將 CLI 安裝至工作區的 runtime 目錄' },
+      text: 'installs the CLI into the installation’s runtime directory, next to the workspace',
+      localized: { 'zh-TW': '將 CLI 安裝至工作區旁、安裝目錄的 runtime 目錄' },
     },
     async run(ctx) {
       try {

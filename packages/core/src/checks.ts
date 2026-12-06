@@ -17,6 +17,7 @@ import { constants } from 'node:fs';
 import { access, lstat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
+import type { Logger } from './hooks.ts';
 import type { PluginRegistry } from './registry.ts';
 
 import { runCommand } from './commands.ts';
@@ -45,15 +46,21 @@ export class EnvironmentChecks {
   readonly #webhooks?: WebhookIngress;
   readonly #sandboxPackages: SandboxPackages;
   readonly #redact: (text: string) => string;
+  readonly #log?: Logger;
 
-  /** `redact` removes configured secrets from the causes that reports record. */
+  /**
+   * `redact` removes configured secrets from the causes that reports record
+   * and from errors that plugin checks log through `log`.
+   */
   constructor(
     deps: SetupDependencies,
     workspace: string,
     webhooks?: WebhookIngress,
     sandboxPackages = new SandboxPackages(workspace),
     redact: (text: string) => string = (text) => text,
+    log?: Logger,
   ) {
+    this.#log = log;
     this.#workspace = workspace;
     this.#deps = deps;
     this.#webhooks = webhooks;
@@ -93,12 +100,22 @@ export class EnvironmentChecks {
       category,
       id,
     ).read();
+    const log = this.#log;
     return {
       ...ctx,
       credential: (name) =>
         saved && Object.hasOwn(saved, name)
           ? saved[name]
           : ctx.credential(name),
+      ...(log && {
+        logError: (event: string, error: unknown) =>
+          log({
+            level: 'error',
+            event,
+            target: `${category}/${id}`,
+            error: describeError(error, this.#redact),
+          }),
+      }),
     };
   }
 
@@ -317,6 +334,7 @@ export class EnvironmentChecks {
                   ...context,
                   webhookIngress: {
                     status: () => status,
+                    onStatus: ingress.onStatus.bind(ingress),
                     register: ingress.register.bind(ingress),
                     url: ingress.url.bind(ingress),
                   },

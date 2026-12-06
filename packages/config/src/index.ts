@@ -8,6 +8,7 @@ import type {
 
 import {
   defaultWebhookListen,
+  isPlatformInstanceId,
   parseWebhookListen,
 } from '@tsugimori/plugin-sdk';
 import { Ajv } from 'ajv';
@@ -177,6 +178,11 @@ export function parseConfig(
   }
   checkEntries(value.platforms, kinds.platformKinds, 'platform');
   checkEntries(value.agents, kinds.agentKinds, 'agent');
+  for (const [index, { id, kind }] of value.platforms.entries())
+    if (!isPlatformInstanceId(kind, id))
+      throw new ConfigError(
+        `Invalid tsugimori.json: /platforms/${index}/id must be ${kind}-<name>, where the name uses letters, digits, _, ., or -`,
+      );
   for (const [name, options] of Object.entries(value.plugins ?? {})) {
     const schema = kinds.pluginConfigSchemas?.get(name);
     if (schema === undefined)

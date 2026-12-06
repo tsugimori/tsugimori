@@ -4,7 +4,7 @@
   "storage": { "kind": "sqlite", "path": "data/tsugimori.db" },
   "platforms": [
     {
-      "id": "telegram:main",
+      "id": "telegram-main",
       "kind": "telegram",
       "richMessages": false,
       "tokenEnv": "TELEGRAM_BOT_TOKEN"

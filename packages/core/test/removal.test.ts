@@ -47,13 +47,14 @@ async function workspaceFixture(
   }[] = [];
   const feedback: ApprovalFeedback[] = [];
   const stopped: string[] = [];
+  const kind = menu === 'line' ? 'line' : 'fake';
   const fake = {
     name: 'fake',
     hooks,
     adapters: {
-      [menu === 'line' ? 'line' : 'fake']: ({ id }) => ({
+      [kind]: ({ id }) => ({
         id,
-        kind: menu === 'line' ? 'line' : 'fake',
+        kind,
         capabilities: { inlineButtons: menu === 'telegram' },
         async respondToApproval(result) {
           feedback.push(result);
@@ -110,19 +111,19 @@ async function workspaceFixture(
   await writeFile(
     join(workspace, 'tsugimori.json'),
     JSON.stringify({
-      owner: { console: '42', old: '81' },
+      owner: { [`${kind}-console`]: '42', [`${kind}-old`]: '81' },
       defaultAgent: 'main',
       locale,
       storage: { kind: 'sqlite', path: 'state.db' },
       platforms: [
         {
-          id: 'console',
-          kind: menu === 'line' ? 'line' : 'fake',
+          id: `${kind}-console`,
+          kind,
           tokenEnv: 'SHARED_TEST_TOKEN',
         },
         {
-          id: 'old',
-          kind: menu === 'line' ? 'line' : 'fake',
+          id: `${kind}-old`,
+          kind,
           tokenEnv: 'SHARED_TEST_TOKEN',
           options: { secretEnv: 'ONLY_PROCESS_TEST' },
         },
@@ -160,7 +161,7 @@ async function workspaceFixture(
   await gateway.start();
   let serial = 0;
   const emit = (text: string, overrides: Partial<InboundMessage> = {}) =>
-    inbox.get('console')!.emit({
+    inbox.get(`${kind}-console`)!.emit({
       type: 'message',
       chatKind: 'group',
       chatId: 'chat',
@@ -302,14 +303,14 @@ async function backupPath(workspace: string) {
 test('chat platform removal authorizes a linked owner reply and backs up only affected data', async (t) => {
   const { emit, inbox, registry, sent, stopped, store, workspace } =
     await workspaceFixture(t);
-  await namedCredentialStore(workspace, 'platform', 'old').save({
+  await namedCredentialStore(workspace, 'platform', 'fake-old').save({
     SHARED_TEST_TOKEN: 'old-test',
   });
-  await namedCredentialStore(workspace, 'platform', 'console').save({
+  await namedCredentialStore(workspace, 'platform', 'fake-console').save({
     SHARED_TEST_TOKEN: 'console-test',
   });
-  const old = { adapterId: 'old', chatId: 'removed-dm' };
-  const kept = { adapterId: 'console', chatId: 'remaining-dm' };
+  const old = { adapterId: 'fake-old', chatId: 'removed-dm' };
+  const kept = { adapterId: 'fake-console', chatId: 'remaining-dm' };
   for (const ref of [old, kept]) {
     seedChat(store, ref);
     seedSession(store, ref, 'main');
@@ -322,14 +323,14 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
   }
   const removedTask = seedToolCall(store, old, 'main');
   const keptTask = seedToolCall(store, kept, 'main');
-  const run = seedSetup(store, 'platform', 'old');
+  const run = seedSetup(store, 'platform', 'fake-old');
   assert.ok(
     store.saveSetupRun(
       { ...run, status: 'complete', lease: null, leaseUntil: 0 },
       'test-lease',
     ),
   );
-  const oldDir = join(workspace, 'chats', 'old', old.chatId);
+  const oldDir = join(workspace, 'chats', 'fake-old', old.chatId);
   await mkdir(oldDir, { recursive: true });
   await writeFile(join(oldDir, 'note.md'), 'chat note');
   process.env.ONLY_PROCESS_TEST = 'process-value';
@@ -337,58 +338,58 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
     delete process.env.ONLY_PROCESS_TEST;
   });
 
-  await emit('/setup remove platform old', { userId: 'member' });
+  await emit('/setup remove platform fake-old', { userId: 'member' });
   assert.equal(sent.length, 0);
-  await emit('/setup remove platform old');
+  await emit('/setup remove platform fake-old');
   const first = sent.at(-1)!;
   assert.equal(
     first.text,
     [
       '移除清單',
-      '設定項目 (1) · platforms[] old (fake)',
+      '設定項目 (1) · platforms[] fake-old (fake)',
       '程序環境變數（保留原狀） (1) · ONLY_PROCESS_TEST',
-      '移入備份的目錄 (2) · chats/old, data/platforms/old/home',
+      '移入備份的目錄 (2) · chats/fake-old, data/adapters/fake-old',
       '刪除對話 (1) · removed-dm',
-      '移除擁有者設定 (1) · owner.old',
+      '移除擁有者設定 (1) · owner.fake-old',
       '資料庫筆數 · approvals=0, grants=0, messages=1, chat_summaries=0, agent_sessions=1, tasks=1, schedules=1, jobs=0, previews=0, chat_workspace_settings=0, setup_secrets=1, unavailable_command_scopes=0, users=1, owners=0, adapter_cursors=1, pairing_codes=0, chats=1, schedule_runs=0, setup_runs=1, trace_spans=1, tool_calls=1',
       '取消進行中的任務 (0) · —',
-      '取消排程 (1) · old',
+      '取消排程 (1) · fake-old',
       '',
       '請回覆這則訊息 yes 以刪除，其他回覆會取消。10 分鐘後逾時，也可傳送 /cancel。',
     ].join('\n'),
   );
   await emit('yes', { replyTo: { id: first.id }, userId: 'member' });
   await emit('yes', { replyTo: { id: first.id }, chatId: 'another-chat' });
-  assert.ok(inbox.has('old'));
+  assert.ok(inbox.has('fake-old'));
   await emit('no', { replyTo: { id: first.id } });
   assert.equal(sent.at(-1)?.text, '已取消移除。');
-  await emit('/setup remove platform old');
+  await emit('/setup remove platform fake-old');
   await emit('/cancel');
   assert.equal(sent.at(-1)?.text, '已取消移除。');
-  await emit('/setup remove platform old');
+  await emit('/setup remove platform fake-old');
   await emit('yes', { replyTo: { id: sent.at(-1)!.id }, edited: true });
-  assert.ok(inbox.has('old'));
+  assert.ok(inbox.has('fake-old'));
   await emit('yes', { replyTo: { id: sent.at(-1)!.id } });
 
-  assert.match(sent.at(-1)!.text, /^已移除 平台 old。/);
-  assert.deepEqual(stopped, ['old']);
-  assert.deepEqual([...inbox.keys()], ['console']);
+  assert.match(sent.at(-1)!.text, /^已移除 平台 fake-old。/);
+  assert.deepEqual(stopped, ['fake-old']);
+  assert.deepEqual([...inbox.keys()], ['fake-console']);
   const config = await loadSettings(workspace, registry);
   assert.deepEqual(
     config.platforms.map(({ id }) => id),
-    ['console'],
+    ['fake-console'],
   );
-  assert.deepEqual(config.owner, { console: '42' });
+  assert.deepEqual(config.owner, { 'fake-console': '42' });
   assert.equal(store.getChat(old), undefined);
   assert.deepEqual(store.taskToolCalls([removedTask]), []);
   assert.equal(store.taskToolCalls([keptTask]).length, 1);
   assert.equal(store.getMessage(old, 'seed'), undefined);
-  assert.equal(store.getSchedule('old'), undefined);
+  assert.equal(store.getSchedule('fake-old'), undefined);
   assert.equal(store.isSetupSecret(old, 'private'), false);
-  assert.equal(store.getCursor('old', 'updates'), undefined);
+  assert.equal(store.getCursor('fake-old', 'updates'), undefined);
   assert.equal(store.getSetupRun(run.id), undefined);
   assert.equal(store.getSession(kept, 'main')?.sessionId, 'main');
-  assert.equal(store.getSchedule('console')?.status, 'active');
+  assert.equal(store.getSchedule('fake-console')?.status, 'active');
   assert.deepEqual([...process.env.ONLY_PROCESS_TEST!], [...'process-value']);
   assert.equal(
     await readFile(join(workspace, '.env'), 'utf8'),
@@ -402,24 +403,24 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
   assert.deepEqual(
     JSON.parse(
       await readFile(
-        join(backup, 'directory-2', 'home', 'credentials.json'),
+        join(backup, 'directory-2', 'fake-old', 'home', 'credentials.json'),
         'utf8',
       ),
     ),
     { SHARED_TEST_TOKEN: 'old-test' },
   );
   assert.deepEqual(
-    await namedCredentialStore(workspace, 'platform', 'console').read(),
+    await namedCredentialStore(workspace, 'platform', 'fake-console').read(),
     {
       SHARED_TEST_TOKEN: 'console-test',
     },
   );
   const entry = JSON.parse(await readFile(join(backup, 'entry.json'), 'utf8'));
-  assert.equal(entry.entry.id, 'old');
-  assert.deepEqual(entry.owner, { old: '81' });
+  assert.equal(entry.entry.id, 'fake-old');
+  assert.deepEqual(entry.owner, { 'fake-old': '81' });
   assert.equal(
     await readFile(
-      join(backup, 'directory-1', 'old', old.chatId, 'note.md'),
+      join(backup, 'directory-1', 'fake-old', old.chatId, 'note.md'),
       'utf8',
     ),
     'chat note',
@@ -431,7 +432,7 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
     assert.equal(
       sqlite
         .prepare('SELECT count(*) AS n FROM messages WHERE adapter_id = ?')
-        .get('old')?.n,
+        .get('fake-old')?.n,
       1,
     );
     assert.equal(
@@ -447,8 +448,8 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
 
 test('agent removal clears only its routes, sessions and agent schedules', async (t) => {
   const { gateway, store, stopped, workspace } = await workspaceFixture(t);
-  const bound = { adapterId: 'console', chatId: 'bound' };
-  const kept = { adapterId: 'console', chatId: 'kept' };
+  const bound = { adapterId: 'fake-console', chatId: 'bound' };
+  const kept = { adapterId: 'fake-console', chatId: 'kept' };
   for (const ref of [bound, kept]) seedChat(store, ref);
   seedSession(store, bound, 'main');
   seedSession(store, bound, 'worker');
@@ -471,12 +472,12 @@ test('agent removal clears only its routes, sessions and agent schedules', async
   const file = join(
     workspace,
     'chats',
-    'console',
+    'fake-console',
     'bound',
     '.config',
     'agents.json',
   );
-  await mkdir(join(workspace, 'chats', 'console', 'bound', '.config'), {
+  await mkdir(join(workspace, 'chats', 'fake-console', 'bound', '.config'), {
     recursive: true,
   });
   await writeFile(
@@ -510,9 +511,9 @@ test('agent removal clears only its routes, sessions and agent schedules', async
       '移入備份的目錄 (1) · agents/custom-home',
       '保留共用目錄 (1) · runtime/codex/1.2.3',
       '工作區預設代理：否',
-      '清除對話的代理、模型、推理與快速模式覆寫 (1) · console/bound',
-      '清除資料庫中的對話代理預設 (1) · console/bound',
-      '清除 .config/agents.json 內的代理預設 (1) · chats/console/bound/.config/agents.json',
+      '清除對話的代理、模型、推理與快速模式覆寫 (1) · fake-console/bound',
+      '清除資料庫中的對話代理預設 (1) · fake-console/bound',
+      '清除 .config/agents.json 內的代理預設 (1) · chats/fake-console/bound/.config/agents.json',
       '資料庫筆數 · agent_sessions=1, setup_runs=0, chat_session_pointers=1, pending_approvals=0, tool_calls=1',
       '取消進行中的任務 (0) · —',
       '取消排程 (1) · cancel-me',
@@ -564,8 +565,11 @@ test('agent removal clears only its routes, sessions and agent schedules', async
 test('chat removal refuses unknown, originating, default, and in-setup instances', async (t) => {
   const { emit, sent, store } = await workspaceFixture(t, 'en');
   await emit('/setup remove platform nonexistent');
-  assert.match(sent.at(-1)!.text, /Configured IDs \(2\) · console, old/);
-  await emit('/setup remove platform console');
+  assert.match(
+    sent.at(-1)!.text,
+    /Configured IDs \(2\) · fake-console, fake-old/,
+  );
+  await emit('/setup remove platform fake-console');
   assert.match(sent.at(-1)!.text, /Use another platform or the CLI/);
   await emit('/setup remove agent main');
   assert.match(sent.at(-1)!.text, /defaultAgent to another agent.*worker/);
@@ -592,8 +596,8 @@ test('removing an agent interrupts its running task and leaves the other agent r
         signal.throwIfAborted();
       },
   );
-  const bound = { adapterId: 'console', chatId: 'worker-chat' };
-  const kept = { adapterId: 'console', chatId: 'main-chat' };
+  const bound = { adapterId: 'fake-console', chatId: 'worker-chat' };
+  const kept = { adapterId: 'fake-console', chatId: 'main-chat' };
   seedChat(store, bound);
   seedChat(store, kept);
   store.setChatRoute(bound, { agentId: 'worker' }, false);
@@ -636,8 +640,8 @@ for (const reason of [
     });
     const ref =
       reason === 'platform-removing'
-        ? { adapterId: 'old', chatId: '81' }
-        : { adapterId: 'console', chatId: 'worker-chat' };
+        ? { adapterId: 'fake-old', chatId: '81' }
+        : { adapterId: 'fake-console', chatId: 'worker-chat' };
     if (reason === 'route-removing') {
       seedChat(f.store, ref);
       f.store.setChatRoute(ref, { agentId: 'worker' }, false);
@@ -646,7 +650,7 @@ for (const reason of [
       if (reason === 'stopping') return { done: f.gateway.stop() };
       const plan = await f.gateway.removal.plan(
         reason === 'platform-removing'
-          ? { category: 'platform', id: 'old' }
+          ? { category: 'platform', id: 'fake-old' }
           : { category: 'agent', id: 'worker' },
       );
       return { done: f.gateway.removeInstance(plan) };
@@ -667,7 +671,7 @@ for (const reason of [
       type: 'message',
       chatKind: 'dm',
       chatId: ref.chatId,
-      userId: ref.adapterId === 'old' ? '81' : '42',
+      userId: ref.adapterId === 'fake-old' ? '81' : '42',
       messageId: 'hello',
       text: 'Hello',
     });
@@ -685,18 +689,21 @@ test('a failed SQLite purge reports completed work and preserves the backed-up d
     t,
     'en',
   );
-  const chat = { adapterId: 'old', chatId: 'saved' };
+  const chat = { adapterId: 'fake-old', chatId: 'saved' };
   seedChat(store, chat);
-  const directory = join(workspace, 'chats', 'old', chat.chatId);
+  const directory = join(workspace, 'chats', 'fake-old', chat.chatId);
   await mkdir(directory, { recursive: true });
-  const plan = await gateway.removal.plan({ category: 'platform', id: 'old' });
+  const plan = await gateway.removal.plan({
+    category: 'platform',
+    id: 'fake-old',
+  });
   t.mock.method(store, 'deleteInstanceData', () => {
     throw new Error('sensitive underlying error');
   });
   await assert.rejects(gateway.removeInstance(plan), (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /Removal stopped.*SQLite rows/);
-    assert.match(error.message, /Backup · .*remove-platform-old/);
+    assert.match(error.message, /Backup · .*remove-platform-fake-old/);
     assert.match(error.message, /Detached the instance/);
     assert.match(error.message, /Updated the configuration/);
     assert.doesNotMatch(error.message, /sensitive underlying error|Moved/);
@@ -706,7 +713,7 @@ test('a failed SQLite purge reports completed work and preserves the backed-up d
   assert.ok((await lstat(directory)).isDirectory());
   assert.deepEqual(
     (await loadSettings(workspace, registry)).platforms.map(({ id }) => id),
-    ['console'],
+    ['fake-console'],
   );
   assert.ok(
     (await lstat(join(await backupPath(workspace), 'tsugimori.db'))).isFile(),
@@ -727,7 +734,7 @@ test('remove menus hide protected instances and require an owner press to open t
     ['平台', '代理'],
   );
   const press = (prompt: typeof menu, index: number, userId = '42') =>
-    inbox.get('console')!.emit({
+    inbox.get('fake-console')!.emit({
       type: 'callback',
       chatId: 'chat',
       messageId: prompt.id,
@@ -737,17 +744,17 @@ test('remove menus hide protected instances and require an owner press to open t
     });
   await press(menu, 0);
   const platforms = sent.at(-1)!;
-  assert.match(platforms.text, /console（fake）.*另一個平台或 CLI/);
-  assert.match(platforms.text, /old（fake）/);
+  assert.match(platforms.text, /fake-console（fake）.*另一個平台或 CLI/);
+  assert.match(platforms.text, /fake-old（fake）/);
   assert.deepEqual(
     platforms.buttons?.map(({ label }) => label),
-    ['old'],
+    ['fake-old'],
   );
   await press(platforms, 0, 'member');
   assert.equal(sent.at(-1), platforms);
   assert.ok(feedback.at(-1)?.notice);
   await press(platforms, 0);
-  assert.match(sent.at(-1)!.text, /^移除清單[\s\S]*platforms\[\] old/);
+  assert.match(sent.at(-1)!.text, /^移除清單[\s\S]*platforms\[\] fake-old/);
   assert.deepEqual(
     sent.at(-1)?.buttons?.map(({ label }) => label),
     ['刪除', '取消'],
@@ -771,10 +778,10 @@ test('LINE shows removal categories and a text command hint', async (t) => {
   await emit('/setup remove platform');
   assert.match(
     sent.at(-1)!.text,
-    /old（line）[\s\S]*傳送 \/setup remove platform <id>/,
+    /line-old（line）[\s\S]*傳送 \/setup remove platform <id>/,
   );
   assert.equal(sent.at(-1)!.buttons, undefined);
-  await emit('/setup remove platform old');
+  await emit('/setup remove platform line-old');
   await emit('yes', { replyTo: { id: sent.at(-1)!.id } });
   await emit('/setup remove platform');
   assert.match(sent.at(-1)!.text, /沒有可在此移除的項目/);

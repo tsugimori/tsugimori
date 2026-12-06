@@ -25,10 +25,10 @@ import {
   startEgressProxy,
 } from '@tsugimori/egress';
 import {
+  adaptersDirectory,
   agentHome,
   chatMemoryDirectory,
   ingressHomes,
-  platformHomes,
   pluginHomes,
   ToolFailure,
 } from '@tsugimori/plugin-sdk';
@@ -169,12 +169,12 @@ export function sandboxSpec(
       join(workspace, sandboxEgressFilename),
       join(workspace, baseManifestFilename),
       join(workspace, chatManifestsFilename),
-      join(workspace, 'data', '.remove'),
+      join(workspace, 'data', 'run'),
       join(workspace, 'data', 'backups'),
       join(workspace, 'agents'),
       ...pluginPaths,
       resolve(workspace, '..', 'runtime', 'browser'),
-      platformHomes(workspace),
+      adaptersDirectory(workspace),
       pluginHomes(workspace),
       ingressHomes(workspace),
       join(workspace, 'data', 'previews'),

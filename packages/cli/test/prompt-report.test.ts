@@ -14,7 +14,7 @@ import { listenForRemoval } from '../src/removal.ts';
 test('prompt-report reads platform tool sizes and persisted chat metrics through the local gateway', async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-prompt-report-'));
   const store = new SqliteStore(':memory:');
-  const platforms = ['test:one', 'test:two'];
+  const platforms = ['test-one', 'test-two'];
   const description = 'PRIVATE_TOOL_DESCRIPTION';
   const schema = {
     type: 'object',
@@ -85,9 +85,9 @@ test('prompt-report reads platform tool sizes and persisted chat metrics through
 
   const text = 'PRIVATE_SUMMARY';
   for (const [adapterId, chatId, taskId] of [
-    ['test:one', 'alpha', 'task-alpha'],
-    ['test:two', 'bravo', 'task-bravo'],
-    ['test:two', 'empty', 'task-empty'],
+    ['test-one', 'alpha', 'task-alpha'],
+    ['test-two', 'bravo', 'task-bravo'],
+    ['test-two', 'empty', 'task-empty'],
   ] as const) {
     const ref = { adapterId, chatId };
     const input = store.recordInbound(
@@ -158,7 +158,7 @@ test('prompt-report reads platform tool sizes and persisted chat metrics through
     span('agent.compaction', 3100, { taskId: 'task-alpha' }, 'error'),
     span('session.reset', 4000, { sessionScope: 'alpha-hash' }),
     span('session.reset', 5000, {
-      adapterId: 'test:two',
+      adapterId: 'test-two',
       chatId: 'bravo',
       sessionScope: null,
     }),
@@ -170,7 +170,7 @@ test('prompt-report reads platform tool sizes and persisted chat metrics through
     output.mock.calls[0]!.arguments[0],
   );
   const [one, two] = json.platforms;
-  assert.equal(one?.platformId, 'test:one');
+  assert.equal(one?.platformId, 'test-one');
   const standard = one?.variants.find(({ modes }) =>
     modes.includes('standard'),
   );
@@ -233,7 +233,7 @@ test('prompt-report reads platform tool sizes and persisted chat metrics through
 
   await main(['prompt-report', workspace], registry);
   const human = output.mock.calls[1]!.arguments[0];
-  assert.match(human, /"test:one" \/ "alpha"/);
+  assert.match(human, /"test-one" \/ "alpha"/);
   assert.match(human, /Summary 15 chars, \d+ serialized chars, ~4 tokens/);
   assert.match(
     human,

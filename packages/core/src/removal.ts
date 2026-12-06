@@ -2,8 +2,7 @@ import type { Config } from '@tsugimori/config';
 import type { RemovalRows, RemovalTarget, Store } from '@tsugimori/storage';
 
 import { loadSettings, updateSettings } from '@tsugimori/config';
-import { pathId } from '@tsugimori/context';
-import { platformHome, SetupError } from '@tsugimori/plugin-sdk';
+import { adapterDirectory, pathId, SetupError } from '@tsugimori/plugin-sdk';
 import { Tracer } from '@tsugimori/trace';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
@@ -138,8 +137,8 @@ export class Removal {
       target,
       defaults.map(({ chat }) => chat),
     );
-    const privateHome =
-      category === 'platform' ? platformHome(workspace, id) : undefined;
+    const instanceFiles =
+      category === 'platform' ? adapterDirectory(workspace, id) : undefined;
     const paths =
       'version' in entry || category === 'agent'
         ? await agentDirectories(workspace, config, entry, registry)
@@ -147,8 +146,8 @@ export class Removal {
             kept: [],
             removable: [
               join(workspace, 'chats', pathId(id)),
-              ...(privateHome && (await statIfPresent(privateHome))
-                ? [privateHome]
+              ...(instanceFiles && (await statIfPresent(instanceFiles))
+                ? [instanceFiles]
                 : []),
             ],
           };

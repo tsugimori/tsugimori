@@ -260,7 +260,7 @@ This chat file grants one Telegram user every chat item except `/status`, and le
 ```json
 {
   "grants": [
-    { "user": "telegram%3Amain:123456", "items": ["*", "-/status"] },
+    { "user": "telegram-main:123456", "items": ["*", "-/status"] },
     { "chat": true, "items": ["/stop"] }
   ]
 }
@@ -272,7 +272,7 @@ This workspace file grants a system operator updates and setup:
 {
   "grants": [
     {
-      "user": "telegram%3Amain:123456",
+      "user": "telegram-main:123456",
       "system": true,
       "items": ["update", "setup"]
     }
@@ -281,7 +281,7 @@ This workspace file grants a system operator updates and setup:
 ```
 
 - The file holds exactly one key, `grants`. Each grant has a target (`user` or `chat`), `items`, and optionally `"system": true` and an `id` (a UUID).
-- User keys are `<percent-encoded-adapter-id>:<user-id>`, for example `telegram%3Amain:123456` for user `123456` on adapter `telegram:main`. A key in a chat file must name that chat's adapter.
+- User keys are `<adapter-id>:<user-id>`, for example `telegram-main:123456` for user `123456` on adapter `telegram-main`. The adapter part uses the workspace [path encoding](memory-and-context.md#path-encoding); platform IDs never need it. A key in a chat file must name that chat's adapter.
 - A system grant lives only in the workspace file, names one user, and uses system items.
 - In a chat grant, `*` expands to every chat command item plus `approvals`, `memory`, `rules`, `sandbox` and `schedules`. Exclusions such as `-rules` apply only to that grant's wildcard; other matching grants still contribute.
 - The gateway reloads changed files. It logs an invalid file and keeps the last valid grants. A missing file contributes no grants. Symlinked files and directories are rejected.
@@ -333,7 +333,7 @@ Only the verified platform owner can request `workspace.edit`. A request has a o
 | ------------------------------------ | -------------------------------------------------------------------------------------------- |
 | `AGENTS.md`, `SOUL.md`, `WORDING.md` | UTF-8, at most 1 MB per file.                                                                |
 | `skills/<name>/**`, `references/**`  | No symlinks or dot-prefixed segments. `skills/<name>/SKILL.md` needs valid YAML frontmatter. |
-| `platforms/*.md`                     | Markdown files directly under `platforms/`.                                                  |
+| `platform-guides/*.md`               | Markdown files directly under `platform-guides/`.                                            |
 
 Each batch needs one approval card, sent to the owner's direct message when the gateway knows it, with the summary and unified diffs. Long diffs are shortened on the card; with tool details enabled, the admin task page shows the full diff. The owner or a system operator with `workspace` approves. If any target changed while approval was pending, the whole request is stale. Approved edits apply together and take effect on the next turn. In a Git workspace, the gateway records the changed paths in a local `docs(workspace): <summary>` commit under the requester's native ID; it never pushes.
 

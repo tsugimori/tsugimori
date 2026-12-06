@@ -743,7 +743,7 @@ export function createFixtureReader(empty = false) {
       empty
         ? []
         : [
-            'Agent birthday is January 22 (2026-12-02, msg 1, chat telegram:main/room)',
+            'Agent birthday is January 22 (2026-12-02, msg 1, chat telegram-main/room)',
           ],
     agents: () => (empty ? [] : agents),
     approvals: () => (empty ? { approvals: [], grants: [] } : approvals),

@@ -19,7 +19,7 @@ test(
   async (t) => {
     const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-command-menu-'));
     const store = new SqliteStore(':memory:');
-    const adapterId = 'telegram:test';
+    const adapterId = 'telegram-test';
     const bot = { id: 42, username: 'SuntAI2ndBot' };
     const owner = 79;
     const member = 80;
@@ -422,7 +422,7 @@ test(
   async (t) => {
     const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-chat-upgrade-'));
     const store = new SqliteStore(':memory:');
-    const adapterId = 'telegram:test';
+    const adapterId = 'telegram-test';
     const bot = { id: 42, username: 'testbot' };
     const owner = 79;
     const ref = (chatId: string) => ({ adapterId, chatId });
@@ -743,7 +743,7 @@ test(
     );
     const dbPath = join(workspace, 'store.db');
     let store = new SqliteStore(dbPath);
-    const adapterId = 'telegram:test';
+    const adapterId = 'telegram-test';
     const bot = { id: 42, username: 'ExampleBot' };
     const owner = 79;
     const apiSource = -301;

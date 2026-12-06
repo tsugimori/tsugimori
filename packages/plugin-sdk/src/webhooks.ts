@@ -26,6 +26,8 @@ export interface WebhookStatus {
 export type WebhookRoute = (req: IncomingMessage, res: ServerResponse) => void;
 
 export interface WebhookIngress {
+  /** Calls the listener after each status change until the signal aborts. */
+  onStatus(listener: () => void, signal: AbortSignal): void;
   register(
     path: string,
     route: WebhookRoute,

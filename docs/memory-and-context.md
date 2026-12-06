@@ -8,25 +8,29 @@ For how replies, media, and stickers reach the chat, see [Messages and media](me
 
 The deployment workspace (`ws` in a standard install) holds configuration, data, and the files the agent reads. Keep it separate from the framework checkout.
 
-| Path                            | Purpose                                                                                                                                                       |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsugimori.json`                | Validated JSON configuration. See [Configuration](configuration.md).                                                                                          |
-| `data/tsugimori.db`             | Default SQLite database. `init` creates the directory and applies migrations.                                                                                 |
-| `AGENTS.md`                     | Workspace-specific habits and tone.                                                                                                                           |
-| `SOUL.md`                       | Agent identity and persona.                                                                                                                                   |
-| `WORDING.md`                    | Writing rules for every output.                                                                                                                               |
-| `platforms/<kind>.md`           | Optional rules for one platform kind, such as `platforms/telegram.md` or `platforms/line.md`.                                                                 |
-| `skills/<name>/SKILL.md`        | Workspace skill, listed to the agent and read on demand with `guide.read`.                                                                                    |
-| `memory/global.md`              | Workspace-wide notes about the agent, sourced from the owner's own statements.                                                                                |
-| `chats/<adapter-id>/<chat-id>/` | Per-chat working directory with `memory/`, `rules/`, `skills/`, `.config/agents.json`, and `.config/permissions.json`. Directory names are encoded as needed. |
-| `permissions.json`              | Optional file for chat operator grants that follow a user across chats on their adapter, and for system operator grants.                                      |
-| `agents/<id>/home`, `runtime/`  | Default per-agent login homes and managed runtime files.                                                                                                      |
+| Path                            | Purpose                                                                                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tsugimori.json`                | Validated JSON configuration. See [Configuration](configuration.md).                                                                                                                             |
+| `data/tsugimori.db`             | Default SQLite database. `init` creates the directory and applies migrations.                                                                                                                    |
+| `AGENTS.md`                     | Workspace-specific habits and tone.                                                                                                                                                              |
+| `SOUL.md`                       | Agent identity and persona.                                                                                                                                                                      |
+| `WORDING.md`                    | Writing rules for every output.                                                                                                                                                                  |
+| `platform-guides/<kind>.md`     | Optional rules for one platform kind, such as `platform-guides/telegram.md` or `platform-guides/line.md`.                                                                                        |
+| `skills/<name>/SKILL.md`        | Workspace skill, listed to the agent and read on demand with `guide.read`.                                                                                                                       |
+| `memory/global.md`              | Workspace-wide notes about the agent, sourced from the owner's own statements.                                                                                                                   |
+| `chats/<adapter-id>/<chat-id>/` | Per-chat working directory with `memory/`, `rules/`, `skills/`, `.config/agents.json`, and `.config/permissions.json`. Directory names are percent-encoded; see [path encoding](#path-encoding). |
+| `permissions.json`              | Optional file for chat operator grants that follow a user across chats on their adapter, and for system operator grants.                                                                         |
+| `agents/<id>/home`              | Default per-agent login homes. Managed runtime files, such as Codex releases, live in `runtime/` next to the workspace, not inside it.                                                           |
+
+### Path encoding
+
+One rule turns an ID into a directory or file name everywhere: chat directories, person memory files, and the adapter part of permission keys. Letters, digits, and `-_.!~*'()` stay as they are, and every other character is percent-encoded, including `:`. The IDs `.` and `..` become `%2E` and `%2E%2E`. Platform IDs such as `telegram-main` need no encoding, so a Teams chat `19:abc@thread.v2` on `teams-personal-a1b2c3` lives in `chats/teams-personal-a1b2c3/19%3Aabc%40thread.v2/`. A person file whose encoded name is longer than 200 bytes uses `@sha256-<hash>.md`.
 
 When Git is available, each chat directory has its own Git repository. The gateway commits chat rule, skill, memory, and agent-setting changes there under the requesting user's native ID. Without Git, the Git health check fails and recording is disabled.
 
 ## Rules
 
-Rules are Markdown files that the gateway loads into each agent session. They apply in specificity order: workspace files (`AGENTS.md`, `SOUL.md`, `WORDING.md`), then `platforms/<kind>.md`, then the chat's `rules/*.md`. Chat rules take precedence over platform and workspace rules. Only Markdown files directly inside the chat's `rules/` directory are loaded, in file name order.
+Rules are Markdown files that the gateway loads into each agent session. They apply in specificity order: workspace files (`AGENTS.md`, `SOUL.md`, `WORDING.md`), then `platform-guides/<kind>.md`, then the chat's `rules/*.md`. Chat rules take precedence over platform and workspace rules. Only Markdown files directly inside the chat's `rules/` directory are loaded, in file name order.
 
 Keep `AGENTS.md` focused on workspace-specific habits and tone. The framework adds its own authorization guidance (see [Context assembly](#context-assembly)), so the workspace files do not need to restate who may authorize what.
 
@@ -37,7 +41,7 @@ Ask the agent to remember a chat-wide instruction and it saves the instruction i
 | Tool                  | Who can use it                                                                                                            | What it changes                                                                                                                                                                                                                                                 |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `rules.write`         | Applies directly for the owner and for members with the `rules` grant. Others get an approval card.                       | Creates, replaces, or deletes (`delete: true`) one Markdown file under the chat's `rules/` or `skills/`, up to 1 MB of UTF-8 text. A `SKILL.md` must have valid frontmatter.                                                                                    |
-| `workspace.edit`      | Verified owner only. The owner or a system operator with `workspace` approves the card. Not available to scheduled tasks. | Changes 1–20 workspace guideline files in one batch: `AGENTS.md`, `SOUL.md`, `WORDING.md`, `skills/<name>/**`, `platforms/*.md`, and `references/**`. In a Git workspace, the gateway commits the batch with the summary as the message.                        |
+| `workspace.edit`      | Verified owner only. The owner or a system operator with `workspace` approves the card. Not available to scheduled tasks. | Changes 1–20 workspace guideline files in one batch: `AGENTS.md`, `SOUL.md`, `WORDING.md`, `skills/<name>/**`, `platform-guides/*.md`, and `references/**`. In a Git workspace, the gateway commits the batch with the summary as the message.                  |
 | `workspace.configure` | Any member can request it; the owner approves the card.                                                                   | Sets or clears the chat's default agent, model, and thinking level. The gateway saves the approved settings to `.config/agents.json` and SQLite, commits them to the chat's Git history when recording is enabled, and starts a fresh session on the next turn. |
 
 See [Operators and grants](chat-commands.md#operators-and-grants) and [Approvals](chat-commands.md#approvals) for grants and approval cards.
@@ -95,13 +99,13 @@ In an addressed turn, the agent saves and consolidates durable preferences, chat
 Global notes come only from the owner's own statements or corrections. The gateway checks that the source message's platform sender ID is the owner's for every global write. Forwards, quotes, chat-specific details, other people's information, and private chat material unrelated to the agent stay out of global notes. A global bullet also names the source chat:
 
 ```markdown
-- Agent birthday is 2001/01/22 (2026-12-02, msg 42, chat telegram:main/123)
+- Agent birthday is 2001/01/22 (2026-12-02, msg 42, chat telegram-main/123)
 ```
 
 A bullet saved in a scheduled turn names the schedule run as its source message: `msg schedule:<schedule-id>:<due-at>`, where `<due-at>` is the run's due time in Unix milliseconds.:
 
 ```markdown
-- Agent likes tea (2026-12-06, msg schedule:0f8e2c4a-6b1d-4e7a-9c3f-2d5b8a1e7f60:1796544000000, chat telegram:main/123)
+- Agent likes tea (2026-12-06, msg schedule:0f8e2c4a-6b1d-4e7a-9c3f-2d5b8a1e7f60:1796544000000, chat telegram-main/123)
 ```
 
 You can move existing eligible bullets into `memory/global.md` by hand; add the source chat to each. Edit `SOUL.md` by hand for the agent's persona.

@@ -16,7 +16,7 @@ import {
   outputTail,
 } from '../src/jobs.ts';
 
-const chat = { adapterId: 'fake:main', chatId: 'room' };
+const chat = { adapterId: 'fake-main', chatId: 'room' };
 const owner = { chat, userId: 'alice', taskId: 'task-1' };
 
 function setup(

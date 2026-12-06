@@ -47,7 +47,7 @@ test(
     );
     const store = new SqliteStore(':memory:');
     const trace = new Tracer(store, { ringSize: 200 });
-    const adapterId = 'test';
+    const adapterId = 'test-main';
     const chat = { adapterId, chatId: 'owner' };
     const summaryModel = 'claude-haiku-4-5';
     const scheduleModel = 'claude-sonnet-4-6';
@@ -278,7 +278,7 @@ test(
         '',
         '🖥 系統',
         '入口 · Webhook 探測：未設定',
-        'test、Claude Agent SDK 運作中',
+        'test-main、Claude Agent SDK 運作中',
         '沙箱已停用 · 環境檢查正常',
       ].join('\n'),
     );

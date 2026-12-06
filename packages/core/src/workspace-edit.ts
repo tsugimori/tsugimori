@@ -7,6 +7,7 @@ import type {
 import type { Tracer } from '@tsugimori/trace';
 import type { DiffEntry } from 'node:util';
 
+import { platformGuidesDirectory } from '@tsugimori/context';
 import { withWorkspaceChanges } from '@tsugimori/plugin-sdk';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { isUtf8 } from 'node:buffer';
@@ -87,7 +88,7 @@ function checkedTargets(root: string, args: EditArgs) {
           ['AGENTS.md', 'SOUL.md', 'WORDING.md'].includes(path)
         ) &&
         !(
-          first === 'platforms' &&
+          first === platformGuidesDirectory &&
           parts.length === 2 &&
           second!.endsWith('.md')
         ))
@@ -590,7 +591,7 @@ export function workspaceEditTool(
   return {
     name: workspaceEditAction,
     description:
-      'Request owner approval to change 1–20 workspace guideline files in one batch. Owner only. Use a one-line summary and one text replacement, list of exact edits, or deletion per workspace-relative path. Allowed paths are AGENTS.md, SOUL.md, WORDING.md, skills/<name>/**, platforms/*.md and references/**. Changes apply on the next turn.',
+      'Request owner approval to change 1–20 workspace guideline files in one batch. Owner only. Use a one-line summary and one text replacement, list of exact edits, or deletion per workspace-relative path. Allowed paths are AGENTS.md, SOUL.md, WORDING.md, skills/<name>/**, platform-guides/*.md and references/**. Changes apply on the next turn.',
     schema: {
       type: 'object',
       additionalProperties: false,

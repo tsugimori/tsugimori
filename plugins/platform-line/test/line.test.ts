@@ -6,6 +6,7 @@ import type {
   SetupContext,
   WebhookIngress,
   WebhookRoute,
+  WebhookStatus,
 } from '@tsugimori/plugin-sdk';
 import type { AddressInfo } from 'node:net';
 import type { TestContext } from 'node:test';
@@ -134,6 +135,7 @@ async function fakeIngress(t: TestContext) {
       },
       url: () => undefined,
       status: () => ({ state: 'unconfigured' }),
+      onStatus() {},
     } satisfies WebhookIngress,
     port: (server.address() as AddressInfo).port,
   };
@@ -147,6 +149,7 @@ const unusedMediaHost = {
 function publicIngress(baseUrl: string): WebhookIngress {
   return {
     register: async () => assert.fail('Unexpected registration'),
+    onStatus() {},
     status: () => ({ state: 'ok', baseUrl }),
     url: (path) => baseUrl + path,
   };
@@ -1569,17 +1572,133 @@ test('setup hides credentials, validates the token, and confirms the bot', async
   assert.equal(manual?.find(({ id }) => id === 'line-webhook')?.status, 'fail');
 });
 
-test('LINE completion confirms an endpoint change before setting and testing it', async () => {
+test('the LINE adapter points the LINE webhook at its URL once the ingress base URL is known', async (t) => {
+  const endpointPath = '/v2/bot/channel/webhook/endpoint';
+  const base = 'https://hooks.example.test';
+  const expected = `${base}/line/line-5d1dc2/`;
+  for (const scenario of [
+    { current: `${base}/line/5d1dc2/`, methods: ['GET', 'PUT'] },
+    { current: undefined, methods: ['GET', 'PUT'] },
+    { current: expected, methods: ['GET'] },
+    { current: `${base}/line/5d1dc2/`, methods: ['GET', 'PUT'], fails: true },
+  ]) {
+    const { ingress } = await fakeIngress(t);
+    let status: WebhookStatus = { state: 'checking' };
+    const listeners = new Set<() => void>();
+    Object.assign(ingress, {
+      status: () => status,
+      onStatus(listener: () => void, signal: AbortSignal) {
+        listeners.add(listener);
+        signal.addEventListener('abort', () => listeners.delete(listener));
+      },
+    });
+    let current = scenario.current;
+    const api = fakeApi(({ body, method, path }) => {
+      if (path !== endpointPath) return;
+      if (method === 'GET')
+        return current === undefined
+          ? Response.json({}, { status: 404 })
+          : Response.json({ endpoint: current, active: true });
+      assert.equal(method, 'PUT');
+      assert.deepEqual(body, { endpoint: expected });
+      if (scenario.fails)
+        return Response.json({ message: 'Invalid webhook' }, { status: 400 });
+      current = expected;
+      return Response.json({});
+    });
+    const adapter = new LineAdapter(api, 'line-5d1dc2', {
+      secret,
+      token,
+      ingress,
+      mediaHost: unusedMediaHost,
+      postbackDirectory: await tempDirectory(t),
+    });
+    t.after(() => adapter.stop());
+    const infos: (string | undefined)[] = [];
+    const warnings: string[] = [];
+    const errors: [string, unknown][] = [];
+    await adapter.start({
+      async emit() {},
+      logInfo: (event, fields) => infos.push(`${event} ${fields?.reason}`),
+      logWarning: (event, reason) => warnings.push(`${event} ${reason}`),
+      logError: (event, error) => errors.push([event, error]),
+    });
+    assert.equal(await adapter.webhookEndpointSettled(), undefined);
+    const endpointCalls = () =>
+      api.calls.filter(({ path }) => path === endpointPath);
+    assert.deepEqual(endpointCalls(), [], 'Unknown base URL: nothing to set');
+
+    status = { state: 'ok', baseUrl: base };
+    for (const listener of listeners) listener();
+    assert.equal(
+      await adapter.webhookEndpointSettled(),
+      scenario.methods.includes('PUT') && !scenario.fails
+        ? scenario.current
+        : undefined,
+      'The adapter reports the endpoint it replaced',
+    );
+    assert.deepEqual(
+      endpointCalls().map(({ method }) => method ?? 'GET'),
+      scenario.methods,
+    );
+    assert.deepEqual(warnings, [], 'An earlier URL on the base URL is ours');
+    if (scenario.fails) {
+      assert.deepEqual(infos, []);
+      assert.equal(errors[0]?.[0], 'line.webhook_endpoint_failed');
+      assert.ok(errors[0]?.[1] instanceof Error);
+    } else {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(
+        infos,
+        scenario.methods.includes('PUT')
+          ? [
+              `line.webhook_endpoint_updated old: ${scenario.current ?? '(none)'}; new: ${expected}`,
+            ]
+          : [],
+      );
+      // A later status change reads the endpoint again but leaves a match.
+      const before = endpointCalls().length;
+      for (const listener of listeners) listener();
+      await adapter.webhookEndpointSettled();
+      assert.deepEqual(
+        endpointCalls()
+          .slice(before)
+          .map(({ method }) => method ?? 'GET'),
+        ['GET'],
+      );
+      // Something else takes the endpoint over; the next change repairs it.
+      const foreign = 'https://other.example.test/line/line-5d1dc2/';
+      current = foreign;
+      for (const listener of listeners) listener();
+      assert.equal(await adapter.webhookEndpointSettled(), foreign);
+      assert.deepEqual(
+        endpointCalls()
+          .slice(before + 1)
+          .map(({ method }) => method ?? 'GET'),
+        ['GET', 'PUT'],
+      );
+      assert.equal(current, expected);
+      assert.deepEqual(warnings, [
+        `line.webhook_endpoint_updated old: ${foreign}; new: ${expected}`,
+      ]);
+      assert.equal(infos.length, scenario.methods.includes('PUT') ? 1 : 0);
+    }
+    await adapter.stop();
+    assert.equal(listeners.size, 0, 'Stopping ends the subscription');
+  }
+});
+
+test('LINE completion sets the endpoint without asking, then tests it', async () => {
   const endpoint = 'https://webhooks.example.com/teams/line/main/';
   const endpointPath = '/v2/bot/channel/webhook/endpoint';
   const testPath = '/v2/bot/channel/webhook/test';
   const completion = line.setupComplete;
   assert.ok(completion);
+  assert.deepEqual(completion.asks, []);
   for (const scenario of [
     {
       current: endpoint,
       active: true,
-      answer: undefined,
       methods: ['GET', 'POST'],
       testSuccess: true,
       summary: /已接上.*LINE 測試通過/,
@@ -1588,31 +1707,40 @@ test('LINE completion confirms an endpoint change before setting and testing it'
     {
       current: endpoint,
       active: false,
-      answer: undefined,
       methods: ['GET', 'POST'],
       testSuccess: true,
       summary: /已接上.*LINE 測試通過/,
       reminder: true,
     },
     {
-      current: 'https://old.example.com/',
-      answer: 'no',
-      methods: ['GET'],
-      testSuccess: false,
-      summary: /保留了原有/,
+      // The started adapter replaced the old endpoint before completion read it.
+      current: endpoint,
+      active: true,
+      adapterReplaced: 'https://old.example.com/',
+      methods: ['GET', 'POST'],
+      testSuccess: true,
+      summary:
+        /LINE 測試通過）\n已取代原本的網址：https:\/\/old\.example\.com\//,
       reminder: false,
     },
     {
       current: 'https://old.example.com/',
-      answer: 'yes',
       methods: ['GET', 'PUT', 'POST'],
       testSuccess: true,
-      summary: /已接上.*LINE 測試通過/,
+      summary:
+        /LINE 測試通過）\n已取代原本的網址：https:\/\/old\.example\.com\//,
       reminder: true,
     },
     {
+      current: 'https://old.example.com/',
+      methods: ['GET', 'PUT'],
+      saveFails: true,
+      testSuccess: false,
+      summary: /LINE 無法儲存 Webhook 網址/,
+      reminder: false,
+    },
+    {
       current: undefined,
-      answer: undefined,
       methods: ['GET', 'PUT', 'POST'],
       testSuccess: true,
       summary: /已接上.*LINE 測試通過/,
@@ -1620,7 +1748,6 @@ test('LINE completion confirms an endpoint change before setting and testing it'
     },
     {
       current: '',
-      answer: undefined,
       methods: ['GET', 'PUT', 'POST'],
       testSuccess: false,
       summary: /測試未通過/,
@@ -1640,13 +1767,41 @@ test('LINE completion confirms an endpoint change before setting and testing it'
       assert.deepEqual(body, { endpoint });
       if (method === 'PUT') {
         assert.equal(path, endpointPath);
-        return Response.json({});
+        return scenario.saveFails
+          ? Response.json({ message: 'Invalid webhook' }, { status: 400 })
+          : Response.json({});
       }
       assert.equal(path, testPath);
       return Response.json({ success: scenario.testSuccess });
     });
-    let asked = 0;
+    const errors: [string, unknown][] = [];
+    let settled = false;
+    const adapter =
+      'adapterReplaced' in scenario
+        ? Object.assign(
+            new LineAdapter(api, 'main', {
+              secret,
+              token,
+              ingress: publicIngress('https://webhooks.example.com/teams'),
+              mediaHost: unusedMediaHost,
+              postbackDirectory: '/unused',
+            }),
+            {
+              async webhookEndpointSettled() {
+                await new Promise((done) => setTimeout(done, 20));
+                settled = true;
+                return scenario.adapterReplaced;
+              },
+            },
+          )
+        : undefined;
+    const fetch: typeof api.fetch = async (...args) => {
+      if (adapter) assert.ok(settled, 'Completion waits for the adapter sync');
+      return api.fetch(...args);
+    };
     const summary = await completion.run({
+      adapter,
+      logError: (event, error) => errors.push([event, error]),
       arch: process.arch,
       platform: process.platform,
       workspace: '/unused',
@@ -1654,24 +1809,19 @@ test('LINE completion confirms an endpoint change before setting and testing it'
       entry: { id: 'main', kind: 'line' },
       webhookIngress: publicIngress('https://webhooks.example.com/teams'),
       locale: 'zh-TW',
-      fetch: api.fetch,
+      fetch,
       signal: AbortSignal.timeout(2000),
       runCommand: async () => assert.fail('Unexpected command'),
       credential: () => token,
-      async prompt({ choices, secret, text }) {
-        assert.equal(secret, undefined);
-        assert.deepEqual(
-          choices?.map(({ value }) => value),
-          ['yes', 'no'],
-        );
-        assert.ok(text.includes(endpoint));
-        assert.ok(scenario.answer);
-        asked++;
-        return scenario.answer;
-      },
+      prompt: async () => assert.fail('The endpoint is set without asking'),
     });
-    assert.equal(asked, scenario.answer === undefined ? 0 : 1);
     assert.match(summary, scenario.summary);
+    assert.deepEqual(
+      errors.map(([event]) => event),
+      scenario.saveFails ? ['line.webhook_endpoint_failed'] : [],
+    );
+    if (scenario.saveFails)
+      assert.ok(errors[0]?.[1] instanceof Error, 'The full error is logged');
     if (scenario.testSuccess)
       assert.ok(summary.includes(endpoint + ' （LINE 測試通過）'));
     assert.equal(summary.includes('Use webhook'), scenario.reminder);

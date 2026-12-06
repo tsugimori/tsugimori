@@ -19,7 +19,7 @@
           "additionalProperties": false,
           "properties": {
             "agent": {
-              "$ref": "#/definitions/id"
+              "$ref": "#/definitions/agentId"
             },
             "model": {
               "type": "string",
@@ -101,7 +101,7 @@
         "required": ["id", "kind"],
         "properties": {
           "id": {
-            "$ref": "#/definitions/id"
+            "$ref": "#/definitions/platformId"
           },
           "kind": {
             "$ref": "#/definitions/id"
@@ -213,7 +213,7 @@
         "required": ["id", "kind"],
         "properties": {
           "id": {
-            "$ref": "#/definitions/id"
+            "$ref": "#/definitions/agentId"
           },
           "kind": {
             "$ref": "#/definitions/id"
@@ -298,7 +298,7 @@
       }
     },
     "defaultAgent": {
-      "$ref": "#/definitions/id"
+      "$ref": "#/definitions/agentId"
     },
     "context": {
       "type": "object",
@@ -750,6 +750,16 @@
     "id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]*$"
+    },
+    "agentId": {
+      "description": "Letters, digits, _, ., or -, the same characters as a platform instance name.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+    },
+    "platformId": {
+      "description": "<kind>-<name>, such as telegram-main. The gateway also checks that the ID starts with the platform kind.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
     }
   }
 }

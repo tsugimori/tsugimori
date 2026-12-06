@@ -153,13 +153,13 @@ async function ticketsFixture(
 
 test('mirror IDs round-trip platform message references', () => {
   const id = mirrorId({
-    adapterId: 'telegram:main',
+    adapterId: 'telegram-main',
     chatId: '-100_7',
     messageId: '42',
   });
-  assert.equal(id, 'telegram%3Amain/-100_7/42');
+  assert.equal(id, 'telegram-main/-100_7/42');
   assert.deepEqual(parseMirrorId(id), {
-    adapterId: 'telegram:main',
+    adapterId: 'telegram-main',
     chatId: '-100_7',
     messageId: '42',
   });
@@ -1086,9 +1086,9 @@ async function grantInGroup(
 test('operators and granted bots approve relayed cards with their rights in the origin chat', async (t) => {
   const f = await groupFixture(t);
   await grantInGroup(f, [
-    { user: `${encodeURIComponent(adapterId)}:op`, items: ['approvals'] },
+    { user: `${adapterId}:op`, items: ['approvals'] },
     {
-      user: `${encodeURIComponent(adapterId)}:helper-bot`,
+      user: `${adapterId}:helper-bot`,
       items: ['approvals'],
     },
   ]);
@@ -1823,8 +1823,11 @@ test('review2 #8: ticket turns use the origin chat’s settings, rules and platf
     join(root, 'chats', adapterId, 'group', 'rules', 'style.md'),
     'Group rule text',
   );
-  await mkdir(join(root, 'platforms'), { recursive: true });
-  await writeFile(join(root, 'platforms', 'fake.md'), 'Fake platform rule');
+  await mkdir(join(root, 'platform-guides'), { recursive: true });
+  await writeFile(
+    join(root, 'platform-guides', 'fake.md'),
+    'Fake platform rule',
+  );
   f.store.setChatRoute(groupChat, { model: 'group-model' });
   await f.send('g2', 'go on', f.inThread());
   await f.settled();
