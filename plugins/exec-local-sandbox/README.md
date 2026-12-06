@@ -1,10 +1,19 @@
 # Local sandbox
 
-This execution backend uses bubblewrap on Linux to isolate commands, files, and background services by conversation. Each chat has a persistent workdir.
+This execution backend uses bubblewrap on Linux to give each chat isolated command and file tools: `exec.run`, `exec.request`, `exec.read`, `exec.write`, and `exec.stop`. Commands, files, and background services are isolated per conversation, and each chat has a persistent workdir. This page also describes the network modes and approval flow that the [rootless Podman sandbox](../exec-podman/README.md) shares.
 
-## Configuration
+## Requirements
 
-Add the top-level `exec` section in `tsugimori.json`.
+- Linux with bubblewrap (`bwrap`).
+- Unprivileged user namespaces. Host namespace policy or AppArmor can block them.
+
+The backend needs no credentials. It does not install packages; for apt and pip package approvals, use the [rootless Podman backend](../exec-podman/README.md).
+
+## Setup
+
+The Linux installer selects Podman by default. To choose bubblewrap, pass `--sandbox bubblewrap`, set `TSUGIMORI_SANDBOX=bubblewrap` for a new install, or answer `bubblewrap` at the installer prompt. The installer adds `bubblewrap` to the system package batch if needed and writes `exec.kind` as `local-sandbox`.
+
+For a manually configured workspace, add an `exec` section. An `exec` section without a `kind` also uses bubblewrap.
 
 ```json
 {
@@ -16,79 +25,113 @@ Add the top-level `exec` section in `tsugimori.json`.
 }
 ```
 
-`"exec": {}` enables the backend with kind `local-sandbox` and an empty list of additional read restrictions. `denyRead` accepts up to 64 distinct paths. Relative paths resolve from the workspace, and `~/` resolves from the service user's home. Built-in restrictions cover workspace credentials, agent login directories, and private host and chat paths. The backend needs no credentials. Bubblewrap refuses the `packages` field in `exec.request`. For apt and pip package approvals, select the [rootless Podman backend](../exec-podman/README.md).
+`corepack pnpm exec tsugimori setup [dir]` prints the package-manager command when bubblewrap is missing and a supported manager is present. Add `--yes` to run it.
 
-## Setup, checks, and status
+## Configuration
 
-Select bubblewrap in the Linux installer with `--sandbox bubblewrap` or set `TSUGIMORI_SANDBOX=bubblewrap` for a new install. The installer adds `bubblewrap` to the system package batch if needed and writes `exec.kind` as `local-sandbox`. The host also needs unprivileged user namespaces. For a manually configured workspace, `corepack pnpm exec tsugimori setup [dir]` prints the package-manager command when bubblewrap is missing and a supported manager is present. Add `--yes` to run it.
+| Key                 | Default         | Description                                                                                                                                   |
+| ------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exec.kind`         | `local-sandbox` | Sandbox backend. `podman` selects the [Podman backend](../exec-podman/README.md).                                                             |
+| `exec.denyRead`     | `[]`            | Up to 64 distinct extra paths hidden from the sandbox. Relative paths resolve from the workspace; `~/` resolves from the service user's home. |
+| `exec.network.mode` | `allowlist`     | Workspace default network mode: `strict`, `allowlist`, `auto-approve`, or `open`. See [Network modes](#network-modes).                        |
 
-在 Linux 上，可用 `--sandbox bubblewrap` 選用此後端，首次安裝也可設定 `TSUGIMORI_SANDBOX=bubblewrap`。安裝程式會視需要將 `bubblewrap` 加入系統套件安裝清單，並將 `exec.kind` 設為 `local-sandbox`。
-
-`tsugimori doctor` checks the host platform, bubblewrap availability, and whether bubblewrap can create isolated namespaces. Host namespace policy or AppArmor can block that check. If these checks fail, the gateway disables its shell and file tools while chat remains available. The **System** section of `/status` shows sandbox availability.
+Built-in read restrictions cover workspace credentials, agent login directories, `~/.ssh`, `~/.aws`, `~/.cloudflared`, `~/.codex`, `~/.claude`, the workspace `.env`, the permission, egress, and package manifest files, backups, plugin and ingress homes, and private host and chat paths.
 
 ## Tools and limits
 
-| Agent tool                | Behavior                                                                                                                                                                                                                                                 |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `exec.run`                | Takes an argument vector `cmd`, optional `timeoutMs`, and optional `backgroundPort`. The default timeout is 30 seconds for a foreground command and 10 seconds to start a background service. An explicit timeout can be 1–300,000 ms.                   |
-| `exec.request`            | Requests one command through a per-run HTTP proxy. Takes `cmd`, a `reason` of up to 300 characters, and optional `timeoutMs`. Active domain filtering requires 1–20 entries in `domains`. `open` makes `domains` optional. `strict` refuses immediately. |
-| `exec.read`, `exec.write` | Read and write UTF-8 files inside the current chat's workdir, subject to path restrictions.                                                                                                                                                              |
-| `exec.stop`               | Stops this chat's execution session and its background services.                                                                                                                                                                                         |
+| Agent tool                | Behavior                                                                                                                                                                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exec.run`                | Runs an argument vector `cmd` with no network. Optional `timeoutMs` and `backgroundPort`. The default timeout is 30 seconds for a foreground command and 10 seconds to start a background service. An explicit timeout can be 1–300,000 ms.                   |
+| `exec.request`            | Runs one command through a per-run HTTP proxy. Takes `cmd`, a `reason` of up to 300 characters, optional `domains`, and optional `timeoutMs`. Domain filtering requires 1–20 entries in `domains`. `open` makes `domains` optional. `strict` refuses at once. |
+| `exec.read`, `exec.write` | Read and write UTF-8 files inside the current chat's workdir, subject to path restrictions.                                                                                                                                                                   |
+| `exec.stop`               | Stops this chat's execution session and its background services.                                                                                                                                                                                              |
 
-Commands run with a minimal environment and isolated network. Persistent writes go to the chat workdir, mounted as `/workspace` inside the sandbox. A service started with `exec.run` and `backgroundPort` can be published from that chat through the [preview plugin](../tunnel-cloudflare/README.md). Rule and skill edits can be recorded by the gateway when Git is available. Agent connectors have their own built-in tool policies in addition to these gateway tools.
+| Limit               | Value                                        |
+| ------------------- | -------------------------------------------- |
+| Command argv        | 1–128 arguments, each up to 4,096 characters |
+| Command output      | 1 MiB of combined stdout and stderr          |
+| File write          | 1 MiB                                        |
+| Background services | 8 per chat                                   |
 
-Every command runs in an isolated network namespace without a direct route to the host or internet. Entries in `domains` can be exact hostnames such as `api.example.com` or wildcards such as `*.example.com`, which cover the base domain and its subdomains. Hostnames need at least two labels. IP literals, ports, and URLs are invalid as domain entries. Broad wildcards such as `*.co.uk` are accepted, so review the domain list on the approval card. The proxy checks each HTTP request and HTTPS CONNECT tunnel against the requested domains when domain filtering is active. In every proxy mode it blocks private, loopback, and link-local addresses, pins connections to checked IPs, and caps transferred bytes. The sandbox sets standard HTTP proxy environment variables with an empty `NO_PROXY`. Commands that require direct network connections fail. The tool result reports the mode and lists up to ten distinct hosts the proxy denied. The gateway logs the mode with each decision.
+Commands run with a minimal environment and an isolated network. Persistent writes go to the chat workdir, mounted as `/workspace` inside the sandbox. The chat's `rules` and `skills` directories are mounted read-only inside it. Rule and skill edits can be recorded by the gateway when Git is available. Agent connectors have their own built-in tool policies in addition to these gateway tools.
 
-The approval card shows the full argv, reason, requested domains, and domains without standing approval. An owner or an operator with the `sandbox` grant can approve **This time only**, approve **This chat**, or deny a local sandbox request. **All chats** requires the owner. On platforms with linked replies, use `yes`, `this chat`, `all chats`, or `no`. Requests expire after two minutes. Standing domains are saved in `sandbox-egress.json` at the workspace root. In `allowlist` and `auto-approve`, a later request skips the card when its domains are all covered by the chat and global grants together. The proxy limits each run to the domains requested for that run.
+### Background services and previews
 
-The owner can use `/sandbox` to see the effective network mode, pending requests, and standing domains for this chat and all chats. Use `/sandbox remove <domain>` to remove a standing entry from the current chat, or `/sandbox remove --global <domain>` to remove a global entry. To revoke a wildcard, pass the stored wildcard itself.
+`exec.run` with `backgroundPort` starts a persistent HTTP service on that port inside the sandbox. The service counts as started when it first writes to stdout. The agent can then publish it with `preview.open`; see [Previews](../../packages/ingress/README.md#previews).
 
-The backend creates `.config/` in the chat workdir and mounts the directory read-only at `/workspace/.config`. It contains the chat's `agents.json` and `permissions.json` when configured. Files replaced by an editor on the host remain read-only in running sandboxes. The writable mount covers only the chat workdir.
+### Shared files and chat configuration
 
-Place shared reference files in `references/` next to the workspace's `AGENTS.md` and list them there. Every chat can use `exec.run` to read the files at `/references`. The mount is read-only and subject to `denyRead`.
+The backend creates `.config/` in the chat workdir and mounts it read-only at `/workspace/.config`. It holds the chat's `agents.json` and `permissions.json` when configured. Files replaced by an editor on the host remain read-only in running sandboxes. The writable mount covers only the chat workdir.
+
+Place shared reference files in `references/` next to the workspace's `AGENTS.md` and list them there. Every chat can read them at `/references` with `exec.run`. The mount is read-only and subject to `denyRead`.
+
+### Network requests
+
+Every command runs in an isolated network namespace without a direct route to the host or internet. `exec.request` connects the command to a guarded proxy through the standard HTTP proxy environment variables, with an empty `NO_PROXY`. Commands that require direct network connections fail.
+
+Entries in `domains` can be exact hostnames such as `api.example.com` or wildcards such as `*.example.com`, which cover the base domain and its subdomains. Hostnames need at least two labels. IP literals, ports, and URLs are invalid. Broad wildcards such as `*.co.uk` are accepted, so review the domain list on the approval card.
+
+When domain filtering is active, the proxy checks each HTTP request and HTTPS `CONNECT` tunnel against the requested domains. In every mode it blocks private, loopback, and link-local addresses, pins connections to checked IPs, and caps transferred bytes. The tool result reports the mode and lists up to ten distinct hosts the proxy denied. The gateway logs the mode with each decision.
+
+### Approvals and standing domains
+
+The approval card shows the full argv, reason, requested domains, and domains without standing approval.
+
+| Choice             | Who                                            | Effect                                         |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------- |
+| **This time only** | Owner, or an operator with the `sandbox` grant | Runs this request.                             |
+| **This chat**      | Owner, or an operator with the `sandbox` grant | Runs it and saves the domains for this chat.   |
+| **All chats**      | Owner                                          | Runs it and saves the domains for every chat.  |
+| **Deny**           | Owner, or an operator with the `sandbox` grant | Declines. A reply to the card can explain why. |
+
+On platforms with linked replies, reply `yes`, `this chat`, `all chats`, or `no`. Requests expire as denied after two minutes. Standing domains are saved in `sandbox-egress.json` at the workspace root.
+
+In `allowlist` and `auto-approve`, a later request skips the card when the chat and global grants together cover all its domains. The proxy still limits each run to the domains requested for that run.
 
 ## Network modes
 
-The owner sets the workspace default with `exec.network.mode` in `tsugimori.json`. `/sandbox network` reports the effective mode and its source. Use `/sandbox network <mode>` to save an override for the current chat in `sandbox-egress.json` and `/sandbox network default` to clear the override. Changing the effective mode invalidates pending network requests in that chat. Only the owner can change the workspace default. The owner and operators with the `sandbox` grant in that chat can change or clear the chat override.
+The owner sets the workspace default with `exec.network.mode` in `tsugimori.json`. The built-in default is `allowlist`.
 
 | Mode           | Behavior                                                                                                                         |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `strict`       | Refuses `exec.request` immediately without a card.                                                                               |
+| `strict`       | Refuses network requests immediately without a card.                                                                             |
 | `allowlist`    | The built-in default. Standing domain grants allow requests through the domain-filtered proxy. Uncovered domains require a card. |
 | `auto-approve` | Uses the same proxy and standing grants. Sends uncovered domains to the reviewer before opening a card.                          |
 | `open`         | The guarded proxy admits any public host without a card. `domains` is optional.                                                  |
 
-### 網路模式
+A chat can override the default. The override is saved in `sandbox-egress.json`, and changing the effective mode invalidates pending network requests in that chat.
 
-工作區擁有者可在 `tsugimori.json` 的 `exec.network.mode` 設定全域預設。`/sandbox network` 會顯示目前生效的模式和來源。擁有者或在該聊天室有 `sandbox` 權限的 operator 可用 `/sandbox network <模式>` 覆寫目前聊天室的模式，設定會儲存在 `sandbox-egress.json`。用 `/sandbox network default` 清除覆寫。生效模式變更時，此聊天室待核准的網路請求會失效。只有擁有者可變更全域預設；擁有者和在該聊天室有 `sandbox` 權限的 operator 可變更或清除聊天室覆寫。
+| Command                             | Who                                                            | Effect                                                                                                                   |
+| ----------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `/sandbox network`                  | Owner, operators with the `sandbox` grant, allowlisted members | Shows the effective mode and its source.                                                                                 |
+| `/sandbox network <mode>`           | Owner, or an operator with the `sandbox` grant in that chat    | Sets this chat's override.                                                                                               |
+| `/sandbox network default`          | Owner, or an operator with the `sandbox` grant in that chat    | Clears the override.                                                                                                     |
+| `/sandbox`                          | Owner, or an operator with the `sandbox` grant in that chat    | Shows the backend, network mode, and pending requests. The owner also sees standing domains for this chat and all chats. |
+| `/sandbox remove <domain>`          | Owner                                                          | Removes a standing domain from this chat.                                                                                |
+| `/sandbox remove --global <domain>` | Owner                                                          | Removes a standing domain from all chats.                                                                                |
 
-| 模式           | 行為                                                                                   |
-| -------------- | -------------------------------------------------------------------------------------- |
-| `strict`       | 立即拒絕 `exec.request`，不顯示核准卡片。                                              |
-| `allowlist`    | 內建預設。已獲長期核准的網域可透過篩選網域的代理伺服器使用。其餘網域需要透過卡片核准。 |
-| `auto-approve` | 使用相同的代理伺服器與長期網域授權。未獲長期核准的網域會先交由模型審核。               |
-| `open`         | 代理伺服器允許連線至任何公開主機，不顯示核准卡片。可省略 `domains`。                   |
-
-代理伺服器會封鎖私有、回送與連結本地位址，並限制傳輸量。工具結果與閘道紀錄都會顯示生效的模式。
+To revoke a wildcard, pass the stored wildcard itself. Only the owner can change the workspace default. See the [command reference](../../docs/chat-commands.md#command-reference) for all commands.
 
 ## Automatic approval review
 
-Use `auto-approve` as the workspace default or chat override to enable automatic review.
+Use `auto-approve` as the workspace default or a chat override to enable automatic review.
 
 The gateway checks standing domain grants first. For an uncovered request, it sends the command, requested domains, stated reason, chat identifiers, and triggering message text to a separate tool-free model run. Approval applies to that request only. If the reviewer escalates, fails, or times out, the usual approval card shows the reason in the workspace locale. The agent receives the review verdict and reason with the tool result.
 
-- `approvals.review.agent` selects a configured agent ID for the reviewer. By default the gateway uses the chat's provider.
-- `approvals.review.model` overrides the reviewer model. Codex defaults to `codex-auto-review` when its catalog lists it, otherwise to a small text model (`nano`, `mini`, then `luna`). Claude Agent SDK defaults to Haiku.
-- `approvals.review.timeoutMs` sets the deadline in milliseconds. It defaults to 30,000.
+| Key                          | Default             | Description                                                                                                                                                        |
+| ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `approvals.review.agent`     | the chat's provider | Configured agent ID for the reviewer.                                                                                                                              |
+| `approvals.review.model`     | provider default    | Reviewer model. Codex uses `codex-auto-review` when its catalog lists it, otherwise a small text model (`nano`, `mini`, then `luna`). Claude Agent SDK uses Haiku. |
+| `approvals.review.timeoutMs` | `30000`             | Review deadline in milliseconds.                                                                                                                                   |
 
-### 自動審核
+## Troubleshooting
 
-將工作區預設或聊天室覆寫設為 `auto-approve` 即可啟用自動審核。已有長期網域授權的請求會直接執行。其餘請求的指令、網域、申請原因、聊天室識別資料及觸發訊息會交由獨立且無工具的模型審核。
+`corepack pnpm exec tsugimori doctor` checks the host platform, bubblewrap availability, and whether bubblewrap can create isolated namespaces. If a check fails, the gateway disables its shell and file tools while chat remains available. The **System** section of `/status` shows sandbox availability.
 
-自動同意只適用於當次請求。需要人工確認、審核失敗或逾時時，系統會顯示原本的核准卡片，並以工作區語言附上審核原因。工具結果也會提供審核判定和原因。
-
-- `approvals.review.agent` 可指定已設定的代理程式 ID。預設使用聊天室的供應商。
-- `approvals.review.model` 可指定審核模型。Codex 預設使用模型目錄中的 `codex-auto-review`；目錄裡沒有時，改用小型文字模型（依序找 `nano`、`mini`、`luna`）。Claude Agent SDK 預設使用 Haiku。
-- `approvals.review.timeoutMs` 是審核期限，單位為毫秒，預設為 30,000。
-
-Bubblewrap 不支援 `exec.request` 的 `packages` 欄位。若需要 apt 或 pip 套件核准，請選用[無根權限 Podman 後端](../exec-podman/README.md)。
+| Message                                                              | Fix                                                                                                          |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Bubblewrap is unavailable.                                           | Install bubblewrap; `tsugimori setup` prints the command.                                                    |
+| Bubblewrap cannot create isolated namespaces.                        | Check the distribution's user namespace and AppArmor configuration.                                          |
+| Command not found in the chat sandbox.                               | The sandbox uses the host's `/usr`, `/bin`, and `/lib`; install the tool on the host or use Podman packages. |
+| Sandbox permissions changed. Stop this chat execution session first. | Ask the agent to run `exec.stop` so the next command picks up the change.                                    |
+| The sandbox service limit or port is already in use.                 | Stop a service or use another port.                                                                          |

@@ -1,0 +1,344 @@
+# Chat commands
+
+This guide lists every slash command the gateway understands, who may run it, and how to delegate commands and approvals to other people. It is for workspace owners and the operators they trust.
+
+Guided setup, pairing and instance removal have their own guide: [Guided setup](guided-setup.md).
+
+## Who can use the bot
+
+The gateway knows three kinds of sender. The rules below apply equally to human and bot senders.
+
+| Role                          | Who                                                                                                                                                                                  | What they can do                                                                       |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| Owner                         | The platform's owner, identified by native user ID. Set in `owner` in `tsugimori.json` or claimed with a pairing code; see [Owners and pairing](guided-setup.md#owners-and-pairing). | Every command, in any chat. Approves agent actions.                                    |
+| Member of an allowlisted chat | Anyone in a chat added with `/allowlist add`.                                                                                                                                        | Triggers the agent and runs member commands such as `/new`, `/ask` and `/context`.     |
+| Operator                      | A user (or every member of a chat) given grants with `/operator` or in a permissions file.                                                                                           | The granted commands and approvals. See [Operators and grants](#operators-and-grants). |
+
+### What triggers the agent
+
+The owner triggers the agent in a direct message or by mentioning the bot. In an allowlisted chat, members trigger it by mentioning the bot or replying to one of its messages. On platforms that support it, an owner's reply to the bot also triggers it outside allowlisted chats. A message addressed to another bot does not trigger unless it also mentions or replies to this bot.
+
+Ordinary messages enter chat history even when they do not trigger a turn. Group chats can change these rules with [`/trigger`](#control-group-triggers).
+
+## Command reference
+
+"Members" means members of an allowlisted chat. An operator item in backticks, such as `/model`, is the grant the operator needs; see [Grant items](#grant-items).
+
+### Conversation
+
+| Command                | Who                                                       | What it does                                                                                                                  |
+| ---------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `/help`                | Owner, members                                            | Lists the commands the sender can run in this chat.                                                                           |
+| `/new`                 | Owner, members                                            | Resets the agent session and ends incognito mode. Trailing text is ignored.                                                   |
+| `/ask <message>`       | Owner, members                                            | Answers in a fresh one-off session with history tools available on demand. Send it bare as a reply to ask about that message. |
+| `/btw <message>`       | Owner, members                                            | Asks a side question about this conversation. Send it bare as a reply to ask about that message.                              |
+| `/incognito [on\|off]` | Owner, members                                            | Toggles incognito mode, or sets it explicitly with `on` or `off`.                                                             |
+| `/incognito <message>` | Owner, members                                            | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                                   |
+| `/context`             | Owner, members                                            | Shows session counts, token usage, context and tool definition sizes, and incognito mode.                                     |
+| `/stop`                | Owner, operator with `/stop`, members (own tasks only)    | Stops running tasks and clears queued ones. As a reply, targets only the matching task.                                       |
+| `/compact`             | Owner, operator with `/compact`                           | Requests compaction of this chat's current agent session.                                                                     |
+| `/memory [on\|off]`    | Members can view; owner or operator with `/memory` change | Shows background memory consolidation status for this chat, or turns it on or off.                                            |
+
+### Agent settings for this chat
+
+| Command                             | Who                              | What it does                                                                                                         |
+| ----------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `/model [agentId] [model\|default]` | Owner, operator with `/model`    | Shows the current provider and model, then offers provider and model choices. See [Choose a model](#choose-a-model). |
+| `/thinking [level\|default]`        | Owner, operator with `/thinking` | Shows or sets reasoning effort. The levels come from the current agent and model. `default` clears the override.     |
+| `/fast [on\|off\|default]`          | Owner, operator with `/fast`     | Shows or sets speed on a supported agent. `off` selects standard speed and `default` clears the override.            |
+| `/parallel [1-10\|default]`         | Owner, operator with `/parallel` | Shows the task limit and the running count, or sets the limit for this chat.                                         |
+| `/trigger [always\|mention\|off]`   | Owner, operator with `/trigger`  | Shows or sets the group's trigger mode. Group chats only.                                                            |
+
+### Gateway and adapter
+
+| Command                                          | Who                                       | What it does                                                                                                                                      |
+| ------------------------------------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/status`                                        | Owner, operator with `/status`            | Shows gateway health, this chat's activity, incognito mode, and system state. See [Read /status](#read-status).                                   |
+| `/previews`                                      | Owner, operator with `/previews`          | Lists open previews. The owner sees every preview on this adapter; an operator sees this chat's.                                                  |
+| `/preview close <id>`                            | Owner, operator with `/preview`           | Closes a preview. Bare `/preview` offers the open previews as choices.                                                                            |
+| `/allowlist [add\|remove]`                       | Owner, system operator with `allowlist`   | Shows whether this chat is allowlisted, or adds or removes it. Removing cancels active approval waits and background memory work in the chat.     |
+| `/sticker`                                       | Owner, system operator with `sticker`     | Lists Telegram sticker sets with their sticker counts and block status, plus the number of cached single stickers.                                |
+| `/sticker block <set>`, `/sticker unblock <set>` | Owner, system operator with `sticker`     | Blocks or unblocks a set for indexing and search across the workspace.                                                                            |
+| `/update`                                        | Owner, system operator with `update`      | Checks now and shows the current and latest revisions, the automatic update setting, and the check interval.                                      |
+| `/update auto on\|off`                           | Owner, system operator with `update.auto` | Turns automatic updates on or off.                                                                                                                |
+| `/update interval <minutes>`                     | Owner, system operator with `update.auto` | Sets how often update checks run. The minimum is 5 minutes; the default is 60. See [the launcher](../packages/launcher/README.md).                |
+| `/ingress [check]`                               | Owner, system operator with `ingress`     | Lists ingress publications and the webhook probe, or re-ensures the endpoints and reruns the probe. See [ingress](../packages/ingress/README.md). |
+
+### Sandbox
+
+These commands manage the chat's execution sandbox. Sandbox behavior, network modes and package manifests are described in the [Podman](../plugins/exec-podman/README.md) and [local sandbox](../plugins/exec-local-sandbox/README.md) plugin READMEs.
+
+| Command                                         | Who                                                   | What it does                                                                                                                                                                            |
+| ----------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/sandbox`                                      | Owner, operator with `/sandbox` or `sandbox`          | Shows the backend and its capabilities, the network mode, both package manifests and image status, the idle timeout, and pending requests. The owner also sees standing egress domains. |
+| `/sandbox network`                              | Owner, members, operator with `/sandbox` or `sandbox` | Shows the effective network mode and its source: this chat, the workspace default, or the built-in default.                                                                             |
+| `/sandbox network <mode\|default>`              | Owner, operator with `sandbox`                        | Sets this chat's network mode (`strict`, `allowlist`, `auto-approve` or `open`), or clears the override with `default`.                                                                 |
+| `/sandbox remove <apt\|pip> <name>`             | Owner, operator with `sandbox`                        | Removes a package from this chat's manifest and rebuilds the image.                                                                                                                     |
+| `/sandbox base <add\|remove> <apt\|pip> <name>` | Owner                                                 | Adds or removes a package in the base manifest shared by all chats.                                                                                                                     |
+| `/sandbox remove [--global] <domain>`           | Owner                                                 | Removes a standing egress domain approval for this chat, or for all chats with `--global`.                                                                                              |
+
+The workspace default network mode is `exec.network.mode` in `tsugimori.json`; the built-in default is `allowlist`. Changing a chat's mode cancels pending sandbox network approvals that no longer match it.
+
+### Setup and grants
+
+| Command                                                    | Who                                                                                   | What it does                                                                                                |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `/setup`                                                   | Owner, system operator with `setup`                                                   | Offers the `add`, `login`, `remove` and `pair new` actions.                                                 |
+| `/setup add <agent\|platform> <kind> [--id <id>]`          | Owner, system operator with `setup`                                                   | Runs guided setup for a new agent or platform instance.                                                     |
+| `/setup add <plugin>`                                      | Owner                                                                                 | Runs guided setup for a workspace plugin such as `bitwarden`.                                               |
+| `/setup add ingress [provider]`                            | Owner                                                                                 | Configures an ingress provider.                                                                             |
+| `/setup login <id>`                                        | Owner, system operator with `setup`                                                   | Signs a configured agent or platform in again.                                                              |
+| `/setup login ingress`                                     | Owner                                                                                 | Replaces the configured ingress provider's credentials.                                                     |
+| `/setup remove [<platform\|agent> [<id>]]`                 | Owner, system operator with `setup`                                                   | Lists categories or removable IDs when omitted, then asks for confirmation before removal.                  |
+| `/setup pair <code>`                                       | Holder of a pairing code, in a direct message to an unowned bot                       | Claims ownership with an unexpired code.                                                                    |
+| `/setup pair new <adapterId>`                              | Owner in a direct message to a bot they own; system operator with `setup` in any chat | Issues a fresh pairing code for an unowned platform. An operator's code goes to the owner's direct message. |
+| `/cancel`                                                  | Owner; the person who started the flow, with `/cancel` or `setup`                     | Cancels guided setup or a pending removal.                                                                  |
+| `/operator chat …`, `/operator system …`, `/operator list` | Owner                                                                                 | Manages and lists operator grants. See [Operators and grants](#operators-and-grants).                       |
+
+See [Guided setup](guided-setup.md) for how these flows work. The gateway stores `/setup` and `/operator` commands in history with their arguments replaced by `[redacted]` and keeps no raw payload for them.
+
+## Stop tasks
+
+Reply with `/stop` to a task's source message, to a supplement the task absorbed, or to a progress message or reply the bot sent for it. This stops the matching work, including a queued task for that message. Send `/stop` on its own to stop all running tasks and clear the queue, within the sender's permissions.
+
+A member's `/stop` covers only the tasks they started, whether the member is a person or a bot. The owner and operators with the `/stop` grant can stop any task in the chat, including scheduled tasks and background memory and summary work. `/stop` takes no arguments.
+
+## Control group triggers
+
+`/trigger` applies to group chats only. The default mode is `mention`.
+
+| Mode      | Effect                                                                                                                                                     |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mention` | Mentions of the bot and replies to it trigger the agent.                                                                                                   |
+| `always`  | Every eligible message from the owner or a member triggers the agent, which replies when it helps. Messages from other bots still need a mention or reply. |
+| `off`     | Message-triggered tasks pause, including mentions and replies.                                                                                             |
+
+With `/trigger off`, the gateway still records messages for history and summaries. Slash commands, scheduled deliveries and approval follow-ups keep working, and running or queued tasks finish normally. Background memory consolidation can still run. Use `/trigger mention` to restore mention and reply triggers.
+
+## Choose a model
+
+Send `/model` to see the current provider and model and pick from the configured agents. Choosing a provider lists its models.
+
+| Form                       | Effect                                                                                                  |
+| -------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `/model <agentId>`         | Lists that provider's models. With one argument, configured agent IDs take precedence over model names. |
+| `/model <agentId> <model>` | Selects both the provider and the model.                                                                |
+| `/model <agentId> default` | Selects the provider with its default model.                                                            |
+| `/model <model>`           | Selects a model on the current provider.                                                                |
+| `/model default`           | Clears both chat overrides and restores the configured route.                                           |
+
+Switching providers starts a fresh session and reports any `/thinking` or `/fast` overrides it cleared because the new agent does not support them. Claude model choices come from the Agent SDK using the configured account; the connector can reuse its last successful list if discovery is slow or fails.
+
+Chat overrides from `/model`, `/thinking` and `/fast` take precedence over approved chat workspace settings, then the agent entry, then provider defaults.
+
+## Navigate command menus
+
+Commands such as `/model`, `/trigger` and `/setup` offer choices as buttons where the platform supports them, and as a typed list otherwise. Long lists are split into pages with **Previous** and **Next**. On Telegram, tapping through a menu updates the same message, including when you change pages. On LINE, each page or submenu arrives as a new quick-reply message. Choice prompts expire after ten minutes.
+
+## Ask side questions with /ask and /btw
+
+Both commands answer one question without disturbing the chat's main session. Send either one bare as a reply to ask about the replied-to message.
+
+- `/ask` starts a fresh one-off session. It includes the explicit reply thread and loads other history only when the agent requests it through history tools. Its questions and answers are part of ordinary history.
+- `/btw` answers on an ephemeral fork of the active session when the agent supports session forks (Codex). Otherwise it answers in a fresh session and says so. `/btw` questions and answers stay out of ordinary recent history, history tools and summaries. An explicit reply can still bring them into its thread.
+
+## Use incognito mode
+
+`/incognito` or `/incognito on` starts a fresh agent session and opens an incognito window. Recent history comes only from the open window. Chat summaries, history tools, chat memory, and tools that create or update schedules are unavailable while incognito is on. The mode survives restarts, model and agent changes, and compaction.
+
+With incognito on or off, an explicit reply can bring up to 20 messages and 12,000 characters from its thread into context, including messages and attachments from an incognito window. The quoted thread can also appear with the reply in later turns.
+
+`/incognito off` or `/new` starts another fresh session and restores ordinary history. Closed windows remain visible in the admin console and stay out of ordinary history and summaries. While chat work is pending, the bot keeps the current state and asks you to try again when it finishes.
+
+`/incognito <message>` outside an incognito window starts a private reply thread. The thread continues through explicit replies and keeps the chat's current session and incognito setting. Each turn in the thread starts fresh with the explicit reply chain, and the thread stays out of ordinary history. Inside an active window, `/incognito <message>` sends the message in that window.
+
+## Read /status
+
+`/status` uses the workspace locale and time zone and shows today's timestamps without a date. It reads cached provider information and local state.
+
+| Section   | Contents                                                                                                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Header    | Health, build information when available, and uptime.                                                                                                                                                                                 |
+| This chat | Agent implementation and effective model, effort and speed. When available: context usage, cached quota, session age, last compaction and count, incognito state, summary coverage, running or queued work, approvals, and schedules. |
+| System    | Platform and agent states, the rich message setting for each Telegram instance, sandbox availability, and the number of failing environment checks.                                                                                   |
+
+On platforms with metered push, `/status` also shows the latest approval decision. An operator's `/status` shows cached account quota and rate-limit state, with counts scoped to the chat where it was sent.
+
+## Operators and grants
+
+The owner can delegate commands and approvals to operators. Grants come in two scopes:
+
+- **Chat grants** cover chat commands and chat features. They apply in one conversation, or in every conversation on the adapter with `--global`.
+- **System grants** cover adapter and gateway functions. They always name one user and apply across the adapter.
+
+Operators keep member trust, and their ordinary messages follow the chat's trigger policy. The agent receives the sender's effective grants for each turn and treats them as already authorized by the owner. Separate tool approvals still apply.
+
+### Manage grants in chat
+
+Only the owner runs `/operator`.
+
+```text
+/operator chat add [--global] [<target|all>] <items...>
+/operator chat remove [--global] [<target|all>] [items...]
+/operator system add <target> <items...>
+/operator system remove <target> [items...]
+/operator list
+```
+
+`/operator list` shows three sections: chat grants for this chat, chat grants for all chats, and system grants. Each row shows the native user ID and, when known, the display name. Copy the ID or the `Name (ID)` label into an add or remove command, or paste a whole list row after `/operator chat remove` or `/operator system remove` to remove the listed items.
+
+Removing a target without items removes all its grants in the selected scope. If the target has no grant for the requested items in that scope, the bot reports that no grant matches.
+
+### Targets
+
+| Target                       | Meaning                                                                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Native user ID               | For example `123456`. On Telegram the ID must be numeric.                                                                |
+| `@` followed by a numeric ID | For example `@123456`.                                                                                                   |
+| A platform mention           | A mention that carries a native ID.                                                                                      |
+| `Name (ID)`                  | A label copied from `/operator list`.                                                                                    |
+| `@username`                  | Telegram resolves it case-insensitively when retained sender metadata links it to exactly one user in this conversation. |
+| `all`                        | Every eligible member of this conversation. Chat grants only, and not with `--global`.                                   |
+| _(omitted, as a reply)_      | The sender of the replied-to message, for example `/operator chat add *` or `/operator chat remove`.                     |
+
+The owner and Telegram's service account `777000` cannot receive grants. Bot users can.
+
+### Grant items
+
+Chat items:
+
+| Item                                                                                    | Allows                                                                                                                                      | Needs confirmation              |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `/stop`, `/compact`, `/trigger`, `/memory`, `/model`, `/thinking`, `/fast`, `/parallel` | The command in this chat (or every chat with `--global`).                                                                                   | No                              |
+| `/status`, `/preview`, `/previews`, `/sandbox`, `/cancel`                               | The command. These reach adapter or gateway functions; the operator's view of previews and chat details stays confined to the conversation. | Yes                             |
+| `approvals`                                                                             | Pressing approval buttons for plain content writes in the same chat.                                                                        | When granted to `all`           |
+| `memory`                                                                                | Viewing or editing other people's memory entries and listing the chat's memory files.                                                       | When granted to `all`           |
+| `rules`                                                                                 | Writing chat rules and skills directly with `rules.write`.                                                                                  | When granted to `all`           |
+| `sandbox`                                                                               | Sandbox network and package approval buttons, `/sandbox network <mode>`, and `/sandbox remove <apt\|pip> <name>`.                           | When granted to `all`           |
+| `schedules`                                                                             | Changing existing schedules and pressing eligible delivery approval buttons in the granted conversation.                                    | When granted to `all`           |
+| `*`                                                                                     | Every chat item above. It covers no system item.                                                                                            | If it expands to a guarded item |
+
+System items:
+
+| Item          | Allows                                                                  |
+| ------------- | ----------------------------------------------------------------------- |
+| `update`      | `/update` and pressing framework update approval cards.                 |
+| `update.auto` | `/update auto on\|off` and `/update interval <minutes>`.                |
+| `allowlist`   | `/allowlist`, `/allowlist add` and `/allowlist remove`.                 |
+| `sticker`     | `/sticker`, `/sticker block` and `/sticker unblock`.                    |
+| `ingress`     | `/ingress` and `/ingress check`.                                        |
+| `workspace`   | Approving `workspace.edit` cards.                                       |
+| `browser`     | Approving `web.request_site` cards.                                     |
+| `setup`       | `/setup` (add, login, remove and pair new) and `/cancel` for its flows. |
+| `*`           | Every system item.                                                      |
+
+Every system grant needs confirmation. Revoking a system item takes effect immediately, including for pending setup, removal confirmations and approval presses.
+
+### Confirm a grant
+
+When an added grant includes a guarded item, the bot shows a card listing the target, scope, expanded items, and the items that need confirmation. The owner must press **Confirm access** (**確認開放**) within ten minutes, or **Cancel**. A platform without choice buttons cannot confirm these grants in chat; edit a permissions file instead. Removing grants never needs confirmation.
+
+### What stays with the owner
+
+Operators with `setup` can run guided setup, including signing in and entering credentials in a direct message, and can resume or cancel their own attempts. Ingress setup and setup of workspace plugins stay owner-only. `/operator`, Codex command, file change and permission approvals, and Claude `WebFetch` approvals are owner-only. Workspace-level files, settings, and other shell or exec approvals also require the owner.
+
+### Permissions files
+
+The gateway reads grants from two files. The owner can edit either one directly.
+
+| File                                                    | Holds                                                                                                                 |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `chats/<adapter-id>/<chat-id>/.config/permissions.json` | Chat grants for one conversation. Targets are users or `{ "chat": true }` for every member.                           |
+| `permissions.json` in the workspace root                | User chat grants that follow a user across every conversation on their adapter, and system grants. User targets only. |
+
+This chat file grants one Telegram user every chat item except `/status`, and lets every chat member stop tasks:
+
+```json
+{
+  "grants": [
+    { "user": "telegram%3Amain:123456", "items": ["*", "-/status"] },
+    { "chat": true, "items": ["/stop"] }
+  ]
+}
+```
+
+This workspace file grants a system operator updates and setup:
+
+```json
+{
+  "grants": [
+    {
+      "user": "telegram%3Amain:123456",
+      "system": true,
+      "items": ["update", "setup"]
+    }
+  ]
+}
+```
+
+- The file holds exactly one key, `grants`. Each grant has a target (`user` or `chat`), `items`, and optionally `"system": true` and an `id` (a UUID).
+- User keys are `<percent-encoded-adapter-id>:<user-id>`, for example `telegram%3Amain:123456` for user `123456` on adapter `telegram:main`. A key in a chat file must name that chat's adapter.
+- A system grant lives only in the workspace file, names one user, and uses system items.
+- In a chat grant, `*` expands to every chat command item plus `approvals`, `memory`, `rules`, `sandbox` and `schedules`. Exclusions such as `-rules` apply only to that grant's wildcard; other matching grants still contribute.
+- The gateway reloads changed files. It logs an invalid file and keeps the last valid grants. A missing file contributes no grants. Symlinked files and directories are rejected.
+- The sandbox mounts the chat's `.config/` directory read-only, so editors can replace a file by rename while the sandbox runs.
+
+## Approvals
+
+Some agent actions need a person's approval: schedule deliveries, chat rule and skill writes by members, workspace guideline edits, sandbox network and package requests, browser site requests, framework updates, and agent tool permissions. The gateway sends an approval card and holds or defers the action until someone decides.
+
+### Approve or deny
+
+The designated approver or the platform owner presses **Approve** or **Deny** where buttons are supported, or replies directly to the card with a decision word. Replies and buttons from bots count the same as from people.
+
+| Decision           | English replies                                                 | Traditional Chinese replies                  |
+| ------------------ | --------------------------------------------------------------- | -------------------------------------------- |
+| Approve            | `yes`, `ok`, `approve`, `allow`, `allow once`, `once`, `always` | `好`, `同意`, `允許`, `允許一次`, `一律允許` |
+| Deny               | `no`, `deny`                                                    | `不`, `拒絕`                                 |
+| Standing (sandbox) | `this chat`, `all chats`                                        | `此聊天室`, `所有聊天室`                     |
+
+Sandbox cards also accept `no: <reason>` to deny with a reason of up to 300 characters. Only the owner can approve packages for all chats.
+
+When the card appears in the requesting conversation, the gateway adds a reaction to the request where supported. When the card goes to another conversation, the gateway also replies to the requester to say the action needs a quick confirmation. Outcome replies use the workspace locale and tell the requester what happened. Standalone outcome notices need free push; on metered platforms the owner can check the latest decision in `/status` or in the [admin UI](../plugins/web/README.md).
+
+### Waiting and expiry
+
+The requesting agent usually waits up to two minutes for a decision. Rule, skill and workspace guideline edit requests return pending as soon as the card is sent. Pending requests survive a restart.
+
+Schedule approvals expire at the schedule's first eligible run or after 24 hours, whichever comes first. Sandbox requests expire after two minutes. Other approvals expire after 24 hours. Where supported, expiry edits the card and removes its buttons. Withdrawing a request, such as cancelling a schedule that waits for approval, also removes the buttons.
+
+### Chat rules and skills (`rules.write`)
+
+The agent uses `rules.write` to create, replace or delete Markdown files under the current chat's `rules/` and `skills/` directories. It supplies a chat-relative `path` and either `text` (up to 1 MB of UTF-8) or `delete: true`. A `SKILL.md` needs valid YAML frontmatter.
+
+The owner and operators with `rules` make these changes directly; a `--global` user grant covers every chat on the adapter. Other members' changes wait for approval. Claude's built-in file tools reject these writes, and Codex and the execution sandbox keep both directories read-only. Revoking a sender's `rules` grant cancels their pending rule and skill approvals that depended on it. Changes take effect on the next turn. See [Memory and context](memory-and-context.md) for how rules and skills are used.
+
+### Delegated content approvals
+
+An operator with `approvals` can press buttons for plain content writes in the same chat. Approving another member's rule or skill write needs both `rules` and `approvals`.
+
+At approval and write time, the gateway checks the requested and resolved paths. Delegated writes exclude dot-prefixed path segments such as `.config/`, files named `agents.json`, `permissions.json`, `AGENTS.md`, `memory.md` or `tsugimori.json`, the chat's `memory/` directory, and paths outside the chat workdir.
+
+### Workspace guidelines (`workspace.edit`)
+
+Only the verified platform owner can request `workspace.edit`. A request has a one-line `summary` and up to 20 changes with distinct workspace-relative paths. Each change takes full replacement `text`, up to 20 ordered `edits` (an exact `old` string that occurs once and its `new` replacement), or `delete: true`.
+
+| Allowed paths                        | Rules                                                                                        |
+| ------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `AGENTS.md`, `SOUL.md`, `WORDING.md` | UTF-8, at most 1 MB per file.                                                                |
+| `skills/<name>/**`, `references/**`  | No symlinks or dot-prefixed segments. `skills/<name>/SKILL.md` needs valid YAML frontmatter. |
+| `platforms/*.md`                     | Markdown files directly under `platforms/`.                                                  |
+
+Each batch needs one approval card, sent to the owner's direct message when the gateway knows it, with the summary and unified diffs. Long diffs are shortened on the card; with tool details enabled, the admin task page shows the full diff. The owner or a system operator with `workspace` approves. If any target changed while approval was pending, the whole request is stale. Approved edits apply together and take effect on the next turn. In a Git workspace, the gateway records the changed paths in a local `docs(workspace): <summary>` commit under the requester's native ID; it never pushes.
+
+### Schedule approvals
+
+The agent creates and manages schedules with the `schedule.*` tools described in the [scheduler README](../packages/scheduler/README.md). This section covers who approves them.
+
+An operator with `schedules` can change existing schedules and press eligible delivery approval buttons when the source and current delivery destination are both the granted conversation. The gateway checks the grant when the button is pressed. Designated recipients keep their own approval rights. Delivery to a different chat under delegated authority needs owner approval, and operator listings hide those destinations.
+
+Outside the owner's direct message, schedule listings and approval cards show mention names for users known in the chat where the text appears; other mentions use a localized placeholder.
+
+An operator's edit, including an edit to their own schedule, drops earlier approval and checks the updated schedule again. When the requester could approve the resulting card, the gateway skips the card and records the requester as the approver. This covers every request from the owner, and requests from an operator with `schedules` whose card they could press in this conversation. A schedule the agent flags with `needsApproval` still shows a card. An edited agent action runs as the editor.
+
+Removing the grant pauses any open schedule that depends on it for an edit, delivery approval or resume. An explicit owner approval authorizes the edited version independently of the editor's grant. Resuming an unchanged schedule in the current chat keeps its delivery approval.

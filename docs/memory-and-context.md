@@ -1,0 +1,315 @@
+# Memory and context
+
+This guide explains what the agent sees on each turn and what it remembers between turns: the workspace layout, rules and skills, memory files, sessions and parallel tasks, rolling summaries, history tools, retries, and execution records. It is for workspace owners and operators who want to shape the agent's behavior or understand why it answered the way it did.
+
+For how replies, media, and stickers reach the chat, see [Messages and media](messages-and-media.md). For command syntax, see the [command reference](chat-commands.md#command-reference).
+
+## Workspace layout
+
+The deployment workspace (`ws` in a standard install) holds configuration, data, and the files the agent reads. Keep it separate from the framework checkout.
+
+| Path                            | Purpose                                                                                                                                                       |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsugimori.json`                | Validated JSON configuration. See [Configuration](configuration.md).                                                                                          |
+| `data/tsugimori.db`             | Default SQLite database. `init` creates the directory and applies migrations.                                                                                 |
+| `AGENTS.md`                     | Workspace-specific habits and tone.                                                                                                                           |
+| `SOUL.md`                       | Agent identity and persona.                                                                                                                                   |
+| `WORDING.md`                    | Writing rules for every output.                                                                                                                               |
+| `platforms/<kind>.md`           | Optional rules for one platform kind, such as `platforms/telegram.md` or `platforms/line.md`.                                                                 |
+| `skills/<name>/SKILL.md`        | Workspace skill, listed to the agent and read on demand with `guide.read`.                                                                                    |
+| `memory/global.md`              | Workspace-wide notes about the agent, sourced from the owner's own statements.                                                                                |
+| `chats/<adapter-id>/<chat-id>/` | Per-chat working directory with `memory/`, `rules/`, `skills/`, `.config/agents.json`, and `.config/permissions.json`. Directory names are encoded as needed. |
+| `permissions.json`              | Optional file for chat operator grants that follow a user across chats on their adapter, and for system operator grants.                                      |
+| `agents/<id>/home`, `runtime/`  | Default per-agent login homes and managed runtime files.                                                                                                      |
+
+When Git is available, each chat directory has its own Git repository. The gateway commits chat rule, skill, memory, and agent-setting changes there under the requesting user's native ID. Without Git, the Git health check fails and recording is disabled.
+
+## Rules
+
+Rules are Markdown files that the gateway loads into each agent session. They apply in specificity order: workspace files (`AGENTS.md`, `SOUL.md`, `WORDING.md`), then `platforms/<kind>.md`, then the chat's `rules/*.md`. Chat rules take precedence over platform and workspace rules. Only Markdown files directly inside the chat's `rules/` directory are loaded, in file name order.
+
+Keep `AGENTS.md` focused on workspace-specific habits and tone. The framework adds its own authorization guidance (see [Context assembly](#context-assembly)), so the workspace files do not need to restate who may authorize what.
+
+### Change rules from chat
+
+Ask the agent to remember a chat-wide instruction and it saves the instruction in `rules/<name>.md` with `rules.write`. The same tool saves repeatable procedures as chat skills in `skills/<name>/SKILL.md`. Changes take effect on the next turn.
+
+| Tool                  | Who can use it                                                                                                            | What it changes                                                                                                                                                                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rules.write`         | Applies directly for the owner and for members with the `rules` grant. Others get an approval card.                       | Creates, replaces, or deletes (`delete: true`) one Markdown file under the chat's `rules/` or `skills/`, up to 1 MB of UTF-8 text. A `SKILL.md` must have valid frontmatter.                                                                                    |
+| `workspace.edit`      | Verified owner only. The owner or a system operator with `workspace` approves the card. Not available to scheduled tasks. | Changes 1–20 workspace guideline files in one batch: `AGENTS.md`, `SOUL.md`, `WORDING.md`, `skills/<name>/**`, `platforms/*.md`, and `references/**`. In a Git workspace, the gateway commits the batch with the summary as the message.                        |
+| `workspace.configure` | Any member can request it; the owner approves the card.                                                                   | Sets or clears the chat's default agent, model, and thinking level. The gateway saves the approved settings to `.config/agents.json` and SQLite, commits them to the chat's Git history when recording is enabled, and starts a fresh session on the next turn. |
+
+See [Operators and grants](chat-commands.md#operators-and-grants) and [Approvals](chat-commands.md#approvals) for grants and approval cards.
+
+## Skills
+
+A skill is a folder with a `SKILL.md` file that describes a repeatable procedure. The agent sees the list of skills on every turn and reads a skill's file with `guide.read` before a matching task.
+
+Put shared skills in `skills/<name>/SKILL.md` and chat skills in `chats/<adapter-id>/<chat-id>/skills/<name>/SKILL.md`. A chat skill with the same name takes precedence in that chat.
+
+Start each file with YAML frontmatter. Set `name` to the folder name, which must be lowercase and hyphenated, and write a one-line `description` that says when to use the skill. Put the procedure below the closing delimiter.
+
+```markdown
+---
+name: search-memes
+description: Find and send a meme image, including SpongeBob frames.
+---
+
+Look for a matching frame in the shared captions before searching the web.
+```
+
+The example workspace includes the full [meme search skill](../examples/workspace/skills/search-memes/SKILL.md).
+
+How the gateway handles skills:
+
+- It discovers new and changed skills on the next turn and logs invalid ones (`skills.invalid`) instead of listing them.
+- It lists up to 50 skills, sorted by name, and logs `skills.cap_exceeded` when there are more. Descriptions are capped at 200 characters.
+- `guide.read` reads `SKILL.md` and other files in the same skill folder. Reads are limited to the workspace skills and the current chat's skills, and files over 64 KiB are truncated.
+- Folders whose names start with `.` are ignored.
+
+### Upgrade note: writing guides
+
+Deployments that kept chat, document, and code writing guides in a table in `AGENTS.md` should move them into skills: `skills/writing-chat/SKILL.md`, `skills/writing-document/SKILL.md`, and `skills/writing-code/SKILL.md`. Add frontmatter to each and remove the old guide table from `AGENTS.md`.
+
+## Memory
+
+The agent keeps short Markdown notes at three scopes. Each entry is a single bullet that ends with a source tag the gateway adds.
+
+| Scope  | File                                                 | Limit          | Use it for                                                                       |
+| ------ | ---------------------------------------------------- | -------------- | -------------------------------------------------------------------------------- |
+| Global | `memory/global.md` in the workspace                  | 2 KiB          | The agent's identity, character details such as its birthday, standing defaults. |
+| Chat   | `chats/<adapter-id>/<chat-id>/memory/chat.md`        | 2 KiB          | Durable facts about the chat and open commitments.                               |
+| Person | `chats/<adapter-id>/<chat-id>/memory/people/<id>.md` | 1 KiB per user | Preferences and facts a person shared about themselves.                          |
+
+Person files are named by the encoded native user ID. When the encoded ID exceeds 200 bytes, the file name is `@sha256-<hex>.md`. A file over its limit is left out of the context until it is trimmed.
+
+### What the agent saves
+
+In an addressed turn, the agent saves and consolidates durable preferences, chat facts, and open commitments with `memory.save` and `memory.edit`. It reuses existing bullets and drops obsolete ones. Chat and person bullets record the source date and message ID:
+
+```markdown
+- Prefers answers in English (2026-12-02, msg 42)
+```
+
+Global notes come only from the owner's own statements or corrections. The gateway checks that the source message's platform sender ID is the owner's for every global write. Forwards, quotes, chat-specific details, other people's information, and private chat material unrelated to the agent stay out of global notes. A global bullet also names the source chat:
+
+```markdown
+- Agent birthday is 2001/01/22 (2026-12-02, msg 42, chat telegram:main/123)
+```
+
+You can move existing eligible bullets into `memory/global.md` by hand; add the source chat to each. Edit `SOUL.md` by hand for the agent's persona.
+
+Scheduled turns, bot messages, and forwarded messages cannot change memory.
+
+### What the agent sees
+
+Global notes appear first, then the chat's shared notes, then the notes of up to eight people: the sender and the most recent senders in the recent message window. Groups, direct messages, scheduled turns, and background consolidation can use global notes. A scheduled turn that delivers to another chat loads only global notes. Incognito turns skip memory.
+
+### View and forget
+
+| Request                      | Tool                            | Who                                                               |
+| ---------------------------- | ------------------------------- | ----------------------------------------------------------------- |
+| See your own entries         | `memory.view`                   | Anyone.                                                           |
+| See global notes             | `memory.view` with global scope | Anyone.                                                           |
+| See other people's entries   | `memory.view`                   | Owner, or members with the `memory` grant.                        |
+| List the chat's memory files | `memory.view` with `list: true` | Owner, or members with the `memory` grant.                        |
+| Forget a fact or everything  | `memory.delete`                 | Anyone for their own entries; owner or `memory` grant for others. |
+| Access another chat's memory | Any memory tool with `chatId`   | Owner only.                                                       |
+
+Ask the agent to forget a specific fact or everything about you in this chat. `memory.delete` applies immediately, and "forget everything about me" deletes your whole person file. Memory tools need no approval.
+
+Memory changes appear in the web console task record. Chat and person changes also appear in the chat's Git history with sender and message attribution. The web console shows global notes on the Overview and in task context when they were loaded.
+
+### Background consolidation
+
+Background consolidation reviews recent messages and saves durable facts without anyone addressing the agent. It is on by default in allowlisted chats. Send `/memory` to see its status. The owner and operators with the `/memory` command grant can change it with the buttons, `/memory on`, or `/memory off`.
+
+| Behavior        | Value                                                                                  |
+| --------------- | -------------------------------------------------------------------------------------- |
+| Trigger         | 50 new messages, or 30 minutes of quiet after the latest new message.                  |
+| Rate limit      | Up to 12 passes per chat in 24 hours.                                                  |
+| Time limit      | 2 minutes per pass.                                                                    |
+| Failed passes   | Retried after 30 minutes. After two failures, the gateway skips that batch.            |
+| Session         | Ephemeral, using the chat's routed agent, with access only to memory tools.            |
+| Skipped content | Incognito messages and threads. Only messages from chat participants can supply facts. |
+| Output          | Nothing is sent to the chat. Each pass appears as a memory task in the web console.    |
+
+A pass saves owner statements about the agent in global notes. After the global save succeeds, it removes equivalent bullets from the source chat's shared notes. Consolidation runs even with `/trigger off`. With consolidation off, addressed turns can still read, save, and forget memory.
+
+## Sessions
+
+The gateway resumes the chat's existing agent session when possible and sends only the chat content that arrived since the previous turn. It falls back to a fresh session, built from stored history, in these cases:
+
+- You switch agents, or change an option that needs a fresh session.
+- `/new` starts a new session.
+- `workspace.configure` applies new chat defaults.
+- Session instructions change (see below).
+
+Settings resolve in this order: chat overrides, then approved chat workspace settings, then the agent entry in `tsugimori.json`, then provider defaults. Codex and Claude can change model, thinking, and fast settings on the next turn of an existing session.
+
+Manual `/compact` waits for the chat's running tasks to finish so it can update the stored session. Provider-side session compaction is separate from rolling summaries; see [Codex compaction](../plugins/agent-codex/README.md#compaction) and [Claude compaction](../plugins/agent-claude-sdk/README.md#compaction).
+
+### Instruction changes reset the session
+
+Each session records a hash of its instructions. The hash covers session guidance, including `AGENTS.md`, rules, the workspace skill list and the contents of listed skills, and the workspace locale. When the hash changes, the next regular turn starts a fresh session that loads the rolling summary and recent messages, as after `/new`. The gateway records the reset in the task record without sending a chat notice. Sessions saved before instruction hashes existed restart once after upgrading.
+
+### Prompt layout
+
+Claude keeps workspace and platform guidance and the workspace skill list in the system prompt across chat turns. Both the Claude and Codex adapters put trusted instructions for a single turn after the conversation input, in a delimited section.
+
+## Parallel tasks
+
+Each chat runs up to three tasks at once by default, including scheduled agent tasks. Tasks above the limit wait in arrival order.
+
+| Command             | Effect                                                |
+| ------------------- | ----------------------------------------------------- |
+| `/parallel`         | Show the chat's limit and how many tasks are running. |
+| `/parallel <1–10>`  | Set the limit. `/parallel 1` runs one task at a time. |
+| `/parallel default` | Restore the default of three.                         |
+
+Lowering the limit lets running tasks finish and applies to the next start. Cancelled tasks free their slots immediately, even while they shut down.
+
+How overlapping tasks share the session:
+
+- A regular task that overlaps another task able to save the same session uses a fork of the stored session when the connector supports forks. Otherwise it assembles context for a fresh session.
+- Scheduled tasks, `/ask`, `/btw`, and private incognito threads do not block a regular task from resuming its stored session.
+- A task saves its session only if no overlapping task has saved a newer one since it started. Later turns pick up chat replies that session has not yet seen.
+- A reply that qualifies as a supplement joins the newest running task it can supplement.
+- Each task replies to its own source message.
+
+### Stop a task
+
+Reply `/stop` to a task's source message, to a supplement it absorbed, or to a progress message or reply the bot sent for it. This stops the matching work, including a queued task for that message. Send `/stop` on its own to stop all running tasks and clear the queue, subject to the sender's permissions.
+
+## Follow-ups and edits
+
+Messages that arrive while a task is working can reach it as context-only supplements:
+
+- In groups, follow-ups from senders who could trigger the bot can reach an active or queued normal Codex or Claude task.
+- In groups and direct chats, an active task can receive edits to its source message and collected follow-ups. A queued task starts with the edited text.
+
+The window lasts up to 60 seconds from the original question. It closes when the model writes its final answer or the task sends its first message, whichever comes first. Supplements reach the model only while it waits on a tool call, so a follow-up never starts another response after the answer is written. If a late response is silent, the earlier answer is kept.
+
+Each task accepts up to 20 supplement entries and 4,000 characters in total, including edits. The task record marks these entries as context-only supplements.
+
+## Context assembly
+
+The context of every chat task, including scheduled agent tasks, contains these parts. The gateway marks each block as trusted framework text, owner or member content, or untrusted data.
+
+- Framework guidelines: how to apply rules and skills, how to save memory, and when to answer with `NO_REPLY`.
+- Authorization guidance. The gateway identifies the owner by matching the native sender ID to the platform's configured or paired owner, and treats the sender's effective operator grants as owner authorization within their scope. The agent calls the appropriate tool and leaves pending-approval feedback to the gateway. If it mentions a pending action, it says only that the action needs a quick confirmation.
+- Reply language for the workspace `locale` (see [Messages and media](messages-and-media.md#reply-language)).
+- Platform guidance: the bot's display name and handle, Telegram table rendering, Teams mention syntax, and a note when the chat sends every message to the agent.
+- Workspace and platform rule files, the skill lists, and chat rules.
+- For a sender with operator grants, a note for that turn listing the grants the owner has already authorized.
+- [Memory](#memory) notes.
+- The [rolling summary](#rolling-summaries), when one applies.
+- Recent raw messages, with sender, time, attachment metadata, and replied-to messages.
+
+A fresh session receives rules, any usable rolling summary, and recent raw messages. `context.recentMessages` (default 30) sets how many raw messages it gets. When summaries are enabled and the chat has an applicable summary cursor, a fresh session can receive up to `recentMessages + 40` raw messages after that cursor, even while the summary text is still empty. Without an applicable cursor, the base limit applies. The database keeps raw messages with no retention limit; older messages stay available through the [history tools](#history-tools).
+
+## Rolling summaries
+
+The gateway keeps a rolling summary of each chat's older messages in the background, using the chat's agent with no tools. A fresh session loads the summary, so context carries over after `/new` and session resets. Summaries are written in the language of the workspace `locale`, skip incognito chats, and are capped at 4,000 characters.
+
+| `context.summary` key | Default      | Behavior                                                                                                                                                      |
+| --------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`             | `true`       | Set to `false` to disable summary generation and use.                                                                                                         |
+| `minMessages`         | `20`         | Minimum unsummarized messages outside the recent window before a background update.                                                                           |
+| `minIntervalMinutes`  | `15`         | Minimum time since the last saved update. If only the interval blocks a run, it is rechecked when the interval ends. Set to `0` to remove the delay.          |
+| `maxMessages`         | `200`        | Maximum messages per batch. A full batch with another full batch waiting queues an immediate catch-up that skips the interval and still checks `minMessages`. |
+| `maxMessageChars`     | `1000`       | Maximum characters per excerpt (minimum `100`). Long excerpts keep their beginning and end around an omission marker with the message number.                 |
+| `maxBatchChars`       | `60000`      | Character budget for the previous summary and excerpts (minimum `1000`). A batch always includes at least one message.                                        |
+| `model`               | Chat's model | Optional model override for summary turns.                                                                                                                    |
+| `thinking`            | `low`        | Reasoning effort for summary turns.                                                                                                                           |
+| `timeoutMs`           | `120000`     | Time limit in milliseconds for each summary turn.                                                                                                             |
+
+The first summary can run as soon as the backlog reaches `minMessages`. When `maxBatchChars` cuts a batch and at least `minMessages` remain, the next batch skips the interval. Summary settings reload while the gateway runs.
+
+## History tools
+
+Agents search and read the stored history of the current conversation, including its topic when applicable. Both tools treat returned messages as untrusted data and show recording times in the workspace time zone when available.
+
+### `history.search`
+
+Finds literal text, case-insensitively, newest first.
+
+| Argument             | Description                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------------------- |
+| `query`              | One string, or an array of 1–10 strings. Send synonyms and spelling variants together in one call. |
+| `match`              | `"any"` (default) for at least one term, or `"all"` for every term.                                |
+| `userId`             | Only messages from this sender.                                                                    |
+| `fromTime`, `toTime` | Inclusive recording-time bounds in Unix milliseconds.                                              |
+| `limit`              | Messages per page, 1–50 (default 20).                                                              |
+| `beforeSeq`          | Continue with older matches. Reuse the other arguments with `next.beforeSeq`.                      |
+
+Each result lists the `matched` terms in request order and an excerpt around the earliest match.
+
+### `history.read`
+
+Reads original message text and metadata.
+
+| Arguments                     | Description                                                                                                                       |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `seqs`                        | 1–20 sequence numbers, for example the hits of a search. Returns them in ascending order and lists unavailable ones in `missing`. |
+| `seq`, `throughSeq`, `offset` | A single message or an inclusive range in ascending order. `offset` continues an oversized message.                               |
+| `limit`                       | Messages per page, 1–50 (default 20).                                                                                             |
+
+Results stay within 40,000 characters. Pass `next` as the arguments for the next page: `next.seqs` fetches the rest of a batch, and a `seq` and `offset` continue an oversized message. If a batch also has later messages, the oversized message's `seq` and `offset` appear in `continuation`.
+
+## Failed turns
+
+The gateway can retry a failed agent turn before any answer or media has been delivered and before a tool may have caused a side effect. Read-only tools and progress messages still allow retries. Sending a message, changing a schedule or file, running a command, or requesting approval prevents a retry when it may have changed state. A progress message is reused across attempts and cleaned up when the task ends. Collected follow-up messages are included in the retry.
+
+| Failure                                                                                                                                                                | Retry                                                                                                                                                              |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Overload, rate limit, server or connection error, or a provider error classified as unknown                                                                            | Up to twice in the same session, after 3 seconds and then 10 seconds. When the provider supplies a retry delay, the gateway uses it instead, capped at 30 seconds. |
+| Refusal or invalid request                                                                                                                                             | Once, immediately, in a fresh session.                                                                                                                             |
+| Authentication, billing, account hold, OAuth or verification error, missing model, output limit, cloud credential error, context assembly failure, or delivery failure | None. The task ends.                                                                                                                                               |
+
+Each task has at most three attempts. Stopping the task, deleting its source message, or rerunning it for an edit cancels pending retries.
+
+Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat; a failure notice for a provider error is sent only after the last attempt. The task page in the web console shows the failed attempts, redacted errors, and retry delays.
+
+## Execution records
+
+Open a task in the owner web console to inspect what happened:
+
+- Trigger decision, resolved model, session, new input, transcript, output, delivery receipts, and stage timings.
+- Token totals and the prompt cache hit ratio when the provider reports cached input. Task details show the final context size separately, along with token totals and prompt composition for each agent run. Tool and instruction hashes help identify changes across a resumed session.
+- Raw Telegram and LINE message payloads when available. Private commands omit their raw payload.
+
+The context view loads referenced message and summary revisions and guideline files on demand. Git-tracked guidelines are read from their recorded commit. Modified or untracked guidelines in a Git workspace are saved by content hash. Guidelines in a workspace without Git have hash references only. A managed gateway includes its release commit in task context references.
+
+Agent text, visible reasoning, and tool details are redacted for secrets. Stored tool arguments and results are capped at 64 KiB per field, and web search results at 4 KiB. Both agents record native search as `web_search`, with the query, outcome, duration, and result counts and URLs when the provider supplies them. `web.toolDetails.maxChars` controls how much the console displays.
+
+### Prompt size report
+
+Run the report under the running gateway's OS account:
+
+```sh
+corepack pnpm exec tsugimori prompt-report ./ws [--json]
+```
+
+The command reads the local gateway socket and reports sizes, IDs, hashes, and usage counts. The text output has three parts:
+
+| Section                      | Contents                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Framework tools by platform  | For each attached platform, each framework tool's description size and serialized input schema size in characters, with totals, the serialized size, and the tools hash. Variants are listed per mode: standard, incognito, and cross-target schedule. Provider-supplied tools are outside this inventory.                                         |
+| Chat history                 | For each chat, the rolling summary that would carry over after `/new` (characters, serialized block size, and estimated tokens) against the 4,000-character limit; the active agent's `compactAt`; recorded compactions and session resets; and up to ten recent persisted runs with input tokens, cached tokens, hit ratio, and instruction hash. |
+| Latest measured run per chat | p50, p90, and max of input tokens, cached tokens, and hit ratio, using the latest run with input usage in that window from each chat.                                                                                                                                                                                                              |
+
+The token estimate divides UTF-8 bytes by four, rounded up. A missing provider metric is shown as a dash in text and `null` in JSON. See the [CLI reference](../packages/cli/README.md) for other commands.
+
+### Record retention
+
+`records.maxBytes` caps the space used by execution records. It defaults to 2 GiB (2,147,483,648 bytes). The gateway checks usage one minute after startup and hourly after that. Records have no age limit.
+
+When usage exceeds the cap, the gateway prunes toward 90% of the cap, oldest first, in this order:
+
+1. Transcripts, task input and output, and stored tool arguments and results of finished tasks.
+2. Raw platform message payloads.
+3. Guideline blobs and old summary versions that no task references.
+
+Task outcomes, message text, and tool-call metadata are kept.

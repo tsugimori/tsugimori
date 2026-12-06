@@ -1,0 +1,91 @@
+# Messages and media
+
+This guide explains how the agent's replies reach the chat: silent turns, progress text, extra messages, reply language, incoming attachments, outgoing images, files and audio, Markdown images, and stickers. It is for workspace owners who want to understand or tune what the bot sends.
+
+Platform limits and formatting details live in the platform plugins: [Telegram](../plugins/platform-telegram/README.md), [LINE](../plugins/platform-line/README.md#delivery-and-limits), and [Teams](../plugins/platform-teams-personal/README.md). For what the agent sees and remembers, see [Memory and context](memory-and-context.md).
+
+## Reply delivery
+
+The agent's final answer is sent as a reply to the message that started the task. The agent can shape delivery in a few ways.
+
+### Stay silent
+
+An agent stays silent by returning `NO_REPLY: <short reason>` on a single line. A bare `NO_REPLY` also works. The web console shows the reason, and any required approval notice still goes out. A `NO_REPLY` paragraph inside a longer answer is dropped and the rest is sent.
+
+Agents use this when the latest message needs no reply, when a send tool already delivered the whole reply, or, in chats that send every message to the agent, when a message is not addressed to it.
+
+### Show progress
+
+On platforms that support it, text the agent writes before tool calls appears as a temporary status, not as a chat message. Status display needs a platform with free push messages that can edit and delete messages, such as Telegram.
+
+On those platforms the agent also has `send.progress`, which shows or updates one short status line of up to 160 characters during long work. After the agent calls `send.progress`, only its own updates are shown. The status is reused across retries and removed when the task ends.
+
+### Send extra messages
+
+| Tool              | Use                                                                                                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `send.message`    | Leave a separate message in the current turn, for example when asked for a message first. With free push it goes out immediately; otherwise it is delivered at the end of the turn. |
+| `send.reaction`   | React with an emoji to a message in this chat, by default the triggering message. Available on platforms with reactions, such as Telegram and Teams.                                |
+| `schedule.create` | Deliver something in the future. The agent mentions later delivery only when such a schedule exists.                                                                                |
+
+After a send tool, the agent adds text only if it adds something, and ends with `NO_REPLY` when the send completed the reply.
+
+LINE keeps separate bubbles when the turn fits in five message objects. For longer turns, it joins each run of adjacent text and splits oversized runs at paragraph or line breaks where possible. Any remaining overflow uses metered push. See [LINE delivery](../plugins/platform-line/README.md#delivery-and-limits).
+
+## Reply language
+
+The workspace `locale` in `tsugimori.json` sets the default reply language for fresh agent sessions, as well as the language of gateway messages and rolling summaries.
+
+| `locale`       | Reply language                                                                                                                         |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `en` (default) | English.                                                                                                                               |
+| `zh-TW`        | Traditional Chinese with Taiwanese wording. Agents are also instructed never to switch to Simplified Chinese or Japanese on their own. |
+
+With either locale, agents are instructed to reply in the sender's language when the sender writes in another language. Changing the locale changes the session instructions, so the next regular turn in each chat starts a fresh session (see [Sessions](memory-and-context.md#sessions)).
+
+## Incoming attachments
+
+Chat context includes attachment metadata and replied-to messages when the platform provides them. Album members are grouped with their message.
+
+- With `ffmpeg` on PATH, supported inbound images reach the model directly from memory, without a file in the workspace.
+- `attachment.get` downloads an attachment into the current chat workspace, given a message ID and attachment index from chat history. It works on platforms that provide attachment downloads, such as Telegram, LINE, and Teams. On LINE, the LINE content API serves attachments hosted by LINE.
+- Image downloads made with `attachment.get`, and every download in an incognito chat or thread, are removed when the task ends.
+- For LINE stickers and stickers from named Telegram sets, later turns use a cached English description when available. The agent can still load the original image with `attachment.get`.
+
+## Sending media
+
+Agents send media to the current conversation with the tools its platform supports.
+
+| Tool         | Sources                                                              | Notes                                                                                                                                                                         |
+| ------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `send.image` | Chat workspace `path`, chat `attachment`, or a public HTTP(S) `url`. | Pass `images` with one source per item to send several together, up to the platform's group limit. Put a short explanation or question about the images in `caption`.         |
+| `send.file`  | Chat workspace `path` or chat `attachment`.                          | Sends a file or MP4 video. On LINE, only MP4 video.                                                                                                                           |
+| `send.audio` | Chat workspace `path`, chat `attachment`, or a public HTTPS `url`.   | Needs `ffmpeg` on PATH to decode and convert the audio. Telegram sends a voice message by default and an audio track with `music: true`. LINE sends an AAC/M4A audio message. |
+
+An attachment source has the form `{ "attachment": { "messageId": "...", "index": 0 } }`. With a sandbox backend, a path can also be an absolute path under the sandbox root. Media over the platform's size limit is rejected.
+
+To share a picture from the web, agents use `send.image` with its URL and leave Markdown images out of the text.
+
+### Platform behavior
+
+- **Telegram** sends up to ten images in one album. The final reply can become the caption of an uncaptioned `send.image` upload or of the reply's Markdown images. Text over the 1,024-character caption limit goes in a message after the images. See [Telegram](../plugins/platform-telegram/README.md).
+- **LINE** includes queued media with the final reply and places an explicit `caption` in a text bubble after the images. See [LINE delivery](../plugins/platform-line/README.md#delivery-and-limits).
+
+## Markdown images
+
+When a final reply contains Markdown images with HTTP(S) URLs outside code, the gateway downloads them and sends them as images on platforms that support images. The image syntax is removed from the text. A failed download leaves the image's URL in the text. On platforms without image support, each image is replaced by its URL.
+
+## Stickers
+
+Agents find stickers with `sticker.search` and send them with `send.sticker`. The search index is in English, so the agent translates the request into a few English keywords. An empty query lists stickers, and emoji also match.
+
+- **Telegram** sticker sets are indexed in the background when someone sends a sticker from a set. The index stores file IDs and descriptions without retaining the image grids.
+- **LINE** searches its bundled official sticker catalog.
+
+Indexing and descriptions need a vision-capable default agent and `ffmpeg` on PATH. The same model describes uncached single stickers after a chat task, so later turns see a description.
+
+| Key              | Default                                                                                  | Effect                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `stickers.model` | The connector's economy model when available, then the default agent's configured model. | Selects a low-cost vision model for the default agent. |
+
+Send `/sticker` to list indexed sets and the number of cached single stickers. `/sticker block <set>` stops indexing a set and drops its pending jobs; `/sticker unblock <set>` allows it again. See the [command reference](chat-commands.md#command-reference) for who may run it.

@@ -1,10 +1,18 @@
 # Chromium browser
 
-This optional plugin adds `web.browse` and the `browser` extractor for `web.media`. Logged-in browsing adds `web.act`, `web.request_site`, `web.remove_site`, and `web.handoff` when the Selkies control service is available. Bitwarden can use the logged-in browser for `web.login` and `web.signup`.
+This optional plugin gives agents a Chromium browser. It adds `web.browse` for anonymous reading and the `browser` extractor for [`web.media`](../../docs/web-tools.md#watch-or-listen-with-webmedia). With a display and configured sites, it also runs a headed, logged-in browser and adds `web.act`, `web.request_site`, `web.remove_site`, and, with the [Selkies plugin](../handoff-selkies/README.md), `web.handoff`. The [Bitwarden plugin](../bitwarden/README.md) uses this browser for `web.login` and `web.signup`.
+
+The browser tools follow the workspace's [web policy](../../docs/web-tools.md#choosing-a-policy): agents without `fetch` access do not get them.
+
+## Requirements
+
+- Linux with unprivileged user namespaces for the Chromium sandbox.
+- The Chromium headless shell and its system libraries, installed by setup.
+- For logged-in browsing: a local X display (1920×1080) and the full Chromium build in the gateway service user's Playwright cache.
 
 ## Setup
 
-For anonymous browsing, add the following entry to the workspace's `tsugimori.json`.
+For anonymous browsing, run `/setup add browser-chromium` as the workspace owner, or add the entry to `tsugimori.json`.
 
 ```json
 {
@@ -14,18 +22,192 @@ For anonymous browsing, add the following entry to the workspace's `tsugimori.js
 }
 ```
 
-Run `tsugimori setup <workspace> --yes` as the gateway service user. Setup installs the headless shell in `runtime/browser-chromium/chromium` and prompts before using sudo to install Linux system libraries when running through the installer. Linux requires unprivileged user namespaces for the Chromium sandbox. The gateway tests the headless shell at startup. If it fails, `/status` reports the fix command and the gateway hides the browser tools until a health check passes.
+Then run setup as the gateway service user.
 
-Set `enabled: false` on the plugin entry to disable it. `web.fetch` and `web.download` remain available to agents allowed to fetch from the web. `web.media` can use any other enabled extractor, such as [yt-dlp](../yt-dlp/README.md).
+```sh
+corepack pnpm exec tsugimori setup <workspace> --yes
+```
 
-## Logged-in browsing
+Setup installs the headless shell in `runtime/browser-chromium/chromium`. When it runs through the installer, it prompts before using sudo to install the Linux system libraries. At startup the gateway tries to launch the shell. If the launch fails, the gateway hides the browser tools and `/status` shows the fix command until a health check passes.
 
-In the plugin entry, set `display` to the gateway's local X display and list permitted domains in `sites`. Each site has a `match` hostname and a `profile` name. All sites share one profile. A site can select a named route from `web.routes` and can set `concurrent: false` to give one task at a time access.
+Set `enabled: false` on the plugin entry to disable it. `web.fetch` and `web.download` remain available to agents allowed to fetch from the web, and `web.media` can use any other enabled extractor, such as [yt-dlp](../yt-dlp/README.md).
 
-Install the full browser as the gateway service user from a standard deployment directory.
+### Logged-in browsing
+
+Set `display` to the gateway's local X display and add at least one site. The headed browser starts alongside the anonymous browsers and fills a 1920×1080 display. If the display uses X authentication, give the gateway service user access to it and set `XAUTHORITY` in the service environment. The optional [Selkies plugin](../handoff-selkies/README.md) can run Xvfb on that display and give the owner control.
+
+```json
+{
+  "plugins": {
+    "browser-chromium": {
+      "display": ":99",
+      "sites": [
+        { "match": "threads.com", "profile": "main", "concurrent": true }
+      ]
+    },
+    "handoff-selkies": {
+      "exposure": "during-handoff"
+    }
+  }
+}
+```
+
+Install the full Chromium build as the gateway service user from a standard deployment directory.
 
 ```sh
 node app/current/plugins/browser-chromium/node_modules/playwright-core/cli.js install chromium --no-shell
 ```
 
-The profile lives in `runtime/browser-chromium/profile`. For owner handoff, configure the Selkies plugin with the same display and a restricted `handoff.control` ingress endpoint. Chromium pauses agent actions and accepts downloads only while the Selkies service reports an active owner. [Selkies setup](../handoff-selkies/README.md)
+## Configuration
+
+| Key                  | Default  | Description                                                                                                                |
+| -------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`            | `true`   | Set to `false` to disable the plugin.                                                                                      |
+| `display`            | None     | Local X display such as `":99"`. Required when `sites` is not empty.                                                       |
+| `sites`              | `[]`     | Sites that open in the logged-in browser.                                                                                  |
+| `sites[].match`      | Required | Domain name. Covers the domain and its subdomains. The most specific match wins. IP addresses and duplicates are rejected. |
+| `sites[].profile`    | Required | Profile name. All entries share one profile, and it cannot be `anonymous`.                                                 |
+| `sites[].concurrent` | `true`   | Set to `false` to hold the site for one task at a time until that task ends.                                               |
+| `sites[].route`      | Direct   | Name of a route in `web.routes` to use by default for the site. See [Routes](#routes).                                     |
+
+The browser stores its profile in `runtime/browser-chromium/profile`, where `runtime` is next to the workspace directory (`ws` in a standard deployment).
+
+## Browse pages
+
+`web.browse` reads an HTTP or HTTPS page. A URL on a configured site uses the logged-in profile; any other URL uses an anonymous session. The result reports `identity`: the profile name or `anonymous`.
+
+| Argument                     | Description                                                                                           |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `url`                        | HTTP or HTTPS URL, or a path starting with `/` on the current persistent tab.                         |
+| `wait`                       | Extra minimum delay of 0–5,000 ms after load. Rarely needed.                                          |
+| `screenshot`                 | Capture the viewport or a region. See [Screenshots](#screenshots).                                    |
+| `sourceFind`, `sourceOffset` | Search the page source. See [Search the page source](../../docs/web-tools.md#search-the-page-source). |
+| `find`, `offset`             | Filter and page through [controls](#controls) on persistent pages.                                    |
+| `route`                      | A route name or `direct`. Present only when routes are configured.                                    |
+
+The tool waits for page text to stop changing, up to 8 seconds. Each call has a 48-second deadline including queue time.
+
+For Threads and X, the result adds structured post data and reports direct reply coverage, and can use X's public embed fallback. `mediaUrls` entries give each media item's `kind` and direct `url`. `streams` counts video sources that were served as streams. Pass media URLs to [`web.download`](../../docs/web-tools.md#download-files-with-webdownload).
+
+When a result has fewer than 200 readable characters and no structured posts, it returns `incomplete: true` with a hint to check `pageData`, use `sourceFind`, or take a screenshot before reporting missing content or answering from search results.
+
+### Anonymous sessions
+
+By default each call opens a fresh anonymous context and page in the task's Chromium process. At most two anonymous browsers run per gateway process. Their pages stay open until the task ends, the browser reaches its 10-minute limit, or another task needs its slot.
+
+### Persistent tabs
+
+Agent tabs in the logged-in profile refuse top-level navigation to unconfigured sites. The error names the hostname and points the agent to `web.request_site`.
+
+When a task ends, its persistent tab is parked for 30 minutes. The next task from the same chat that uses the persistent browser adopts the tab at its current page; it resumes without reloading when the URL matches. A newer parked tab replaces the previous one for that chat.
+
+If a configured site shows a login page and has no saved login, the agent tells the owner and waits for them to choose sign-up (`web.signup`), handoff (`web.handoff`), or removal (`web.remove_site`). It does not retry the site in any task until the owner answers, and uses `web.signup` only if the owner chooses it.
+
+## Add and remove sites
+
+When `web.browse` still lacks content because a site needs an account, or a task needs to sign in, the agent calls `web.request_site`.
+
+| Argument | Description                                                 |
+| -------- | ----------------------------------------------------------- |
+| `match`  | Public hostname. Local names such as `.local` are rejected. |
+| `reason` | Why the site is needed, up to 300 characters.               |
+| `route`  | Optional route name from `web.routes`.                      |
+
+The owner, or an operator with the `browser` system grant, approves through the regular [approval card](../../docs/chat-commands.md#approvals). The approved site joins the shared profile (`main` if the list was empty) and is available to `web.browse` without a gateway restart. Approval gives the profile access to the site; signing in is a separate step. The card includes this text:
+
+> After approval: this site opens in the logged-in browser from now on. If it is not signed in yet, the agent signs in with a saved Bitwarden login or hands the tab to you. If there is no account, it asks you before signing up.
+
+When the owner asks to remove a site, the agent calls `web.remove_site` with the exact hostname in `match`. It removes the entry from `plugins["browser-chromium"].sites` without an approval card or restart. Only a request from the owner can remove a site. The profile, cookies, and vault entries are kept. If no other entry covers the hostname, `web.fetch` stops suggesting the logged-in browser and `web.browse` uses an anonymous session.
+
+Both tools are available only when `display` is set.
+
+## Controls
+
+On a configured site, `web.browse` and `web.act` return up to 60 visible, enabled `controls` in page order, including controls in same-origin frames. `controlsTotal` counts all matching controls, and `controlsTruncated: true` means more follow. Use `find` for a case-insensitive substring match on names or links, and `offset` to skip matching controls.
+
+Each control has a short `ref`, an accessible name or fallback, and relevant state such as its value, whether it is checked, or its select options. Control text is wrapped as untrusted page content. Password and one-time-code values are omitted. Links include a redacted `href` when available; open it directly with `web.browse`, which resolves same-origin paths such as `/p/ABC123/` against the current persistent tab.
+
+## Act on pages
+
+`web.act` operates the current configured HTTPS page with a control `ref` from the latest `web.browse` or `web.act` result. The next read or action replaces the refs.
+
+| Action             | `value`                                                                        |
+| ------------------ | ------------------------------------------------------------------------------ |
+| `click`            | None                                                                           |
+| `fill`             | Text, up to 2,000 characters (300 with `humanize`)                             |
+| `select`           | Exact option label or value                                                    |
+| `check`, `uncheck` | None                                                                           |
+| `press`            | `Enter`, `Tab`, `Escape`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, or `ArrowRight` |
+
+When a page asks for a decision the user has not made, the agent describes the options in chat and asks first. This covers consent, account recovery and security prompts, purchases, sending messages, deleting items, and changing settings. It acts after the user replies. Use `web.login` to enter sign-in credentials and `web.signup` to enter a new account password.
+
+### Approval for consequential actions
+
+Agent clicks and Enter presses need gateway approval when the control's accessible name or submit label signals a consequential action, such as Publish, Post, Delete, Buy, Pay, Send, Subscribe, Authorize, Allow, or Accept (and their Chinese equivalents). The approval names the page origin, the control, and the action. Links are exempt, and fallback display names do not trigger it. Non-GET browser requests are audited and guarded separately; see [Request guarding](#request-guarding).
+
+### Coordinate clicks
+
+If a control is missing from the list, use `action: "click"` with `x` and `y` from a full viewport screenshot. Coordinates are CSS pixels from the top-left corner. Set `button: "right"` for a right click or `double: true` for a double-click. The result reports the resolved `target` and always includes a full viewport screenshot.
+
+Coordinate clicks use the same approval, navigation, and stuck detection as ref clicks. After the pointer moves, the click proceeds only if the target is still the same element and its approval requirement and any approved label still match.
+
+### Stuck detection
+
+After a failed step, the agent looks at a screenshot once, tries at most one reasonable alternative, then asks the user how to proceed.
+
+Repeating a click or the same key press on the same control twice without visible progress, or six consecutive actions without progress, returns `stuck: true`, an instruction, and a viewport screenshot. Progress means a change to the page URL (ignoring the fragment), the visible text, or the number of open tabs. For `fill`, `select`, `check`, and `uncheck`, a changed field value also counts. Further actions on the stuck page are blocked until its fingerprint changes, the owner takes over, or a new task starts. The agent can still read the page, send the screenshot, or request handoff.
+
+### Human-like input
+
+Set `humanize: true` when the user asks for it or a site seems to ignore instant input. The browser moves the pointer before clicking and types fills character by character, up to 300 characters per fill. The default is `false`. Any required approval happens before the pointer moves.
+
+## Screenshots
+
+Set `screenshot` on an anonymous or persistent `web.browse` read, or on a `web.act` action, to capture the tab viewport after the page settles.
+
+| Value                                      | Captures                                                                              |
+| ------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `true`                                     | The viewport                                                                          |
+| `{ "clip": { x, y, width, height } }`      | A region in viewport CSS pixels, at least 32 × 32                                     |
+| `{ "ref": "<ref>" }`                       | A control from the current refs, with 16 CSS pixels of padding. Persistent pages only |
+| `{ "grid": true }` (with any of the above) | Adds labeled lines every 100 CSS pixels                                               |
+
+Regions are clamped to the viewport. For a region screenshot of the current persistent tab with `web.browse`, pass its current URL to keep the page state. The result includes the captured `clip`, the `viewport` size, and the image's workspace-relative path under `.tsugimori/browser/`. To read small text, take a region screenshot instead of processing the image.
+
+When asking about a page, the agent sends the screenshot to the chat with `send.image` and that path. It sends screenshots that show its own account details, and asks first when a screenshot shows more sensitive content such as card numbers or codes. The browser clears focus before capture. Screenshots are sent without text redaction. Each capture replaces the task's previous screenshot and removes screenshots older than one hour. Task records keep the screenshot path and dimensions, not the image.
+
+## Routes
+
+A route sends browser traffic through a SOCKS5 tunnel defined in `web.routes`. See [`@tsugimori/egress`](../../packages/egress/README.md) for route configuration.
+
+Set `sites[].route` to a route name to use it by default for that site's domain and subdomains. The gateway resolves DNS, checks that the addresses are public, and connects through the tunnel to a pinned IP address. `web.browse` reports the page's `route`.
+
+The agent passes `route` to `web.browse` when the user asks for it or the default connection is blocked or geo-restricted. A route changes the visible IP address and region. On a configured site, the shared profile remembers the selection until a gateway restart or another explicit selection; `route: "direct"` connects directly. `web.act` uses the site's current route. In an anonymous browse, the selection applies to the whole page session.
+
+## Request guarding
+
+Browser pages can use any HTTP method and open WebSockets through the public-address proxy. Service workers are blocked, and the gateway closes popups the agent opens.
+
+While the agent has control, the persistent browser guards passwords and one-time codes filled by `web.login`, `web.signup`, or `web.act`. It keeps those values in memory with the tab and blocks requests and page WebSocket messages that carry them to other sites. WebSockets opened directly by workers use Chromium's native connection and bypass Playwright's frame routing. Each blocked attempt notifies the owner with the task and destination.
+
+### Request audit
+
+The task page in the [web console](../web/README.md) shows up to 500 persistent-browser requests other than GET and HEAD, plus page WebSocket connections, and counts any further entries. Each entry shows the method, destination host and path, page origin, route, status, and response size. Yellow flags mark destinations outside the configured sites and the page's site. Red flags mark blocked secrets. The audit omits queries, headers, and bodies.
+
+## Owner control and handoff
+
+With the [Selkies plugin](../handoff-selkies/README.md) on the same display, the owner can take control of the headed browser. Chromium accepts downloads only while Selkies reports an active owner, so Chrome Web Store extensions can install during a control session.
+
+The gateway keeps task tabs open while the owner has control and waits to take screenshots until the owner releases control. Interrupted reads wait and resume on the same tab within their original deadline. If the owner keeps control past the 48-second deadline, `web.browse` reports that the browser is in use and the next call can reuse the tab. An interrupted sign-in or action stops so the agent can check the page before trying again.
+
+`web.handoff` is available when Selkies has a usable `handoff.control` endpoint and the task has an open persistent tab. It takes a `reason` of 1–200 characters, brings the tab to the front, and sends the reason and control link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
+
+## Troubleshooting
+
+| Symptom                                              | Fix                                                                                                  |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Browser tools missing and `/status` shows a fix      | Run `corepack pnpm exec tsugimori setup <workspace> --yes` as the gateway service user.              |
+| "Chromium headless shell is missing or inaccessible" | Same as above.                                                                                       |
+| "Headed Chromium could not start"                    | Check the X display, `XAUTHORITY`, and install the full Chromium build for the gateway service user. |
+| `/display is required for logged-in browsing`        | Set `display` when `sites` is not empty.                                                             |
+| "Browser is in use by the owner"                     | Wait for the owner to disconnect from the control stream, then call again.                           |

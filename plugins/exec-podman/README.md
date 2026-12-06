@@ -1,6 +1,18 @@
 # Rootless Podman sandbox
 
-The installer selects rootless Podman by default on Linux and writes `exec.kind` as `podman`. Use `--sandbox podman` to select it explicitly or `TSUGIMORI_SANDBOX=podman` for a new install. You can also select it in the workspace's owner-managed `tsugimori.json`.
+This execution backend runs each chat's commands in rootless Podman containers built from Debian package manifests. It provides the same agent tools as the [local sandbox](../exec-local-sandbox/README.md) (`exec.run`, `exec.request`, `exec.read`, `exec.write`, `exec.stop`) and adds apt and pip package requests with owner or operator approval.
+
+## Requirements
+
+- Linux, with Podman run as the gateway's unprivileged service user.
+- Working subordinate UID/GID mappings for that user (`/etc/subuid`, `/etc/subgid`).
+- Cgroups that support the configured memory and process limits.
+
+The installer installs `podman`, `uidmap` (`shadow-utils` on dnf), and `passt` when missing and adds a subordinate ID range (`100000-165535`) for the service user if it has none. The backend uses the systemd cgroup manager when it can reach a systemd user session and cgroupfs otherwise.
+
+## Setup
+
+The Linux installer selects rootless Podman by default and writes `exec.kind` as `podman`. Pass `--sandbox podman` to select it explicitly, or set `TSUGIMORI_SANDBOX=podman` for a new install. You can also select it in the workspace's owner-managed `tsugimori.json`:
 
 ```json
 {
@@ -13,31 +25,75 @@ The installer selects rootless Podman by default on Linux and writes `exec.kind`
 }
 ```
 
-Run Podman as the gateway's unprivileged service user on Linux. It needs working subordinate UID/GID mappings and cgroups that support the configured memory and process limits. The backend selects cgroupfs when it cannot reach a systemd user session. Startup checks the Podman binary, rootless operation, and the Debian base build. A failed check disables execution until it passes. For the package-free bubblewrap backend, explicitly set `exec.kind` to `local-sandbox`.
+To use the package-free bubblewrap backend instead, set `exec.kind` to `local-sandbox`.
 
-Each chat gets an offline container from its manifest image. Commands run via `podman exec`. After `exec.idleMinutes` of inactivity (10 by default), Podman stops the container and starts it again on demand. An image change recreates the container. Network commands and one-time installs use disposable containers. Commands always have a private network namespace and a read-only root filesystem. The host chat workdir is the only writable host mount. The shared references, chat rules, skills, and configuration are read-only. The same private Node worker used by bubblewrap connects network runs to the guarded Unix-socket proxy. See [Podman runtime options](https://docs.podman.io/en/v5.4.2/markdown/podman-run.1.html).
+## Configuration
+
+| Key                     | Default         | Description                                                                                                     |
+| ----------------------- | --------------- | --------------------------------------------------------------------------------------------------------------- |
+| `exec.kind`             | `local-sandbox` | Set `podman` to select this backend.                                                                            |
+| `exec.idleMinutes`      | `10`            | Minutes of inactivity before the chat's container stops, 1–1,440.                                               |
+| `exec.limits.pids`      | `256`           | Process limit per container, 16–32,768.                                                                         |
+| `exec.limits.memoryMiB` | `1024`          | Memory limit per container in MiB, 64–65,536.                                                                   |
+| `exec.denyRead`         | `[]`            | Extra paths hidden from the sandbox, as for the [local sandbox](../exec-local-sandbox/README.md#configuration). |
+| `exec.network.mode`     | `allowlist`     | Workspace default network mode. See [Network modes](../exec-local-sandbox/README.md#network-modes).             |
+
+## How commands run
+
+Each chat gets an offline container from its manifest image, and commands run in it with `podman exec`. After `exec.idleMinutes` of inactivity, Podman stops the container and starts it again on demand. An image change recreates the container. Network commands and one-time installs use disposable containers.
+
+Every container has:
+
+- a private network namespace with no network, a read-only root filesystem, and a writable `/tmp`;
+- all capabilities dropped, `no-new-privileges`, and `--userns=keep-id`;
+- the configured process and memory limits.
+
+The host chat workdir is the only writable host mount, at `/workspace`. The shared references, chat rules, skills, and configuration are read-only. The same private Node worker used by bubblewrap connects network runs to the guarded Unix-socket proxy, so network modes, domain rules, approvals, and limits match the [local sandbox](../exec-local-sandbox/README.md#tools-and-limits). See [Podman runtime options](https://docs.podman.io/en/v5.4.2/markdown/podman-run.1.html).
 
 ## Packages
 
-The base starts from `docker.io/library/debian:trixie-slim`. Its default apt packages are `ca-certificates curl git jq python3 python3-venv ffmpeg unzip xz-utils file`. The workspace keeps the base manifest in `sandbox-packages.json` and the per-chat manifests in `sandbox-chat-packages.json` beside `sandbox-egress.json`. pip packages install in `/opt/venv`, on the sandbox's `PATH`. Chat pins take precedence over base pins. Images are cached by manifest hash and the upstream image ID. Pull an updated Debian base as the service user to rebuild from the saved manifests on subsequent use.
+The base image starts from `docker.io/library/debian:trixie-slim`. Its default apt packages are `ca-certificates curl git jq python3 python3-venv ffmpeg unzip xz-utils file`.
 
-`exec.request` accepts up to 20 apt names and 20 pip names. pip names may include an exact `==version`. For example, send `packages: { "apt": ["jq"], "pip": ["rich==14.2.0"] }` with the command and reason. Omit `domains` for an offline command, including in `strict` mode. Builds use a dedicated proxy that allows only `deb.debian.org`, `security.debian.org`, `pypi.org` and `files.pythonhosted.org`. Command network access follows the chat's [network mode](../exec-local-sandbox/README.md#network-modes).
+The workspace keeps the base manifest in `sandbox-packages.json` and the per-chat manifests in `sandbox-chat-packages.json`, beside `sandbox-egress.json`. pip packages install in `/opt/venv`, which is on the sandbox's `PATH`. Chat pins take precedence over base pins. Images are cached by manifest hash and the upstream image ID. To pick up an updated Debian base, pull it as the service user; the next use rebuilds from the saved manifests.
 
-- **This time only** adds the packages to an image for a single disposable run.
-- **This chat** adds them to the chat manifest after the build succeeds.
-- **All chats** adds them to the owner-managed base manifest after the build succeeds.
-- **Deny** declines the request. A reply such as `no: reason` includes the reason. Unanswered requests expire as denied.
+### Request packages
 
-The owner or an operator with a `sandbox` grant can approve once, approve for the chat, or deny. Only the owner can approve for all chats. A standing manifest entry covers subsequent requests for that package. In `auto-approve` mode, the reviewer can approve a one-time installation. On build failure the tool returns the end of the build log and retains the previous manifests.
+`exec.request` accepts up to 20 apt names and 20 pip names. pip names may include an exact `==version`. For example, send this with the command and reason:
 
-`/sandbox` shows the base and chat manifests, image status, idle setting and pending requests. Use `/sandbox remove <apt|pip> <name>` with the `sandbox` grant to remove a chat entry. The owner can use `/sandbox base add <apt|pip> <name>` and `/sandbox base remove <apt|pip> <name>`. Each changed manifest takes effect after a successful rebuild.
+```json
+{ "packages": { "apt": ["jq"], "pip": ["rich==14.2.0"] } }
+```
 
-## 繁體中文
+Omit `domains` for an offline command, including in `strict` mode. Builds use a dedicated proxy that allows only `deb.debian.org`, `security.debian.org`, `pypi.org`, and `files.pythonhosted.org`. Command network access follows the chat's [network mode](../exec-local-sandbox/README.md#network-modes).
 
-Linux 安裝程式預設選用無根權限 Podman，並將 `exec.kind` 設為 `podman`。可用 `--sandbox podman` 明確選用。首次安裝也可設定 `TSUGIMORI_SANDBOX=podman`。
+### Approve packages
 
-工作區擁有者可在 `tsugimori.json` 將 `exec.kind` 設為 `podman`，在 Linux 上以服務使用者的無根權限執行。沙箱根檔案系統唯讀，只有聊天室工作目錄可寫入主機。離線容器預設閒置 10 分鐘後停止，下次執行時重新啟動。需要網路或單次安裝時會使用一次性容器。
+| Choice             | Who                                            | Effect                                                                 |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------------------------------- |
+| **This time only** | Owner, or an operator with the `sandbox` grant | Adds the packages to an image for a single disposable run.             |
+| **This chat**      | Owner, or an operator with the `sandbox` grant | Adds them to the chat manifest after the build succeeds.               |
+| **All chats**      | Owner                                          | Adds them to the owner-managed base manifest after the build succeeds. |
+| **Deny**           | Owner, or an operator with the `sandbox` grant | Declines. A reply such as `no: reason` includes the reason.            |
 
-在 `exec.request` 提供 `packages.apt` 或 `packages.pip` 即可請求安裝套件，每種最多 20 個。pip 可使用 `==版本`。指令不需網路時可省略 `domains`。套件鏡像站只能在建置映像檔時使用。擁有者及持有 `sandbox` 授權的操作員可核准這一次、核准此聊天室或拒絕。只有擁有者可核准所有聊天室。逾時視同拒絕。建置失敗會回傳記錄末段，並保留原套件清單。
+Replies and buttons from other bots count the same as from people. Unanswered requests expire as denied. A standing manifest entry covers later requests for that package. In `auto-approve` mode, the reviewer can approve a one-time installation. On build failure the tool returns the end of the build log and keeps the previous manifests.
 
-`/sandbox` 顯示基礎與聊天室套件清單、映像檔狀態、閒置設定及待核准請求。持有 `sandbox` 授權的操作員可用 `/sandbox remove <apt|pip> <名稱>` 移除聊天室套件。擁有者可用 `/sandbox base add <apt|pip> <名稱>` 或 `/sandbox base remove <apt|pip> <名稱>` 修改基礎套件清單。修改會在映像檔成功建置後生效。
+### Manage manifests
+
+| Command                                  | Who                                            | Effect                                                                               |
+| ---------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `/sandbox`                               | Owner, or an operator with the `sandbox` grant | Shows the base and chat manifests, image status, idle setting, and pending requests. |
+| `/sandbox remove <apt\|pip> <name>`      | Owner, or an operator with the `sandbox` grant | Removes a package from this chat's manifest.                                         |
+| `/sandbox base add <apt\|pip> <name>`    | Owner                                          | Adds a package to the base manifest.                                                 |
+| `/sandbox base remove <apt\|pip> <name>` | Owner                                          | Removes a package from the base manifest.                                            |
+
+Each changed manifest takes effect after a successful rebuild. See the [command reference](../../docs/chat-commands.md#command-reference) for all commands.
+
+## Troubleshooting
+
+At startup the gateway checks the Podman binary, rootless operation, and the Debian base build. A failed check disables the sandbox tools until it passes. `corepack pnpm exec tsugimori doctor` and the **System** section of `/status` report the result.
+
+| Check             | Fix                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------- |
+| Podman            | Install Podman on Linux.                                                            |
+| Rootless Podman   | Check the service user, its subordinate ID mappings, and the Podman setup.          |
+| Podman base image | Check the base manifest, access to the Debian and PyPI mirrors, and Podman storage. |

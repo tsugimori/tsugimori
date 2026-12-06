@@ -1,10 +1,33 @@
 # LINE
 
-The LINE adapter receives signed Messaging API webhooks for direct messages, groups, and rooms. It sends text, approval and choice buttons, stickers, images, and MP4 video. It uses LINE reply tokens when available. Other sends use metered push.
+The LINE plugin connects a LINE Messaging API channel to the gateway through signed webhooks. It handles direct messages, groups, and rooms, and sends text, approval and choice buttons, stickers, images, MP4 video, and audio. Replies use LINE reply tokens when available; other sends use metered push.
+
+## Requirements
+
+- A LINE Messaging API channel with its channel secret and long-lived channel access token.
+- Verified public HTTPS ingress for the gateway. See [`@tsugimori/ingress`](../../packages/ingress/README.md).
+- `ffmpeg` on PATH for `send.audio`, video previews, large image previews, and GIF or WebP conversion.
+
+## Setup
+
+1. Configure the gateway's ingress provider, then create a LINE Messaging API channel.
+2. In an owner chat, run `/setup add platform line [--id <id>]`. Without `--id`, setup suggests a random six-character hex instance ID. Setup asks for the public webhook hostname if needed and verifies it before it continues.
+3. Enter the channel secret and the channel access token at the secret prompts, then confirm the bot name that LINE reports. Setup saves verified credentials to `data/platforms/<id>/home/credentials.json`, appending the uppercase UTF-8 hex instance ID to the credential names.
+4. Setup gets the webhook URL from the gateway, for example `https://hooks.example.com/line/main/`. It sets an empty LINE endpoint automatically and asks before it replaces a different endpoint. It runs a LINE webhook test and reports the connection only if the test passes. If the test fails, read the reason and verify the endpoint in the LINE Developers Console.
+5. When prompted, enable **Use webhook** in the LINE Developers Console. To receive group and room messages, also enable **Allow bot to join group chats**.
+6. Set the owner's native user ID in `owner` by adapter ID or platform kind, or pair in a DM once the webhook is live.
+
+Terminal setup also requires verified ingress:
+
+```sh
+corepack pnpm exec tsugimori add platform line --dir ./ws
+```
+
+If the gateway is stopped during terminal setup, set and verify the LINE endpoint in the LINE Developers Console after the gateway starts. See [Guided setup](../../docs/guided-setup.md) for owners and pairing.
 
 ## Configuration
 
-Add an entry under `platforms` in `tsugimori.json`.
+Add an entry under `platforms` in `tsugimori.json`. The example shows the defaults for the optional fields:
 
 ```json
 {
@@ -17,34 +40,80 @@ Add an entry under `platforms` in `tsugimori.json`.
 }
 ```
 
-The example shows the defaults for the optional fields. `id` must be unique among platform entries. The instance looks up `secretEnv` and `tokenEnv` in its private credential store first, then in the process environment. Use separate credential names for multiple instances. `replyTokenTtlMs` accepts 1–60,000 milliseconds.
+| Key               | Default                     | Description                                                                                       |
+| ----------------- | --------------------------- | ------------------------------------------------------------------------------------------------- |
+| `id`              | (required)                  | Unique among platform entries. Also appears in the webhook path.                                  |
+| `kind`            | (required)                  | `line`.                                                                                           |
+| `enabled`         | `true`                      | Set to `false` to detach the channel.                                                             |
+| `secretEnv`       | `LINE_CHANNEL_SECRET`       | Credential name of the channel secret.                                                            |
+| `tokenEnv`        | `LINE_CHANNEL_ACCESS_TOKEN` | Credential name of the channel access token.                                                      |
+| `replyTokenTtlMs` | `50000`                     | Age in milliseconds after which the adapter stops using an inbound reply token. Accepts 1–60,000. |
 
-## Guided setup and webhook
-
-1. Configure the [gateway ingress provider](../../README.md#ingress). Create a LINE Messaging API channel, then run `/setup add platform line` in an owner chat. Without `--id`, setup suggests a random six-character hex instance ID. Setup asks for the public webhook hostname if needed and verifies it before proceeding.
-2. Enter the channel secret and long-lived channel access token at the secret prompts. Confirm the bot name reported by LINE. Setup saves verified credentials to `data/platforms/<id>/home/credentials.json` with the uppercase UTF-8 hex instance ID appended to the credential names.
-3. Setup gets the URL from the gateway, for example `https://hooks.example.com/line/main/`. It sets an empty LINE endpoint automatically and asks before replacing a different endpoint. Setup runs a LINE webhook test and reports the connection only if that test passes. If the test fails, see the reason and verify the endpoint in the LINE Developers Console.
-4. Enable **Use webhook** in the LINE Developers Console when prompted. To receive group and room messages, also enable **Allow bot to join group chats**. Set the owner's native user ID in `owner` by adapter ID or platform kind, or pair in a DM once the webhook is live. See [owner configuration](../../README.md#workspace-and-conversations).
-
-Terminal setup with `corepack pnpm exec tsugimori add platform line --dir ./ws` also requires verified ingress. If the gateway is stopped, set and verify the LINE endpoint in the LINE Developers Console after the gateway starts.
-
-## Checks and status
-
-Send `/help` for a plain-text list of commands you can use in this chat. In command menus such as `/model`, use **Previous** and **Next** to browse longer lists. Each navigation tap sends the destination page or submenu as a single new quick-reply message.
-
-`tsugimori doctor` checks the channel secret and access token, reads the gateway's ingress status, and compares LINE's configured endpoint with the gateway URL when ingress is healthy. `/status` shows gateway ingress and LINE attachment status in **System**. In **This chat**, the card can show the latest approval decision because LINE uses metered push.
+The instance looks up `secretEnv` and `tokenEnv` in its private credential store first, then in the process environment. Use separate credential names for multiple instances.
 
 ## Delivery and limits
 
+### Webhook
+
 - The listener accepts signed POSTs at `/line/<id>`, `/line/<id>/`, and `/line/<id>/webhook`. It ignores query strings and limits bodies to 1 MiB.
-- The first batch can use a fresh reply token from the matching inbound message or quick-reply tap. Later batches, messages without a usable token, and replies rejected for an invalid reply token use metered push. Push counts against the LINE account's messaging quota, including scheduled messages.
-- Queued text, stickers, images, video, and audio are delivered in tool-call order, followed by the final answer text. Each text or media item keeps its own bubble when the turn fits in five message objects. For longer turns, the adapter joins each run of adjacent text with blank lines. It splits runs over 5,000 UTF-16 code units, preferring paragraph breaks, then line breaks. Media separate text runs and stay in order. The reply can contain up to five objects, even on media-only turns, and any remaining overflow uses metered push.
-- Approval and choice buttons use [LINE quick replies](https://developers.line.biz/en/docs/messaging-api/using-quick-reply/) on the last text chunk. Approval prompts use two buttons and longer command menus are paginated to fit 13 per message. Labels longer than 20 UTF-16 code units are shortened with an ellipsis. The selection shown in chat can use up to 300 code units. The adapter keeps the most recent 4,096 prompt links for up to 48 hours, including across restarts.
-- `send.image` accepts JPEG or PNG up to 10 MiB. Pass up to four sources in `images` and use `caption` for a text bubble immediately after them in the reply batch. Web GIF and WebP images up to 10 MiB are converted to a still JPEG with `ffmpeg`. `send.file` accepts MP4 video up to 200 MiB. Video and JPEG or PNG images over 1 MiB need `ffmpeg` to make a preview.
-- `send.audio` uses `ffmpeg` to encode AAC in M4A and measure the duration. The source and encoded audio are each capped at 20 MiB, within LINE's 200 MB audio limit. [LINE audio message reference](https://developers.line.biz/en/reference/messaging-api/#audio-message)
-- Web JPEG and PNG images use the final URL after redirects when it is HTTPS and at most 2,000 characters. LINE uses the same URL for the preview when the image is at most 1 MiB. Larger images use a hosted preview.
-- Hosted images, videos, audio, and previews use `/line/<id>/media/<token>` on the existing HTTPS ingress. Each hosted part has its own 192-bit random token and supports repeated GET and HEAD requests. Media survives restarts in the workspace under `data/platform-line/adapter-<encoded-id>/`. The default retention is 14 days, with a 1 GiB cap per adapter that evicts the oldest files first. Logs record direct delivery and served or missed requests without URLs or tokens.
-- `sticker.search` uses the bundled catalog of 456 official stickers, with package keywords and action keywords for common stickers. The catalog was fetched on 2026-11-27. [LINE Messaging API sticker list](https://developers.line.biz/en/docs/messaging-api/sticker-list/)
-- The adapter fetches static PNGs for received stickers from LINE's unofficial sticker CDN (`stickershop.line-scdn.net`), without channel credentials. If an image is unavailable, the agent still receives the sticker placeholder and any keywords from LINE.
 - Non-text inbound messages appear as type placeholders. Standby messages and messages without a sender ID are ignored.
-- Tap **Approve** or **Deny**. If the quick replies disappear or your client only displays the text, quote the approval prompt and reply with “approve” or “deny” (“同意” or “拒絕” for Traditional Chinese). The gateway checks who is allowed to decide, including in groups and rooms. LINE sends the decision as a new text message, using the tap's reply token when available. See the [gateway approval and scheduling rules](../../README.md#approvals-and-schedules).
+
+### Reply tokens and metered push
+
+- The first batch of a reply can use a fresh reply token from the matching inbound message or quick-reply tap.
+- Later batches, messages without a usable token, and replies rejected for an invalid reply token use metered push. Push counts against the LINE account's messaging quota, including scheduled messages. The task delivery record marks each pushed part as `metered`.
+- LINE shows no temporary progress messages. The gateway uses them only on free-push platforms that can edit and delete messages.
+
+### Bubbles
+
+- Queued text, stickers, images, video, and audio are delivered in tool-call order, followed by the final answer text.
+- When the turn fits in five message objects, each text or media item keeps its own bubble.
+- For longer turns, the adapter joins each run of adjacent text with blank lines and splits runs over 5,000 UTF-16 code units, preferring paragraph breaks, then line breaks. Media separate text runs and stay in order.
+- The reply holds up to five objects, including on media-only turns. Any remaining overflow uses metered push.
+
+### Buttons and menus
+
+- Approval and choice buttons use [LINE quick replies](https://developers.line.biz/en/docs/messaging-api/using-quick-reply/) on the last text chunk. Approval prompts use two buttons. Longer command menus are paginated to fit 13 buttons per message.
+- Labels longer than 20 UTF-16 code units are shortened with an ellipsis. The selection shown in chat can use up to 300 code units.
+- In command menus such as `/model`, use **Previous** and **Next** to browse longer lists. Each tap sends the destination page or submenu as a new quick-reply message.
+- The adapter keeps the most recent 4,096 prompt links for up to 48 hours, including across restarts.
+
+### Media
+
+| Tool             | LINE behavior                                                                                                                                                                                                                                      |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `send.image`     | JPEG or PNG up to 10 MiB. Pass up to four sources in `images`. `caption` becomes a text bubble immediately after the images in the reply batch. Web GIF and WebP images up to 10 MiB are converted to a still JPEG with `ffmpeg`.                  |
+| `send.file`      | MP4 video up to 200 MiB.                                                                                                                                                                                                                           |
+| `send.audio`     | Encodes AAC in M4A with `ffmpeg` and measures the duration. Source and encoded audio are each capped at 20 MiB, within LINE's 200 MB audio limit. [Audio message reference](https://developers.line.biz/en/reference/messaging-api/#audio-message) |
+| `sticker.search` | Searches the bundled catalog of official stickers. See [Stickers](#stickers).                                                                                                                                                                      |
+
+- Video, and JPEG or PNG images over 1 MiB, need `ffmpeg` to make a preview.
+- Web JPEG and PNG images use the final URL after redirects when it is HTTPS and at most 2,000 characters. LINE uses the same URL for the preview when the image is at most 1 MiB. Larger images use a hosted preview.
+- LINE includes queued media with the final reply.
+
+### Hosted media
+
+- Hosted images, videos, audio, and previews use `/line/<id>/media/<token>` on the existing HTTPS ingress. Each hosted part has its own 192-bit random token and supports repeated GET and HEAD requests.
+- Media survives restarts in the workspace under `data/platform-line/adapter-<encoded-id>/`. Retention is 14 days by default, with a 1 GiB cap per adapter that evicts the oldest files first.
+- Logs record direct delivery and served or missed requests without URLs or tokens.
+
+### Inbound attachments
+
+- Chat context includes attachment metadata and quoted messages when available. The agent loads a file with `attachment.get`, which uses the LINE content API for attachments hosted by LINE.
+- The adapter fetches static PNGs for received stickers from LINE's unofficial sticker CDN (`stickershop.line-scdn.net`), without channel credentials. If an image is unavailable, the agent still receives the sticker placeholder and any keywords from LINE. Later turns use a cached English description when available.
+
+## Stickers
+
+`sticker.search` uses the bundled catalog of 456 official stickers, with package keywords and action keywords for common stickers. The catalog was fetched on 2026-11-27 from the [LINE Messaging API sticker list](https://developers.line.biz/en/docs/messaging-api/sticker-list/). LINE needs no sticker indexing.
+
+## Approvals
+
+Tap **Approve** or **Deny**. If the quick replies disappear or your client shows only the text, quote the approval prompt and reply with `approve` or `deny` (`同意` or `拒絕` with the Traditional Chinese locale). The gateway checks who may decide, including in groups and rooms. LINE sends the decision as a new text message, using the tap's reply token when available.
+
+Because LINE uses metered push, standalone outcome notices are not pushed. **This chat** in `/status` can show the latest approval decision. See [Approvals](../../docs/chat-commands.md#approvals).
+
+## Checks and status
+
+`tsugimori doctor` checks the channel secret and access token, reads the gateway's ingress status, and compares LINE's configured endpoint with the gateway URL when ingress is healthy.
+
+`/status` shows gateway ingress and LINE attachment state in **System**. Send `/help` for a plain-text list of the commands you can use in the current chat.

@@ -1,65 +1,169 @@
-# Plugin SDK
+# @tsugimori/plugin-sdk
 
-## Plugin enablement and checks
+`@tsugimori/plugin-sdk` defines the contracts between the gateway and its plugins: platform adapters, agent connectors, tools, services, sandboxes, ingress providers, checks, and guided setup. Read this if you write or maintain a plugin.
 
-Set `plugins.<name>.enabled` to `false` to disable a registered plugin. The
-gateway skips its tools, task factories, extractors, services, and hooks. The
-gateway calls `createTools` and `mediaExtractors` for configured plugins.
+## Where it fits
 
-At startup, on config apply, and during `tsugimori doctor`, the gateway runs
-`checks` for enabled plugins that contribute tools or services. Return `startup: true`
-on a check item whose failure should hide the plugin's tools and task services.
-`/status` shows the failed check and its fix command when one is supplied.
-A successful recheck restores access. Running doctor in a gateway workspace updates
-the running gateway's tool health. Use public diagnostics in check titles,
-details, and fixes.
+Every official plugin under `plugins/` imports framework contracts from this package and nothing from `@tsugimori/core`. The core packages depend on the SDK for the same types, so a plugin and the gateway agree on shapes without depending on each other. The SDK also ships shared helpers that several plugins need: Markdown parsing, attachment downloads, credential stores, hosted media, and contract tests.
 
-`checks`, `install`, `createTools`, and `createTaskTools` receive `runtimeDir`,
-the plugin's path at `<root>/runtime/<plugin-name>`. The runtime directory
-is a sibling of the workspace directory. The plugin creates its directory
-when it needs it.
+The CLI registers the official plugins in `defaultRegistry()` in [`packages/cli/src/index.ts`](../cli/src/index.ts). A plugin's `name` is its key under `plugins` in `tsugimori.json`, where its options live.
 
-## Gateway lifecycle
+## Entry points
 
-- `config.applied` runs after the initial config and each reload. Use the
-  plugin's current `options` to configure its resources.
-- `gateway.started` runs once after the initial configuration and gateway
-  startup. Start gateway-wide work here.
-- `gateway.stopping` runs during shutdown and when config disables an active
-  plugin. Close resources here. On disable, the hook receives its last enabled
-  options.
+| Import                                | Contents                                                                                                             |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `@tsugimori/plugin-sdk`               | `definePlugin`, all contracts and types, and the shared helpers listed in the API reference.                         |
+| `@tsugimori/plugin-sdk/contract-test` | `checkAdapterContract`, `checkAgentContract`, and their fixtures, for plugin tests.                                  |
+| `@tsugimori/plugin-sdk/hosted-media`  | `HostedMedia`, the instance-scoped media host used for platforms that fetch media by URL.                            |
+| `@tsugimori/plugin-sdk/sandbox-local` | Helpers shared by the local execution backends: `createRelay`, `referenceMount`, `inside`, `existing`, `workerFile`. |
 
-The gateway awaits lifecycle hooks in both hook modes. Sync hooks use their
-declared deadline. Async lifecycle hooks get five seconds. Stopping hooks
-run concurrently with a five-second maximum. Honor the hook's abort signal
-when its deadline expires. Lifecycle events include `workspace` and
-`runtimeDir` alongside `options`.
+## Write a plugin
 
-## Task tools and services
+### A minimal plugin
 
-`createTaskTools(ctx)` runs once when the gateway first builds tools for a
-chat task. Return `{ tools, dispose }`, with `dispose` optional. The task
-signal covers the task lifetime, including agent retries. The gateway aborts
-the signal and awaits disposal when the task finishes, fails, or is stopped.
+A plugin is a default-exported `definePlugin(...)` call. This one adds a single read-only tool:
 
-`TaskToolContext` carries `chat`, `taskId`, `signal`, `locale`, `options`,
-`workspace`, and `runtimeDir`. Use `workdir(chat)` to open the chat's workdir,
-`registerTemporaryFile(path)` to remove a file at task end, and
-`registerRedactor(fn)` to redact text in browser output and browser tool
-details. `sendAllowed` and `webAllowed` describe the task's capabilities.
-`sendMessage(text)` sends to the task's chat using its delivery rules, and
-`notifyOwner(text)` sends an owner notice.
+```ts
+import { definePlugin, type ToolDefinition } from '@tsugimori/plugin-sdk';
 
-Publish services under unique names in `PluginDefinition.services`. A
-factory receives the current `chat`, `taskId`, and `signal`. Tools and task
-factories resolve a service with `getService(name)`. A workspace tool factory
-can check for a provider with `hasService(name)` and consult `webAllowed`
-before offering its tools. Handle an unavailable service before doing work.
-For example, Bitwarden resolves `browser.credentials` when a login or signup
-tool runs.
+const now: ToolDefinition<{ timeZone?: string }> = {
+  name: 'clock.now',
+  description: 'Return the current date and time.',
+  readOnly: true,
+  schema: {
+    type: 'object',
+    properties: { timeZone: { type: 'string' } },
+    additionalProperties: false,
+  },
+  async run({ timeZone }) {
+    return { now: new Date().toLocaleString('en-US', { timeZone }) };
+  },
+};
 
-Resolve the `ingress` workspace service in lifecycle hooks to publish
-a loopback HTTP(S) or WebSocket service.
+export default definePlugin({
+  name: 'clock',
+  tools: [now],
+});
+```
+
+To ship it, create a workspace package under `plugins/`, depend on `@tsugimori/plugin-sdk`, and add the default export to `defaultRegistry()`.
+
+### What a plugin can contribute
+
+`PluginDefinition` fields are all optional except `name`. Combine the ones you need.
+
+| Field                                                                    | Contributes                                                                                                            |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `adapters`                                                               | Platform adapter factories, keyed by platform `kind`. See [Platform adapters](#platform-adapters).                     |
+| `agents`                                                                 | Agent connector factories, keyed by agent `kind`. See [Agent connectors](#agent-connectors).                           |
+| `tools`                                                                  | Static workspace tools.                                                                                                |
+| `createTools(ctx)`                                                       | Workspace tools built from the plugin's current options.                                                               |
+| `createTaskTools(ctx)`, `deferredTaskTools`                              | Tools built per chat task. See [Task tools](#task-tools).                                                              |
+| `services`, `workspaceServices`, `webReaderServices`, `serviceAvailable` | Named services for other plugins. See [Services](#services).                                                           |
+| `hooks`                                                                  | Lifecycle and event hooks. See [Hooks](#hooks).                                                                        |
+| `execBackends`                                                           | `SandboxBackend` implementations for command execution.                                                                |
+| `ingressProviders`                                                       | `IngressProvider` implementations. See [Ingress](#ingress).                                                            |
+| `mediaExtractors(ctx)`                                                   | `MediaExtractor` implementations for `web.media`.                                                                      |
+| `checks(ctx)`, `install(ctx, options)`                                   | Environment checks and installers. See [Checks](#checks-and-installers).                                               |
+| `setupSteps`, `setupComplete`, `workspaceSetup`                          | Guided setup. See [Guided setup](#guided-setup).                                                                       |
+| `configSchema`, `validateConfig`, `requiresConfig`                       | Validation of `plugins.<name>` options. With `requiresConfig`, the plugin is active only when `plugins.<name>` exists. |
+| `credentialNames(entry)`                                                 | Names of the credentials an instance owns, so migration and removal can find them.                                     |
+| `managedRuntimePaths`, `updateOnStartup`, `supportsStagedInstall`        | Managed runtimes. `updateOnStartup` runs the installer once in the background at gateway startup.                      |
+
+Kind names are global. Use a distinct kind for each platform integration, such as `teams-personal` for Microsoft personal accounts.
+
+### Enable and disable
+
+Set `plugins.<name>.enabled` to `false` to disable a registered plugin. The gateway then skips its tools, task factories, extractors, services, and hooks. The gateway calls `createTools` and `mediaExtractors` for configured plugins.
+
+### Runtime directory
+
+`checks`, `install`, `createTools`, and `createTaskTools` receive `runtimeDir`, the plugin's directory at `<root>/runtime/<plugin-name>`. The runtime directory is a sibling of the workspace directory. The plugin creates it when it needs it.
+
+### Checks and installers
+
+`checks(ctx)` returns read-only `CheckItem`s with `id`, `title`, `status` (`ok`, `warn`, `fail`, or `info`), `detail`, and optional `fix`, `capabilities`, and `localized` text. Return safe, public diagnostics in titles, details, and fixes, and list affected capabilities so the gateway can degrade features independently.
+
+The gateway runs `checks` at startup, on config apply, and during `tsugimori doctor`, for enabled plugins that contribute tools or services and for configured workspace-setup plugins. Set `startup: true` on an item whose failure should hide the plugin's tools and task services. `/status` shows the failed check and its fix command when one is supplied. A successful recheck restores access. Running doctor in a gateway workspace updates the running gateway's tool health.
+
+`CheckContext` provides `runCommand` and `fetch`. Use them, not globals, so tests can inject fakes for package managers, archives, and sign-in.
+
+### Tools and approvals
+
+A `ToolDefinition` has `name`, `description`, a JSON `schema`, and `run(args, ctx)`. Throw `ToolFailure` for errors the agent should see. Metadata changes how the gateway treats a tool:
+
+| Field                      | Effect                                                                                                                                               |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `readOnly: true`           | A call does not prevent an automatic retry of the agent turn. Native connector tool events and activity reports can carry the same metadata.         |
+| `webReader: true`          | The tool follows the agent's web-fetch policy, and URL queries and fragments are removed from recorded tool details.                                 |
+| `details.redactResultUrls` | Applies the same result URL redaction regardless of the fetch policy.                                                                                |
+| `details.input`            | `'reason'` records only the trimmed, redacted `reason` argument. `'browserAction'` records browser action input.                                     |
+| `details.result`           | `'browserSnapshot'`, `'browserScreenshot'`, or `'omit'` controls how results are recorded.                                                           |
+| `timeoutMs`                | How long the tool may run. Connectors that enforce a call timeout allow at least this value plus a margin.                                           |
+| `returnsImages: true`      | The tool may attach images with `toolResultWithImages`.                                                                                              |
+| `available()`              | Whether a tool with task-specific prerequisites can be used now.                                                                                     |
+| `permission`               | Declares an approval: `action`, `resource(args, ctx)`, and optional `describe`, `authorize`, `preflight`, `targets`, `pendingSummary`, `reuseGrant`. |
+
+Inside `run`, a tool can ask for approval itself with `ctx.requestApproval(request)`. An `ApprovalRequest` names the `action` and `resource`. Set `liveAction: true` when a saved grant must not authorize the action; the gateway then cancels a pending approval when the action ends or times out. Return `pendingApprovalResult` when a request stays pending so the agent does not write its own approval message.
+
+When a provider asks an agent connector to approve a native operation, such as a command, file change, or native web fetch, the connector must await `AgentIO.requestApproval` before the operation runs.
+
+## Task tools
+
+`createTaskTools(ctx)` runs once, when the gateway first builds tools for a chat task. Return `{ tools, dispose }`; `dispose` is optional. The task signal covers the task's lifetime, including agent retries. The gateway aborts the signal and awaits disposal when the task finishes, fails, or is stopped. List in `deferredTaskTools` the task tools that can be rebuilt to finish a persisted approval.
+
+`TaskToolContext` provides:
+
+| Member                                                                     | Purpose                                                       |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `chat`, `taskId`, `signal`, `locale`, `options`, `workspace`, `runtimeDir` | Task and plugin context.                                      |
+| `workdir(chat)`                                                            | Opens the chat's working directory.                           |
+| `registerTemporaryFile(path)`                                              | Removes a file when the task ends.                            |
+| `registerRedactor(fn)`, `redact(text)`                                     | Redacts text in browser output and browser tool details.      |
+| `sendAllowed`, `webAllowed`                                                | The task's capabilities.                                      |
+| `sendMessage(text)`                                                        | Sends to the task's chat under its delivery rules.            |
+| `notifyOwner(text)`                                                        | Sends an owner notice.                                        |
+| `isOwner(principal)`, `hasSystemGrant(principal, item)`                    | Authority checks, for example the `browser` system grant.     |
+| `getService(name)`                                                         | Resolves a service. See [Services](#services).                |
+| `updateOptions(fn)`, `reloadConfig()`                                      | Changes the plugin's options in `tsugimori.json` and reloads. |
+
+## Services
+
+Publish services under unique names in `services`. A factory receives the current `chat`, `taskId`, and `signal`. Tools and task factories resolve a service with `getService(name)`. A workspace tool factory can check for a provider with `hasService(name)` and consult `webAllowed` before it offers its tools. Handle an unavailable service before doing work. For example, Bitwarden resolves `browser.credentials` when a login or sign-up tool runs.
+
+Services listed in `webReaderServices` are offered only when web fetching is allowed. `serviceAvailable(name)` can hide a service at runtime.
+
+Workspace services are available outside tasks, through `workspaceServices` and the lifecycle context's `getService`:
+
+| Service           | Provider         | Use                                                                                                                                                                                                                                                                                                                                         |
+| ----------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ingress`         | Gateway          | Publish a loopback HTTP(S) or WebSocket service. See [Ingress](#ingress).                                                                                                                                                                                                                                                                   |
+| `web.routes`      | Gateway          | Use the configured egress. Call `resolve(hostname)` to select the current route for each connection through `@tsugimori/egress`; `undefined` selects direct egress. Use `onRefresh(proxy.refreshRoutes)` to refresh an active proxy when routes change, and call the returned function when the proxy closes.                               |
+| `browser.sites`   | Chromium browser | The configured logged-in sites.                                                                                                                                                                                                                                                                                                             |
+| `display.handoff` | Selkies handoff  | `display` names the X display. `controlUrl()` and `viewerUrl()` report the published streams. `begin(signal)` opens a handoff and returns its URL and an `end()` action. `ownerActive()` reports whether a control client holds the display. `onOwnerChange(listener)` subscribes to ownership changes and returns an unsubscribe function. |
+
+Task services defined by official plugins are `browser.credentials`, `browser.downloads`, and `browser.mediaCookies`; their types are in `PluginServices`.
+
+## Hooks
+
+Register hooks in `hooks` by event name. Each hook is either `{ mode: 'sync', timeoutMs, run }` or `{ mode: 'async', run }`, and `run(event, signal)` receives the event and an abort signal.
+
+| Event                                                | Runs                                                                                                                                      |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.applied`                                     | After the initial configuration and each reload. Configure resources from the plugin's current `options`.                                 |
+| `gateway.started`                                    | Once, after the initial configuration and gateway startup. Start gateway-wide work here.                                                  |
+| `gateway.stopping`                                   | During shutdown, and when config disables an active plugin. Close resources here. On disable, the hook receives the last enabled options. |
+| `inbound.received`, `trigger.decided`                | For each inbound message and its trigger decision.                                                                                        |
+| `context.assembled`, `agent.before`                  | Before an agent run.                                                                                                                      |
+| `tool.before`, `tool.after`                          | Around each gateway tool call.                                                                                                            |
+| `outbound.before`, `outbound.sent`                   | Around each outbound message.                                                                                                             |
+| `schedule.fired`, `preview.opened`, `preview.closed` | For schedules and previews.                                                                                                               |
+
+The gateway awaits lifecycle hooks (`config.applied`, `gateway.started`, `gateway.stopping`) in both modes. Sync hooks use their declared deadline; async lifecycle hooks get five seconds. Stopping hooks run concurrently with a five-second maximum. Honor the abort signal when the deadline expires. Lifecycle events carry `options`, `workspace`, `runtimeDir`, `getService`, and `warn`.
+
+## Ingress
+
+Resolve the `ingress` workspace service in a lifecycle hook to publish a loopback service:
 
 ```ts
 const publication = await ctx.getService('ingress')?.publish({
@@ -71,169 +175,215 @@ const publication = await ctx.getService('ingress')?.publish({
 });
 ```
 
-A publication exposes `url`, `audience`, and `allow`.
-`publication.identity(req)` validates the origin router's signed
-identity for restricted requests and returns the verified identity or
-`undefined`. A publication ends when its signal aborts, its optional
-`until` expires, or `close()` is called. Use `status()` to see why
-a publication is unavailable and `onChange(listener)` to subscribe
-to status changes. Link publication URLs include a credential and
-must stay out of logs and status output.
+A publication exposes `url`, `audience`, and `allow`. `publication.identity(req)` validates the origin router's signed identity for restricted requests and returns the verified identity or `undefined`. A publication ends when its signal aborts, its optional `until` expires, or `close()` is called. Use the service's `status()` to see why a publication is unavailable and `onChange(listener)` to subscribe to status changes. Link publication URLs include a credential and must stay out of logs and status output.
 
-Provider plugins contribute `ingressProviders`. A provider declares
-its enforceable audiences and setup steps. The gateway calls
-`start(ctx)`, `ensure(endpoint)`, `remove(endpoint)`, and `stop()`
-to manage routes. A restricted provider verifies requester claims
-with `verify(req, endpoint)`. The router applies the allow list and
-sends the verified identity to the consumer. Implement `openLink`
-and `closeLink` for link endpoints with temporary hostnames. Provider
-errors can supply a stable code and a Traditional Chinese message
-using `IngressProviderError`.
+Provider plugins contribute `ingressProviders`. A provider declares its enforceable `audiences` and its `setupSteps`. The gateway calls `start(ctx)`, `ensure(endpoint)`, `remove(endpoint)`, and `stop()` to manage routes. A restricted provider verifies requester claims with `verify(req, endpoint)`; the router applies the allow list and sends the verified identity to the consumer. Implement `openLink` and `closeLink` for link endpoints with temporary hostnames. Throw `IngressProviderError` to supply a stable code and a Traditional Chinese message.
 
-The Selkies plugin publishes `display.handoff` in `workspaceServices`.
-`display` identifies the X display. `controlUrl()` and `viewerUrl()`
-report the published streams. `begin(signal)` opens a handoff and
-returns its URL and `end()` action. `ownerActive()` reports whether a
-control client holds the display. `onOwnerChange(listener)` subscribes
-to ownership changes and returns an unsubscribe function.
+See [`@tsugimori/ingress`](../ingress/README.md) for how the gateway routes publications.
 
-Web tools can resolve `web.routes` to use the gateway's configured egress.
-Call `resolve(hostname)` to select the current route for each connection
-through `@tsugimori/egress`. An undefined result selects direct egress.
-Use `onRefresh(proxy.refreshRoutes)` to refresh an active proxy when routes
-change, and call the returned unsubscribe function when the proxy closes.
+## Platform adapters
 
-## Tool metadata and approvals
+Register an adapter factory in `definePlugin({ adapters: { <kind>: factory } })`. The factory receives the platform entry and a `PluginFactoryContext` with `credential(name)`, `workspace`, and, when requested, `webhookIngress` and `mediaHost`. Set `factory.label` for the display name in `/setup add` and `/status`.
 
-- `readOnly: true` marks tools that can run without precluding an automatic
-  retry of the agent turn. Native connector tool events and activity reports
-  can carry the same metadata.
-- `webReader: true` makes a gateway tool subject to the agent's web-fetch
-  policy and removes URL queries and fragments from recorded tool details.
-- `details.redactResultUrls: true` applies the same result URL redaction
-  independently of the fetch policy. Browser tools can also select how
-  browser action input, snapshots, and screenshots are recorded through
-  `details.input` and `details.result`.
-- `details.input: 'reason'` records only the trimmed, redacted `reason`
-  field from the tool arguments.
-- `timeoutMs` declares how long a tool may run. Agent connectors that
-  enforce a call timeout extend it to at least this value plus a margin.
-- `ApprovalRequest.liveAction: true` requires a live approval and cancels a
-  pending approval when the action ends or times out.
+### Capabilities
 
-## Agent usage events
+Declare only what the adapter implements in `capabilities`, with positive byte limits for media:
 
-An agent's `usage` event reports `inputTokens` as total processed input, including tokens read from or written to the provider prompt cache. `cachedInputTokens` counts cache reads and `cacheWriteTokens` counts cache writes (Claude only). Divide `cachedInputTokens` by `inputTokens` when both are known and input is positive to get the prompt cache hit ratio. Leave unreported counters undefined and report zero when the provider supplies zero.
+| Capability                          | Meaning                                                                                                                           |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `images`, `files`, `audio`          | Upload limits for `sendImage`, `sendFile`, and `sendAudio`. `audio.voice` accepts Ogg/Opus voice messages in addition to AAC/M4A. |
+| `reactions`, `stickers`             | Enables `sendReaction` and `sendSticker`. Stickers can be searched natively (`searchStickers`) or indexed from `getStickerSet`.   |
+| `inlineButtons`, `maxInlineButtons` | Choice buttons on outbound prompts.                                                                                               |
+| `outboundPush`                      | `free` (default), `metered` (sends outside a current inbound reply use quota), or `none` (replies only).                          |
+| `maxReplyParts`                     | Maximum native text and media parts that can use one inbound reply token.                                                         |
+| `outboundRate`                      | Minimum interval between task calls in a chat and between progress edits. Defaults to 1 s and 3 s.                                |
+| `ownerReplyTriggers`                | Owner replies to the bot trigger it even outside the allowlist.                                                                   |
+| `deleteEvents`                      | The adapter emits native inbound deletions.                                                                                       |
+| `presence`                          | Supported presence states and whether status text is supported.                                                                   |
+| `richText`, `poll`                  | Rich text and polls.                                                                                                              |
 
-## Platform adapter choice methods
+The gateway discovers `deleteMessage`, `editMessage`, `updateChoices`, `typing`, and `setPresence` through the methods themselves. Stop typing when its signal aborts.
+
+### Sending and progress
+
+Free-push adapters that implement both `editMessage` and `deleteMessage` support temporary task progress. Send short plain text as a single native message and return its ID so the gateway can update and delete it. A rate-limit error can expose `retryAfterMs`. Wrap the error in `SendFailure` if a send may have committed or returned partial receipts.
+
+For adapters without free push, `send` can receive `options.parts` with ordered text and queued media. Adapters that support multipart replies use this list in place of `message.text` and `options.media` and return a receipt for each native message. LINE, for example, uses the source message's reply token for the first batch of up to five parts; further batches use metered push, and each pushed part is marked `metered` in the task delivery record.
+
+### Choices and menus
 
 - `send(message, options?)` delivers a prompt with `OutboundMessage.buttons` and returns the message ID the buttons belong to.
 - `respondToApproval(feedback)` acknowledges button taps and displays the result of a choice where the platform supports feedback.
-- `updateChoices(update, signal?)` optionally replaces the text and buttons on an existing bot message. `ChoiceUpdate` includes the native `chatId`, `messageId`, optional `threadId`, text, buttons, and the same optional text formatting as `OutboundMessage`. Resolve once the edit is applied. Throw if the text cannot be edited, for example if it needs more than one message. Adapters without message editing can omit the method. The gateway then silently closes the current menu and sends the next one with `replyTo` set to the tapped menu's message ID.
+- `updateChoices(update, signal?)` optionally replaces the text and buttons on an existing bot message. `ChoiceUpdate` includes the native `chatId`, `messageId`, optional `threadId`, text, buttons, and the same optional text formatting as `OutboundMessage`. Resolve once the edit is applied. Throw if the text cannot be edited, for example if it needs more than one message. Without this method, the gateway closes the current menu and sends the next one with `replyTo` set to the tapped menu's message ID.
 
-## Platform presence
+### Images
 
-Declare `capabilities.presence` alongside `setPresence({ state, text? }, signal?)`.
-The capability lists supported states from `online`, `idle`, `busy`, and
-`offline`, plus a boolean for status text support. The gateway skips states
-outside the list. It requests `online` after a successful start and `offline`
-on graceful stop. It logs errors and gives the offline call up to one second.
-Honor the call's abort signal. The adapter owns native state mapping, activity
-refresh, and reapplying the requested state on reconnect. During graceful
-shutdown the adapter's start-context signal may already be aborted when the
-offline request runs.
+Declare `images.maxCaption` to accept the `caption` and formatting options in `ImageUpload`. An adapter can implement `imageCaptionLength` to measure the text after rendering. Declare `images.maxGroup` for grouped images and implement `sendImageGroup` for native albums. Include every native message ID in the receipt's `parts`, the shared `albumId` on each part when available, and the caption text on the part that displays it.
 
-## Images
+Declare `images.queued` when `sendImage` prepares a handle for the next reply. Resolve the handle when `send` receives it in `options.media`. Report its ID in the delivered `SendPart.mediaId`, or report all handle IDs in `SendPart.mediaIds` when one native message delivers several queued images. Queued adapters can declare `images.maxGroup` to batch uploads through `send`.
 
-Declare `images.maxCaption` to accept the `caption` and formatting options in
-`ImageUpload`. An adapter can expose `imageCaptionLength` to measure the text
-after rendering. Declare `images.maxGroup` for grouped images. Implement
-`sendImageGroup` for native albums. Include every native message ID in the
-receipt's `parts`, the shared `albumId` on each part when available, and the
-caption text on the part that displays it.
+### Presence
 
-Declare `images.queued` when `sendImage` prepares a handle for the next reply.
-Resolve the handle when `send` receives it in `options.media`. Report its ID in
-the delivered `SendPart.mediaId`, or report all the handle IDs in
-`SendPart.mediaIds` when a single native message delivers several queued images.
-Queued adapters can declare `images.maxGroup` to batch uploads through `send`.
+Declare `capabilities.presence` and implement `setPresence({ state, text? }, signal?)`. The capability lists supported states from `online`, `idle`, `busy`, and `offline`, plus whether status text is supported. The gateway skips states outside the list. It requests `online` after a successful start and `offline` on graceful stop, logs errors, and gives the offline call up to one second. Honor the abort signal. The adapter owns native state mapping, activity refresh, and reapplying the requested state on reconnect. During graceful shutdown, the start context's signal may already be aborted when the offline request runs.
 
-## Adding a platform
+### Webhooks and hosted media
 
-Register an adapter factory in `definePlugin({ adapters: { … } })`. Set its
-`label` for a display name in `/setup add` and `/status`. Declare
-only the capabilities the adapter implements, with positive byte limits for
-media. Use `sendImage`, `sendFile`, `sendAudio`, `sendReaction`, and
-`sendSticker` for their corresponding capabilities. Stickers can be searched
-natively or indexed from `getStickerSet`. Declare `deleteEvents` when the
-adapter emits native inbound deletions. The gateway discovers outbound
-`deleteMessage`, `editMessage`, `updateChoices`, and `typing` through their
-methods. Stop typing when its task signal aborts. For presence, advertise the
-supported states and see [Platform presence](#platform-presence).
+Set `factory.requires = ['webhook']` for inbound HTTPS routes, or `['media-host']` if the platform fetches outbound media by URL. `media-host` also requires public HTTPS webhook ingress and makes `ctx.mediaHost` available. After startup, call `mediaHost.publish(bytes, { mime, ttlMs }, signal)` for each file. It returns `{ url, expires, release }`, where `expires` is an epoch timestamp in milliseconds. Call `release()` when delivery is known to have failed.
 
-Free-push adapters with both `editMessage` and `deleteMessage` support
-temporary task progress. Send short plain text as a single native message
-and return its ID so the gateway can update and delete it. `outboundRate`
-can set task call and progress edit intervals, which default to 1 s and 3 s.
-A rate-limit error can expose `retryAfterMs`. Wrap the error in `SendFailure`
-if a send may have committed or returned partial receipts.
+The gateway retains publications for up to 14 days by default and evicts the oldest as needed to keep each instance under 1 GiB and 4,096 files. It removes expired files on startup and while the instance is attached. LINE keeps its existing `/line/<instance>/media/<token>` URLs and on-disk metadata; unexpired files stay available with the same instance and public webhook URL, subject to the shared limits.
 
-For adapters without free push, `send` can receive `options.parts` with
-ordered text and queued media. Adapters that support multipart replies use
-this list in place of `message.text` and `options.media` and return a receipt
-for each native message. LINE uses the source message's reply token for the
-first batch of up to five parts. Further batches use metered push and each
-pushed part is marked `metered` in the task delivery record.
+### Attachments
 
-Set `factory.requires = ['webhook']` for inbound HTTPS routes, or
-`['media-host']` if the platform fetches outbound media by URL. The latter
-also requires public HTTPS webhook ingress and makes `ctx.mediaHost`
-available. After startup, call
-`mediaHost.publish(bytes, { mime, ttlMs }, signal)` for each file. It returns
-`{ url, expires, release }`, where `expires` is an epoch timestamp in
-milliseconds. Use `release()` when delivery is known to have failed. The
-gateway retains publications for up to 14 days by default and evicts the
-oldest as needed to keep each instance under 1 GiB and 4,096 files. It removes
-expired files on startup and while the instance is attached.
+Use `attachmentBytes` for bounded downloads, `attachmentMime` for the base response media type, `attachmentSize` for non-negative integer metadata, and `sniffImageMime` for JPEG, PNG, GIF, and WebP signatures. Keep provider credentials, supported formats, dimension limits, and conversion rules in the adapter.
 
-Use `attachmentBytes` for bounded downloads, `attachmentMime` for the base
-response media type, `attachmentSize` for non-negative integer metadata, and
-`sniffImageMime` for JPEG, PNG, GIF, and WebP signatures. Keep provider
-credentials, supported formats, dimension limits, and conversion rules in
-the adapter.
+## Agent connectors
 
-Run `checkAdapterContract` from `@tsugimori/plugin-sdk/contract-test` in the
-plugin's tests. Pass one `{ create, message, media, startupError }` object.
-Have `create(scenario)` return a fresh adapter and its fake counters for
-`normal`, `failed`, and `pending` startup. Add a `receive` hook to replay
-native events and declare how the fixture handles its own echo. Teams Personal
-suppresses its own echoes because the gateway records delivery from receipts.
-Supply valid samples for advertised uploads and fake typing observations when
-implemented.
-Use `checkAgentContract` from the same entry point for connector lifecycle,
-event shape, and provider failure checks.
+Register a connector factory in `definePlugin({ agents: { <kind>: factory } })`. Set `factory.implementation` to the connector's display name. An `AgentConnector` implements `run(request, io)`, an async iterable of `AgentEvent`s, and optionally `start`, `stop`, `compact`, `listModels`, `describeDefaults`, `describeQuota`, `describeSession`, `economyModel`, `reviewerModel`, and `thinkingLevels`.
 
-LINE retains its existing `/line/<instance>/media/<token>` URLs and on-disk
-metadata. Existing unexpired files remain available with the same instance
-and public webhook URL, subject to the shared storage limits.
+`settings` declares which of `model`, `thinking`, and `serviceTier` can change between turns of the same session (`perTurn`), the supported thinking levels, and the accepted service tiers.
 
-## Guided sign-in
+### AgentIO
 
-Keep candidate credentials isolated through account confirmation and approval.
-Register a candidate with `ctx.stageLogin`. Its optional `entry` overrides apply
-to final checks and `ctx.testTurn()`. `activate` publishes the candidate and
-returns a rollback function. Use `dispose` to release staging resources after
-success or rollback. Use `ctx.writeConfig` for settings and `ctx.writeCredential(name, value)` for named credentials. The gateway stages these values and supplies saved credentials through `ctx.credential`. Declare the names in `credentialNames` so migration can identify the entries owned by each instance.
+The gateway passes `AgentIO` to `run`:
 
-Use `credentialStore` to store validated JSON in an instance’s private home when a plugin needs its own payload or rotates credentials. Workspace homes must be outside `chats/` and have a symlink-free path from the workspace root. An outside home requires an absolute path. The store resolves its parent, checks that the resulting path stays outside the workspace, and requires the final directory to be owned by the service user with no group or other permissions. The final directory cannot be a symlink.
+| Member                                                 | Purpose                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `requestApproval(request, callId?)`                    | Ask for approval. Await it before performing the operation.                                                  |
+| `supplements`                                          | Follow-up messages for the active turn.                                                                      |
+| `contextSupplements(signal)`, `contextFinished()`      | Context-only follow-ups and edits while the model waits on a tool. Set `acceptsSupplements` to receive them. |
+| `reportCompaction(event)`                              | Record a compaction.                                                                                         |
+| `reportToolActivity(tool)`, `reportToolDenial(callId)` | Report native tool effects and denials.                                                                      |
+| `sessionSignal`                                        | Lifetime of an ephemeral session that can be reused within the task.                                         |
 
-Pass the filename and a validator. `stage(value)` publishes an authorized candidate and returns a rollback action. `dispose(saved)` releases staging resources. `readVersion()`, `save()`, and `clear()` support conditional updates. Use `stageNativeLogin` for a CLI that creates a credential in its own home and needs that same filename at runtime.
+### Usage events
 
-Set `supportsDelegatedLogin` on sign-in and secret-input steps and on any
-validation steps that run on re-login. When `ctx.delegated` is set, an operator
-with the `setup` system grant runs the setup, so skip owner-facing account
-confirmations. The operator can answer secret prompts in a DM. The gateway
-keeps delegated credential and configuration writes staged until every step and
-check passes. Setup activates credentials for the test turn when the CLI needs its runtime path, then commits the validated settings. A setup installer can opt in with
-`supportsStagedInstall` and supply a private candidate using the installer’s
-`stage` callback.
+An agent's `usage` event reports `inputTokens` as total processed input, including tokens read from or written to the provider prompt cache. `cachedInputTokens` counts cache reads and `cacheWriteTokens` counts cache writes (Claude only). The prompt cache hit ratio is `cachedInputTokens / inputTokens` when both are known and input is positive. Leave unreported counters undefined and report zero when the provider supplies zero.
+
+### Compaction
+
+`defaultCompactAt` is 250,000 tokens. `nativeCompactionLimit(compactAt, contextWindow?)` returns the native safety-net limit: the larger of `compactAt × 1.6` (rounded up) and `compactAt + 150,000`, capped at the context window.
+
+## Guided setup
+
+`setupSteps` is an ordered list of `SetupStep`s with `id`, `title`, `asks` (questions in plan order; an empty list marks an automatic step), `saves`, and `run(ctx)`. `SetupContext` adds `prompt`, `show`, `runCheck`, `testTurn`, `writeConfig`, `writeCredential`, `stageLogin`, and `recordCredential` to the check context. Use `setupCode(value)` to mark a value the user may copy. Throw `SetupError` for a message the user should see.
+
+Setup checkpoints contain configuration and step progress. Pass credentials through `ctx.writeCredential(name, value)` and keep them out of configuration, progress text, message storage, and trace data.
+
+### Credentials
+
+Keep candidate credentials isolated through account confirmation and approval. Register a candidate with `ctx.stageLogin`. Its optional `entry` overrides apply to final checks and `ctx.testTurn()`. `activate` publishes the candidate and returns a rollback function. `dispose` releases staging resources after success or rollback. Use `ctx.writeConfig` for settings and `ctx.writeCredential(name, value)` for named credentials. The gateway stages these values and supplies saved credentials through `ctx.credential`. Declare the names in `credentialNames` so migration can identify the entries each instance owns.
+
+Use `credentialStore(workspace, home, { filename, validate })` to store validated JSON in an instance's private home when a plugin needs its own payload or rotates credentials. `stage(value)` returns a candidate with `activate` and `dispose`. `read()`, `readVersion()`, `save()`, and `clear()` support conditional updates. Use `stageNativeLogin` for a CLI that creates a credential in its own home and needs the same filename at runtime. `namedCredentialStore` manages the `credentials.json` files that hold named credentials.
+
+Credential homes inside the workspace must be outside `chats/` and have a symlink-free path from the workspace root. A home outside the workspace needs an absolute path. The store resolves its parent, checks that the result stays outside the workspace, and requires the final directory to be owned by the service user with no group or other permissions. The final directory cannot be a symlink.
+
+### Delegated setup
+
+Set `supportsDelegatedLogin` on sign-in and secret-input steps and on validation steps that run on re-login. When `ctx.delegated` is set, an operator with the `setup` system grant runs the setup, so skip owner-facing account confirmations. The operator can answer secret prompts in a DM. The gateway keeps delegated credential and configuration writes staged until every step and check passes. Setup activates credentials for the test turn when the CLI needs its runtime path, then commits the validated settings.
+
+An installer can opt in with `supportsStagedInstall` and supply a private candidate through the installer's `stage` callback.
+
+### Workspace plugins
+
+Set `workspaceSetup: { label }` to offer the plugin in `/setup add` and `tsugimori add <plugin>`. `setupComplete.run(ctx)` runs after the workspace configuration is saved and returns a setup summary.
+
+## Testing
+
+Run `checkAdapterContract` from `@tsugimori/plugin-sdk/contract-test` in the plugin's tests. Pass one `{ create, message, media, startupError }` object.
+
+- `create(scenario)` returns a fresh adapter and its fake counters for the `normal`, `failed`, and `pending` startup scenarios.
+- Add a `receive` hook to replay native events and declare how the fixture handles its own echo. Teams Personal suppresses its own echoes because the gateway records delivery from receipts.
+- Supply valid samples in `media` for advertised uploads, and fake typing observations when `typing` is implemented.
+
+Use `checkAgentContract` from the same entry point for connector lifecycle, event shape, web-policy, and provider failure checks. `agentWebFetchFixture`, `agentWebBrowseFixture`, and `agentWebSearchSample` supply the web fixtures.
+
+## API reference
+
+### Plugin definition
+
+| Export                                                                   | Purpose                                           |
+| ------------------------------------------------------------------------ | ------------------------------------------------- |
+| `definePlugin`, `PluginDefinition`                                       | Define a plugin.                                  |
+| `PluginInstanceConfig`, `PlatformInstanceConfig`, `AgentInstanceConfig`  | Platform and agent entries from `tsugimori.json`. |
+| `PluginFactoryContext`, `PluginRuntimeContext`, `PluginLifecycleContext` | Contexts passed to factories and hooks.           |
+| `Hooks`, `Hook`, `HookEvents`, `HookName`                                | Hook registration.                                |
+
+### Tools and approvals
+
+| Export                                                                                                                           | Purpose                   |
+| -------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `ToolDefinition`, `ToolMetadata`, `ToolContext`, `ToolResult`, `ToolFailure`                                                     | Gateway tools.            |
+| `toolResultWithImages`, `splitToolResult`, `toolResultText`, `ToolResultImage`                                                   | Tool results with images. |
+| `WorkspaceToolContext`, `TaskToolContext`, `TaskTools`                                                                           | Tool factory contexts.    |
+| `ApprovalRequest`, `ApprovalDecision`, `ApprovalReaction`, `ApprovalFeedback`, `pendingApprovalResult`                           | Approvals.                |
+| `ScheduleApprovalRequest`, `ScheduleApproval`, `ScheduleApprovalReason`                                                          | Schedule approvals.       |
+| `ResourceRef`, `ResourcePattern`, `Grant`, `ChatRef`, `PrincipalRef`                                                             | Resources and principals. |
+| `ServiceLookup`, `ServiceFactory`, `ServiceContext`, `PluginServices`, `WorkspaceServices`, `WorkspaceServiceLookup`             | Services.                 |
+| `BrowserCredentialContext`, `BrowserDownloadService`, `BrowserMediaCookieService`, `DisplayHandoffService`, `browserDisplaySize` | Browser services.         |
+| `webFetchToolName`, `webBrowseToolName`, `webActToolName`, `webMediaToolName`, `webDownloadToolName`                             | Web tool names.           |
+
+### Platforms
+
+| Export                                                                                                           | Purpose                            |
+| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `PlatformAdapter`, `PlatformFactory`, `PlatformCapabilities`, `AdapterContext`, `AdapterCursor`, `PresenceState` | Adapter contract.                  |
+| `InboundMessage`, `InboundEvent`, `PlatformInboundEvent`, `ScheduledInboundEvent`, `ChatMigration`               | Inbound events.                    |
+| `OutboundMessage`, `OutboundPart`, `ChoiceUpdate`, `MessageTarget`, `TextEntity`, `TextRange`                    | Outbound messages.                 |
+| `SendReceipt`, `SendPart`, `SendFailure`, `outboundRetryAfterMs`, `retryableSend`                                | Delivery receipts and send errors. |
+| `PlatformStartError`, `PlatformCommand`, `PlatformCommandScope`, `PlatformCommandErrorDetails`                   | Startup errors and command menus.  |
+| `parseMarkdown`, `renderMarkdown`, `renderMarkdownBlocks`, `MarkdownBlock`, `MarkdownEntity`, `MarkdownText`     | Markdown parsing and rendering.    |
+| `containsMention`, `textMentionMatches`, `userMentionLinks`, `MentionScheme`                                     | Mentions in text.                  |
+
+### Media
+
+| Export                                                                                                                                                                                                                           | Purpose                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `attachmentBytes`, `attachmentMime`, `attachmentSize`, `attachmentMetadata`, `sniffImageMime`, `imageLimits`                                                                                                                     | Attachment helpers.        |
+| `InboundAttachment`, `AttachmentMetadata`, `AttachmentContent`, `ReplyTarget`, `MessageSender`, `ContextMessage`                                                                                                                 | Inbound media and context. |
+| `MediaUpload`, `ImageUpload`, `ImageGroupUpload`, `ImageCaption`, `MediaFile`, `MediaDestination`, `MediaReceipt`, `QueuedMedia`                                                                                                 | Outbound media.            |
+| `MediaHost`, `HostedMediaReceipt`, `AgentImage`, `ImageLimits`, `PlatformSticker`, `StickerChoice`                                                                                                                               | Hosting, images, stickers. |
+| `MediaExtractor`, `MediaExtractionRequest`, `MediaExtractionContext`, `MediaExtractionResult`, `MediaExtractionError`, `MediaExtractionFailure`, `MediaRange`, `MediaSubtitleTrack`, `mediaSubtitleOrder`, `chooseMediaSubtitle` | `web.media` extractors.    |
+
+### Agents
+
+| Export                                                                                                                                                                     | Purpose                            |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `AgentConnector`, `AgentFactory`, `AgentRequest`, `AgentIO`, `AgentEvent`, `AgentTool`, `AgentSettings`                                                                    | Connector contract.                |
+| `AgentDefaults`, `AgentQuota`, `AgentQuotaWindow`, `AgentSessionInfo`                                                                                                      | Status information.                |
+| `AgentCompactRequest`, `AgentCompaction`, `AgentCompactionEvent`, `AgentCompactResult`, `defaultCompactAt`, `nativeCompactionLimit`                                        | Compaction.                        |
+| `AgentFailure`, `AgentFailureDetails`, `agentConnectionFailure`                                                                                                            | Failures and retry classification. |
+| `ContextBlock`, `ContextSupplement`, `SupplementGate`, `isTrustedInstruction`, `isStableInstruction`, `renderContextLine`, `renderStableInstructions`, `renderTurnContext` | Context rendering and supplements. |
+| `noReplyReason`, `finalAgentText`, `toolWireName`                                                                                                                          | Reply text and tool names.         |
+| `AgentWebPolicy`, `agentWebPolicy`, `webSearchTraceName`, `webSearchTraceStatus`, `webSearchHits`, `WebSearchTraceResult`                                                  | Web policy and search traces.      |
+
+### Execution
+
+| Export                                                                                                                                                          | Purpose           |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `SandboxBackend`, `SandboxCapabilities`, `SandboxEnvironment`, `SandboxSpec`, `SandboxRun`, `SandboxImageSpec`, `SandboxPackages`, `RunResult`, `LocalEndpoint` | Sandbox backends. |
+
+### Setup, checks, and credentials
+
+| Export                                                                                                                                           | Purpose                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| `SetupStep`, `SetupContext`, `SetupCompletion`, `SetupPrompt`, `PromptChoice`, `SetupPatch`, `StagedLogin`, `StagedInstall`, `SetupDependencies` | Guided setup.                 |
+| `CheckContext`, `CheckItem`, `CommandRunner`, `CommandOptions`                                                                                   | Checks and command execution. |
+| `SetupError`, `setupCode`, `plainSetupText`, `chatSetupText`, `yesNoChoices`                                                                     | Setup text and errors.        |
+| `credentialStore`, `credentialDirectory`, `namedCredentialStore`, `stageNativeLogin`, `credentialKey`                                            | Credential storage.           |
+| `agentHome`, `platformHome`, `platformHomes`, `pluginHomes`, `ingressHomes`                                                                      | Credential home paths.        |
+
+### Workspace, ingress, and web
+
+| Export                                                                                                                                                                                                                                                                   | Purpose                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------- |
+| `chatConfigDirectory`, `chatMemoryDirectory`, `ensureChatConfigDirectory`, `withWorkspaceChanges`, `writeWorkspaceFile`                                                                                                                                                  | Chat workdir files.              |
+| `Ingress`, `IngressProvider`, `IngressProviderContext`, `IngressProviderError`, `IngressConfig`, `IngressEndpoint`, `IngressEndpointConfig`, `Publication`, `PublicationRequest`, `PublicationStatus`, `Audience`, `IngressIdentity`, `VerifiedIdentity`, `IngressOwner` | Ingress.                         |
+| `defaultIngressListen`, `ingressIdentityHeader`, `ingressHostnamePattern`, `ingressEmailPattern`, `serviceTokenPattern`                                                                                                                                                  | Ingress constants.               |
+| `WebhookIngress`, `WebhookRoute`, `WebhookStatus`, `defaultWebhookListen`, `parseWebhookListen`, `webhookListenPattern`                                                                                                                                                  | Webhook listener.                |
+| `WebRoutesService`, `WebRoute`, `WebRouteResolver`, `BrowserSite`                                                                                                                                                                                                        | Egress routes and browser sites. |
+| `Preview`, `PreviewCloseReason`                                                                                                                                                                                                                                          | Previews.                        |
+| `untilAborted`                                                                                                                                                                                                                                                           | Race a promise against a signal. |
+
+### Admin data
+
+`AdminReader` and the `Admin*`, `Task*`, `TriggerDecision`, `TriggerReason`, `ToolCallStatus`, and `BrowserEgressAudit` types describe the read-only data interface that the [admin web UI](../../plugins/web/README.md) consumes.

@@ -1,28 +1,96 @@
 # Contributing
 
-Use Node.js 24 or later and run pnpm through Corepack.
+This guide covers how to set up a development checkout, run the checks, and where code and tests belong. For package-specific development notes, follow the links to each package README.
+
+## Prerequisites
+
+- Node.js 24 or later.
+- pnpm through Corepack. The root `package.json` pins the pnpm version in `packageManager`.
+- Git, for the commit hooks.
+
+## Install
 
 ```sh
 corepack pnpm install
+```
+
+Installing also points Git at the repository's `.githooks` directory (through the `prepare` script), which enables the commit message hook.
+
+## Run the checks
+
+```sh
 corepack pnpm check
 ```
 
-The check runs TypeScript, Svelte diagnostics, ESLint, Prettier, Node's test runner, and the package build. The build includes the Svelte admin UI, which you can build separately with `corepack pnpm --filter @tsugimori/web build`. Run `corepack pnpm format` to apply formatting.
+`check` runs these root scripts in order and stops at the first failure:
 
-Write commit messages in [Conventional Commits](https://www.conventionalcommits.org/) form, for example `feat(line): add quick-reply buttons`. `corepack pnpm install` points Git at `.githooks`, whose `commit-msg` hook runs commitlint with `@commitlint/config-conventional`. Run `corepack pnpm lint:commits` to check the commits between `origin/main` and `HEAD`.
+| Script         | Runs                                                                    |
+| -------------- | ----------------------------------------------------------------------- |
+| `typecheck`    | `tsc --noEmit` for the workspace, then the admin UI's Nuxt type check.  |
+| `lint`         | ESLint with zero warnings allowed.                                      |
+| `format:check` | Prettier in check mode.                                                 |
+| `test`         | Node's test runner (`node --test`), two test files at a time.           |
+| `build`        | `tsc -b tsconfig.build.json` for the packages, then the admin UI build. |
 
-Core libraries and the CLI live in `packages/`. Official plugins belong in `plugins/` and import framework contracts from `@tsugimori/plugin-sdk`. Keep platform and agent implementations out of the core packages. Use `definePlugin` for plugin definitions and register their factories by kind. Use a distinct kind for each platform integration, such as `teams-personal` for Microsoft personal accounts. For external approval requests, await `AgentIO.requestApproval` before performing the operation.
+Run any of them on its own with `corepack pnpm <script>`.
 
-Change the SQLite schema in `packages/storage-sqlite/src/schema.ts` and run `corepack pnpm --filter @tsugimori/storage-sqlite db:generate` to generate migrations. Keep SQL and SQLite details in the storage implementation. Keep deployment data and credentials in a separate workspace. Record timing through `Tracer` and keep secrets out of logs and trace attributes.
+## Formatting
 
-Use fake connectors for background summary tests and keep summary generation off the task queue.
+Prettier formats every file type it supports, including Markdown. Apply formatting with:
 
-Verify schedules with a fake clock and adapter. Claims and the next due time are written together before delivery.
+```sh
+corepack pnpm format
+```
 
-Execution plugins must isolate each chat and expose only services started in its own execution session. Use fake processes or disposable workspaces for execution tests.
+## Commits
 
-The admin UI uses the gateway’s read-only data interface. Test Access verification with locally generated signing keys and a fake JWKS response.
+Write commit messages in [Conventional Commits](https://www.conventionalcommits.org/) form, for example `feat(line): add quick-reply buttons`. The `commit-msg` hook in `.githooks` runs commitlint with `@commitlint/config-conventional`.
 
-Use fake DNS requests and fake cloudflared processes for preview tests. Keep the Cloudflare API token and Quick Tunnel redemption tokens out of subprocess environments and trace data.
+To check every commit between `origin/main` and `HEAD`:
 
-Plugins can declare read-only `checks(ctx)` and ordered `setupSteps` in `definePlugin`. Return safe details and affected capabilities so the gateway can degrade features independently. Use the injected command runner and fetch in tests for package managers, archives, and sign-in. Setup checkpoints contain configuration and step progress. Pass credentials through `writeEnv` and keep them out of configuration, progress text, message storage, and trace data.
+```sh
+corepack pnpm lint:commits
+```
+
+## Repository layout
+
+| Path        | Contents                                                                              |
+| ----------- | ------------------------------------------------------------------------------------- |
+| `packages/` | Core libraries and the CLI. See each package's README.                                |
+| `plugins/`  | Official plugins: platforms, agents, execution backends, browser, tunnel, and web UI. |
+| `schema/`   | JSON schema for `tsugimori.json`.                                                     |
+| `examples/` | An example deployment workspace.                                                      |
+| `deploy/`   | An example systemd unit.                                                              |
+| `scripts/`  | Repository scripts, such as the Git hook installer.                                   |
+
+### Where code belongs
+
+- Keep platform and agent implementations out of the core packages. Put them in a plugin under `plugins/`.
+- Plugins import framework contracts from `@tsugimori/plugin-sdk`. Define a plugin with `definePlugin` and register its factories by kind. See [`packages/plugin-sdk/README.md`](packages/plugin-sdk/README.md) for how to write a plugin.
+- Keep SQL and SQLite details in `@tsugimori/storage-sqlite`. See [`packages/storage-sqlite/README.md`](packages/storage-sqlite/README.md) for schema changes and migrations.
+- Record timing through `Tracer` from `@tsugimori/trace`.
+- Execution plugins must isolate each chat and expose only services started in that chat's own execution session.
+- The admin UI uses the gateway's read-only data interface. See [`plugins/web/README.md`](plugins/web/README.md) for building and previewing the UI.
+
+## Testing
+
+Tests live in the `test/` directory of each package and plugin and run under `node --test`. Keep tests deterministic and offline: inject dependencies and replace external systems with fakes.
+
+| To test                             | Use                                                                                                                   |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Platform adapters                   | `checkAdapterContract` from `@tsugimori/plugin-sdk/contract-test`, with a fake platform API.                          |
+| Agent connectors                    | `checkAgentContract` from the same entry point, and fake connectors in gateway tests.                                 |
+| Background summaries                | Fake connectors. Keep summary generation off the task queue.                                                          |
+| Schedules                           | A fake clock and a fake adapter. The scheduler writes a run's claim and the next due time together before delivery.   |
+| Execution backends                  | Fake processes or disposable workspaces.                                                                              |
+| Checks, installers, and sign-in     | The injected command runner and `fetch` from the check or setup context, for package managers, archives, and sign-in. |
+| Access verification in the admin UI | Locally generated signing keys and a fake JWKS response.                                                              |
+| Previews and the Cloudflare tunnel  | Fake DNS requests and fake `cloudflared` processes.                                                                   |
+
+## Secrets
+
+- Keep deployment data and credentials in a separate workspace, never in the framework checkout.
+- Keep secrets out of logs, trace attributes, and test fixtures.
+- In guided setup, pass credentials through `ctx.writeCredential` and keep them out of configuration, progress text, message storage, and trace data. Setup checkpoints contain only configuration and step progress.
+- Keep the Cloudflare API token and Quick Tunnel redemption tokens out of subprocess environments and trace data.
+- Use public, safe diagnostics in check titles, details, and fixes.

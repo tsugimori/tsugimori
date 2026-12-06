@@ -1,0 +1,134 @@
+# @tsugimori/launcher
+
+The launcher keeps a managed installation up to date. It runs the gateway as a child process, checks the configured Git branch for new revisions, builds them in a spare slot, switches after approval, and rolls back when the new revision fails its health check. This page is for operators of an installer-managed deployment and for contributors changing the update flow.
+
+## Where it fits
+
+The installer (`install.sh`) creates the installation layout and copies `bootloader.mjs` to the installation root. The bootloader starts the launcher from the active slot, and the launcher starts the gateway with `packages/cli/dist/index.js start <workspace>`. The gateway (`@tsugimori/core`) owns the approval cards, `/update` command, startup notices, and the `system.check_update` tool. It talks to the launcher over the Node.js IPC channel defined in `src/protocol.ts`.
+
+A gateway started without the launcher, for example with `corepack pnpm exec tsugimori start`, has no update connection. It runs normally but cannot check for or deploy updates.
+
+## Entry points
+
+| Entry                          | Purpose                                                                                                                                                                                                |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bootloader.mjs`               | Installed at the installation root. Restarts the active slot's launcher and rolls back an interrupted switch.                                                                                          |
+| `src/main.ts`                  | Launcher process. Requires `--app`, `--workspace`, and `--root`; accepts `--branch` (default `main`) and `--remote` (default `origin`).                                                                |
+| `@tsugimori/launcher/protocol` | IPC contract shared with the gateway: `connectToLauncher`, `connectToGateway`, the update report and health types, `deploymentAction` (`system.deploy_update`), and the installer command for notices. |
+
+## Installation layout
+
+The installer creates this layout under the installation root, `~/tsugimori` by default.
+
+```text
+bootloader.mjs     starts the active slot's launcher
+app/repo.git       shared bare Git repository
+app/slots/a        detached Git worktree
+app/slots/b        detached Git worktree
+app/current        relative symlink to the active slot
+app/switch.json    handoff record during an update
+app/failed/<sha>   reason a revision was marked as failed
+runtime/bin/       installer-managed Node.js and Corepack
+ws/                workspace config, SQLite database, and backups
+```
+
+[Operations](../../docs/operations.md#directory-layout) describes the rest of the installation, including plugin runtimes and workspace data.
+
+## Bootloader
+
+The bootloader runs `app/current/packages/launcher/dist/main.js` with the installation root, app directory, and workspace. It accepts these options:
+
+| Option        | Default             | Purpose                                     |
+| ------------- | ------------------- | ------------------------------------------- |
+| `--app`       | `<root>/app`        | App directory with the slots and repository |
+| `--workspace` | `<root>/ws`         | Workspace directory                         |
+| `--branch`    | `main` (launcher)   | Branch that update checks follow            |
+| `--remote`    | `origin` (launcher) | Git remote that update checks fetch         |
+
+When the launcher exits with status 75, the bootloader starts the launcher of the slot that `app/current` now points to. This is how a switch or rollback hands over to the other slot. When the launcher exits with any other status during a switch, or does not finish the switch within five minutes, the bootloader points `app/current` back to the previous slot, records the reason in `app/switch.json`, and starts the previous launcher to complete the rollback. SIGINT and SIGTERM stop the launcher and the gateway.
+
+The bootloader itself changes only when you re-run the installer, which copies it from the active slot. At startup the launcher compares the installed bootloader with the active slot's copy. When they differ, the startup notice says that the bootloader changed and shows the installer command. Re-run the installer with your installation options to refresh it.
+
+## Running the gateway
+
+The launcher starts the gateway from the active slot with `--conditions=production` and passes it the running revision. The gateway forwards its stderr to the launcher, which keeps the last 2,500 characters for health reports.
+
+If the gateway exits unexpectedly, the launcher restarts it after a delay that starts at one second and doubles up to one minute. The delay resets after the gateway has run for ten minutes. To stop the gateway, the launcher sends SIGTERM and sends SIGKILL after 60 seconds.
+
+## Update checks
+
+The launcher checks for updates at boot and then every 60 minutes. Set `update.checkMinutes` in `tsugimori.json` or send `/update interval <minutes>` to change the interval; the minimum is 5 minutes. A changed interval applies without restarting.
+
+The installer passes `--branch` to the bootloader when you install a branch other than `main` with `--version`. A tag or commit installed with `--version` keeps following `main`, so the next check can propose the head of `main`.
+
+Each check fetches the configured branch from the remote into `app/repo.git` and compares its head with the running revision. The result is one of:
+
+| Result            | What happens                                                                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Up to date        | Nothing to deploy. A requested check reports the running revision.                                                                                                                                |
+| Previously failed | The revision has an entry in `app/failed/` and is skipped.                                                                                                                                        |
+| Update available  | The launcher proposes the update to the gateway with the commit count, up to 20 commit subjects, whether `packages/storage-sqlite/drizzle` changed, and a GitHub compare link for GitHub remotes. |
+
+The owner and operators with the `update` grant can send `/update` to check now. The reply shows the running and latest revisions, the automatic update setting, and the check interval. The agent can check with the `system.check_update` tool, which also returns the running revision. An up-to-date result names that revision. If a check or deployment is already running, the reply says so. See the [command reference](../../docs/chat-commands.md#command-reference) for `/update` and [operators and grants](../../docs/chat-commands.md#operators-and-grants) for the `update` and `update.auto` grants.
+
+## Approval and automatic updates
+
+Automatic updates are off by default. The owner and operators with the `update.auto` grant can send `/update auto on` or `/update auto off`. The setting is stored in SQLite and takes effect without a restart.
+
+With automatic updates off, the owner receives one approval card per new revision in their direct chat. The card shows the old and new revisions, commit subjects, whether the update includes database migrations, and the compare link when available. On platforms without buttons, reply `yes` or `no`. The owner and operators with `update` can approve. A card expires after 24 hours. A newer revision supersedes a pending card. A check that runs at boot and finds a new revision sends the card together with the startup notice.
+
+With automatic updates on, the gateway records a system approval and deploys without a card. A pending manual card can be superseded by a system approval at the next check. Turning automatic updates off does not stop builds or deployments that already have approval.
+
+A manual approval needs an owner direct chat on a platform that can push messages. Without one, no card is sent and the launcher logs `update.error` with the reason.
+
+## Building the new revision
+
+The launcher builds the update in the inactive slot as soon as it is proposed, including while a manual approval is pending. The build steps are:
+
+1. Fetch the branch again.
+2. Check out the revision detached and run `git clean -ffdx`.
+3. Run `corepack pnpm install --frozen-lockfile`, `corepack pnpm -s build`, and `corepack pnpm -s check`, each with a 30-minute limit.
+
+When a build fails, the launcher logs `update.build_failed` with the failing step and the end of the output. The owner receives a shortened report: the failing tests from a Node.js test run, or the last lines of output. A manual approval card for that revision is closed. An automatically approved revision is marked as failed.
+
+## Slot switching
+
+After approval and a successful build, the launcher waits up to 30 minutes for the gateway to become idle. The gateway is idle when no tasks, schedule runs, incoming messages, configuration reloads, instance removals, or setup runs are in progress. Messages that arrive while the switch holds the gateway are queued and processed afterward. If the gateway does not become idle in time, the owner receives an idle timeout report. The launcher does not retry that approval until it restarts; a newer revision gets a new approval.
+
+To switch, the launcher:
+
+1. Writes `app/switch.json` with both slots, both revisions, the approval, the database path, and a five-minute deadline.
+2. Stops the gateway.
+3. Backs up SQLite to `ws/data/backups/<approval-id>/before.db` with mode `0600`.
+4. Points `app/current` at the new slot and exits with status 75 so the bootloader starts the new launcher.
+
+If the backup or the symlink change fails, the launcher removes the switch record, restarts the gateway on the current revision, and reports a deploy failure. An automatically approved revision is then marked as failed.
+
+## Health check and rollback
+
+The new launcher starts the gateway and gives it two minutes to report the new revision, the expected database schema, and every enabled platform and agent attached. After a healthy switch, the launcher logs `update.switched` with both revisions, clears the inactive slot's build files, and prunes update backups.
+
+A failed health check causes a rollback:
+
+1. The launcher stops the new gateway and copies the current database (with any WAL file) to `failed.db` next to `before.db`.
+2. It restores `before.db` and marks the new revision as failed in `app/failed/<sha>`.
+3. It points `app/current` back to the previous slot and hands over to the previous launcher.
+4. The previous launcher starts the previous revision and reports the rollback with the health failure and the end of the gateway's log.
+
+If the previous revision is also unhealthy, the owner receives a report that the rollback did not recover. Checks skip revisions marked as failed. Delete the file under `app/failed/` to retry a revision.
+
+## Update reports
+
+For manual updates, the gateway replies to the original approval card with the outcome. For automatic updates, the owner receives a direct message with the revision change and commit summary after a successful switch, or with the reason for a build failure, deploy failure, idle timeout, or rollback.
+
+## Backups
+
+The launcher keeps the three newest update backups, counted by directories under `ws/data/backups/` that contain `before.db`. Removal backups (`remove-*`) do not contain `before.db` and are kept separately. See [Operations](../../docs/operations.md#backups) for what to copy for a full backup.
+
+## Logs
+
+The launcher writes one JSON object per line to stdout. Events include `update.check`, `update.approval_requested`, `update.build_failed`, `update.switching`, `update.switched`, `update.rollback`, `update.rollback_failed`, `update.idle_timeout`, `update.backups_pruned`, and `gateway.exited`. Under systemd these lines appear in the service journal together with the gateway's stderr.
+
+## Development
+
+Launcher tests use `fixtures/gateway.mjs` as a fake gateway and `fixtures/runner.mjs` as a stand-in for `git` and `corepack`. The bootloader runs the launcher from `dist/main.js`, so run `corepack pnpm build` before trying the bootloader by hand.
