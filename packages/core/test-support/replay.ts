@@ -21,14 +21,13 @@ import {
   cp,
   mkdir,
   mkdtemp,
-  readdir,
   rm,
   stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Logger } from '../src/index.ts';
@@ -558,24 +557,32 @@ async function exists(path: string) {
   }
 }
 
-/** Sign-in files whose refresh tokens rotate when an agent CLI uses them. */
-const credentialFiles = ['.credentials.json', 'auth.json'];
+/** The agent option that names the sign-in home, per agent kind. */
+const homeOptions: Record<string, string> = {
+  'claude-sdk': 'claudeHome',
+  codex: 'codexHome',
+};
 
 /**
- * Replaces the copied sign-in files with links to the originals. A copy
- * would refresh its own token and invalidate the source agent's login, so
- * the replay shares the original file, as concurrent CLI processes do.
+ * The agent options for the replay: the sign-in home points at the source
+ * agent's own home. A copy would refresh its own token and sign the source
+ * agent out, and agents refuse linked credential files.
  */
-async function linkCredentials(source: string, copy: string) {
-  for (const entry of await readdir(copy, {
-    recursive: true,
-    withFileTypes: true,
-  })) {
-    if (!entry.isFile() || !credentialFiles.includes(entry.name)) continue;
-    const target = join(entry.parentPath, entry.name);
-    await rm(target);
-    await symlink(join(source, relative(copy, target)), target);
-  }
+export function replayAgentOptions(
+  source: string,
+  entry: Config['agents'][number],
+) {
+  const homeOption = homeOptions[entry.kind];
+  if (!homeOption) return entry.options;
+  const configured = entry.options?.[homeOption];
+  return {
+    ...entry.options,
+    [homeOption]: agentHome(
+      source,
+      entry.id,
+      typeof configured === 'string' ? configured : undefined,
+    ),
+  };
 }
 
 /**
@@ -602,12 +609,7 @@ async function prepareWorkspace(
     );
   const workspace = join(root, 'ws');
   await mkdir(join(workspace, 'data'), { recursive: true });
-  const home = agentHome(source, entry.id);
-  if (await exists(home)) {
-    const copy = agentHome(workspace, entry.id);
-    await cp(home, copy, { recursive: true, verbatimSymlinks: true });
-    await linkCredentials(home, copy);
-  }
+  const agentOptions = replayAgentOptions(source, entry);
   // Managed runtimes, such as pinned Codex releases, live next to the workspace.
   const runtime = resolve(source, '..', 'runtime');
   if (await exists(runtime)) await symlink(runtime, join(root, 'runtime'));
@@ -616,6 +618,7 @@ async function prepareWorkspace(
       await cp(join(source, path), join(workspace, path), { recursive: true });
   const agent = {
     ...entry,
+    ...(agentOptions && { options: agentOptions }),
     enabled: true,
     ...(options.model && { model: options.model }),
     web: { search: false, fetch: false },

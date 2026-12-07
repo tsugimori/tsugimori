@@ -14,6 +14,7 @@ import {
   parseReplayInput,
   planReplay,
   renderMarkdown,
+  replayAgentOptions,
   resolveReply,
   resolveTicketKey,
   runReplay,
@@ -482,5 +483,28 @@ test('a replay refuses a dev mode this checkout does not support', async (t) => 
       messages: [],
     }),
     /--dev on needs the \/dev chat command/u,
+  );
+});
+
+test('the replay agent signs in with the source home, not a copy', () => {
+  assert.deepEqual(
+    replayAgentOptions('/src/ws', {
+      id: 'claude',
+      kind: 'claude-sdk',
+      options: { tokenEnv: null },
+    }),
+    { tokenEnv: null, claudeHome: '/src/ws/agents/claude/home' },
+  );
+  assert.deepEqual(
+    replayAgentOptions('/src/ws', {
+      id: 'codex',
+      kind: 'codex',
+      options: { codexHome: '/srv/codex-home' },
+    }),
+    { codexHome: '/srv/codex-home' },
+  );
+  assert.equal(
+    replayAgentOptions('/src/ws', { id: 'x', kind: 'fake' }),
+    undefined,
   );
 });
