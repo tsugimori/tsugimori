@@ -62,15 +62,61 @@ export class BackgroundSummaries implements SummaryProvider {
   readonly #stop = new AbortController();
   #active?: { abort: AbortController; done: Promise<void>; job: SummaryJob };
   #drain?: Promise<void>;
+  readonly #rebuilds = new Map<
+    string,
+    { abort: AbortController; done: Promise<void> }
+  >();
 
   constructor(deps: SummaryDependencies) {
     this.#deps = deps;
+  }
+
+  /**
+   * Recomputes the chat's summary from its remaining messages after records
+   * were deleted. The chat's next summary read waits for it, so the next
+   * session starts with the recomputed summary.
+   */
+  rebuild(job: Omit<SummaryJob, 'catchUp'>) {
+    const { store } = this.#deps;
+    const chat = store.resolveChat(job.chat);
+    const key = chatKey(chat);
+    this.cancelChat(chat);
+    this.#rebuilds.get(key)?.abort.abort();
+    const abort = new AbortController();
+    const done = (async () => {
+      try {
+        for (;;) {
+          const before = store.getSummary(chat)?.throughSeq ?? 0;
+          await this.#update(
+            { ...job, chat, catchUp: true },
+            abort.signal,
+            false,
+          );
+          if ((store.getSummary(chat)?.throughSeq ?? 0) <= before) return;
+        }
+      } catch (error) {
+        if (!this.#stop.signal.aborted && !abort.signal.aborted)
+          this.#deps.log({
+            level: 'error',
+            event: 'summary.rebuild_failed',
+            ...chat,
+            taskId: job.taskId,
+            error: describeError(error, this.#deps.toolDetails.redactor()),
+          });
+      } finally {
+        if (this.#rebuilds.get(key)?.abort === abort)
+          this.#rebuilds.delete(key);
+      }
+    })();
+    this.#rebuilds.set(key, { abort, done });
+    return done;
   }
 
   async get(chat: ChatRef) {
     if (this.#deps.runtime.config.context.summary?.enabled === false) return;
     const { store } = this.#deps;
     chat = store.resolveChat(chat);
+    await this.#rebuilds.get(chatKey(chat))?.done;
     if (store.getChat(chat)?.incognitoId != null) return;
     const summary = store.getSummary(chat);
     return {
@@ -103,10 +149,11 @@ export class BackgroundSummaries implements SummaryProvider {
 
   async stop() {
     this.#stop.abort();
+    const rebuilds = [...this.#rebuilds.values()].map(({ done }) => done);
     for (const timer of this.#delayed.values()) clearTimeout(timer);
     this.#delayed.clear();
     this.#pending.clear();
-    await this.#drain;
+    await Promise.all([this.#drain, ...rebuilds]);
   }
 
   cancelChat(chat: ChatRef) {
@@ -114,6 +161,7 @@ export class BackgroundSummaries implements SummaryProvider {
     clearTimeout(this.#delayed.get(key));
     this.#delayed.delete(key);
     this.#pending.delete(key);
+    this.#rebuilds.get(key)?.abort.abort();
     this.stopActive(chat, true);
   }
 
@@ -177,7 +225,7 @@ export class BackgroundSummaries implements SummaryProvider {
     }
   }
 
-  async #update(job: SummaryJob, interrupted: AbortSignal) {
+  async #update(job: SummaryJob, interrupted: AbortSignal, followUp = true) {
     const { store, runtime, trace } = this.#deps;
     const { taskId } = job;
     const chat = store.resolveChat(job.chat);
@@ -262,6 +310,7 @@ export class BackgroundSummaries implements SummaryProvider {
     }
     if (throughSeq === afterSeq) return;
     const catchUp = () => {
+      if (!followUp) return;
       const remainingNeeded = charLimited ? minMessages : maxMessages;
       if (
         (charLimited || batch.length === maxMessages) &&

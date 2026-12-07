@@ -3634,7 +3634,7 @@ test('/help formats the commands available to the sender without buttons', async
   assert.match(dmHelp, /^\/setup · /m);
   assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
   assert.match(dmHelp, /^\/update · 檢查更新或設定自動更新/m);
-  assert.equal(dmHelp.split('\n').length, 28);
+  assert.equal(dmHelp.split('\n').length, 29);
   assert.match(dmHelp, /^\/tickets · /m);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
@@ -3643,6 +3643,7 @@ test('/help formats the commands available to the sender without buttons', async
       '/ask',
       '/btw',
       '/context',
+      '/forgot',
       '/help',
       '/incognito',
       '/memory',
@@ -15883,7 +15884,7 @@ test('wildcard operator confirmation lists the expanded grant and cancellation l
   assert.deepEqual(prompt.text.split('\n').slice(1), [
     'Target: Alice Example (alice)',
     'Scope: This chat',
-    'Items: /compact, /fast, /jobs, /memory, /model, /parallel, /thinking, /trigger, /cancel, /preview, /previews, /sandbox, approvals, memory, sandbox, schedules',
+    'Items: /compact, /fast, /jobs, /memory, /model, /parallel, /thinking, /trigger, /cancel, /preview, /previews, /sandbox, approvals, forgot, memory, sandbox, schedules',
     'Requires confirmation: /cancel, /preview, /previews, /sandbox',
   ]);
   assert.deepEqual(
@@ -16306,6 +16307,8 @@ for (const locale of ['en', 'zh-TW'] as const) {
           'sandbox',
           'memory',
           'schedules',
+          'forgot',
+          '/forgot',
           '*',
           'update',
           'update.auto',

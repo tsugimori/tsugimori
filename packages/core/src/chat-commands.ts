@@ -30,6 +30,10 @@ const descriptions = {
     en: 'Show or set fast mode (on, off, default)',
     'zh-TW': '查看或設定快速模式（on、off、default）',
   },
+  forgot: {
+    en: `Delete this chat’s records: reply to a message, or use ${c('thread')}, ${c('session')} or ${c('all')}`,
+    'zh-TW': `刪除此聊天室的紀錄：回覆訊息，或使用 ${c('thread')}、${c('session')}、${c('all')}`,
+  },
   help: { en: 'Show available commands', 'zh-TW': '查看可用指令' },
   incognito: {
     en: `Toggle incognito (on or off), or start a thread with ${c('/incognito')} <message>`,
@@ -124,6 +128,8 @@ export const commandScopes = {
   ask: 'member',
   btw: 'member',
   context: 'member',
+  // Members delete only their own messages; the `forgot` grant covers the rest.
+  forgot: 'member',
   help: 'member',
   incognito: 'member',
   new: 'member',

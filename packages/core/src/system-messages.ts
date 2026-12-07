@@ -300,6 +300,42 @@ const messages = {
     incognitoOff: 'Incognito off.',
     newSuccess:
       'Started a new conversation. Your next message will use a new session.',
+    forgot: {
+      usage: `Usage: reply to a message with ${c('/forgot')} (that message) or ${c('/forgot thread')} (it and the reply chain above it), or send ${c('/forgot session')} (since the last ${c('/new')}) or ${c('/forgot all')} (this whole chat).`,
+      busy: 'A task is still running in this chat. Try /forgot when it finishes.',
+      notFound: 'The replied-to message is not in this chat’s records.',
+      ownOnly: 'You can delete only messages you sent.',
+      fullOnly: `Deleting a whole session or chat needs the owner or the ${c('forgot')} permission.`,
+      empty: 'There are no records to delete.',
+      confirm: (
+        scope: 'all' | 'session',
+        count: number,
+        range: string | undefined,
+      ) =>
+        [
+          scope === 'session'
+            ? `Delete this session’s records (since the last ${c('/new')})?`
+            : 'Delete every record of this chat?',
+          `Messages: ${count}`,
+          ...(range ? [`Time: ${range}`] : []),
+          `Also deletes their attachments, task records and ticket evidence entries, and ${scope === 'session' ? 'recomputes the chat summary without them' : 'drops the chat summary'}. Memory notes and the messages on the platform stay.`,
+        ].join('\n'),
+      confirmHint: (scope: 'all' | 'session') =>
+        `Send ${c(`/forgot ${scope} confirm`)} to delete.`,
+      cancelled: 'Cancelled. Nothing was deleted.',
+      done: (counts: {
+        evidence: number;
+        files: number;
+        messages: number;
+        tasks: number;
+      }) =>
+        [
+          `Deleted · messages: ${counts.messages} · tasks: ${counts.tasks} · attachment files: ${counts.files} · evidence entries: ${counts.evidence}`,
+          'Your next message will use a new session.',
+        ].join('\n'),
+      failed:
+        'The records could not be deleted. The gateway log has the error.',
+    },
     btwUsage: `Usage: ${c('/btw')} <message>`,
     askUsage: `Usage: ${c('/ask')} <message>`,
     reviewUsage: `Usage: reply ${c('/review')} [note] to one of my replies in this chat. I read that task’s record, find the cause and propose a rule fix.`,
@@ -797,6 +833,41 @@ const messages = {
     incognitoEnabled: '無痕模式已開啟。',
     incognitoOff: '無痕模式已關閉。',
     newSuccess: '已開始新對話，下一則訊息會用新的 session。',
+    forgot: {
+      usage: `用法：回覆訊息並傳送 ${c('/forgot')}（刪除該訊息）或 ${c('/forgot thread')}（連同其上方的整條回覆串），或傳送 ${c('/forgot session')}（上次 ${c('/new')} 之後）或 ${c('/forgot all')}（整個聊天室）。`,
+      busy: '此聊天室還有任務在執行，請等任務結束後再使用 /forgot。',
+      notFound: '這個聊天室的紀錄中找不到被回覆的訊息。',
+      ownOnly: '你只能刪除自己傳送的訊息。',
+      fullOnly: `刪除整個工作階段或聊天室需要擁有者或 ${c('forgot')} 權限。`,
+      empty: '沒有可刪除的紀錄。',
+      confirm: (
+        scope: 'all' | 'session',
+        count: number,
+        range: string | undefined,
+      ) =>
+        [
+          scope === 'session'
+            ? `要刪除這個工作階段的紀錄嗎？（上次 ${c('/new')} 之後）`
+            : '要刪除這個聊天室的所有紀錄嗎？',
+          `訊息：${count} 則`,
+          ...(range ? [`時間：${range}`] : []),
+          `也會刪除這些訊息的附件、任務紀錄和工單證據項目，並${scope === 'session' ? '在不含這些訊息的情況下重新計算聊天摘要' : '刪除聊天摘要'}。記憶筆記和平台上的訊息會保留。`,
+        ].join('\n'),
+      confirmHint: (scope: 'all' | 'session') =>
+        `傳送 ${c(`/forgot ${scope} confirm`)} 以刪除。`,
+      cancelled: '已取消，沒有刪除任何紀錄。',
+      done: (counts: {
+        evidence: number;
+        files: number;
+        messages: number;
+        tasks: number;
+      }) =>
+        [
+          `已刪除 · 訊息：${counts.messages} · 任務：${counts.tasks} · 附件檔案：${counts.files} · 證據項目：${counts.evidence}`,
+          '下一則訊息會用新的 session。',
+        ].join('\n'),
+      failed: '無法刪除紀錄，錯誤已記錄在閘道日誌中。',
+    },
     btwUsage: `用法：${c('/btw')} <訊息>`,
     askUsage: `用法：${c('/ask')} <訊息>`,
     reviewUsage: `用法：以 ${c('/review')} [備註] 回覆我在此聊天室的某則回覆。我會讀取該任務的紀錄，找出原因並提出規則修正。`,

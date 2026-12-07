@@ -55,7 +55,7 @@ const messages = {
     missing: 'No matching grant in the selected scope.',
     saved: 'Operator grants saved.',
     targets: `Use a native user ID, @ followed by a numeric ID, a name mention, a name and ID copied from the list, @username unique in this chat, or ${c('all')} for this chat. You can also reply to a message and omit the target. System grants need a user.\nFor example, use ${c('/operator chat remove 9176769336')}.`,
-    items: `Chat items: ${c('rules')} for chat rules and skills, ${c('approvals')} for other approval buttons, ${c('sandbox')} for sandbox network approval buttons, ${c('memory')} to view or edit other people’s memory, ${c('schedules')} for schedules, a delegable command, or ${c('*')} for all chat items.\nSystem items: ${c('update')}, ${c('update.auto')}, ${c('allowlist')}, ${c('sticker')}, ${c('ingress')}, ${c('workspace')}, ${c('browser')}, ${c('setup')}, or ${c('*')} for all system items.`,
+    items: `Chat items: ${c('rules')} for chat rules and skills, ${c('approvals')} for other approval buttons, ${c('sandbox')} for sandbox network approval buttons, ${c('memory')} to view or edit other people’s memory, ${c('schedules')} for schedules, ${c('forgot')} to delete any of the chat’s records with ${c('/forgot')}, a delegable command, or ${c('*')} for all chat items.\nSystem items: ${c('update')}, ${c('update.auto')}, ${c('allowlist')}, ${c('sticker')}, ${c('ingress')}, ${c('workspace')}, ${c('browser')}, ${c('setup')}, or ${c('*')} for all system items.`,
     usage: usage('target', 'items'),
   },
   'zh-TW': {
@@ -76,7 +76,7 @@ const messages = {
     missing: '指定範圍內沒有符合的授權。',
     saved: '已儲存代理操作權限。',
     targets: `可使用平台使用者 ID、@ 加數字 ID、姓名提及、從清單複製的姓名與 ID、在此聊天室有唯一對應的 @使用者名稱，或以 ${c('all')} 指定此聊天室的所有成員。也可以回覆訊息並省略對象。系統授權須指定使用者。\n例如可使用 ${c('/operator chat remove 9176769336')}。`,
-    items: `聊天室項目：${c('rules')} 可編輯聊天室規則與技能，${c('approvals')} 可使用其他核准按鈕，${c('sandbox')} 可核准或拒絕沙箱網路請求，${c('memory')} 可查看或編輯他人的記憶，${c('schedules')} 可管理排程。也可指定可授權的指令，或用 ${c('*')} 指定所有聊天室項目。\n系統項目：${c('update')}、${c('update.auto')}、${c('allowlist')}、${c('sticker')}、${c('ingress')}、${c('workspace')}、${c('browser')}、${c('setup')}，或用 ${c('*')} 指定所有系統項目。`,
+    items: `聊天室項目：${c('rules')} 可編輯聊天室規則與技能，${c('approvals')} 可使用其他核准按鈕，${c('sandbox')} 可核准或拒絕沙箱網路請求，${c('memory')} 可查看或編輯他人的記憶，${c('schedules')} 可管理排程，${c('forgot')} 可用 ${c('/forgot')} 刪除聊天室的任何紀錄。也可指定可授權的指令，或用 ${c('*')} 指定所有聊天室項目。\n系統項目：${c('update')}、${c('update.auto')}、${c('allowlist')}、${c('sticker')}、${c('ingress')}、${c('workspace')}、${c('browser')}、${c('setup')}，或用 ${c('*')} 指定所有系統項目。`,
     usage: usage('對象', '項目'),
   },
 };

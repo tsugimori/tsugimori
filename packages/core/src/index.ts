@@ -127,6 +127,7 @@ import {
   sandboxReview,
   sandboxSpec,
 } from './executions.ts';
+import { ChatForgetting, forgetRange, parseForgetArgs } from './forgot.ts';
 import { guideTools } from './guides.ts';
 import { historyTools } from './history.ts';
 import { HookRunner, logToStderr } from './hooks.ts';
@@ -310,6 +311,7 @@ export class Gateway {
   readonly #context: ContextAssembler;
   readonly #stickers: StickerIndex;
   readonly #summaries: BackgroundSummaries;
+  readonly #forgetting: ChatForgetting;
   readonly #scheduler: Scheduler;
   readonly #previews: Previews;
   readonly #execution: Executions;
@@ -704,6 +706,36 @@ export class Gateway {
       runtime: this.#runtime,
       store,
       trace: this.#trace,
+    });
+    this.#forgetting = new ChatForgetting({
+      store,
+      log,
+      trace: this.#trace,
+      locale: () => this.#runtime.config.locale,
+      describe: (error) => this.#describe(error),
+      busy: (chat) => this.#tasks.chatBusy(chat),
+      cancelApprovals: (chat, messageId, sourceChatId) =>
+        this.#tasks.cancelApprovals(chat, messageId, sourceChatId),
+      cancelSummary: (chat) => this.#summaries.cancelChat(chat),
+      resetSession: (chat) =>
+        this.#tasks.resetSession(
+          chat,
+          store.getChat(chat)?.incognitoId ?? null,
+        ),
+      workdir: (chat) => this.#context.workdir(chat),
+      ...(!summary && {
+        rebuildSummary: async (chat, throughSeq) => {
+          const route = this.#tasks.summaryRoute(chat);
+          if (!route) return;
+          await this.#summaries.rebuild({
+            ...route,
+            chat,
+            taskId: randomUUID(),
+            throughSeq,
+            workdir: await this.#context.workdir(chat),
+          });
+        },
+      }),
     });
     this.#scheduler = new Scheduler({
       store,
@@ -4477,8 +4509,11 @@ export class Gateway {
       this.#runtime.getAdapter(adapter.id) === adapter &&
       this.#auth.isOwner(principal);
     // System-scope commands map to system grant items, others to chat items.
+    // `/forgot` beyond the sender's own messages needs the `forgot` item.
     const commandItem = (command: Command['name'], commandArgs = '') =>
-      systemCommandItem(command, commandArgs) ?? `/${command}`;
+      command === 'forgot'
+        ? 'forgot'
+        : (systemCommandItem(command, commandArgs) ?? `/${command}`);
     const canRunAsOperator = (command: Command['name']) =>
       !this.#isStopping() &&
       this.#runtime.getAdapter(adapter.id) === adapter &&
@@ -5342,6 +5377,150 @@ export class Gateway {
           if (finish) await finish(selectedCommand);
         }
         break;
+      case 'forgot': {
+        if (
+          this.#removingPlatform(adapter.id) ||
+          this.#removingAgentRoute(chat)
+        )
+          break;
+        const f = m.forgot;
+        const target = store.resolveChat(chat);
+        const replyId = rawMessage.replyTo?.id;
+        const request = parseForgetArgs(args, replyId !== undefined);
+        if (!request) {
+          await send(f.usage);
+          break;
+        }
+        const { scope } = request;
+        // The owner and `forgot` operators delete any record; members only their own messages.
+        const full = isCurrentAuthorized();
+        if (!full && (scope === 'session' || scope === 'all')) {
+          await send(f.fullOnly);
+          break;
+        }
+        if (this.#tasks.chatBusy(target)) {
+          this.#trace.record('chat.forgot', {
+            ...target,
+            scope,
+            userId: message.userId,
+            outcome: 'busy',
+          });
+          await send(f.busy);
+          break;
+        }
+        if (scope === 'reply' || scope === 'thread') {
+          let selected = store.forgetSelection(target, {
+            kind: 'reply',
+            chain: scope === 'thread',
+            messageId: replyId!,
+            migratedFromChatId:
+              rawMessage.chatId === message.chatId ? '' : rawMessage.chatId,
+          });
+          if (!selected.length) {
+            await send(f.notFound);
+            break;
+          }
+          if (!full) {
+            selected = selected.filter(
+              ({ direction, userId }) =>
+                direction === 'inbound' && userId === message.userId,
+            );
+            if (!selected.length) {
+              await send(f.ownOnly);
+              break;
+            }
+          }
+          await send(
+            await this.#forgetting.run(
+              target,
+              scope,
+              selected,
+              message.userId,
+              seq,
+            ),
+          );
+          break;
+        }
+        const select = () =>
+          store.forgetSelection(target, { kind: scope, beforeSeq: seq });
+        const selected = select();
+        if (!selected.length) {
+          await send(f.empty);
+          break;
+        }
+        if (request.confirmed) {
+          await send(
+            await this.#forgetting.run(
+              target,
+              scope,
+              selected,
+              message.userId,
+              seq,
+            ),
+          );
+          break;
+        }
+        const range = forgetRange(selected);
+        const { format } = new Intl.DateTimeFormat('sv-SE', {
+          dateStyle: 'short',
+          timeStyle: 'short',
+          timeZone: this.#runtime.config.timezone,
+          hourCycle: 'h23',
+        });
+        await send(
+          f.confirm(
+            scope,
+            selected.length,
+            range && `${format(range.from)} – ${format(range.to)}`,
+          ),
+          [
+            {
+              value: `${scope} confirm`,
+              label: 'Delete',
+              localized: { 'zh-TW': '刪除' },
+            },
+            {
+              value: 'cancel',
+              label: 'Cancel',
+              localized: { 'zh-TW': '取消' },
+            },
+          ],
+          f.confirmHint(scope),
+          {
+            select: (choice, edit) =>
+              this.#trace.span(
+                'trigger.command',
+                {
+                  ...chat,
+                  command: name,
+                  ...(!isCurrentOwner() && {
+                    authority: 'operator',
+                    userId: message.userId,
+                  }),
+                },
+                async () => {
+                  if (choice.value === 'cancel') {
+                    await edit(f.cancelled);
+                    return;
+                  }
+                  const current = select();
+                  await edit(
+                    current.length
+                      ? await this.#forgetting.run(
+                          target,
+                          scope,
+                          current,
+                          message.userId,
+                          seq,
+                        )
+                      : f.empty,
+                  );
+                },
+              ),
+          },
+        );
+        break;
+      }
       case 'tickets': {
         const view =
           args === ''

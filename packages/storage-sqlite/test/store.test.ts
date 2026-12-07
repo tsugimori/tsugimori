@@ -1034,3 +1034,84 @@ test('a failing admin listener is logged with its error and does not stop others
   assert.match(String(entry.error), /^Error: stream closed\n\s+at /);
   assert.match(String(entry.error), /\nCaused by: Error: EPIPE/);
 });
+
+test('selects /forgot messages and deletes them with their summary versions', () => {
+  const store = new SqliteStore(':memory:');
+  try {
+    const chat = { adapterId: 'a', chatId: 'forget' };
+    const user = { adapterId: 'a', userId: 'owner', display: null };
+    const record = (messageId: string, text: string, replyTo?: string) =>
+      store.recordInbound({ ...chat, kind: 'group', title: null }, user, {
+        ...chat,
+        messageId,
+        direction: 'inbound',
+        userId: user.userId,
+        text,
+        threadId: null,
+        replyTo: replyTo ?? null,
+        raw: { text },
+      })!.seq;
+    const ids = (rows: { messageId: string }[]) =>
+      rows.map(({ messageId }) => messageId);
+    record('old', 'Old');
+    // A reply cycle must not loop.
+    record('loop-a', 'A', 'loop-b');
+    record('loop-b', 'B', 'loop-a');
+    record('reset', '/incognito off');
+    const first = record('first', 'First');
+    record('second', 'Second', 'first');
+    const command = record('command', '/forgot session');
+    const reply = (messageId: string, chain: boolean) =>
+      ids(
+        store.forgetSelection(chat, {
+          kind: 'reply',
+          chain,
+          messageId,
+          migratedFromChatId: '',
+        }),
+      );
+
+    assert.deepEqual(reply('second', true), ['first', 'second']);
+    assert.deepEqual(reply('second', false), ['second']);
+    assert.deepEqual(reply('loop-a', true), ['loop-a', 'loop-b']);
+    assert.deepEqual(
+      ids(store.forgetSelection(chat, { kind: 'session', beforeSeq: command })),
+      ['first', 'second'],
+    );
+    assert.equal(
+      store.forgetSelection(chat, { kind: 'all', beforeSeq: command }).length,
+      6,
+    );
+
+    const summary = store.beginSummary(chat);
+    assert.ok(store.saveSummary({ ...summary, text: 'Old', throughSeq: 1 }));
+    assert.ok(
+      store.saveSummary({
+        ...store.getSummary(chat)!,
+        text: 'Old and First',
+        throughSeq: first,
+      }),
+    );
+    const options = {
+      evidenceIds: [],
+      evidence: () => undefined,
+    };
+    const counts = store.forgetMessages(chat, [first], {
+      ...options,
+      dropSummary: false,
+    });
+    assert.equal(counts.messages, 1);
+    assert.equal(counts.chat_summaries, 1);
+    assert.equal(counts.chat_summary_versions, 1);
+    assert.equal(store.getMessage(chat, 'first'), undefined);
+    assert.equal(store.getSummary(chat)?.text, '');
+    assert.equal(store.getSummaryVersion(chat, 1), 'Old');
+    assert.equal(store.getSummaryVersion(chat, 2), undefined);
+
+    store.forgetMessages(chat, [command], { ...options, dropSummary: true });
+    assert.equal(store.getSummary(chat), undefined);
+    assert.equal(store.getSummaryVersion(chat, 1), undefined);
+  } finally {
+    store.close();
+  }
+});

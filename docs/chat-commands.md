@@ -8,11 +8,11 @@ Guided setup, pairing and instance removal have their own guide: [Guided setup](
 
 The gateway knows three kinds of sender. The rules below apply equally to human and bot senders.
 
-| Role                          | Who                                                                                                                                                                                  | What they can do                                                                       |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| Owner                         | The platform's owner, identified by native user ID. Set in `owner` in `tsugimori.json` or claimed with a pairing code; see [Owners and pairing](guided-setup.md#owners-and-pairing). | Every command, in any chat. Approves agent actions.                                    |
-| Member of an allowlisted chat | Anyone in a chat added with `/allowlist add`.                                                                                                                                        | Triggers the agent and runs member commands such as `/new`, `/ask` and `/context`.     |
-| Operator                      | A user (or every member of a chat) given grants with `/operator` or in a permissions file.                                                                                           | The granted commands and approvals. See [Operators and grants](#operators-and-grants). |
+| Role                          | Who                                                                                                                                                                                  | What they can do                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| Owner                         | The platform's owner, identified by native user ID. Set in `owner` in `tsugimori.json` or claimed with a pairing code; see [Owners and pairing](guided-setup.md#owners-and-pairing). | Every command, in any chat. Approves agent actions.                                           |
+| Member of an allowlisted chat | Anyone in a chat added with `/allowlist add`.                                                                                                                                        | Triggers the agent and runs member commands such as `/new`, `/ask`, `/context` and `/forgot`. |
+| Operator                      | A user (or every member of a chat) given grants with `/operator` or in a permissions file.                                                                                           | The granted commands and approvals. See [Operators and grants](#operators-and-grants).        |
 
 ### What triggers the agent
 
@@ -26,21 +26,22 @@ Ordinary messages enter chat history even when they do not trigger a turn. Group
 
 ### Conversation
 
-| Command                                | Who                                                       | What it does                                                                                                                                                    |
-| -------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/help`                                | Owner, members                                            | Lists the commands the sender can run in this chat.                                                                                                             |
-| `/new`                                 | Owner, members                                            | Resets the agent session and ends incognito mode. Trailing text is ignored.                                                                                     |
-| `/ask <message>`                       | Owner, members                                            | Answers in a fresh one-off session with history tools available on demand. Send it bare as a reply to ask about that message.                                   |
-| `/btw <message>`                       | Owner, members                                            | Asks a side question about this conversation. Send it bare as a reply to ask about that message.                                                                |
-| `/review [note]`                       | Owner, members                                            | Sent as a reply to one of the agent's replies in this chat, finds why it went wrong and proposes a rule fix. See [Review a reply](#review-a-reply-with-review). |
-| `/incognito [on\|off]`                 | Owner, members                                            | Toggles incognito mode, or sets it explicitly with `on` or `off`.                                                                                               |
-| `/incognito <message>`                 | Owner, members                                            | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                                                                     |
-| `/context`                             | Owner, members                                            | Shows session counts, token usage, context and tool definition sizes, and incognito mode.                                                                       |
-| `/stop`                                | Owner, operator with `/stop`, members (own tasks only)    | Stops running tasks and clears queued ones, including turns of this chat's [tickets](tickets.md). As a reply, targets only the matching task.                   |
-| `/jobs`, `/jobs cancel <id>`           | Owner, operator with `/jobs`, members (own jobs only)     | Lists this chat's running and recent background jobs, or cancels one. `/stop` does not stop background jobs.                                                    |
-| `/compact`                             | Owner, operator with `/compact`                           | Requests compaction of this chat's current agent session.                                                                                                       |
-| `/memory [on\|off]`                    | Members can view; owner or operator with `/memory` change | Shows background memory consolidation status for this chat, or turns it on or off.                                                                              |
-| `/tickets [remaining\|waiting\|today]` | Owner                                                     | Shows open tickets, what waits on the owner, and today's ticket changes, limited to tickets visible in this chat. See [Tickets](tickets.md#cross-ticket-views). |
+| Command                                | Who                                                       | What it does                                                                                                                                                               |
+| -------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/help`                                | Owner, members                                            | Lists the commands the sender can run in this chat.                                                                                                                        |
+| `/new`                                 | Owner, members                                            | Resets the agent session and ends incognito mode. Trailing text is ignored.                                                                                                |
+| `/ask <message>`                       | Owner, members                                            | Answers in a fresh one-off session with history tools available on demand. Send it bare as a reply to ask about that message.                                              |
+| `/btw <message>`                       | Owner, members                                            | Asks a side question about this conversation. Send it bare as a reply to ask about that message.                                                                           |
+| `/review [note]`                       | Owner, members                                            | Sent as a reply to one of the agent's replies in this chat, finds why it went wrong and proposes a rule fix. See [Review a reply](#review-a-reply-with-review).            |
+| `/forgot [thread\|session\|all]`       | Owner, operator with `forgot`, members (own messages)     | Deletes this chat's records of a message, a reply chain, the current session or the whole chat, and resets the session. See [Delete records](#delete-records-with-forgot). |
+| `/incognito [on\|off]`                 | Owner, members                                            | Toggles incognito mode, or sets it explicitly with `on` or `off`.                                                                                                          |
+| `/incognito <message>`                 | Owner, members                                            | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                                                                                |
+| `/context`                             | Owner, members                                            | Shows session counts, token usage, context and tool definition sizes, and incognito mode.                                                                                  |
+| `/stop`                                | Owner, operator with `/stop`, members (own tasks only)    | Stops running tasks and clears queued ones, including turns of this chat's [tickets](tickets.md). As a reply, targets only the matching task.                              |
+| `/jobs`, `/jobs cancel <id>`           | Owner, operator with `/jobs`, members (own jobs only)     | Lists this chat's running and recent background jobs, or cancels one. `/stop` does not stop background jobs.                                                               |
+| `/compact`                             | Owner, operator with `/compact`                           | Requests compaction of this chat's current agent session.                                                                                                                  |
+| `/memory [on\|off]`                    | Members can view; owner or operator with `/memory` change | Shows background memory consolidation status for this chat, or turns it on or off.                                                                                         |
+| `/tickets [remaining\|waiting\|today]` | Owner                                                     | Shows open tickets, what waits on the owner, and today's ticket changes, limited to tickets visible in this chat. See [Tickets](tickets.md#cross-ticket-views).            |
 
 ### Agent settings for this chat
 
@@ -169,6 +170,32 @@ With incognito on or off, an explicit reply can bring up to 20 messages and 12,0
 
 `/incognito <message>` outside an incognito window starts a private reply thread. The thread continues through explicit replies and keeps the chat's current session and incognito setting. Each turn in the thread starts fresh with the explicit reply chain, and the thread stays out of ordinary history. Inside an active window, `/incognito <message>` sends the message in that window.
 
+## Delete records with /forgot
+
+`/forgot` deletes records from the gateway's own storage for the current chat only. Messages on the platform itself stay.
+
+| Form                        | Deletes                                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/forgot` as a reply        | The replied-to message.                                                                                                                                 |
+| `/forgot thread` as a reply | The replied-to message and the whole reply chain above it.                                                                                              |
+| `/forgot session`           | Every message since the last session start: the last `/new`, or the last `/incognito`, `/incognito on` or `/incognito off`. Without one, every message. |
+| `/forgot all`               | Every message of this chat.                                                                                                                             |
+
+`session` and `all` cover the messages before the command; the `/forgot` command and the bot's answer stay. They first show a card with the message count and the time range, with **Delete** (**刪除**) and **Cancel** (**取消**) buttons that expire after ten minutes. On a platform without buttons, send `/forgot session confirm` or `/forgot all confirm` instead. The reply and thread forms run directly and report what they deleted.
+
+For each deleted message, the gateway deletes:
+
+- the message row with its raw platform data, earlier edits and trigger decisions;
+- attachment files that `attachment.get` downloaded from it into the chat workspace;
+- the tasks it started, with their tool calls, task records, events, approvals and trace spans; pending approvals of those tasks are withdrawn first;
+- its entries in ticket evidence artifacts. An artifact without remaining entries is deleted with its ticket event.
+
+The chat summary that covers a deleted message, and every stored summary version that does, is cleared. The next turn starts a fresh agent session, as after `/new`, and keeps the chat's incognito setting. After a reply, thread or session deletion, the gateway recomputes the summary from the remaining messages, and the next turn waits for that recomputation before it starts. `/forgot all` drops the summary and its versions entirely. Memory notes stay.
+
+Only the owner and operators with the `forgot` grant can delete other people's messages and use `session` and `all`. Members of an allowlisted chat can use the reply and thread forms for messages they sent; in a thread, the other messages stay. While a task is running or queued in the chat, `/forgot` refuses and asks you to try again when it finishes.
+
+The gateway logs each deletion as `chat.forgot` with the scope, the requester and the deleted row count per table, and records a `chat.forgot` trace span with the same counts. Failures are logged as `chat.forgot_failed` with the full error.
+
 ## Read /status
 
 `/status` uses the workspace locale and time zone and shows today's timestamps without a date. It reads cached provider information and local state.
@@ -231,6 +258,7 @@ Chat items:
 | `/stop`, `/jobs`, `/compact`, `/trigger`, `/memory`, `/model`, `/thinking`, `/fast`, `/parallel` | The command in this chat (or every chat with `--global`).                                                                                   | No                              |
 | `/status`, `/preview`, `/previews`, `/sandbox`, `/cancel`                                        | The command. These reach adapter or gateway functions; the operator's view of previews and chat details stays confined to the conversation. | Yes                             |
 | `approvals`                                                                                      | Pressing approval buttons for plain content writes in the same chat.                                                                        | When granted to `all`           |
+| `forgot`                                                                                         | `/forgot` for any message of the chat, including `/forgot session` and `/forgot all`.                                                       | When granted to `all`           |
 | `memory`                                                                                         | Viewing or editing other people's memory entries and listing the chat's memory files.                                                       | When granted to `all`           |
 | `rules`                                                                                          | Writing chat rules and skills directly with `rules.write`.                                                                                  | When granted to `all`           |
 | `sandbox`                                                                                        | Sandbox network and package approval buttons, `/sandbox network <mode>`, and `/sandbox remove <apt\|pip> <name>`.                           | When granted to `all`           |
@@ -298,7 +326,7 @@ This workspace file grants a system operator updates and setup:
 - The file holds exactly one key, `grants`. Each grant has a target (`user` or `chat`), `items`, and optionally `"system": true` and an `id` (a UUID).
 - User keys are `<adapter-id>:<user-id>`, for example `telegram-main:123456` for user `123456` on adapter `telegram-main`. The adapter part uses the workspace [path encoding](memory-and-context.md#path-encoding); platform IDs never need it. A key in a chat file must name that chat's adapter.
 - A system grant lives only in the workspace file, names one user, and uses system items.
-- In a chat grant, `*` expands to every chat command item plus `approvals`, `memory`, `rules`, `sandbox` and `schedules`. Exclusions such as `-rules` apply only to that grant's wildcard; other matching grants still contribute.
+- In a chat grant, `*` expands to every chat command item plus `approvals`, `forgot`, `memory`, `rules`, `sandbox` and `schedules`. Exclusions such as `-rules` apply only to that grant's wildcard; other matching grants still contribute.
 - The gateway reloads changed files. It logs an invalid file and keeps the last valid grants. A missing file contributes no grants. Symlinked files and directories are rejected.
 - The sandbox mounts the chat's `.config/` directory read-only, so editors can replace a file by rename while the sandbox runs.
 

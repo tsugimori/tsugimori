@@ -28,6 +28,7 @@ export const permissionsFilename = 'permissions.json';
 type OperatorItem =
   | `/${Command['name']}`
   | 'approvals'
+  | 'forgot'
   | 'memory'
   | 'rules'
   | 'sandbox'
@@ -48,6 +49,7 @@ const delegable = (Object.keys(commandScopes) as Command['name'][]).flatMap(
 const items = new Set<OperatorItem>([
   ...delegable,
   'approvals',
+  'forgot',
   'memory',
   'rules',
   'sandbox',
@@ -122,6 +124,7 @@ export function operatorGrantItems(
   const expanded = [...items].filter((item) => allows(values, item));
   const guarded = expanded.filter((item) =>
     item === 'approvals' ||
+    item === 'forgot' ||
     item === 'memory' ||
     item === 'rules' ||
     item === 'sandbox' ||

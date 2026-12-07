@@ -27,6 +27,8 @@ export type Logger = (entry: {
   chatId?: string;
   check?: string;
   code?: number | null;
+  /** Row counts per table, such as the records `/forgot` deleted. */
+  counts?: Record<string, number>;
   durationMs?: number;
   endpoint?: string;
   error?: string;

@@ -21,6 +21,10 @@ import type {
   ChatRoute,
   ChatSummary,
   CommandScopeChat,
+  ForgetCounts,
+  ForgetMessage,
+  ForgetOptions,
+  ForgetQuery,
   GrantQuery,
   HistoryQuery,
   InboundRecord,
@@ -276,6 +280,24 @@ const platformTables = [
 
 const activeTaskStatuses = ['queued', 'running', 'sending'] as const;
 const activeScheduleStatuses = ['active', 'paused'] as const;
+
+/** Stored texts of the commands that start a new agent session. */
+const sessionStartCommands = [
+  '/new',
+  '/incognito',
+  '/incognito on',
+  '/incognito off',
+];
+/** Upper bound on the reply chain hops `/forgot thread` follows. */
+const forgetChainLimit = 1_000;
+
+/** Splits values to stay below SQLite's bound parameter limit. */
+function chunked<T>(values: readonly T[], size = 500) {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size)
+    chunks.push(values.slice(index, index + size));
+  return chunks;
+}
 
 function setupScope({ category, id }: RemovalTarget) {
   return inArray(setupRuns.id, [
@@ -2366,6 +2388,17 @@ export class SqliteStore implements Store {
       .get();
   }
 
+  chatToolCalls(ref: ChatRef, name: string) {
+    ref = this.resolveChat(ref);
+    return this.#db
+      .select({ args: toolCalls.args, result: toolCalls.result })
+      .from(toolCalls)
+      .innerJoin(tasks, eq(tasks.id, toolCalls.taskId))
+      .where(and(chatScope(tasks, ref), eq(toolCalls.name, name)))
+      .orderBy(toolCalls.seq)
+      .all();
+  }
+
   taskToolCalls(taskIds: readonly string[], details: boolean | 'args' = true) {
     if (!taskIds.length) return [];
     const columns = getColumns(toolCalls);
@@ -3420,6 +3453,285 @@ export class SqliteStore implements Store {
       )
       .run();
     if (changed.changes) this.#publishSchedule(run.scheduleId);
+  }
+
+  forgetSelection(ref: ChatRef, query: ForgetQuery): ForgetMessage[] {
+    ref = this.resolveChat(ref);
+    const columns = {
+      direction: messages.direction,
+      messageId: messages.messageId,
+      migratedFromChatId: messages.migratedFromChatId,
+      recordedAt: messages.recordedAt,
+      seq: messages.seq,
+      ticketId: messages.ticketId,
+      userId: messages.userId,
+    };
+    if (query.kind !== 'reply') {
+      const start =
+        query.kind === 'session'
+          ? (this.#db
+              .select({ seq: max(messages.seq) })
+              .from(messages)
+              .where(
+                and(
+                  chatScope(messages, ref),
+                  eq(messages.direction, 'inbound'),
+                  inArray(messages.text, sessionStartCommands),
+                  lt(messages.seq, query.beforeSeq),
+                ),
+              )
+              .get()?.seq ?? 0)
+          : 0;
+      return this.#db
+        .select(columns)
+        .from(messages)
+        .where(
+          and(
+            chatScope(messages, ref),
+            gt(messages.seq, start),
+            lt(messages.seq, query.beforeSeq),
+          ),
+        )
+        .orderBy(messages.seq)
+        .all();
+    }
+    const found = new Map<number, ForgetMessage>();
+    const visited = new Set<string>();
+    let next: string | null = query.messageId;
+    while (
+      next !== null &&
+      !visited.has(next) &&
+      visited.size < forgetChainLimit
+    ) {
+      visited.add(next);
+      const rows = this.#db
+        .select({ ...columns, replyTo: messages.replyTo })
+        .from(messages)
+        .where(
+          and(
+            chatScope(messages, ref),
+            eq(messages.messageId, next),
+            eq(messages.migratedFromChatId, query.migratedFromChatId),
+          ),
+        )
+        .all();
+      next = null;
+      for (const { replyTo, ...row } of rows) {
+        found.set(row.seq, row);
+        if (query.chain) next ??= replyTo;
+      }
+    }
+    return [...found.values()].sort((a, b) => a.seq - b.seq);
+  }
+
+  forgetMessages(
+    ref: ChatRef,
+    seqs: readonly number[],
+    options: ForgetOptions,
+  ): ForgetCounts {
+    ref = this.resolveChat(ref);
+    const counts = this.#db.transaction(
+      (tx) => {
+        const counts: ForgetCounts = {};
+        const add = (table: string, result: { changes: number | bigint }) => {
+          counts[table] = (counts[table] ?? 0) + Number(result.changes);
+        };
+        const rows = chunked(seqs).flatMap((chunk) =>
+          tx
+            .select({
+              direction: messages.direction,
+              messageId: messages.messageId,
+              migratedFromChatId: messages.migratedFromChatId,
+              seq: messages.seq,
+            })
+            .from(messages)
+            .where(and(chatScope(messages, ref), inArray(messages.seq, chunk)))
+            .all(),
+        );
+        if (!rows.length) return counts;
+        // Tasks started by a deleted inbound message.
+        const sources = new Set(
+          rows
+            .filter(({ direction }) => direction === 'inbound')
+            .map(({ messageId, migratedFromChatId }) =>
+              JSON.stringify([messageId, migratedFromChatId]),
+            ),
+        );
+        const taskIds = tx
+          .select({
+            id: tasks.id,
+            sourceChatId: tasks.sourceChatId,
+            sourceMessageId: tasks.sourceMessageId,
+          })
+          .from(tasks)
+          .where(chatScope(tasks, ref))
+          .all()
+          .filter(({ sourceChatId, sourceMessageId }) =>
+            sources.has(JSON.stringify([sourceMessageId, sourceChatId ?? ''])),
+          )
+          .map(({ id }) => id);
+        for (const chunk of chunked(taskIds)) {
+          add(
+            'trace_spans',
+            tx
+              .delete(traceSpans)
+              .where(
+                inArray(
+                  sql`json_extract(${traceSpans.attrs}, '$.taskId')`,
+                  chunk,
+                ),
+              )
+              .run(),
+          );
+          add(
+            'tool_calls',
+            tx.delete(toolCalls).where(inArray(toolCalls.taskId, chunk)).run(),
+          );
+          add(
+            'task_events',
+            tx
+              .delete(taskEvents)
+              .where(inArray(taskEvents.taskId, chunk))
+              .run(),
+          );
+          add(
+            'task_records',
+            tx
+              .delete(taskRecords)
+              .where(inArray(taskRecords.taskId, chunk))
+              .run(),
+          );
+          add(
+            'approvals',
+            tx.delete(approvals).where(inArray(approvals.taskId, chunk)).run(),
+          );
+          tx.update(triggerDecisions)
+            .set({ taskId: null })
+            .where(inArray(triggerDecisions.taskId, chunk))
+            .run();
+          add('tasks', tx.delete(tasks).where(inArray(tasks.id, chunk)).run());
+        }
+        for (const chunk of chunked(rows.map(({ seq }) => seq))) {
+          add(
+            'message_edits',
+            tx
+              .delete(messageEdits)
+              .where(inArray(messageEdits.seq, chunk))
+              .run(),
+          );
+          add(
+            'trigger_decisions',
+            tx
+              .delete(triggerDecisions)
+              .where(inArray(triggerDecisions.messageSeq, chunk))
+              .run(),
+          );
+          add(
+            'messages',
+            tx.delete(messages).where(inArray(messages.seq, chunk)).run(),
+          );
+        }
+        const summaryVersions = and(
+          eq(chatSummaryVersions.adapterId, ref.adapterId),
+          eq(chatSummaryVersions.chatId, ref.chatId),
+        );
+        if (options.dropSummary) {
+          add(
+            'chat_summaries',
+            tx.delete(chatSummaries).where(chatScope(chatSummaries, ref)).run(),
+          );
+          add(
+            'chat_summary_versions',
+            tx.delete(chatSummaryVersions).where(summaryVersions).run(),
+          );
+        } else {
+          // Every version through a deleted message repeats its content.
+          const first = Math.min(...rows.map(({ seq }) => seq));
+          const covered = (this.getSummary(ref)?.throughSeq ?? 0) >= first;
+          repairSummary(tx, ref, first);
+          if (covered) counts.chat_summaries = 1;
+          add(
+            'chat_summary_versions',
+            tx
+              .delete(chatSummaryVersions)
+              .where(
+                and(
+                  summaryVersions,
+                  gte(chatSummaryVersions.throughSeq, first),
+                ),
+              )
+              .run(),
+          );
+        }
+        const ids = new Set(options.evidenceIds);
+        if (ids.size)
+          for (const artifact of tx
+            .select()
+            .from(ticketArtifacts)
+            .where(eq(ticketArtifacts.kind, 'evidence'))
+            .all()) {
+            const next = options.evidence(artifact);
+            if (next === undefined) continue;
+            const key = and(
+              eq(ticketArtifacts.ticketId, artifact.ticketId),
+              eq(ticketArtifacts.kind, artifact.kind),
+              eq(ticketArtifacts.version, artifact.version),
+            );
+            if (next) {
+              tx.update(ticketArtifacts).set(next).where(key).run();
+              counts.ticket_evidence = (counts.ticket_evidence ?? 0) + 1;
+            } else
+              add(
+                'ticket_artifacts',
+                tx.delete(ticketArtifacts).where(key).run(),
+              );
+            // The artifact event repeats the title and lists the entries.
+            for (const event of tx
+              .select()
+              .from(ticketEvents)
+              .where(
+                and(
+                  eq(ticketEvents.ticketId, artifact.ticketId),
+                  eq(ticketEvents.kind, 'artifact'),
+                ),
+              )
+              .all()) {
+              const data = event.data;
+              if (
+                data?.kind !== 'evidence' ||
+                data.version !== artifact.version
+              )
+                continue;
+              const where = eq(ticketEvents.seq, event.seq);
+              if (!next) {
+                add(
+                  'ticket_events',
+                  tx.delete(ticketEvents).where(where).run(),
+                );
+                continue;
+              }
+              tx.update(ticketEvents)
+                .set({
+                  data: {
+                    ...data,
+                    title: next.title,
+                    ...(Array.isArray(data.messages) && {
+                      messages: data.messages.filter(
+                        (id: unknown) => typeof id !== 'string' || !ids.has(id),
+                      ),
+                    }),
+                  },
+                })
+                .where(where)
+                .run();
+            }
+          }
+        return counts;
+      },
+      { behavior: 'immediate' },
+    );
+    if (counts.messages) this.#publish({ kind: 'chat', ...ref });
+    return counts;
   }
 
   interruptScheduleRuns(now: number) {

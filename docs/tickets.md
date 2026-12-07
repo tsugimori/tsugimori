@@ -87,7 +87,7 @@ A forwarded message and an instruction from the same sender each start a turn as
 
 The agent treats forwarded messages as evidence; in a ticket turn it stores forwards that belong to the ticket with `ticket.attach_evidence`. In an ordinary turn the agent looks for an existing ticket with the same error. If it finds one, it attaches the evidence with `ticket.attach_evidence`; if that ticket is `done`, it opens a regression ticket with a `regression_of` relation. Otherwise it opens a new `ops` ticket with the evidence and replies "開了 #9（ops），在查".
 
-Evidence is stored as an `evidence` artifact with each message's origin chat, original sender, and time. For Telegram forwards, the original sender, chat, and time come from `forward_origin`. Evidence from other chats, such as test group results, approval cards in a DM, or pasted logs, can be attached at any time with `ticket.attach_evidence`; messages from another chat use their `<adapter>/<chat>/<message>` ID and need the owner. A member's turn can attach only the member's own messages, and a regression ticket needs the owner.
+Evidence is stored as an `evidence` artifact with each message's origin chat, original sender, and time. [`/forgot`](chat-commands.md#delete-records-with-forgot) removes a deleted message's entries from every evidence artifact. For Telegram forwards, the original sender, chat, and time come from `forward_origin`. Evidence from other chats, such as test group results, approval cards in a DM, or pasted logs, can be attached at any time with `ticket.attach_evidence`; messages from another chat use their `<adapter>/<chat>/<message>` ID and need the owner. A member's turn can attach only the member's own messages, and a regression ticket needs the owner.
 
 ## Privacy
 

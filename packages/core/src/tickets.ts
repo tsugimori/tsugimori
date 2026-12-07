@@ -2260,6 +2260,41 @@ export class Tickets {
   }
 }
 
+const evidenceHeader = /^### (\S+)\n- Chat: /gmu;
+
+/**
+ * Rewrites an evidence artifact, as written by `ticket.attach_evidence`,
+ * without the entries of the given mirror IDs. Returns `undefined` when it has
+ * none of them and `null` when no entry remains.
+ */
+export function evidenceWithout(
+  ids: ReadonlySet<string>,
+  { body, title }: { body: string | null; title: string },
+) {
+  if (!body) return;
+  const starts = [...body.matchAll(evidenceHeader)];
+  const entries = starts.map((match, index) => ({
+    id: match[1]!,
+    // Entries are joined by a blank line.
+    text: body.slice(
+      match.index,
+      index + 1 < starts.length ? starts[index + 1]!.index - 2 : undefined,
+    ),
+  }));
+  const kept = entries.filter(({ id }) => !ids.has(id));
+  if (kept.length === entries.length) return;
+  if (!kept.length) return null;
+  const first = kept[0]!.text;
+  const text = first.slice(first.indexOf('\n\n') + 2);
+  return {
+    body: kept.map((entry) => entry.text).join('\n\n'),
+    title:
+      kept[0] === entries[0]
+        ? title
+        : clip(text.split('\n')[0] || 'Evidence', 120),
+  };
+}
+
 function trustedBlock(content: string): ContextBlock {
   return { scope: 'turn', source: 'system', trust: 'trusted', content };
 }

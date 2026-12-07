@@ -553,6 +553,22 @@ export class Tasks {
     );
   }
 
+  /** Whether the chat has running or queued work. */
+  chatBusy(chat: ChatRef) {
+    return this.#chats.has(chatKey(this.#deps.store.resolveChat(chat)));
+  }
+
+  /** The agent and model the chat's next summary update uses, as after a turn. */
+  summaryRoute(chat: ChatRef) {
+    const route = this.route(this.#deps.store.resolveChat(chat));
+    return route.selected
+      ? {
+          agentId: route.selected.agent.id,
+          model: route.model.value ?? 'default',
+        }
+      : undefined;
+  }
+
   resetSession(chat: ChatRef, incognitoId: number | null) {
     chat = this.#deps.store.resolveChat(chat);
     const key = chatKey(chat);

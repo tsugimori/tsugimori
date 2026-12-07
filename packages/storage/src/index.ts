@@ -558,6 +558,49 @@ export interface RemovalRows {
   workspaceSettings: ChatRef[];
 }
 
+/** Which stored messages of one conversation `/forgot` selects. */
+export type ForgetQuery =
+  | {
+      /** Also follow the reply chain above the target. */
+      chain: boolean;
+      kind: 'reply';
+      messageId: string;
+      migratedFromChatId: string;
+    }
+  /** Messages after the latest session start and before `beforeSeq`. */
+  | { beforeSeq: number; kind: 'session' }
+  /** Every message before `beforeSeq`. */
+  | { beforeSeq: number; kind: 'all' };
+
+export type ForgetMessage = Pick<
+  MessageRecord,
+  | 'direction'
+  | 'messageId'
+  | 'migratedFromChatId'
+  | 'recordedAt'
+  | 'seq'
+  | 'ticketId'
+  | 'userId'
+>;
+
+export interface ForgetOptions {
+  /** Drop the summary and every summary version instead of repairing them. */
+  dropSummary: boolean;
+  /**
+   * Rewrites one ticket evidence artifact without the entries whose IDs are
+   * listed. Returns `null` to delete the artifact version, or `undefined` when
+   * it holds none of them.
+   */
+  evidence(
+    artifact: Pick<TicketArtifact, 'body' | 'title'>,
+  ): Pick<TicketArtifact, 'body' | 'title'> | null | undefined;
+  /** Evidence entry IDs to search for. */
+  evidenceIds: readonly string[];
+}
+
+/** Deleted row counts per table. */
+export type ForgetCounts = Record<string, number>;
+
 export interface StoredPreview extends ChatRef {
   closedAt: number | null;
   closedReason: PreviewCloseReason | null;
@@ -691,16 +734,21 @@ export interface Store {
     sourceMessageId?: string,
     sourceChatId?: string,
   ): string[];
-  /**
-   * Tickets with messages in this conversation, most recent message first.
-   * `openedIn` keeps only chat-visible tickets opened in that conversation.
-   */
   chatTickets(
     ref: ChatRef,
     statuses: readonly TicketStatus[],
     limit: number,
     openedIn?: ChatRef,
   ): TicketRecord[];
+  /**
+   * Tickets with messages in this conversation, most recent message first.
+   * `openedIn` keeps only chat-visible tickets opened in that conversation.
+   */
+  /** Arguments and results of one tool's recorded calls in a conversation's tasks. */
+  chatToolCalls(
+    ref: ChatRef,
+    name: string,
+  ): Pick<ToolCallRecord, 'args' | 'result'>[];
   claimPairing(principal: PrincipalRef, digest: string, now: number): boolean;
   claimScheduleRun(
     schedule: ScheduleRecord,
@@ -823,6 +871,20 @@ export interface Store {
     result: Pick<JobRecord, 'endedAt' | 'exitCode' | 'output' | 'status'>,
   ): JobRecord | undefined;
   finishScheduleRun(run: ScheduleRun): void;
+  /**
+   * Deletes stored messages of one conversation with their raw data, edits
+   * and trigger decisions, the tasks they started with those tasks' tool
+   * calls, records, events, approvals and trace spans, and their ticket
+   * evidence entries. The summary that covers them is repaired, or dropped
+   * with `dropSummary`. Runs in one transaction.
+   */
+  forgetMessages(
+    ref: ChatRef,
+    seqs: readonly number[],
+    options: ForgetOptions,
+  ): ForgetCounts;
+  /** Stored messages `/forgot` selects, oldest first. */
+  forgetSelection(ref: ChatRef, query: ForgetQuery): ForgetMessage[];
   getApproval(id: string): ApprovalRecord | undefined;
   getChat(ref: ChatRef): ChatRecord | undefined;
   /** Resolve a username only when chat history associates it with one user. */
