@@ -1066,6 +1066,33 @@ test('job.start warns that a pr job stops at the push when the forge CLI is not 
   assert.equal(noCli!.warning, undefined);
 });
 
+test('a runner hello without loggedInTools counts its tools as not logged in', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  const token = await f.register();
+  // A runner that has not updated yet sends no loggedInTools.
+  const old: Partial<RunnerCapabilities> = { ...capabilities, tools: ['gh'] };
+  delete old.loggedInTools;
+  await f.connect(token, { capabilities: old as RunnerCapabilities });
+  assert.deepEqual(f.hub.capabilities('box')?.loggedInTools, []);
+  assert.deepEqual(
+    (f.store.getRunner('box')?.capabilities as RunnerCapabilities | null)
+      ?.loggedInTools,
+    [],
+  );
+  // A pr job starts and its result carries the warning instead of an error.
+  const result = (await call('job.start', {
+    jobs: [{ label: 'x', prompt: 'y', repo: 'git@github.com:o/r.git' }],
+  })) as { jobs: (Started & { warning?: string })[] };
+  const [started] = result.jobs;
+  assert.equal(started!.error, undefined);
+  assert.equal(started!.status, 'queued');
+  assert.equal(
+    started!.warning,
+    systemMessages('en').jobs.prNotLoggedIn('gh', 'box'),
+  );
+});
+
 test('the delivery mode falls back from the request to the project to pr', () => {
   assert.equal(resolveDelivery({}), 'pr');
   assert.equal(resolveDelivery({ project: { delivery: 'branch' } }), 'branch');

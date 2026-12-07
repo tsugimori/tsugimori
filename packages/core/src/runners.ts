@@ -777,15 +777,23 @@ export class RunnerHub {
     }
     const firstConnect = runner.lastConnectedAt === null;
     const now = this.#now();
+    // A runner that has not updated yet reports no tool logins: its tools
+    // count as not logged in until it updates.
+    const capabilities: RunnerCapabilities = {
+      ...hello.capabilities,
+      loggedInTools: Array.isArray(hello.capabilities.loggedInTools)
+        ? hello.capabilities.loggedInTools
+        : [],
+    };
     store.saveRunner({
       ...runner,
       sha: hello.sha,
       protocol: hello.protocol,
-      capabilities: hello.capabilities as unknown as Record<string, unknown>,
+      capabilities: capabilities as unknown as Record<string, unknown>,
       lastConnectedAt: now,
       lastSeenAt: now,
     });
-    connection.capabilities = hello.capabilities;
+    connection.capabilities = capabilities;
     const offline = this.#offline.get(runner.id);
     if (offline) {
       clearTimeout(offline.grace);
@@ -875,7 +883,7 @@ export class RunnerHub {
     if (firstConnect)
       this.#deps.notices.connected(
         store.getRunner(runner.id) ?? runner,
-        hello.capabilities,
+        capabilities,
       );
     // A new connection may be a new runner process without the old login.
     this.#loginRequested.delete(runner.id);
