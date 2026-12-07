@@ -41,7 +41,7 @@ function deliverySteps({
     case 'pr':
       return `- Delivery mode \`pr\`: ${pushBranch}, then ${requestStep(repo, base, branch)}. Use the report's summary as its title and description. If one is already open for \`${branch}\`, pushing updates it; report its URL. Do not push \`${base}\`.`;
     case 'direct':
-      return `- Delivery mode \`direct\`: when the checks pass on \`${branch}\`, push it to the base branch with \`git push origin HEAD:refs/heads/${base}\` (never force). When the push is rejected because \`${base}\` moved, fetch, rebase onto the new \`origin/${base}\`, rerun the checks and push again; repeat until it succeeds. When a conflict cannot be resolved without a decision, do not push \`${base}\`: report the conflicting files and both sides.`;
+      return `- Delivery mode \`direct\`: when the checks pass on \`${branch}\`, push it to the base branch with \`git push origin HEAD:refs/heads/${base}\` (never force). Keep \`${branch}\` local: do not push it to the remote. When the push is rejected because \`${base}\` moved, fetch, rebase onto the new \`origin/${base}\`, rerun the checks and push again; repeat until it succeeds. When a conflict cannot be resolved without a decision, do not push \`${base}\`: report the conflicting files and both sides.`;
   }
 }
 
