@@ -1646,6 +1646,24 @@ export class SqliteStore implements Store {
     );
   }
 
+  senderMessages(ref: ChatRef, userId: string, limit: number) {
+    return this.#db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          chatScope(messages, this.resolveChat(ref)),
+          eq(messages.direction, 'inbound'),
+          eq(messages.userId, userId),
+          eq(messages.deleted, false),
+        ),
+      )
+      .orderBy(desc(messages.seq))
+      .limit(limit)
+      .all()
+      .map((row) => readMessage(row));
+  }
+
   getChatUserIdByUsername(ref: ChatRef, username: string) {
     const matches = this.#db
       .selectDistinct({ userId: messages.userId })

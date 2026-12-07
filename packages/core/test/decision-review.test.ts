@@ -35,6 +35,7 @@ test('the decision review prompt keeps the ticket record apart as data', () => {
         questions: [],
       },
       decisionLog: { decisions: [], questions: [] },
+      ownerMessages: { messages: [], olderOmitted: false },
       requirements: null,
       ticket: { id: 3, kind: 'dev', status: 'discussing', title: 'T' },
     },

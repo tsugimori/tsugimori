@@ -3428,6 +3428,10 @@ function reviewed(request: AgentRequest) {
       decisions: { source?: { text: string }; text: string }[];
       questions: { answeredBy?: { text: string }; id: string }[];
     };
+    ownerMessages: {
+      messages: { at?: string; id: string; text: string; truncated?: true }[];
+      olderOmitted: boolean;
+    };
     requirements: { body: string; version: number } | null;
     ticket: { id: number };
   };
@@ -3577,6 +3581,101 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   });
   await f.settled();
   assert.equal(f.reviews.length, 3);
+});
+
+test('the decision review reads the owner’s messages of the ticket, not members’ or the agent’s, within a cap', async (t) => {
+  const f = await ticketsFixture(t);
+  f.store.setAllowlisted(groupChat, true);
+  const owner = (overrides: Partial<InboundMessage> = {}) =>
+    group({ userId: 'owner', mentionsBot: false, ...overrides });
+  const requirement =
+    'Three development items: login, logout, profile. Decided, open tickets and dispatch.';
+  await f.platform.emit(inbound('o1', requirement, owner()));
+  await f.platform.emit(
+    inbound('x1', 'Also add dark mode.', group({ mentionsBot: false })),
+  );
+  await until(t, () => f.store.getMessage(groupChat, 'x1') !== undefined);
+  await f.call(
+    'm1',
+    'ticket.open',
+    { kind: 'dev', title: 'Items', fromMessage: 'o1' },
+    owner({ mentionsBot: true }),
+  );
+  await f.settled();
+  const agentReply = f.sent('m1').at(-1)!;
+  await f.call(
+    'm2',
+    'ticket.attach_messages',
+    { ticket: 1, messageIds: ['x1', agentReply.messageId] },
+    owner({ mentionsBot: true }),
+  );
+  await f.settled();
+  await f.call(
+    'm3',
+    'ticket.artifact',
+    {
+      ticket: 1,
+      kind: 'requirements',
+      title: 'Items v1',
+      body: 'Three development items: login, logout, profile.',
+    },
+    owner({ mentionsBot: true }),
+  );
+  await until(t, () => reviewSpans(f).length === 1);
+  const first = f.reviews[0]!;
+  assert.match(
+    first.context[0]!.content,
+    /A point the owner states there is decided, and an action that restates it is not an extra/u,
+  );
+  // The member's message and the agent's reply are in the ticket, but only
+  // the owner's message reaches the reviewer.
+  assert.ok(f.store.getMessage(work(1), ref2('x1')));
+  assert.ok(f.store.getMessage(work(1), ref2(agentReply.messageId)));
+  const { ownerMessages } = reviewed(first);
+  assert.deepEqual(
+    ownerMessages.messages.map(({ id, text }) => ({ id, text })),
+    [{ id: ref2('o1'), text: requirement }],
+  );
+  assert.equal(ownerMessages.olderOmitted, false);
+
+  // Newest first within the total: older messages are left out and marked.
+  const long = Array.from(
+    { length: 7 },
+    (_, i) => `L${i} ${'x'.repeat(3_000)}`,
+  );
+  for (const [i, text] of long.entries())
+    await f.platform.emit(inbound(`l${i}`, text, owner()));
+  await until(t, () => f.store.getMessage(groupChat, 'l6') !== undefined);
+  await f.call(
+    'm4',
+    'ticket.attach_messages',
+    { ticket: 1, messageIds: long.map((_, i) => `l${i}`) },
+    owner({ mentionsBot: true }),
+  );
+  await f.settled();
+  await f.call(
+    'm5',
+    'ticket.artifact',
+    { ticket: 1, kind: 'requirements', title: 'Items v2', body: 'More.' },
+    owner({ mentionsBot: true }),
+  );
+  await until(t, () => reviewSpans(f).length === 2);
+  const capped = reviewed(f.reviews[1]!).ownerMessages;
+  // Each message is clipped to 2,000 characters and the total to 12,000: the
+  // six newest stay, oldest first, and the older ones are marked left out.
+  assert.deepEqual(
+    capped.messages.map(({ id, text, truncated }) => ({
+      id,
+      length: text.length,
+      truncated,
+    })),
+    [1, 2, 3, 4, 5, 6].map((i) => ({
+      id: ref2(`l${i}`),
+      length: 2_000,
+      truncated: true,
+    })),
+  );
+  assert.equal(capped.olderOmitted, true);
 });
 
 test('a failed decision review is logged in full and said briefly in the ticket chat; the action goes ahead', async (t) => {

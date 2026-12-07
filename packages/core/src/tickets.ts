@@ -252,6 +252,12 @@ function errorText(error: unknown) {
 
 /** How much of each decision log message a decision review reads. */
 const reviewMessageChars = 4_000;
+/** How much of each of the owner's ticket messages a decision review reads. */
+const reviewOwnerMessageChars = 2_000;
+/** How much of the owner's ticket messages a decision review reads in total. */
+const reviewOwnerChars = 12_000;
+/** How many of the owner's newest ticket messages a decision review looks at. */
+const reviewOwnerMessages = 200;
 
 /** Batch tools take one item at the top level, or several in `items`. */
 function batchItems<T>(args: unknown): T[] {
@@ -1089,9 +1095,70 @@ export class Tickets {
   }
 
   /**
+   * The owner's messages of a ticket as a decision review reads them. The
+   * work chat holds the messages that joined the ticket (its origin message,
+   * attached and routed ones, and those sent in the work chat); the origin
+   * message is read from its own chat when it stayed in another ticket.
+   * Oldest first, each clipped to its cap, the newest kept within the total.
+   */
+  #ownerMessages(ticket: TicketRecord): DecisionReviewInput['ownerMessages'] {
+    const { auth, store } = this.#deps;
+    const found = store.senderMessages(
+      workChat(ticket.id),
+      workOwnerId,
+      reviewOwnerMessages,
+    );
+    let olderOmitted = found.length === reviewOwnerMessages;
+    if (
+      ticket.originAdapterId &&
+      ticket.originChatId &&
+      ticket.originMessageId
+    ) {
+      const origin = store.getMessage(
+        store.resolveChat({
+          adapterId: ticket.originAdapterId,
+          chatId: ticket.originChatId,
+        }),
+        ticket.originMessageId,
+      );
+      if (
+        origin &&
+        !origin.deleted &&
+        origin.direction === 'inbound' &&
+        origin.userId !== null &&
+        auth.isOwner({ adapterId: origin.adapterId, userId: origin.userId }) &&
+        !found.some(({ messageId }) => messageId === mirrorId(origin))
+      )
+        found.push({ ...origin, messageId: mirrorId(origin) });
+    }
+    const time = (message: MessageRecord) =>
+      message.metadata?.at ?? message.recordedAt ?? 0;
+    found.sort((a, b) => time(b) - time(a));
+    const kept = [];
+    let total = 0;
+    for (const message of found) {
+      const text = clip(message.text, reviewOwnerMessageChars);
+      if (total + text.length > reviewOwnerChars) {
+        olderOmitted = true;
+        break;
+      }
+      total += text.length;
+      const at = time(message);
+      kept.push({
+        id: message.messageId,
+        ...(at > 0 && { at: new Date(at).toISOString() }),
+        text,
+        ...(text !== message.text && { truncated: true as const }),
+      });
+    }
+    return { messages: kept.reverse(), olderOmitted };
+  }
+
+  /**
    * What a decision review reads besides the action: the ticket, its
-   * questions, answers and decisions with the messages they came from, and the
-   * current requirements document. Taken before the action is applied.
+   * questions, answers and decisions with the messages they came from, the
+   * owner's messages of the ticket, and the current requirements document.
+   * Taken before the action is applied.
    */
   #reviewInput(
     ticket: TicketRecord,
@@ -1141,6 +1208,7 @@ export class Tickets {
             };
           }),
       },
+      ownerMessages: this.#ownerMessages(ticket),
       requirements: requirements
         ? {
             version: requirements.version,

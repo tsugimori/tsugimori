@@ -1271,6 +1271,8 @@ export interface Store {
     query: string,
     limit: number,
   ): { description: string; emoji?: string; fileId: string }[];
+  /** A sender's live inbound messages in a chat, newest first. */
+  senderMessages(ref: ChatRef, userId: string, limit: number): MessageRecord[];
   sessionHistory(scope: string): SessionHistory;
   setAllowlisted(ref: ChatRef, allowlisted: boolean): void;
   setAutoUpdate(enabled: boolean): void;

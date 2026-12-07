@@ -117,9 +117,10 @@ A separate reviewer checks three ticket actions automatically: `ticket.decide`, 
 
 - the proposed action and its content: the decision text, its question answers and whether it is autonomous; the new requirements title and body; or the job label and provider;
 - the ticket's decision log: its questions with proposals, statuses and answers, and its decisions, each with the text of the message it came from;
+- the owner's own messages of the ticket: the message it was opened from and the messages attached or routed to it or sent in its work chat, but not members' or the agent's messages. They are listed oldest first; each is clipped to 2,000 characters, and when they exceed 12,000 characters in total the newest are kept and the record says older ones were left out;
 - the current requirements document, as it was before the action.
 
-It reports four kinds of problems, each with a concrete proposed fix: extras nobody discussed, earlier decisions or promises dropped, conflicts with earlier decisions, and points that were never decided. The reviewer edits nothing.
+It reports four kinds of problems, each with a concrete proposed fix: extras nobody discussed, earlier decisions or promises dropped, conflicts with earlier decisions, and points that were never decided. What the owner wrote in the ticket's messages counts as discussed and decided: an action that restates it is not an extra, and only what goes beyond or against those messages and the decision log is reported. The reviewer edits nothing.
 
 The review does not block: the action goes ahead at once, and the review runs next to it. When it finds problems, a short report is posted at once to the ticket's chat (the [home chat](#home-chat), else the origin chat): a one-line header with the number of points found for the action and that the owner can reply to disagree, then one numbered line per finding with its type and problem only. The findings with their proposed fixes are recorded as a `review` event and listed in the ticket header of the owner's next turn on the ticket (`decisionReviews`), so the agent sees the findings and fixes. The owner answers in chat when they disagree. Without findings nothing is posted.
 
