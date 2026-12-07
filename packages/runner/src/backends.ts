@@ -276,9 +276,13 @@ class ContainerBackend implements Backend {
         '-v',
         `${data}:${containerPaths.data}:ro`,
       );
-      // Credential homes, ingress secrets, backups and the control socket stay hidden.
+      // Credential homes, ingress secrets, backups and the control socket stay
+      // hidden. Podman copies a directory's content into a tmpfs mounted over
+      // it unless told not to, which would expose what the tmpfs hides.
+      const options =
+        this.kind === 'podman' ? 'ro,size=4k,notmpcopyup' : 'ro,size=4k';
       for (const dir of maskedDataDirs)
-        args.push('--tmpfs', `${containerPaths.data}/${dir}:ro,size=4k`);
+        args.push('--tmpfs', `${containerPaths.data}/${dir}:${options}`);
       if (config.local.journal)
         args.push('-v', `${config.local.journal}:${containerPaths.journal}:ro`);
     }
