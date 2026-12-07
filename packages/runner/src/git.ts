@@ -1,5 +1,6 @@
 import type { RunnerJobResultMessage } from '@tsugimori/core/runner-protocol';
 
+import { randomInt } from 'node:crypto';
 import {
   access,
   appendFile,
@@ -46,8 +47,14 @@ export async function seedKnownHosts(paths: RunnerPaths) {
   );
 }
 
-/** Creates the work key with `ssh-keygen` unless it exists; returns the public key. */
-export async function ensureWorkKey(paths: RunnerPaths, runnerId: string) {
+const keyIdAlphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+
+/**
+ * Creates the work key with `ssh-keygen` unless it exists; returns the public
+ * key. A new key's comment is `tsugimori-runner-<random id>` (8 base32
+ * characters), so keys from different runners can be told apart.
+ */
+export async function ensureWorkKey(paths: RunnerPaths) {
   await mkdir(paths.ssh, { recursive: true, mode: 0o700 });
   try {
     await access(paths.key);
@@ -59,7 +66,7 @@ export async function ensureWorkKey(paths: RunnerPaths, runnerId: string) {
       '-N',
       '',
       '-C',
-      `tsugimori-runner-${runnerId}`,
+      `tsugimori-runner-${Array.from({ length: 8 }, () => keyIdAlphabet[randomInt(keyIdAlphabet.length)]).join('')}`,
       '-f',
       paths.key,
     ]);

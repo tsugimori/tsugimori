@@ -470,7 +470,7 @@ async function pair(
     print(text().paired(paired.runnerId));
     // 3. SSH key.
     await seedKnownHosts(paths);
-    const publicKey = await ensureWorkKey(paths, paired.runnerId);
+    const publicKey = await ensureWorkKey(paths);
     print(text().sshKey(publicKey));
     // 4. Git identity.
     const defaults = {

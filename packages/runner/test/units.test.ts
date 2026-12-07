@@ -3,6 +3,7 @@ import {
   parseRunnerTools,
 } from '@tsugimori/core/runner-protocol';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   appendFile,
@@ -24,6 +25,7 @@ import {
   runnerPaths,
 } from '../src/config.ts';
 import {
+  ensureWorkKey,
   gitEnv,
   githubKnownHosts,
   mirrorPath,
@@ -568,3 +570,18 @@ test('known hosts keep GitHub pinned and record other hosts on first use', async
   assert.ok(ssh.includes(`UserKnownHostsFile='${paths.knownHosts}'`));
   assert.ok(paths.knownHosts.startsWith(paths.hosts + '/'));
 });
+
+test(
+  'a new work key is named with a random id and kept afterwards',
+  { skip: spawnSync('ssh-keygen', ['-?']).error ? 'no ssh-keygen' : false },
+  async () => {
+    const paths = runnerPaths(await mkdtemp(join(tmpdir(), 'tsugimori-key-')));
+    const publicKey = await ensureWorkKey(paths);
+    const [type, , comment] = publicKey.split(' ');
+    assert.equal(type, 'ssh-ed25519');
+    assert.match(comment ?? '', /^tsugimori-runner-[a-z2-7]{8}$/u);
+    assert.equal(await ensureWorkKey(paths), publicKey);
+    const other = runnerPaths(await mkdtemp(join(tmpdir(), 'tsugimori-key-')));
+    assert.notEqual((await ensureWorkKey(other)).split(' ')[2], comment);
+  },
+);
