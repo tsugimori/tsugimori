@@ -137,6 +137,15 @@ test('a runner job wakes once per question and once at the end, each with its ow
     end.text,
     /\nJOB_OUTPUT_([0-9a-f]+)\nChanged things\na\.ts \+3 −1\nTests:\nall green\nJOB_OUTPUT_\1$/u,
   );
+  // The agent is told to keep the report short and where the detail stays.
+  assert.match(
+    end.text,
+    /Report it briefly: lead with the outcome and what the owner has to do or decide, if anything, then give the delivery facts in a few lines: mode, pushed branch, commit and the pull\/merge request link/u,
+  );
+  assert.match(
+    end.text,
+    /Leave out file-by-file detail, restated requirements and plans unless the owner asks; the full report stays in the job \(job\.get\) and the diff in job\.diff\./u,
+  );
   const states = f.store
     .jobEvents(job.id, { kinds: ['state'] })
     .map(({ data }) => data?.to);
@@ -175,9 +184,34 @@ test('a refused push wakes the agent with the full error for the owner', async (
   assert.match(text, /\nDelivery direct: nothing pushed\n/u);
   assert.match(
     text,
-    /Delivery failed or is incomplete: tell the owner the full delivery error below\. The owner decides whether to add the missing permission or to deliver in another mode/u,
+    /Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode \(job\.start continue with delivery\)\. Leave out file-by-file detail/u,
   );
   assert.ok(text.includes(`Delivery error:\n${error}\nJOB_OUTPUT_`));
+});
+
+test('a query wake asks for a short answer without a diff', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'running');
+  await f.jobs.transition(job.id, 'done', {
+    patch: {
+      branch: null,
+      result: {
+        summary: 'It failed because the disk was full.',
+        commits: [],
+        diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+        testTail: '',
+        pushed: false,
+        delivery: null,
+      },
+    },
+  });
+  const text = f.woken.at(-1)!.text;
+  assert.match(
+    text,
+    /\nThe lead on the runner answered this query\. Report the answer briefly: lead with the answer and what the owner has to do or decide, if anything\. Leave out file-by-file detail, restated requirements and plans unless the owner asks; the full report stays in the job \(job\.get\)\.\n/u,
+  );
+  assert.doesNotMatch(text, /job\.diff/u);
 });
 
 test('a pushed branch whose pull request failed is not called a pull request', async (t) => {

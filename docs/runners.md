@@ -68,7 +68,10 @@ offline. The key's comment is `tsugimori-runner-<random id>`, so keys from diffe
    marked answered with the reply.
 5. The lead delivers the work itself, reports it with its `delivery` tool and ends. The runner checks the reported
    commit against the remote, and the gateway agent is woken with the result: the mode, the pushed branch and commit,
-   the pull or merge request URL, and the full error of a push or request that failed. `job.diff` reads the job
+   the pull or merge request URL, and the full error of a push or request that failed. The wake tells it to keep its
+   report to the owner short: lead with the outcome (or a query's answer) and what the owner has to do or decide,
+   give the delivery facts in a few lines, and leave out file-by-file detail, restated requirements and plans unless
+   the owner asks, because the full report stays in the job (`job.get`). `job.diff` reads the job
    branch's diff. Further work on the same requirement continues the same lead with `job.start` `continue: <jobId>`
    on the same runner, branch, session and delivery mode.
 

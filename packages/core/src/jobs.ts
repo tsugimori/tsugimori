@@ -167,6 +167,11 @@ function runnerJobTitle(job: JobRecord) {
   return `${label} (job ${shortJobId(job.id)}, runner ${job.runnerId ?? 'none'}${job.ticketId === null ? '' : `, ticket #${job.ticketId}`})`;
 }
 
+/** What a runner job's report to the owner leaves out, and where it stays. */
+function shortReport(diff: boolean) {
+  return `Leave out file-by-file detail, restated requirements and plans unless the owner asks; the full report stays in the job (job.get)${diff ? ' and the diff in job.diff' : ''}.`;
+}
+
 /**
  * The system-generated wake-up prompt. Everything the job produced is fenced
  * and marked as data: runner output is unreviewed input.
@@ -245,12 +250,12 @@ export function jobWakeText(
   if (result && (job.status === 'done' || late))
     lines.push(
       job.branch === null
-        ? 'The lead on the runner answered this query. Report the answer.'
-        : 'The lead on the runner reviewed and checked this work and delivered it as listed above. Report the result with the delivery mode, pushed branch, commit and the pull/merge request link, or, when none was opened, say so and give the page where the owner can open one; job.diff shows the diff. Further work on this requirement continues the same lead with job.start continue.',
+        ? `The lead on the runner answered this query. Report the answer briefly: lead with the answer and what the owner has to do or decide, if anything. ${shortReport(false)}`
+        : `The lead on the runner reviewed and checked this work and delivered it as listed above. Report it briefly: lead with the outcome and what the owner has to do or decide, if anything, then give the delivery facts in a few lines: mode, pushed branch, commit and the pull/merge request link, or, when none was opened, say so and give the page where the owner can open one. ${shortReport(true)} Further work on this requirement continues the same lead with job.start continue.`,
     );
   if (result?.delivery?.error)
     lines.push(
-      'Delivery failed or is incomplete: tell the owner the full delivery error below. The owner decides whether to add the missing permission or to deliver in another mode (job.start continue with delivery).',
+      `Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode (job.start continue with delivery). ${shortReport(true)}`,
     );
   const body = result
     ? [
