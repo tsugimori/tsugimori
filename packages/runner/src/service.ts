@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -47,6 +48,16 @@ export function unitPath() {
     'user',
     runnerServiceName,
   );
+}
+
+/**
+ * Points `systemctl --user` and rootless podman at the user's runtime
+ * directory when the caller has none, as under the gateway's system service.
+ */
+export function useUserRuntimeDir() {
+  if (process.env.XDG_RUNTIME_DIR || !process.getuid) return;
+  const dir = `/run/user/${process.getuid()}`;
+  if (existsSync(dir)) process.env.XDG_RUNTIME_DIR = dir;
 }
 
 /** Whether `systemctl --user` reaches a user manager. */

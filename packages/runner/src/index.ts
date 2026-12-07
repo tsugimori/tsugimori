@@ -43,6 +43,7 @@ import {
   hasUserSystemd,
   installService,
   runnerUnit,
+  useUserRuntimeDir,
   writeProxyEnv,
 } from './service.ts';
 import { installedApp, RunnerUpdater, stablePath } from './update.ts';
@@ -227,6 +228,7 @@ export async function runnerMain(
 ) {
   const locale: RunnerLocale = localeFromEnv();
   const text = () => runnerMessages(locale);
+  useUserRuntimeDir();
   let parsed;
   try {
     parsed = parseArgs({
