@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   appendFile,
+  chmod,
+  mkdir,
   mkdtemp,
   readFile,
   stat,
@@ -20,7 +22,12 @@ import { test } from 'node:test';
 
 import type { GitRemote } from '../src/git.ts';
 
-import { chooseBackend, imageTag, run } from '../src/backends.ts';
+import {
+  chooseBackend,
+  createBackend,
+  imageTag,
+  run,
+} from '../src/backends.ts';
 import {
   parseRunnerConfig,
   resolveRunnerEnv,
@@ -573,6 +580,51 @@ test('the image installs the chosen tools at pinned, checksum-verified versions'
   assert.notEqual(imageTag([]), imageTag(['gh']));
   assert.notEqual(imageTag(['gh']), imageTag(['gh', 'glab']));
   assert.equal(imageTag(['gh']), imageTag(['gh']));
+});
+
+test('the container runs under an init that reaps orphaned processes', async (t) => {
+  const image = containerfile([]);
+  assert.match(image, /--no-install-recommends[^]* tini /);
+  assert.match(image, /^ENTRYPOINT \["\/usr\/bin\/tini", "--"\]$/m);
+  // A fake podman: images exist, the container does not, `run` is recorded.
+  const root = await mkdtemp(join(tmpdir(), 'tsugimori-engine-'));
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  const log = join(root, 'run.args');
+  await writeFile(
+    join(bin, 'podman'),
+    [
+      '#!/bin/sh',
+      'case "$1" in',
+      '  image) exit 0 ;;',
+      '  inspect) exit 1 ;;',
+      `  run) printf '%s\\n' "$@" > '${log}' ;;`,
+      'esac',
+      '',
+    ].join('\n'),
+  );
+  await chmod(join(bin, 'podman'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path ?? ''}`;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  const config = parseRunnerConfig({
+    gateway: { url: 'wss://x', runnerId: 'runner', token: 't' },
+    git: { name: 'n', email: 'e' },
+  });
+  await createBackend('podman', {
+    config,
+    paths: runnerPaths(join(root, 'runner')),
+    binDir: join(root, 'app'),
+  }).ensure();
+  const args = (await readFile(log, 'utf8')).trimEnd().split('\n');
+  // The image's entrypoint stays PID 1 and runs `sleep` as its child.
+  assert.ok(
+    !args.some((arg) => arg.startsWith('--entrypoint')),
+    args.join(' '),
+  );
+  assert.deepEqual(args.slice(-3), [imageTag([]), 'sleep', 'infinity']);
 });
 
 test('known hosts keep GitHub pinned and record other hosts on first use', async () => {

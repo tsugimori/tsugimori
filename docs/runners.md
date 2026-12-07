@@ -4,7 +4,7 @@ A runner is a machine that works on requirements for the gateway. The gateway ag
 lead agent (Claude Code) on a runner. The lead plans, dispatches its own subagents, reviews their work, rebases onto
 the base branch, runs the project's checks, delivers the work in the job's [delivery mode](#delivery-modes) and ends
 with a report. Questions and results come back to the chat that started the job. This guide covers adding a runner,
-the job flow, delivery modes, the agent tools, `/jobs` and `/status`, the Claude login, updates and removal. The [runner package](../packages/runner/README.md)
+the job flow, the runner container, delivery modes, the agent tools, `/jobs` and `/status`, the Claude login, updates and removal. The [runner package](../packages/runner/README.md)
 documents the machine side: isolation, mounts, configuration, proxy and cleanup.
 
 ```text
@@ -79,6 +79,15 @@ at most 24); waiting for input, quota or a reconnect does not count. A runner th
 is reported in the chats of its jobs; after 10 minutes the jobs it had taken become `interrupted`, while jobs it never
 received keep waiting. Before the runner removes a job's worktree, unpushed work is kept in its mirror as
 `refs/tsugimori/salvage/<jobId>` for 14 days.
+
+## Runner container
+
+With the `podman` or `docker` backend, jobs run in the runner's container (see
+[Isolation](../packages/runner/README.md#isolation)). Its PID 1 is `tini`, the image's entrypoint, which runs
+`sleep infinity` as its child. `tini` reaps processes that a job leaves behind, such as those of a cancelled job, so
+none stay as `<defunct>` zombies, and it passes stop signals on. The image tag follows the image text, so a runner
+update that changes the image builds a new one and recreates the container the next time the runner uses it: the
+`/root` home volume is kept, packages installed with `apt` in the old container are not.
 
 ## Delivery modes
 
