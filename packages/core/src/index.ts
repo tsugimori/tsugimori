@@ -667,6 +667,7 @@ export class Gateway {
       redact: (text) => toolDetails.redactor()(text),
       recordTicketEvent: (job) => this.#tickets.recordJob(job),
       store,
+      taskEnded: (taskId) => this.#tasks.ended(taskId),
       trace: this.#trace,
       wake: (job, text, messageId) => this.#wakeJob(job, text, messageId),
     });

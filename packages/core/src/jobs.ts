@@ -78,6 +78,11 @@ interface Dependencies {
   recordTicketEvent?(job: JobRecord): void;
   redact(text: string): string;
   store: Store;
+  /**
+   * Settles when the task that started a job has ended and sent its reply,
+   * or undefined when that task is not running in this process.
+   */
+  taskEnded?(taskId: string): Promise<void> | undefined;
   trace: Tracer;
   /**
    * Dispatches the wake-up task for a finished job or an open question.
@@ -340,6 +345,8 @@ export class Jobs {
   readonly #deps: Dependencies;
   readonly #running = new Map<string, Running>();
   readonly #delivering = new Set<string>();
+  /** Jobs whose wake waits for the turn that started them to end. */
+  readonly #holding = new Set<string>();
   #runners?: RunnerJobControl;
   #closed = false;
 
@@ -768,11 +775,37 @@ export class Jobs {
     if (
       this.#closed ||
       this.#delivering.has(job.id) ||
+      this.#holding.has(job.id) ||
       this.#deps.store.getJob(job.id)?.notifiedAt !== null
     )
       return;
     const wake = this.#wake(job);
     if (!wake) return;
+    // A job that ends before the turn that started it would wake a turn
+    // running beside it, whose reply then lands first and contradicts the
+    // older one. The wake waits for that turn's reply instead.
+    const { taskId } = job;
+    const starter =
+      taskId === null ? undefined : this.#deps.taskEnded?.(taskId);
+    if (starter) {
+      this.#holding.add(job.id);
+      this.#deps.trace.record('job.wake', {
+        adapterId: job.adapterId,
+        chatId: job.chatId,
+        jobId: job.id,
+        messageId: wake.key,
+        outcome: 'held',
+        taskId,
+      });
+      void starter
+        .catch(() => undefined)
+        .then(() => {
+          this.#holding.delete(job.id);
+          const current = this.#deps.store.getJob(job.id);
+          if (current) return this.#notify(current);
+        });
+      return;
+    }
     this.#delivering.add(job.id);
     try {
       const outcome = await this.#deps.wake(job, wake.text, wake.key);

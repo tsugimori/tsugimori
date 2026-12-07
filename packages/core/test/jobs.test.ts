@@ -24,8 +24,10 @@ function setup(
   t: TestContext,
   wake: (job: JobRecord, text: string) => Promise<JobWake> = async () =>
     'dispatched',
+  taskEnded?: (taskId: string) => Promise<void> | undefined,
+  shared?: SqliteStore,
 ) {
-  const store = new SqliteStore(':memory:');
+  const store = shared ?? new SqliteStore(':memory:');
   const trace = new Tracer(store, { ringSize: 200 });
   const logs: Parameters<Logger>[0][] = [];
   const woken: { job: JobRecord; text: string }[] = [];
@@ -34,6 +36,7 @@ function setup(
     log: (entry) => logs.push(entry),
     redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
     store,
+    ...(taskEnded && { taskEnded }),
     trace,
     wake: async (job, text) => {
       woken.push({ job, text });
@@ -43,7 +46,7 @@ function setup(
   t.after(async () => {
     jobs.close();
     await trace.flush();
-    store.close();
+    if (!shared) store.close();
   });
   return { jobs, logs, store, trace, woken };
 }
@@ -356,6 +359,133 @@ test('deferred wake-ups stay pending and skipped ones are logged', async (t) => 
       jobId: job.id,
       reason: 'not-allowlisted',
     },
+  );
+});
+
+/** Starter turns that are still running, settled by the test. */
+function starterTurns() {
+  const turns = new Map<string, PromiseWithResolvers<void>>();
+  return {
+    taskEnded: (taskId: string) => turns.get(taskId)?.promise,
+    begin(taskId: string) {
+      turns.set(taskId, Promise.withResolvers<void>());
+    },
+    end(taskId: string, error?: Error) {
+      const turn = turns.get(taskId)!;
+      turns.delete(taskId);
+      if (error) turn.reject(error);
+      else turn.resolve();
+    },
+  };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+test('a job that ends before its starting turn wakes the chat only after that turn ends', async (t) => {
+  const turns = starterTurns();
+  const f = setup(t, undefined, turns.taskEnded);
+  turns.begin('task-1');
+  const first = f.jobs.forTask(owner).start({ provider: 'remote', label: 'a' });
+  const second = f.jobs
+    .forTask(owner)
+    .start({ provider: 'remote', label: 'b' });
+  // The job's end does not wait for the turn.
+  assert.equal(
+    await f.jobs.complete(first.id, { status: 'done', output: '' }),
+    true,
+  );
+  await f.jobs.complete(second.id, { status: 'failed', output: '' });
+  await f.jobs.deliverPending();
+  await tick();
+  assert.equal(f.woken.length, 0);
+  assert.equal(f.store.getJob(first.id)?.notifiedAt, null);
+  const held = f.trace.recent.filter(
+    ({ name, attrs }) => name === 'job.wake' && attrs.outcome === 'held',
+  );
+  assert.deepEqual(
+    held.map(({ attrs }) => [attrs.jobId, attrs.taskId]).sort(),
+    [
+      [first.id, 'task-1'],
+      [second.id, 'task-1'],
+    ].sort(),
+  );
+  turns.end('task-1');
+  await settled(f, 2);
+  assert.deepEqual(
+    f.woken.map(({ job }) => job.id).sort(),
+    [first.id, second.id].sort(),
+  );
+  assert.ok(f.store.getJob(first.id)?.notifiedAt !== null);
+  assert.ok(f.store.getJob(second.id)?.notifiedAt !== null);
+  await tick();
+  assert.equal(f.woken.length, 2);
+});
+
+test('a job whose starting turn already ended, or failed, wakes the chat', async (t) => {
+  const turns = starterTurns();
+  const f = setup(t, undefined, turns.taskEnded);
+  const late = f.jobs.forTask(owner).start({ provider: 'remote', label: 'a' });
+  // The turn is not running in this process, such as after it ended or a restart.
+  await f.jobs.complete(late.id, { status: 'done', output: '' });
+  assert.equal(f.woken.length, 1);
+  turns.begin('task-1');
+  const failed = f.jobs
+    .forTask(owner)
+    .start({ provider: 'remote', label: 'b' });
+  await f.jobs.complete(failed.id, { status: 'done', output: '' });
+  assert.equal(f.woken.length, 1);
+  turns.end('task-1', new Error('turn failed'));
+  await settled(f, 2);
+  assert.equal(f.woken[1]?.job.id, failed.id);
+});
+
+test('a runner job question and end during the starting turn give one wake for the latest state', async (t) => {
+  const turns = starterTurns();
+  const f = setup(t, undefined, turns.taskEnded);
+  turns.begin('task-1');
+  const job = newJobRecord({
+    ...chat,
+    label: 'lead',
+    provider: 'runner',
+    startedAt: 1,
+    status: 'running',
+    userId: 'alice',
+    taskId: 'task-1',
+  });
+  f.store.createJob(job, { chat: 4, total: 16 });
+  f.jobs.event(job.id, 'question', 'Which base?', { questionId: 'q1' }, 1);
+  await f.jobs.transition(job.id, 'waiting_input');
+  await f.jobs.transition(job.id, 'done', { from: ['waiting_input'] });
+  assert.equal(f.woken.length, 0);
+  turns.end('task-1');
+  await settled(f);
+  await tick();
+  assert.equal(f.woken.length, 1);
+  assert.equal(f.woken[0]?.job.status, 'done');
+  assert.match(f.woken[0]!.text, /^\[Runner job finished\]/u);
+});
+
+test('a wake held when the gateway stops is delivered after the restart', async (t) => {
+  const turns = starterTurns();
+  const store = new SqliteStore(':memory:');
+  const before = setup(t, undefined, turns.taskEnded, store);
+  turns.begin('task-1');
+  const job = before.jobs
+    .forTask(owner)
+    .start({ provider: 'remote', label: 'a' });
+  await before.jobs.complete(job.id, { status: 'done', output: '' });
+  before.jobs.close();
+  turns.end('task-1');
+  await tick();
+  assert.equal(before.woken.length, 0);
+  assert.equal(store.getJob(job.id)?.notifiedAt, null);
+  // After a restart the starting turn no longer runs.
+  const after = setup(t, undefined, () => undefined, store);
+  t.after(() => store.close());
+  await after.jobs.deliverPending();
+  assert.deepEqual(
+    after.woken.map(({ job }) => job.id),
+    [job.id],
   );
 });
 

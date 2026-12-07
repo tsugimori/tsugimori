@@ -1495,6 +1495,14 @@ export class Tasks {
       );
   }
 
+  /**
+   * Settles when the task has ended and its reply has been sent, or is
+   * undefined when the task is not queued or running.
+   */
+  ended(taskId: string): Promise<void> | undefined {
+    return this.#work.get(taskId)?.done;
+  }
+
   get busy() {
     return this.#work.size > 0 || this.#classifying.size > 0;
   }

@@ -140,7 +140,7 @@ When a provider asks an agent connector to approve a native operation, such as a
 
 - `start` throws a `ToolFailure` when the chat already runs 4 jobs or the gateway 16.
 - The timeout defaults to one hour and can be up to six hours.
-- When a job ends, the gateway wakes the agent in the same chat as the user who started it, with the output tail marked as data.
+- When a job ends, the gateway wakes the agent in the same chat as the user who started it, with the output tail marked as data. When the job ends before the turn that started it, the wake-up waits until that turn has ended and sent its reply, however the turn ends (replied, failed, or stopped), so the two replies arrive in order. A gateway restart in the meantime loses nothing: the wake-up is sent after the restart, because the starting turn no longer runs.
 - `jobs.get`, `jobs.list`, and `jobs.cancel` only reach jobs of the same chat.
 - A job started in a ticket work chat records the ticket in `ticketId`. A new requirements version of the ticket cancels its running jobs.
 - In a ticket work chat only the owner's turns can start or cancel jobs; `start` and `cancel` throw a `ToolFailure` for other senders.
