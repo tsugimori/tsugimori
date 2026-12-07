@@ -8,7 +8,7 @@ import {
   readFile,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import type { RunnerPaths } from './config.ts';
 
@@ -352,12 +352,6 @@ export async function addWorktree(
       start,
     ]);
     await git(ctx, tree, ['branch', '-q', '--unset-upstream']).catch(() => {});
-    await mkdir(join(tree, '.tmp'), { recursive: true });
-    const exclude = (
-      await git(ctx, tree, ['rev-parse', '--git-path', 'info/exclude'])
-    ).stdout.trim();
-    await mkdir(dirname(join(tree, exclude)), { recursive: true });
-    await writeFile(join(tree, exclude), '.tmp/\n', { flag: 'a' });
   }
   return { baseSha, tree };
 }
@@ -450,7 +444,7 @@ export async function removeWorktree(
     return;
   }
   if (salvage) {
-    await run('git', ['add', '-A', '--', '.', ':!.tmp'], {
+    await run('git', ['add', '-A'], {
       cwd: tree,
       env: ctx.env(null),
     });
@@ -464,7 +458,12 @@ export async function removeWorktree(
   const common = (
     await git(ctx, tree, ['rev-parse', '--git-common-dir'])
   ).stdout.trim();
-  await git(ctx, join(tree, common), ['worktree', 'remove', '--force', tree]);
+  await git(ctx, resolve(tree, common), [
+    'worktree',
+    'remove',
+    '--force',
+    tree,
+  ]);
 }
 
 /** Deletes salvage refs older than `maxAgeMs` in every mirror. */

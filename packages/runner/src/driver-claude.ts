@@ -209,6 +209,15 @@ export class ClaudeJob {
     return this.#dir;
   }
 
+  /**
+   * The lead's `TMPDIR`, where the agent runs (inside the container). Outside
+   * the worktree, so a project's linters and formatters never see caches that
+   * tools write there, and short, so Unix socket paths under it fit.
+   */
+  get #tmp() {
+    return `/tmp/tsugimori-${this.id.slice(0, 8)}`;
+  }
+
   /** Whether the runner is preparing, collecting or pushing for this job. */
   get busy() {
     return this.#busy;
@@ -278,7 +287,7 @@ export class ClaudeJob {
       if (dispatch.repo === null) {
         // A query without a repository works in an empty directory.
         const tree = join(this.#deps.git.paths.trees, this.id);
-        await mkdir(join(tree, '.tmp'), { recursive: true });
+        await mkdir(tree, { recursive: true });
         Object.assign(this.meta, { tree, state: 'running' as const });
       } else {
         const { mirror, remote } = await fetchMirror(
@@ -344,7 +353,6 @@ export class ClaudeJob {
   }
 
   #env(): Record<string, string> {
-    const tree = this.meta.tree!;
     const { fetchUrl = 'given', dispatch } = this.meta;
     return {
       ...this.#deps.env,
@@ -352,7 +360,7 @@ export class ClaudeJob {
         dispatch.repo === null ? null : { fetchUrl, repo: dispatch.repo },
       ),
       TSUGIMORI_JOB_DIR: this.#dir,
-      TMPDIR: join(tree, '.tmp'),
+      TMPDIR: this.#tmp,
       PORT_BASE: String(20_000 + this.meta.slot * 100),
       npm_config_store_dir: '/root/.local/share/pnpm/store',
       ...(this.#deps.claudeConfigDir && {
@@ -416,6 +424,7 @@ export class ClaudeJob {
         : []),
     ].join(' ');
     const script = [
+      `mkdir -p ${shellQuote(this.#tmp)}`,
       `echo $$ > ${dir}/pid`,
       `${args} < ${shellQuote(promptFile)} >> ${dir}/agent.jsonl 2>> ${dir}/agent.err`,
       `echo $? > ${dir}/exit-${turn}.tmp`,
@@ -858,9 +867,21 @@ export class ClaudeJob {
     }
   }
 
-  /** Removes the worktree (salvaging unpushed work) and an isolated container. */
+  /**
+   * Removes the worktree (salvaging unpushed work), the lead's `TMPDIR` and an
+   * isolated container.
+   */
   async cleanup(salvage: boolean) {
     const { mirror, tree } = this.meta;
+    // Files there may belong to container root.
+    await this.#backend
+      .exec(`rm -rf ${shellQuote(this.#tmp)}`)
+      .catch((error: unknown) =>
+        this.#deps.log('error', 'runner.cleanup_failed', {
+          jobId: this.id,
+          detail: errorDetail(error),
+        }),
+      );
     if (tree)
       try {
         if (mirror)

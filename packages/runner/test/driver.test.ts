@@ -108,6 +108,12 @@ test('a job runs to done, captures the session and reports what the lead pushed'
   assert.notEqual(originHead(fixture.origin, 'main'), result.headSha);
   // The pushed worktree is removed; the branch stays in the mirror.
   await assert.rejects(access(job.meta.tree!));
+  // The lead's TMPDIR is outside the worktree and removed with it.
+  const call = JSON.parse(
+    (await readFile(join(job.dir, 'calls.jsonl'), 'utf8')).split('\n')[0]!,
+  ) as { tmpdir: string };
+  assert.equal(call.tmpdir, '/tmp/tsugimori-job-done');
+  await assert.rejects(access(call.tmpdir));
 });
 
 test('a job offered twice while it prepares starts one lead', async () => {
