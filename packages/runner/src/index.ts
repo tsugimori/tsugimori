@@ -1,9 +1,15 @@
-import type { RunnerCapabilities } from '@tsugimori/core/runner-protocol';
+import type {
+  RunnerCapabilities,
+  RunnerTool,
+} from '@tsugimori/core/runner-protocol';
 
 import {
+  formatRunnerTools,
   runnerPaths as gatewayPaths,
+  parseRunnerTools,
   runnerCleanupCommands,
   runnerProtocol,
+  runnerTools,
   runnerUpdateExitCode,
 } from '@tsugimori/core/runner-protocol';
 import { access, mkdir, readFile } from 'node:fs/promises';
@@ -33,7 +39,7 @@ import {
   runnerPaths,
   writeRunnerConfig,
 } from './config.ts';
-import { ensureWorkKey, gitEnv, writeKnownHosts } from './git.ts';
+import { ensureWorkKey, gitEnv, seedKnownHosts } from './git.ts';
 import { ClaudeLogin } from './login.ts';
 import { RunnerLoop } from './loop.ts';
 import { localeFromEnv, runnerMessages } from './messages.ts';
@@ -186,6 +192,8 @@ export async function findJournal(): Promise<{
 interface Prompt {
   ask(question: string): Promise<string>;
   close(): void;
+  /** False without a terminal: every question takes its default. */
+  interactive: boolean;
 }
 
 /**
@@ -194,9 +202,37 @@ interface Prompt {
  */
 function terminalPrompt(): Prompt {
   if (!process.stdin.isTTY)
-    return { ask: () => Promise.resolve(''), close: () => {} };
+    return {
+      ask: () => Promise.resolve(''),
+      close: () => {},
+      interactive: false,
+    };
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  return { ask: (question) => rl.question(question), close: () => rl.close() };
+  return {
+    ask: (question) => rl.question(question),
+    close: () => rl.close(),
+    interactive: true,
+  };
+}
+
+/**
+ * `gh` and `glab` for the runner image: the `--tools` flag, else the answer
+ * on the terminal, else none.
+ */
+export async function chooseTools(
+  flag: RunnerTool[] | undefined,
+  prompt: Prompt,
+  text: ReturnType<typeof runnerMessages>,
+  print: (text: string) => void,
+) {
+  if (flag) return { tools: flag, asked: true };
+  if (!prompt.interactive) return { tools: [], asked: false };
+  for (;;) {
+    const answer = (await prompt.ask(text.tools)).trim();
+    const tools = parseRunnerTools(answer || 'none');
+    if (tools) return { tools, asked: true };
+    print(text.toolsInvalid(answer));
+  }
 }
 
 async function gitDefault(key: string) {
@@ -209,7 +245,8 @@ async function gitDefault(key: string) {
 const fixes = (locale: RunnerLocale) => runnerMessages(locale).fix;
 
 /**
- * `tsugimori runner connect [<url> <code>] [--dir <dir>] [--local <workspace>]`.
+ * `tsugimori runner connect [<url> <code>] [--dir <dir>] [--local <workspace>]
+ * [--tools none|gh|glab|gh,glab]`.
  * With `--local` and no code, a runner that is not paired yet gets its code
  * from the gateway of that workspace through `pairLocal` (`install.sh`).
  */
@@ -235,17 +272,26 @@ export async function runnerMain(
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { dir: { type: 'string' }, local: { type: 'string' } },
+      options: {
+        dir: { type: 'string' },
+        local: { type: 'string' },
+        tools: { type: 'string' },
+      },
     });
   } catch {
     print(text().usage);
     return 2;
   }
+  const tools =
+    parsed.values.tools === undefined
+      ? undefined
+      : parseRunnerTools(parsed.values.tools);
   const [action, url, code] = parsed.positionals;
   if (
     action !== 'connect' ||
     parsed.positionals.length === 2 ||
-    parsed.positionals.length > 3
+    parsed.positionals.length > 3 ||
+    (parsed.values.tools !== undefined && !tools)
   ) {
     print(text().usage);
     return 2;
@@ -278,6 +324,7 @@ export async function runnerMain(
       sha,
       print,
       prompt: prompt ?? terminalPrompt(),
+      ...(tools && { tools }),
       ...(parsed.values.local && { local: resolve(parsed.values.local) }),
     });
     if (result !== 0) return result;
@@ -351,6 +398,7 @@ async function pair(
     print,
     prompt,
     sha,
+    tools: toolsFlag,
     url,
   }: {
     code: string;
@@ -358,6 +406,7 @@ async function pair(
     print: (text: string) => void;
     prompt: Prompt;
     sha: string;
+    tools?: RunnerTool[];
     url: string;
   },
 ) {
@@ -408,7 +457,7 @@ async function pair(
     token = paired.token;
     print(text().paired(paired.runnerId));
     // 3. SSH key.
-    await writeKnownHosts(paths);
+    await seedKnownHosts(paths);
     const publicKey = await ensureWorkKey(paths, paired.runnerId);
     print(text().sshKey(publicKey));
     // 4. Git identity.
@@ -425,7 +474,19 @@ async function pair(
       print(text().gitMissing);
       return 1;
     }
-    // 5. Gateway-host extras.
+    // 5. gh and glab in the image.
+    const { tools, asked } = await chooseTools(
+      toolsFlag,
+      prompt,
+      text(),
+      print,
+    );
+    print(
+      asked
+        ? text().toolsChosen(formatRunnerTools(tools))
+        : text().toolsLater(paths.config),
+    );
+    // 6. Gateway-host extras.
     let localConfig: RunnerConfig['local'];
     if (local && paired.local) {
       const homes = await gatewayClaudeHomes(local);
@@ -461,11 +522,12 @@ async function pair(
       share: [],
       env: {},
       agent: { model: null },
+      tools,
       ...(localConfig && { local: localConfig }),
     };
     await writeRunnerConfig(paths, config);
     await writeProxyEnv(paths.proxyEnv, process.env);
-    // 6. Image and container.
+    // 7. Image and container.
     if (chosen.kind !== 'host') print(text().image);
     await createBackend(chosen.kind, backendSetup(config, paths)).ensure();
     return 0;
@@ -481,6 +543,24 @@ async function pair(
 
 function backendSetup(config: RunnerConfig, paths: RunnerPaths) {
   return { config, paths, binDir: here };
+}
+
+/**
+ * The tools where jobs run: the image installs the configured ones; on the
+ * host they are whatever is on the PATH.
+ */
+export async function installedTools(
+  kind: RunnerCapabilities['backend'],
+  configured: readonly RunnerTool[],
+  find = (tool: string) =>
+    run('sh', ['-c', `command -v ${tool}`]).then(
+      (result) => result.code === 0,
+      () => false,
+    ),
+): Promise<RunnerTool[]> {
+  if (kind !== 'host') return [...configured];
+  const found = await Promise.all(runnerTools.map((tool) => find(tool)));
+  return runnerTools.filter((_tool, index) => found[index]);
 }
 
 async function runLoop(
@@ -527,7 +607,9 @@ async function runLoop(
       ? resolve(config.local.workspace, config.local.claudeHome)
       : containerPaths.claudeHome
     : undefined;
+  await seedKnownHosts(paths);
   const sshPublicKey = (await readFile(`${paths.key}.pub`, 'utf8')).trim();
+  const tools = await installedTools(chosen.kind, config.tools);
   let gatewayHost: RunnerCapabilities['gatewayHost'];
   if (config.local) {
     const exists = (path: string) =>
@@ -614,6 +696,7 @@ async function runLoop(
     redactor,
     sha,
     sshPublicKey,
+    tools,
     version: await packageVersion(),
     ...(claudeConfigDir && { claudeConfigDir }),
     ...(gatewayHost && { gatewayHost }),

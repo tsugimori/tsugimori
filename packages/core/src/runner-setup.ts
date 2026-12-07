@@ -14,7 +14,12 @@ import type { Logger } from './hooks.ts';
 import type { RunnerHub } from './runners.ts';
 
 import { describeError } from './errors.ts';
-import { runnerCleanupCommands, runnerPaths } from './runner-protocol.ts';
+import {
+  formatRunnerTools,
+  parseRunnerTools,
+  runnerCleanupCommands,
+  runnerPaths,
+} from './runner-protocol.ts';
 import { systemMessages } from './system-messages.ts';
 
 /** Where `/setup add runner` was run and by whom. */
@@ -78,24 +83,37 @@ export class RunnerSetup {
   }
 
   /**
-   * `args` is what follows `/setup add runner`: `[here|remote] [--id <id>]`.
-   * Without a place it states the steps and offers both as buttons.
+   * `args` is what follows `/setup add runner`:
+   * `[here|remote] [--id <id>] [--tools none|gh|glab|gh,glab]`. Without a
+   * place it states the steps and offers both as buttons; without a tool
+   * choice it asks with buttons which of `gh` and `glab` the image gets.
    */
   async add(args: string, context: RunnerSetupContext) {
     const m = this.#m();
     const tokens = args.split(/\s+/u).filter(Boolean);
-    const idAt = tokens.indexOf('--id');
-    const id =
-      idAt >= 0
-        ? tokens[idAt + 1]
-        : suggestedRunnerId(
-            new Set(this.#deps.store.listRunners().map((runner) => runner.id)),
-          );
-    const rest = tokens.filter((_token, index) =>
-      idAt < 0 ? true : index !== idAt && index !== idAt + 1,
-    );
+    const options = new Map<string, string | undefined>();
+    const rest: string[] = [];
+    for (let index = 0; index < tokens.length; index++) {
+      const token = tokens[index]!;
+      if (token === '--id' || token === '--tools')
+        options.set(token, tokens[++index]);
+      else rest.push(token);
+    }
+    const id = options.has('--id')
+      ? options.get('--id')
+      : suggestedRunnerId(
+          new Set(this.#deps.store.listRunners().map((runner) => runner.id)),
+        );
+    const toolsText = options.get('--tools');
+    const tools =
+      toolsText === undefined ? undefined : parseRunnerTools(toolsText);
     const where = rest[0];
-    if (!id || !isInstanceId(id) || rest.length > 1) {
+    if (
+      !id ||
+      !isInstanceId(id) ||
+      rest.length > 1 ||
+      (options.has('--tools') && !tools)
+    ) {
       await context.reply(m.usage);
       return;
     }
@@ -110,11 +128,25 @@ export class RunnerSetup {
       await context.reply(m.usage);
       return;
     }
+    if (where === 'remote' && !this.#deps.publicReady()) {
+      await context.reply(m.needsIngress);
+      return;
+    }
+    if (!tools) {
+      const choice = (value: string, label: string) => ({
+        value: `runner ${where} --id ${id} --tools ${value}`,
+        label,
+      });
+      await context.reply(m.tools, [
+        choice('none', m.noTools),
+        choice('gh', 'gh'),
+        choice('glab', 'glab'),
+        choice('gh,glab', m.bothTools),
+      ]);
+      return;
+    }
+    const toolsArg = formatRunnerTools(tools);
     if (where === 'remote') {
-      if (!this.#deps.publicReady()) {
-        await context.reply(m.needsIngress);
-        return;
-      }
       const code = this.#pairing(id, false, context);
       await this.#deps.hub.syncRoutes();
       const url = this.#deps.publicUrl(runnerPaths.socket);
@@ -123,7 +155,7 @@ export class RunnerSetup {
         return;
       }
       const sent = await this.#deps.sendOwnerSecret(
-        m.code(url, code),
+        m.code(url, code, toolsArg),
         `runner/${id}`,
         context.chat.adapterId,
       );
@@ -138,7 +170,13 @@ export class RunnerSetup {
     const code = this.#pairing(id, true, context);
     await this.#deps.hub.syncRoutes();
     await context.reply(m.localStarted(id));
-    void this.#connectHere(id, `${base}${runnerPaths.socket}`, code, context);
+    void this.#connectHere(
+      id,
+      `${base}${runnerPaths.socket}`,
+      code,
+      toolsArg,
+      context,
+    );
   }
 
   /**
@@ -179,6 +217,7 @@ export class RunnerSetup {
     id: string,
     url: string,
     code: string,
+    tools: string,
     context: RunnerSetupContext,
   ) {
     const m = this.#m();
@@ -191,6 +230,8 @@ export class RunnerSetup {
         code,
         '--local',
         this.#deps.workspace,
+        '--tools',
+        tools,
       ]);
     } catch (error) {
       result = { code: -1, output: describeError(error) };

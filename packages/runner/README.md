@@ -6,12 +6,14 @@ The gateway never loads this package; the CLI loads it only for `tsugimori runne
 
 ## Commands
 
-| Command                                                                             | Purpose                                                                                                                                                                       |
-| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsugimori runner connect <gateway URL> <code> [--dir <dir>] [--local <workspace>]` | Pair with a code from `/setup add runner`, run first-time setup, then install and start `tsugimori-runner.service` (or run in the foreground without a systemd user manager). |
-| `tsugimori runner connect [--dir <dir>]`                                            | Run the runner loop with the saved state. The service uses this form.                                                                                                         |
+| Command                                                                                               | Purpose                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsugimori runner connect <gateway URL> <code> [--dir <dir>] [--local <workspace>] [--tools <tools>]` | Pair with a code from `/setup add runner`, run first-time setup, then install and start `tsugimori-runner.service` (or run in the foreground without a systemd user manager). |
+| `tsugimori runner connect [--dir <dir>]`                                                              | Run the runner loop with the saved state. The service uses this form.                                                                                                         |
 
-`--dir` defaults to `~/tsugimori-runner`. `--local` is set by the gateway's "this host" setup path. The gateway marks
+`--dir` defaults to `~/tsugimori-runner`. `--tools` is `none`, `gh`, `glab` or `gh,glab`: the tools to install in the
+image, asked on the terminal when it is missing (none without a terminal). `--local` is set by the gateway's "this
+host" setup path. The gateway marks
 a runner local only when it paired over loopback. `install.sh` runs `runner connect --local <workspace>` without a
 code: a runner that is not paired yet then gets a code from that workspace's running gateway through its control
 socket (`data/run/gateway.sock`), waiting up to 2 minutes for a gateway that is still starting.
@@ -21,18 +23,23 @@ Pairing steps, printed before they start (Ctrl+C cancels at any step):
 1. Probe the isolation backends. When none works, stop with each backend's error and fix before the code is spent.
 2. Exchange the code (`POST /runner/pair`) and write `runner.json` (mode 0600).
 3. Generate the work SSH key and print its public key. Add it to the repository as a deploy key with write access.
+   Seed `hosts/known_hosts` with GitHub's published host keys.
 4. Ask for the git author name and email (defaults from `git config --global`).
-5. Gateway host only: find the Claude home of the gateway's `claude-sdk` agent and the host journal.
-6. Build the runner image and create the container.
-7. Install `tsugimori-runner.service`.
+5. Take `--tools` or ask which of `gh` and `glab` to install in the image. Without an answer none is installed, and
+   the step prints how to add them later.
+6. Gateway host only: find the Claude home of the gateway's `claude-sdk` agent and the host journal.
+7. Build the runner image and create the container.
+8. Install `tsugimori-runner.service`.
 
 ## Install on another machine
 
 `/setup add runner` with "another machine" sends the owner a one-use code and this command:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --runner <gateway URL> <code>
+curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --runner <gateway URL> <code> --runner-tools <tools>
 ```
+
+`--runner-tools` passes the `gh` and `glab` choice made in chat to `runner connect --tools`.
 
 `install.sh --runner` installs the private Node.js runtime, rootless Podman with its packages and subordinate IDs,
 and the app slots (`app/repo.git`, `app/slots/a|b`, `app/current`) under `~/tsugimori-runner` (`--dir` changes it),
@@ -73,12 +80,16 @@ when listed; there is no silent fallback.
 One long-lived container `tsugimori-runner-<id>` serves all jobs and stops after 30 minutes without a job; its
 writable layer keeps `apt` installs. The image `tsugimori-runner:<hash>` is built from `node:24-trixie` with Claude
 Code pinned to the gateway's Agent SDK version, `DISABLE_AUTOUPDATER=1` and `IS_SANDBOX=1` (Claude Code refuses
-`--dangerously-skip-permissions` as root outside a sandbox). Jobs with `isolated: true` get a fresh container that is
+`--dangerously-skip-permissions` as root outside a sandbox). The `gh` and `glab` releases chosen in `tools` are
+pinned in `src/image.ts`; the build downloads each archive with its release's published checksum list and stops when
+the SHA-256 does not match. The hash covers the image text, so a new pin or tool choice builds a new image and
+recreates the container. Jobs with `isolated: true` get a fresh container that is
 removed afterwards.
 
 Mounts: the home volume `tsugimori-runner-<id>-home` at `/root`; `work/`, `jobs/` and the runner code at their host
-paths (git worktrees record absolute paths); `ssh/` (the work key and known hosts) read-only, so the lead can fetch
-and push; `runner.share` entries read-only. A container is recreated when its image or its mounts change. On the gateway host also the Claude home
+paths (git worktrees record absolute paths); `ssh/` (the work key) read-only, so the lead can fetch and push;
+`hosts/` (the persistent `known_hosts`) writable, so a host the lead reaches first is recorded; `runner.share` entries
+read-only. A container is recreated when its image or its mounts change. On the gateway host also the Claude home
 of the gateway's agent (read-write, `CLAUDE_CONFIG_DIR`), the workspace `data/` read-only with `platforms`,
 `ingress`, `backups`, `.remove`, `gh` and `credentials` hidden, and the host journal read-only when readable.
 
@@ -101,7 +112,10 @@ job (`continue`) resumes the same session on the same branch.
 - A question pauses the job (`waiting_input`) until the reply resumes the session. A usage limit pauses it
   (`waiting_quota`) and resumes 60 s after the reset.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a
-  proxy through the same CONNECT tunnel), and `gh`, `glab` or tokens from `runner.share` and `runner.env`. Before its
+  proxy through the same CONNECT tunnel), and `gh` or `glab` from the image with logins or tokens from `runner.share`
+  and `runner.env`. Git over SSH, for the runner and the lead, uses `StrictHostKeyChecking=accept-new` with
+  `hosts/known_hosts`: the first connection to a host records its key, and a later different key fails with ssh's
+  full error. GitHub's published keys are pre-seeded there. Before its
   final message it reports the pushed ref and commit, the base it rebased onto, the pull or merge request URL and the
   full error of anything that failed with the `delivery` tool. The runner then fetches and checks that the remote
   branch contains the reported commit; the result carries the report, the check and the commits counted from the
@@ -138,6 +152,7 @@ failed attempt.
 | `share`       | `[]`                                         | `[{path, target?}]` read-only mounts of non-rotating logins                              |
 | `env`         | `{}`                                         | `{NAME: "value"}` or `{NAME: {fromEnv: "HOST_NAME"}}` for every job; values are redacted |
 | `agent.model` | `null`                                       | Default Claude model; a job's model overrides it                                         |
+| `tools`       | from pairing                                 | `gh` and `glab` to install in the image; a change rebuilds it at the next start          |
 
 ## Proxy
 

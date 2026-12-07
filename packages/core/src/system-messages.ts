@@ -348,10 +348,10 @@ const messages = {
         `The reply could not be delivered to the job: ${detail}`,
     },
     runners: {
-      plan: 'Steps: 1. name 2. where it runs 3. pairing code to your DM 4. run the command on the machine',
+      plan: 'Steps: 1. name 2. where it runs 3. gh and glab in its image 4. pairing code to your DM 5. run the command on the machine',
       name: (suggested: string) =>
         `Runner ID: ${c(suggested)}. For another ID, use ${c('/setup add runner --id <id>')}.`,
-      usage: `Usage: ${c('/setup add runner')} [here|remote] [--id <id>]`,
+      usage: `Usage: ${c('/setup add runner')} [here|remote] [--id <id>] [--tools none|gh|glab|gh,glab]`,
       codeNotSent: (id: string) =>
         `I couldn’t deliver the pairing code for runner ${c(id)} privately. Send me a direct message, then run ${c(`/setup add runner remote --id ${id}`)} again.`,
       noListener: 'The webhook listener does not run on this host.',
@@ -372,8 +372,11 @@ const messages = {
       where: `Where will this runner run? This host (${c('here')}) or another machine (${c('remote')}).`,
       thisHost: 'this host',
       anotherMachine: 'another machine',
-      code: (url: string, code: string) =>
-        `Run this on the machine within 24 hours:\n${c(`${installCommand} -s -- --runner ${url} ${code}`)}\nWhere Tsugimori is already installed:\n${c(`tsugimori runner connect ${url} ${code}`)}`,
+      tools: `Install the GitHub CLI (${c('gh')}) and GitLab CLI (${c('glab')}) in the runner's image? Leads use them to open pull or merge requests; their logins go in ${c('runner.share')} or ${c('runner.env')}.`,
+      noTools: 'none',
+      bothTools: 'gh + glab',
+      code: (url: string, code: string, tools: string) =>
+        `Run this on the machine within 24 hours:\n${c(`${installCommand} -s -- --runner ${url} ${code} --runner-tools ${tools}`)}\nWhere Tsugimori is already installed:\n${c(`tsugimori runner connect ${url} ${code} --tools ${tools}`)}`,
       codeSent: (id: string) =>
         `The pairing code for runner ${c(id)} is in your DM.`,
       localStarted: (id: string) =>
@@ -417,6 +420,8 @@ const messages = {
         rev: (sha: string) => `rev ${sha}`,
         claude: (login: string) => `Claude ${login}`,
         journalMissing: (error: string) => `journal unavailable: ${error}`,
+        tools: (names: string) => `tools ${names}`,
+        noTools: 'none',
         backendsMissing: (names: string) => `not usable: ${names}`,
       },
       line: (id: string, parts: string) => `Runner ${c(id)}: ${parts}`,
@@ -1032,10 +1037,10 @@ const messages = {
       replyFailed: (detail: string) => `回覆無法送達工作：${detail}`,
     },
     runners: {
-      plan: '步驟：1. 命名 2. 執行位置 3. 配對碼私訊給你 4. 在該機器執行指令',
+      plan: '步驟：1. 命名 2. 執行位置 3. 映像中的 gh 與 glab 4. 配對碼私訊給你 5. 在該機器執行指令',
       name: (suggested: string) =>
         `執行器 ID：${c(suggested)}。若要其他 ID，請用 ${c('/setup add runner --id <id>')}。`,
-      usage: `用法：${c('/setup add runner')} [here|remote] [--id <id>]`,
+      usage: `用法：${c('/setup add runner')} [here|remote] [--id <id>] [--tools none|gh|glab|gh,glab]`,
       codeNotSent: (id: string) =>
         `執行器 ${c(id)} 的配對碼無法透過私訊送達。請先私訊我，再執行一次 ${c(`/setup add runner remote --id ${id}`)}。`,
       noListener: '這台主機上的 webhook 監聽沒有在執行。',
@@ -1056,8 +1061,11 @@ const messages = {
       where: `執行器要在哪裡執行？本機（${c('here')}）或其他機器（${c('remote')}）。`,
       thisHost: '本機',
       anotherMachine: '其他機器',
-      code: (url: string, code: string) =>
-        `請在 24 小時內於該機器執行：\n${c(`${installCommand} -s -- --runner ${url} ${code}`)}\n已安裝 Tsugimori 的機器則執行：\n${c(`tsugimori runner connect ${url} ${code}`)}`,
+      tools: `要在執行器映像安裝 GitHub CLI（${c('gh')}）與 GitLab CLI（${c('glab')}）嗎？主導代理用它們開 pull request 或 merge request；登入資訊放在 ${c('runner.share')} 或 ${c('runner.env')}。`,
+      noTools: '都不裝',
+      bothTools: 'gh + glab',
+      code: (url: string, code: string, tools: string) =>
+        `請在 24 小時內於該機器執行：\n${c(`${installCommand} -s -- --runner ${url} ${code} --runner-tools ${tools}`)}\n已安裝 Tsugimori 的機器則執行：\n${c(`tsugimori runner connect ${url} ${code} --tools ${tools}`)}`,
       codeSent: (id: string) => `執行器 ${c(id)} 的配對碼已私訊給你。`,
       localStarted: (id: string) =>
         `正在本機設定執行器 ${c(id)}，連線後會在這裡通知。`,
@@ -1100,6 +1108,8 @@ const messages = {
         rev: (sha: string) => `版本 ${sha}`,
         claude: (login: string) => `Claude ${login}`,
         journalMissing: (error: string) => `journal 無法使用：${error}`,
+        tools: (names: string) => `工具 ${names}`,
+        noTools: '無',
         backendsMissing: (names: string) => `無法使用：${names}`,
       },
       line: (id: string, parts: string) => `執行器 ${c(id)}：${parts}`,

@@ -64,6 +64,7 @@ async function loopFixture(url: string, extra: Partial<LoopDeps> = {}) {
     share: [],
     env: { SECRET_VALUE: 'env-value-to-hide' },
     agent: { model: null },
+    tools: [],
   };
   const redactor = new Redactor();
   redactor.add(config.gateway.token, 'env-value-to-hide');
@@ -85,6 +86,7 @@ async function loopFixture(url: string, extra: Partial<LoopDeps> = {}) {
     redactor,
     sha: 'abc123',
     sshPublicKey: 'ssh-ed25519 AAAA test',
+    tools: [],
     version: '0.0.0',
     ...extra,
   });

@@ -2,12 +2,15 @@
  * Terminal texts of `tsugimori runner connect`, in the gateway's locales.
  * The locale comes from the gateway's `welcome`; before pairing, from `LANG`.
  */
+const numbered = (steps: string[]) =>
+  steps.map((step, index) => `${index + 1}. ${step}`).join(' ');
+
 const messages = {
   en: {
     usage:
-      'Usage: tsugimori runner connect [<gateway URL> <code>] [--dir <dir>] [--local <workspace>]',
+      'Usage: tsugimori runner connect [<gateway URL> <code>] [--dir <dir>] [--local <workspace>] [--tools none|gh|glab|gh,glab]',
     steps: (local: boolean) =>
-      `Steps: 1. check isolation backends 2. exchange the pairing code 3. SSH key 4. git identity${local ? ' 5. gateway-host mounts' : ''} ${local ? 6 : 5}. image and container ${local ? 7 : 6}. Claude login check ${local ? 8 : 7}. service. Press Ctrl+C to cancel.`,
+      `Steps: ${numbered(['check isolation backends', 'exchange the pairing code', 'SSH key', 'git identity', 'gh and glab', ...(local ? ['gateway-host mounts'] : []), 'image and container', 'Claude login check', 'service'])}. Press Ctrl+C to cancel.`,
     probing: 'Checking isolation backends…',
     localPairing: (id: string) =>
       `Pairing runner ${id} with the gateway on this host.`,
@@ -35,6 +38,13 @@ const messages = {
     gitEmail: (current: string) =>
       `Git author email${current ? ` [${current}]` : ''}: `,
     gitMissing: 'A git author name and email are required.',
+    tools:
+      'Install the GitHub CLI (gh) and GitLab CLI (glab) in the runner image? Leads use them to open pull or merge requests. [none/gh/glab/gh,glab, default none]: ',
+    toolsInvalid: (answer: string) =>
+      `${answer} is not a tool choice. Answer none, gh, glab or gh,glab.`,
+    toolsChosen: (tools: string) => `Tools in the runner image: ${tools}.`,
+    toolsLater: (config: string) =>
+      `No gh or glab is installed. To add them later, set "tools": ["gh", "glab"] (or one of them) in ${config} and restart the runner with: systemctl --user restart tsugimori-runner`,
     claudeHome: (options: string) =>
       `Several Claude homes are configured. Which one should jobs share? ${options}: `,
     image: 'Building the runner image (the first run can take minutes)…',
@@ -55,9 +65,9 @@ const messages = {
   },
   'zh-TW': {
     usage:
-      '用法：tsugimori runner connect [<閘道 URL> <配對碼>] [--dir <目錄>] [--local <工作區>]',
+      '用法：tsugimori runner connect [<閘道 URL> <配對碼>] [--dir <目錄>] [--local <工作區>] [--tools none|gh|glab|gh,glab]',
     steps: (local: boolean) =>
-      `步驟：1. 檢查隔離環境 2. 交換配對碼 3. SSH 金鑰 4. git 身分${local ? ' 5. 閘道主機掛載' : ''} ${local ? 6 : 5}. 映像與容器 ${local ? 7 : 6}. 檢查 Claude 登入 ${local ? 8 : 7}. 服務。按 Ctrl+C 可取消。`,
+      `步驟：${numbered(['檢查隔離環境', '交換配對碼', 'SSH 金鑰', 'git 身分', 'gh 與 glab', ...(local ? ['閘道主機掛載'] : []), '映像與容器', '檢查 Claude 登入', '服務'])}。按 Ctrl+C 可取消。`,
     probing: '正在檢查隔離環境…',
     localPairing: (id: string) => `正在與這台主機上的閘道配對執行器 ${id}。`,
     localPairingFailed: (detail: string) =>
@@ -84,6 +94,13 @@ const messages = {
     gitEmail: (current: string) =>
       `Git 作者 email${current ? ` [${current}]` : ''}：`,
     gitMissing: '必須提供 git 作者名稱與 email。',
+    tools:
+      '要在執行器映像安裝 GitHub CLI（gh）與 GitLab CLI（glab）嗎？主導代理用它們開 pull request 或 merge request。[none/gh/glab/gh,glab，預設 none]：',
+    toolsInvalid: (answer: string) =>
+      `${answer} 不是有效的選擇，請回答 none、gh、glab 或 gh,glab。`,
+    toolsChosen: (tools: string) => `執行器映像中的工具：${tools}。`,
+    toolsLater: (config: string) =>
+      `沒有安裝 gh 或 glab。之後要加入，請在 ${config} 設定 "tools": ["gh", "glab"]（或其中一個），再執行 systemctl --user restart tsugimori-runner 重新啟動執行器。`,
     claudeHome: (options: string) =>
       `設定了多個 Claude home，工作要共用哪一個？${options}：`,
     image: '正在建立執行器映像（第一次可能需要數分鐘）…',

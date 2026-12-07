@@ -941,10 +941,16 @@ test('a runner install builds the app slots and pairs without a workspace or gat
   );
   assert.doesNotMatch(plan.stdout, /Workspace:|Chromium browser: yes/);
   // The unreachable gateway makes the pairing step fail after the build.
+  assert.match(
+    f.run(['--dry-run', '--runner-tools', 'svn']).stderr,
+    /--runner-tools must be none, gh, glab or gh,glab/,
+  );
   const result = f.run([
     '--runner',
     'http://127.0.0.1:9/runner',
     'abcdefghijklmnop',
+    '--runner-tools',
+    'gh,glab',
   ]);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   const app = join(f.root, 'app');
@@ -952,7 +958,7 @@ test('a runner install builds the app slots and pairs without a workspace or gat
   assert.equal(git(join(app, 'slots', 'a'), 'rev-parse', 'HEAD'), f.sha);
   assert.match(
     await f.calls(),
-    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect http:\/\/127\.0\.0\.1:9\/runner abcdefghijklmnop --dir .*Tsugimori test\/runner/,
+    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect http:\/\/127\.0\.0\.1:9\/runner abcdefghijklmnop --dir .*Tsugimori test\/runner --tools gh,glab/,
   );
   assert.match(
     result.stdout,
@@ -982,7 +988,7 @@ test('the installer pairs the gateway-host runner by default and keeps a paired 
   assert.equal(result.status, 0, result.stderr);
   assert.match(
     await f.calls(),
-    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect --local .*Tsugimori test\/ws/,
+    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect --local .*Tsugimori test\/ws\n/,
   );
   assert.match(result.stderr, /podman: not installed\. Fix: install podman/);
   assert.match(

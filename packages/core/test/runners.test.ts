@@ -43,6 +43,7 @@ export const capabilities: RunnerCapabilities = {
   git: { name: 'Runner', email: 'runner@example.com' },
   sshPublicKey: 'ssh-ed25519 AAAA tsugimori-runner-box',
   proxy: { https: false },
+  tools: ['gh'],
 };
 
 export async function hubFixture(

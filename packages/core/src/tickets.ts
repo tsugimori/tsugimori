@@ -1236,13 +1236,31 @@ export class Tickets {
         jobId: job.id,
         label: job.label,
       });
-    } else
-      this.#event(ticket.id, 'job_finished', `${job.label}: ${job.status}`, {
-        jobId: job.id,
-        label: job.label,
-        status: job.status,
-        exitCode: job.exitCode,
-      });
+    } else {
+      // A late result reports the same finished job again.
+      const finished = this.#deps.store
+        .ticketEvents({ ticketId: ticket.id, kind: 'job_finished' })
+        .some(({ data }) => data?.jobId === job.id);
+      if (!finished)
+        this.#event(ticket.id, 'job_finished', `${job.label}: ${job.status}`, {
+          jobId: job.id,
+          label: job.label,
+          status: job.status,
+          exitCode: job.exitCode,
+        });
+      // A `direct` delivery the runner found on the remote base is a merge.
+      const delivery = job.result?.delivery;
+      if (
+        job.result?.pushed &&
+        delivery?.mode === 'direct' &&
+        delivery.ref &&
+        delivery.sha
+      )
+        this.recordDelivery(ticket, 'merged', delivery.sha, 'job', {
+          branch: delivery.ref,
+          jobId: job.id,
+        });
+    }
   }
 
   /**
@@ -1878,18 +1896,32 @@ export class Tickets {
 
   /**
    * Records a merge or deploy on a ticket once per commit and stage. A merge
-   * found in git passes its commit time, which is not new activity.
+   * found in git passes its commit time, which is not new activity. The
+   * branch defaults to the project's default branch; a job's `direct`
+   * delivery names the base it pushed.
    */
   recordDelivery(
     ticket: TicketRecord,
     stage: DeliveryStage,
     sha: string,
-    source: 'agent' | 'git',
-    note?: string,
-    committedAt?: number,
+    source: 'agent' | 'git' | 'job',
+    {
+      branch,
+      committedAt,
+      jobId,
+      note,
+    }: {
+      branch?: string;
+      committedAt?: number;
+      jobId?: string;
+      note?: string;
+    } = {},
   ) {
     if (this.#delivered(ticket.id, stage, sha)) return false;
     const project = ticket.project ?? undefined;
+    const target =
+      branch ??
+      (project ? this.#deps.projects.get(project)?.defaultBranch : undefined);
     this.#event(
       ticket.id,
       'delivery',
@@ -1899,9 +1931,8 @@ export class Tickets {
         sha,
         source,
         ...(project && { project }),
-        ...(project && {
-          branch: this.#deps.projects.get(project)?.defaultBranch,
-        }),
+        ...(target && { branch: target }),
+        ...(jobId && { jobId }),
         ...(note && { note }),
       },
       false,
@@ -1917,7 +1948,9 @@ export class Tickets {
       for (const id of tickets) {
         const ticket = this.get(id);
         if (ticket?.project === project)
-          this.recordDelivery(ticket, 'merged', sha, 'git', undefined, at);
+          this.recordDelivery(ticket, 'merged', sha, 'git', {
+            committedAt: at,
+          });
       }
   }
 
@@ -2839,7 +2872,7 @@ export class Tickets {
             item.stage,
             item.commit.toLowerCase(),
             'agent',
-            item.note?.trim() || undefined,
+            { note: item.note?.trim() || undefined },
           );
           return {
             ticket: ticket.id,

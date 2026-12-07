@@ -1,6 +1,7 @@
 import type {
   AgentRequest,
   InboundMessage,
+  RunnerJobResult,
   TaskJobs,
 } from '@tsugimori/plugin-sdk';
 
@@ -3659,6 +3660,59 @@ test('a runner job started for a ticket is reviewed once, before it is dispatche
       f.store.ticketEvents({ ticketId: 1, kind: 'job_finished' }).length === 1,
   );
   assert.equal(f.reviews.length, 1);
+});
+
+test('a ticket job that delivered directly to the base records the ticket as merged', async (t) => {
+  const f = await ticketsFixture(t);
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Hotfix' });
+  await f.settled();
+  const reply = f.sent('m1').at(-1)!;
+  const inTicket = { replyTo: { id: reply.messageId }, repliesToBot: true };
+  const sha = 'd'.repeat(40);
+  const result = (
+    delivery: Partial<NonNullable<RunnerJobResult['delivery']>>,
+    pushed: boolean,
+  ): RunnerJobResult => ({
+    summary: 'Done',
+    commits: [],
+    diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+    testTail: '',
+    pushed,
+    delivery: { mode: 'direct', ref: 'main', sha, ...delivery },
+  });
+  // The runner's result is on the job when it ends.
+  const finish = async (label: string, value: RunnerJobResult) => {
+    const started = (await f.call(
+      `start-${label}`,
+      'job.start',
+      { jobs: [{ label, prompt: 'Check it', query: true }] },
+      inTicket,
+    )) as { jobs: { jobId: string }[] };
+    const id = started.jobs[0]!.jobId;
+    f.store.updateJob(id, { result: value });
+    await f.call(`cancel-${label}`, 'job.cancel', { jobId: id }, inTicket);
+    await until(t, () =>
+      f.store
+        .ticketEvents({ ticketId: 1, kind: 'job_finished' })
+        .some(({ data }) => data?.jobId === id),
+    );
+    return id;
+  };
+  // A pull request, or a direct push the remote does not show, is no merge.
+  await finish('pr', result({ mode: 'pr', ref: 'tsugimori/1-x' }, true));
+  await finish('unverified', result({}, false));
+  assert.deepEqual(f.store.ticketEvents({ ticketId: 1, kind: 'delivery' }), []);
+  const id = await finish('direct', result({}, true));
+  const [merged] = f.store.ticketEvents({ ticketId: 1, kind: 'delivery' });
+  assert.deepEqual(merged?.data, {
+    stage: 'merged',
+    sha,
+    source: 'job',
+    branch: 'main',
+    jobId: id,
+  });
+  assert.equal((await f.call('m4', 'ticket.get', { ticket: 1 })).merged, sha);
 });
 
 test('/tickets home moves a ticket’s discussion to the chat where the owner runs it', async (t) => {

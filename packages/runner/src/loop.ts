@@ -86,6 +86,8 @@ export interface LoopDeps {
   redactor: Redactor;
   sha: string;
   sshPublicKey: string;
+  /** `gh` and `glab` where jobs run, for `/status`. */
+  tools: RunnerCapabilities['tools'];
   version: string;
 }
 
@@ -275,6 +277,7 @@ export class RunnerLoop {
       maxJobs: config.maxJobs,
       git: config.git,
       sshPublicKey: this.#deps.sshPublicKey,
+      tools: this.#deps.tools,
       proxy: {
         https: Boolean(proxy.https),
         ...(proxy.noProxy && { noProxy: proxy.noProxy }),

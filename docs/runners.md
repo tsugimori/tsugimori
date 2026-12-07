@@ -19,11 +19,13 @@ documents the machine side: isolation, mounts, configuration, proxy and cleanup.
 
 `install.sh` sets up the gateway-host runner by default: once the gateway service runs, it pairs the runner over
 loopback through the workspace's control socket, without a chat code. `--no-runner` skips it, and re-running the
-installer keeps a runner that is already paired. When no isolation backend works, the installer prints each
+installer keeps a runner that is already paired. `--runner-tools gh,glab` (or `gh`, `glab`, `none`) chooses the
+[tools](#gh-and-glab) for its image; without it the installer asks on a terminal and installs none otherwise. When no isolation backend works, the installer prints each
 backend's error and fix and finishes the gateway install; add the runner later in chat.
 
-The owner runs `/setup add runner`. The reply states the steps (name, where it runs, pairing, deploy key), suggests
-the ID `runner`, `runner-2`, … and offers two buttons:
+The owner runs `/setup add runner`. The reply states the steps (name, where it runs, `gh` and `glab`, pairing, deploy
+key), suggests the ID `runner`, `runner-2`, … and offers two buttons for where it runs. The next reply asks which of
+[`gh` and `glab`](#gh-and-glab) to install in the runner's image, with the buttons none, `gh`, `glab` and `gh + glab`:
 
 - **This host**: the gateway runs `tsugimori runner connect` itself over loopback with `--local`, which installs
   `tsugimori-runner.service` for the gateway's user. Jobs share the gateway's Claude login and can read the
@@ -31,10 +33,13 @@ the ID `runner`, `runner-2`, … and offers two buttons:
   A failure is posted in the setup chat with the command's output.
 - **Another machine**: needs the [public webhook endpoint](guided-setup.md#set-up-ingress). The one-use code
   (valid 24 hours) goes to the owner's DM with the install command
-  `curl -fsSL …/install.sh | sh -s -- --runner <url> <code>`, and `tsugimori runner connect <url> <code>` for a
-  machine that already has Tsugimori. See [Install on another machine](../packages/runner/README.md#install-on-another-machine).
+  `curl -fsSL …/install.sh | sh -s -- --runner <url> <code> --runner-tools <tools>`, and
+  `tsugimori runner connect <url> <code> --tools <tools>` for a machine that already has Tsugimori, both carrying
+  the chosen tools. See [Install on another machine](../packages/runner/README.md#install-on-another-machine).
 
-Typed forms: `/setup add runner here --id <id>` and `/setup add runner remote --id <id>`. When the runner connects
+Typed forms: `/setup add runner here --id <id> --tools <tools>` and
+`/setup add runner remote --id <id> --tools <tools>`, where `<tools>` is `none`, `gh`, `glab` or `gh,glab`; without
+`--tools` the reply asks with the buttons. When the runner connects
 for the first time, the owner gets its backend, agent, job limit and the SSH public key to add to the repository as a
 deploy key with write access. Leads push with this key; see [Credentials](#credentials) for what each delivery mode
 needs.
@@ -79,11 +84,11 @@ received keep waiting. Before the runner removes a job's worktree, unpushed work
 Every change job works on its own feature branch in its own worktree, because several requirements of a project run in
 parallel. The delivery mode only decides how the lead hands the finished branch over:
 
-| Mode     | What the lead does after the checks pass on the feature branch                                                                                                                                                                     |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pr`     | Pushes the feature branch and opens a pull request (GitHub) or merge request (GitLab) into the base branch. The host is detected from the remote URL; a pull or merge request that is already open is updated by the push.         |
-| `branch` | Pushes the feature branch only.                                                                                                                                                                                                    |
-| `direct` | Rebases onto the latest base, reruns the checks and pushes to the base branch. When the push is rejected because the base moved, it fetches, rebases and checks again; a conflict it cannot resolve is reported instead of pushed. |
+| Mode     | What the lead does after the checks pass on the feature branch                                                                                                                                                                                                                                                                                                                                  |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pr`     | Pushes the feature branch and opens a pull request (GitHub) or merge request (GitLab) into the base branch. The host is detected from the remote URL; a pull or merge request that is already open is updated by the push.                                                                                                                                                                      |
+| `branch` | Pushes the feature branch only.                                                                                                                                                                                                                                                                                                                                                                 |
+| `direct` | Rebases onto the latest base, reruns the checks and pushes to the base branch. When the push is rejected because the base moved, it fetches, rebases and checks again; a conflict it cannot resolve is reported instead of pushed. Once the runner finds the commit on the remote base, a ticket's job records the ticket as [merged](tickets.md#projects-and-merge-tracking) with that commit. |
 
 The mode of a job is, in order:
 
@@ -100,11 +105,29 @@ A query job has no delivery mode.
 ### Credentials
 
 The lead pushes and opens pull or merge requests with whatever credentials the runner has; Tsugimori adds no block of
-its own. The runner's SSH key is available to the lead (`GIT_SSH_COMMAND`; in a container `ssh/` is mounted read-only),
-and so are `gh` or `glab` logins shared through `runner.share` and tokens such as `GH_TOKEN` or `GITLAB_TOKEN` set in
-`runner.env`. When a push or request is refused, for example because the deploy key cannot push a protected base
+its own. The runner's SSH work key enters the job container: `ssh/` is mounted read-only and the key is set in
+`GIT_SSH_COMMAND`, so the lead can push with it. The [`gh` and `glab`](#gh-and-glab) installed in the image use the
+logins shared through `runner.share` and tokens such as `GH_TOKEN` or `GITLAB_TOKEN` set in `runner.env`. When a push or request is refused, for example because the deploy key cannot push a protected base
 branch or no `gh` login exists, the lead stops and reports the full error. The job result carries it, and the gateway
 agent tells the owner, who decides whether to add the permission or to deliver in another mode.
+
+### gh and glab
+
+Setup asks which of `gh` (GitHub CLI) and `glab` (GitLab CLI) to install in the runner image: none, one or both. The
+choice is stored as `tools` in `runner.json`. The image installs pinned releases and checks each archive against the
+SHA-256 list its release publishes. Without an answer, for example when nothing can ask, none is installed and pairing
+says how to add them later: set `"tools": ["gh", "glab"]` (or one) in `runner.json` and restart
+`tsugimori-runner.service`. A changed choice builds a new image and recreates the container. Logins are not part of
+the image: share them with `runner.share` or set tokens in `runner.env`. A runner with the `host` backend uses the
+`gh` and `glab` on its `PATH` instead. `/status` lists each runner's tools.
+
+### SSH host keys
+
+The runner's own fetches and the lead's git use `StrictHostKeyChecking=accept-new` with the runner's persistent
+`hosts/known_hosts`. The first connection to a host records its key, and a later connection that sees a different key
+fails with ssh's full error in the job result or the runner's log; remove the host's line from `hosts/known_hosts` only
+after checking the new key. GitHub's published keys (`github.com` and `ssh.github.com:443`) are pre-seeded, so GitHub
+is never trusted on first use.
 
 ## Agent tools
 
@@ -125,7 +148,8 @@ The `then` text of `job.start` is shown again in every wake, so the agent keeps 
 
 `/jobs` lists the chat's unfinished jobs first, with the runner, state and wait reason of runner jobs; `/jobs cancel
 <id>` cancels one. For the owner, `/status` adds one line per runner: connected or offline since when, backend, jobs
-in use and the maximum, revision, Claude login, backends that could not be used, and a missing host journal.
+in use and the maximum, revision, Claude login, installed `gh` and `glab`, backends that could not be used, and a
+missing host journal.
 
 ## Claude login
 

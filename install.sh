@@ -27,15 +27,17 @@ no_onboard=${TSUGIMORI_NO_ONBOARD:-}
 dry_run=${TSUGIMORI_DRY_RUN:-}
 no_service=${TSUGIMORI_NO_SERVICE:-}
 no_runner=${TSUGIMORI_NO_RUNNER:-}
+runner_tools=${TSUGIMORI_RUNNER_TOOLS:-}
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --dir|--repo|--version|--sandbox)
+    --dir|--repo|--version|--sandbox|--runner-tools)
       case "${2:-}" in ''|-*) fail "A value is required for $1." ;; esac
       case "$1" in
         --dir) root=$2 ;;
         --repo) repo=$2 ;;
         --version) ref=$2 ;;
         --sandbox) sandbox=$2; sandbox_flag=yes ;;
+        --runner-tools) runner_tools=$2 ;;
       esac
       shift 2 ;;
     --runner)
@@ -53,6 +55,15 @@ while [ "$#" -gt 0 ]; do
     *) fail "Unknown option: $1" ;;
   esac
 done
+
+# gh and glab for the runner image; without a value runner connect asks on a
+# terminal and installs none otherwise.
+case "$runner_tools" in
+  ''|none|gh|glab|gh,glab|glab,gh) ;;
+  *) fail '--runner-tools must be none, gh, glab or gh,glab.' ;;
+esac
+tools_flag=
+if [ -n "$runner_tools" ]; then tools_flag="--tools $runner_tools"; fi
 
 runner=no
 if [ -n "$runner_url" ]; then
@@ -454,7 +465,7 @@ if [ "$runner" = yes ]; then
   # from app/current; the runner updates its own slots (docs/runners.md).
   cli=$app/current/packages/cli/dist/index.js
   connect() {
-    "$node_path" --conditions=production "$cli" runner connect "$runner_url" "$runner_code" --dir "$root/runner"
+    "$node_path" --conditions=production "$cli" runner connect "$runner_url" "$runner_code" --dir "$root/runner" $tools_flag
   }
   if [ "$tty" = yes ]; then
     connect </dev/tty >/dev/tty 2>/dev/tty || connect_failed=yes
@@ -588,7 +599,7 @@ if [ "$no_runner" = no ]; then
     printf '%s\n' 'After the gateway starts, add the runner with /setup add runner in chat' >>"$remaining"
   else
     connect_runner() {
-      "$node_path" --conditions=production "$cli" runner connect --local "$ws"
+      "$node_path" --conditions=production "$cli" runner connect --local "$ws" $tools_flag
     }
     if [ "$tty" = yes ] && [ "$yes" = no ]; then
       connect_runner </dev/tty >/dev/tty 2>/dev/tty && runner_state='set up' || runner_state=failed

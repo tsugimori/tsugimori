@@ -1,12 +1,66 @@
 /**
  * The runner image. Kept in code so the build ships it with the runner and
- * the image tag changes exactly when this text or the CLI pin changes.
+ * the image tag changes exactly when this text, a pinned version or the
+ * runner's tool choice changes.
  */
+import type { RunnerTool } from '@tsugimori/core/runner-protocol';
 
 /** Same Claude Code version as the gateway's Agent SDK (`claudeCodeVersion`). */
 export const claudeCodeVersion = '2.1.329';
 
-export const containerfile = `FROM docker.io/library/node:24-trixie
+/**
+ * Pinned `gh` and `glab` releases. Each archive is checked against the
+ * SHA-256 list its release publishes before it is unpacked.
+ */
+export const toolReleases: Record<
+  RunnerTool,
+  { archive: string; checksums: string; version: string }
+> = {
+  gh: {
+    version: '2.63.2',
+    archive:
+      'https://github.com/cli/cli/releases/download/v{version}/gh_{version}_linux_{arch}.tar.gz',
+    checksums:
+      'https://github.com/cli/cli/releases/download/v{version}/gh_{version}_checksums.txt',
+  },
+  glab: {
+    version: '1.51.0',
+    archive:
+      'https://gitlab.com/gitlab-org/cli/-/releases/v{version}/downloads/glab_{version}_linux_{arch}.tar.gz',
+    checksums:
+      'https://gitlab.com/gitlab-org/cli/-/releases/v{version}/downloads/checksums.txt',
+  },
+};
+
+/** One shell step that downloads, verifies and installs a pinned tool. */
+function installTool(tool: RunnerTool) {
+  const release = toolReleases[tool];
+  // `{arch}` is resolved in the build (amd64 or arm64), the version here.
+  const url = (template: string) =>
+    template
+      .replaceAll('{version}', release.version)
+      .replaceAll('{arch}', '$arch');
+  return [
+    `dir=$(mktemp -d)`,
+    `archive=$(basename "${url(release.archive)}")`,
+    `curl -fsSL -o "$dir/$archive" "${url(release.archive)}"`,
+    `curl -fsSL -o "$dir/checksums" "${url(release.checksums)}"`,
+    `grep " $archive\\$" "$dir/checksums" > "$dir/sum"`,
+    `(cd "$dir" && sha256sum -c sum)`,
+    `tar -xzf "$dir/$archive" -C "$dir"`,
+    `install -m 0755 "$(find "$dir" -type f -path '*/bin/${tool}' | head -n 1)" /usr/local/bin/${tool}`,
+    `rm -rf "$dir"`,
+    `${tool} --version`,
+  ].join(' \\\n && ');
+}
+
+export function containerfile(tools: readonly RunnerTool[]) {
+  const install = tools.length
+    ? `RUN set -eu; arch=$(dpkg --print-architecture) \\
+ && ${tools.map(installTool).join(' \\\n && ')}
+`
+    : '';
+  return `FROM docker.io/library/node:24-trixie
 RUN if [ -n "$HTTPS_PROXY$https_proxy" ]; then \\
       printf 'Acquire::https::Proxy "%s";\\nAcquire::http::Proxy "%s";\\n' \\
         "\${HTTPS_PROXY:-$https_proxy}" "\${HTTP_PROXY:-\${http_proxy:-\${HTTPS_PROXY:-$https_proxy}}}" \\
@@ -20,6 +74,7 @@ RUN if [ -n "$HTTPS_PROXY$https_proxy" ]; then \\
  && corepack enable \\
  && npm install -g @anthropic-ai/claude-code@${claudeCodeVersion} \\
  && npm cache clean --force
-ENV DISABLE_AUTOUPDATER=1 IS_SANDBOX=1
+${install}ENV DISABLE_AUTOUPDATER=1 IS_SANDBOX=1
 WORKDIR /root
 `;
+}

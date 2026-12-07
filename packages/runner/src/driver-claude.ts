@@ -334,9 +334,13 @@ export class ClaudeJob {
 
   /** Hands files the agent wrote back to the runner's user (rootful Docker). */
   async #reclaim() {
-    const paths = [this.#dir, this.meta.tree, this.meta.mirror].filter(
-      (path): path is string => path !== undefined,
-    );
+    // Host keys the lead recorded stay readable for the runner's own fetch.
+    const paths = [
+      this.#dir,
+      this.meta.tree,
+      this.meta.mirror,
+      this.#deps.git.paths.hosts,
+    ].filter((path): path is string => path !== undefined);
     await this.#backend.restoreOwnership(paths).catch((error: unknown) =>
       this.#deps.log('error', 'runner.chown_failed', {
         jobId: this.id,

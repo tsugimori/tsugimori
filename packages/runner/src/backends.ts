@@ -1,4 +1,7 @@
-import type { RunnerBackendKind } from '@tsugimori/core/runner-protocol';
+import type {
+  RunnerBackendKind,
+  RunnerTool,
+} from '@tsugimori/core/runner-protocol';
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -8,7 +11,7 @@ import { join, resolve } from 'node:path';
 
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 
-import { claudeCodeVersion, containerfile } from './image.ts';
+import { containerfile } from './image.ts';
 
 export interface CommandResult {
   code: number;
@@ -161,10 +164,10 @@ export const maskedDataDirs = [
   'credentials',
 ];
 
-export function imageTag() {
+/** Changes with the image text, so a new tool choice builds a new image. */
+export function imageTag(tools: readonly RunnerTool[]) {
   return `tsugimori-runner:${createHash('sha256')
-    .update(containerfile)
-    .update(claudeCodeVersion)
+    .update(containerfile(tools))
     .digest('hex')
     .slice(0, 12)}`;
 }
@@ -250,9 +253,12 @@ class ContainerBackend implements Backend {
       `${paths.jobs}:${paths.jobs}`,
       '-v',
       `${binDir}:${binDir}:ro`,
-      // The work key and known hosts, so the lead can fetch and push itself.
+      // The work key, so the lead can fetch and push itself, and the known
+      // hosts, writable so a host the lead reaches first is recorded.
       '-v',
       `${paths.ssh}:${paths.ssh}:ro`,
+      '-v',
+      `${paths.hosts}:${paths.hosts}`,
     ];
     if (process.env.NODE_EXTRA_CA_CERTS)
       args.push(
@@ -289,7 +295,7 @@ class ContainerBackend implements Backend {
     try {
       // A file, not `-f -`: the engine opens /dev/stdin, which fails on the socket Node gives a child's stdin.
       const file = join(context, 'Containerfile');
-      await writeFile(file, containerfile);
+      await writeFile(file, containerfile(this.#setup.config.tools));
       const result = await run(
         this.kind,
         ['build', '-t', tag, '-f', file, context],
@@ -317,7 +323,7 @@ class ContainerBackend implements Backend {
   }
 
   async #ensure() {
-    const tag = imageTag();
+    const tag = imageTag(this.#setup.config.tools);
     await this.#buildImage(tag);
     const mounts = this.#mounts();
     // A container is recreated when its image or its mounts change.

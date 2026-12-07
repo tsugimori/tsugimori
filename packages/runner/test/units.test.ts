@@ -1,22 +1,44 @@
+import {
+  formatRunnerTools,
+  parseRunnerTools,
+} from '@tsugimori/core/runner-protocol';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp } from 'node:fs/promises';
+import {
+  appendFile,
+  mkdtemp,
+  readFile,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { connect as netConnect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { chooseBackend, run } from '../src/backends.ts';
+import { chooseBackend, imageTag, run } from '../src/backends.ts';
 import {
   parseRunnerConfig,
   resolveRunnerEnv,
   runnerPaths,
 } from '../src/config.ts';
-import { mirrorPath } from '../src/git.ts';
-import { pairUrl, runnerMain } from '../src/index.ts';
+import {
+  gitEnv,
+  githubKnownHosts,
+  mirrorPath,
+  seedKnownHosts,
+} from '../src/git.ts';
+import { containerfile, toolReleases } from '../src/image.ts';
+import {
+  chooseTools,
+  installedTools,
+  pairUrl,
+  runnerMain,
+} from '../src/index.ts';
 import { handleJobMcp } from '../src/job-mcp.ts';
 import { backoffDelay, socketUrl } from '../src/loop.ts';
+import { runnerMessages } from '../src/messages.ts';
 import { Outbox } from '../src/outbox.ts';
 import {
   bypassesProxy,
@@ -439,4 +461,110 @@ test('runner connect --local without a code reports a gateway that cannot pair',
     printed.at(-1)!,
     /could not pair with the gateway on this host: The gateway in this workspace is not running/u,
   );
+});
+
+test('gh and glab: the choice is parsed, asked on a terminal and stored', async () => {
+  assert.deepEqual(parseRunnerTools('glab,gh'), ['gh', 'glab']);
+  assert.deepEqual(parseRunnerTools('none'), []);
+  assert.equal(parseRunnerTools('svn'), undefined);
+  assert.equal(parseRunnerTools(''), undefined);
+  assert.equal(formatRunnerTools([]), 'none');
+  const base = {
+    gateway: { url: 'wss://x', runnerId: 'runner', token: 't' },
+    git: { name: 'n', email: 'e' },
+  };
+  assert.deepEqual(parseRunnerConfig(base).tools, []);
+  assert.deepEqual(
+    parseRunnerConfig({ ...base, tools: ['glab', 'gh'] }).tools,
+    ['gh', 'glab'],
+  );
+  assert.throws(
+    () => parseRunnerConfig({ ...base, tools: ['svn'] }),
+    /tools lists gh or glab/,
+  );
+  const text = runnerMessages('en');
+  const printed: string[] = [];
+  const answers = ['svn', 'gh'];
+  const terminal = {
+    ask: async () => answers.shift()!,
+    close: () => {},
+    interactive: true,
+  };
+  assert.deepEqual(
+    await chooseTools(undefined, terminal, text, (line) => printed.push(line)),
+    { tools: ['gh'], asked: true },
+  );
+  assert.match(printed[0]!, /svn is not a tool choice/);
+  // A flag wins; without a terminal nothing is installed.
+  assert.deepEqual(await chooseTools(['glab'], terminal, text, () => {}), {
+    tools: ['glab'],
+    asked: true,
+  });
+  assert.deepEqual(
+    await chooseTools(
+      undefined,
+      { ...terminal, interactive: false },
+      text,
+      () => {},
+    ),
+    { tools: [], asked: false },
+  );
+  assert.match(
+    text.toolsLater('/r/runner.json'),
+    /"tools": \["gh", "glab"\].*\/r\/runner\.json/,
+  );
+  assert.equal(
+    await runnerMain(['connect', 'ws://x', 'code', '--tools', 'svn'], {
+      print: () => {},
+    }),
+    2,
+  );
+  // Containers have the configured tools; the host has what is on its PATH.
+  assert.deepEqual(await installedTools('podman', ['glab']), ['glab']);
+  assert.deepEqual(
+    await installedTools('host', ['glab'], async (tool) => tool === 'gh'),
+    ['gh'],
+  );
+});
+
+test('the image installs the chosen tools at pinned, checksum-verified versions', () => {
+  assert.doesNotMatch(containerfile([]), /cli\/cli|glab/);
+  const both = containerfile(['gh', 'glab']);
+  for (const tool of ['gh', 'glab'] as const) {
+    assert.ok(both.includes(`v${toolReleases[tool].version}`), tool);
+    assert.ok(both.includes(`/usr/local/bin/${tool}`), tool);
+  }
+  assert.match(both, /sha256sum -c sum/);
+  assert.match(both, /dpkg --print-architecture/);
+  // A changed choice is a new image tag, so the container is recreated.
+  assert.notEqual(imageTag([]), imageTag(['gh']));
+  assert.notEqual(imageTag(['gh']), imageTag(['gh', 'glab']));
+  assert.equal(imageTag(['gh']), imageTag(['gh']));
+});
+
+test('known hosts keep GitHub pinned and record other hosts on first use', async () => {
+  const paths = runnerPaths(await mkdtemp(join(tmpdir(), 'tsugimori-hosts-')));
+  const pinned = githubKnownHosts.join('\n') + '\n';
+  await seedKnownHosts(paths);
+  assert.equal(await readFile(paths.knownHosts, 'utf8'), pinned);
+  assert.equal((await stat(paths.knownHosts)).mode & 0o777, 0o600);
+  // ssh appended a host it reached first; seeding again keeps it.
+  const recorded = 'gitlab.example.com ssh-ed25519 AAAArecorded';
+  await appendFile(paths.knownHosts, recorded);
+  await seedKnownHosts(paths);
+  assert.equal(await readFile(paths.knownHosts, 'utf8'), pinned + recorded);
+  // A file without the pinned keys gets them after its own entries.
+  await writeFile(paths.knownHosts, recorded + '\n');
+  await seedKnownHosts(paths);
+  assert.equal(
+    await readFile(paths.knownHosts, 'utf8'),
+    recorded + '\n' + pinned,
+  );
+  const ssh = gitEnv(paths, {
+    connectHelper: '/c.js',
+    proxied: false,
+  }).GIT_SSH_COMMAND!;
+  assert.match(ssh, /StrictHostKeyChecking=accept-new/);
+  assert.ok(ssh.includes(`UserKnownHostsFile='${paths.knownHosts}'`));
+  assert.ok(paths.knownHosts.startsWith(paths.hosts + '/'));
 });

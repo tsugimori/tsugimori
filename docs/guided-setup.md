@@ -106,7 +106,8 @@ See the [ingress README](../packages/ingress/README.md) and the [Cloudflare Tunn
 ## Add a runner
 
 A runner works on requirements that the agent hands to it, on this host or another machine. `/setup add runner`
-(owner only) states the steps and offers both places; another machine needs ingress first. `/setup login <runner>`
+(owner only) states the steps, offers both places and asks which of `gh` and `glab` to install in the runner's image;
+another machine needs ingress first. `/setup login <runner>`
 signs a runner in to Claude through the owner's DM, and `/setup remove runner <id>` removes one. See
 [Runners](runners.md).
 

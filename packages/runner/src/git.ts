@@ -1,6 +1,12 @@
 import type { RunnerJobResultMessage } from '@tsugimori/core/runner-protocol';
 
-import { access, mkdir, writeFile } from 'node:fs/promises';
+import {
+  access,
+  appendFile,
+  mkdir,
+  readFile,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { RunnerPaths } from './config.ts';
@@ -9,16 +15,35 @@ import { CommandError, run, runChecked, shellQuote } from './backends.ts';
 
 /**
  * GitHub's published SSH host key (docs.github.com, "GitHub's SSH key
- * fingerprints"); shipped so the first push does not trust on first use.
+ * fingerprints"), pre-seeded so GitHub is never trusted on first use.
  */
 export const githubKnownHosts = [
   'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl',
   '[ssh.github.com]:443 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl',
-].join('\n');
+];
 
-export async function writeKnownHosts(paths: RunnerPaths) {
-  await mkdir(paths.ssh, { recursive: true, mode: 0o700 });
-  await writeFile(paths.knownHosts, githubKnownHosts + '\n', { mode: 0o600 });
+/**
+ * Adds GitHub's pinned keys to the runner's persistent `known_hosts` unless
+ * present and keeps every key recorded since. Other hosts are recorded on
+ * first use (`StrictHostKeyChecking=accept-new` in `gitEnv`).
+ */
+export async function seedKnownHosts(paths: RunnerPaths) {
+  await mkdir(paths.hosts, { recursive: true, mode: 0o700 });
+  let current = '';
+  try {
+    current = await readFile(paths.knownHosts, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    await writeFile(paths.knownHosts, '', { mode: 0o600 });
+  }
+  const lines = new Set(current.split('\n').map((line) => line.trim()));
+  const missing = githubKnownHosts.filter((entry) => !lines.has(entry));
+  if (!missing.length) return;
+  const separator = current && !current.endsWith('\n') ? '\n' : '';
+  await appendFile(
+    paths.knownHosts,
+    separator + missing.map((entry) => entry + '\n').join(''),
+  );
 }
 
 /** Creates the work key with `ssh-keygen` unless it exists; returns the public key. */
@@ -39,13 +64,14 @@ export async function ensureWorkKey(paths: RunnerPaths, runnerId: string) {
       paths.key,
     ]);
   }
-  const { readFile } = await import('node:fs/promises');
   return (await readFile(`${paths.key}.pub`, 'utf8')).trim();
 }
 
 /**
  * The git environment that uses the work key: the runner process's own git
- * steps and the lead agent, which fetches and pushes itself. Behind a proxy,
+ * steps and the lead agent, which fetches and pushes itself. The first
+ * connection to a host records its key in the runner's `known_hosts`, and a
+ * later different key fails with ssh's error. Behind a proxy,
  * SSH goes through a CONNECT tunnel to `ssh.github.com:443`. `node` is the
  * Node binary where git runs (inside a container it is `node` on the PATH).
  */
@@ -66,7 +92,7 @@ export function gitEnv(
     '-o',
     `UserKnownHostsFile=${shellQuote(paths.knownHosts)}`,
     '-o',
-    'StrictHostKeyChecking=yes',
+    'StrictHostKeyChecking=accept-new',
     ...(proxied
       ? ['-o', shellQuote(`ProxyCommand=${node} ${connectHelper} %h %p`)]
       : []),

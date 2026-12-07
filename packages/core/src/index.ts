@@ -3701,6 +3701,7 @@ export class Gateway {
               ...capabilities.agents.map((agent) =>
                 m.status.claude(agent.login),
               ),
+              m.status.tools(capabilities.tools.join(', ') || m.status.noTools),
               ...(capabilities.backendErrors.length
                 ? [
                     m.status.backendsMissing(

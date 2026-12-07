@@ -128,6 +128,25 @@ test('/setup add runner states the steps and offers both places', async (t) => {
   assert.match(f.replies.at(-1)!.text, /^Usage:/u);
   await f.setup.add('remote --id bad/id', f.context);
   assert.match(f.replies.at(-1)!.text, /^Usage:/u);
+  await f.setup.add('here --id box --tools svn', f.context);
+  assert.match(f.replies.at(-1)!.text, /^Usage:/u);
+});
+
+test('/setup add runner asks which of gh and glab the image gets', async (t) => {
+  const f = setupFixture(t);
+  await f.setup.add('here --id box', f.context);
+  const [asked] = f.replies;
+  assert.match(asked!.text, /GitHub CLI \(gh\) and GitLab CLI \(glab\)/u);
+  assert.deepEqual(
+    asked!.choices?.map(({ value }) => value),
+    [
+      'runner here --id box --tools none',
+      'runner here --id box --tools gh',
+      'runner here --id box --tools glab',
+      'runner here --id box --tools gh,glab',
+    ],
+  );
+  assert.equal(f.calls.length, 0);
 });
 
 test('a remote runner needs ingress and gets its code in the owner DM', async (t) => {
@@ -136,7 +155,7 @@ test('a remote runner needs ingress and gets its code in the owner DM', async (t
   assert.match(offline.replies[0]!.text, /public webhook endpoint/u);
   assert.equal(offline.calls.length, 0);
   const f = setupFixture(t);
-  await f.setup.add('remote --id box', f.context);
+  await f.setup.add('remote --id box --tools glab,gh', f.context);
   assert.deepEqual(f.calls[0]!.args[1], {
     actor: f.context.actor,
     local: false,
@@ -144,18 +163,18 @@ test('a remote runner needs ingress and gets its code in the owner DM', async (t
   });
   assert.match(
     f.secrets[0]!,
-    /install\.sh \| sh -s -- --runner https:\/\/hooks\.example\.com\/runner abcdefghijklmnop/u,
+    /install\.sh \| sh -s -- --runner https:\/\/hooks\.example\.com\/runner abcdefghijklmnop --runner-tools gh,glab/u,
   );
   assert.match(
     f.secrets[0]!,
-    /tsugimori runner connect https:\/\/hooks\.example\.com\/runner abcdefghijklmnop/u,
+    /tsugimori runner connect https:\/\/hooks\.example\.com\/runner abcdefghijklmnop --tools gh,glab/u,
   );
   assert.match(
     f.replies[0]!.text,
     /pairing code for runner box is in your DM/u,
   );
   const blocked = setupFixture(t, { dm: false });
-  await blocked.setup.add('remote --id box', blocked.context);
+  await blocked.setup.add('remote --id box --tools none', blocked.context);
   assert.match(blocked.replies[0]!.text, /couldn’t deliver/u);
 });
 
@@ -163,7 +182,7 @@ test('"this host" runs the connect step on the gateway host and reports a failur
   const f = setupFixture(t, {
     connect: { code: 1, output: 'Git identity is missing' },
   });
-  await f.setup.add('here --id local', f.context);
+  await f.setup.add('here --id local --tools none', f.context);
   assert.deepEqual(f.calls[0]!.args[1], {
     actor: f.context.actor,
     local: true,
@@ -179,6 +198,8 @@ test('"this host" runs the connect step on the gateway host and reports a failur
     'abcdefghijklmnop',
     '--local',
     '/srv/tsugimori/ws',
+    '--tools',
+    'none',
   ]);
   assert.match(
     f.posts[0]!,

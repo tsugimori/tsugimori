@@ -1,5 +1,9 @@
-import type { RunnerBackendKind } from '@tsugimori/core/runner-protocol';
+import type {
+  RunnerBackendKind,
+  RunnerTool,
+} from '@tsugimori/core/runner-protocol';
 
+import { runnerTools } from '@tsugimori/core/runner-protocol';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -19,6 +23,8 @@ export interface RunnerConfig {
   resources: { minDiskMiB: number; minMemoryMiB: number };
   /** Read-only mounts of non-rotating host logins (container backends). */
   share: { path: string; target?: string }[];
+  /** `gh` and `glab` installed in the runner image (container backends). */
+  tools: RunnerTool[];
 }
 
 export const defaultIsolation: RunnerBackendKind[] = ['podman', 'docker'];
@@ -30,6 +36,7 @@ export const runnerDefaults = {
   share: [] as RunnerConfig['share'],
   env: {} as RunnerConfig['env'],
   agent: { model: null as null | string },
+  tools: [] as RunnerTool[],
 } as const;
 
 export function defaultRunnerDir() {
@@ -43,7 +50,9 @@ export function runnerPaths(dir: string) {
     config: join(root, 'runner.json'),
     ssh: join(root, 'ssh'),
     key: join(root, 'ssh', 'id_ed25519'),
-    knownHosts: join(root, 'ssh', 'known_hosts'),
+    // Writable for the lead too, so a host it reaches first is recorded.
+    hosts: join(root, 'hosts'),
+    knownHosts: join(root, 'hosts', 'known_hosts'),
     outbox: join(root, 'outbox'),
     jobs: join(root, 'jobs'),
     work: join(root, 'work'),
@@ -118,6 +127,12 @@ export function parseRunnerConfig(value: unknown): RunnerConfig {
     )
   )
     fail('env maps variable names to a string or {fromEnv}');
+  const tools = raw.tools ?? runnerDefaults.tools;
+  if (
+    !Array.isArray(tools) ||
+    tools.some((tool) => !(runnerTools as readonly string[]).includes(tool))
+  )
+    fail(`tools lists ${runnerTools.join(' or ')}`);
   const git = raw.git;
   if (!git || typeof git.name !== 'string' || typeof git.email !== 'string')
     fail('git needs name and email');
@@ -129,6 +144,7 @@ export function parseRunnerConfig(value: unknown): RunnerConfig {
     share,
     env,
     git: git!,
+    tools: runnerTools.filter((tool) => tools.includes(tool)),
     agent: { model: raw.agent?.model ?? null },
     ...(raw.local && { local: raw.local }),
   };

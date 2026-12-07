@@ -33,6 +33,36 @@ export const runnerDiffChunkBytes = 256 * 1024;
 
 export type RunnerBackendKind = 'podman' | 'docker' | 'host';
 
+/**
+ * Command-line tools a runner can install in its image when it is set up:
+ * `gh` (GitHub) and `glab` (GitLab). Their logins stay in `runner.share` or
+ * `runner.env`.
+ */
+export const runnerTools = ['gh', 'glab'] as const;
+export type RunnerTool = (typeof runnerTools)[number];
+
+/**
+ * Parses a tool choice such as `gh,glab`, `glab` or `none` (no tools), as
+ * given to `runner connect --tools` and `/setup add runner --tools`. Returns
+ * undefined for anything else.
+ */
+export function parseRunnerTools(text: string): RunnerTool[] | undefined {
+  const value = text.trim().toLowerCase();
+  if (value === 'none') return [];
+  const names = value.split(/[\s,+]+/u).filter(Boolean);
+  if (
+    !names.length ||
+    names.some((name) => !(runnerTools as readonly string[]).includes(name))
+  )
+    return undefined;
+  return runnerTools.filter((tool) => names.includes(tool));
+}
+
+/** `gh,glab`, `gh` or `none`: the argument form of a tool choice. */
+export function formatRunnerTools(tools: readonly RunnerTool[]) {
+  return tools.length ? tools.join(',') : 'none';
+}
+
 /** The commands that remove a runner from its machine (§10.4). */
 export function runnerCleanupCommands(
   id: string,
@@ -81,6 +111,11 @@ export interface RunnerCapabilities {
   /** Whether a proxy is in use and the `NO_PROXY` value; never the proxy URL. */
   proxy: { https: boolean; noProxy?: string };
   sshPublicKey: string;
+  /**
+   * `gh` and `glab` where jobs run: installed in the image for a container
+   * backend, found on the PATH for `host`.
+   */
+  tools: RunnerTool[];
 }
 
 export type RunnerJobState =

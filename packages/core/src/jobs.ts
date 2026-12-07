@@ -616,10 +616,15 @@ export class Jobs {
     return this.#deps.store.updateJob(id, patch);
   }
 
-  /** Wakes the chat once more for a final job, such as for a late result. */
+  /**
+   * Wakes the chat once more for a final job, such as for a late result,
+   * and gives its ticket the result (a late `direct` delivery is a merge).
+   */
   async wakeAgain(id: string) {
     const job = this.#deps.store.updateJob(id, { notifiedAt: null });
-    if (job) await this.#notify(job);
+    if (!job) return;
+    this.#deps.recordTicketEvent?.(job);
+    await this.#notify(job);
   }
 
   #ended(job: JobRecord) {
