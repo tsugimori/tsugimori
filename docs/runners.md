@@ -43,7 +43,9 @@ Typed forms: `/setup add runner here --id <id> --tools <tools>` and
 for the first time, the owner gets its backend, agent, job limit and the SSH public key to add to the repository as a
 deploy key with write access. Leads push with this key; see [Credentials](#credentials) for what each delivery mode
 needs. Later connections post nothing; `/runner show <id>` shows the key again at any time, also while the runner is
-offline. The key's comment is `tsugimori-runner-<random id>`, so keys from different runners can be told apart.
+offline. The key's comment is `tsugimori-runner-<random id>`, so keys from different runners can be told apart. A
+runner whose key file is missing when it connects generates a new key and connects; `/runner show <id>` shows the new
+key, which must replace the old deploy key.
 
 ## How a requirement runs
 

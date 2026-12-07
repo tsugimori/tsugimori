@@ -850,16 +850,26 @@ test(
 );
 
 test(
-  'a new work key is named with a random id and kept afterwards',
+  'a missing work key is created with a random id and an existing one is kept',
   { skip: spawnSync('ssh-keygen', ['-?']).error ? 'no ssh-keygen' : false },
   async () => {
     const paths = runnerPaths(await mkdtemp(join(tmpdir(), 'tsugimori-key-')));
-    const publicKey = await ensureWorkKey(paths);
+    const { created, publicKey } = await ensureWorkKey(paths);
+    assert.equal(created, true);
     const [type, , comment] = publicKey.split(' ');
     assert.equal(type, 'ssh-ed25519');
     assert.match(comment ?? '', /^tsugimori-runner-[a-z2-7]{8}$/u);
-    assert.equal(await ensureWorkKey(paths), publicKey);
+    assert.equal((await stat(paths.key)).mode & 0o777, 0o600);
+    const privateKey = await readFile(paths.key, 'utf8');
+    assert.deepEqual(await ensureWorkKey(paths), {
+      created: false,
+      publicKey,
+    });
+    assert.equal(await readFile(paths.key, 'utf8'), privateKey);
     const other = runnerPaths(await mkdtemp(join(tmpdir(), 'tsugimori-key-')));
-    assert.notEqual((await ensureWorkKey(other)).split(' ')[2], comment);
+    assert.notEqual(
+      (await ensureWorkKey(other)).publicKey.split(' ')[2],
+      comment,
+    );
   },
 );

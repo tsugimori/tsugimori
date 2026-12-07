@@ -470,7 +470,7 @@ async function pair(
     print(text().paired(paired.runnerId));
     // 3. SSH key.
     await seedKnownHosts(paths);
-    const publicKey = await ensureWorkKey(paths);
+    const { publicKey } = await ensureWorkKey(paths);
     print(text().sshKey(publicKey));
     // 4. Git identity.
     const defaults = {
@@ -620,7 +620,14 @@ async function runLoop(
       : containerPaths.claudeHome
     : undefined;
   await seedKnownHosts(paths);
-  const sshPublicKey = (await readFile(`${paths.key}.pub`, 'utf8')).trim();
+  // A runner whose key was removed after pairing gets a new one; the gateway
+  // shows it with `/runner show`.
+  const workKey = await ensureWorkKey(paths);
+  const sshPublicKey = workKey.publicKey;
+  if (workKey.created)
+    logLine(redactor.redact, 'warn', 'runner.work_key_created', {
+      key: paths.key,
+    });
   const tools = await installedTools(chosen.kind, config.tools);
   let gatewayHost: RunnerCapabilities['gatewayHost'];
   if (config.local) {
