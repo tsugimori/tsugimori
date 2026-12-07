@@ -78,6 +78,8 @@ async function ticketsFixture(
     sessions: false,
     /** The decision reviewer's answer, or an error it fails with. */
     review: '{"findings":[]}' as Error | string,
+    /** A tool and its arguments the next job wake-up turn runs. */
+    wakeCall: undefined as [string, unknown] | undefined,
   };
   state.gate.resolve();
   const f = await fixture(
@@ -94,6 +96,13 @@ async function ticketsFixture(
       const call = /^call (\S+) ([\s\S]+)$/u.exec(prompt);
       // `calls [[tool, args], ...]` runs several tools in order in one turn.
       const calls = /^calls (\[[\s\S]+\])$/u.exec(prompt);
+      if (state.wakeCall && prompt.includes('Background job finished')) {
+        const [name, args] = state.wakeCall;
+        state.wakeCall = undefined;
+        const tool = request.tools.find((tool) => tool.name === name);
+        assert.ok(tool, `tool ${name}`);
+        results.push(await tool.run(args));
+      }
       if (calls)
         for (const [name, args] of JSON.parse(calls[1]!) as [
           string,
@@ -3429,7 +3438,13 @@ function reviewed(request: AgentRequest) {
       questions: { answeredBy?: { text: string }; id: string }[];
     };
     ownerMessages: {
-      messages: { at?: string; id: string; text: string; truncated?: true }[];
+      messages: {
+        actionRespondsTo?: true;
+        at?: string;
+        id: string;
+        text: string;
+        truncated?: true;
+      }[];
       olderOmitted: boolean;
     };
     requirements: { body: string; version: number } | null;
@@ -3628,13 +3643,20 @@ test('the decision review reads the owner’s messages of the ticket, not member
     /A point the owner states there is decided, and an action that restates it is not an extra/u,
   );
   // The member's message and the agent's reply are in the ticket, but only
-  // the owner's message reaches the reviewer.
+  // the owner's messages reach the reviewer: the origin and the one the
+  // action responds to.
   assert.ok(f.store.getMessage(work(1), ref2('x1')));
   assert.ok(f.store.getMessage(work(1), ref2(agentReply.messageId)));
   const { ownerMessages } = reviewed(first);
   assert.deepEqual(
     ownerMessages.messages.map(({ id, text }) => ({ id, text })),
-    [{ id: ref2('o1'), text: requirement }],
+    [
+      { id: ref2('o1'), text: requirement },
+      {
+        id: ref2('m3'),
+        text: f.store.getMessage(groupChat, 'm3')!.text,
+      },
+    ],
   );
   assert.equal(ownerMessages.olderOmitted, false);
 
@@ -3662,20 +3684,131 @@ test('the decision review reads the owner’s messages of the ticket, not member
   await until(t, () => reviewSpans(f).length === 2);
   const capped = reviewed(f.reviews[1]!).ownerMessages;
   // Each message is clipped to 2,000 characters and the total to 12,000: the
-  // six newest stay, oldest first, and the older ones are marked left out.
+  // message the action responds to always stays, then the five newest that
+  // fit, oldest first, and the older ones are marked left out.
   assert.deepEqual(
-    capped.messages.map(({ id, text, truncated }) => ({
+    capped.messages.map(({ actionRespondsTo, id, text, truncated }) => ({
       id,
       length: text.length,
       truncated,
+      actionRespondsTo,
     })),
-    [1, 2, 3, 4, 5, 6].map((i) => ({
-      id: ref2(`l${i}`),
-      length: 2_000,
-      truncated: true,
-    })),
+    [
+      ...[2, 3, 4, 5, 6].map((i) => ({
+        id: ref2(`l${i}`),
+        length: 2_000,
+        truncated: true,
+        actionRespondsTo: undefined,
+      })),
+      {
+        id: ref2('m5'),
+        length: f.store.getMessage(groupChat, 'm5')!.text.length,
+        truncated: undefined,
+        actionRespondsTo: true,
+      },
+    ],
   );
   assert.equal(capped.olderOmitted, true);
+});
+
+test('the decision review reads the owner’s message the action responds to, also from an ordinary chat, once', async (t) => {
+  const f = await ticketsFixture(t);
+  f.store.setAllowlisted(groupChat, true);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Runners' });
+  await f.settled();
+  // The owner answers in an ordinary group chat, outside the ticket.
+  const args = { ticket: 1, text: 'The Codex exception is acceptable' };
+  const decideText = `call ticket.decide ${JSON.stringify(args)}`;
+  await f.call(
+    'd1',
+    'ticket.decide',
+    args,
+    group({ userId: 'owner', mentionsBot: true }),
+  );
+  await until(t, () => reviewSpans(f).length === 1);
+  assert.equal(f.store.getMessage(work(1), ref2('d1')), undefined);
+  const first = reviewed(f.reviews[0]!);
+  assert.match(
+    f.reviews[0]!.context[0]!.content,
+    /marked actionRespondsTo, the owner’s message this action responds to/u,
+  );
+  const responded = first.ownerMessages.messages.filter(
+    ({ actionRespondsTo }) => actionRespondsTo,
+  );
+  assert.deepEqual(
+    responded.map(({ id, text }) => ({ id, text })),
+    [{ id: ref2('d1'), text: decideText }],
+  );
+  // The ticket's origin message stays listed next to it.
+  assert.ok(first.ownerMessages.messages.some(({ id }) => id === ref('m1')));
+
+  // Already among the ticket's owner messages, it is listed once, marked.
+  const opened = f.sent('m1').at(-1)!;
+  await f.call(
+    'm2',
+    'ticket.decide',
+    { ticket: 1, text: 'Ship it' },
+    { replyTo: { id: opened.messageId }, repliesToBot: true },
+  );
+  await until(t, () => reviewSpans(f).length === 2);
+  const second = reviewed(f.reviews[1]!).ownerMessages.messages;
+  assert.ok(f.store.getMessage(work(1), ref('m2')));
+  assert.deepEqual(
+    second.filter(({ id }) => id === ref('m2')).map((m) => m.actionRespondsTo),
+    [true],
+  );
+  assert.equal(
+    second.filter(({ actionRespondsTo }) => actionRespondsTo).length,
+    1,
+  );
+});
+
+test('the decision review gets no responded-to message for a job wake-up turn', async (t) => {
+  let jobs: TaskJobs | undefined;
+  const f = await groupFixture(t, {
+    plugins: [
+      {
+        name: 'fake-runner',
+        createTaskTools(ctx) {
+          jobs = ctx.jobs;
+          return {
+            tools: [
+              {
+                name: 'runner.start',
+                description: 'Start a remote job',
+                schema: { type: 'object' },
+                run: () =>
+                  Promise.resolve(
+                    ctx.jobs.start({ provider: 'remote', label: 'check' }),
+                  ),
+              },
+            ],
+          };
+        },
+      },
+    ],
+  });
+  const job = (await f.call(
+    'g4',
+    'runner.start',
+    {},
+    f.inThread({ userId: 'owner' }),
+  )) as { id: string };
+  await f.settled();
+  f.state.wakeCall = ['ticket.decide', { ticket: 2, text: 'Check passed' }];
+  await jobs!.complete(job.id, { status: 'done', output: 'all good' });
+  const decided = () =>
+    f.reviews.find(
+      (request) => reviewed(request).action.text === 'Check passed',
+    );
+  await until(t, () => decided() !== undefined);
+  const input = reviewed(decided()!);
+  assert.ok(
+    !input.ownerMessages.messages.some(
+      ({ actionRespondsTo }) => actionRespondsTo,
+    ),
+  );
+  await f.settled();
 });
 
 test('a failed decision review is logged in full and said briefly in the ticket chat; the action goes ahead', async (t) => {

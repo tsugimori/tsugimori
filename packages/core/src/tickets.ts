@@ -1099,9 +1099,14 @@ export class Tickets {
    * work chat holds the messages that joined the ticket (its origin message,
    * attached and routed ones, and those sent in the work chat); the origin
    * message is read from its own chat when it stayed in another ticket.
+   * The owner's message that started the turn taking the action is always
+   * kept and marked, also when it was sent in a chat outside the ticket.
    * Oldest first, each clipped to its cap, the newest kept within the total.
    */
-  #ownerMessages(ticket: TicketRecord): DecisionReviewInput['ownerMessages'] {
+  #ownerMessages(
+    ticket: TicketRecord,
+    taskId: string | null,
+  ): DecisionReviewInput['ownerMessages'] {
     const { auth, store } = this.#deps;
     const found = store.senderMessages(
       workChat(ticket.id),
@@ -1131,38 +1136,91 @@ export class Tickets {
       )
         found.push({ ...origin, messageId: mirrorId(origin) });
     }
+    const trigger = taskId === null ? undefined : this.#ownerTrigger(taskId);
+    if (trigger && !found.some(({ messageId }) => messageId === trigger.id))
+      found.push(trigger.message);
     const time = (message: MessageRecord) =>
       message.metadata?.at ?? message.recordedAt ?? 0;
-    found.sort((a, b) => time(b) - time(a));
-    const kept = [];
-    let total = 0;
-    for (const message of found) {
+    const view = (message: MessageRecord) => {
       const text = clip(message.text, reviewOwnerMessageChars);
-      if (total + text.length > reviewOwnerChars) {
-        olderOmitted = true;
-        break;
-      }
-      total += text.length;
       const at = time(message);
-      kept.push({
+      return {
+        ...(message.messageId === trigger?.id && {
+          actionRespondsTo: true as const,
+        }),
         id: message.messageId,
         ...(at > 0 && { at: new Date(at).toISOString() }),
         text,
         ...(text !== message.text && { truncated: true as const }),
-      });
+      };
+    };
+    // The trigger counts towards the total but is never the one left out.
+    const kept = found
+      .filter(({ messageId }) => messageId === trigger?.id)
+      .map((message) => ({ message, entry: view(message) }));
+    let total = kept.reduce((sum, { entry }) => sum + entry.text.length, 0);
+    const rest = found
+      .filter(({ messageId }) => messageId !== trigger?.id)
+      .sort((a, b) => time(b) - time(a));
+    for (const message of rest) {
+      const entry = view(message);
+      if (total + entry.text.length > reviewOwnerChars) {
+        olderOmitted = true;
+        break;
+      }
+      total += entry.text.length;
+      kept.push({ message, entry });
     }
-    return { messages: kept.reverse(), olderOmitted };
+    // Newest first so far; reversed, a stable sort keeps ties oldest first.
+    kept.reverse().sort((a, b) => time(a.message) - time(b.message));
+    return { messages: kept.map(({ entry }) => entry), olderOmitted };
+  }
+
+  /**
+   * The message that started a task's turn, as the decision review lists it,
+   * when the owner wrote it: a work chat message under its own ID, another
+   * chat's under its mirror ID. Job wakes and scheduled runs have none.
+   */
+  #ownerTrigger(taskId: string) {
+    const { auth, store } = this.#deps;
+    const task = store.getTask(taskId);
+    if (!task) return;
+    const reason = store.triggerForTask(task)?.reason;
+    if (reason === 'job' || reason === 'scheduled') return;
+    const message = store.getMessage(
+      store.resolveChat(task),
+      task.sourceMessageId,
+      task.sourceChatId ?? '',
+      false,
+    );
+    if (
+      !message ||
+      message.deleted ||
+      message.direction !== 'inbound' ||
+      message.userId === null
+    )
+      return;
+    if (message.adapterId === workAdapterId)
+      return message.userId === workOwnerId
+        ? { id: message.messageId, message }
+        : undefined;
+    if (!auth.isOwner({ adapterId: message.adapterId, userId: message.userId }))
+      return;
+    const id = mirrorId(message);
+    return { id, message: { ...message, messageId: id } };
   }
 
   /**
    * What a decision review reads besides the action: the ticket, its
    * questions, answers and decisions with the messages they came from, the
-   * owner's messages of the ticket, and the current requirements document.
-   * Taken before the action is applied.
+   * owner's messages of the ticket with the one that started the turn of
+   * `taskId`, and the current requirements document. Taken before the action
+   * is applied.
    */
   #reviewInput(
     ticket: TicketRecord,
     action: ReviewedAction,
+    taskId: string | null,
   ): DecisionReviewInput {
     const { store } = this.#deps;
     const requirements = store
@@ -1208,7 +1266,7 @@ export class Tickets {
             };
           }),
       },
-      ownerMessages: this.#ownerMessages(ticket),
+      ownerMessages: this.#ownerMessages(ticket, taskId),
       requirements: requirements
         ? {
             version: requirements.version,
@@ -1294,11 +1352,11 @@ export class Tickets {
     if (!ticket) return;
     if (!isFinalJobStatus(job.status)) {
       this.#review(
-        this.#reviewInput(ticket, {
-          kind: 'job',
-          label: job.label,
-          provider: job.provider,
-        }),
+        this.#reviewInput(
+          ticket,
+          { kind: 'job', label: job.label, provider: job.provider },
+          job.taskId,
+        ),
       );
       this.#event(ticket.id, 'job_started', job.label, {
         jobId: job.id,
@@ -1874,7 +1932,10 @@ export class Tickets {
     return sent;
   }
 
-  /** Writes a new artifact version. A new requirements version voids running jobs. */
+  /**
+   * Writes a new artifact version from the turn of `taskId`. A new
+   * requirements version voids running jobs.
+   */
   async artifact(
     ticket: TicketRecord,
     input: {
@@ -1883,6 +1944,7 @@ export class Tickets {
       kind: TicketArtifactKind;
       title: string;
     },
+    taskId: string,
   ) {
     const { store } = this.#deps;
     const previous = store
@@ -1891,11 +1953,11 @@ export class Tickets {
     // The review reads the requirements as they were before this version.
     const review =
       input.kind === 'requirements'
-        ? this.#reviewInput(ticket, {
-            kind: 'requirements',
-            title: input.title,
-            body: input.body,
-          })
+        ? this.#reviewInput(
+            ticket,
+            { kind: 'requirements', title: input.title, body: input.body },
+            taskId,
+          )
         : undefined;
     const at = this.#now();
     const artifact = store.addTicketArtifact({
@@ -2846,12 +2908,16 @@ export class Tickets {
         }>(async (item, ctx) => {
           this.#ownerOnly(ctx, 'ticket.artifact');
           const ticket = this.#ticket(ctx, item.ticket, true);
-          const { artifact, voided } = await this.artifact(ticket, {
-            kind: item.kind,
-            title: item.title,
-            body: item.body,
-            approvedBy: item.approved ? ctx.principal.userId : undefined,
-          });
+          const { artifact, voided } = await this.artifact(
+            ticket,
+            {
+              kind: item.kind,
+              title: item.title,
+              body: item.body,
+              approvedBy: item.approved ? ctx.principal.userId : undefined,
+            },
+            ctx.taskId,
+          );
           return {
             ticket: ticket.id,
             kind: artifact.kind,
@@ -2998,16 +3064,22 @@ export class Tickets {
           this.#ownerOnly(ctx, 'ticket.decide');
           const ticket = this.#ticket(ctx, item.ticket, true);
           // The review reads the decision log as it was before this decision.
-          const review = this.#reviewInput(ticket, {
-            kind: 'decision',
-            text: item.text,
-            autonomous: item.autonomous === true,
-            questions: (item.questions ?? []).map(({ n, status, answer }) => ({
-              id: questionId(ticket.id, n),
-              status,
-              ...(answer !== undefined && { answer }),
-            })),
-          });
+          const review = this.#reviewInput(
+            ticket,
+            {
+              kind: 'decision',
+              text: item.text,
+              autonomous: item.autonomous === true,
+              questions: (item.questions ?? []).map(
+                ({ n, status, answer }) => ({
+                  id: questionId(ticket.id, n),
+                  status,
+                  ...(answer !== undefined && { answer }),
+                }),
+              ),
+            },
+            ctx.taskId,
+          );
           const closed: string[] = [];
           const at = this.#now();
           const questions = store.ticketQuestions({ ticketId: ticket.id });
