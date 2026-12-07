@@ -2691,10 +2691,9 @@ for (const limit of [1, 2, undefined]) {
       gates.get(messages[0]!)!.resolve();
       await until(t, () => started.length > count);
       assert.equal(started.at(-1), messages[count]);
-      if (count > 1) {
-        assert.equal(typing.length, 1);
-        assert.equal(typing[0]?.aborted, false);
-      }
+      // Queued tasks hold the indicator, so it never restarts in between.
+      assert.equal(typing.length, 1);
+      assert.equal(typing[0]?.aborted, false);
       for (const gate of gates.values()) gate.resolve();
       await gateway.idle();
       assert.deepEqual(started.toSorted(), messages.toSorted());
@@ -2704,8 +2703,9 @@ for (const limit of [1, 2, undefined]) {
           `Reply ${id}`,
         );
       assert.ok(typing.every(({ aborted }) => aborted));
-      // A task that joins a running typing indicator records it as its own
-      // first feedback, so the speed report does not count it as missing.
+      // A task that joins a running typing indicator, including a queued
+      // task, records it as its own first feedback, so the speed report does
+      // not count it as missing.
       const typingSpans = () =>
         store
           .listChatTasks(chat)
@@ -2718,8 +2718,8 @@ for (const limit of [1, 2, undefined]) {
       await until(t, () => typingSpans().every((spans) => spans.length === 1));
       assert.equal(typingSpans().length, messages.length);
       assert.equal(
-        typingSpans().some(([span]) => span?.attrs.shared === true),
-        count > 1,
+        typingSpans().filter(([span]) => span?.attrs.shared === true).length,
+        messages.length - 1,
       );
     },
   );
@@ -8755,7 +8755,7 @@ test(
     assert.equal(notice?.replyTo, 'original');
     assert.deepEqual(f.platform.reactions.at(-1), {
       ...original,
-      status: 'expired',
+      status: 'none',
     });
     assert.equal(f.store.getApproval(approval.id)?.status, 'expired');
     assert.ok(f.trace.recent.some(({ name }) => name === 'approval.expired'));

@@ -3,7 +3,6 @@ import type {
   AdapterContext,
   AgentConnector,
   ApprovalFeedback,
-  ApprovalReaction,
   ImageLimits,
   InboundMessage,
   OutboundMessage,
@@ -12,6 +11,7 @@ import type {
   PlatformFactory,
   PluginDefinition,
   SetupDependencies,
+  StatusReaction,
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
@@ -51,7 +51,7 @@ export function inbound(
 
 export function createPlatform(
   messagePrefix = 'bot',
-  react?: true | PlatformAdapter['setApprovalReaction'],
+  react?: true | PlatformAdapter['setStatusReaction'],
   outboundPush?: PlatformCapabilities['outboundPush'],
 ) {
   let context: AdapterContext | undefined;
@@ -61,7 +61,7 @@ export function createPlatform(
   const reactions: {
     chatId: string;
     messageId: string;
-    status: ApprovalReaction;
+    status: StatusReaction;
   }[] = [];
   const platform: PlatformAdapter = {
     id: adapterId,
@@ -92,7 +92,7 @@ export function createPlatform(
     },
   };
   if (react)
-    platform.setApprovalReaction = async (message, status, signal) => {
+    platform.setStatusReaction = async (message, status, signal) => {
       reactions.push({ ...message, status });
       if (typeof react === 'function') await react(message, status, signal);
     };
@@ -185,7 +185,7 @@ export async function fixture(
       set: NonNullable<PlatformAdapter['setPresence']>;
     };
     preview?: Config['preview'];
-    reactions?: true | PlatformAdapter['setApprovalReaction'];
+    reactions?: true | PlatformAdapter['setStatusReaction'];
     /** Answers the summary of a stopped attempt before its task reruns. */
     rerunSummary?: AgentConnector['run'];
     reviewerModel?: AgentConnector['reviewerModel'];

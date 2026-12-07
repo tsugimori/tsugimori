@@ -258,6 +258,22 @@ type QueuedSend =
 
 type RerunReason = 'follow_up_withdrawn' | 'source_edited';
 
+type QueuedFeedbackKind = 'none' | 'progress' | 'reaction' | 'typing';
+
+/** What a task shows while it waits in the queue, until it starts or ends. */
+type QueueFeedback = {
+  progress?: TaskProgress;
+  reacted?: boolean;
+  reaction?: Promise<boolean>;
+  /** Records the `task.queued_feedback` span once. */
+  record(
+    feedback: QueuedFeedbackKind,
+    status?: 'error' | 'ok',
+    reason?: string,
+  ): void;
+  typing: AbortController;
+};
+
 type Work = {
   abort: AbortController;
   acceptsContext?: boolean;
@@ -293,6 +309,7 @@ type Work = {
   progress: { stage: TaskStage; startedAt: number };
   progressMessage?: TaskProgress;
   queued?: QueuedSend[];
+  queueFeedback?: QueueFeedback;
   quotedAttachments: QuotedAttachmentSources;
   recorder?: TaskRecorder;
   replySequences: number[];
@@ -994,7 +1011,131 @@ export class Tasks {
     activity.queued.push(work);
     onTask?.(work.id);
     this.#startAvailable(chat);
+    const position = activity.queued.indexOf(work) + 1;
+    if (position)
+      this.#showQueued(
+        work,
+        position,
+        activeWork(activity.running).length + position - 1,
+      );
     return work;
+  }
+
+  /**
+   * Shows at once that a task waits for a slot: the typing indicator, and a
+   * status reaction on the source message or, where the platform cannot show
+   * one, a queued line in the task's progress message. A scheduled task has
+   * no message to mark, so it shows typing only.
+   */
+  #showQueued(work: Work, position: number, ahead: number) {
+    const { outbound, runtime, trace } = this.#deps;
+    const { adapter, chat, input } = work;
+    const started = performance.now();
+    const receivedAt = input.receivedAt ?? work.createdAt;
+    let recorded = false;
+    const feedback: QueueFeedback = {
+      typing: new AbortController(),
+      record: (kind, status = 'ok', reason) => {
+        if (recorded) return;
+        recorded = true;
+        trace.record(
+          'task.queued_feedback',
+          {
+            ...chat,
+            taskId: work.id,
+            queuePosition: position,
+            tasksAhead: ahead,
+            feedback: kind,
+            receivedToFeedbackMs: Math.max(0, Date.now() - receivedAt),
+            ...(reason && { reason }),
+          },
+          performance.now() - started,
+          status,
+        );
+      },
+    };
+    this.#startTyping(
+      work,
+      chat,
+      AbortSignal.any([feedback.typing.signal, work.cancel.signal]),
+    );
+    work.queueFeedback = feedback;
+    const typingOnly = () =>
+      feedback.record(adapter.typing ? 'typing' : 'none');
+    const showText = () => {
+      if (!canShowProgress(adapter)) return typingOnly();
+      // The task's progress message, so a reply to it can stop the task.
+      const progress = new TaskProgress(
+        {
+          log: this.#deps.log,
+          outbound,
+          redact: (text) => this.#deps.toolDetails.redactor()(text),
+        },
+        adapter,
+        reply(input.message, ''),
+        work.id,
+        work.cancel.signal,
+        runtime.adapterSignal(adapter) ?? AbortSignal.abort(),
+        () => feedback.record('progress'),
+      );
+      feedback.progress = progress;
+      work.progressMessage = progress;
+      void progress
+        .update(
+          systemMessages(runtime.config.locale).taskQueued(ahead),
+          work.cancel.signal,
+        )
+        .catch(() => {});
+    };
+    if (input.scheduled) return typingOnly();
+    if (!adapter.setStatusReaction) return showText();
+    feedback.reaction = outbound
+      .setStatusReaction(
+        adapter,
+        { ...chat, id: work.id, sourceMessageId: input.message.messageId },
+        'queued',
+        'task.queue_reaction',
+      )
+      .then((shown) => {
+        feedback.reacted = shown;
+        if (shown) feedback.record('reaction');
+        // A source message that cannot take the reaction gets the text.
+        else if (work.queueFeedback === feedback) showText();
+        return shown;
+      });
+  }
+
+  /** Removes the queued feedback when the task starts or ends in the queue. */
+  #endQueueFeedback(work: Work) {
+    const feedback = work.queueFeedback;
+    if (!feedback) return;
+    work.queueFeedback = undefined;
+    feedback.typing.abort();
+    feedback.record(
+      feedback.progress ? 'progress' : feedback.reaction ? 'reaction' : 'none',
+      'error',
+      'ended-before-shown',
+    );
+    if (feedback.reaction)
+      void this.#deps.outbound.setStatusReaction(
+        work.adapter,
+        {
+          ...work.chat,
+          id: work.id,
+          sourceMessageId: work.input.message.messageId,
+        },
+        'none',
+        'task.queue_reaction',
+        () => !feedback.reacted,
+      );
+    const { progress } = feedback;
+    if (!progress) return;
+    // Progress after the start shows in a message of the chat's own mode.
+    if (work.progressMessage === progress) work.progressMessage = undefined;
+    const cleanup = progress
+      .close()
+      .finally(() => this.#cleanups.delete(cleanup));
+    this.#cleanups.add(cleanup);
   }
 
   #startAvailable(chat: ChatRef) {
@@ -1064,6 +1205,7 @@ export class Tasks {
           });
         })
         .finally(() => {
+          this.#endQueueFeedback(work);
           const destination = store.resolveChat(work.chat);
           // #execute normally finishes tracking first; this covers its failure.
           const finished = this.#deps.parallelWrites
@@ -1334,6 +1476,7 @@ export class Tasks {
     if (work.cancel.signal.aborted) return;
     work.cancel.abort();
     work.abort.abort();
+    if (!work.execution) this.#endQueueFeedback(work);
     if (work.execution)
       queueMicrotask(() =>
         this.#startAvailable(this.#deps.store.resolveChat(work.chat)),
@@ -1716,8 +1859,9 @@ export class Tasks {
       this.#deps.trace.span('outbound.typing', { ...chat, taskId: id }, () =>
         adapter.typing?.(input.message, activity.controller.signal),
       );
-    // The indicator another task started is this task's first feedback too.
-    else
+    // The indicator another task started is this task's first feedback too,
+    // unless the task already recorded it while it waited in the queue.
+    else if (!work.queueFeedback)
       this.#deps.trace.record('outbound.typing', {
         ...chat,
         taskId: id,
@@ -2105,6 +2249,8 @@ export class Tasks {
         chat,
         AbortSignal.any([abort.signal, activity.signal]),
       );
+      // After the running indicator starts, so typing does not pause.
+      this.#endQueueFeedback(work);
       if (!selected || model === null) {
         outcome = { kind: 'no-agent' };
         if (input.scheduled) finish('failed');
@@ -4951,14 +5097,15 @@ export class Tasks {
               store.linkApproval(approval.id, messageId, format);
               linked = true;
               if (
-                adapter.setApprovalReaction &&
+                adapter.setStatusReaction &&
                 !input.scheduled &&
                 store.getApproval(approval.id)?.status === 'pending'
               )
-                void outbound.reactToApproval(
+                void outbound.setStatusReaction(
                   adapter,
                   { ...chat, id, sourceMessageId: input.message.messageId },
                   'pending',
+                  'approval.reaction',
                 );
             },
           },

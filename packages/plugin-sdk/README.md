@@ -263,6 +263,8 @@ The gateway's built-in ticket adapter uses the ID `~work`, which no configured a
 
 Free-push adapters that implement both `editMessage` and `deleteMessage` support temporary task progress. Send short plain text as a single native message and return its ID so the gateway can update and delete it. A rate-limit error can expose `retryAfterMs`. Wrap the error in `SendFailure` if a send may have committed or returned partial receipts.
 
+`setStatusReaction(message, reaction, signal)` replaces the bot's own reaction on a source message with one emoji per `StatusReaction`: `queued` while the task waits in the chat's queue, `pending`, `approved` or `denied` for an approval, and `none` to clear it. Implement it only when the platform can set and remove that reaction; otherwise the gateway shows a queued task through its progress message.
+
 For adapters without free push, `send` can receive `options.parts` with ordered text and queued media. Adapters that support multipart replies use this list in place of `message.text` and `options.media` and return a receipt for each native message. LINE, for example, uses the source message's reply token for the first batch of up to five parts; further batches use metered push, and each pushed part is marked `metered` in the task delivery record.
 
 An adapter with a setting that holds back pushes, such as LINE's `push` option, throws `PushWithheld` when a reply is not possible. The error carries the parts already delivered, the `mode` (`ask` or `never`), the `reason` (`no-reply-token`, `reply-token-expired`, `reply-failed`, or `reply-limit`), and the undelivered content as `remaining` parts with queued media handles kept available. The gateway logs and traces it as `outbound.push_withheld`. For `ask`, it sends the owner a one-time approval card and, once approved, calls `send` again with `options.parts` set to `remaining` and `options.approvedPush: true`, which the adapter must push regardless of its setting. The held content is stored with the card; queued media handles exist only in the adapter instance, so after a restart or reload the gateway resends only the text parts and records the lost media. Approval cards (`message.approval`) must always push, whatever the setting, so no card waits behind a push approval.
@@ -383,17 +385,17 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 
 ### Tools and approvals
 
-| Export                                                                                                                           | Purpose                   |
-| -------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| `ToolDefinition`, `ToolMetadata`, `ToolContext`, `ToolResult`, `ToolFailure`                                                     | Gateway tools.            |
-| `toolResultWithImages`, `splitToolResult`, `toolResultText`, `ToolResultImage`                                                   | Tool results with images. |
-| `WorkspaceToolContext`, `TaskToolContext`, `TaskTools`                                                                           | Tool factory contexts.    |
-| `ApprovalRequest`, `ApprovalImage`, `ApprovalDecision`, `ApprovalReaction`, `ApprovalFeedback`, `pendingApprovalResult`          | Approvals.                |
-| `ScheduleApprovalRequest`, `ScheduleApproval`, `ScheduleApprovalReason`                                                          | Schedule approvals.       |
-| `ResourceRef`, `ResourcePattern`, `Grant`, `ChatRef`, `PrincipalRef`                                                             | Resources and principals. |
-| `ServiceLookup`, `ServiceFactory`, `ServiceContext`, `PluginServices`, `WorkspaceServices`, `WorkspaceServiceLookup`             | Services.                 |
-| `BrowserCredentialContext`, `BrowserDownloadService`, `BrowserMediaCookieService`, `DisplayHandoffService`, `browserDisplaySize` | Browser services.         |
-| `webFetchToolName`, `webBrowseToolName`, `webActToolName`, `webMediaToolName`, `webDownloadToolName`                             | Web tool names.           |
+| Export                                                                                                                           | Purpose                         |
+| -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `ToolDefinition`, `ToolMetadata`, `ToolContext`, `ToolResult`, `ToolFailure`                                                     | Gateway tools.                  |
+| `toolResultWithImages`, `splitToolResult`, `toolResultText`, `ToolResultImage`                                                   | Tool results with images.       |
+| `WorkspaceToolContext`, `TaskToolContext`, `TaskTools`                                                                           | Tool factory contexts.          |
+| `ApprovalRequest`, `ApprovalImage`, `ApprovalDecision`, `StatusReaction`, `ApprovalFeedback`, `pendingApprovalResult`            | Approvals and status reactions. |
+| `ScheduleApprovalRequest`, `ScheduleApproval`, `ScheduleApprovalReason`                                                          | Schedule approvals.             |
+| `ResourceRef`, `ResourcePattern`, `Grant`, `ChatRef`, `PrincipalRef`                                                             | Resources and principals.       |
+| `ServiceLookup`, `ServiceFactory`, `ServiceContext`, `PluginServices`, `WorkspaceServices`, `WorkspaceServiceLookup`             | Services.                       |
+| `BrowserCredentialContext`, `BrowserDownloadService`, `BrowserMediaCookieService`, `DisplayHandoffService`, `browserDisplaySize` | Browser services.               |
+| `webFetchToolName`, `webBrowseToolName`, `webActToolName`, `webMediaToolName`, `webDownloadToolName`                             | Web tool names.                 |
 
 ### Platforms
 

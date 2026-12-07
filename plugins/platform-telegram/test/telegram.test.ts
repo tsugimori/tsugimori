@@ -175,7 +175,7 @@ test(
   },
 );
 
-test('replaces and clears approval reactions through the Bot API', async (t) => {
+test('replaces and clears status reactions through the Bot API', async (t) => {
   const bodies: unknown[] = [];
   const fakeFetch: typeof fetch = async (input, init) => {
     const method = String(input).split('/').at(-1);
@@ -190,13 +190,24 @@ test('replaces and clears approval reactions through the Bot API', async (t) => 
   await adapter.start({ emit: async () => {} });
   t.after(() => adapter.stop());
   const message = { chatId: '-1001', messageId: '23' };
-  for (const status of ['pending', 'approved', 'denied', 'expired'] as const)
-    await adapter.setApprovalReaction(
+  for (const status of [
+    'queued',
+    'pending',
+    'approved',
+    'denied',
+    'none',
+  ] as const)
+    await adapter.setStatusReaction(
       message,
       status,
       AbortSignal.timeout(1_000),
     );
   assert.deepEqual(bodies, [
+    {
+      chat_id: '-1001',
+      message_id: 23,
+      reaction: [{ type: 'emoji', emoji: '😴' }],
+    },
     {
       chat_id: '-1001',
       message_id: 23,

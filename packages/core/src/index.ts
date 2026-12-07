@@ -3985,12 +3985,13 @@ export class Gateway {
       sourceAdapter &&
       record.action !== deploymentAction &&
       record.action !== pushApprovalAction
-        ? this.#outbound.reactToApproval(
+        ? this.#outbound.setStatusReaction(
             sourceAdapter,
             source,
             result.approved && sandboxGrant !== 'failed'
               ? 'approved'
               : 'denied',
+            'approval.reaction',
           )
         : undefined;
     const live = this.#tasks.resolveApproval(result.id, {
@@ -4123,10 +4124,11 @@ export class Gateway {
           // The card can be in the owner's DM on another platform than the request.
           const sourceAdapter = this.#runtime.getAdapter(source.adapterId);
           if (!sourceAdapter) return;
-          await this.#outbound.reactToApproval(
+          await this.#outbound.setStatusReaction(
             sourceAdapter,
             source,
-            'expired',
+            'none',
+            'approval.reaction',
           );
           if (record.action === sandboxRequestAction) return;
           const m = approvalMessages(this.#runtime.config.locale).outcomes;

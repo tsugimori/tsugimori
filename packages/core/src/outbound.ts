@@ -1,5 +1,4 @@
 import type {
-  ApprovalReaction,
   ChatRef,
   ImageCaption,
   MediaDestination,
@@ -12,6 +11,7 @@ import type {
   QueuedMedia,
   SendPart,
   SendReceipt,
+  StatusReaction,
 } from '@tsugimori/plugin-sdk';
 import type { Store, TaskRecord } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
@@ -29,6 +29,7 @@ import type { HookRunner, Logger } from './hooks.ts';
 import type { SessionCommand } from './supplements.ts';
 import type { WebImageNetwork } from './web-image.ts';
 
+import { describeError } from './errors.ts';
 import { replaceMarkdownImages } from './markdown-images.ts';
 import { mediaUpload } from './media.ts';
 import { OutboundRate, type RateOptions } from './outbound-rate.ts';
@@ -127,7 +128,7 @@ interface SendOptions extends ReplyRecording {
 
 export class Outbound {
   readonly #deps: OutboundDependencies;
-  readonly #approvalReactions = new Map<string, Promise<boolean>>();
+  readonly #statusReactions = new Map<string, Promise<boolean>>();
   readonly #rate = new OutboundRate();
 
   constructor(deps: OutboundDependencies) {
@@ -190,14 +191,22 @@ export class Outbound {
     );
   }
 
-  reactToApproval(
+  /**
+   * Sets or clears the bot's status reaction on a task's source message.
+   * Updates for one task run in order; `skip` runs when this update's turn
+   * comes, so a clear can depend on whether an earlier update was shown.
+   * Resolves to whether the platform now shows the update.
+   */
+  setStatusReaction(
     adapter: PlatformAdapter,
     source: ChatRef &
       Pick<TaskRecord, 'id' | 'sourceChatId' | 'sourceMessageId'>,
-    reaction: ApprovalReaction,
+    reaction: StatusReaction,
+    span: 'approval.reaction' | 'task.queue_reaction',
+    skip?: () => boolean,
   ) {
     const { id: taskId, sourceMessageId } = source;
-    const setReaction = adapter.setApprovalReaction?.bind(adapter);
+    const setReaction = adapter.setStatusReaction?.bind(adapter);
     if (!setReaction || sourceMessageId.startsWith('schedule:'))
       return Promise.resolve(false);
     const { log, store, trace } = this.#deps;
@@ -207,11 +216,12 @@ export class Outbound {
       taskId,
       reaction,
     };
-    const previous = this.#approvalReactions.get(taskId) ?? Promise.resolve();
+    const previous = this.#statusReactions.get(taskId) ?? Promise.resolve();
     const update = previous
       .then(async () => {
+        if (skip?.()) return false;
         try {
-          return await trace.span('approval.reaction', attrs, async () => {
+          return await trace.span(span, attrs, async () => {
             const current = store.getTask(taskId) ?? source;
             const chat = store.resolveChat(current);
             if (current.sourceChatId || chat.chatId !== current.chatId)
@@ -229,16 +239,21 @@ export class Outbound {
             );
             return true;
           });
-        } catch {
-          log({ level: 'error', event: 'approval.reaction_failed', ...attrs });
+        } catch (error) {
+          log({
+            level: 'error',
+            event: `${span}_failed`,
+            ...attrs,
+            error: describeError(error),
+          });
           return false;
         }
       })
       .finally(() => {
-        if (this.#approvalReactions.get(taskId) === update)
-          this.#approvalReactions.delete(taskId);
+        if (this.#statusReactions.get(taskId) === update)
+          this.#statusReactions.delete(taskId);
       });
-    this.#approvalReactions.set(taskId, update);
+    this.#statusReactions.set(taskId, update);
     return update;
   }
 

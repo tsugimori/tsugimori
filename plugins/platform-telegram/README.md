@@ -106,7 +106,7 @@ Telegram declares free outbound push, so approval cards, outcome notices, and sc
 
 Telegram declares `images.buttons`, so a card with an image, such as a browser action screenshot, is one photo with the card text as its caption and the buttons below it. When the text exceeds the 1,024-character caption limit, the photo is sent first and the text card follows. After a decision or expiry, the gateway edits the caption, shortened to fit the limit, and removes the buttons.
 
-Where possible, the bot reacts to the original schedule request with 👀 when it asks for approval, 👍 on approval, or 👎 on denial, and clears its reaction on expiry. See [Approvals](../../docs/chat-commands.md#approvals).
+Where possible, the bot reacts to the original schedule request with 👀 when it asks for approval, 👍 on approval, or 👎 on denial, and clears its reaction on expiry. See [Approvals](../../docs/chat-commands.md#approvals). A message whose task waits in the chat's queue gets 😴 until the task starts or is cancelled; see [Parallel tasks](../../docs/memory-and-context.md#parallel-tasks).
 
 ## Group upgrades
 

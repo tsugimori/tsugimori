@@ -178,6 +178,8 @@ const messages = {
     agentUnavailable: 'That agent is not attached.',
     noAgent: 'No agent is attached.',
     taskFailed: 'The task could not be completed.',
+    taskQueued: (ahead: number) =>
+      `Queued, ${ahead} ${ahead === 1 ? 'task' : 'tasks'} ahead`,
     settingLabels: {
       provider: 'Provider',
       model: 'Model',
@@ -729,6 +731,7 @@ const messages = {
     agentUnavailable: '該代理程式尚未接上。',
     noAgent: '目前沒有接上的代理程式。',
     taskFailed: '無法完成此任務。',
+    taskQueued: (ahead: number) => `排隊中，前面還有 ${ahead} 個任務`,
     settingLabels: {
       provider: '供應商',
       model: '模型',

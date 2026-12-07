@@ -1,6 +1,5 @@
 import type {
   ApprovalFeedback,
-  ApprovalReaction,
   AttachmentContent,
   ChatRef,
   ImageGroupUpload,
@@ -16,6 +15,7 @@ import type {
   PlatformCapabilities,
   SendPart,
   SendReceipt,
+  StatusReaction,
 } from '@tsugimori/plugin-sdk';
 import type { Store, TicketRecord } from '@tsugimori/storage';
 
@@ -567,14 +567,14 @@ export class WorkAdapter implements PlatformAdapter {
       });
   }
 
-  async setApprovalReaction(
+  async setStatusReaction(
     message: Pick<InboundMessage, 'chatId' | 'messageId'>,
-    reaction: ApprovalReaction,
+    reaction: StatusReaction,
     signal: AbortSignal,
   ) {
     const origin = this.#origin(message);
-    if (!origin?.adapter.setApprovalReaction) return;
-    await origin.adapter.setApprovalReaction(
+    if (!origin?.adapter.setStatusReaction) return;
+    await origin.adapter.setStatusReaction(
       { chatId: origin.address.chatId, messageId: origin.origin.messageId },
       reaction,
       signal,

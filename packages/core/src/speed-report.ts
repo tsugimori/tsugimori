@@ -16,6 +16,8 @@ const feedbackSends = new Set([
   'outbound.send_media',
   'outbound.progress_send',
   'outbound.agent_reaction',
+  // A queued task's typing, reaction or queued text, unless it could show none.
+  'task.queued_feedback',
 ]);
 
 /**
@@ -42,6 +44,7 @@ const spanKinds = new Map<string, SpanKind>([
   ['outbound.secret', 'platform'],
   ['approval.request', 'platform'],
   ['approval.reaction', 'platform'],
+  ['task.queue_reaction', 'platform'],
   ['approval.expired', 'platform'],
   ['media.prepare', 'platform'],
 ]);
@@ -117,10 +120,12 @@ function toolCallCount(spans: readonly TraceSpan[]) {
 function measureTurn(turn: SpeedTurnRecord, spans: readonly TraceSpan[]) {
   const { receivedAt, finishedAt } = turn;
   const feedbackAt = Math.min(
-    ...spans.flatMap(({ name, startedAt, endedAt, status }) =>
+    ...spans.flatMap(({ attrs, name, startedAt, endedAt, status }) =>
       feedbackStarts.has(name)
         ? [startedAt]
-        : feedbackSends.has(name) && status === 'ok'
+        : feedbackSends.has(name) &&
+            status === 'ok' &&
+            attrs.feedback !== 'none'
           ? [endedAt]
           : [],
     ),

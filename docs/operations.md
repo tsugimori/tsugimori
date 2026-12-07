@@ -212,7 +212,7 @@ Use `/status` or the [admin web UI](../plugins/web/README.md) for persisted task
 | Framework time under 0.5 s | From receiving the message to the end of the task, minus queue waits, agent runs (model and tools), model classification, platform calls, and approvals. | The 95th percentile is < 500 ms. |
 
 - A task that starts while another task in the same conversation already shows the typing indicator records a zero-length `outbound.typing` span with `shared: true`. Traces written before this span existed count such turns as late.
-- Queue waits are listed on their own, because a queued task waits for another task's model time. Typing starts when a task leaves the queue, so a long wait shows up as late first feedback.
+- Queue waits are listed on their own, because a queued task waits for another task's model time. A queued task starts typing when it is queued and records the reaction or queued text it shows as a `task.queued_feedback` span, which counts as first feedback unless nothing could be shown; see [Parallel tasks](memory-and-context.md#parallel-tasks).
 - Model times are recorded for comparison only: the time to the first text and the run time per agent, model, and purpose. The time to the first text includes any tool calls before it.
 - Turns are grouped by tool calls (0, 1-2, 3-5, 6+), with p50 and p95 of the total, model, tool, platform, and framework time, so turns with several rounds of searching can be compared with plain answers.
 - The report also lists each timed span name with its kind and durations, the 10 slowest turns, and up to 10 turns that missed the first-feedback target, each with the time spent per kind.

@@ -239,7 +239,13 @@ export interface InboundMessage extends InboundBase {
 
 export type ApprovalDecision = 'approve' | 'deny';
 
-export type ApprovalReaction = 'pending' | 'approved' | 'denied' | 'expired';
+/**
+ * A status the gateway shows as the bot's reaction on a source message:
+ * `queued` while the task waits for a slot, `pending` while an approval
+ * waits, `approved` or `denied` after the decision, and `none` to clear it.
+ */
+export type StatusReaction =
+  'queued' | 'pending' | 'approved' | 'denied' | 'none';
 
 export const pendingApprovalResult = {
   pending: true,
@@ -584,12 +590,6 @@ export interface PlatformAdapter {
     message: MediaDestination & { fileId: string; packageId?: string },
     signal: AbortSignal,
   ): Promise<MediaReceipt>;
-  /** Replace the approval reaction on the original message, or clear it on expiry. */
-  setApprovalReaction?(
-    message: Pick<InboundMessage, 'chatId' | 'messageId'>,
-    reaction: ApprovalReaction,
-    signal: AbortSignal,
-  ): Promise<void>;
   /** Replace commands for this scope, or clear the scope with an empty list. */
   setCommands?(
     commands: readonly PlatformCommand[],
@@ -599,6 +599,12 @@ export interface PlatformAdapter {
   setPresence?(
     presence: { state: PresenceState; text?: string },
     signal?: AbortSignal,
+  ): Promise<void>;
+  /** Replace the bot's status reaction on the original message, or clear it with `none`. */
+  setStatusReaction?(
+    message: Pick<InboundMessage, 'chatId' | 'messageId'>,
+    reaction: StatusReaction,
+    signal: AbortSignal,
   ): Promise<void>;
   /** May be retried after cleanup. Honor ctx.signal during startup I/O. */
   start(ctx: AdapterContext): Promise<void>;

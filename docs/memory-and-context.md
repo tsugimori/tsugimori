@@ -182,6 +182,16 @@ Each chat runs up to three tasks at once by default, including scheduled agent t
 
 Lowering the limit lets running tasks finish and applies to the next start. Cancelled tasks free their slots immediately, even while they shut down.
 
+A task that has to wait shows feedback at once:
+
+- The typing indicator starts, or keeps going if another task already shows it, and stays on until the task starts and its own indicator takes over.
+- Where the platform can set and clear the bot's status reaction, such as Telegram, the source message gets a waiting reaction (😴 on Telegram, whose bots cannot use ⏳).
+- Elsewhere, where progress messages work, the task's progress message replies to the source message with the queue position, for example `Queued, 2 tasks ahead` or `排隊中，前面還有 2 個任務`. The tasks ahead are the running tasks plus the queued tasks before it, counted when the task is queued. The gateway also uses this text when the source message cannot take the reaction.
+- When the task starts, the reaction is cleared and the queued message is deleted; progress during the run uses a new progress message. A queued task that is stopped, withdrawn, or merged into a running task is cleaned up the same way.
+- A scheduled task has no source message to mark, so it shows only typing while it waits.
+
+The trace records a `task.queued_feedback` span per queued task with `queuePosition`, `tasksAhead`, the feedback shown (`reaction`, `progress`, `typing`, or `none`), and `receivedToFeedbackMs`. When the task starts or ends before the reaction or text is shown, the span has status `error` and `reason: "ended-before-shown"`. Setting and clearing the reaction is traced as `task.queue_reaction`.
+
 How overlapping tasks share the session:
 
 - A regular task that overlaps another task able to save the same session uses a fork of the stored session when the connector supports forks. Otherwise it assembles context for a fresh session.

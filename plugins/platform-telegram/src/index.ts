@@ -1,7 +1,6 @@
 import type {
   AdapterContext,
   ApprovalFeedback,
-  ApprovalReaction,
   ChoiceUpdate,
   ImageCaption,
   ImageGroupUpload,
@@ -20,6 +19,7 @@ import type {
   PlatformFactory,
   SendPart,
   SendReceipt,
+  StatusReaction,
   TextEntity,
 } from '@tsugimori/plugin-sdk';
 
@@ -1014,16 +1014,18 @@ export class TelegramAdapter implements PlatformAdapter {
     }
   }
 
-  async setApprovalReaction(
+  async setStatusReaction(
     { chatId, messageId }: Pick<InboundMessage, 'chatId' | 'messageId'>,
-    status: ApprovalReaction,
+    status: StatusReaction,
     signal: AbortSignal,
   ) {
+    // Bots may only use Telegram's fixed reaction set, which has no ⏳.
     const emoji = {
+      queued: '😴',
       pending: '👀',
       approved: '👍',
       denied: '👎',
-      expired: null,
+      none: null,
     }[status];
     try {
       await this.#api.call(
