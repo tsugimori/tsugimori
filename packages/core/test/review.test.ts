@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { reviewGuidance } from '../src/review.ts';
+import { ruleWriteChecks } from '../src/rule-checks.ts';
 import {
   adapterId,
   chat,
@@ -327,4 +328,18 @@ test('/review keeps another person’s memory out of a review of their task', as
   await f.gateway.idle();
   assert.equal(records.length, 2);
   assert.match(records[1]!, /secret tea/);
+});
+
+test('the review guidance and rule-writing tools share one set of checks', async (t) => {
+  assert.ok(reviewGuidance.includes(ruleWriteChecks));
+  const descriptions = new Map<string, string>();
+  const f = await fixture(t, async function* (request) {
+    for (const { name, description } of request.tools)
+      descriptions.set(name, description);
+    yield { type: 'text.final', text: 'Done.' };
+  });
+  await f.platform.emit(inbound('tools', 'hello'));
+  await f.gateway.idle();
+  for (const name of ['rules.write', 'workspace.edit'])
+    assert.ok(descriptions.get(name)?.includes(ruleWriteChecks), name);
 });

@@ -672,6 +672,31 @@ export class ClaudeAgent implements AgentConnector {
               ],
             },
           ],
+          // Gateway tools get declared skills in their result from the gateway.
+          PostToolUse: [
+            {
+              hooks: [
+                async (input) => {
+                  if (
+                    input.hook_event_name !== 'PostToolUse' ||
+                    gatewayNames.has(input.tool_name)
+                  )
+                    return {};
+                  const additionalContext = await io?.toolSkills?.(
+                    input.tool_name,
+                  );
+                  return additionalContext
+                    ? {
+                        hookSpecificOutput: {
+                          hookEventName: 'PostToolUse',
+                          additionalContext,
+                        },
+                      }
+                    : {};
+                },
+              ],
+            },
+          ],
         },
         sandbox: request.sandbox
           ? undefined

@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto';
 
 import type { ApprovalReview } from './approval-review.ts';
 import type { HookRunner, Logger } from './hooks.ts';
+import type { SkillAttachments } from './skill-tools.ts';
 import type { TaskRecorder } from './task-recorder.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
 
@@ -37,6 +38,7 @@ import {
   describeErrorForModel,
   describeStickerError,
 } from './errors.ts';
+import { withSkills } from './skill-tools.ts';
 
 interface AgentRunDependencies {
   incognito?: boolean;
@@ -621,6 +623,7 @@ export function protectTools(
     toolDetails,
     task,
     requestApproval,
+    skills,
   }: {
     checkAuthority?(): void;
     hooks: HookRunner;
@@ -642,6 +645,8 @@ export function protectTools(
           sandboxPackageScope?: ToolContext['sandboxPackageScope'];
         }
     >;
+    /** Attaches declared skills to the results of this turn's tool calls. */
+    skills?: SkillAttachments;
     task: ToolContext;
     toolDetails?: ToolDetails;
     trace: Tracer;
@@ -753,6 +758,10 @@ export function protectTools(
             if (review) result = { ...(result as object), review };
           }
           status = isPendingApproval(result) ? 'pending-approval' : 'ok';
+          if (status === 'ok' && skills) {
+            skills.observe(name, args, result);
+            result = withSkills(result, await skills.take(name));
+          }
         } catch (error) {
           result = error;
           // Agents return a ToolFailure's message to the model, so every

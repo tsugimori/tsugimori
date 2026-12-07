@@ -20,7 +20,7 @@ The package depends on `@tsugimori/plugin-sdk` for the `ContextBlock`, `ContextM
 | `SummaryProvider`                         | Interface that returns the current summary block and the sequence it covers.                                                                                            |
 | `messageContext`                          | Converts a stored message row into a `ContextMessage` with sender, time, attachments, reply target, reply chain, and mention flags.                                     |
 | `messageAlbumLookup`, `albumAttachments`  | Group album members so a message's attachments carry album-wide indexes.                                                                                                |
-| `skillDescription`                        | Validates `SKILL.md` frontmatter for a folder name and returns its description.                                                                                         |
+| `skillFrontmatter`                        | Validates `SKILL.md` frontmatter for a folder name and returns its description and declared tools.                                                                      |
 | `pathId`, `chatSkillsDirectory`           | Encode adapter and chat IDs as workspace path segments, and return a chat's `skills` directory.                                                                         |
 | `guidelineBlock`, `privateGuidelineBlock` | Framework guidelines for regular and incognito turns.                                                                                                                   |
 | `authorizationBlock`                      | Framework authorization guidance.                                                                                                                                       |
@@ -58,6 +58,9 @@ The skill catalog scans `skills/` and the chat's `skills/` directory. A skill is
 - Its folder name is lowercase and hyphenated (`^[a-z0-9]+(-[a-z0-9]+)*$`) and does not start with `.`.
 - `SKILL.md` is a regular file, not a symlink, and starts with `---` frontmatter.
 - Every frontmatter line is a single-line `key: value` pair. The frontmatter has a `name` equal to the folder name and a single-line `description`, each appearing once; other keys are ignored.
+- An optional `tools` line lists the tools the skill covers, separated by commas, such as `tools: web.fetch, job.start, WebSearch`. Each name uses letters, digits, `_`, `.` and `-`; an empty or malformed entry makes the skill invalid.
+
+`ContextAssembler.skillTools(workspace, chat)` returns the skills that declare tools, resolved like `skillDirectory`: a chat skill replaces a workspace skill of the same name, even when only the workspace copy declares tools.
 
 The catalog truncates descriptions to 200 characters, lists at most 50 skills sorted by name, and lets a chat skill override a workspace skill with the same name. Invalid skills are logged as `skills.invalid` and the cap as `skills.cap_exceeded`. Each skill's version is the SHA-256 of its `SKILL.md`, which feeds the session instruction hash.
 

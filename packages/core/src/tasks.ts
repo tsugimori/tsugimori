@@ -141,6 +141,7 @@ import {
 import { reviewGuidance, reviewRecord, reviewRecordBlock } from './review.ts';
 import { hasPackages, requestedPackages } from './sandbox-packages.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
+import { SkillAttachments } from './skill-tools.ts';
 import { Supplements } from './supplements.ts';
 import { systemMessages } from './system-messages.ts';
 import {
@@ -4227,6 +4228,11 @@ export class Tasks {
       ...(replay ? initialContextBlocks : []),
     ];
     const seenImages = new Set<string>();
+    const skills = new SkillAttachments(
+      { context, log: this.#deps.log, workspace: this.#deps.workspace },
+      chat,
+      id,
+    );
     let firstPass = true;
     // Where the session stands after the last pass, for a later rerun.
     let checkpoint: string | undefined;
@@ -4276,6 +4282,7 @@ export class Tasks {
           redactBrowserText: this.#registeredRedactor(work),
           recorder,
           onInvoke: onSideEffect,
+          skills,
           task: {
             ...task,
             getService: serviceLookup(this.#deps.services(web.fetch), {
@@ -4395,6 +4402,7 @@ export class Tasks {
             reportFileRead: (path) =>
               this.#deps.parallelWrites.saw(work.id, path),
             sessionSignal,
+            toolSkills: (tool) => skills.text(tool),
             supplements: supplements.stream(
               passSignal,
               (input) => deliverSupplement(input).described,

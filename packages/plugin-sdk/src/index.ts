@@ -1215,6 +1215,13 @@ export interface AgentIO {
   /** Lifetime of an ephemeral session that can be reused within the task. */
   sessionSignal?: AbortSignal;
   supplements: AsyncIterable<InboundMessage>;
+  /**
+   * The skill text to show with a successful result of one of the agent's
+   * built-in tools, such as `WebSearch`: the skills that declare the tool,
+   * on its first call in the turn, unless the turn already read them.
+   * Never rejects.
+   */
+  toolSkills?(tool: string): Promise<string | undefined>;
 }
 
 export { SupplementGate } from './supplements.ts';
