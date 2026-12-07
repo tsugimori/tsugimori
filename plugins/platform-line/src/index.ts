@@ -839,7 +839,9 @@ export class LineAdapter implements PlatformAdapter {
         const releases: (() => Promise<void>)[] = [];
         try {
           const messages: LineMessage[] = [];
-          for (const { payload } of batch) {
+          // Hosted URLs per message, so forgetting a message deletes its files.
+          const hosted = batch.map((): string[] => []);
+          for (const [index, { payload }] of batch.entries()) {
             if (!('original' in payload)) {
               messages.push(payload);
               continue;
@@ -854,6 +856,7 @@ export class LineAdapter implements PlatformAdapter {
                 signal,
               );
               releases.push(media.release);
+              hosted[index]!.push(media.url);
               return media.url;
             };
             if (payload.type === 'audio') {
@@ -919,11 +922,13 @@ export class LineAdapter implements PlatformAdapter {
             const item = batch[index]!;
             const { text } = item;
             const mediaId = item.handle?.id;
+            const hostedMedia = hosted[index]!;
             parts.push({
               messageId,
               text,
               ...(metered && { metered }),
               ...(mediaId && { mediaId }),
+              ...(hostedMedia.length > 0 && { hostedMedia }),
             });
             if (prompt && item === promptItem) {
               promptMessageId = messageId;

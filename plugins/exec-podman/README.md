@@ -56,6 +56,8 @@ The base image starts from `docker.io/library/debian:trixie-slim`. Its default a
 
 The workspace keeps the base manifest in `sandbox-packages.json` and the per-chat manifests in `sandbox-chat-packages.json`, beside `sandbox-egress.json`. pip packages install in `/opt/venv`, which is on the sandbox's `PATH`. Chat pins take precedence over base pins. Images are cached by manifest hash and the upstream image ID. To pick up an updated Debian base, pull it as the service user; the next use rebuilds from the saved manifests.
 
+If an image build fails during `exec.run`, the agent gets `The sandbox image build failed.` followed by the redacted error message and the message and code of each cause, without the stack. The gateway logs `sandbox.build_failed` with the full redacted error, including its cause chain and stack.
+
 ### Request packages
 
 `exec.request` accepts up to 20 apt names and 20 pip names. pip names may include an exact `==version`. For example, send this with the command and reason:

@@ -4,13 +4,16 @@ import type {
   OutboundMessage,
 } from '@tsugimori/plugin-sdk';
 
+import { SqliteStore } from '@tsugimori/storage-sqlite';
+import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-import { parseForgetArgs } from '../src/forgot.ts';
+import { ChatForgetting, parseForgetArgs } from '../src/forgot.ts';
 import { evidenceWithout } from '../src/tickets.ts';
+import { mirrorId, workChat } from '../src/work-adapter.ts';
 import {
   adapterId,
   chat,
@@ -216,7 +219,7 @@ test('/forgot as a reply deletes the message, its task records and evidence, and
   );
   assert.equal(
     platform.sent.at(-1)?.text,
-    'Deleted · messages: 1 · tasks: 1 · attachment files: 0 · evidence entries: 2\nYour next message will use a new session.',
+    'Deleted · messages: 1 · tasks: 1 · files: 0 · evidence entries: 2 · quotes removed: 1\nYour next message will use a new session.',
   );
   assert.equal(platform.sent.at(-1)?.replyTo, 'forget');
   const span = trace.recent.findLast(({ name }) => name === 'chat.forgot');
@@ -267,7 +270,7 @@ test('/forgot deletes files that attachment.get downloaded from the message', as
     }),
   });
   await platform.emit(inbound('forget', '/forgot', replyTo('photo')));
-  assert.match(platform.sent.at(-1)?.text ?? '', / attachment files: 1 /u);
+  assert.match(platform.sent.at(-1)?.text ?? '', / files: 1 /u);
   await assert.rejects(stat(download), { code: 'ENOENT' });
   await stat(kept);
   await stat(outside);
@@ -517,4 +520,132 @@ test('/forgot recomputes the summary without the deleted message before the next
   assert.equal(next.resumeSessionId, undefined);
   assert.ok(next.context.some(({ content }) => content === 'Summary 2'));
   assert.doesNotMatch(JSON.stringify(next.context), /Message two/);
+});
+
+test('/forgot deletes quoted copies, ticket work chat copies and hosted media files', async () => {
+  const store = new SqliteStore(':memory:');
+  const trace = new Tracer(store, { ringSize: 50 });
+  const line = { adapterId: 'line-main', chatId: 'room' };
+  const other = { adapterId: 'line-main', chatId: 'elsewhere' };
+  const work = workChat(5);
+  const user = (adapterId: string) => ({
+    adapterId,
+    userId: 'ann',
+    display: 'Ann',
+  });
+  const inboundRecord = (
+    chatRef: typeof line,
+    messageId: string,
+    text: string,
+    extra: { metadata?: object; raw?: unknown } = {},
+  ) =>
+    store.recordInbound(
+      { ...chatRef, kind: 'group', title: null },
+      user(chatRef.adapterId),
+      {
+        ...chatRef,
+        direction: 'inbound',
+        messageId,
+        userId: 'ann',
+        replyTo: null,
+        threadId: null,
+        text,
+        raw: extra.raw ?? null,
+        metadata: extra.metadata ?? null,
+      },
+    )!;
+  const quote = (id: string) => ({
+    replyTo: {
+      id,
+      text: 'Secret one',
+      sender: { name: 'Ann' },
+      replyChain: [
+        { id: 'secret', text: 'Secret one' },
+        { id: 'kept', text: 'Kept' },
+      ],
+    },
+  });
+  const secret = inboundRecord(line, 'secret', 'Secret one');
+  inboundRecord(line, 'kept', 'Kept');
+  const quoting = inboundRecord(line, 'quoting', 'About that', {
+    metadata: quote('secret'),
+    raw: { quoted: 'Secret one' },
+  });
+  store.recordOutbound({
+    ...line,
+    direction: 'outbound',
+    messageId: 'photo',
+    userId: null,
+    replyTo: null,
+    threadId: null,
+    text: '[image]',
+    raw: null,
+    metadata: { hostedMedia: ['https://hooks.example/media/a/token'] },
+  });
+  const photo = store.getMessage(line, 'photo')!;
+  // Ticket copies: the message itself, a message quoting it, and another
+  // chat's message whose reply chain uses the same platform ID.
+  const mirrorOf = (messageId: string) => mirrorId({ ...line, messageId });
+  inboundRecord(work, mirrorOf('secret'), 'Secret one');
+  inboundRecord(work, mirrorOf('quoting'), 'About that', {
+    metadata: quote(mirrorOf('secret')),
+  });
+  inboundRecord(work, mirrorId({ ...other, messageId: 'x' }), 'Elsewhere', {
+    metadata: quote('secret'),
+  });
+
+  const removed: [string, string[]][] = [];
+  const reset: string[] = [];
+  const forgetting = new ChatForgetting({
+    store,
+    trace,
+    log: () => {},
+    locale: () => 'en',
+    describe: String,
+    busy: () => false,
+    cancelApprovals: () => {},
+    cancelSummary: () => {},
+    resetSession: (chatRef) => {
+      reset.push(chatRef.chatId);
+      return true;
+    },
+    workdir: async () => '/nonexistent',
+    removeHostedMedia: async (adapterId, urls) => {
+      removed.push([adapterId, urls]);
+      return urls.length;
+    },
+  });
+  const reply = await forgetting.run(
+    line,
+    'reply',
+    [secret, photo],
+    'owner',
+    100,
+  );
+  assert.equal(
+    reply,
+    'Deleted · messages: 2 · tasks: 0 · files: 1 · evidence entries: 0 · ticket copies: 1 · quotes removed: 2\nYour next message will use a new session.',
+  );
+  assert.deepEqual(removed, [
+    ['line-main', ['https://hooks.example/media/a/token']],
+  ]);
+  assert.deepEqual(reset.toSorted(), ['5', 'room']);
+  const stripped = {
+    replyTo: {
+      id: 'secret',
+      replyChain: [{ id: 'secret' }, { id: 'kept', text: 'Kept' }],
+    },
+  };
+  const kept = store.getMessage(line, 'quoting', '', true)!;
+  assert.deepEqual(kept.metadata, stripped);
+  assert.equal(kept.raw, null);
+  assert.equal(kept.seq, quoting.seq);
+  assert.equal(store.getMessage(work, mirrorOf('secret')), undefined);
+  assert.deepEqual(store.getMessage(work, mirrorOf('quoting'))?.metadata, {
+    replyTo: { ...stripped.replyTo, id: mirrorOf('secret') },
+  });
+  assert.deepEqual(
+    store.getMessage(work, mirrorId({ ...other, messageId: 'x' }))?.metadata,
+    quote('secret'),
+  );
 });

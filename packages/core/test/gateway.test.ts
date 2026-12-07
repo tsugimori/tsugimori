@@ -14445,7 +14445,8 @@ test('batch tools bound parallel work, trace item causes, and flag deliveries th
     got.items.map(({ error }) => error),
     [
       undefined,
-      'Attachment download failed',
+      // The model sees the cause with secrets redacted, but not the stack.
+      'Attachment download failed — caused by: EACCES: permission denied https://files.example.test/a?token=[redacted]',
       undefined,
       undefined,
       undefined,
@@ -14457,8 +14458,14 @@ test('batch tools bound parallel work, trace item causes, and flag deliveries th
   assert.deepEqual(results.file, {
     items: [
       { messageId: 'sent-file-0', messageIds: ['sent-file-0'] },
-      { error: 'Could not prepare this item' },
-      { error: 'Delivery status unknown; check the chat before resending' },
+      {
+        error:
+          'Could not prepare this item — caused by: EACCES: permission denied https://files.example.test/a?token=[redacted]',
+      },
+      {
+        error:
+          'Delivery status unknown; check the chat before resending — caused by: socket hang up',
+      },
     ],
   });
   // Preparation runs one item ahead of delivery, not all items at once.

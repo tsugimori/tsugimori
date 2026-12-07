@@ -80,6 +80,8 @@ export type MessageMetadata = Pick<
 > & {
   agentReply?: boolean;
   askReply?: boolean;
+  /** Files of an outbound message on the gateway media host; see `SendPart.hostedMedia`. */
+  hostedMedia?: string[];
   incognitoPrompt?: boolean;
   incognitoThread?: boolean;
   privateReply?: boolean;
@@ -939,6 +941,21 @@ export interface Store {
     seqs: readonly number[],
     options: ForgetOptions,
   ): ForgetCounts;
+  /**
+   * Removes quoted copies of the given messages from the other stored
+   * messages of one conversation: the quoted text, quote, sender and
+   * attachments in reply metadata, including earlier edits, and the raw
+   * platform data, which can repeat the quoted message. Only the quoted
+   * message ID stays. `prefix` limits the change to messages whose IDs start
+   * with it, such as one chat's mirrors in a work chat. The summary through
+   * the first changed message is repaired as in `forgetMessages`. Runs in one
+   * transaction and returns the changed messages' IDs and row counts.
+   */
+  forgetQuotes(
+    ref: ChatRef,
+    messageIds: readonly string[],
+    prefix?: string,
+  ): { counts: ForgetCounts; messageIds: string[] };
   /** Stored messages `/forgot` selects, oldest first. */
   forgetSelection(ref: ChatRef, query: ForgetQuery): ForgetMessage[];
   getApproval(id: string): ApprovalRecord | undefined;

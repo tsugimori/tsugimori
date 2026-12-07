@@ -178,3 +178,77 @@ test(
     );
   },
 );
+
+test(
+  'withdrawing a merged follow-up keeps the task and tells the agent to disregard it',
+  { timeout: 5_000 },
+  async (t) => {
+    const passes: { release: PromiseWithResolvers<void>; text: string }[] = [];
+    const entered: PromiseWithResolvers<void>[] = [
+      Promise.withResolvers<void>(),
+    ];
+    t.after(() => {
+      for (const { release } of passes) release.resolve();
+    });
+    const f = await fixture(t, async function* (request) {
+      const release = Promise.withResolvers<void>();
+      passes.push({
+        release,
+        text: request.context
+          .filter(
+            (block) => block.source === 'message' || block.source === 'system',
+          )
+          .map((block) => block.content)
+          .join('\n'),
+      });
+      entered.at(-1)!.resolve();
+      entered.push(Promise.withResolvers<void>());
+      await release.promise;
+      yield { type: 'text.final', text: `answer ${passes.length}` };
+    });
+    await f.platform.emit(inbound('source', 'question'));
+    await entered[0]!.promise;
+    const task = taskFor(f, 'source')!;
+    const supplements = () =>
+      f.trace.recent
+        .filter(({ name }) => name === 'task.supplement_withdrawn')
+        .map(({ attrs: { messageId, outcome, taskId } }) => ({
+          messageId,
+          outcome,
+          taskId,
+        }));
+
+    // A follow-up the agent has not received yet is dropped.
+    await f.platform.emit(
+      inbound('dropped', 'please also add X', { replyTo: { id: 'source' } }),
+    );
+    await withdraw(f, 'dropped');
+    await f.platform.emit(
+      inbound('kept', 'please also add Y', { replyTo: { id: 'source' } }),
+    );
+    passes[0]!.release.resolve();
+    await entered[1]!.promise;
+    assert.match(passes[1]!.text, /please also add Y/);
+    assert.doesNotMatch(passes[1]!.text, /please also add X/);
+
+    // A follow-up the agent already received gets a notice in the next pass.
+    await withdraw(f, 'kept');
+    assert.equal(f.store.getTask(task.id)?.status, 'running');
+    passes[1]!.release.resolve();
+    await entered[2]!.promise;
+    assert.match(
+      passes[2]!.text,
+      /The user deleted message kept after you received it\. Disregard that message/,
+    );
+    passes[2]!.release.resolve();
+    await f.gateway.idle();
+
+    assert.equal(f.store.getTask(task.id)?.status, 'sent');
+    assert.equal(passes.length, 3);
+    assert.deepEqual(withdrawals(f), []);
+    assert.deepEqual(supplements(), [
+      { messageId: 'dropped', outcome: 'dropped', taskId: task.id },
+      { messageId: 'kept', outcome: 'notified', taskId: task.id },
+    ]);
+  },
+);

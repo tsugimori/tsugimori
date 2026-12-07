@@ -1371,13 +1371,26 @@ export class Tasks {
     const handled = new Set<string>();
     for (const work of [...this.#work.values()]) {
       const task = store.getTask(work.id);
+      if (!task || chatKey(store.resolveChat(work.chat)) !== key) continue;
       if (
-        !task ||
-        chatKey(store.resolveChat(work.chat)) !== key ||
         task.sourceChatId !== (sourceChatId ?? null) ||
         work.input.message.messageId !== messageId
-      )
+      ) {
+        // A withdrawn follow-up never cancels the task it was merged into.
+        // The agent is told to disregard it if it already received it.
+        const outcome =
+          (task.status === 'queued' || task.status === 'running') &&
+          work.supplements.withdraw(messageId, sourceChatId);
+        if (outcome)
+          trace.record('task.supplement_withdrawn', {
+            ...chat,
+            taskId: task.id,
+            messageId,
+            outcome,
+            status: task.status,
+          });
         continue;
+      }
       handled.add(work.id);
       if (activity?.queued.includes(work)) {
         activity.queued = activity.queued.filter((queued) => queued !== work);
@@ -3753,7 +3766,11 @@ export class Tasks {
       trust: 'trusted',
       content,
     });
-    const contextBlocks = ({ inputs, omitted }: PendingContext) => [
+    const withdrawnNotice = (withdrawn: readonly string[]) =>
+      contextNotice(
+        `The user deleted ${withdrawn.length === 1 ? 'message' : 'messages'} ${withdrawn.join(', ')} after you received ${withdrawn.length === 1 ? 'it' : 'them'}. Disregard ${withdrawn.length === 1 ? 'that message' : 'those messages'} and anything ${withdrawn.length === 1 ? 'it' : 'they'} asked for.`,
+      );
+    const contextBlocks = ({ inputs, omitted, withdrawn }: PendingContext) => [
       ...(inputs.length
         ? [
             contextNotice(
@@ -3777,9 +3794,10 @@ export class Tasks {
             ),
           ]
         : []),
+      ...(withdrawn.length ? [withdrawnNotice(withdrawn)] : []),
     ];
     const recordContext = (
-      { inputs, omitted }: PendingContext,
+      { inputs, omitted, withdrawn }: PendingContext,
       blocks: readonly ContextBlock[],
     ) => {
       if (inputs.length) recorder.newBlock(blocks[0]!);
@@ -3788,7 +3806,9 @@ export class Tasks {
         rememberQuotedAttachments(work.quotedAttachments, block.message, seq);
         recorder.supplement(message.messageId, block, true);
       }
-      if (omitted) recorder.newBlock(blocks.at(-1)!);
+      const notices = (omitted ? 1 : 0) + (withdrawn.length ? 1 : 0);
+      for (const block of notices ? blocks.slice(-notices) : [])
+        recorder.newBlock(block);
     };
     const now = this.#deps.now;
     const markSourceDelivered = (batch?: PendingContext) => {
@@ -4043,22 +4063,32 @@ export class Tasks {
       // Source edits can only reach a running pass through its tool-time gate.
       // A completed pass with a stale question is handled as a task rerun.
       if (!work.outboundCommitted) supplements.discardSource();
-      const { replies, context: pendingContext } = supplements.takePending(
-        acceptsContext ? now() : undefined,
-      );
-      if (!replies.length && !pendingContext) {
+      const {
+        replies,
+        context: pendingContext,
+        withdrawn,
+      } = supplements.takePending(acceptsContext ? now() : undefined);
+      if (!replies.length && !pendingContext && !withdrawn.length) {
         work.acceptsSupplements = false;
         break;
       }
       media = replies.map((input) => deliverSupplement(input).block);
       const context = appendContext(pendingContext);
+      if (withdrawn.length) {
+        // Notices the pass did not take arrive with the next pass.
+        const notice = withdrawnNotice(withdrawn);
+        recorder.newBlock(notice);
+        context.push(notice);
+      }
       newMessages = new Set([
         ...media,
         ...context.filter(({ source }) => source === 'message'),
       ]);
-      if (pendingContext && !replies.length && answered) answers.pop();
+      // A pass for context alone replaces the previous answer.
+      const contextOnly = Boolean(pendingContext || withdrawn.length);
+      if (contextOnly && !replies.length && answered) answers.pop();
       blocks = [
-        ...(pendingContext && !sessionId
+        ...(contextOnly && !sessionId
           ? blocks
           : assembled.blocks.filter(isStableInstruction)),
         ...media,

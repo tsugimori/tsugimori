@@ -2364,14 +2364,20 @@ test('LINE queues AAC audio and hosts it with the original duration and retentio
     { ...destination, text: '' },
     { media: [queued], signal },
   );
-  assert.deepEqual(receipt.parts, [
-    { messageId: '1', mediaId: queued.id, text: '[audio]' },
-  ]);
   const reply = f.api.calls.find(({ path }) => path.endsWith('/reply'));
   assert.equal(reply?.body?.replyToken, 'token-73');
   const [audio] = reply?.body?.messages ?? [];
   assert.equal(audio?.type, 'audio');
   const { originalContentUrl } = audio;
+  // The receipt names the hosted file, so /forgot can delete it.
+  assert.deepEqual(receipt.parts, [
+    {
+      messageId: '1',
+      mediaId: queued.id,
+      text: '[audio]',
+      hostedMedia: [originalContentUrl],
+    },
+  ]);
   assert.match(
     originalContentUrl,
     /^https:\/\/hooks\.example\.test\/line\/main\/media\/[A-Za-z0-9_-]{32}$/,

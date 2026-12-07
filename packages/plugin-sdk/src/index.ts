@@ -322,6 +322,12 @@ export interface SendPart {
   albumId?: string;
   /** Native destination if delivery moved to another chat. */
   chatId?: string;
+  /**
+   * URLs of files this part published on the gateway media host. The gateway
+   * stores them with the message, so deleting the message's records with
+   * `/forgot` also deletes the files.
+   */
+  hostedMedia?: readonly string[];
   /** Identifier returned by an adapter when it queued this media. */
   mediaId?: string;
   /** Queued identifiers when one native message delivers multiple media items. */

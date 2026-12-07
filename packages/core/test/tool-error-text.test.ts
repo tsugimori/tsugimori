@@ -153,7 +153,7 @@ test('the model text lists every cause and aggregated error, redacted', () => {
   );
 });
 
-test('a per-item ToolFailure in a batch carries its cause chain', async () => {
+test('every per-item error in a batch carries its cause chain, redacted', async () => {
   const results = [
     await runItem(signal, 'Item failed', async () => ({ ok: true })),
     await runItem(signal, 'Item failed', async () => {
@@ -162,7 +162,11 @@ test('a per-item ToolFailure in a batch carries its cause chain', async () => {
       });
     }),
     await runItem(signal, 'Item failed', async () => {
-      throw new Error('internal detail');
+      throw new Error('Podman could not start s3cret', {
+        cause: Object.assign(new Error('connect ENOENT /run/podman.sock'), {
+          code: 'ENOENT',
+        }),
+      });
     }),
   ];
   assert.deepEqual(
@@ -170,7 +174,7 @@ test('a per-item ToolFailure in a batch carries its cause chain', async () => {
       results,
       (index) => `Item ${index}`,
       () => {},
-      (text) => text,
+      (text) => text.replaceAll('s3cret', '[redacted]'),
     ),
     [
       { ok: true },
@@ -178,7 +182,10 @@ test('a per-item ToolFailure in a batch carries its cause chain', async () => {
         error:
           'Attachment download failed — caused by: getaddrinfo ENOTFOUND files.invalid (ENOTFOUND)',
       },
-      { error: 'Item failed' },
+      {
+        error:
+          'Item failed — caused by: Podman could not start [redacted] — caused by: connect ENOENT /run/podman.sock (ENOENT)',
+      },
     ],
   );
 });

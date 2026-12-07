@@ -3807,6 +3807,108 @@ export class SqliteStore implements Store {
     return counts;
   }
 
+  forgetQuotes(ref: ChatRef, messageIds: readonly string[], prefix?: string) {
+    ref = this.resolveChat(ref);
+    const ids = new Set(messageIds);
+    const changed: string[] = [];
+    const counts: ForgetCounts = {};
+    if (!ids.size) return { counts, messageIds: changed };
+    type Metadata = NonNullable<MessageRecord['metadata']>;
+    // Keeps only the ID of each quoted part that names a forgotten message.
+    const withoutQuotes = (metadata: Metadata | null): Metadata | undefined => {
+      const replyTo = metadata?.replyTo;
+      if (
+        !replyTo ||
+        (!ids.has(replyTo.id) &&
+          !replyTo.replyChain?.some(({ id }) => ids.has(id)))
+      )
+        return;
+      const { replyChain, ...head } = replyTo;
+      return {
+        ...metadata,
+        replyTo: {
+          ...(ids.has(head.id) ? { id: head.id } : head),
+          ...(replyChain && {
+            replyChain: replyChain.map((part) =>
+              ids.has(part.id) ? { id: part.id } : part,
+            ),
+          }),
+        },
+      };
+    };
+    this.#db.transaction(
+      (tx) => {
+        let first: number | undefined;
+        for (const row of tx
+          .select({
+            seq: messages.seq,
+            messageId: messages.messageId,
+            metadata: messages.metadata,
+          })
+          .from(messages)
+          .where(
+            and(
+              chatScope(messages, ref),
+              sql`json_extract(${messages.metadata}, '$.replyTo') is not null`,
+              ...(prefix === undefined
+                ? []
+                : [
+                    sql`substr(${messages.messageId}, 1, ${prefix.length}) = ${prefix}`,
+                  ]),
+            ),
+          )
+          .all()) {
+          const metadata = withoutQuotes(row.metadata);
+          if (!metadata) continue;
+          tx.update(messages)
+            .set({ metadata, raw: sql<null>`null`, rawZ: sql<null>`null` })
+            .where(eq(messages.seq, row.seq))
+            .run();
+          for (const edit of tx
+            .select()
+            .from(messageEdits)
+            .where(eq(messageEdits.seq, row.seq))
+            .all()) {
+            const previous = withoutQuotes(edit.metadata);
+            if (previous)
+              tx.update(messageEdits)
+                .set({ metadata: previous })
+                .where(
+                  and(
+                    eq(messageEdits.seq, edit.seq),
+                    eq(messageEdits.revision, edit.revision),
+                  ),
+                )
+                .run();
+          }
+          changed.push(row.messageId);
+          first = Math.min(first ?? row.seq, row.seq);
+        }
+        if (first === undefined) return;
+        counts.quoted_messages = changed.length;
+        // Every version through a changed message repeats the quote.
+        const covered = (this.getSummary(ref)?.throughSeq ?? 0) >= first;
+        repairSummary(tx, ref, first);
+        if (covered) counts.chat_summaries = 1;
+        const versions = tx
+          .delete(chatSummaryVersions)
+          .where(
+            and(
+              eq(chatSummaryVersions.adapterId, ref.adapterId),
+              eq(chatSummaryVersions.chatId, ref.chatId),
+              gte(chatSummaryVersions.throughSeq, first),
+            ),
+          )
+          .run();
+        if (versions.changes)
+          counts.chat_summary_versions = Number(versions.changes);
+      },
+      { behavior: 'immediate' },
+    );
+    if (changed.length) this.#publish({ kind: 'chat', ...ref });
+    return { counts, messageIds: changed };
+  }
+
   interruptScheduleRuns(now: number) {
     this.#db
       .update(scheduleRuns)

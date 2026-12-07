@@ -803,6 +803,14 @@ test('hosted media enforces TTL, byte and file caps across restarts', async (t) 
   await first.release();
   await first.release();
   assert.equal((await read(first.url)).status, 404);
+  // Forgetting a message removes its files by URL; unknown URLs are skipped.
+  const forgotten = await restarted.publish(Buffer.from('3'), jpeg);
+  assert.equal(
+    await restarted.remove([forgotten.url, first.url, 'not a url']),
+    1,
+  );
+  assert.equal((await read(forgotten.url)).status, 404);
+  assert.equal((await readdir(directory)).length, 2);
 
   const other = makeHost(
     '/media/two/',

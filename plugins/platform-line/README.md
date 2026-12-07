@@ -130,6 +130,7 @@ Approval cards always push, in every mode, so no approval card waits behind a pu
 
 - Hosted images, videos, audio, and previews use the gateway's shared media host at `/media/adapter-<id>/<token>` on the existing HTTPS ingress. Each hosted part has its own 192-bit random token and supports repeated GET and HEAD requests.
 - Media survives restarts in the workspace under `data/adapters/<id>/media/`. Retention is 14 days by default, with a 1 GiB cap per adapter that evicts the oldest files first. Postback state lives in `data/adapters/<id>/state/postbacks.json`.
+- Each sent message records its hosted files, so `/forgot` deletes them with the message. See [Delete records](../../docs/chat-commands.md#delete-records-with-forgot).
 - Logs record direct delivery and served or missed requests without URLs or tokens.
 
 ### Inbound attachments

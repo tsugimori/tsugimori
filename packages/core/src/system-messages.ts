@@ -333,10 +333,14 @@ const messages = {
         evidence: number;
         files: number;
         messages: number;
+        mirrors: number;
+        quotes: number;
         tasks: number;
       }) =>
         [
-          `Deleted · messages: ${counts.messages} · tasks: ${counts.tasks} · attachment files: ${counts.files} · evidence entries: ${counts.evidence}`,
+          `Deleted · messages: ${counts.messages} · tasks: ${counts.tasks} · files: ${counts.files} · evidence entries: ${counts.evidence}` +
+            (counts.mirrors ? ` · ticket copies: ${counts.mirrors}` : '') +
+            (counts.quotes ? ` · quotes removed: ${counts.quotes}` : ''),
           'Your next message will use a new session.',
         ].join('\n'),
       failed:
@@ -872,10 +876,14 @@ const messages = {
         evidence: number;
         files: number;
         messages: number;
+        mirrors: number;
+        quotes: number;
         tasks: number;
       }) =>
         [
-          `已刪除 · 訊息：${counts.messages} · 任務：${counts.tasks} · 附件檔案：${counts.files} · 證據項目：${counts.evidence}`,
+          `已刪除 · 訊息：${counts.messages} · 任務：${counts.tasks} · 檔案：${counts.files} · 證據項目：${counts.evidence}` +
+            (counts.mirrors ? ` · 工單副本：${counts.mirrors}` : '') +
+            (counts.quotes ? ` · 移除引用：${counts.quotes}` : ''),
           '下一則訊息會用新的 session。',
         ].join('\n'),
       failed: '無法刪除紀錄，錯誤已記錄在閘道日誌中。',

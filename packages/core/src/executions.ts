@@ -42,7 +42,7 @@ import type { Logger } from './hooks.ts';
 import type { Jobs } from './jobs.ts';
 import type { Manager, SandboxPackages } from './sandbox-packages.ts';
 
-import { describeError } from './errors.ts';
+import { describeError, describeErrorForModel } from './errors.ts';
 import { jobLimits, outputTail } from './jobs.ts';
 import { permissionsFilename } from './operators.ts';
 import { SandboxEgress, sandboxEgressFilename } from './sandbox-egress.ts';
@@ -244,6 +244,8 @@ interface Dependencies {
   networkDefault(): SandboxNetworkMode | undefined;
   packages: SandboxPackages;
   recordWorkspace(): boolean;
+  /** Removes secrets from error text that the model sees. */
+  redact(text: string): string;
   scope(workdir: string): SandboxSpec;
   /**
    * The chat's effective agent and the settings it fixes for a whole
@@ -931,12 +933,23 @@ export class Executions {
                 mode,
                 'build-failed',
               );
+              this.#deps.log({
+                level: 'warn',
+                event: 'sandbox.build_failed',
+                ...task.chat,
+                taskId: task.taskId,
+                error: describeError(error, this.#deps.redact),
+              });
               return {
                 mode,
                 message: systemMessages(
                   this.#deps.locale(),
                 ).sandbox.packages.buildFailed(
-                  error instanceof Error ? error.message : String(error),
+                  // The model sees the message and cause chain; the stack stays in logs.
+                  describeErrorForModel(
+                    error instanceof Error ? error : new Error(String(error)),
+                    this.#deps.redact,
+                  ),
                 ),
               };
             }

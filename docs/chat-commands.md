@@ -57,18 +57,18 @@ Ordinary messages enter chat history even when they do not trigger a turn. Group
 
 ### Gateway and adapter
 
-| Command                                          | Who                                       | What it does                                                                                                                                      |
-| ------------------------------------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/status`                                        | Owner, operator with `/status`            | Shows gateway health, this chat's activity, incognito mode, and system state. See [Read /status](#read-status).                                   |
-| `/previews`                                      | Owner, operator with `/previews`          | Lists open previews. The owner sees every preview on this adapter; an operator sees this chat's.                                                  |
-| `/preview close <id>`                            | Owner, operator with `/preview`           | Closes a preview. Bare `/preview` offers the open previews as choices.                                                                            |
-| `/allowlist [add\|remove]`                       | Owner, system operator with `allowlist`   | Shows whether this chat is allowlisted, or adds or removes it. Removing cancels active approval waits and background memory work in the chat.     |
-| `/sticker`                                       | Owner, system operator with `sticker`     | Lists Telegram sticker sets with their sticker counts and block status, plus the number of cached single stickers.                                |
-| `/sticker block <set>`, `/sticker unblock <set>` | Owner, system operator with `sticker`     | Blocks or unblocks a set for indexing and search across the workspace.                                                                            |
-| `/update`                                        | Owner, system operator with `update`      | Checks now and shows the current and latest revisions, the automatic update setting, and the check interval.                                      |
-| `/update auto on\|off`                           | Owner, system operator with `update.auto` | Turns automatic updates on or off.                                                                                                                |
-| `/update interval <minutes>`                     | Owner, system operator with `update.auto` | Sets how often update checks run. The minimum is 5 minutes; the default is 60. See [the launcher](../packages/launcher/README.md).                |
-| `/ingress [check]`                               | Owner, system operator with `ingress`     | Lists ingress publications and the webhook probe, or re-ensures the endpoints and reruns the probe. See [ingress](../packages/ingress/README.md). |
+| Command                                          | Who                                       | What it does                                                                                                                                          |
+| ------------------------------------------------ | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/status`                                        | Owner, operator with `/status`            | Shows gateway health, this chat's activity, incognito mode, and system state. See [Read /status](#read-status).                                       |
+| `/previews`                                      | Owner, operator with `/previews`          | Lists open previews. The owner sees every preview on this adapter; an operator sees this chat's.                                                      |
+| `/preview close <id>`                            | Owner, operator with `/preview`           | Closes a preview. Bare `/preview` offers the open previews as choices.                                                                                |
+| `/allowlist [add\|remove]`                       | Owner, system operator with `allowlist`   | Shows whether this chat is allowlisted, or adds or removes it. Removing cancels active approval waits and background memory work in the chat.         |
+| `/sticker`                                       | Owner, system operator with `sticker`     | Lists Telegram sticker sets with their sticker counts and block status, plus the number of cached single stickers.                                    |
+| `/sticker block <set>`, `/sticker unblock <set>` | Owner, system operator with `sticker`     | Blocks or unblocks a set for indexing and search across the workspace.                                                                                |
+| `/update`                                        | Owner, system operator with `update`      | Checks now and shows the current and latest revisions, or one revision when already up to date, the automatic update setting, and the check interval. |
+| `/update auto on\|off`                           | Owner, system operator with `update.auto` | Turns automatic updates on or off.                                                                                                                    |
+| `/update interval <minutes>`                     | Owner, system operator with `update.auto` | Sets how often update checks run. The minimum is 5 minutes; the default is 60. See [the launcher](../packages/launcher/README.md).                    |
+| `/ingress [check]`                               | Owner, system operator with `ingress`     | Lists ingress publications and the webhook probe, or re-ensures the endpoints and reruns the probe. See [ingress](../packages/ingress/README.md).     |
 
 ### Sandbox
 
@@ -190,11 +190,14 @@ For each deleted message, the gateway deletes:
 - the message row with its raw platform data, earlier edits and trigger decisions;
 - attachment files that `attachment.get` downloaded from it into the chat workspace;
 - the tasks it started, with their tool calls, task records, events, approvals and trace spans; pending approvals of those tasks are withdrawn first;
-- its entries in ticket evidence artifacts. An artifact without remaining entries is deleted with its ticket event.
+- its entries in ticket evidence artifacts; an artifact without remaining entries is deleted with its ticket event;
+- its copies in ticket work chats, with the tasks those copies started;
+- quoted copies of it in other stored messages, in this chat and in ticket work chats: a reply that quoted it keeps only the quoted message ID, without its text, sender or attachments, and drops its raw platform data, which can repeat the quote. The reply itself stays;
+- files that a bot message published on the gateway media host, such as images, videos and audio sent to LINE.
 
-The chat summary that covers a deleted message, and every stored summary version that does, is cleared. The next turn starts a fresh agent session, as after `/new`, and keeps the chat's incognito setting. After a reply, thread or session deletion, the gateway recomputes the summary from the remaining messages, and the next turn waits for that recomputation before it starts. `/forgot all` drops the summary and its versions entirely. Memory notes stay.
+The chat summary that covers a deleted message or a changed quote, and every stored summary version that does, is cleared. The next turn starts a fresh agent session, as after `/new`, and keeps the chat's incognito setting. A ticket work chat that held a copy or quote also starts a fresh session and recomputes its summary. After a reply, thread or session deletion, the gateway recomputes the summary from the remaining messages, and the next turn waits for that recomputation before it starts. `/forgot all` drops the summary and its versions entirely. Memory notes stay.
 
-Only the owner and operators with the `forgot` grant can delete other people's messages and use `session` and `all`. Members of an allowlisted chat can use the reply and thread forms for messages they sent; in a thread, the other messages stay. While a task is running or queued in the chat, `/forgot` refuses and asks you to try again when it finishes.
+Only the owner and operators with the `forgot` grant can delete other people's messages and use `session` and `all`. Members of an allowlisted chat can use the reply and thread forms for messages they sent; in a thread, the other messages stay. While a task is running or queued in the chat, or in a ticket work chat that holds a copy of a selected message, `/forgot` refuses and asks you to try again when it finishes.
 
 The gateway logs each deletion as `chat.forgot` with the scope, the requester and the deleted row count per table, and records a `chat.forgot` trace span with the same counts. Failures are logged as `chat.forgot_failed` with the full error.
 

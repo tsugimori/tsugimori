@@ -26,8 +26,9 @@ export function failed<T extends object>(
 
 /**
  * Runs one item and turns its failure into a per-item error. A `ToolFailure`
- * keeps its message; any other error gets the fallback text, so internal
- * details stay out of the agent context. An aborted task still fails the whole call.
+ * keeps its message; any other error gets the fallback text, and
+ * `itemResults` adds the error's own message and causes after it. An aborted
+ * task still fails the whole call.
  */
 export async function runItem<T extends object>(
   signal: AbortSignal,
@@ -111,9 +112,16 @@ export function itemResults<T extends object>(
 ): ({ error: string } | T)[] {
   for (const [index, result] of results.entries())
     if (failed(result)) report(index, result.cause);
-  // A ToolFailure's per-item error carries its cause chain for the model.
+  // Every per-item error carries its cause chain for the model: a
+  // ToolFailure's message and causes, or the fallback text followed by any
+  // other error's own message and causes. The stack stays in the trace.
   const error = ({ cause, error }: ItemFailure) =>
-    cause instanceof ToolFailure ? describeErrorForModel(cause, redact) : error;
+    cause instanceof ToolFailure
+      ? describeErrorForModel(cause, redact)
+      : `${error} — caused by: ${describeErrorForModel(
+          cause instanceof Error ? cause : new Error(String(cause)),
+          redact,
+        )}`;
   if (results.every(failed)) {
     if (results.length === 1) throw results[0]!.cause;
     throw new ToolFailure(

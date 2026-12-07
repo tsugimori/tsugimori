@@ -828,6 +828,7 @@ export class Gateway {
         ]);
       },
       recordWorkspace: () => !this.#runtime.disabled('workspace.record'),
+      redact: (text) => toolDetails.redactor()(text),
       workdir: (chat) => context.workdir(chat),
       workspace,
     });
@@ -863,6 +864,8 @@ export class Gateway {
           store.getChat(chat)?.incognitoId ?? null,
         ),
       workdir: (chat) => this.#context.workdir(chat),
+      removeHostedMedia: async (adapterId, urls) =>
+        (await this.#runtime.mediaHost(adapterId)?.remove(urls)) ?? 0,
       ...(!summary && {
         rebuildSummary: async (chat, throughSeq) => {
           const route = this.#tasks.summaryRoute(chat);

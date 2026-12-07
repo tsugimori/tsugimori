@@ -354,6 +354,11 @@ export class Runtime {
       : detail;
   }
 
+  /** The gateway media host of a platform instance that publishes media by URL. */
+  mediaHost(id: string) {
+    return this.#adapters.get(id)?.mediaHost;
+  }
+
   availableSince(id: string) {
     return this.#adapters.get(id)?.availableSince;
   }

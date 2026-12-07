@@ -201,9 +201,9 @@ The agent can stop another running or queued task in the same chat with `task.st
 
 When a person withdraws or deletes a message and the platform reports it, the gateway cancels the task started by that message in the same chat. A queued task is removed before it runs. A running task stops, and its pending output, such as the final answer, is not sent. Approval cards the task was waiting on are withdrawn.
 
-If the reply is already being sent or was sent, the gateway keeps it and does not delete it. Withdrawing a follow-up that a task absorbed as a supplement does not cancel that task.
+If the reply is already being sent or was sent, the gateway keeps it and does not delete it. Withdrawing a follow-up that a running task absorbed, such as a supplement or a message added as context, does not cancel that task. If the agent has not received the follow-up yet, the gateway drops it. If the agent already received it, the gateway tells the agent that the user deleted that message and that it should disregard it; the notice arrives with the next context update or, after the current pass, in a new pass whose answer replaces the earlier one.
 
-Each affected task gets a `task.withdrawn` entry in its trace with the stage it was in (`queued`, `running`, `delivering`, or `finished`) and whether it was cancelled. The chat's trigger decisions record the deletion as `deleted`.
+Each affected task gets a `task.withdrawn` entry in its trace with the stage it was in (`queued`, `running`, `delivering`, or `finished`) and whether it was cancelled. A withdrawn follow-up gets a `task.supplement_withdrawn` entry in the trace of the task it joined, with the outcome: `dropped` or `notified`. The chat's trigger decisions record the deletion as `deleted`.
 
 | Platform | Withdrawal event                             |
 | -------- | -------------------------------------------- |

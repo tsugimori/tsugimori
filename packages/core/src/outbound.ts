@@ -323,6 +323,9 @@ export class Outbound {
               botMessage: true,
               forwarded: false,
               askReply: sessionCommand === 'ask' || undefined,
+              hostedMedia: part.hostedMedia?.length
+                ? [...part.hostedMedia]
+                : undefined,
               sessionBoundary,
               sideQuestion: sessionCommand === 'btw' || undefined,
               incognitoThread: incognitoThreadId !== undefined || undefined,

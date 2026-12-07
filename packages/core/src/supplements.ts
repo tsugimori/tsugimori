@@ -51,13 +51,15 @@ export interface TaskInput {
 export interface PendingContext {
   inputs: TaskInput[];
   omitted: number;
+  /** IDs of merged messages the user deleted after the agent saw them. */
+  withdrawn: string[];
 }
 
 export class Supplements {
   readonly #contextSeqs = new Set<number>();
-  readonly #collected: TaskInput[] = [];
-  readonly #replies: TaskInput[] = [];
-  readonly #queue: TaskInput[] = [];
+  #collected: TaskInput[] = [];
+  #replies: TaskInput[] = [];
+  #queue: TaskInput[] = [];
   readonly contextDeadline?: number;
   readonly delivered = new Set<number>();
   #available = Promise.withResolvers<void>();
@@ -71,6 +73,7 @@ export class Supplements {
   #omitted = 0;
   #omittedTotal = 0;
   #sourceEdit?: { index: number; input: TaskInput };
+  #withdrawn: string[] = [];
 
   constructor(contextDeadline?: number) {
     this.contextDeadline = contextDeadline;
@@ -87,12 +90,49 @@ export class Supplements {
     this.#wake();
   }
 
+  /**
+   * Takes the replies and context that arrived during a pass. Withdrawal
+   * notices that the pass did not receive come back even when the task takes
+   * no context.
+   */
   takePending(now?: number) {
     const replies = this.#queue.splice(0);
     for (const input of replies) this.delivered.add(input.seq);
     const context =
       now === undefined ? undefined : this.takeContext(now, false);
-    return { replies, context };
+    return { replies, context, withdrawn: this.#withdrawn.splice(0) };
+  }
+
+  /**
+   * Handles a merged message that the user deleted. One the agent has not
+   * received yet is dropped; for one it has received, a notice waits for the
+   * next delivery. Returns undefined when the message was not merged here.
+   */
+  withdraw(
+    messageId: string,
+    sourceChatId?: string,
+  ): 'dropped' | 'notified' | undefined {
+    const matches = ({ message }: TaskInput) =>
+      message.messageId === messageId &&
+      message.migratedFromChatId === sourceChatId;
+    const merged = [...this.#replies, ...this.#collected].filter(matches);
+    if (!merged.length) return;
+    const received = merged.some(({ seq }) => this.delivered.has(seq));
+    this.#queue = this.#queue.filter((input) => !matches(input));
+    for (let index = this.#context.length - 1; index >= 0; index--)
+      if (matches(this.#context[index]!)) {
+        this.#context.splice(index, 1);
+        if (this.#sourceEdit && index < this.#sourceEdit.index)
+          this.#sourceEdit.index--;
+      }
+    // A rerun replays the remaining messages without the deleted one.
+    this.#replies = this.#replies.filter((input) => !matches(input));
+    this.#collected = this.#collected.filter((input) => !matches(input));
+    if (!received) return 'dropped';
+    if (!this.#withdrawn.includes(messageId)) this.#withdrawn.push(messageId);
+    this.#wake();
+    this.#wakeContext();
+    return 'notified';
   }
 
   /** Stored sequence numbers of the messages one sender added as context. */
@@ -256,16 +296,18 @@ export class Supplements {
     if (this.#contextFinished) return;
     const omitted = this.#contextClosed ? this.#omitted : 0;
     const source = includeSource ? this.#sourceEdit : undefined;
-    if (this.#context.length || source || omitted)
+    if (this.#context.length || source || omitted || this.#withdrawn.length)
       return {
         inputs: source
           ? this.#context.toSpliced(source.index, 0, source.input)
           : this.#context.slice(),
         omitted,
+        withdrawn: this.#withdrawn.slice(),
       };
   }
 
-  #deliveredContext({ inputs, omitted }: PendingContext) {
+  #deliveredContext({ inputs, omitted, withdrawn }: PendingContext) {
+    this.#withdrawn = this.#withdrawn.filter((id) => !withdrawn.includes(id));
     for (const input of inputs) {
       const index = this.#context.indexOf(input);
       if (index >= 0) {

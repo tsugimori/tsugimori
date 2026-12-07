@@ -291,6 +291,29 @@ export class HostedMedia implements MediaHost {
     }, signal);
   }
 
+  /**
+   * Deletes published files by their URLs before they expire, for example
+   * when the message that carried them is forgotten. Unknown, expired and
+   * foreign URLs are skipped. Returns how many files were deleted.
+   */
+  remove(urls: readonly string[]) {
+    const tokens = new Set(
+      urls.flatMap((url) => {
+        const token = URL.parse(url)?.pathname.split('/').at(-1) ?? '';
+        return tokenPattern.test(token) ? [token] : [];
+      }),
+    );
+    return this.#write(async () => {
+      let removed = 0;
+      for (const token of tokens)
+        if (this.#entries.has(token)) {
+          await this.#release(token);
+          removed++;
+        }
+      return removed;
+    });
+  }
+
   async #serve(
     token: string,
     request: IncomingMessage,

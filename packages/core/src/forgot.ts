@@ -10,7 +10,7 @@ import type { Logger } from './hooks.ts';
 
 import { systemMessages } from './system-messages.ts';
 import { evidenceWithout } from './tickets.ts';
-import { mirrorId } from './work-adapter.ts';
+import { mirrorId, mirrorPrefix } from './work-adapter.ts';
 
 /**
  * `reply`: the replied-to message. `thread`: it and the reply chain above it.
@@ -49,6 +49,8 @@ interface Dependencies {
   log: Logger;
   /** Starts recomputing the summary; undefined when summaries are external. */
   rebuildSummary?(chat: ChatRef, throughSeq: number): Promise<void>;
+  /** Deletes files a platform instance published on the gateway media host. */
+  removeHostedMedia(adapterId: string, urls: string[]): Promise<number>;
   resetSession(chat: ChatRef): boolean;
   store: Store;
   trace: Tracer;
@@ -77,16 +79,40 @@ export class ChatForgetting {
     const m = systemMessages(this.#deps.locale()).forgot;
     chat = store.resolveChat(chat);
     const attrs = { ...chat, scope, userId };
-    if (this.#deps.busy(chat)) {
+    const ids = new Set(selected.map(({ messageId }) => messageId));
+    // Copies of the messages in ticket work chats.
+    const mirrors = new Map<string, { chat: ChatRef; seqs: number[] }>();
+    for (const messageId of ids)
+      for (const mirror of store.ticketMirrors(
+        mirrorId({ ...chat, messageId }),
+      )) {
+        const key = JSON.stringify([mirror.adapterId, mirror.chatId]);
+        const entry = mirrors.get(key) ?? {
+          chat: { adapterId: mirror.adapterId, chatId: mirror.chatId },
+          seqs: [],
+        };
+        entry.seqs.push(mirror.seq);
+        mirrors.set(key, entry);
+      }
+    if (
+      this.#deps.busy(chat) ||
+      [...mirrors.values()].some(({ chat }) => this.#deps.busy(chat))
+    ) {
       trace.record('chat.forgot', { ...attrs, outcome: 'busy' });
       return m.busy;
     }
     try {
       this.#deps.cancelSummary(chat);
+      for (const { chat: work } of mirrors.values())
+        this.#deps.cancelSummary(work);
       // Spans of the deleted tasks must reach storage before the deletion.
       await trace.flush();
-      const ids = new Set(selected.map(({ messageId }) => messageId));
       const files = await this.#downloads(chat, ids);
+      const hosted = selected.flatMap(({ direction, seq }) =>
+        direction === 'outbound'
+          ? (store.messageBySeq(seq)?.metadata?.hostedMedia ?? [])
+          : [],
+      );
       for (const { direction, messageId, migratedFromChatId } of selected)
         if (direction === 'inbound')
           this.#deps.cancelApprovals(
@@ -94,20 +120,69 @@ export class ChatForgetting {
             messageId,
             migratedFromChatId || undefined,
           );
-      const mirrors = new Set(
-        [...ids].map((messageId) => mirrorId({ ...chat, messageId })),
+      const mirrorIds = [...ids].map((messageId) =>
+        mirrorId({ ...chat, messageId }),
       );
+      const evidenceIds = new Set(mirrorIds);
       const counts = store.forgetMessages(
         chat,
         selected.map(({ seq }) => seq),
         {
           dropSummary: scope === 'all',
-          evidenceIds: [...mirrors],
-          evidence: (artifact) => evidenceWithout(mirrors, artifact),
+          evidenceIds: [...evidenceIds],
+          evidence: (artifact) => evidenceWithout(evidenceIds, artifact),
         },
       );
+      const add = (more: Record<string, number>) => {
+        for (const [table, count] of Object.entries(more))
+          counts[table] = (counts[table] ?? 0) + count;
+      };
+      // Other messages that quoted a deleted one keep only its ID.
+      const quotes = store.forgetQuotes(chat, [...ids]);
+      add({
+        quoted_messages: quotes.counts.quoted_messages ?? 0,
+        chat_summary_versions: quotes.counts.chat_summary_versions ?? 0,
+      });
+      if (quotes.counts.chat_summaries) counts.chat_summaries = 1;
+      const summaryChanged = Boolean(counts.chat_summaries);
+      // Work chats hold copies of the deleted messages and of the messages
+      // that quoted them. A mirror quotes its reply target by mirror ID and
+      // the rest of the reply chain by platform ID.
+      const workChats = new Map(
+        [...mirrors].map(([key, { chat }]) => [key, chat]),
+      );
+      for (const messageId of quotes.messageIds)
+        for (const mirror of store.ticketMirrors(
+          mirrorId({ ...chat, messageId }),
+        ))
+          workChats.set(JSON.stringify([mirror.adapterId, mirror.chatId]), {
+            adapterId: mirror.adapterId,
+            chatId: mirror.chatId,
+          });
+      for (const [key, work] of workChats) {
+        const seqs = mirrors.get(key)?.seqs ?? [];
+        const deleted = seqs.length
+          ? store.forgetMessages(work, seqs, {
+              dropSummary: false,
+              evidenceIds: [],
+              evidence: () => undefined,
+            })
+          : {};
+        const quoted = store.forgetQuotes(
+          work,
+          [...ids, ...mirrorIds],
+          mirrorPrefix(chat),
+        ).counts;
+        add({
+          mirrored_messages: deleted.messages ?? 0,
+          quoted_messages: quoted.quoted_messages ?? 0,
+        });
+        this.#deps.resetSession(work);
+        if (deleted.chat_summaries || quoted.chat_summaries)
+          void this.#deps.rebuildSummary?.(work, Number.MAX_SAFE_INTEGER);
+      }
       this.#deps.resetSession(chat);
-      if (scope !== 'all' && counts.chat_summaries)
+      if (scope !== 'all' && summaryChanged)
         void this.#deps.rebuildSummary?.(chat, throughSeq);
       let removed = 0;
       for (const path of files) {
@@ -125,9 +200,23 @@ export class ChatForgetting {
           });
         }
       }
+      if (hosted.length)
+        try {
+          removed += await this.#deps.removeHostedMedia(chat.adapterId, hosted);
+        } catch (error) {
+          log({
+            level: 'error',
+            event: 'chat.forgot_file_failed',
+            ...chat,
+            target: 'hosted-media',
+            error: this.#deps.describe(error),
+          });
+        }
       const total = (table: string) => counts[table] ?? 0;
       const recorded = {
         messages: total('messages'),
+        mirrors: total('mirrored_messages'),
+        quotes: total('quoted_messages'),
         tasks: total('tasks'),
         toolCalls: total('tool_calls'),
         traceSpans: total('trace_spans'),
