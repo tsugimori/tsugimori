@@ -25,7 +25,7 @@ import type { RunnerRelay } from './runner-relay.ts';
 import type { RunnerHub } from './runners.ts';
 
 import { jobQuestion, runnerJobProvider, shortJobId } from './jobs.ts';
-import { projectForRemote, resolveDelivery } from './projects.ts';
+import { projectForRemote, resolveDelivery, sameRemote } from './projects.ts';
 import { runnerDiffChunkBytes } from './runner-protocol.ts';
 import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
@@ -210,6 +210,25 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
         `tsugimori/${ticketId === null ? '' : `${ticketId}-`}${shortJobId(id)}`);
     if (branch !== null && !usableBranch(branch, base))
       throw new ToolFailure(m().badBranch(branch));
+    // One worktree per branch on a runner: a second change job on the same
+    // branch would fail to prepare, so it is refused here with the busy job.
+    // Jobs started earlier in the same call are already stored.
+    if (branch !== null && repo !== null) {
+      const busy = store
+        .activeRunnerJobs(runnerId)
+        .find(
+          ({ request }) =>
+            request !== null &&
+            !request.query &&
+            request.branch === branch &&
+            request.repo !== null &&
+            sameRemote(request.repo, repo),
+        );
+      if (busy)
+        throw new ToolFailure(
+          m().branchBusy(shortJobId(busy.id), busy.label, branch),
+        );
+    }
     const prompt = ticket
       ? `${item.prompt}\n\n${ticketJobContext(store, ticket)}`
       : item.prompt;

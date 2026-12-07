@@ -193,6 +193,11 @@ function remoteKey(remote: string) {
   return address ? `${address[1]!.toLowerCase()}/${address[2]!}` : value;
 }
 
+/** Whether two remote URLs name the same repository. */
+export function sameRemote(a: string, b: string) {
+  return remoteKey(a) === remoteKey(b);
+}
+
 /** The registered project whose remote is `repo`, if any. */
 export function projectForRemote(
   projects: readonly ProjectRecord[],

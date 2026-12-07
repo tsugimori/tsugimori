@@ -15,7 +15,7 @@ import type {
 import type { RunnerRelay } from '../src/runner-relay.ts';
 import type { RunnerLimits } from '../src/runners.ts';
 
-import { Jobs } from '../src/jobs.ts';
+import { Jobs, shortJobId } from '../src/jobs.ts';
 import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
 import { runnerTools } from '../src/runner-tools.ts';
@@ -830,6 +830,47 @@ test('runner job tools are owner-only and job.start validates each item of a bat
   assert.equal(follow.request?.branch, fix!.branch);
   assert.equal(follow.request?.repo, 'git@example.com:o/r.git');
   assert.equal(follow.request?.continue?.jobId, fix!.jobId);
+});
+
+test('job.start refuses a second unfinished change job on the same repo and branch', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  await f.register();
+  const start = async (...items: Record<string, unknown>[]) =>
+    (
+      (await call('job.start', {
+        jobs: items.map((item) => ({ label: 'x', prompt: 'y', ...item })),
+      })) as { jobs: Started[] }
+    ).jobs;
+  // Jobs in one call are checked against each other; the remote matches
+  // with or without `.git`.
+  const [first, second, other, query] = await start(
+    { label: 'first', repo: 'git@example.com:o/r.git', branch: 'feat/a' },
+    { repo: 'git@example.com:o/r', branch: 'feat/a' },
+    { repo: 'git@example.com:o/other.git', branch: 'feat/a' },
+    { repo: 'git@example.com:o/r.git', query: true },
+  );
+  assert.equal(first!.status, 'queued');
+  const busy = second!.error ?? '';
+  assert.match(busy, new RegExp(shortJobId(first!.jobId!), 'u'));
+  assert.match(busy, /\(first\)/u);
+  assert.match(busy, /Wait for it to end, answer it or cancel it/u);
+  assert.equal(other!.error, undefined);
+  assert.equal(query!.error, undefined);
+  // A continue job of an ended job on that branch is refused too while
+  // another job holds the branch, and starts once that job has ended.
+  await f.jobs.cancel(other!.jobId!);
+  const [blocked] = await start({
+    continue: other!.jobId,
+    repo: 'git@example.com:o/r.git',
+  });
+  assert.match(blocked!.error ?? '', /still working on branch/u);
+  await f.jobs.cancel(first!.jobId!);
+  const [again] = await start({
+    repo: 'git@example.com:o/r.git',
+    branch: 'feat/a',
+  });
+  assert.equal(again!.error, undefined);
 });
 
 test('job.start resolves the delivery mode: override, continued job, project default, then pr', async (t) => {

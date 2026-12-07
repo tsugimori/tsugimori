@@ -329,6 +329,8 @@ const messages = {
         `Job ${c(id)} has not ended yet. Answer or cancel it before continuing it.`,
       continueRunner: (id: string, runner: string) =>
         `Job ${c(id)} ran on runner ${c(runner)}; a continue job runs there too.`,
+      branchBusy: (id: string, label: string, branch: string) =>
+        `Job ${c(id)} (${label}) is still working on branch ${c(branch)} of this repo. Wait for it to end, answer it or cancel it instead of starting another job on the same branch.`,
       badBranch: (branch: string) =>
         `${c(branch)} is not a usable job branch. Use a new branch name, not the base or main.`,
       noDiff: (id: string) =>
@@ -1034,6 +1036,8 @@ const messages = {
         `工作 ${c(id)} 尚未結束，請先回答或取消它再接續。`,
       continueRunner: (id: string, runner: string) =>
         `工作 ${c(id)} 在執行器 ${c(runner)} 上執行，接續的工作也會在那裡執行。`,
+      branchBusy: (id: string, label: string, branch: string) =>
+        `工作 ${c(id)}（${label}）仍在這個 repo 的分支 ${c(branch)} 上進行。請等它結束、回答它或取消它，不要在同一個分支再開一個工作。`,
       badBranch: (branch: string) =>
         `${c(branch)} 不能當作工作分支，請用新的分支名稱，不要用基底分支或 main。`,
       noDiff: (id: string) => `工作 ${c(id)} 是查詢，沒有分支，因此沒有 diff。`,
