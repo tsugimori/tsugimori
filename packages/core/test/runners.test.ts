@@ -864,6 +864,15 @@ test('job.start resolves the delivery mode: override, continued job, project def
     (await start({ repo: 'https://example.com/o/web.git/' })).request?.delivery,
     'branch',
   );
+  // The same repository written as another kind of remote matches too, and
+  // the runner gets the remote as the job named it.
+  const sshWeb = await start({ repo: 'ssh://git@Example.com:22/o/web.git' });
+  assert.equal(sshWeb.request?.delivery, 'branch');
+  assert.equal(sshWeb.request?.repo, 'ssh://git@Example.com:22/o/web.git');
+  assert.equal(
+    (await start({ repo: 'https://example.com/o/ops' })).request?.delivery,
+    'direct',
+  );
   // A registered project's name is sent to the runner as its remote.
   const named = await start({ repo: 'ops', query: true });
   assert.equal(named.request?.repo, 'git@example.com:o/ops.git');
@@ -950,6 +959,36 @@ test('the delivery mode falls back from the request to the project to pr', () =>
   );
   assert.equal(
     projectForRemote(projects, 'https://example.com/o/app2'),
+    undefined,
+  );
+  // Only the host and path count, whichever way the remote is written.
+  for (const remote of [
+    'https://example.com/o/app.git',
+    'https://someone:token@EXAMPLE.com/o/app/',
+    'ssh://git@example.com/o/app.git',
+    'ssh://git@Example.COM:2222/o/app',
+    'ssh://git:secret@example.com/o/app.git',
+    'git@example.com:o/app.git',
+    'deploy@example.com:o/app/',
+  ])
+    assert.equal(projectForRemote(projects, remote)?.name, 'app', remote);
+  const ssh = [{ ...projects[0]!, remoteUrl: 'git@Example.com:o/app.git' }];
+  assert.equal(projectForRemote(ssh, 'https://example.com/o/app')?.name, 'app');
+  // Another host, another path, or a path in another case is another project.
+  for (const remote of [
+    'https://example.org/o/app',
+    'git@example.org:o/app.git',
+    'ssh://git@example.com/o/App',
+    'git@example.com:other/app.git',
+    'ssh://git@example.com/o/app/extra',
+  ])
+    assert.equal(projectForRemote(projects, remote), undefined, remote);
+  // Local paths are compared as they are.
+  const local = [{ ...projects[0]!, remoteUrl: '/srv/git/app.git' }];
+  assert.equal(projectForRemote(local, '/srv/git/app/')?.name, 'app');
+  assert.equal(projectForRemote(local, '/srv/git/App'), undefined);
+  assert.equal(
+    projectForRemote(local, 'https://example.com/srv/git/app'),
     undefined,
   );
 });
