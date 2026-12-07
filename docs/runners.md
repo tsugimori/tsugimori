@@ -17,6 +17,11 @@ documents the machine side: isolation, mounts, configuration, proxy and cleanup.
 
 ## Add a runner
 
+`install.sh` sets up the gateway-host runner by default: once the gateway service runs, it pairs the runner over
+loopback through the workspace's control socket, without a chat code. `--no-runner` skips it, and re-running the
+installer keeps a runner that is already paired. When no isolation backend works, the installer prints each
+backend's error and fix and finishes the gateway install; add the runner later in chat.
+
 The owner runs `/setup add runner`. The reply states the steps (name, where it runs, pairing, deploy key), suggests
 the ID `runner`, `runner-2`, … and offers two buttons:
 

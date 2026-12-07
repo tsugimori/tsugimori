@@ -9,6 +9,10 @@ const messages = {
     steps: (local: boolean) =>
       `Steps: 1. check isolation backends 2. exchange the pairing code 3. SSH key 4. git identity${local ? ' 5. gateway-host mounts' : ''} ${local ? 6 : 5}. image and container ${local ? 7 : 6}. Claude login check ${local ? 8 : 7}. service. Press Ctrl+C to cancel.`,
     probing: 'Checking isolation backends…',
+    localPairing: (id: string) =>
+      `Pairing runner ${id} with the gateway on this host.`,
+    localPairingFailed: (detail: string) =>
+      `The runner could not pair with the gateway on this host: ${detail}`,
     backendChosen: (backend: string) => `Using ${backend}.`,
     backendFailed: (errors: string) => `No isolation backend works:\n${errors}`,
     backendError: (backend: string, error: string, fix: string) =>
@@ -53,6 +57,9 @@ const messages = {
     steps: (local: boolean) =>
       `步驟：1. 檢查隔離環境 2. 交換配對碼 3. SSH 金鑰 4. git 身分${local ? ' 5. 閘道主機掛載' : ''} ${local ? 6 : 5}. 映像與容器 ${local ? 7 : 6}. 檢查 Claude 登入 ${local ? 8 : 7}. 服務。按 Ctrl+C 可取消。`,
     probing: '正在檢查隔離環境…',
+    localPairing: (id: string) => `正在與這台主機上的閘道配對執行器 ${id}。`,
+    localPairingFailed: (detail: string) =>
+      `執行器無法與這台主機上的閘道配對：${detail}`,
     backendChosen: (backend: string) => `使用 ${backend}。`,
     backendFailed: (errors: string) => `沒有可用的隔離環境：\n${errors}`,
     backendError: (backend: string, error: string, fix: string) =>

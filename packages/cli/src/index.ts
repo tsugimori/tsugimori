@@ -59,6 +59,7 @@ import {
   readGatewaySpeedReport,
   readGatewayWebhook,
   reportDays,
+  requestRunnerPairing,
   runGatewayDoctor,
   runRemoval,
 } from './removal.ts';
@@ -109,7 +110,9 @@ export async function main(
   if (action === 'runner') {
     // Loaded only for this command, so the gateway never loads the runner.
     const { runnerMain } = await import('@tsugimori/runner');
-    return runnerMain(parameters);
+    return runnerMain(parameters, {
+      pairLocal: (workspace) => requestRunnerPairing(workspace),
+    });
   }
   if (command === '--help' || command === '-h') {
     console.log(usage);
@@ -654,6 +657,7 @@ async function start(
         ),
       promptReport: async () => (await gateway()).promptReport(),
       speedReport: async (days) => (await gateway()).speedReport(days),
+      runnerPairing: async () => (await gateway()).runnerPairing(),
       doctor: async () => (await gateway()).doctor(),
       logError: (event, error) =>
         void ready.promise.then((active) => active?.logError(event, error)),

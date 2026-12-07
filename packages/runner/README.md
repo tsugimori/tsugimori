@@ -12,7 +12,9 @@ The gateway never loads this package; the CLI loads it only for `tsugimori runne
 | `tsugimori runner connect [--dir <dir>]`                                            | Run the runner loop with the saved state. The service uses this form.                                                                                                         |
 
 `--dir` defaults to `~/tsugimori-runner`. `--local` is set by the gateway's "this host" setup path. The gateway marks
-a runner local only when it paired over loopback.
+a runner local only when it paired over loopback. `install.sh` runs `runner connect --local <workspace>` without a
+code: a runner that is not paired yet then gets a code from that workspace's running gateway through its control
+socket (`data/run/gateway.sock`), waiting up to 2 minutes for a gateway that is still starting.
 
 Pairing steps, printed before they start (Ctrl+C cancels at any step):
 

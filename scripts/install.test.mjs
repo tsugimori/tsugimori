@@ -198,6 +198,11 @@ try {
   const node = `
     if [ "\${1:-}" = --conditions=production ]; then
       printf 'node setup %s\\n' "$*" >>"$INSTALL_LOG"
+      case "$*" in
+        *'runner connect --local'*)
+          echo 'podman: not installed. Fix: install podman' >&2
+          exit 1 ;;
+      esac
       shift
     fi
     exec ${quote(process.execPath)} "$@"
@@ -373,6 +378,7 @@ try {
     INSTALL_LINGER: join(dir, 'linger'),
     INSTALL_LOG: log,
     INSTALL_ACTIVE: join(dir, 'active'),
+    TSUGIMORI_NO_RUNNER: 'yes',
   };
   const script = await readFile(install, 'utf8');
   const args = [
@@ -958,4 +964,40 @@ test('a runner install builds the app slots and pairs without a workspace or gat
     code: 'ENOENT',
   });
   await assert.rejects(stat(f.unit), { code: 'ENOENT' });
+});
+
+test('the installer pairs the gateway-host runner by default and keeps a paired one', async (t) => {
+  const f = await fixture(t);
+  const plan = f.run(['--dry-run'], { TSUGIMORI_NO_RUNNER: 'no' });
+  assert.match(
+    plan.stdout,
+    /Gateway-host runner: pair with the gateway once its service runs/,
+  );
+  assert.match(
+    f.run(['--dry-run', '--no-runner']).stdout,
+    /runner: skipped \(--no-runner\)/,
+  );
+  const result = f.run([], { TSUGIMORI_NO_RUNNER: 'no' });
+  // A runner that cannot start does not fail the gateway install.
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    await f.calls(),
+    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect --local .*Tsugimori test\/ws/,
+  );
+  assert.match(result.stderr, /podman: not installed\. Fix: install podman/);
+  assert.match(
+    result.stdout,
+    /Gateway-host runner: not set up \(see the error above\)/,
+  );
+  assert.match(result.stdout, /add the runner with \/setup add runner/);
+  const home = join(f.root, '..');
+  await mkdir(join(home, 'tsugimori-runner'), { recursive: true });
+  await writeFile(join(home, 'tsugimori-runner', 'runner.json'), '{}');
+  const again = f.run([], { TSUGIMORI_NO_RUNNER: 'no' });
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(
+    again.stdout,
+    /Gateway-host runner: kept \(.*tsugimori-runner\)/,
+  );
+  assert.equal((await f.calls()).match(/runner connect --local/g)?.length, 1);
 });

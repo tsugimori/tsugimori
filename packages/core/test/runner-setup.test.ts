@@ -41,9 +41,11 @@ function setupFixture(
     connect = { code: 0, output: '' },
     ready = true,
     dm = true,
+    listener = true,
   }: {
     connect?: { code: number; output: string };
     dm?: boolean;
+    listener?: boolean;
     ready?: boolean;
   } = {},
 ) {
@@ -76,7 +78,7 @@ function setupFixture(
   const connects: string[][] = [];
   const setup = new RunnerSetup({
     hub,
-    localUrl: () => 'ws://127.0.0.1:8789',
+    localUrl: () => (listener ? 'ws://127.0.0.1:8789' : undefined),
     locale: () => 'en',
     log: () => {},
     publicReady: () => ready,
@@ -245,5 +247,29 @@ test('pairing codes in runner connect lines are redacted', () => {
       'sh -s -- --runner https://hooks.example.com/runner abcdefghijklmnop',
     ),
     'sh -s -- --runner https://hooks.example.com/runner [redacted]',
+  );
+});
+
+test('install.sh pairs the gateway-host runner without a chat', async (t) => {
+  const f = setupFixture(t);
+  const installer = { adapterId: 'cli', userId: 'installer' };
+  assert.deepEqual(await f.setup.pairHere(installer), {
+    id: 'runner',
+    url: 'ws://127.0.0.1:8789/runner',
+    code: 'abcdefghijklmnop',
+  });
+  assert.deepEqual(f.calls[0]!.args, [
+    'runner',
+    { actor: installer, local: true, setupChat: null },
+  ]);
+  f.store.saveRunner({ ...runner('here'), local: true, pairedAt: 1 });
+  await assert.rejects(
+    f.setup.pairHere(installer),
+    /Runner here already runs on this host; it is kept\./u,
+  );
+  const off = setupFixture(t, { listener: false });
+  await assert.rejects(
+    off.setup.pairHere(installer),
+    /webhook listener does not run on this host/u,
   );
 });

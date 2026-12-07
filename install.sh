@@ -26,6 +26,7 @@ yes=${TSUGIMORI_YES:-}
 no_onboard=${TSUGIMORI_NO_ONBOARD:-}
 dry_run=${TSUGIMORI_DRY_RUN:-}
 no_service=${TSUGIMORI_NO_SERVICE:-}
+no_runner=${TSUGIMORI_NO_RUNNER:-}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dir|--repo|--version|--sandbox)
@@ -48,6 +49,7 @@ while [ "$#" -gt 0 ]; do
     --browser) browser=yes; shift ;;
     --no-browser) browser=no; shift ;;
     --no-service) no_service=yes; shift ;;
+    --no-runner) no_runner=yes; shift ;;
     *) fail "Unknown option: $1" ;;
   esac
 done
@@ -69,6 +71,7 @@ yes=$(boolean TSUGIMORI_YES "$yes")
 no_onboard=$(boolean TSUGIMORI_NO_ONBOARD "$no_onboard")
 dry_run=$(boolean TSUGIMORI_DRY_RUN "$dry_run")
 no_service=$(boolean TSUGIMORI_NO_SERVICE "$no_service")
+no_runner=$(boolean TSUGIMORI_NO_RUNNER "$no_runner")
 if [ -n "$browser" ]; then
   browser=$(boolean TSUGIMORI_BROWSER "$browser")
 fi
@@ -312,6 +315,13 @@ else
     printf '  Setup wizards: offer missing platform and agent setup\n'
   fi
   printf '  User service: %s\n  Linger: %s\n' "$service_plan" "$linger_plan"
+  if [ "$no_runner" = yes ]; then
+    printf '  Gateway-host runner: skipped (--no-runner)\n'
+  elif [ -f "$HOME/tsugimori-runner/runner.json" ]; then
+    printf '  Gateway-host runner: keep the paired runner in %s\n' "$HOME/tsugimori-runner"
+  else
+    printf '  Gateway-host runner: pair with the gateway once its service runs\n'
+  fi
 fi
 if [ "$dry_run" = yes ]; then exit 0; fi
 if [ "$tty" = yes ] && [ "$yes" = no ] &&
@@ -564,6 +574,32 @@ case "$service_state" in
   skipped*|manual*) printf '%s\n' "$start_command" >>"$remaining" ;;
 esac
 
+# The gateway-host runner pairs over loopback through the workspace's control
+# socket, so it needs no chat code. Without a working backend it prints each
+# backend's error and fix; the gateway install still succeeds.
+runner_state='skipped (--no-runner)'
+if [ "$no_runner" = no ]; then
+  if [ -f "$HOME/tsugimori-runner/runner.json" ]; then
+    runner_state="kept ($HOME/tsugimori-runner)"
+  elif [ "$service_state" != 'running (systemd user service)' ]; then
+    runner_state='not set up: the gateway service is not running'
+    printf '%s\n' 'After the gateway starts, add the runner with /setup add runner in chat' >>"$remaining"
+  else
+    connect_runner() {
+      "$node_path" --conditions=production "$cli" runner connect --local "$ws"
+    }
+    if [ "$tty" = yes ] && [ "$yes" = no ]; then
+      connect_runner </dev/tty >/dev/tty 2>/dev/tty && runner_state='set up' || runner_state=failed
+    else
+      connect_runner </dev/null && runner_state='set up' || runner_state=failed
+    fi
+    if [ "$runner_state" = failed ]; then
+      runner_state='not set up (see the error above)'
+      printf '%s\n' 'Fix the runner error above, then add the runner with /setup add runner in chat' >>"$remaining"
+    fi
+  fi
+fi
+
 slot=$(cd "$app/current" && pwd -P)
 sha=$(git -C "$slot" rev-parse HEAD)
 printf 'Install summary\n'
@@ -574,6 +610,7 @@ printf '  Private runtime: %s (%s)\n' "$node_path" "$("$node_path" --version)"
 printf '  App: %s\n  Workspace: %s\n' "$app" "$ws"
 printf '  Slot: %s\n  SHA: %s\n' "${slot##*/}" "$sha"
 printf '  User unit: %s\n  Service: %s\n  Linger: %s\n' "$unit_state" "$service_state" "$linger_state"
+printf '  Gateway-host runner: %s\n' "$runner_state"
 if [ -s "$remaining" ]; then
   printf 'Remaining steps\n'
   sed 's/^/  /' "$remaining"

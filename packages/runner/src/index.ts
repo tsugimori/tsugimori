@@ -206,13 +206,24 @@ async function gitDefault(key: string) {
 
 const fixes = (locale: RunnerLocale) => runnerMessages(locale).fix;
 
-/** `tsugimori runner connect [<url> <code>] [--dir <dir>] [--local <workspace>]`. */
+/**
+ * `tsugimori runner connect [<url> <code>] [--dir <dir>] [--local <workspace>]`.
+ * With `--local` and no code, a runner that is not paired yet gets its code
+ * from the gateway of that workspace through `pairLocal` (`install.sh`).
+ */
 export async function runnerMain(
   argv: string[],
   {
+    pairLocal,
     print = console.log,
     prompt,
-  }: { print?: (text: string) => void; prompt?: Prompt } = {},
+  }: {
+    pairLocal?: (
+      workspace: string,
+    ) => Promise<{ code: string; id: string; url: string }>;
+    print?: (text: string) => void;
+    prompt?: Prompt;
+  } = {},
 ) {
   const locale: RunnerLocale = localeFromEnv();
   const text = () => runnerMessages(locale);
@@ -238,10 +249,29 @@ export async function runnerMain(
   }
   const paths = runnerPaths(parsed.values.dir ?? defaultRunnerDir());
   const sha = await runnerRevision();
-  if (url && code) {
+  let target = url && code ? { url, code } : undefined;
+  const paired = await access(paths.config).then(
+    () => true,
+    () => false,
+  );
+  if (!target && !paired && parsed.values.local && pairLocal) {
+    try {
+      const pairing = await pairLocal(resolve(parsed.values.local));
+      print(text().localPairing(pairing.id));
+      target = pairing;
+    } catch (error) {
+      print(
+        text().localPairingFailed(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
+      return 1;
+    }
+  }
+  if (target) {
     const result = await pair(paths, {
-      url,
-      code,
+      url: target.url,
+      code: target.code,
       sha,
       print,
       prompt: prompt ?? terminalPrompt(),

@@ -14,7 +14,7 @@ import {
   runnerPaths,
 } from '../src/config.ts';
 import { mirrorPath } from '../src/git.ts';
-import { pairUrl } from '../src/index.ts';
+import { pairUrl, runnerMain } from '../src/index.ts';
 import { handleJobMcp } from '../src/job-mcp.ts';
 import { backoffDelay, socketUrl } from '../src/loop.ts';
 import { Outbox } from '../src/outbox.ts';
@@ -321,5 +321,27 @@ test('URLs, mirrors, backoff and config', () => {
   assert.throws(
     () => resolveRunnerEnv({ B: { fromEnv: 'MISSING' } }, {}),
     /MISSING/,
+  );
+});
+
+test('runner connect --local without a code reports a gateway that cannot pair', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tsugimori-local-pair-'));
+  const printed: string[] = [];
+  const asked: string[] = [];
+  const code = await runnerMain(
+    ['connect', '--dir', join(dir, 'runner'), '--local', join(dir, 'ws')],
+    {
+      pairLocal: async (workspace) => {
+        asked.push(workspace);
+        throw new Error('The gateway in this workspace is not running');
+      },
+      print: (text) => printed.push(text),
+    },
+  );
+  assert.equal(code, 1);
+  assert.deepEqual(asked, [join(dir, 'ws')]);
+  assert.match(
+    printed.at(-1)!,
+    /could not pair with the gateway on this host: The gateway in this workspace is not running/u,
   );
 });

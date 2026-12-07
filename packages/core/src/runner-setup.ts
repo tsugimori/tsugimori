@@ -3,7 +3,11 @@ import type { PromptChoice } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { isInstanceId, SetupError } from '@tsugimori/plugin-sdk';
+import {
+  isInstanceId,
+  plainSetupText,
+  SetupError,
+} from '@tsugimori/plugin-sdk';
 
 import type { PreparedRemoval } from './chat-removal.ts';
 import type { Logger } from './hooks.ts';
@@ -127,6 +131,31 @@ export class RunnerSetup {
     await this.#deps.hub.syncRoutes();
     await context.reply(m.localStarted(id));
     void this.#connectHere(id, `${base}${runnerPaths.socket}`, code, context);
+  }
+
+  /**
+   * A pairing for a runner on this host without a chat, for `install.sh`
+   * through the workspace control socket. The runner connects over loopback.
+   */
+  async pairHere(actor: RunnerSetupContext['actor']) {
+    const m = this.#m();
+    const runners = this.#deps.store.listRunners();
+    const paired = runners.find((runner) => runner.local && runner.pairedAt);
+    if (paired) throw new SetupError(plainSetupText(m.localExists(paired.id)));
+    const id =
+      runners.find((runner) => runner.local)?.id ??
+      suggestedRunnerId(new Set(runners.map((runner) => runner.id)));
+    const base = this.#deps.localUrl();
+    if (!base)
+      throw new SetupError(plainSetupText(m.localFailed(id, m.noListener)));
+    const code = this.#deps.hub.createPairing(id, {
+      actor,
+      local: true,
+      setupChat: null,
+    });
+    await this.#deps.hub.syncRoutes();
+    this.#deps.trace.record('runner.local_pairing', { runnerId: id });
+    return { id, url: `${base}${runnerPaths.socket}`, code };
   }
 
   #pairing(id: string, local: boolean, context: RunnerSetupContext) {

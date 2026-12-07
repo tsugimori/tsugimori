@@ -32,8 +32,16 @@ interface Controller {
   logError?(event: string, error: unknown): void;
   plan(target: RemovalTarget): Promise<RemovalPlan>;
   promptReport?(): Promise<PromptReport>;
+  /** A one-use code for a runner on this host (`install.sh`). */
+  runnerPairing?(): Promise<RunnerPairing>;
   speedReport?(days: number): Promise<SpeedReport>;
   webhookInfo?(platformId?: string): Promise<WebhookInfo>;
+}
+
+export interface RunnerPairing {
+  code: string;
+  id: string;
+  url: string;
 }
 
 type Response =
@@ -42,6 +50,7 @@ type Response =
   | { doctor: DoctorReport }
   | { promptReport: PromptReport }
   | { speedReport: SpeedReport }
+  | { runnerPairing: RunnerPairing }
   | { result: string }
   | { webhook: WebhookInfo }
   | { activated: true };
@@ -181,6 +190,18 @@ async function serve(socket: Socket, controller: Controller) {
         : controller.speedReport
           ? { speedReport: await controller.speedReport(days) }
           : { error: 'The running gateway does not provide speed reports.' };
+      socket.end(JSON.stringify(response) + '\n');
+      return;
+    }
+    if (
+      payload &&
+      typeof payload === 'object' &&
+      'action' in payload &&
+      payload.action === 'runner-pairing'
+    ) {
+      const response: Response = controller.runnerPairing
+        ? { runnerPairing: await controller.runnerPairing() }
+        : { error: 'The running gateway does not pair runners.' };
       socket.end(JSON.stringify(response) + '\n');
       return;
     }
@@ -433,6 +454,33 @@ export async function readGatewaySpeedReport(
       ? response.error
       : 'Could not read the speed report from the running gateway.',
   );
+}
+
+/**
+ * Asks the gateway of this workspace for a runner pairing over loopback.
+ * Waits up to `waitMs` for a gateway that is still starting.
+ */
+export async function requestRunnerPairing(
+  workspace: string,
+  waitMs = 120_000,
+): Promise<RunnerPairing> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const response = await requestGateway(
+      workspace,
+      { action: 'runner-pairing' },
+      30_000,
+    ).catch((error: unknown) => {
+      if (Date.now() >= deadline) throw error;
+    });
+    if (response && 'runnerPairing' in response) return response.runnerPairing;
+    if (response && 'error' in response) throw new SetupError(response.error);
+    if (Date.now() >= deadline)
+      throw new SetupError(
+        'The gateway in this workspace is not running, so the runner cannot pair.',
+      );
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
 }
 
 export async function activateGatewayLogin(

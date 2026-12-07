@@ -1777,6 +1777,14 @@ export class Gateway {
     return work;
   }
 
+  /** `install.sh` pairs the gateway-host runner through the control socket. */
+  runnerPairing() {
+    return this.#runnerSetup.pairHere({
+      adapterId: 'cli',
+      userId: 'installer',
+    });
+  }
+
   async promptReport() {
     const platforms = await Promise.all(
       this.#runtime.adapterIds.map(async (id) => {

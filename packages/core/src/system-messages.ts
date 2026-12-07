@@ -355,6 +355,8 @@ const messages = {
       codeNotSent: (id: string) =>
         `I couldn’t deliver the pairing code for runner ${c(id)} privately. Send me a direct message, then run ${c(`/setup add runner remote --id ${id}`)} again.`,
       noListener: 'The webhook listener does not run on this host.',
+      localExists: (id: string) =>
+        `Runner ${c(id)} already runs on this host; it is kept.`,
       unknown: (id: string, list: string) =>
         `There is no runner ${c(id)}. Registered runners: ${list}.`,
       removalPlan: (id: string, jobs: string[]) =>
@@ -1037,6 +1039,8 @@ const messages = {
       codeNotSent: (id: string) =>
         `執行器 ${c(id)} 的配對碼無法透過私訊送達。請先私訊我，再執行一次 ${c(`/setup add runner remote --id ${id}`)}。`,
       noListener: '這台主機上的 webhook 監聽沒有在執行。',
+      localExists: (id: string) =>
+        `執行器 ${c(id)} 已在這台主機上執行，保留不變。`,
       unknown: (id: string, list: string) =>
         `沒有執行器 ${c(id)}。已註冊的執行器：${list}。`,
       removalPlan: (id: string, jobs: string[]) =>
