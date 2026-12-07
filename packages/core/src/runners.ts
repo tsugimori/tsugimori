@@ -45,7 +45,6 @@ export const runnerLimits: {
       | 'heartbeatSec'
       | 'helloTimeoutMs'
       | 'maxTimeoutMs'
-      | 'mergeTimeoutMs'
       | 'offlineNoticeMs'
       | 'pairBodyBytes'
       | 'pairingCodeHours'
@@ -67,8 +66,6 @@ export const runnerLimits: {
   failedAttemptsPerMinute: 10,
   pairingCodeHours: 24,
   requestTimeoutMs: 60_000,
-  /** `job.merge` runs the repository's checks, which take minutes. */
-  mergeTimeoutMs: 30 * 60_000,
   pairBodyBytes: 16 * 1024,
 };
 
@@ -670,8 +667,7 @@ export class RunnerHub {
         return;
       case 'done':
       case 'error':
-      case 'diff.chunk':
-      case 'merge.result': {
+      case 'diff.chunk': {
         const pending = connection.pending.get(message.requestId);
         if (!pending) return;
         clearTimeout(pending.timer);
@@ -1191,6 +1187,7 @@ export class RunnerHub {
         timeoutMs: job.timeoutMs,
         activeMs: job.activeMs,
         isolated: request.isolated,
+        query: request.query,
         ...(request.continue && {
           continue: {
             branch: request.continue.branch,
@@ -1250,7 +1247,7 @@ export class RunnerHub {
       | 'then'
       | 'ticketId'
       | 'timeoutMs'
-    > & { threadId: null | string },
+    > & { id?: string; threadId: null | string },
   ) {
     const job = this.#deps.jobs.create(
       newJobRecord({

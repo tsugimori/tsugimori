@@ -16,6 +16,32 @@ import { canShowProgress } from './send-tools.ts';
 import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
 
+/**
+ * A runner job's state for people: the reason of a queued job and the resume
+ * time of a job paused for a usage limit.
+ */
+export function runnerJobState(job: JobRecord, locale: Config['locale']) {
+  const m = systemMessages(locale).jobs;
+  const state = m.status[job.status];
+  const reason = job.stateReason;
+  if (job.status === 'queued' && reason)
+    return `${state} (${
+      m.reason[reason.code]?.(job.runnerId ?? '—', reason.detail ?? '') ??
+      reason.code
+    })`;
+  if (job.status === 'waiting_quota' && reason?.detail) {
+    const at = Number(reason.detail);
+    if (Number.isFinite(at))
+      return `${state} (${m.quotaUntil(
+        new Date(at).toLocaleTimeString(locale, {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      )})`;
+  }
+  return state;
+}
+
 /** A background exec job's progress message changes at most this often. */
 export const jobProgressIntervalMs = 60_000;
 
@@ -118,24 +144,7 @@ export class RunnerJobProgress {
   #header(job: JobRecord) {
     const m = systemMessages(this.#deps.locale()).jobs;
     const runner = job.runnerId ?? '—';
-    let state = m.status[job.status];
-    if (job.status === 'queued' && job.stateReason)
-      state = `${state} (${
-        m.reason[job.stateReason.code]?.(
-          runner,
-          job.stateReason.detail ?? '',
-        ) ?? job.stateReason.code
-      })`;
-    if (job.status === 'waiting_quota' && job.stateReason?.detail) {
-      const at = Number(job.stateReason.detail);
-      if (Number.isFinite(at))
-        state = `${state} (${m.quotaUntil(
-          new Date(at).toLocaleTimeString(this.#deps.locale(), {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-        )})`;
-    }
+    let state = runnerJobState(job, this.#deps.locale());
     if (!isFinalJobStatus(job.status) && !this.#deps.connected(job))
       state = `${state} · ${m.offline}`;
     return m.progressHeader(

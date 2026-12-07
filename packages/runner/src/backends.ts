@@ -78,6 +78,14 @@ export function run(
         stderr,
       });
     });
+    // A command that exits without reading its input closes the pipe first;
+    // its exit status still tells the result.
+    child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EPIPE') return;
+      clearTimeout(timer);
+      child.kill('SIGKILL');
+      reject(error);
+    });
     child.stdin.end(input ?? '');
   });
 }

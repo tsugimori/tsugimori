@@ -59,6 +59,7 @@ import { deploymentAction, installCommand } from '@tsugimori/launcher/protocol';
 import {
   chatSetupText,
   defaultCompactAt,
+  isFinalJobStatus,
   plainSetupText,
   SendFailure,
   setupCode,
@@ -140,8 +141,12 @@ import {
   redactPairingCodes,
   resolveReplyTarget,
 } from './inbound-message.ts';
-import { JobProgress, RunnerJobProgress } from './job-progress.ts';
-import { jobDuration, Jobs, shortJobId } from './jobs.ts';
+import {
+  JobProgress,
+  RunnerJobProgress,
+  runnerJobState,
+} from './job-progress.ts';
+import { jobDuration, Jobs, runnerJobProvider, shortJobId } from './jobs.ts';
 import { Memory } from './memory.ts';
 import { operatorCommand } from './operator-command.ts';
 import { Operators } from './operators.ts';
@@ -161,6 +166,7 @@ import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
 import { RunnerRelay } from './runner-relay.ts';
+import { runnerTools } from './runner-tools.ts';
 import { RunnerHub, runnerLimits } from './runners.ts';
 import { Runtime } from './runtime.ts';
 import { SandboxPackages } from './sandbox-packages.ts';
@@ -740,6 +746,7 @@ export class Gateway {
     });
     this.#jobs.attachRunners({
       cancel: (job, options) => this.#runners.cancel(job, options),
+      isOwner: (principal) => this.#auth.isOwner(principal),
       summaries: () => this.#runners.summaries(),
     });
     this.#projects = new Projects({
@@ -1379,6 +1386,17 @@ export class Gateway {
         ),
         ...this.#execution.workspaceTools(),
         ...this.#jobs.tools(),
+        ...runnerTools({
+          hub: this.#runners,
+          isOwner: (principal) => this.#auth.isOwner(principal),
+          jobs: this.#jobs,
+          locale: () => this.#runtime.config.locale,
+          redact: (text) => toolDetails.redactor()(text),
+          relay: this.#runnerRelay,
+          store,
+          target: (job) => this.#jobProgressTarget(job),
+          trace: this.#trace,
+        }),
         ...this.#tickets.tools(),
         {
           name: 'task.stop',
@@ -3613,6 +3631,57 @@ export class Gateway {
           error: this.#describe(error),
         }),
       );
+  }
+
+  /**
+   * `/status` lines for runners: connection, backend, slots in use, revision,
+   * Claude login and a missing journal mount.
+   */
+  #runnerStatusLines() {
+    const locale = this.#runtime.config.locale;
+    const m = systemMessages(locale).runners;
+    const { format } = new Intl.DateTimeFormat('sv-SE', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+      timeZone: this.#runtime.config.timezone,
+    });
+    return this.#deps.store.listRunners().map((runner) => {
+      const capabilities = this.#runners.capabilities(runner.id);
+      const load = this.#runners.load(runner.id);
+      const connected = this.#runners.connected(runner.id);
+      const seen = runner.lastSeenAt ?? runner.lastConnectedAt;
+      const journal = capabilities?.gatewayHost?.journal;
+      const parts = [
+        connected
+          ? m.status.connected
+          : seen === null
+            ? m.status.neverConnected
+            : m.status.offline(format(seen)),
+        ...(capabilities
+          ? [
+              capabilities.backend,
+              ...(load ? [m.status.jobs(load.used, load.max)] : []),
+              ...(runner.sha ? [m.status.rev(runner.sha.slice(0, 7))] : []),
+              ...capabilities.agents.map((agent) =>
+                m.status.claude(agent.login),
+              ),
+              ...(capabilities.backendErrors.length
+                ? [
+                    m.status.backendsMissing(
+                      capabilities.backendErrors
+                        .map(({ backend }) => backend)
+                        .join(', '),
+                    ),
+                  ]
+                : []),
+              ...(journal && !journal.available
+                ? [m.status.journalMissing(journal.error ?? '—')]
+                : []),
+            ]
+          : []),
+      ];
+      return m.line(runner.id, parts.join(' · '));
+    });
   }
 
   /** Shows a runner job's state and progress in its chat. */
@@ -6099,24 +6168,36 @@ export class Gateway {
             );
           break;
         }
+        // Unfinished jobs first, newest first within each group.
         const jobs = this.#jobs
           .list(resolved, 20)
           .sort(
             (a, b) =>
-              Number(b.status === 'running') - Number(a.status === 'running'),
+              Number(isFinalJobStatus(a.status)) -
+              Number(isFinalJobStatus(b.status)),
           );
+        const locale = this.#runtime.config.locale;
         await send(
           jobs.length
             ? [
                 m.jobs.title,
                 ...jobs.map((job) =>
-                  m.jobs.line(
-                    shortJobId(job.id),
-                    m.jobs.status[job.status],
-                    jobDuration(job),
-                    job.exitCode,
-                    job.label,
-                  ),
+                  job.provider === runnerJobProvider
+                    ? m.jobs.runnerLine(
+                        shortJobId(job.id),
+                        runnerJobState(job, locale),
+                        jobDuration(job),
+                        job.runnerId ?? '—',
+                        job.ticketId === null ? '' : `#${job.ticketId}`,
+                        job.label,
+                      )
+                    : m.jobs.line(
+                        shortJobId(job.id),
+                        m.jobs.status[job.status],
+                        jobDuration(job),
+                        job.exitCode,
+                        job.label,
+                      ),
                 ),
               ].join('\n')
             : m.jobs.empty,
@@ -6360,6 +6441,7 @@ export class Gateway {
             runtime: this.#runtime,
             registry: this.#registry,
             operator: !owner,
+            runners: owner ? this.#runnerStatusLines() : [],
             showRecentApproval:
               (adapter.capabilities.outboundPush ?? 'free') !== 'free',
             sandboxEnabled: this.#execution.enabled,

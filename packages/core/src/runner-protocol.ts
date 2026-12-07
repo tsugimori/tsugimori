@@ -100,7 +100,8 @@ export interface RunnerQueuedReason {
 
 export interface RunnerJobResultMessage {
   baseSha: null | string;
-  branch: string;
+  /** Null for a query job, which has no branch. */
+  branch: null | string;
   commits: { sha: string; subject: string }[];
   diffstat: {
     deletions: number;
@@ -122,7 +123,7 @@ export type RunnerJobEvent = { jobId: string; seq: number } & (
   | { reason: RunnerQueuedReason; type: 'job.queued' }
   | {
       baseSha: null | string;
-      branch: string;
+      branch: null | string;
       sessionId: null | string;
       type: 'job.started';
     }
@@ -145,7 +146,7 @@ export type RunnerMessage =
   | {
       capabilities: RunnerCapabilities;
       jobs: {
-        branch?: string;
+        branch?: null | string;
         jobId: string;
         /** Why a job the runner holds is still queued. */
         reason?: RunnerQueuedReason;
@@ -178,13 +179,6 @@ export type RunnerMessage =
       type: 'diff.chunk';
     }
   | {
-      code?: string;
-      ok: boolean;
-      output: string;
-      requestId: string;
-      type: 'merge.result';
-    }
-  | {
       expiresAt: number;
       loginId: string;
       needsCode: boolean;
@@ -215,17 +209,23 @@ export type RunnerMessage =
       type: 'runner.update';
     };
 
+/**
+ * One requirement for a lead agent on the runner. A change job works on
+ * `branch`; a query job (`query: true`) answers a read-only request, has no
+ * branch and pushes nothing, and may have no repository at all.
+ */
 export interface RunnerDispatch {
   activeMs: number;
   agent: { kind: 'claude'; model?: string };
   base: string;
-  branch: string;
-  continue?: { branch: string; sessionId: null | string };
+  branch: null | string;
+  continue?: { branch: null | string; sessionId: null | string };
   isolated: boolean;
   jobId: string;
   label: string;
   prompt: string;
-  repo: string;
+  query: boolean;
+  repo: null | string;
   requestId: string;
   timeoutMs: number;
   type: 'job.dispatch';
@@ -267,13 +267,6 @@ export type GatewayMessage =
       path?: string;
       requestId: string;
       type: 'job.diff';
-    }
-  | {
-      base: string;
-      jobId: string;
-      requestId: string;
-      sha: string;
-      type: 'job.merge';
     }
   | {
       method: 'api-key' | 'login' | 'token';

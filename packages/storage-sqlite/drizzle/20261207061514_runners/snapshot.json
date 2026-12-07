@@ -1369,26 +1369,6 @@
       "entityType": "columns"
     },
     {
-      "table": "jobs",
-      "name": "merge_checked_sha",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "jobs",
-      "name": "merge_check",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
       "table": "message_edits",
       "name": "seq",
       "type": "integer",

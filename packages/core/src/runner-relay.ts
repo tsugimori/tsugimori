@@ -118,7 +118,12 @@ export class RunnerRelay {
    * Posts a job's open question to the owner in the job's chat, with the
    * lead's proposal and buttons for the options where the platform has them.
    */
-  async escalate(job: JobRecord, proposal: string, target: Target) {
+  async escalate(
+    job: JobRecord,
+    proposal: string,
+    target: Target,
+    ticketQuestion?: number,
+  ) {
     const m = systemMessages(this.#deps.locale()).jobs;
     const question = jobQuestion(this.#deps.store, job.id);
     if (!question) throw new Error(`Job ${job.id} has no question`);
@@ -161,6 +166,7 @@ export class RunnerRelay {
       chatId: address.chatId,
       ...(address.threadId !== undefined && { threadId: address.threadId }),
       messageIds: ids,
+      ...(ticketQuestion !== undefined && { ticketQuestion }),
     });
     this.#deps.trace.record('job.escalate', {
       jobId: job.id,
@@ -228,6 +234,20 @@ export class RunnerRelay {
       by: 'owner',
       note: !current,
     });
+    // The ticket's copy of the question now waits for the decision record.
+    const escalated = this.#deps.store
+      .jobEvents(job.id, { kinds: ['escalated'] })
+      .find(
+        ({ data }) =>
+          data?.questionId === questionId &&
+          typeof data.ticketQuestion === 'number',
+      );
+    if (escalated && job.ticketId !== null)
+      this.#deps.store.updateTicketQuestion(
+        job.ticketId,
+        escalated.data!.ticketQuestion as number,
+        { status: 'answered', answer: text, answerRef: null, closedAt: null },
+      );
     return true;
   }
 

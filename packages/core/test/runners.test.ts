@@ -12,10 +12,12 @@ import type {
   RunnerCapabilities,
   RunnerMessage,
 } from '../src/runner-protocol.ts';
+import type { RunnerRelay } from '../src/runner-relay.ts';
 import type { RunnerLimits } from '../src/runners.ts';
 
 import { Jobs } from '../src/jobs.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
+import { runnerTools } from '../src/runner-tools.ts';
 import { hashRunnerSecret, RunnerHub } from '../src/runners.ts';
 import { WebhookListener } from '../src/webhook-listener.ts';
 
@@ -91,6 +93,7 @@ export async function hubFixture(
   });
   jobs.attachRunners({
     cancel: (job, options) => hub.cancel(job, options),
+    isOwner: ({ userId }) => userId === 'owner',
     summaries: () => hub.summaries(),
   });
   const port = await freePort();
@@ -210,6 +213,7 @@ export async function hubFixture(
           isolated: false,
           model: null,
           prompt: 'Do it',
+          query: false,
           repo: 'git@example.com:o/r.git',
         },
         ...overrides,
@@ -636,4 +640,173 @@ test('active time pauses while waiting and the timeout counts only active time',
   await new Promise((resolve) => setTimeout(resolve, 60));
   // No clock while waiting.
   assert.equal(f.hub.activeMs(f.store.getJob(job.id)!), paused);
+});
+
+function toolsFixture(f: Awaited<ReturnType<typeof hubFixture>>) {
+  const escalated: { proposal: string; ticketQuestion?: number }[] = [];
+  const tools = runnerTools({
+    hub: f.hub,
+    isOwner: ({ userId }) => userId === 'owner',
+    jobs: f.jobs,
+    locale: () => 'en',
+    redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
+    relay: {
+      escalate: async (_job, proposal, _target, ticketQuestion) => {
+        escalated.push({
+          proposal,
+          ...(ticketQuestion !== undefined && { ticketQuestion }),
+        });
+        return ['m1'];
+      },
+    } as Pick<RunnerRelay, 'escalate'> as RunnerRelay,
+    store: f.store,
+    target: () => ({
+      adapter: {} as never,
+      address: { chatId: chat.chatId },
+    }),
+    trace: f.trace,
+  });
+  const context = (userId: string) => ({
+    chat,
+    principal: { adapterId: chat.adapterId, userId },
+    signal: new AbortController().signal,
+    taskId: 'task-1',
+  });
+  const call = (name: string, args: unknown, userId = 'owner') =>
+    tools
+      .find((tool) => tool.name === name)!
+      .run(args, context(userId)) as Promise<Record<string, unknown>>;
+  return { call, context, escalated, tools };
+}
+
+interface Started {
+  branch?: string;
+  error?: string;
+  jobId?: string;
+  status?: string;
+}
+
+test('runner job tools are owner-only and job.start validates each item of a batch', async (t) => {
+  const f = await hubFixture(t);
+  const { call, context } = toolsFixture(f);
+  await assert.rejects(
+    call(
+      'job.start',
+      { jobs: [{ label: 'x', prompt: 'y', query: true }] },
+      'member',
+    ),
+    /only be started and managed by the owner/u,
+  );
+  const none = (await call('job.start', {
+    jobs: [{ label: 'x', prompt: 'y', query: true }],
+  })) as { jobs: Started[] };
+  assert.match(none.jobs[0]!.error ?? '', /No runner is registered/u);
+  await f.register();
+  const result = (await call('job.start', {
+    jobs: [
+      { label: 'fix', prompt: 'Fix it', repo: 'git@example.com:o/r.git' },
+      { label: 'no repo', prompt: 'Fix it' },
+      { label: 'logs', prompt: 'Why did it fail at 10:00?', query: true },
+      {
+        label: 'bad',
+        prompt: 'Fix it',
+        repo: 'git@example.com:o/r.git',
+        branch: 'main',
+      },
+    ],
+  })) as { jobs: Started[] };
+  const [fix, noRepo, logs, bad] = result.jobs;
+  assert.equal(fix!.status, 'queued');
+  assert.match(fix!.branch ?? '', /^tsugimori\/[0-9a-f]{8}$/u);
+  assert.match(noRepo!.error ?? '', /repo is required/u);
+  const query = f.store.getJob(logs!.jobId!)!;
+  assert.equal(query.request?.query, true);
+  assert.equal(query.request?.branch, null);
+  assert.equal(query.request?.repo, null);
+  assert.match(bad!.error ?? '', /not a usable job branch/u);
+  // job.get of a runner job is the owner's only too.
+  const get = f.jobs.tools().find((tool) => tool.name === 'job.get')!;
+  await assert.rejects(
+    async () => get.run({ jobId: fix!.jobId }, context('member')),
+    /owner/u,
+  );
+  // A continue job needs the earlier one to have ended and keeps its branch.
+  const early = (await call('job.start', {
+    jobs: [{ label: 'more', prompt: 'More', continue: fix!.jobId }],
+  })) as { jobs: Started[] };
+  assert.match(early.jobs[0]!.error ?? '', /has not ended yet/u);
+  await f.jobs.cancel(fix!.jobId!);
+  const more = (await call('job.start', {
+    jobs: [{ label: 'more', prompt: 'More', continue: fix!.jobId }],
+  })) as { jobs: Started[] };
+  const follow = f.store.getJob(more.jobs[0]!.jobId!)!;
+  assert.equal(follow.request?.branch, fix!.branch);
+  assert.equal(follow.request?.repo, 'git@example.com:o/r.git');
+  assert.equal(follow.request?.continue?.jobId, fix!.jobId);
+});
+
+test('job.reply answers only open questions; job.escalate and job.diff reach the runner', async (t) => {
+  const f = await hubFixture(t);
+  const { call, escalated } = toolsFixture(f);
+  const runner = await f.connect(await f.register());
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  const early = (await call('job.reply', {
+    replies: [{ jobId: job.id, text: 'v2' }],
+  })) as { replies: { error?: string }[] };
+  assert.match(early.replies[0]!.error ?? '', /has no open question/u);
+  runner.send({
+    type: 'job.question',
+    jobId: job.id,
+    seq: 2,
+    questionId: 'q1',
+    text: 'Which API?',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'waiting_input');
+  const escalation = await call('job.escalate', {
+    jobId: job.id,
+    proposal: 'v2',
+  });
+  assert.equal(escalation.escalated, true);
+  assert.deepEqual(escalated, [{ proposal: 'v2' }]);
+  const replying = call('job.reply', {
+    replies: [{ jobId: job.id, text: 'v2' }],
+  });
+  const sent = await runner.next('job.reply');
+  assert.equal(sent.by, 'lead');
+  assert.equal(sent.questionId, 'q1');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  assert.deepEqual(await replying, {
+    replies: [{ jobId: job.id, replied: true }],
+  });
+  assert.equal(f.store.jobEvents(job.id, { kinds: ['reply'] })[0]?.text, 'v2');
+  const diffing = call('job.diff', { jobId: job.id, offset: 10 });
+  const asked = await runner.next('job.diff');
+  assert.equal(asked.offset, 10);
+  runner.send({
+    type: 'diff.chunk',
+    requestId: asked.requestId,
+    text: 'diff --git a b hunter2',
+    nextOffset: 20,
+  });
+  assert.deepEqual(await diffing, {
+    jobId: job.id,
+    diff: 'diff --git a b [REDACTED]',
+    nextOffset: 20,
+  });
 });

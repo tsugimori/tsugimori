@@ -76,8 +76,6 @@ const base: Omit<JobRecord, 'id' | 'provider' | 'runnerId' | 'status'> = {
   timeoutMs: 1,
   display: null,
   lastSeq: 0,
-  mergeCheckedSha: null,
-  mergeCheck: null,
 };
 
 test('job events deduplicate on job and seq; runner jobs have their own limit', () => {

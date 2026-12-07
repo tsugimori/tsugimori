@@ -703,10 +703,6 @@ export const jobs = sqliteTable(
     timeoutMs: integer('timeout_ms').notNull().default(3_600_000),
     display: text('display', { mode: 'json' }).$type<JobRecord['display']>(),
     lastSeq: integer('last_seq').notNull().default(0),
-    mergeCheckedSha: text('merge_checked_sha'),
-    mergeCheck: text('merge_check', { mode: 'json' }).$type<
-      JobRecord['mergeCheck']
-    >(),
   },
   (table) => [
     index('jobs_chat_started').on(

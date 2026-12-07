@@ -31,6 +31,7 @@ function dispatch(repo: string, jobId: string, prompt: string): RunnerDispatch {
     timeoutMs: 60_000,
     activeMs: 0,
     isolated: false,
+    query: false,
   };
 }
 
@@ -202,6 +203,66 @@ test('a timeout cancel reports timed_out', async () => {
   await job.cancel('timeout');
   const result = events.at(-1);
   assert.equal(result?.type === 'job.result' && result.status, 'timed_out');
+});
+
+test('a query job has no branch, pushes nothing and uses the query rules', async () => {
+  for (const withRepo of [true, false]) {
+    const fixture = await runnerFixture();
+    const events: Event[] = [];
+    const jobId = `job-query-${withRepo}`;
+    const job = new ClaudeJob(driverDeps(fixture, events), {
+      ...ClaudeJob.newMeta(
+        {
+          ...dispatch(fixture.repo, jobId, 'PROGRESS read only'),
+          repo: withRepo ? fixture.repo : null,
+          branch: null,
+          query: true,
+        },
+        0,
+      ),
+    });
+    await job.save();
+    await job.start();
+    const tree = job.meta.tree!;
+    await until(
+      () => job.meta.state === 'done',
+      () => job.poll(),
+    );
+    const rules = await readFile(join(job.dir, 'rules.md'), 'utf8');
+    assert.match(rules, /runner lead \(query\)/);
+    assert.doesNotMatch(rules, /runner pushes/);
+    const result = events.at(-1);
+    assert.ok(result?.type === 'job.result');
+    assert.equal(result.branch, null);
+    assert.equal(result.pushed, false);
+    assert.equal(result.summary, 'Finished.');
+    await assert.rejects(access(tree));
+    if (withRepo)
+      assert.equal(
+        execFileSync(
+          'git',
+          ['for-each-ref', 'refs/tsugimori/salvage/', 'refs/heads/'],
+          { cwd: mirrorPath(fixture.paths, fixture.repo) },
+        ).toString(),
+        '',
+      );
+  }
+});
+
+test('the change rules describe the lead role', async () => {
+  const { job } = await started('PROGRESS lead', 'job-lead-rules');
+  const rules = await readFile(join(job.dir, 'rules.md'), 'utf8');
+  assert.match(rules, /lead agent for one requirement/);
+  assert.match(rules, /subagents/);
+  assert.match(
+    rules,
+    /rebase `tsugimori\/test-job-lead-rules` onto `origin\/main`/,
+  );
+  assert.match(rules, /never pushes `main`/);
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
 });
 
 test('the test tail comes from the Tests heading', () => {

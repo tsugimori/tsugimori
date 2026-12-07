@@ -274,6 +274,8 @@ interface StatusDependencies {
   ingress?: AdminOverview['ingress'];
   operator?: boolean;
   registry: Pick<PluginRegistry, 'supportsRichMessages'>;
+  /** One line per registered runner, shown to the owner only. */
+  runners?: readonly string[];
   runtime: Pick<Runtime, 'attachments' | 'config' | 'environmentReports'>;
   sandboxEnabled: boolean;
   showRecentApproval?: boolean;
@@ -293,6 +295,7 @@ export function statusCard(
     sandboxEnabled,
     operator = false,
     registry,
+    runners = [],
     showRecentApproval,
     startedAt,
     ingress = { publications: [], probe: { state: 'unconfigured' } },
@@ -569,6 +572,7 @@ export function statusCard(
         );
     }
   }
+  if (!operator) for (const line of runners) text += `\n${line}`;
   const runningNames = components
     .filter(({ entry }) => entry.state === 'running')
     .map(({ name }) => name);

@@ -608,3 +608,56 @@ for (const keep of ['delete', 'keep'] as const)
       ),
     );
   });
+
+test('/jobs lists runner jobs with their reasons first and /status shows runners to the owner', async (t) => {
+  const f = await jobsFixture(t);
+  const finished = newJobRecord({
+    ...chat,
+    label: 'old build',
+    provider: 'exec',
+    startedAt: Date.now() - 60_000,
+    status: 'done',
+    userId: 'owner',
+    endedAt: Date.now() - 30_000,
+    exitCode: 0,
+  });
+  const queued = newJobRecord({
+    ...chat,
+    label: 'fix pairing',
+    provider: 'runner',
+    runnerId: 'box',
+    ticketId: 7,
+    startedAt: Date.now(),
+    status: 'queued',
+    stateReason: { code: 'runner_busy', detail: '2/2' },
+    userId: 'owner',
+  });
+  f.store.createJob(finished, { chat: 10, total: 10 });
+  f.store.createJob(queued, { chat: 10, total: 10 });
+  await f.ask('list-runner', '/jobs');
+  // The fake platform escapes Markdown; compare the plain text.
+  const plain = () => f.lastText()!.replace(/\\(.)/gu, '$1');
+  const lines = plain().split('\n');
+  assert.match(lines[1]!, /queued \(runner box full \(2\/2\)\)/u);
+  assert.match(lines[1]!, /box · #7 · fix pairing/u);
+  assert.match(lines[2]!, /done .* old build/u);
+  f.store.saveRunner({
+    id: 'box',
+    tokenHash: 'hash',
+    pairingDigest: null,
+    pairingExpiresAt: null,
+    local: false,
+    createdByAdapterId: chat.adapterId,
+    createdByUserId: 'owner',
+    setupChat: null,
+    createdAt: Date.now(),
+    pairedAt: Date.now(),
+    lastConnectedAt: null,
+    lastSeenAt: null,
+    sha: null,
+    protocol: null,
+    capabilities: null,
+  });
+  await f.ask('status-runner', '/status');
+  assert.match(plain(), /Runner\W+box\W+not connected yet/u);
+});

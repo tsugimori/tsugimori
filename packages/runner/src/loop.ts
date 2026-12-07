@@ -25,15 +25,8 @@ import type { GitContext } from './git.ts';
 import type { RunnerLocale } from './messages.ts';
 import type { Redactor } from './redact.ts';
 
-import { run } from './backends.ts';
 import { ClaudeJob, isFinalState } from './driver-claude.ts';
-import {
-  branchDiff,
-  dropWorktree,
-  fetchMirror,
-  pruneSalvage,
-  rebaseForMerge,
-} from './git.ts';
+import { branchDiff, pruneSalvage } from './git.ts';
 import { runnerMessages } from './messages.ts';
 import { Outbox } from './outbox.ts';
 import { proxyAgent, proxySettings } from './proxy.ts';
@@ -389,10 +382,15 @@ export class RunnerLoop {
   async #diff(message: Extract<GatewayMessage, { type: 'job.diff' }>) {
     const job = this.#job(message.jobId);
     const { dispatch, mirror } = job.meta;
-    if (!mirror)
-      throw Object.assign(new Error('The job has no branch yet'), {
-        code: 'no_branch',
-      });
+    if (!mirror || dispatch.branch === null)
+      throw Object.assign(
+        new Error(
+          dispatch.branch === null
+            ? 'A query job has no branch'
+            : 'The job has no branch yet',
+        ),
+        { code: 'no_branch' },
+      );
     const text = await branchDiff(this.#deps.git, {
       base: dispatch.base,
       branch: dispatch.branch,
@@ -408,80 +406,6 @@ export class RunnerLoop {
       text: bytes.subarray(offset, end).toString('utf8'),
       ...(end < bytes.length && { nextOffset: end }),
     });
-  }
-
-  /**
-   * `job.merge`: checks that `sha` is the job branch head, rebases it onto
-   * the fetched base and runs the repository's check and commitlint (§12).
-   */
-  async #merge(message: Extract<GatewayMessage, { type: 'job.merge' }>) {
-    const job = this.#job(message.jobId);
-    const reply = (ok: boolean, output: string, code?: string) => {
-      this.#send({
-        type: 'merge.result',
-        requestId: message.requestId,
-        ok,
-        output: output.slice(-64 * 1024),
-        ...(code && { code }),
-      });
-    };
-    const mirror = await fetchMirror(this.#deps.git, job.meta.dispatch.repo);
-    const branch = job.meta.dispatch.branch;
-    const resolved = await run(
-      'git',
-      ['rev-parse', '-q', '--verify', `refs/remotes/origin/${branch}`],
-      {
-        cwd: mirror,
-        env: this.#deps.git.env,
-      },
-    );
-    const head = resolved.code === 0 ? resolved.stdout.trim() : '';
-    if (head !== message.sha) {
-      reply(
-        false,
-        `origin/${branch} is at ${head || 'nothing'}, not the reviewed ${message.sha}`,
-        'sha_mismatch',
-      );
-      return;
-    }
-    const { conflict, tree } = await rebaseForMerge(this.#deps.git, {
-      base: message.base,
-      jobId: job.id,
-      mirror,
-      sha: message.sha,
-    });
-    try {
-      if (conflict) {
-        reply(false, conflict, 'not_fast_forward');
-        return;
-      }
-      const script = [
-        'set -e',
-        'if [ -f package.json ] && node -e "process.exit(require(\'./package.json\').scripts?.check ? 0 : 1)"; then',
-        '  corepack pnpm install --frozen-lockfile',
-        '  corepack pnpm check',
-        'fi',
-        `if ls commitlint.config.* .commitlintrc* >/dev/null 2>&1; then npx --no-install commitlint --from refs/remotes/origin/${message.base} --to HEAD; fi`,
-      ].join('\n');
-      const env = await this.#deps.jobEnv();
-      const result = await this.#deps.backend.exec(script, {
-        cwd: tree,
-        env: { ...env, TMPDIR: '/tmp' },
-        timeoutMs: 30 * 60_000,
-      });
-      reply(
-        result.code === 0,
-        `${result.stdout}\n${result.stderr}`.trim(),
-        result.code === 0 ? undefined : 'check_failed',
-      );
-    } finally {
-      await dropWorktree(this.#deps.git, mirror, tree).catch((error: unknown) =>
-        this.#log('warn', 'runner.cleanup_failed', {
-          jobId: job.id,
-          detail: errorDetail(error),
-        }),
-      );
-    }
   }
 
   /** Runs a gateway command once per `requestId` and answers it. */
@@ -563,8 +487,6 @@ export class RunnerLoop {
         });
       case 'job.diff':
         return this.#command(message, () => this.#diff(message));
-      case 'job.merge':
-        return this.#command(message, () => this.#merge(message));
       case 'login.start':
         return this.#command(message, async () => {
           if (!this.#deps.login)

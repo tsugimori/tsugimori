@@ -1664,13 +1664,21 @@ export interface JobStateReason {
 export interface RunnerJobRequest {
   agent: 'claude';
   base: string;
-  branch: string;
+  /** The job branch; null for a query, which pushes nothing. */
+  branch: null | string;
   /** The earlier job whose branch and session this job continues. */
-  continue: null | { branch: string; jobId: string; sessionId: null | string };
+  continue: null | {
+    branch: null | string;
+    jobId: string;
+    sessionId: null | string;
+  };
   isolated: boolean;
   model: null | string;
   prompt: string;
-  repo: string;
+  /** A read-only request answered by the lead: no branch, no push. */
+  query: boolean;
+  /** The repository to check out; a query may have none. */
+  repo: null | string;
 }
 
 export interface RunnerJobResult {
@@ -1698,14 +1706,6 @@ export interface JobDisplay {
   threadId: null | string;
 }
 
-export interface JobMergeCheck {
-  at: number;
-  code?: string;
-  ok: boolean;
-  /** Full check output, redacted. */
-  output: string;
-}
-
 export interface JobRecord extends ChatRef {
   /** Accumulated running time; the timeout counts only this. */
   activeMs: number;
@@ -1719,8 +1719,6 @@ export interface JobRecord extends ChatRef {
   label: string;
   /** The highest acknowledged runner event sequence number. */
   lastSeq: number;
-  mergeCheck: JobMergeCheck | null;
-  mergeCheckedSha: string | null;
   notifiedAt: number | null;
   /** Output tail, capped at 16 KiB and redacted. */
   output: string;
@@ -1753,8 +1751,7 @@ export type JobEventKind =
   | 'resumed'
   | 'state'
   | 'result'
-  | 'error'
-  | 'merge';
+  | 'error';
 
 /**
  * One step of a job. Runner events use the runner's sequence number; gateway

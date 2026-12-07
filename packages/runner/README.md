@@ -47,15 +47,23 @@ of the gateway's agent (read-write, `CLAUDE_CONFIG_DIR`), the workspace `data/` 
 
 ## Jobs
 
-- Each job gets `work/trees/<jobId>` on its branch, created from a bare mirror under `work/repos/<host>/<path>.git`.
+Each job is one requirement for its own lead agent (Claude Code). The appended system prompt (`src/rules.ts`) makes
+it the lead: it plans, dispatches its own subagents when useful, reviews their work, rebases onto the base branch,
+reruns the project's checks, reports progress, asks only when a decision is missing, and ends with a report. A follow-up
+job (`continue`) resumes the same session on the same branch.
+
+- A change job gets `work/trees/<jobId>` on its branch, created from a bare mirror under `work/repos/<host>/<path>.git`.
+  A query job (read-only request) has no branch: a detached worktree at the base, or an empty directory when it names
+  no repository. It commits and pushes nothing.
+- The mirror is fetched before each later turn, so the lead can rebase onto the current `origin/<base>`.
 - The agent runs detached (`setsid claude -p --output-format stream-json …`), so runner restarts and updates do not
   stop it; the runner follows `jobs/<jobId>/agent.jsonl` from a stored offset.
 - The job's MCP server `tsugimori` offers `progress` and `ask`. Commentary before tool calls becomes progress until
   the agent uses `progress`; at most one progress event is sent every 3 s.
 - A question pauses the job (`waiting_input`) until the reply resumes the session. A usage limit pauses it
   (`waiting_quota`) and resumes 60 s after the reset.
-- The work key stays with the runner process: the agent commits, and the runner pushes the job branch when the job
-  is done. It never pushes the base branch.
+- The work key stays with the runner process: the lead commits and rebases, and the runner pushes the job branch
+  (`--force-with-lease`) when the lead ends its final turn. It never pushes the base branch.
 - Cancel sends `TERM` to the process group, `KILL` after 15 s, and kills processes whose working directory is inside
   the worktree. Unpushed work is saved to `refs/tsugimori/salvage/<jobId>` in the mirror before the worktree is
   removed. Salvage refs and finished job directories are kept for 14 days.

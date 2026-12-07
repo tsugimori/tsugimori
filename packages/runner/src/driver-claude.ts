@@ -32,7 +32,7 @@ import {
   removeWorktree,
 } from './git.ts';
 import { errorDetail } from './redact.ts';
-import { jobRules } from './rules.ts';
+import { leadRules } from './rules.ts';
 
 /** `jobs/<jobId>/meta.json`: everything needed to re-attach after a restart. */
 export interface JobMeta {
@@ -248,20 +248,29 @@ export class ClaudeJob {
       if (dispatch.isolated && !this.#backend.remove)
         this.#backend = await this.#deps.backend.isolate(this.id);
       await this.#backend.ensure();
-      const mirror = await fetchMirror(this.#deps.git, dispatch.repo);
-      const { baseSha, tree } = await addWorktree(this.#deps.git, {
-        base: dispatch.base,
-        branch: dispatch.branch,
-        jobId: this.id,
-        mirror,
-        ...(dispatch.continue && { continueBranch: dispatch.continue.branch }),
-      });
-      Object.assign(this.meta, {
-        mirror,
-        tree,
-        baseSha,
-        state: 'running' as const,
-      });
+      if (dispatch.repo === null) {
+        // A query without a repository works in an empty directory.
+        const tree = join(this.#deps.git.paths.trees, this.id);
+        await mkdir(join(tree, '.tmp'), { recursive: true });
+        Object.assign(this.meta, { tree, state: 'running' as const });
+      } else {
+        const mirror = await fetchMirror(this.#deps.git, dispatch.repo);
+        const { baseSha, tree } = await addWorktree(this.#deps.git, {
+          base: dispatch.base,
+          branch: dispatch.branch,
+          jobId: this.id,
+          mirror,
+          ...(dispatch.continue && {
+            continueBranch: dispatch.continue.branch,
+          }),
+        });
+        Object.assign(this.meta, {
+          mirror,
+          tree,
+          baseSha,
+          state: 'running' as const,
+        });
+      }
       delete this.meta.reason;
       await this.#writeJobFiles();
       await this.save();
@@ -269,7 +278,7 @@ export class ClaudeJob {
         type: 'job.started',
         jobId: this.id,
         branch: dispatch.branch,
-        baseSha,
+        baseSha: this.meta.baseSha,
         sessionId: this.meta.sessionId,
       });
       await this.#startTurn(dispatch.prompt);
@@ -287,7 +296,7 @@ export class ClaudeJob {
   async #writeJobFiles() {
     const { dispatch } = this.meta;
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
-    await writeFile(join(this.#dir, 'rules.md'), jobRules(dispatch));
+    await writeFile(join(this.#dir, 'rules.md'), leadRules(dispatch));
     await writeFile(
       join(this.#dir, 'mcp.json'),
       JSON.stringify({
@@ -317,6 +326,15 @@ export class ClaudeJob {
   }
 
   async #startTurn(prompt: string) {
+    // Later turns see the current base, so the lead can rebase onto it.
+    if (this.meta.turn > 0 && this.meta.mirror && this.meta.dispatch.repo)
+      await fetchMirror(this.#deps.git, this.meta.dispatch.repo).catch(
+        (error: unknown) =>
+          this.#deps.log('warn', 'runner.fetch_failed', {
+            jobId: this.id,
+            detail: errorDetail(error),
+          }),
+      );
     this.meta.turn += 1;
     delete this.meta.question;
     delete this.meta.turnResult;
@@ -697,7 +715,9 @@ export class ClaudeJob {
       testTail: testTail(summary),
       ...(error && { error }),
     };
-    if (tree) {
+    // A query has no branch: nothing to collect or push.
+    if (tree && dispatch.branch !== null && this.meta.mirror) {
+      const branch = dispatch.branch;
       try {
         Object.assign(
           result,
@@ -713,7 +733,7 @@ export class ClaudeJob {
         try {
           result.pushed = await pushBranch(this.#deps.git, {
             base: dispatch.base,
-            branch: dispatch.branch,
+            branch,
             tree,
           });
         } catch (pushError) {
@@ -726,7 +746,7 @@ export class ClaudeJob {
             type: 'job.error',
             jobId: this.id,
             code: 'push_failed',
-            message: `Could not push ${dispatch.branch}`,
+            message: `Could not push ${branch}`,
             detail,
           });
         }
@@ -735,16 +755,25 @@ export class ClaudeJob {
     this.meta.finishedAt = this.#now();
     await this.save();
     await this.#deps.emit({ type: 'job.result', jobId: this.id, ...result });
-    await this.cleanup(!(status === 'done' && result.pushed));
+    await this.cleanup(
+      dispatch.branch !== null && !(status === 'done' && result.pushed),
+    );
     this.#deps.onFinal(this.id);
   }
 
   /** Removes the worktree (salvaging unpushed work) and an isolated container. */
   async cleanup(salvage: boolean) {
-    const { tree } = this.meta;
+    const { mirror, tree } = this.meta;
     if (tree)
       try {
-        await removeWorktree(this.#deps.git, { jobId: this.id, salvage, tree });
+        if (mirror)
+          await removeWorktree(this.#deps.git, {
+            jobId: this.id,
+            salvage,
+            tree,
+          });
+        // A query's plain directory may hold files owned by container root.
+        else await this.#backend.exec(`rm -rf ${shellQuote(tree)}`);
       } catch (error) {
         this.#deps.log('error', 'runner.cleanup_failed', {
           jobId: this.id,

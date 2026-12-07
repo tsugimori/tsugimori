@@ -159,7 +159,8 @@ export function salvageRef(jobId: string) {
 /**
  * Adds the job's worktree on its branch. A new job branches from
  * `origin/<base>`; a `continue` job starts from the pushed branch, or from
- * the local branch when it was never pushed.
+ * the local branch when it was never pushed. A query job (no branch) gets a
+ * detached worktree at `origin/<base>`.
  */
 export async function addWorktree(
   ctx: GitContext,
@@ -171,8 +172,8 @@ export async function addWorktree(
     mirror,
   }: {
     base: string;
-    branch: string;
-    continueBranch?: string;
+    branch: null | string;
+    continueBranch?: null | string;
     jobId: string;
     mirror: string;
   },
@@ -206,8 +207,7 @@ export async function addWorktree(
       'worktree',
       'add',
       '-q',
-      '-B',
-      branch,
+      ...(branch === null ? ['--detach'] : ['-B', branch]),
       tree,
       start,
     ]);
@@ -368,49 +368,6 @@ export async function branchDiff(
   );
   if (result.code !== 0) throw new CommandError('git diff', result);
   return result.stdout;
-}
-
-/**
- * Prepares the merge check of `job.merge`: a temporary worktree at `sha`
- * rebased onto the fetched `origin/<base>`. Returns undefined with the git
- * output when the rebase conflicts (`not_fast_forward`).
- */
-export async function rebaseForMerge(
-  ctx: GitContext,
-  {
-    base,
-    jobId,
-    mirror,
-    sha,
-  }: { base: string; jobId: string; mirror: string; sha: string },
-) {
-  const tree = join(ctx.paths.trees, `merge-${jobId}`);
-  await run('git', ['worktree', 'remove', '--force', tree], {
-    cwd: mirror,
-    env: ctx.env,
-  });
-  await git(ctx, mirror, ['worktree', 'prune']);
-  await git(ctx, mirror, ['worktree', 'add', '-q', '--detach', tree, sha]);
-  const rebase = await run('git', ['rebase', `refs/remotes/origin/${base}`], {
-    cwd: tree,
-    env: ctx.env,
-  });
-  if (rebase.code !== 0) {
-    await run('git', ['rebase', '--abort'], { cwd: tree, env: ctx.env });
-    return { conflict: rebase.stdout + rebase.stderr, tree };
-  }
-  return { conflict: undefined, tree };
-}
-
-export async function dropWorktree(
-  ctx: GitContext,
-  mirror: string,
-  tree: string,
-) {
-  await run('git', ['worktree', 'remove', '--force', tree], {
-    cwd: mirror,
-    env: ctx.env,
-  });
 }
 
 export { CommandError };

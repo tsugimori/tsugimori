@@ -317,7 +317,16 @@ const messages = {
       runnerLimit: (limit: number) =>
         `The gateway already has ${limit} unfinished runner jobs. Wait for some to finish first.`,
       runnerTimeout: (max: number) => `timeoutMinutes can be at most ${max}.`,
-      needsRepo: 'repo is required unless continue names an earlier job.',
+      needsRepo:
+        'repo is required unless continue names an earlier job or query is true.',
+      continueActive: (id: string) =>
+        `Job ${c(id)} has not ended yet. Answer or cancel it before continuing it.`,
+      continueRunner: (id: string, runner: string) =>
+        `Job ${c(id)} ran on runner ${c(runner)}; a continue job runs there too.`,
+      badBranch: (branch: string) =>
+        `${c(branch)} is not a usable job branch. Use a new branch name, not the base or main.`,
+      noDiff: (id: string) =>
+        `Job ${c(id)} is a query and has no branch, so it has no diff.`,
       continueMissing: (id: string) =>
         `There is no runner job ${c(id)} in this chat to continue.`,
       ticketDiscussing: (ticket: number) =>
@@ -327,9 +336,6 @@ const messages = {
       notRunnerJob: (id: string) => `Job ${c(id)} is not a runner job.`,
       runnerOffline: (id: string) =>
         `Runner ${c(id)} is not connected, so this cannot reach it now.`,
-      shaMismatch: (sha: string, head: string) =>
-        `The reviewed SHA ${c(sha)} is not the job's head ${c(head)}. Review the latest result first.`,
-      noResult: (id: string) => `Job ${c(id)} has no result yet.`,
       escalated:
         'The question was sent to the owner. Their reply goes straight to the job.',
       noEscalationTarget:
@@ -390,6 +396,7 @@ const messages = {
         rev: (sha: string) => `rev ${sha}`,
         claude: (login: string) => `Claude ${login}`,
         journalMissing: (error: string) => `journal unavailable: ${error}`,
+        backendsMissing: (names: string) => `not usable: ${names}`,
       },
       line: (id: string, parts: string) => `Runner ${c(id)}: ${parts}`,
     },
@@ -981,7 +988,15 @@ const messages = {
       runnerLimit: (limit: number) =>
         `閘道已有 ${limit} 個未完成的執行器工作。請先等部分工作完成。`,
       runnerTimeout: (max: number) => `timeoutMinutes 最多為 ${max}。`,
-      needsRepo: '除非 continue 指定先前的工作，否則必須提供 repo。',
+      needsRepo:
+        '除非 continue 指定先前的工作或 query 為 true，否則必須提供 repo。',
+      continueActive: (id: string) =>
+        `工作 ${c(id)} 尚未結束，請先回答或取消它再接續。`,
+      continueRunner: (id: string, runner: string) =>
+        `工作 ${c(id)} 在執行器 ${c(runner)} 上執行，接續的工作也會在那裡執行。`,
+      badBranch: (branch: string) =>
+        `${c(branch)} 不能當作工作分支，請用新的分支名稱，不要用基底分支或 main。`,
+      noDiff: (id: string) => `工作 ${c(id)} 是查詢，沒有分支，因此沒有 diff。`,
       continueMissing: (id: string) =>
         `這個聊天室沒有可接續的執行器工作 ${c(id)}。`,
       ticketDiscussing: (ticket: number) =>
@@ -990,9 +1005,6 @@ const messages = {
         `工作 ${c(id)} 沒有待回答的問題（狀態 ${status}）。`,
       notRunnerJob: (id: string) => `工作 ${c(id)} 不是執行器工作。`,
       runnerOffline: (id: string) => `執行器 ${c(id)} 未連線，目前無法送達。`,
-      shaMismatch: (sha: string, head: string) =>
-        `審查的 SHA ${c(sha)} 不是工作目前的 head ${c(head)}。請先審查最新結果。`,
-      noResult: (id: string) => `工作 ${c(id)} 還沒有結果。`,
       escalated: '問題已送給擁有者，對方的回覆會直接轉給工作。',
       noEscalationTarget: '無法發出問題：這個聊天室目前無法接收訊息。',
       ownerAdds: (text: string) => `擁有者補充：${text}`,
@@ -1049,6 +1061,7 @@ const messages = {
         rev: (sha: string) => `版本 ${sha}`,
         claude: (login: string) => `Claude ${login}`,
         journalMissing: (error: string) => `journal 無法使用：${error}`,
+        backendsMissing: (names: string) => `無法使用：${names}`,
       },
       line: (id: string, parts: string) => `執行器 ${c(id)}：${parts}`,
     },

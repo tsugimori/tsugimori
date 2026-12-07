@@ -55,6 +55,7 @@ function setup(t: TestContext) {
           isolated: false,
           model: null,
           prompt: 'Do it',
+          query: false,
           repo: 'git@example.com:o/r.git',
         },
       }),
@@ -91,7 +92,7 @@ test('a runner job wakes once per question and once at the end, each with its ow
   assert.equal(question.messageId, `job:${job.id}:3`);
   assert.match(
     question.text,
-    /^\[Runner job question\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=waiting_input question=1\nPlanned next step: Review, then merge\.\nAnswer with job\.reply, or job\.escalate to ask the owner\.\n.*\nJOB_QUESTION_([0-9a-f]+)\nWhich \[REDACTED\] API\?\nOptions:\n- v1\n- v2\nJOB_QUESTION_\1$/su,
+    /^\[Runner job question\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=waiting_input question=1\nPlanned next step: Review, then merge\.\nAnswer with job\.reply when the ticket’s decision log or earlier owner decisions settle it; otherwise forward it to the owner with job\.escalate\.\n.*\nJOB_QUESTION_([0-9a-f]+)\nWhich \[REDACTED\] API\?\nOptions:\n- v1\n- v2\nJOB_QUESTION_\1$/su,
   );
   // Delivered: it is not woken again.
   await f.jobs.deliverPending();
@@ -123,7 +124,7 @@ test('a runner job wakes once per question and once at the end, each with its ow
   assert.match(end.messageId, new RegExp(`^job:${job.id}:-\\d+$`));
   assert.match(
     end.text,
-    /^\[Runner job finished\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=done duration=\S+ active=1:02:03\nBranch tsugimori\/7-abc at 1a2b3c4 \(base main 9f8e7d6\), pushed, 1 commits, 1 files \+3 −1\nPlanned next step: Review, then merge\.\nUse job\.diff/u,
+    /^\[Runner job finished\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=done duration=\S+ active=1:02:03\nBranch tsugimori\/7-abc at 1a2b3c4 \(base main 9f8e7d6\), pushed, 1 commits, 1 files \+3 −1\nPlanned next step: Review, then merge\.\nThe lead on the runner reviewed and checked this work/u,
   );
   assert.match(
     end.text,
