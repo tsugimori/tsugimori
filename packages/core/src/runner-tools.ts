@@ -31,6 +31,9 @@ import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
 import { ticketOfWorkChat } from './work-adapter.ts';
 
+/** An SSH (`git@host:path`) or URL-style git remote. */
+const gitUrl = /^(?:[\w.-]+@[\w.-]+:|[a-z][\w+.-]*:\/\/)\S+$/iu;
+
 /** The ticket context sent to a lead is capped so the dispatch fits in a frame. */
 const ticketContextBytes = 256 * 1024;
 const promptChars = 200_000;
@@ -128,6 +131,20 @@ export function ticketJobContext(store: Store, ticket: TicketRecord) {
  */
 export function runnerTools(deps: Dependencies): ToolDefinition[] {
   const m = () => systemMessages(deps.locale()).jobs;
+
+  /**
+   * The job's repository as a git URL: a registered project's name becomes
+   * its remote, so the runner never gets a bare name it cannot fetch.
+   */
+  const jobRepo = (repo: string | undefined) => {
+    if (repo === undefined) return undefined;
+    const value = repo.trim();
+    if (gitUrl.test(value)) return value;
+    const project = deps.store.getProject(value);
+    if (project) return project.remoteUrl;
+    const names = deps.store.listProjects().map(({ name }) => name);
+    throw new ToolFailure(m().unknownRepo(value, names.join(', ') || '—'));
+  };
   const ensureOwner = ({ principal }: ToolContext) => {
     if (!deps.isOwner(principal)) throw new ToolFailure(m().ownerOnly);
   };
@@ -171,7 +188,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     if (!runners.some(({ id }) => id === runnerId))
       throw new ToolFailure(m().unknownRunner(runnerId, list));
     const query = item.query ?? earlier?.request?.query ?? false;
-    const repo = item.repo ?? earlier?.request?.repo ?? null;
+    const repo = jobRepo(item.repo) ?? earlier?.request?.repo ?? null;
     if (repo === null && !query) throw new ToolFailure(m().needsRepo);
     const base = item.base ?? earlier?.request?.base ?? 'main';
     const ticketId = ticketOfWorkChat(chat) ?? null;
@@ -261,7 +278,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.start',
       description:
-        'Hand requirements to lead agents on runners (owner only). Each item gets its own lead agent (Claude Code) that plans, dispatches its own subagents, reviews their work, rebases onto base, runs the checks and delivers the work itself; it reports progress, asks only when a decision is missing, and ends with a report. Send every project-related request this way, including read-only questions about code, prod logs or the prod database (query: true: no branch, nothing pushed, repo optional). Write in prompt what the lead needs: goal, acceptance, constraints and the decisions that apply; in a ticket chat the ticket’s requirements and decision log are attached automatically. Follow-up work on the same requirement continues its lead with continue: <jobId> (same runner, branch, session and delivery mode). Every change job works on its own feature branch; delivery is how the lead hands it over: pr (push the branch and open a GitHub pull request or GitLab merge request), branch (push the branch only) or direct (rebase onto base, rerun the checks and push base). Omit delivery to use the project’s default mode (pr when the repo is not a registered project or has none set); set it only when the owner named a mode for this requirement, such as “urgent, push straight to main” for direct. runner is needed only when several are registered. The call returns at once; you are woken in this chat when a lead asks or finishes, so end your turn instead of waiting. then is your planned next step, shown again in every wake.',
+        'Hand requirements to lead agents on runners (owner only). Each item gets its own lead agent (Claude Code) that plans, dispatches its own subagents, reviews their work, rebases onto base, runs the checks and delivers the work itself; it reports progress, asks only when a decision is missing, and ends with a report. Send every project-related request this way, including read-only questions about code, prod logs or the prod database (query: true: no branch, nothing pushed, repo optional). repo is a git URL or the name of a registered project. Write in prompt what the lead needs: goal, acceptance, constraints and the decisions that apply; in a ticket chat the ticket’s requirements and decision log are attached automatically. Follow-up work on the same requirement continues its lead with continue: <jobId> (same runner, branch, session and delivery mode). Every change job works on its own feature branch; delivery is how the lead hands it over: pr (push the branch and open a GitHub pull request or GitLab merge request), branch (push the branch only) or direct (rebase onto base, rerun the checks and push base). Omit delivery to use the project’s default mode (pr when the repo is not a registered project or has none set); set it only when the owner named a mode for this requirement, such as “urgent, push straight to main” for direct. runner is needed only when several are registered. The call returns at once; you are woken in this chat when a lead asks or finishes, so end your turn instead of waiting. then is your planned next step, shown again in every wake.',
       schema: {
         type: 'object',
         additionalProperties: false,

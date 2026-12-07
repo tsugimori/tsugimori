@@ -864,6 +864,21 @@ test('job.start resolves the delivery mode: override, continued job, project def
     (await start({ repo: 'https://example.com/o/web.git/' })).request?.delivery,
     'branch',
   );
+  // A registered project's name is sent to the runner as its remote.
+  const named = await start({ repo: 'ops', query: true });
+  assert.equal(named.request?.repo, 'git@example.com:o/ops.git');
+  assert.equal(
+    (await start({ repo: ' web ' })).request?.repo,
+    'https://example.com/o/web',
+  );
+  // A bare name that is no project fails before reaching the runner.
+  const unknown = (await call('job.start', {
+    jobs: [{ label: 'x', prompt: 'y', repo: 'nope', query: true }],
+  })) as { jobs: Started[] };
+  assert.match(
+    unknown.jobs[0]!.error ?? '',
+    /repo \W?nope\W? is neither a git URL nor a registered project\. Registered projects: ops, web\./u,
+  );
   // No registered project: pr.
   assert.equal(
     (await start({ repo: 'git@example.com:o/other.git' })).request?.delivery,
@@ -894,6 +909,10 @@ test('job.start resolves the delivery mode: override, continued job, project def
     ({ name }) => name === 'job.start',
   )!.description;
   assert.match(description, /Omit delivery to use the project’s default mode/u);
+  assert.match(
+    description,
+    /repo is a git URL or the name of a registered project/u,
+  );
   assert.match(
     description,
     /set it only when the owner named a mode for this requirement/u,

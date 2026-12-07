@@ -322,6 +322,8 @@ const messages = {
       runnerTimeout: (max: number) => `timeoutMinutes can be at most ${max}.`,
       needsRepo:
         'repo is required unless continue names an earlier job or query is true.',
+      unknownRepo: (repo: string, projects: string) =>
+        `repo ${c(repo)} is neither a git URL nor a registered project. Registered projects: ${projects}.`,
       continueActive: (id: string) =>
         `Job ${c(id)} has not ended yet. Answer or cancel it before continuing it.`,
       continueRunner: (id: string, runner: string) =>
@@ -1025,6 +1027,8 @@ const messages = {
       runnerTimeout: (max: number) => `timeoutMinutes 最多為 ${max}。`,
       needsRepo:
         '除非 continue 指定先前的工作或 query 為 true，否則必須提供 repo。',
+      unknownRepo: (repo: string, projects: string) =>
+        `repo ${c(repo)} 不是 git URL，也不是已登記的專案。已登記的專案：${projects}。`,
       continueActive: (id: string) =>
         `工作 ${c(id)} 尚未結束，請先回答或取消它再接續。`,
       continueRunner: (id: string, runner: string) =>
