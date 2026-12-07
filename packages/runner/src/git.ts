@@ -75,12 +75,68 @@ export async function ensureWorkKey(paths: RunnerPaths) {
 }
 
 /**
- * The git environment that uses the work key: the runner process's own git
- * steps and the lead agent, which fetches and pushes itself. The first
- * connection to a host records its key in the runner's `known_hosts`, and a
- * later different key fails with ssh's error. Behind a proxy,
- * SSH goes through a CONNECT tunnel to `ssh.github.com:443`. `node` is the
- * Node binary where git runs (inside a container it is `node` on the PATH).
+ * A job repository for `gitEnv`. `fetchUrl` is what its fetch works with: the
+ * repository URL as given or, for an HTTPS URL the runner could not fetch
+ * anonymously, its SSH form with the work key (`fetchMirror`).
+ */
+export interface GitRemote {
+  fetchUrl: 'given' | 'ssh';
+  repo: string;
+}
+
+/**
+ * The host of an HTTPS URL that `gitEnv` can rewrite to `git@<host>:`; none
+ * for other URLs and for HTTPS URLs with a user, password or port.
+ */
+function httpsHost(repo: string) {
+  let url: URL;
+  try {
+    url = new URL(repo);
+  } catch {
+    // An scp-style SSH URL such as git@host:owner/repo is not a WHATWG URL.
+    return undefined;
+  }
+  return url.protocol === 'https:' &&
+    !url.username &&
+    !url.password &&
+    !url.port
+    ? url.hostname
+    : undefined;
+}
+
+/**
+ * The `url.<base>.insteadOf` and `pushInsteadOf` rules of `gitEnv`, as key
+ * and value pairs. An HTTPS remote is always pushed over SSH as `git@<host>:`
+ * so the work key authenticates it, and also fetched that way when its
+ * `fetchUrl` is `ssh`. Git applies only one rewrite per URL, so behind a proxy
+ * GitHub's HTTPS URLs go straight to `ssh.github.com:443` as well.
+ */
+function sshRewrites(
+  remote: GitRemote | null,
+  proxied: boolean,
+): [string, string][] {
+  const githubOverProxy = 'url.ssh://git@ssh.github.com:443/';
+  const rules: [string, string][] = proxied
+    ? [[`${githubOverProxy}.insteadOf`, 'git@github.com:']]
+    : [];
+  const host = remote && httpsHost(remote.repo);
+  if (!host) return rules;
+  const base =
+    proxied && host === 'github.com' ? githubOverProxy : `url.git@${host}:`;
+  const rule = remote.fetchUrl === 'ssh' ? 'insteadOf' : 'pushInsteadOf';
+  rules.push([`${base}.${rule}`, `https://${host}/`]);
+  return rules;
+}
+
+/**
+ * The git environment that uses the work key for `remote` (null when the
+ * command does not reach a remote): the runner process's own git steps and the
+ * lead agent, which fetches and pushes itself. An HTTPS remote is pushed over
+ * SSH (`sshRewrites`). The first connection to a host records its key in the
+ * runner's `known_hosts`, and a later different key fails with ssh's error.
+ * Behind a proxy, SSH goes through a CONNECT tunnel, to `ssh.github.com:443`
+ * for GitHub. `node` is the Node binary where git runs (inside a container it
+ * is `node` on the PATH).
  */
 export function gitEnv(
   paths: RunnerPaths,
@@ -88,7 +144,13 @@ export function gitEnv(
     connectHelper,
     node = process.execPath,
     proxied,
-  }: { connectHelper: string; node?: string; proxied: boolean },
+    remote,
+  }: {
+    connectHelper: string;
+    node?: string;
+    proxied: boolean;
+    remote: GitRemote | null;
+  },
 ): Record<string, string> {
   const ssh = [
     'ssh',
@@ -104,14 +166,18 @@ export function gitEnv(
       ? ['-o', shellQuote(`ProxyCommand=${node} ${connectHelper} %h %p`)]
       : []),
   ].join(' ');
+  const rules = sshRewrites(remote, proxied);
   return {
     GIT_SSH_COMMAND: ssh,
     GIT_TERMINAL_PROMPT: '0',
-    ...(proxied && {
-      // GitHub serves SSH on ssh.github.com:443 for networks that block 22.
-      GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: 'url.ssh://git@ssh.github.com:443/.insteadOf',
-      GIT_CONFIG_VALUE_0: 'git@github.com:',
+    ...(rules.length > 0 && {
+      GIT_CONFIG_COUNT: String(rules.length),
+      ...Object.fromEntries(
+        rules.flatMap(([key, value], index) => [
+          [`GIT_CONFIG_KEY_${index}`, key],
+          [`GIT_CONFIG_VALUE_${index}`, value],
+        ]),
+      ),
     }),
   };
 }
@@ -146,22 +212,39 @@ export function mirrorPath(paths: RunnerPaths, repo: string) {
 }
 
 export interface GitContext {
-  env: NodeJS.ProcessEnv;
+  /** The environment for a git command that reaches `remote` (null: none). */
+  env(remote: GitRemote | null): NodeJS.ProcessEnv;
   paths: RunnerPaths;
 }
 
+const gitTimeoutMs = 15 * 60_000;
+
 async function git(ctx: GitContext, cwd: string, args: string[]) {
-  return runChecked('git', args, { cwd, env: ctx.env, timeoutMs: 15 * 60_000 });
+  return runChecked('git', args, {
+    cwd,
+    env: ctx.env(null),
+    timeoutMs: gitTimeoutMs,
+  });
 }
 
-/** Clones or fetches the bare mirror; remote branches land in `origin/*`. */
-export async function fetchMirror(ctx: GitContext, repo: string) {
+/**
+ * Clones or fetches the bare mirror; remote branches land in `origin/*`. An
+ * HTTPS remote is fetched anonymously first and, when that fails, over SSH
+ * with the work key; `remote.fetchUrl` tells which worked. Throws with both
+ * full errors when neither does.
+ */
+export async function fetchMirror(
+  ctx: GitContext,
+  repo: string,
+): Promise<{ mirror: string; remote: GitRemote }> {
   const mirror = mirrorPath(ctx.paths, repo);
   try {
     await access(join(mirror, 'HEAD'));
   } catch {
     await mkdir(dirname(mirror), { recursive: true });
-    await runChecked('git', ['init', '-q', '--bare', mirror], { env: ctx.env });
+    await runChecked('git', ['init', '-q', '--bare', mirror], {
+      env: ctx.env(null),
+    });
     await git(ctx, mirror, ['remote', 'add', 'origin', repo]);
     await git(ctx, mirror, [
       'config',
@@ -170,8 +253,31 @@ export async function fetchMirror(ctx: GitContext, repo: string) {
     ]);
   }
   await git(ctx, mirror, ['remote', 'set-url', 'origin', repo]);
-  await git(ctx, mirror, ['fetch', '-q', '--prune', 'origin']);
-  return mirror;
+  const fetch = async (remote: GitRemote, options: string[] = []) => {
+    await runChecked('git', [...options, 'fetch', '-q', '--prune', 'origin'], {
+      cwd: mirror,
+      env: ctx.env(remote),
+      timeoutMs: gitTimeoutMs,
+    });
+    return { mirror, remote };
+  };
+  if (!httpsHost(repo)) return fetch({ fetchUrl: 'given', repo });
+  try {
+    // Anonymous: no stored credentials; gitEnv turns terminal prompts off.
+    return await fetch({ fetchUrl: 'given', repo }, [
+      '-c',
+      'credential.helper=',
+    ]);
+  } catch (https) {
+    try {
+      return await fetch({ fetchUrl: 'ssh', repo });
+    } catch (ssh) {
+      throw new Error(
+        `Could not fetch ${repo} anonymously over HTTPS or over SSH with the work key`,
+        { cause: new AggregateError([https, ssh], 'HTTPS and SSH fetch') },
+      );
+    }
+  }
 }
 
 async function refExists(ctx: GitContext, cwd: string, ref: string) {
@@ -180,7 +286,7 @@ async function refExists(ctx: GitContext, cwd: string, ref: string) {
     ['rev-parse', '-q', '--verify', `${ref}^{commit}`],
     {
       cwd,
-      env: ctx.env,
+      env: ctx.env(null),
     },
   );
   return result.code === 0 ? result.stdout.trim() : undefined;
@@ -322,13 +428,13 @@ export async function remoteContains(
   ctx: GitContext,
   { ref, repo, sha }: { ref: string; repo: string; sha: string },
 ) {
-  const mirror = await fetchMirror(ctx, repo);
+  const { mirror } = await fetchMirror(ctx, repo);
   const head = await refExists(ctx, mirror, `refs/remotes/origin/${ref}`);
   if (!head) return false;
   if (head === sha) return true;
   const result = await run('git', ['merge-base', '--is-ancestor', sha, head], {
     cwd: mirror,
-    env: ctx.env,
+    env: ctx.env(null),
   });
   return result.code === 0;
 }
@@ -346,11 +452,11 @@ export async function removeWorktree(
   if (salvage) {
     await run('git', ['add', '-A', '--', '.', ':!.tmp'], {
       cwd: tree,
-      env: ctx.env,
+      env: ctx.env(null),
     });
     const stash = await run('git', ['stash', 'create'], {
       cwd: tree,
-      env: ctx.env,
+      env: ctx.env(null),
     });
     const sha = stash.stdout.trim() || (await refExists(ctx, tree, 'HEAD'));
     if (sha) await git(ctx, tree, ['update-ref', salvageRef(jobId), sha]);
@@ -376,7 +482,7 @@ export async function pruneSalvage(
         '--format=%(refname) %(committerdate:unix)',
         'refs/tsugimori/salvage/',
       ],
-      { cwd: mirror, env: ctx.env },
+      { cwd: mirror, env: ctx.env(null) },
     );
     for (const line of refs.stdout.split('\n').filter(Boolean)) {
       const [ref, time] = line.split(' ');
@@ -406,7 +512,7 @@ export async function branchDiff(
       `refs/remotes/origin/${base}...refs/heads/${branch}`,
       ...(path ? ['--', path] : []),
     ],
-    { cwd: mirror, env: ctx.env, maxBytes: 64 * 1024 * 1024 },
+    { cwd: mirror, env: ctx.env(null), maxBytes: 64 * 1024 * 1024 },
   );
   if (result.code !== 0) throw new CommandError('git diff', result);
   return result.stdout;

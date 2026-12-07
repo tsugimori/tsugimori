@@ -43,7 +43,7 @@ export async function runnerFixture() {
     process.env.PATH = `${bin}:${process.env.PATH}`;
   const paths = runnerPaths(join(root, 'runner'));
   await mkdir(paths.jobs, { recursive: true });
-  const git = { paths, env: { ...process.env, ...identity } };
+  const git = { paths, env: () => ({ ...process.env, ...identity }) };
   return { root, origin, paths, git, repo: `file://${origin}` };
 }
 
@@ -61,6 +61,7 @@ export function driverDeps(
     env: identity,
     git: fixture.git,
     jobsDir: fixture.paths.jobs,
+    leadGitEnv: () => ({}),
     mcpHelper: '/nonexistent/job-mcp.ts',
     model: null,
     log: () => {},

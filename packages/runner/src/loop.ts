@@ -22,7 +22,7 @@ import { WebSocket } from 'ws';
 import type { Backend } from './backends.ts';
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 import type { DriverDeps } from './driver-claude.ts';
-import type { GitContext } from './git.ts';
+import type { GitContext, GitRemote } from './git.ts';
 import type { RunnerLocale } from './messages.ts';
 import type { Redactor } from './redact.ts';
 
@@ -61,6 +61,8 @@ export interface LoopDeps {
   git: GitContext;
   /** Variables for every job: `runner.env` and the stored Claude secrets. */
   jobEnv(): Promise<Record<string, string>>;
+  /** The lead's git environment for a job's repository (`gitEnv`). */
+  leadGitEnv(remote: GitRemote | null): Record<string, string>;
   /** Handles `login.start` and `login.answer` (§11.2). */
   login?: {
     answer(loginId: string, code: string): Promise<void>;
@@ -204,6 +206,7 @@ export class RunnerLoop {
       env,
       git: this.#deps.git,
       jobsDir: this.#deps.paths.jobs,
+      leadGitEnv: this.#deps.leadGitEnv,
       mcpHelper: this.#deps.mcpHelper,
       model: config.agent.model,
       log: (level, event, fields) => this.#log(level, event, fields),

@@ -114,7 +114,10 @@ job (`continue`) resumes the same session on the same branch.
   (`waiting_quota`) and resumes 60 s after the reset.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a
   proxy through the same CONNECT tunnel), and `gh` or `glab` from the image with logins or tokens from `runner.share`
-  and `runner.env`. Git over SSH, for the runner and the lead, uses `StrictHostKeyChecking=accept-new` with
+  and `runner.env`. The runner fetches an HTTPS remote of the job's repository anonymously first and over SSH
+  (`git@<host>:`) with the work key only when that fails, and records in the job which worked. The lead's git
+  environment pushes over SSH with the work key through `url.git@<host>:.pushInsteadOf https://<host>/`, or fetches
+  and pushes over SSH through `insteadOf` when fetching needed SSH. The delivery check fetches the same way. Git over SSH, for the runner and the lead, uses `StrictHostKeyChecking=accept-new` with
   `hosts/known_hosts`: the first connection to a host records its key, and a later different key fails with ssh's
   full error. GitHub's published keys are pre-seeded there. Before its
   final message it reports the pushed ref and commit, the base it rebased onto, the URL of the pull or merge request it
@@ -161,7 +164,7 @@ failed attempt.
 `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (either case) apply to pairing and the WebSocket through an HTTP `CONNECT`
 tunnel; credentials in the proxy URL become `Proxy-Authorization` and are never logged. They are saved to
 `proxy.env` for the service and passed into containers. Behind a proxy, git over SSH, for the runner and for the lead,
-goes to `ssh.github.com:443` through the same tunnel. `NODE_EXTRA_CA_CERTS` is honored and mounted into containers.
+goes through the same tunnel, to `ssh.github.com:443` for GitHub (also for its HTTPS remotes). `NODE_EXTRA_CA_CERTS` is honored and mounted into containers.
 
 ## Removal
 

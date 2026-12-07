@@ -20,7 +20,7 @@ import {
 import { join } from 'node:path';
 
 import type { Backend } from './backends.ts';
-import type { GitContext } from './git.ts';
+import type { GitContext, GitRemote } from './git.ts';
 import type { JobMcpDelivery, JobMcpRecord } from './job-mcp.ts';
 
 import { shellQuote } from './backends.ts';
@@ -40,6 +40,8 @@ export interface JobMeta {
   /** The lead's last `delivery` report. */
   delivery?: JobMcpDelivery;
   dispatch: Omit<RunnerDispatch, 'requestId' | 'type'>;
+  /** What the runner's last successful fetch of the repository used. */
+  fetchUrl?: GitRemote['fetchUrl'];
   finishedAt?: number;
   lastText: string;
   mcpOffset: number;
@@ -69,6 +71,8 @@ export interface DriverDeps {
   env: Record<string, string>;
   git: GitContext;
   jobsDir: string;
+  /** The lead's git environment for the job's repository (`gitEnv`). */
+  leadGitEnv(remote: GitRemote | null): Record<string, string>;
   log(
     level: 'error' | 'info' | 'warn',
     event: string,
@@ -261,7 +265,11 @@ export class ClaudeJob {
         await mkdir(join(tree, '.tmp'), { recursive: true });
         Object.assign(this.meta, { tree, state: 'running' as const });
       } else {
-        const mirror = await fetchMirror(this.#deps.git, dispatch.repo);
+        const { mirror, remote } = await fetchMirror(
+          this.#deps.git,
+          dispatch.repo,
+        );
+        this.meta.fetchUrl = remote.fetchUrl;
         const { baseSha, tree } = await addWorktree(this.#deps.git, {
           base: dispatch.base,
           branch: dispatch.branch,
@@ -320,8 +328,12 @@ export class ClaudeJob {
 
   #env(): Record<string, string> {
     const tree = this.meta.tree!;
+    const { fetchUrl = 'given', dispatch } = this.meta;
     return {
       ...this.#deps.env,
+      ...this.#deps.leadGitEnv(
+        dispatch.repo === null ? null : { fetchUrl, repo: dispatch.repo },
+      ),
       TSUGIMORI_JOB_DIR: this.#dir,
       TMPDIR: join(tree, '.tmp'),
       PORT_BASE: String(20_000 + this.meta.slot * 100),
@@ -353,7 +365,10 @@ export class ClaudeJob {
     // Later turns see the current base, so the lead can rebase onto it.
     if (this.meta.turn > 0) await this.#reclaim();
     if (this.meta.turn > 0 && this.meta.mirror && this.meta.dispatch.repo)
-      await fetchMirror(this.#deps.git, this.meta.dispatch.repo).catch(
+      await fetchMirror(this.#deps.git, this.meta.dispatch.repo).then(
+        ({ remote }) => {
+          this.meta.fetchUrl = remote.fetchUrl;
+        },
         (error: unknown) =>
           this.#deps.log('warn', 'runner.fetch_failed', {
             jobId: this.id,

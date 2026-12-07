@@ -18,6 +18,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import type { GitRemote } from '../src/git.ts';
+
 import { chooseBackend, imageTag, run } from '../src/backends.ts';
 import {
   parseRunnerConfig,
@@ -26,6 +28,7 @@ import {
 } from '../src/config.ts';
 import {
   ensureWorkKey,
+  fetchMirror,
   gitEnv,
   githubKnownHosts,
   mirrorPath,
@@ -50,6 +53,7 @@ import {
 } from '../src/proxy.ts';
 import { errorDetail, Redactor } from '../src/redact.ts';
 import { forgeOf, leadRules } from '../src/rules.ts';
+import { runnerFixture } from './helpers.ts';
 
 const fix = { podman: 'fix podman', docker: 'fix docker', host: 'fix host' };
 
@@ -592,11 +596,206 @@ test('known hosts keep GitHub pinned and record other hosts on first use', async
   const ssh = gitEnv(paths, {
     connectHelper: '/c.js',
     proxied: false,
+    remote: null,
   }).GIT_SSH_COMMAND!;
   assert.match(ssh, /StrictHostKeyChecking=accept-new/);
   assert.ok(ssh.includes(`UserKnownHostsFile='${paths.knownHosts}'`));
   assert.ok(paths.knownHosts.startsWith(paths.hosts + '/'));
 });
+
+const github = 'https://github.com/tsugimori/tsugimori.git';
+const gitlab = 'https://gitlab.example.com/team/app';
+const githubOverProxy = 'url.ssh://git@ssh.github.com:443/';
+
+function gitConfigEnv(
+  repo: null | string,
+  fetchUrl: GitRemote['fetchUrl'],
+  proxied: boolean,
+) {
+  const env = gitEnv(runnerPaths('/runner'), {
+    connectHelper: '/c.js',
+    proxied,
+    remote: repo === null ? null : { fetchUrl, repo },
+  });
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => key.startsWith('GIT_CONFIG_')),
+  );
+}
+
+test('an HTTPS remote fetched anonymously is pushed over SSH with the work key', () => {
+  assert.deepEqual(gitConfigEnv(github, 'given', false), {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.git@github.com:.pushInsteadOf',
+    GIT_CONFIG_VALUE_0: 'https://github.com/',
+  });
+  assert.deepEqual(gitConfigEnv(gitlab, 'given', false), {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.git@gitlab.example.com:.pushInsteadOf',
+    GIT_CONFIG_VALUE_0: 'https://gitlab.example.com/',
+  });
+  // Behind a proxy git rewrites a URL once, so GitHub's HTTPS URLs go straight
+  // to ssh.github.com:443 like its SSH URLs; other hosts keep port 22.
+  assert.deepEqual(gitConfigEnv(github, 'given', true), {
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: `${githubOverProxy}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'git@github.com:',
+    GIT_CONFIG_KEY_1: `${githubOverProxy}.pushInsteadOf`,
+    GIT_CONFIG_VALUE_1: 'https://github.com/',
+  });
+  assert.deepEqual(gitConfigEnv(gitlab, 'given', true), {
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: `${githubOverProxy}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'git@github.com:',
+    GIT_CONFIG_KEY_1: 'url.git@gitlab.example.com:.pushInsteadOf',
+    GIT_CONFIG_VALUE_1: 'https://gitlab.example.com/',
+  });
+});
+
+test('an HTTPS remote that needed SSH is fetched and pushed over SSH', () => {
+  assert.deepEqual(gitConfigEnv(github, 'ssh', false), {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.git@github.com:.insteadOf',
+    GIT_CONFIG_VALUE_0: 'https://github.com/',
+  });
+  assert.deepEqual(gitConfigEnv(gitlab, 'ssh', false), {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.git@gitlab.example.com:.insteadOf',
+    GIT_CONFIG_VALUE_0: 'https://gitlab.example.com/',
+  });
+  assert.deepEqual(gitConfigEnv(github, 'ssh', true), {
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: `${githubOverProxy}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'git@github.com:',
+    GIT_CONFIG_KEY_1: `${githubOverProxy}.insteadOf`,
+    GIT_CONFIG_VALUE_1: 'https://github.com/',
+  });
+  assert.deepEqual(gitConfigEnv(gitlab, 'ssh', true), {
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: `${githubOverProxy}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'git@github.com:',
+    GIT_CONFIG_KEY_1: 'url.git@gitlab.example.com:.insteadOf',
+    GIT_CONFIG_VALUE_1: 'https://gitlab.example.com/',
+  });
+});
+
+test('SSH remotes, no remote and HTTPS URLs with a port or user get no rewrite', () => {
+  for (const fetchUrl of ['given', 'ssh'] as const) {
+    for (const repo of [
+      'git@github.com:tsugimori/tsugimori.git',
+      'ssh://git@gitlab.example.com/team/app',
+      'https://gitlab.example.com:8443/team/app',
+      'https://user@gitlab.example.com/team/app',
+      null,
+    ]) {
+      assert.deepEqual(gitConfigEnv(repo, fetchUrl, false), {}, String(repo));
+      assert.deepEqual(gitConfigEnv(repo, fetchUrl, true), {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: `${githubOverProxy}.insteadOf`,
+        GIT_CONFIG_VALUE_0: 'git@github.com:',
+      });
+    }
+  }
+});
+
+test(
+  'git fetches and pushes an HTTPS remote over the URLs the rules give',
+  { skip: spawnSync('git', ['--version']).error ? 'no git' : false },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tsugimori-rewrite-'));
+    spawnSync('git', ['init', '-q', dir]);
+    const urls = (
+      repo: string,
+      fetchUrl: GitRemote['fetchUrl'],
+      proxied: boolean,
+    ) => {
+      const env = {
+        ...process.env,
+        ...gitEnv(runnerPaths('/runner'), {
+          connectHelper: '/c.js',
+          proxied,
+          remote: { fetchUrl, repo },
+        }),
+      };
+      spawnSync('git', ['remote', 'remove', 'origin'], { cwd: dir });
+      spawnSync('git', ['remote', 'add', 'origin', repo], { cwd: dir });
+      const get = (push: boolean) =>
+        spawnSync(
+          'git',
+          ['remote', 'get-url', ...(push ? ['--push'] : []), 'origin'],
+          { cwd: dir, encoding: 'utf8', env },
+        ).stdout.trim();
+      return { fetch: get(false), push: get(true) };
+    };
+    const ssh = 'git@github.com:tsugimori/tsugimori.git';
+    const proxiedSsh = 'ssh://git@ssh.github.com:443/tsugimori/tsugimori.git';
+    assert.deepEqual(urls(github, 'given', false), {
+      fetch: github,
+      push: ssh,
+    });
+    assert.deepEqual(urls(github, 'given', true), {
+      fetch: github,
+      push: proxiedSsh,
+    });
+    assert.deepEqual(urls(github, 'ssh', false), { fetch: ssh, push: ssh });
+    assert.deepEqual(urls(github, 'ssh', true), {
+      fetch: proxiedSsh,
+      push: proxiedSsh,
+    });
+    assert.deepEqual(urls(gitlab, 'given', true), {
+      fetch: gitlab,
+      push: 'git@gitlab.example.com:team/app',
+    });
+    assert.deepEqual(urls(gitlab, 'ssh', true), {
+      fetch: 'git@gitlab.example.com:team/app',
+      push: 'git@gitlab.example.com:team/app',
+    });
+  },
+);
+
+test(
+  'the runner fetches HTTPS anonymously first and over SSH when that fails',
+  { skip: spawnSync('git', ['--version']).error ? 'no git' : false },
+  async () => {
+    const fixture = await runnerFixture();
+    const repo = 'https://git.example.invalid/team/app.git';
+    // Stand-ins for the network: the URL that should work reaches the local
+    // origin, the other a missing path.
+    const fetchWith = (works: Set<GitRemote['fetchUrl']>) =>
+      fetchMirror(
+        {
+          paths: fixture.paths,
+          env: (remote) => ({
+            ...process.env,
+            ...(remote && {
+              GIT_CONFIG_COUNT: '1',
+              GIT_CONFIG_KEY_0: `url.${works.has(remote.fetchUrl) ? `file://${fixture.origin}` : 'file:///nonexistent/repo.git'}.insteadOf`,
+              GIT_CONFIG_VALUE_0: repo,
+            }),
+          }),
+        },
+        repo,
+      );
+    const { mirror, remote } = await fetchWith(new Set(['ssh']));
+    assert.deepEqual(remote, { fetchUrl: 'ssh', repo });
+    assert.match(
+      spawnSync('git', ['rev-parse', 'refs/remotes/origin/main'], {
+        cwd: mirror,
+        encoding: 'utf8',
+      }).stdout,
+      /^[0-9a-f]{40}\n$/,
+    );
+    assert.equal(
+      (await fetchWith(new Set(['given', 'ssh']))).remote.fetchUrl,
+      'given',
+    );
+    await assert.rejects(fetchWith(new Set()), (error: Error) => {
+      assert.match(error.message, /anonymously over HTTPS or over SSH/);
+      assert.ok(error.cause instanceof AggregateError);
+      assert.equal(error.cause.errors.length, 2);
+      return true;
+    });
+  },
+);
 
 test(
   'a new work key is named with a random id and kept afterwards',

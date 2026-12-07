@@ -79,6 +79,7 @@ async function loopFixture(url: string, extra: Partial<LoopDeps> = {}) {
     ],
     agentStatus: async () => ({ login: 'ok', version: '9.9.9' }),
     jobEnv: async () => ({ ...identity, SECRET_VALUE: 'env-value-to-hide' }),
+    leadGitEnv: () => ({}),
     config,
     git: fixture.git,
     mcpHelper: '/nonexistent/job-mcp.ts',

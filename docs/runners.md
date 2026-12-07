@@ -107,7 +107,12 @@ A query job has no delivery mode.
 
 The lead pushes and opens pull or merge requests with whatever credentials the runner has; Tsugimori adds no block of
 its own. The runner's SSH work key enters the job container: `ssh/` is mounted read-only and the key is set in
-`GIT_SSH_COMMAND`, so the lead can push with it. The [`gh` and `glab`](#gh-and-glab) installed in the image use the
+`GIT_SSH_COMMAND`, so the lead can push with it. For an HTTPS remote such as `https://github.com/owner/repo.git`, the
+runner first fetches anonymously over HTTPS and, only when that fails, over SSH as `git@github.com:owner/repo.git` with
+the work key; the job records which worked, and the lead fetches the same way. Pushes always go over SSH with the work
+key (`url.<base>.pushInsteadOf`, or `insteadOf` when fetching needed SSH, for the job repository's host in the job's
+git environment). So the work key must be a deploy key, with write access, only of repositories that jobs push to or
+that are private; public repositories, such as a third-party library, can be read without it. The [`gh` and `glab`](#gh-and-glab) installed in the image use the
 logins shared through `runner.share` and tokens such as `GH_TOKEN` or `GITLAB_TOKEN` set in `runner.env`. When a push or request is refused, for example because the deploy key cannot push a protected base
 branch or no `gh` login exists, the lead stops and reports the full error. The job result carries it, and the gateway
 agent tells the owner, who decides whether to add the permission or to deliver in another mode. When the branch was

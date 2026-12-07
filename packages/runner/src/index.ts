@@ -685,23 +685,28 @@ async function runLoop(
       return {
         ...env,
         ...secrets,
-        // The lead fetches and pushes itself with the work key; in a
-        // container the key and the proxy helper are mounted at these paths.
-        ...gitEnv(paths, {
-          connectHelper,
-          proxied,
-          node: chosen.kind === 'host' ? process.execPath : 'node',
-        }),
         GIT_AUTHOR_NAME: config.git.name,
         GIT_AUTHOR_EMAIL: config.git.email,
         GIT_COMMITTER_NAME: config.git.name,
         GIT_COMMITTER_EMAIL: config.git.email,
       };
     },
+    // The lead fetches and pushes itself with the work key; in a container
+    // the key and the proxy helper are mounted at these paths.
+    leadGitEnv: (remote) =>
+      gitEnv(paths, {
+        connectHelper,
+        proxied,
+        node: chosen.kind === 'host' ? process.execPath : 'node',
+        remote,
+      }),
     config,
     git: {
       paths,
-      env: { ...process.env, ...gitEnv(paths, { connectHelper, proxied }) },
+      env: (remote) => ({
+        ...process.env,
+        ...gitEnv(paths, { connectHelper, proxied, remote }),
+      }),
     },
     mcpHelper: join(here, production ? 'job-mcp.js' : 'job-mcp.ts'),
     paths,
