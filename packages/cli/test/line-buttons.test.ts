@@ -39,7 +39,7 @@ async function fixture(
 ) {
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-line-buttons-'));
   const store = new SqliteStore(':memory:');
-  const approved = Promise.withResolvers<boolean>();
+  const approved = Promise.withResolvers<boolean | object>();
   const deliveries: Delivery[] = [];
   const batches: Delivery[][] = [];
   const routes = new Map<string, WebhookRoute>();

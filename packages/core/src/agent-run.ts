@@ -39,7 +39,6 @@ import {
 } from './errors.ts';
 
 interface AgentRunDependencies {
-  approvalPending?: AbortSignal;
   incognito?: boolean;
   instructions?: ReturnType<typeof instructionComposition>;
   instructionsChanged?: boolean;
@@ -148,7 +147,6 @@ function promptComposition(
 
 export async function runAgent(
   {
-    approvalPending,
     incognito,
     instructions,
     instructionsChanged,
@@ -315,7 +313,7 @@ export async function runAgent(
         : describeError(error, redact);
     };
     let iterator: AsyncIterator<AgentEvent> | undefined;
-    let outcome: 'ok' | 'error' | 'aborted' | 'pending-approval' = 'ok';
+    let outcome: 'ok' | 'error' | 'aborted' = 'ok';
     const firstTextAttrs: TraceSpan['attrs'] = { ...attrs };
     const definitions = new Map(request.tools.map((tool) => [tool.name, tool]));
     const startTool = (
@@ -405,7 +403,8 @@ export async function runAgent(
               tools.get(callId)?.detail?.pending(id);
             });
             const tracked = approvals.get(callId);
-            if (tracked && !approvalPending?.aborted) {
+            // A pending approval keeps waiting after the call is answered.
+            if (tracked && typeof allowed === 'boolean') {
               tracked.waiting = false;
               if (allowed) tools.get(callId)?.detail?.resume();
             }
@@ -435,7 +434,6 @@ export async function runAgent(
             resolvedModel,
           };
         }
-        if (approvalPending?.aborted) continue;
         const event = next.value;
         switch (event.type) {
           case 'reasoning':
@@ -494,7 +492,11 @@ export async function runAgent(
               existing.detail?.input(event.args);
             finishTool(
               event.callId,
-              denying.has(event.callId) ? 'denied' : event.status,
+              approvals.get(event.callId)?.waiting
+                ? 'pending-approval'
+                : denying.has(event.callId)
+                  ? 'denied'
+                  : event.status,
               event.result,
             );
             break;
@@ -562,20 +564,12 @@ export async function runAgent(
         ? (agentConnectionFailure(caught) ?? caught)
         : caught;
       failure = error;
-      if (signal.aborted || !approvalPending?.aborted) {
-        outcome =
-          signal.aborted || request.signal.aborted ? 'aborted' : 'error';
-        if (outcome === 'error') runAttrs.error = errorDetail(error);
-        throw error;
-      }
+      outcome = signal.aborted || request.signal.aborted ? 'aborted' : 'error';
+      if (outcome === 'error') runAttrs.error = errorDetail(error);
+      throw error;
     } finally {
       for (const [id] of tools) {
-        const status =
-          approvalPending?.aborted && approvals.get(id)?.waiting
-            ? 'pending-approval'
-            : denying.has(id)
-              ? 'denied'
-              : 'error';
+        const status = denying.has(id) ? 'denied' : 'error';
         finishTool(id, status, status === 'error' ? failure : undefined);
       }
       Object.assign(runAttrs, usage, {
@@ -583,10 +577,7 @@ export async function runAgent(
         toolCalls,
         toolErrors,
         outputChars: outcome === 'ok' ? (final ?? deltas).length : 0,
-        outcome:
-          outcome === 'ok' && approvalPending?.aborted
-            ? 'pending-approval'
-            : outcome,
+        outcome,
       });
       if (!complete && iterator) {
         const closed = Promise.resolve()
@@ -614,7 +605,6 @@ export async function runAgent(
         }
       }
     }
-    return { text: final ?? deltas };
   });
 }
 
@@ -626,7 +616,6 @@ export function protectTools(
     trace,
     hooks,
     onInvoke,
-    onResult,
     recorder,
     redactBrowserText,
     toolDetails,
@@ -636,7 +625,6 @@ export function protectTools(
     checkAuthority?(): void;
     hooks: HookRunner;
     onInvoke?(tool: ToolDefinition): void;
-    onResult?(result: unknown): void;
     recorder?: TaskRecorder;
     redactBrowserText?(text: string): string;
     requestApproval(
@@ -793,7 +781,6 @@ export function protectTools(
           if (before)
             await hooks.emit('tool.after', { task, name, status: traceStatus });
         }
-        onResult?.(result);
         return result;
       },
     };

@@ -257,7 +257,7 @@ The task page shows each rerun with its reason, the withdrawn message, the summa
 The context of every chat task, including scheduled agent tasks, contains these parts. The gateway marks each block as trusted framework text, owner or member content, or untrusted data.
 
 - Framework guidelines: how to apply rules and skills, how to save memory, and when to answer with `NO_REPLY`.
-- Authorization guidance. The gateway identifies the owner by matching the native sender ID to the platform's configured or paired owner, and treats the sender's effective operator grants as owner authorization within their scope. The agent calls the appropriate tool and leaves pending-approval feedback to the gateway. If it mentions a pending action, it says only that the action needs a quick confirmation.
+- Authorization guidance. The gateway identifies the owner by matching the native sender ID to the platform's configured or paired owner, and treats the sender's effective operator grants as owner authorization within their scope. The agent calls the appropriate tool. When a tool returns a pending result, the agent does not retry the action or do it another way, finishes the rest of the request, and says briefly in its reply that this part is waiting for confirmation, without naming the owner or any approver.
 - Reply language for the workspace `locale` (see [Messages and media](messages-and-media.md#reply-language)).
 - Platform guidance: the bot's display name and handle, the platform plugin's own guidance (for example Telegram table rendering and mention links, or Teams mention syntax), and a note when the chat sends every message to the agent.
 - Workspace and platform rule files, the skill lists, and chat rules.

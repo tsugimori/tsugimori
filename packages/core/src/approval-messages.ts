@@ -12,6 +12,7 @@ import type {
 import type { ApprovalRecord, Store } from '@tsugimori/storage';
 
 import { approvalCallbackId } from '@tsugimori/auth';
+import { setupCode as c } from '@tsugimori/plugin-sdk';
 import {
   recurringScheduleTime,
   scheduleCadence,
@@ -26,6 +27,9 @@ import { sandboxReview } from './executions.ts';
 import { conversationId } from './outbound.ts';
 import { packageList, requestedPackages } from './sandbox-packages.ts';
 import { systemMessages } from './system-messages.ts';
+
+// Paths listed in an applied-content outcome before the rest is counted.
+const appliedPathLimit = 5;
 
 const catalogs = {
   en: {
@@ -63,6 +67,12 @@ const catalogs = {
       expired:
         "No confirmation came, so I've cancelled it — just ask again if you still need it.",
       completed: 'The action is complete.',
+      applied: (paths: readonly string[]) =>
+        `Applied: ${paths.slice(0, appliedPathLimit).map(c).join(', ')}${
+          paths.length > appliedPathLimit
+            ? ` and ${paths.length - appliedPathLimit} more`
+            : ''
+        }.`,
       continuing: 'The request is moving ahead.',
       failed: 'The action could not be completed.',
       interrupted:
@@ -87,7 +97,7 @@ const catalogs = {
     },
     expired: 'Expired',
     pendingReply:
-      "Got it — this needs a quick confirmation first. I've sent it on and it'll take effect once confirmed; I'll let you know.",
+      'This needs a confirmation first; it takes effect once confirmed.',
     pending: 'The requested action will go ahead once confirmed.',
     rulesPending: 'The chat rules or skills will be updated once confirmed.',
     workspaceWritePending: 'The file will be saved once confirmed.',
@@ -189,6 +199,12 @@ const catalogs = {
       denied: '這次先不處理喔，有需要的話可以調整一下再跟我說～',
       expired: '這個一直沒等到確認，先幫你取消了，需要的話再跟我說一次就好',
       completed: '已完成這項操作。',
+      applied: (paths: readonly string[]) =>
+        `已套用：${paths.slice(0, appliedPathLimit).map(c).join('、')}${
+          paths.length > appliedPathLimit
+            ? `，另有 ${paths.length - appliedPathLimit} 個`
+            : ''
+        }。`,
       continuing: '會接著處理這項請求。',
       failed: '未能完成這項操作。',
       interrupted: '這次沒能完成這項操作，請再提出一次。',
@@ -205,8 +221,7 @@ const catalogs = {
       scheduleFailed: (ref: string) => `未能儲存排程 #${ref}。`,
     },
     expired: '已逾時',
-    pendingReply:
-      '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
+    pendingReply: '這個要先確認，確認後就會生效。',
     pending: '確認後會處理這項請求。',
     rulesPending: '確認後會更新聊天室規則或技能。',
     workspaceWritePending: '確認後會儲存檔案。',

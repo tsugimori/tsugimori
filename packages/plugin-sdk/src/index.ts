@@ -251,7 +251,7 @@ export type StatusReaction =
 export const pendingApprovalResult = {
   pending: true,
   instruction:
-    'The framework already tells the requester. Do not add your own approval message or name the owner or any approver. If you say anything about the pending action, say only that it needs a quick confirmation.',
+    'This action is waiting for confirmation and is applied automatically once confirmed. Do not retry it, do it another way or wait for it. Finish the rest of the request now. In your reply, say briefly that this part is waiting for confirmation, without naming the owner or any approver.',
 } as const;
 
 export interface ChatMigration {
@@ -1195,11 +1195,17 @@ export interface AgentIO {
   /** Report native tool effects observed before their events can be yielded. */
   reportToolActivity?(tool: { name: string } & ToolMetadata): void;
   reportToolDenial?(callId: string): void;
+  /**
+   * Ask for approval of a native tool call. `true` allows it and `false`
+   * denies it. An object means the approval is still pending: the call is not
+   * allowed for now, the run continues, and `reason` is the text to give the
+   * model where the backend takes one.
+   */
   requestApproval(
     request: ApprovalRequest,
     callId?: string,
     onPending?: (approvalId: string) => void,
-  ): Promise<boolean>;
+  ): Promise<boolean | { pending: true; reason: string }>;
   /** Lifetime of an ephemeral session that can be reused within the task. */
   sessionSignal?: AbortSignal;
   supplements: AsyncIterable<InboundMessage>;

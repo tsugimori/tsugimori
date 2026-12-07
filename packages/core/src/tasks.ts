@@ -290,7 +290,6 @@ type Work = {
   deliveredSourceRevision?: number;
   dequeue: ReturnType<Tracer['begin']>;
   done: Promise<void>;
-  endForApproval: AbortController;
   execution?: Promise<void>;
   // The model called send.progress, so commentary stops replacing it.
   explicitProgress?: boolean;
@@ -307,6 +306,8 @@ type Work = {
   outboundInFlight: number;
   /** Tasks already running in the chat when this task's mention arrived. */
   overlapping?: readonly Work[];
+  /** Pending approvals of this task whose card went to another chat. */
+  pendingElsewhere: Set<string>;
   progress: { stage: TaskStage; startedAt: number };
   progressMessage?: TaskProgress;
   queued?: QueuedSend[];
@@ -392,6 +393,9 @@ const sourceRerunLimit = 2;
 const maxQueuedText = 4_000;
 const intermediateSendTimeoutMs = 10_000;
 const agentAttemptLimit = 3;
+// Told to the model when a native tool's approval is still pending.
+const pendingNativeApproval =
+  'This action is waiting for confirmation and did not run. Do not retry it or do it another way. Finish the rest of the request now. In your reply, say briefly that this part is waiting for confirmation, without naming the owner or any approver.';
 const defaultParallelLimit = 3;
 const transientRetryDelays = [3_000, 10_000];
 const transientFailures = new Set([
@@ -975,7 +979,7 @@ export class Tasks {
       agentAttempts: 0,
       attemptStart: { at: createdAt, replies: 0, sideEffects: false },
       cancel: new AbortController(),
-      endForApproval: new AbortController(),
+      pendingElsewhere: new Set(),
       messageIds: new Set([messageId]),
       outboundInFlight: 0,
       reruns: [],
@@ -2106,7 +2110,6 @@ export class Tasks {
         );
         work.rerun = undefined;
         work.abort = new AbortController();
-        work.endForApproval = new AbortController();
         work.rerunRequested = false;
         work.stopExec = undefined;
         work.quotedAttachments.clear();
@@ -2343,11 +2346,23 @@ export class Tasks {
       ]
         .filter(Boolean)
         .join('\n\n');
-      const text = [...queuedText.map(({ text }) => text), finalText]
+      const hasPendingImages = work.queued?.some((part) => 'images' in part);
+      const answer = [...queuedText.map(({ text }) => text), finalText]
         .filter(Boolean)
         .join('\n\n');
+      // A turn that says nothing still tells the requester about a card they cannot see.
+      const text =
+        answer ||
+        (!queued.length &&
+        !hasPendingImages &&
+        !work.intermediateDelivered &&
+        !input.scheduled &&
+        [...work.pendingElsewhere].some(
+          (approvalId) => store.getApproval(approvalId)?.status === 'pending',
+        )
+          ? approvalMessages(runtime.config.locale).pendingReply
+          : '');
       if (silent) outcome.silentReason = reason;
-      const hasPendingImages = work.queued?.some((part) => 'images' in part);
       if (text || queued.length || hasPendingImages) {
         const scheduled = input.scheduled;
         const output = scheduled
@@ -3462,7 +3477,6 @@ export class Tasks {
           !work.outboundInFlight &&
           !work.intermediateDelivered &&
           !work.queued?.length &&
-          !work.endForApproval.signal.aborted &&
           error instanceof AgentFailure
         ) {
           if (fresh && !work.freshAgentRetry) delayMs = 0;
@@ -3542,7 +3556,6 @@ export class Tasks {
     const btw = sessionCommand?.mode === 'btw';
     const { signal } = abort;
     await untilAborted(signal, this.#deps.pluginsReady);
-    const approvalPending = work.endForApproval.signal;
     const { model } = settings;
     const visibleReply = (message: TaskInput['message']) =>
       message.replyTo &&
@@ -4209,11 +4222,6 @@ export class Tasks {
       await hooks.emit('agent.before', { task, agentId: agent.id, model });
       const pass = new AbortController();
       const passSignal = AbortSignal.any([signal, pass.signal]);
-      const toolSignal = AbortSignal.any([passSignal, approvalPending]);
-      const stopForApproval = () => {
-        // Let the tool result settle before interrupting the connector.
-        setImmediate(() => pass.abort());
-      };
       const onSideEffect = ({ readOnly }: Pick<ToolDefinition, 'readOnly'>) => {
         if (readOnly) return;
         attempt.blocked = true;
@@ -4229,7 +4237,7 @@ export class Tasks {
         const approval = this.#requestApproval(
           work,
           request,
-          caller ? AbortSignal.any([toolSignal, caller]) : toolSignal,
+          caller ? AbortSignal.any([passSignal, caller]) : passSignal,
           { agent, workdir: assembled.workdir },
           continuation,
           (approvalId) => {
@@ -4253,27 +4261,17 @@ export class Tasks {
           redactBrowserText: this.#registeredRedactor(work),
           recorder,
           onInvoke: onSideEffect,
-          onResult(result) {
-            if (
-              approvalPending.aborted &&
-              result &&
-              typeof result === 'object' &&
-              'pending' in result &&
-              result.pending === true
-            )
-              stopForApproval();
-          },
           task: {
             ...task,
             getService: serviceLookup(this.#deps.services(web.fetch), {
               checkAuthority: () => this.#checkTaskAuthority(work),
               ...task,
-              signal: toolSignal,
+              signal: passSignal,
             }),
             requestApproval: async (request, caller) =>
               (await requestApproval(request, undefined, undefined, caller)) ===
               true,
-            signal: toolSignal,
+            signal: passSignal,
           },
           checkAuthority: () => this.#checkTaskAuthority(work),
           requestApproval,
@@ -4314,7 +4312,6 @@ export class Tasks {
             ...this.#deps,
             task,
             recorder,
-            approvalPending,
             newMessages,
             incognito: incognitoId !== undefined,
             instructions,
@@ -4375,10 +4372,9 @@ export class Tasks {
                 undefined,
                 onPending,
               );
-              if (typeof result === 'object' && 'pending' in result) {
-                // The connector's approval call can be interrupted before it returns.
-                stopForApproval();
-              }
+              // A pending native approval is not allowed for now; the pass continues.
+              if (typeof result === 'object' && 'pending' in result)
+                return { pending: true, reason: pendingNativeApproval };
               return result === true;
             },
             reportFileRead: (path) =>
@@ -4420,10 +4416,6 @@ export class Tasks {
       }
       this.#restartIfEdited(work);
       signal.throwIfAborted();
-      if (approvalPending.aborted) {
-        sessionId = undefined;
-        break;
-      }
       // Source edits can only reach a running pass through its tool-time gate.
       // A completed pass with a stale question is handled as a task rerun.
       if (!work.outboundCommitted) supplements.discardSource();
@@ -4841,7 +4833,6 @@ export class Tasks {
         summary = messages.fileChangePending;
       else if (action === 'codex.permissions')
         summary = messages.permissionsPending;
-      work.endForApproval.abort();
       return {
         ...pendingApprovalResult,
         summary,
@@ -4885,10 +4876,7 @@ export class Tasks {
     }
     if ('approvedBy' in approval) return approval;
     const result = await approval.decision;
-    if (result === 'pending') {
-      work.endForApproval.abort();
-      return { pending: true };
-    }
+    if (result === 'pending') return { pending: true };
     if (result === 'expired') {
       detail?.deny();
       throw new Error(
@@ -4925,8 +4913,7 @@ export class Tasks {
     | { decision: Promise<ApprovalAnswer | undefined> }
     | undefined
   > {
-    const { auth, store, trace, outbound, runtime, workspace, log } =
-      this.#deps;
+    const { auth, store, trace, outbound, runtime, workspace } = this.#deps;
     const { adapter, chat, input, id } = work;
     return trace.span('approval.request', { ...chat, taskId: id }, async () => {
       signal.throwIfAborted();
@@ -5019,7 +5006,6 @@ export class Tasks {
       let linked = false;
       try {
         const { locale } = runtime.config;
-        const { pendingReply } = approvalMessages(locale);
         const review = sandboxReview(approval);
         const buttons = approvalButtons(approval, locale);
         const useButtons =
@@ -5128,40 +5114,12 @@ export class Tasks {
           ...approvalChat,
           chatId: deliveredChatId ?? approvalChat.chatId,
         });
+        // The requester cannot see a card that went to another chat.
         if (
-          !input.scheduled &&
-          (destination.adapterId !== chat.adapterId ||
-            destination.chatId !== store.resolveChat(chat).chatId) &&
-          store.getApproval(approval.id)?.status === 'pending'
-        ) {
-          await outbound
-            .send(
-              adapter,
-              {
-                ...reply(input.message, pendingReply),
-                parseTextMentions: false,
-              },
-              {
-                ...recording,
-                onDelivery: (ids, error) => {
-                  this.#recordDelivery(work, ids, error);
-                  work.intermediateDelivered ||= ids.length > 0;
-                },
-              },
-            )
-            .catch((error: unknown) => {
-              if (!signal.aborted)
-                log({
-                  level: 'warn',
-                  event: 'approval.pending_reply_failed',
-                  taskId: id,
-                  error: describeError(
-                    error,
-                    this.#deps.toolDetails.redactor(),
-                  ),
-                });
-            });
-        }
+          destination.adapterId !== chat.adapterId ||
+          destination.chatId !== store.resolveChat(chat).chatId
+        )
+          work.pendingElsewhere.add(approval.id);
         if (deferred) answer.resolve('pending');
         return { decision: answer.promise.finally(cleanup) };
       } catch (error) {

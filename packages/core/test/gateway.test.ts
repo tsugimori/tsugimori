@@ -23,6 +23,7 @@ import { Auth } from '@tsugimori/auth';
 import {
   AgentFailure,
   isStableInstruction,
+  pendingApprovalResult,
   renderContextLine,
   renderMarkdown,
   SendFailure,
@@ -5801,7 +5802,7 @@ for (const [outboundPush, stickerReply] of [
       const run = f.trace.recent.find(
         ({ name, attrs }) => name === 'agent.run' && attrs.taskId === task.id,
       );
-      assert.equal(run?.attrs.outcome, 'pending-approval');
+      assert.equal(run?.attrs.outcome, 'ok');
       assert.equal(run?.attrs.toolCalls, stickerReply ? 2 : 1);
       assert.equal(run?.attrs.toolErrors, 1);
       assert.equal(
@@ -5879,16 +5880,12 @@ test(
       const prompt = f.platform.sent[before];
       assert.ok(prompt?.approval);
       assert.equal(prompt.chatId, 'owner');
-      await until(t, () => f.platform.sent.length === before + 2);
+      wait.abort();
+      await f.gateway.idle();
       const notice = f.platform.sent[before + 1];
       assert.equal(notice?.chatId, chat.chatId);
       assert.equal(notice?.replyTo, request);
-      assert.equal(
-        notice?.text,
-        '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
-      );
-      wait.abort();
-      await f.gateway.idle();
+      assert.equal(notice?.text, '這個要先確認，確認後就會生效。');
       const summary = summaries.at(-1);
       assert.match(summary ?? '', /^確認後會排入：.*schedule /);
       assert.doesNotMatch(summary ?? '', /主人|同意|核准/);
@@ -7697,6 +7694,8 @@ for (const ending of ['shutdown', 'reload'] as const) {
   );
 }
 
+const pendingInstruction = pendingApprovalResult.instruction;
+
 const mockGitCheck = {
   async runCommand(command: readonly string[]) {
     assert.deepEqual(command, ['git', '--version']);
@@ -8822,7 +8821,7 @@ test('declining a schedule in the owner DM sends the outcome to the requesting t
     }),
   );
   await until(t, () =>
-    f.platform.sent.some(({ replyTo }) => replyTo === 'request'),
+    f.store.listApprovals().some(({ promptMessageId }) => promptMessageId),
   );
   const [approval] = f.store.listApprovals();
   assert.equal(approval?.resource.type, 'schedule');
@@ -8842,11 +8841,6 @@ test('declining a schedule in the owner DM sends the outcome to the requesting t
   assert.deepEqual(
     replies.map(({ chatId, text, threadId }) => ({ chatId, text, threadId })),
     [
-      {
-        chatId: chat.chatId,
-        text: '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
-        threadId: topic.threadId,
-      },
       {
         chatId: chat.chatId,
         text: `排程 #${ref} 這次先不排入喔，有需要的話可以調整一下再跟我說～`,
@@ -8961,7 +8955,7 @@ test(
 
 for (const mode of ['reaction', 'fallback', 'answer'] as const) {
   test(
-    `a generic approval timeout ends the turn with ${mode} feedback`,
+    `a generic approval timeout returns pending and the turn continues with ${mode} feedback`,
     { timeout: 5_000 },
     async (t) => {
       const wait = new AbortController();
@@ -8970,27 +8964,19 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
         ms === 120_000 ? wait.signal : timeout(ms),
       );
       let toolResult: unknown;
-      let turnSignal: AbortSignal | undefined;
+      let aborted: boolean | undefined;
       const f = await fixture(
         t,
         async function* (request) {
           const tool = request.tools.find(({ name }) => name === 'scoped_tool');
           assert.ok(tool);
-          turnSignal = request.signal;
           if (mode === 'answer')
             yield { type: 'text.final', text: 'The independent answer is 42.' };
           toolResult = await tool.run({ id: 'test' });
-          if (mode === 'answer')
-            await new Promise<void>((resolve) => {
-              if (request.signal.aborted) resolve();
-              else
-                request.signal.addEventListener('abort', () => resolve(), {
-                  once: true,
-                });
-            });
+          aborted = request.signal.aborted;
           yield {
             type: 'text.final',
-            text: 'The framework already handled this request.',
+            text: 'That part is waiting for confirmation.',
           };
         },
         true,
@@ -9033,16 +9019,15 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
         ]);
       wait.abort();
       await f.gateway.idle();
-      assert.ok(turnSignal?.aborted);
+      assert.equal(aborted, false);
       assert.deepEqual(toolResult, {
         pending: true,
         summary: 'The requested action will go ahead once confirmed.',
-        instruction:
-          'The framework already tells the requester. Do not add your own approval message or name the owner or any approver. If you say anything about the pending action, say only that it needs a quick confirmation.',
+        instruction: pendingInstruction,
       });
       assert.deepEqual(
         f.platform.sent.slice(1).map(({ text }) => text),
-        mode === 'answer' ? ['The independent answer is 42.'] : [],
+        ['That part is waiting for confirmation.'],
       );
       assert.equal(f.store.getApproval(approval.id)?.status, 'pending');
       if (mode === 'reaction') {
@@ -10353,7 +10338,7 @@ test(
 );
 
 test(
-  'tells the source chat when the schedule card goes to the owner DM and preserves mention ranges',
+  'keeps the agent’s own reply when the schedule card goes to the owner DM and preserves mention ranges',
   { timeout: 6000 },
   async (t) => {
     const wait = new AbortController();
@@ -10494,18 +10479,18 @@ test(
     const [approval] = f.store.listApprovals();
     assert.equal(approval?.expiresAt, at);
     assert.ok(Object.is(result, undefined));
-    await until(t, () => f.platform.sent.length === 2);
-    const notice = f.platform.sent[1];
-    assert.equal(notice?.chatId, chat.chatId);
-    assert.equal(notice?.replyTo, 'schedule');
-    assert.equal(
-      notice?.text,
-      '收到～這個要先確認一下，我已經送出去了，確認好就會生效，有結果再跟你說 🙏',
-    );
-    const sentBeforeTimeout = f.platform.sent.length;
+    // Nothing is said in the source chat while the turn still runs.
+    assert.equal(f.platform.sent.length, 1);
     advance = 120_000;
     wait.abort();
     await f.gateway.idle();
+    // The agent's own reply stands; the gateway adds no pending notice.
+    const notice = f.platform.sent[1];
+    assert.equal(notice?.chatId, chat.chatId);
+    assert.equal(notice?.replyTo, 'schedule');
+    assert.equal(notice?.text, '會再告知處理結果。');
+    const sentBeforeTimeout = f.platform.sent.length;
+    assert.equal(sentBeforeTimeout, 2);
     const pending = result as {
       instruction: string;
       ok: boolean;
@@ -10518,7 +10503,7 @@ test(
     assert.equal(pending.status, 'pending_approval');
     assert.match(
       pending.instruction,
-      /framework already tells the requester.*say only that it needs a quick confirmation/,
+      /applied automatically once confirmed.*Finish the rest of the request now.*without naming the owner or any approver/,
     );
     assert.match(pending.ref, /^[a-f0-9]{6}$/);
     assert.match(pending.summary, /^確認後會排入：/);
@@ -16816,6 +16801,79 @@ test('rules writes use the sender grant in the current chat and record the reque
     );
 });
 
+test('a pending workspace.edit lets the turn finish the rest and keeps the session', async (t) => {
+  const requests: AgentRequest[] = [];
+  const results: unknown[] = [];
+  const f = await fixture(t, async function* (request) {
+    requests.push(request);
+    yield { type: 'sessionId', sessionId: 'pending-edit-' + requests.length };
+    const prompt = request.context.at(-1)?.content;
+    if (prompt !== 'Edit and write' && prompt !== 'Edit silently') return;
+    if (prompt === 'Edit and write')
+      yield { type: 'text.delta', text: 'Now the workspace edit…' };
+    const edit = await request.tools
+      .find(({ name }) => name === 'workspace.edit')!
+      .run({
+        summary: prompt,
+        changes: [{ path: 'SOUL.md', text: prompt + '\n' }],
+      });
+    results.push(edit);
+    if (prompt === 'Edit silently') return;
+    results.push(
+      await request.tools
+        .find(({ name }) => name === 'send.message')!
+        .run({ text: 'Second part' }),
+    );
+    yield {
+      type: 'text.final',
+      text: 'The message is sent; the guideline change is waiting for confirmation.',
+    };
+  });
+  await f.platform.emit(inbound('owner-dm', 'Hello', { chatId: 'owner' }));
+  await f.gateway.idle();
+  const group = { chatKind: 'group' as const, mentionsBot: true };
+  await f.platform.emit(inbound('allow', '/allowlist add', group));
+  const before = requests.length;
+
+  await f.platform.emit(inbound('edit', 'Edit and write', group));
+  await f.gateway.idle();
+  // The later tool ran in the same pass, after the pending result.
+  assert.equal(requests.length, before + 1);
+  assert.deepEqual(results[0], {
+    ...pendingApprovalResult,
+    summary: 'The workspace guidelines will be updated once confirmed.',
+  });
+  assert.equal(results.length, 2);
+  const card = f.platform.sent.find(({ approval }) => approval);
+  assert.equal(card?.chatId, 'owner');
+  // The later tool's message and the agent's own reply arrive; the gateway adds no pending notice.
+  assert.deepEqual(
+    f.platform.sent
+      .filter(({ replyTo }) => replyTo === 'edit')
+      .map(({ text }) => text),
+    [
+      'Second part',
+      'The message is sent; the guideline change is waiting for confirmation.',
+    ],
+  );
+  assert.equal(f.store.listApprovals()[0]?.status, 'pending');
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'pending-edit-2');
+
+  await f.platform.emit(inbound('next', 'What did you do?', group));
+  await f.gateway.idle();
+  assert.equal(requests.at(-1)?.resumeSessionId, 'pending-edit-2');
+
+  // A turn that ends without text after a card sent elsewhere gets the short notice.
+  await f.platform.emit(inbound('silent', 'Edit silently', group));
+  await f.gateway.idle();
+  assert.deepEqual(
+    f.platform.sent
+      .filter(({ replyTo }) => replyTo === 'silent')
+      .map(({ text }) => text),
+    ['This needs a confirmation first; it takes effect once confirmed.'],
+  );
+});
+
 test('workspace.edit reviews one batch, records only its paths, and refreshes stable instructions', async (t) => {
   const requests: AgentRequest[] = [];
   const results: unknown[] = [];
@@ -16926,7 +16984,11 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
     /Use headings/,
   );
   await assert.rejects(readFile(join(root, 'WORDING.md')), { code: 'ENOENT' });
-  assert.equal(f.platform.sent.at(-1)?.text, 'The action is complete.');
+  assert.equal(
+    f.platform.sent.at(-1)?.text,
+    'Applied\\: `AGENTS.md`\\, `SOUL.md`\\, `WORDING.md`\\, `skills/formatting/SKILL.md`\\, `references/team/guide`\\.',
+  );
+  assert.equal(f.platform.sent.at(-1)?.format, 'markdown');
   assert.equal(
     git('show', '-s', '--format=%s%n%an%n%ae'),
     'docs(workspace): Refresh workspace guidelines\nowner\nnative+owner@tsugimori.invalid',
@@ -17211,7 +17273,10 @@ test('workspace.edit applies only fresh approvals, including after restart, with
       await readFile(join(root, 'references/nested/guide'), 'utf8'),
       'New reference\n',
     );
-    assert.equal(platform.sent.at(-1)?.text, 'The action is complete.');
+    assert.equal(
+      platform.sent.at(-1)?.text,
+      'Applied\\: `SOUL.md`\\, `references/nested/guide`\\.',
+    );
     await assert.rejects(realpath(join(root, '.git')), { code: 'ENOENT' });
   } finally {
     await gateway.stop();
@@ -17383,8 +17448,7 @@ test('rules approval buttons require both items and revocation cancels the reque
     {
       pending: true,
       summary: rulesSummary,
-      instruction:
-        'The framework already tells the requester. Do not add your own approval message or name the owner or any approver. If you say anything about the pending action, say only that it needs a quick confirmation.',
+      instruction: pendingInstruction,
     },
   ]);
   assert.equal(f.platform.sent.at(-1)?.messageId, cards()[0]?.messageId);

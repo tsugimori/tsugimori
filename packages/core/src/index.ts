@@ -4564,7 +4564,7 @@ export class Gateway {
           ? m.failed
           : 'stale' in outcome
             ? m.workspaceEditStale(outcome.stale)
-            : m.completed,
+            : m.applied('paths' in outcome ? outcome.paths : [outcome.path]),
         message,
       );
       return;
@@ -4642,17 +4642,19 @@ export class Gateway {
     try {
       await this.#outbound.send(
         adapter,
-        responseTo
-          ? reply(responseTo, text)
-          : {
-              chatId: address.chatId,
-              threadId: address.threadId,
-              replyTo:
-                message && !message.deleted && !source.sourceChatId
-                  ? source.sourceMessageId
-                  : undefined,
-              text,
-            },
+        {
+          ...(responseTo
+            ? reply(responseTo, '')
+            : {
+                chatId: address.chatId,
+                threadId: address.threadId,
+                replyTo:
+                  message && !message.deleted && !source.sourceChatId
+                    ? source.sourceMessageId
+                    : undefined,
+              }),
+          ...chatSetupText(text),
+        },
         {
           incognitoThreadId: messageIncognitoThreadId(message),
           threadReplyTo: source.sourceMessageId,

@@ -239,7 +239,7 @@ const messages = {
     stopUsage: `Usage: ${c('/stop')}`,
     jobs: {
       started:
-        'The job runs in the background. You will be woken in this chat when it finishes, so end your turn now instead of waiting.',
+        'The job runs in the background, and this chat is woken when the job asks a question or finishes. Do not wait for it. Finish the rest of this request and reply now.',
       chatLimit: (limit: number) =>
         `This chat already has ${limit} running background jobs. Wait for one to finish or cancel one first.`,
       totalLimit: (limit: number) =>
@@ -947,7 +947,7 @@ const messages = {
     stopUsage: `用法：${c('/stop')}`,
     jobs: {
       started:
-        '工作已在背景執行。完成時會在這個聊天室喚醒你，請現在結束這一輪，不要等待。',
+        '工作已在背景執行，提問或完成時會在這個聊天室喚醒你。不要等它，請現在把這次請求的其他部分做完並回覆。',
       chatLimit: (limit: number) =>
         `這個聊天室已有 ${limit} 個執行中的背景工作。請等其中一個完成，或先取消一個。`,
       totalLimit: (limit: number) =>

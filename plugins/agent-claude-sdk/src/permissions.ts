@@ -212,7 +212,7 @@ export function toolPermission(
     if (denyRead) return deny();
 
     const scope = stable({ workdir, target, resolved, blockedPath, input });
-    const interrupted = Promise.withResolvers<boolean>();
+    const interrupted = Promise.withResolvers<false>();
     const abort = () => interrupted.resolve(false);
     active.addEventListener('abort', abort, { once: true });
     try {
@@ -249,9 +249,9 @@ export function toolPermission(
         ),
         interrupted.promise,
       ]);
-      return allowed && !active.aborted
-        ? { behavior: 'allow', updatedInput: input }
-        : deny();
+      if (active.aborted) return deny();
+      if (typeof allowed === 'object') return deny(allowed.reason);
+      return allowed ? { behavior: 'allow', updatedInput: input } : deny();
     } finally {
       active.removeEventListener('abort', abort);
     }

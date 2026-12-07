@@ -60,7 +60,7 @@ Commands run with a minimal environment and an isolated network. Persistent writ
 
 ### Background jobs
 
-`background: true` starts the command as a background job after the usual approval and returns its `jobId` at once, so the agent can end its turn. When the job finishes, the gateway wakes the agent in the same chat and thread as the user who started it, with the status, exit code, duration, and the last 16 KiB of output marked as data. The wake-up waits behind running tasks in the chat.
+`background: true` starts the command as a background job after the usual approval and returns its `jobId` at once, so the agent finishes the rest of the request and replies without waiting. When the job finishes, the gateway wakes the agent in the same chat and thread as the user who started it, with the status, exit code, duration, and the last 16 KiB of output marked as data. The wake-up waits behind running tasks in the chat.
 
 - On platforms that show progress messages, a running job has its own progress message with its label and elapsed time, updated at most once a minute and never showing output. [`tasks.progress.keep`](../../docs/configuration.md#tasks) decides whether it stays after the job ends.
 - Background runs default to a one-hour timeout and allow up to six hours.

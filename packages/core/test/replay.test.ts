@@ -335,7 +335,7 @@ function fakeAgent(turns: AgentRequest[]): PluginDefinition {
             await tool('guarded_tool')
               .run({ id: 'x' })
               .catch(() => {});
-          // A deferred card: the turn ends and the card stays pending.
+          // A deferred card: the turn goes on and the card stays pending.
           if (prompt === 'write rule')
             await tool('rules.write').run({
               path: 'rules/style.md',
@@ -502,7 +502,8 @@ test('a replay records a card left pending after its turn and moves on', async (
     ]),
   });
   const [written, next] = report.messages;
-  assert.equal(written!.tasks[0]!.status, 'completed');
+  assert.equal(written!.tasks[0]!.status, 'sent');
+  assert.equal(written!.replies.at(-1)!.text, 'Done');
   assert.deepEqual(
     written!.unansweredApprovals.map(({ action }) => action),
     ['rules.write'],

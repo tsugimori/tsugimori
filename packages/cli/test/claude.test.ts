@@ -329,7 +329,10 @@ test(
     const systemPrompt = normal?.systemPrompt;
     assert.ok(typeof systemPrompt === 'string');
     assert.match(systemPrompt, /Fixture persona/);
-    assert.match(systemPrompt, /say only that it needs a quick confirmation/);
+    assert.match(
+      systemPrompt,
+      /say briefly in your reply that this part is waiting for confirmation/,
+    );
     for (const turn of chatTurns) assert.equal(turn.systemPrompt, systemPrompt);
     assert.deepEqual(
       chatTurns.map(({ resume }) => resume),
@@ -345,7 +348,7 @@ test(
     );
     assert.doesNotMatch(
       resumed!.prompt,
-      /say only that it needs a quick confirmation/,
+      /say briefly in your reply that this part is waiting for confirmation/,
     );
 
     const lines = btw!.prompt.split('\n');

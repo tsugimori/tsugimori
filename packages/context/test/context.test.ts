@@ -116,9 +116,12 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   );
   assert.match(
     instructions,
-    /When a tool returns a pending result, the framework already tells the requester\. Leave that feedback to the framework\./,
+    /When a tool returns a pending result, the action waits for confirmation and is applied automatically once confirmed\./,
   );
-  assert.match(instructions, /say only that it needs a quick confirmation/);
+  assert.match(
+    instructions,
+    /say briefly in your reply that this part is waiting for confirmation, without naming the owner or any approver/,
+  );
   assert.match(
     instructions,
     /only if the tool actually returns one, and quote what it said\. Never guess/,

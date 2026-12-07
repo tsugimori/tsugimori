@@ -187,7 +187,7 @@ test('a background exec run outlives its task and /stop, then wakes the same cha
   assert.deepEqual(Object.keys(started).sort(), ['jobId', 'message', 'status']);
   assert.match(
     (started as unknown as { message: string }).message,
-    /woken in this chat when it finishes, so end your turn now/,
+    /this chat is woken when the job asks a question or finishes\. Do not wait for it\. Finish the rest of this request and reply now\./,
   );
   await until(t, () => f.runs.length === 1);
   const [run] = f.runs;
