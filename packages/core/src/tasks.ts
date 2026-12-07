@@ -128,7 +128,11 @@ import { systemMessages } from './system-messages.ts';
 import { classifierTimeoutMs, classifyMessage } from './task-classifier.ts';
 import { TaskProgress } from './task-progress.ts';
 import { silentReason, TaskRecorder } from './task-recorder.ts';
-import { chatTicketGuidance, ticketWorkGuidance } from './tickets.ts';
+import {
+  chatTicketGuidance,
+  devTicketGuidance,
+  ticketWorkGuidance,
+} from './tickets.ts';
 import { canTrigger } from './trigger.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
@@ -3227,16 +3231,23 @@ export class Tasks {
             },
           });
         // Like schedule-style, every non-incognito turn shares this stable guidance.
+        // The chat's /dev mode picks the ordinary chat guidance; switching it
+        // changes the instructions once, while every turn in one mode shares it.
         if (incognitoId === undefined) {
           const work = ticketOfWorkChat(chat) !== undefined;
+          const dev = !work && store.getChat(chat)?.devMode === true;
           guidance.push({
             kind: 'system',
-            name: work ? 'ticket-work' : 'tickets',
+            name: work ? 'ticket-work' : dev ? 'tickets-dev' : 'tickets',
             block: {
               scope: 'stable',
               source: 'system',
               trust: 'trusted',
-              content: work ? ticketWorkGuidance : chatTicketGuidance,
+              content: work
+                ? ticketWorkGuidance
+                : dev
+                  ? devTicketGuidance
+                  : chatTicketGuidance,
             },
           });
         }

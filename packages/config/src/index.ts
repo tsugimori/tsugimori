@@ -113,6 +113,8 @@ export interface Config {
   stickers?: { model?: string };
   storage: { kind: 'sqlite'; path: string };
   tasks?: TasksConfig;
+  /** `staleDays`: idle days after which `/tickets stale` lists an open ticket (default 7). */
+  tickets?: { staleDays?: number };
   timezone: string;
   update?: { checkMinutes: number };
   web?: {

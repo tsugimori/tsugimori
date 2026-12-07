@@ -32,7 +32,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Logger } from '../src/index.ts';
 
-import { commandScopes } from '../src/chat-commands.ts';
 import { Gateway, PluginRegistry } from '../src/index.ts';
 import { Tickets } from '../src/tickets.ts';
 import { parseMirrorId } from '../src/work-adapter.ts';
@@ -654,10 +653,6 @@ const bytes = (blocks: readonly ContextBlock[]) =>
  * trigger mode `always`.
  */
 export async function runReplay(options: ReplayOptions): Promise<ReplayReport> {
-  if (options.dev !== 'current' && !Object.hasOwn(commandScopes, 'dev'))
-    throw new Error(
-      `--dev ${options.dev} needs the /dev chat command, which this checkout does not have; only --dev current is supported here`,
-    );
   const plan = planReplay(options.messages, options.range);
   const platform = createPlatform('reply');
   platform.platform.id = platformId;

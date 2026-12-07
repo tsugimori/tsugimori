@@ -393,6 +393,7 @@ test('a replay runs the real pipeline and reports tickets, context and latency',
   });
   assert.equal(report.run.agent, 'test');
   assert.equal(report.run.model, 'second');
+  assert.equal(report.run.dev, 'current');
   assert.equal(progress.length, 4);
   assert.deepEqual(
     report.tickets.map(({ id, title }) => [id, title]),
@@ -421,9 +422,9 @@ test('a replay runs the real pipeline and reports tickets, context and latency',
   assert.ok(opened!.latency.firstReplyMs! >= 0);
   assert.ok(opened!.latency.finishedMs! >= opened!.latency.firstReplyMs!);
 
-  // The member's turn lists the chat's open tickets.
+  // In chat mode a member's turn lists only the member's own reports.
   assert.equal(member!.role, 'member');
-  assert.ok(member!.context.ticketBytes > 0);
+  assert.equal(member!.context.ticketBytes, 0);
   assert.equal(
     member!.context.withoutTicketsBytes,
     member!.context.inputBytes - member!.context.ticketBytes,
@@ -442,8 +443,8 @@ test('a replay runs the real pipeline and reports tickets, context and latency',
   assert.equal(threaded!.tasks[0]!.chat.adapterId, workAdapterId);
   assert.ok(threaded!.context.ticketBytes > 0);
 
-  // The owner's ordinary turn carries the open ticket list.
-  assert.ok(unrelated!.context.ticketBytes > 0);
+  // In chat mode the owner's ordinary turn carries no ticket list.
+  assert.equal(unrelated!.context.ticketBytes, 0);
   assert.equal(report.totals.messagesInTickets, 3);
   assert.equal(report.totals.ticketBytes.count, 4);
   assert.match(
@@ -470,20 +471,6 @@ test('a replay stops turns that wait for an approval nobody can give', async (t)
     ['test.use'],
   );
   assert.equal(next!.replies[0]!.text, 'Done');
-});
-
-test('a replay refuses a dev mode this checkout does not support', async (t) => {
-  const source = await sourceWorkspace(t);
-  await assert.rejects(
-    runReplay({
-      source,
-      owner: 'owner',
-      dev: 'on',
-      plugins: [fakeAgent([])],
-      messages: [],
-    }),
-    /--dev on needs the \/dev chat command/u,
-  );
 });
 
 test('the replay agent signs in with the source home, not a copy', () => {

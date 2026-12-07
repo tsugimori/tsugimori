@@ -17,20 +17,20 @@ Messages are fed one at a time: the next message is sent after every turn of the
 corepack pnpm replay --input thread.json --workspace /path/to/ws --owner <username> --root <id>
 ```
 
-| Option                   | Meaning                                                                                                                                                                                       |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--input <file>`         | The exported thread (required).                                                                                                                                                               |
-| `--workspace <dir>`      | The source workspace whose agent is used (required).                                                                                                                                          |
-| `--owner <username>`     | The owner's username in the export (required). Every other non-bot sender is a member.                                                                                                        |
-| `--root <id>`            | The thread root, such as the topic's first message. A reply to it counts as no reply.                                                                                                         |
-| `--from`, `--to <id>`    | First and last message to replay, inclusive. Both must be in the input.                                                                                                                       |
-| `--limit <n>`            | Feed at most `n` messages.                                                                                                                                                                    |
-| `--agent <id>`           | Agent of the source workspace. Defaults to its default agent.                                                                                                                                 |
-| `--model <model>`        | Model for that agent. Defaults to the agent's configured model.                                                                                                                               |
-| `--dev current\|on\|off` | Dev mode of the replay chat, applied with the `/dev` chat command before the first message. `current` (default) sends nothing; the other values fail when the checkout has no `/dev` command. |
-| `--out <file>`           | JSON report path, default `replay-report.json`. The Markdown summary is written next to it with the extension `.md`.                                                                          |
-| `--expected <file>`      | Labels to count misclassifications; see [Expected tickets](#expected-tickets).                                                                                                                |
-| `--ticket-map <file>`    | Explicit ticket key mapping for `--expected`.                                                                                                                                                 |
+| Option                   | Meaning                                                                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `--input <file>`         | The exported thread (required).                                                                                                |
+| `--workspace <dir>`      | The source workspace whose agent is used (required).                                                                           |
+| `--owner <username>`     | The owner's username in the export (required). Every other non-bot sender is a member.                                         |
+| `--root <id>`            | The thread root, such as the topic's first message. A reply to it counts as no reply.                                          |
+| `--from`, `--to <id>`    | First and last message to replay, inclusive. Both must be in the input.                                                        |
+| `--limit <n>`            | Feed at most `n` messages.                                                                                                     |
+| `--agent <id>`           | Agent of the source workspace. Defaults to its default agent.                                                                  |
+| `--model <model>`        | Model for that agent. Defaults to the agent's configured model.                                                                |
+| `--dev current\|on\|off` | Dev mode of the replay chat, applied with the `/dev` chat command before the first message. `current` (default) sends nothing. |
+| `--out <file>`           | JSON report path, default `replay-report.json`. The Markdown summary is written next to it with the extension `.md`.           |
+| `--expected <file>`      | Labels to count misclassifications; see [Expected tickets](#expected-tickets).                                                 |
+| `--ticket-map <file>`    | Explicit ticket key mapping for `--expected`.                                                                                  |
 
 Progress goes to standard error, one line per message. A failed run prints the full error with its cause chain and stack.
 

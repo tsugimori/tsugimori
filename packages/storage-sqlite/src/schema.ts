@@ -87,6 +87,7 @@ export const chats = sqliteTable(
     triggerMode: text('trigger_mode').$type<TriggerMode>(),
     parallelLimit: integer('parallel_limit'),
     memoryEnabled: integer('memory_enabled', { mode: 'boolean' }),
+    devMode: integer('dev_mode', { mode: 'boolean' }).notNull().default(false),
     memoryThroughSeq: integer('memory_through_seq'),
     memoryForgetThrough: text('memory_forget_through', { mode: 'json' }).$type<
       Record<string, number>
@@ -181,6 +182,10 @@ export const messages = sqliteTable(
     index('messages_chat_ticket')
       .on(table.adapterId, table.chatId, table.ticketId)
       .where(sql`${table.ticketId} is not null`),
+    // Every ticket copy of one platform message, for edits and deletions.
+    index('messages_ticket_mirror')
+      .on(table.messageId)
+      .where(sql`${table.adapterId} = '~work'`),
   ],
 );
 
@@ -720,6 +725,15 @@ export const tickets = sqliteTable(
     index('tickets_origin').on(table.originAdapterId, table.originChatId),
   ],
 );
+
+export const projects = sqliteTable('projects', {
+  name: text('name').primaryKey(),
+  remoteUrl: text('remote_url').notNull(),
+  defaultBranch: text('default_branch').notNull(),
+  /** The branch head the last reconciliation scanned. */
+  lastHead: text('last_head'),
+  createdAt: integer('created_at').notNull(),
+});
 
 export const ticketRelations = sqliteTable(
   'ticket_relations',

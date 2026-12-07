@@ -21,7 +21,11 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 
-import { chatTicketGuidance, ticketWorkGuidance } from './tickets.ts';
+import {
+  chatTicketGuidance,
+  devTicketGuidance,
+  ticketWorkGuidance,
+} from './tickets.ts';
 
 const exec = promisify(execFile);
 
@@ -155,6 +159,10 @@ export async function reconstructContext(
             text: scheduleReplyStyle,
           },
           tickets: { title: 'Ticket guidelines', text: chatTicketGuidance },
+          'tickets-dev': {
+            title: 'Ticket guidelines (dev mode)',
+            text: devTicketGuidance,
+          },
           'ticket-work': {
             title: 'Ticket work chat guidelines',
             text: ticketWorkGuidance,

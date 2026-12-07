@@ -31,6 +31,7 @@ import type {
   IndexedSticker,
   MessageRecord,
   NewMessage,
+  ProjectRecord,
   PromptRunRecord,
   PromptSessionRecord,
   RemovalRows,
@@ -122,6 +123,7 @@ import {
   owners,
   pairingCodes,
   previews,
+  projects,
   runtimeSettings,
   scheduleRuns,
   schedules,
@@ -1470,6 +1472,7 @@ export class SqliteStore implements Store {
     const triggerMode = current?.triggerMode ?? previous?.triggerMode ?? null;
     const memoryEnabled =
       current?.memoryEnabled ?? previous?.memoryEnabled ?? null;
+    const devMode = current?.devMode === true || previous?.devMode === true;
     const memoryThroughSeq = Math.min(
       current?.memoryThroughSeq ?? Infinity,
       previous?.memoryThroughSeq ?? Infinity,
@@ -1490,6 +1493,7 @@ export class SqliteStore implements Store {
       triggerMode,
       parallelLimit: current?.parallelLimit ?? previous?.parallelLimit ?? null,
       memoryEnabled,
+      devMode,
       memoryThroughSeq: Number.isFinite(memoryThroughSeq)
         ? memoryThroughSeq
         : null,
@@ -2829,29 +2833,37 @@ export class SqliteStore implements Store {
   }
 
   ticketEvents(query: Parameters<Store['ticketEvents']>[0]) {
-    return this.#db
-      .select()
-      .from(ticketEvents)
-      .where(
-        and(
-          query.ticketId === undefined
-            ? undefined
-            : eq(ticketEvents.ticketId, query.ticketId),
-          query.since === undefined
-            ? undefined
-            : gte(ticketEvents.at, query.since),
-          query.needsReview === undefined
-            ? undefined
-            : and(
-                eq(ticketEvents.needsReview, query.needsReview),
-                query.needsReview ? isNull(ticketEvents.reviewedAt) : undefined,
-              ),
-        ),
-      )
-      .orderBy(desc(ticketEvents.seq))
-      .limit(query.limit)
-      .all()
-      .reverse();
+    return (
+      this.#db
+        .select()
+        .from(ticketEvents)
+        .where(
+          and(
+            query.ticketId === undefined
+              ? undefined
+              : eq(ticketEvents.ticketId, query.ticketId),
+            query.kind === undefined
+              ? undefined
+              : eq(ticketEvents.kind, query.kind),
+            query.since === undefined
+              ? undefined
+              : gte(ticketEvents.at, query.since),
+            query.needsReview === undefined
+              ? undefined
+              : and(
+                  eq(ticketEvents.needsReview, query.needsReview),
+                  query.needsReview
+                    ? isNull(ticketEvents.reviewedAt)
+                    : undefined,
+                ),
+          ),
+        )
+        .orderBy(desc(ticketEvents.seq))
+        // A negative LIMIT has no upper bound in SQLite.
+        .limit(query.limit ?? -1)
+        .all()
+        .reverse()
+    );
   }
 
   reviewTicketEvents(ticketId: number, at: number) {
@@ -3784,6 +3796,81 @@ export class SqliteStore implements Store {
       .set({ memoryEnabled })
       .where(chatScope(chats, ref))
       .run();
+  }
+
+  setDevMode(ref: ChatRef, devMode: boolean) {
+    this.#db.update(chats).set({ devMode }).where(chatScope(chats, ref)).run();
+  }
+
+  listProjects() {
+    return this.#db.select().from(projects).orderBy(asc(projects.name)).all();
+  }
+
+  getProject(name: string) {
+    return this.#db
+      .select()
+      .from(projects)
+      .where(eq(projects.name, name))
+      .get();
+  }
+
+  addProject(project: ProjectRecord) {
+    return (
+      this.#db.insert(projects).values(project).onConflictDoNothing().run()
+        .changes > 0
+    );
+  }
+
+  removeProject(name: string) {
+    return (
+      this.#db.delete(projects).where(eq(projects.name, name)).run().changes > 0
+    );
+  }
+
+  setProjectHead(name: string, lastHead: string) {
+    this.#db
+      .update(projects)
+      .set({ lastHead })
+      .where(eq(projects.name, name))
+      .run();
+  }
+
+  unregisteredTicketProjects() {
+    const rows = this.#db
+      .select({ id: tickets.id, project: tickets.project })
+      .from(tickets)
+      .leftJoin(projects, eq(projects.name, tickets.project))
+      .where(and(isNotNull(tickets.project), isNull(projects.name)))
+      .orderBy(asc(tickets.id))
+      .all();
+    const byProject = new Map<string, number[]>();
+    for (const { id, project } of rows)
+      byProject.set(project!, [...(byProject.get(project!) ?? []), id]);
+    return [...byProject].map(([project, ids]) => ({ project, ids }));
+  }
+
+  ticketMirrors(mirrorId: string) {
+    return this.#db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.adapterId, workAdapterId),
+          eq(messages.messageId, mirrorId),
+        ),
+      )
+      .orderBy(asc(messages.seq))
+      .all()
+      .map((row) => readMessage(row));
+  }
+
+  runningTicketJobs() {
+    return this.#db
+      .select()
+      .from(jobs)
+      .where(and(isNotNull(jobs.ticketId), eq(jobs.status, 'running')))
+      .orderBy(asc(jobs.startedAt), asc(jobs.id))
+      .all();
   }
 
   setParallelLimit(ref: ChatRef, parallelLimit: number | null) {

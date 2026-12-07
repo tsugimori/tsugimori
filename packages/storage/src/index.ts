@@ -29,6 +29,8 @@ export { adapterIdRewriter, agentIdRewriter } from './adapter-rename.ts';
 export interface ChatRecord extends ChatRef {
   agentId: string | null;
   allowlisted: boolean;
+  /** `/dev on`: turns list open tickets and file messages into them. */
+  devMode?: boolean;
   incognitoId: number | null;
   kind: 'dm' | 'group' | 'supergroup';
   memoryEnabled?: boolean | null;
@@ -166,7 +168,18 @@ export type TicketEventKind =
   | 'relation'
   | 'job_started'
   | 'job_finished'
-  | 'jobs_voided';
+  | 'jobs_voided'
+  | 'delivery';
+
+/** A project whose repository holds ticket work, referenced by `TicketRecord.project`. */
+export interface ProjectRecord {
+  createdAt: number;
+  defaultBranch: string;
+  /** The branch head the last reconciliation scanned. */
+  lastHead: string | null;
+  name: string;
+  remoteUrl: string;
+}
 
 export interface TicketEvent {
   at: number;
@@ -658,6 +671,8 @@ export interface StickerSetStatus {
 }
 
 export interface Store {
+  /** Returns false when the name is taken. */
+  addProject(project: ProjectRecord): boolean;
   addTicketArtifact(
     artifact: Omit<TicketArtifact, 'version'>,
   ): TicketArtifact | undefined;
@@ -766,12 +781,12 @@ export interface Store {
     nextDueAt: number | null,
     failureReason?: string,
   ): boolean;
+
   claimSetupRun(
     run: SetupRun,
     now: number,
     sameActor?: boolean,
   ): SetupRun | undefined;
-
   clearAgentSessions(agentId: string): void;
   clearSession(ref: ChatRef, incognitoId?: number | null): void;
   clearUnavailableCommandScopes(ref: CommandScopeChat): void;
@@ -913,6 +928,7 @@ export interface Store {
     includeRaw?: boolean,
   ): MessageRecord | undefined;
   getOwner(adapterId: string): string | undefined;
+  getProject(name: string): ProjectRecord | undefined;
   getSchedule(id: string): ScheduleRecord | undefined;
   /** Look up the active session, optionally restricted to its original model. */
   getSession(
@@ -985,6 +1001,8 @@ export interface Store {
   listOperatorSchedules(ref?: ChatRef): ScheduleRecord[];
   listPendingApprovals(ref: ChatRef): ApprovalRecord[];
   listPreviews(adapterId?: string): StoredPreview[];
+  /** Registered projects by name. */
+  listProjects(): ProjectRecord[];
   listPromptHistory(runsPerChat: number): {
     runs: PromptRunRecord[];
     sessions: PromptSessionRecord[];
@@ -1080,6 +1098,7 @@ export interface Store {
     user: Omit<UserRecord, 'username'> & Partial<Pick<UserRecord, 'username'>>,
   ): void;
   releaseRemoval(id: string, lease: string): void;
+  removeProject(name: string): boolean;
   /**
    * Rewrite platform instance IDs in every table in one transaction. Message
    * text, raw payloads, summaries, and task records keep their original
@@ -1111,6 +1130,8 @@ export interface Store {
    * summary that covers `seq`, so the next turn loads them from history.
    */
   rewindChat(ref: ChatRef, seq: number): void;
+  /** Running background jobs started from tickets. */
+  runningTicketJobs(): JobRecord[];
   saveContextBlob(sha256: string, content: string): void;
   saveCursor(adapterId: string, stream: string, cursor: AdapterCursor): void;
   savePairingCode(adapterId: string, digest: string, expiresAt: number): void;
@@ -1150,12 +1171,14 @@ export interface Store {
     route: ChatRoute,
     invalidateSession?: boolean,
   ): void;
+  setDevMode(ref: ChatRef, enabled: boolean): void;
   setMemoryCursor(ref: ChatRef, throughSeq: number): void;
   setMemoryEnabled(ref: ChatRef, enabled: boolean): void;
   setMemoryForget(ref: ChatRef, key: string, throughSeq: number): void;
   setMessageDeleted(seq: number, deleted: boolean): void;
   setMessageTicket(seq: number, ticketId: number | null): void;
   setParallelLimit(ref: ChatRef, limit: number | null): void;
+  setProjectHead(name: string, head: string): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;
   setTicketPlan(ticketId: number, items: readonly TicketPlanItem[]): void;
@@ -1184,11 +1207,15 @@ export interface Store {
   ticketArtifacts(ticketId: number, latestOnly?: boolean): TicketArtifact[];
   /** Oldest first. */
   ticketEvents(query: {
-    limit: number;
+    kind?: TicketEventKind;
+    /** The newest events to return; every matching event when omitted. */
+    limit?: number;
     needsReview?: boolean;
     since?: number;
     ticketId?: number;
   }): TicketEvent[];
+  /** Ticket copies of one platform message in every work chat. */
+  ticketMirrors(mirrorId: string): MessageRecord[];
   ticketPlan(ticketId: number): TicketPlanItem[];
   ticketQuestionByMessage(messageRef: string): TicketQuestion | undefined;
   ticketQuestions(filter: {
@@ -1203,6 +1230,8 @@ export interface Store {
   ): ReadonlyMap<number, TriggerDecision>;
   /** Final jobs whose wake-up has not been dispatched, oldest first. */
   unnotifiedJobs(): JobRecord[];
+  /** Distinct `tickets.project` values that name no registered project. */
+  unregisteredTicketProjects(): { ids: number[]; project: string }[];
   updateSchedule(
     schedule: ScheduleRecord,
     expected: ScheduleRecord,

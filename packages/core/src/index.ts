@@ -75,7 +75,7 @@ import {
 import { workAdapterId } from '@tsugimori/storage';
 import { Tracer } from '@tsugimori/trace';
 import { randomUUID } from 'node:crypto';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type {
@@ -87,6 +87,7 @@ import type { Command } from './chat-commands.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Logger } from './hooks.ts';
 import type { JobWake } from './jobs.ts';
+import type { GitRunner } from './projects.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
 import type { TaskInput } from './supplements.ts';
@@ -152,6 +153,7 @@ import {
 import { pairingContact } from './pairing.ts';
 import { ParallelWrites } from './parallel-writes.ts';
 import { Previews } from './previews.ts';
+import { Projects, runGit } from './projects.ts';
 import { buildPromptReport, platformPromptSizes } from './prompt-report.ts';
 import { pushApprovalAction, PushApprovals } from './push-approvals.ts';
 import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
@@ -219,6 +221,8 @@ interface TicketRouting {
 }
 
 interface GatewayDependencies {
+  /** Runs git for project checks; tests replace it. */
+  git?: GitRunner;
   log?: Logger;
   now?: () => number;
   registry?: PluginRegistry;
@@ -345,6 +349,7 @@ export class Gateway {
   readonly #execution: Executions;
   readonly #jobs: Jobs;
   readonly #tickets: Tickets;
+  readonly #projects: Projects;
   readonly #memory: Memory;
   readonly #parallelWrites: ParallelWrites;
   readonly #backgroundMemory: BackgroundMemory;
@@ -401,6 +406,7 @@ export class Gateway {
     updates,
     setup = {},
     log = logToStderr,
+    git = runGit,
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, setup, updates };
     this.#updateStartupHold = Boolean(updates?.connection.connected);
@@ -639,6 +645,14 @@ export class Gateway {
       trace: this.#trace,
       wake: (job, text) => this.#wakeJob(job, text),
     });
+    this.#projects = new Projects({
+      cacheDirectory: join(workspace, 'data', 'projects'),
+      git,
+      log,
+      now,
+      store,
+      trace: this.#trace,
+    });
     this.#tickets = new Tickets({
       adapter: (id) =>
         id === workAdapterId ? undefined : this.#runtime.getAdapter(id),
@@ -655,6 +669,7 @@ export class Gateway {
       log,
       now,
       outbound: this.#outbound,
+      projects: this.#projects,
       store,
       trace: this.#trace,
     });
@@ -1323,6 +1338,15 @@ export class Gateway {
     this.#scheduleRecordPrune(60_000);
     this.#scheduler.start();
     void this.#jobs.deliverPending();
+    // Free-text ticket projects become registered projects once; a failed
+    // lookup is logged and retried at the next start.
+    void this.#projects.migrateTicketProjects().catch((error: unknown) =>
+      log({
+        level: 'warn',
+        event: 'ticket.project_migration_failed',
+        error: this.#describe(error),
+      }),
+    );
     this.#backgroundMemory.start();
     this.#webhooks.start();
     this.#previews.start();
@@ -3102,9 +3126,12 @@ export class Gateway {
         stored.replyTo ?? undefined,
         stored.migratedFromChatId,
       );
+      // In dev mode a reply is only a routing hint, which the ordinary turn
+      // gets in its context; a reply to a question message still answers it.
       // A message that cannot be mirrored still gets its ordinary turn.
       if (
         inherited &&
+        (inherited.question !== undefined || !this.#tickets.devMode(chat)) &&
         this.#joinTicket(
           adapter,
           message,
@@ -5705,14 +5732,29 @@ export class Gateway {
         const view =
           args === ''
             ? undefined
-            : (['remaining', 'waiting', 'today'] as const).find(
+            : (['remaining', 'waiting', 'today', 'stale'] as const).find(
                 (name) => name === args,
               );
         await send(
           args && !view
             ? ticketMessages(this.#runtime.config.locale).usage
-            : this.#tickets.views(store.resolveChat(chat), view),
+            : await this.#tickets.views(store.resolveChat(chat), view),
         );
+        break;
+      }
+      case 'dev': {
+        const target = store.resolveChat(chat);
+        const m = ticketMessages(this.#runtime.config.locale).dev;
+        if (args === 'on' || args === 'off') {
+          store.setDevMode(target, args === 'on');
+          await send(m[args]);
+        } else if (args) await send(m.usage);
+        else
+          await send(
+            m[store.getChat(target)?.devMode ? 'on' : 'off'],
+            commandChoices(['on', 'off']),
+            m.usage,
+          );
         break;
       }
       case 'jobs': {

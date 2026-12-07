@@ -11,11 +11,14 @@ import type {
 
 import { setupCode as c } from '@tsugimori/plugin-sdk';
 
+type DeliveryStage = 'deployed' | 'merged';
+
 interface EventTemplates {
   answer(questions: string, status: string, blanket: boolean): string;
   artifact(kind: string, version: number, title: string): string;
   attached(count: number): string;
   decision(text: string, autonomous: boolean): string;
+  delivery(stage: DeliveryStage, sha: string): string;
   jobFinished(label: string, status: string): string;
   jobStarted(label: string): string;
   jobsVoided(count: number, version: number): string;
@@ -80,6 +83,8 @@ const messages = {
         `${count} ${count === 1 ? 'message' : 'messages'} attached`,
       decision: (text, autonomous) =>
         `${autonomous ? 'Decided while you were away' : 'Decision'}: ${text}`,
+      delivery: (stage, sha) =>
+        `${stage === 'merged' ? 'Merged' : 'Deployed'} ${sha}`,
       jobFinished: (label, status) => `Job ${status}: ${label}`,
       jobStarted: (label) => `Job started: ${label}`,
       jobsVoided: (count, version) =>
@@ -105,8 +110,24 @@ const messages = {
     noTickets: 'No open tickets.',
     nothingWaiting: 'Nothing is waiting on you.',
     noChanges: 'No ticket changes today.',
-    ticketLine: (id: number, title: string, kind: string, project?: string) =>
-      `#${id} ${title} (${kind}${project ? `, ${project}` : ''})`,
+    ticketLine: (
+      id: number,
+      title: string,
+      kind: string,
+      project?: string,
+      delivered?: string,
+    ) =>
+      `#${id} ${title} (${kind}${project ? `, ${project}` : ''})${delivered ? ` · ${delivered}` : ''}`,
+    delivered: (stage: DeliveryStage, sha: string) =>
+      `${stage === 'merged' ? 'merged' : 'deployed'} ${sha}`,
+    stale: (days: number) =>
+      `Open tickets without activity for ${days} ${days === 1 ? 'day' : 'days'}`,
+    staleLine: (id: number, title: string, status: string, last: string) =>
+      `#${id} ${title} (${status}) · last activity ${last}`,
+    noStale: (days: number) =>
+      `No open ticket has been idle for ${days} ${days === 1 ? 'day' : 'days'}.`,
+    checkFailed: (project: string, error: string) =>
+      `Could not check project ${project} for merged commits: ${error}`,
     openQuestion: (id: string, text: string) => `${id} ${text}`,
     answeredQuestion: (id: string, text: string) =>
       `${id} ${text} · answered, waiting for your decision`,
@@ -116,7 +137,14 @@ const messages = {
       `#${id}: decision made while you were away · ${text}`,
     eventLine: (time: string, id: number, text: string) =>
       `${time} #${id} ${text}`,
-    usage: `Usage: ${c('/tickets')} [remaining|waiting|today]`,
+    usage: `Usage: ${c('/tickets')} [remaining|waiting|today|stale]`,
+    dev: {
+      on: 'Dev mode is on in this chat: my turns list the open tickets and the ticket state, and I file messages into tickets myself.',
+      off: 'Dev mode is off in this chat: I suggest a ticket when something looks like development or operations work, and file messages only after you agree. Replies to ticket messages still continue the ticket.',
+      usage: `Usage: ${c('/dev')} [on|off]`,
+    },
+    projectsOwnerOnly:
+      'Only the owner can manage projects. Tell the sender politely that this needs the owner.',
     ownerOnly: (what: string) =>
       `Only the owner can use ${what}. Other senders can report a problem or request (ticket.open, ticket.attach_messages, ticket.attach_evidence), see the status of tickets they reported in the turn context, and answer questions asked in their chat. Tell the sender politely that this needs the owner.`,
     notOwnMessage: (ref: string) =>
@@ -169,6 +197,8 @@ const messages = {
       attached: (count) => `加入 ${count} 則訊息`,
       decision: (text, autonomous) =>
         `${autonomous ? '你不在時做的決定' : '決定'}：${text}`,
+      delivery: (stage, sha) =>
+        `${stage === 'merged' ? '已合併' : '已部署'} ${sha}`,
       jobFinished: (label, status) => `背景工作${status}：${label}`,
       jobStarted: (label) => `背景工作開始：${label}`,
       jobsVoided: (count, version) =>
@@ -194,8 +224,22 @@ const messages = {
     noTickets: '沒有未完成的工單。',
     nothingWaiting: '沒有等你處理的項目。',
     noChanges: '今天沒有工單變更。',
-    ticketLine: (id: number, title: string, kind: string, project?: string) =>
-      `#${id} ${title}（${kind}${project ? `，${project}` : ''}）`,
+    ticketLine: (
+      id: number,
+      title: string,
+      kind: string,
+      project?: string,
+      delivered?: string,
+    ) =>
+      `#${id} ${title}（${kind}${project ? `，${project}` : ''}）${delivered ? ` · ${delivered}` : ''}`,
+    delivered: (stage: DeliveryStage, sha: string) =>
+      `${stage === 'merged' ? '已合併' : '已部署'} ${sha}`,
+    stale: (days: number) => `超過 ${days} 天沒有動靜的未完成工單`,
+    staleLine: (id: number, title: string, status: string, last: string) =>
+      `#${id} ${title}（${status}）· 最後動靜 ${last}`,
+    noStale: (days: number) => `沒有超過 ${days} 天沒有動靜的未完成工單。`,
+    checkFailed: (project: string, error: string) =>
+      `無法檢查專案 ${project} 的合併紀錄：${error}`,
     openQuestion: (id: string, text: string) => `${id} ${text}`,
     answeredQuestion: (id: string, text: string) =>
       `${id} ${text} · 已回覆，等你決定`,
@@ -205,7 +249,14 @@ const messages = {
       `#${id}：你不在時做的決定 · ${text}`,
     eventLine: (time: string, id: number, text: string) =>
       `${time} #${id} ${text}`,
-    usage: `用法：${c('/tickets')} [remaining|waiting|today]`,
+    usage: `用法：${c('/tickets')} [remaining|waiting|today|stale]`,
+    dev: {
+      on: '這個聊天室已開啟開發模式：我每次回應都會看到未完成的工單和工單狀態，並自己把訊息歸到工單。',
+      off: '這個聊天室已關閉開發模式：看起來像開發或維運工作時，我會建議開工單，等你同意後才把訊息歸到工單。回覆工單訊息仍會接續那張工單。',
+      usage: `用法：${c('/dev')} [on|off]`,
+    },
+    projectsOwnerOnly:
+      '只有擁有者能管理專案。請禮貌地告訴發送者這需要擁有者處理。',
     ownerOnly: (what: string) =>
       `只有擁有者能使用 ${what}。其他發送者可以回報問題或需求（ticket.open、ticket.attach_messages、ticket.attach_evidence）、在本輪脈絡中查看自己回報的工單狀態，並回答在自己聊天室提出的問題。請禮貌地告訴發送者這需要擁有者處理。`,
     notOwnMessage: (ref: string) =>
@@ -299,6 +350,11 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
       return e.jobsVoided(
         Array.isArray(data.jobs) ? data.jobs.length : 0,
         number(data.version),
+      );
+    case 'delivery':
+      return e.delivery(
+        data.stage === 'deployed' ? 'deployed' : 'merged',
+        string(data.sha).slice(0, 7),
       );
   }
 }

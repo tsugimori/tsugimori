@@ -206,7 +206,8 @@ export type TaskContextRef =
         | 'reply-language-zh-TW'
         | 'schedule-style'
         | 'ticket-work'
-        | 'tickets';
+        | 'tickets'
+        | 'tickets-dev';
     }
   /** Platform guidance text, kept once in the context blob store. */
   | { kind: 'platform'; sha256: string }

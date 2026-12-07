@@ -221,6 +221,7 @@ test(
         'cancel',
         'compact',
         'context',
+        'dev',
         'fast',
         'forgot',
         'help',

@@ -11,6 +11,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
+import type { GitRunner } from '../src/projects.ts';
+
+import { repositoryName, ticketTrailers } from '../src/projects.ts';
 import { ticketMessages } from '../src/ticket-messages.ts';
 import { isAck, isBlanketAnswer, startOfLocalDay } from '../src/tickets.ts';
 import { mirrorId, parseMirrorId } from '../src/work-adapter.ts';
@@ -126,6 +129,20 @@ async function ticketsFixture(
   };
   const sent = (replyTo: string) =>
     f.platform.sent.filter((message) => message.replyTo === replyTo);
+  let commands = 0;
+  /** Runs an owner command and waits for its reply. */
+  const command = async (
+    text: string,
+    overrides: Partial<InboundMessage> = {},
+  ) => {
+    const id = `command-${++commands}`;
+    await f.platform.emit(inbound(id, text, overrides));
+    await until(t, () => sent(id).length > 0);
+    return sent(id).at(-1)!;
+  };
+  /** Turns dev mode on in a chat, the DM by default. */
+  const dev = (overrides: Partial<InboundMessage> = {}) =>
+    command('/dev on', overrides);
   const settled = () =>
     until(t, () =>
       f.store
@@ -140,6 +157,8 @@ async function ticketsFixture(
   return {
     ...f,
     call,
+    command,
+    dev,
     results,
     send,
     sent,
@@ -207,7 +226,6 @@ test('a reply to a ticket message runs in the ticket work chat', async (t) => {
   const opened = await f.call('m1', 'ticket.open', {
     kind: 'dev',
     title: 'Fix login',
-    project: 'tsugimori',
   });
   assert.equal(opened.id, 1);
   assert.equal(opened.status, 'discussing');
@@ -243,6 +261,7 @@ test('a reply to a ticket message runs in the ticket work chat', async (t) => {
 
 test('ordinary turns list the chat’s open tickets and the agent tags messages', async (t) => {
   const f = await ticketsFixture(t);
+  await f.dev();
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Fix login' });
   await f.settled();
 
@@ -268,20 +287,23 @@ test('ordinary turns list the chat’s open tickets and the agent tags messages'
       thisChat: true,
     },
   );
-  assert.ok(hasBlock(turn, 'tag the message with ticket.attach_messages'));
+  assert.ok(hasBlock(turn, 'tag it with ticket.attach_messages for each'));
   assert.equal(f.store.getMessage(chat, 'm2')?.ticketId, 1);
   assert.equal(f.store.listChatTasks(work(1)).length, 0);
-  // The reply of the turn that used the ticket is tagged, so a reply to it continues there.
+  // The reply of the turn that used the ticket is tagged with it.
   const reply = f.sent('m2').at(-1)!;
   assert.equal(f.store.getMessage(chat, reply.messageId)?.ticketId, 1);
+  // In dev mode a reply to it is a hint: the agent decides in an ordinary turn.
   await f.send('m3', 'and the logout too', {
     replyTo: { id: reply.messageId },
     repliesToBot: true,
   });
   await f.settled();
-  assert.equal(f.store.getMessage(chat, 'm3')?.ticketId, 1);
-  assert.equal(f.store.listChatTasks(work(1)).length, 1);
-  assert.equal(header(f.turns.at(-1)!)?.title, 'Fix login');
+  assert.equal(f.store.getMessage(chat, 'm3')?.ticketId, null);
+  assert.equal(f.store.listChatTasks(work(1)).length, 0);
+  assert.ok(
+    hasBlock(f.turns.at(-1)!, 'replies to a message in #1. In dev mode'),
+  );
 
   // A message that does not continue a ticket stays ordinary.
   await f.send('m4', 'what is the weather like?');
@@ -622,6 +644,14 @@ test('a short ack without a reply target leaves questions open', async (t) => {
 
 test('ticket tools accept batch forms', async (t) => {
   const f = await ticketsFixture(t);
+  for (const name of ['tsugimori', 'openclaw'])
+    f.store.addProject({
+      name,
+      remoteUrl: `https://example.com/${name}.git`,
+      defaultBranch: 'main',
+      lastHead: null,
+      createdAt: 0,
+    });
   const opened = await f.call('m1', 'ticket.open', {
     project: 'tsugimori',
     items: [
@@ -1963,6 +1993,7 @@ test('members report into new and existing tickets with their own messages only'
 
 test('members see the status of the tickets they reported and only titles of others', async (t) => {
   const f = await groupFixture(t);
+  await f.dev(group({ userId: 'owner' }));
   await f.call(
     'g2',
     'ticket.open',
@@ -2113,6 +2144,7 @@ test('review3 #5: a split child without messages in the chat is listed there', a
   );
   await f.settled();
   const child = Number(split.id);
+  await f.dev(group({ userId: 'owner' }));
   await f.send('g3', '#3 先做', group({ userId: 'owner' }));
   await f.settled();
   const listed = data(f.turns.at(-1)!, 'Open tickets')?.tickets as {
@@ -2455,7 +2487,8 @@ test('review5 #2: member turns stay scoped after other chats’ messages leave t
 test('review5 #4: turns outside a chat ticket’s origin chat are told that ticket writes are visible there', async (t) => {
   const f = await groupFixture(t);
   const note = 'visible in the ticket’s origin chat';
-  // The owner's DM lists the group ticket as another chat's ticket.
+  // In dev mode the owner's DM lists the group ticket as another chat's ticket.
+  await f.dev();
   await f.send('d0', 'budget of customer X is 3M');
   await f.call('d1', 'ticket.attach_messages', {
     ticket: 2,
@@ -2475,7 +2508,8 @@ test('review5 #4: turns outside a chat ticket’s origin chat are told that tick
       [2, true],
     ],
   );
-  // A DM reply in the ticket's thread runs in the work chat from the DM.
+  // In chat mode a DM reply in the ticket's thread runs in the work chat from the DM.
+  await f.command('/dev off');
   await f.send('d2', 'add this to the requirements', {
     replyTo: { id: f.sent('d1').at(-1)!.messageId },
     repliesToBot: true,
@@ -2584,5 +2618,618 @@ test('review5 #5: a ticket turn gets the guidance of the platform it replies on'
     turn.context.some(({ content }) =>
       content.includes('Fixture platform guidance'),
     ),
+  );
+});
+
+/** A commit in the fake git history; `at` is in seconds. */
+interface FakeCommit {
+  at: number;
+  message: string;
+  sha: string;
+}
+
+/** A fake git for project checks: one remote branch and its history, newest first. */
+function fakeGit() {
+  const state = {
+    calls: [] as string[][],
+    commits: [] as FakeCommit[],
+    fail: undefined as string | undefined,
+    head: 'a'.repeat(40),
+    origin: 'git@github.com:someone/tsugimori.git',
+    branches: ['main'],
+  };
+  /** `git log` output for `head` or `previous..head`. */
+  const log = (range: string) => {
+    const [from, to] = range.includes('..')
+      ? range.split('..')
+      : [undefined, range];
+    const start = state.commits.findIndex(({ sha }) => sha === to);
+    const end = state.commits.findIndex(({ sha }) => sha === from);
+    return state.commits
+      .slice(Math.max(start, 0), end < 0 ? undefined : end)
+      .map(
+        ({ sha, at, message }) => `${sha}\x1f${String(at)}\x1f${message}\n\x1e`,
+      )
+      .join('');
+  };
+  const git: GitRunner = (args) => {
+    state.calls.push([...args]);
+    if (args[0] === '-C') return Promise.resolve(`${state.origin}\n`);
+    if (args.includes('ls-remote')) {
+      if (state.fail) return Promise.reject(new Error(state.fail));
+      if (args.includes('--symref'))
+        return Promise.resolve(
+          `ref: refs/heads/${state.branches[0]}\tHEAD\n${state.head}\tHEAD\n`,
+        );
+      const branch = args.at(-1)!.replace('refs/heads/', '');
+      return Promise.resolve(
+        state.branches.includes(branch)
+          ? `${state.head}\t${args.at(-1)}\n`
+          : '',
+      );
+    }
+    if (args.includes('cat-file')) {
+      const sha = args.at(-1)!.replace('^{commit}', '');
+      return state.commits.some((commit) => commit.sha === sha)
+        ? Promise.resolve('')
+        : Promise.reject(new Error('fatal: not a valid object'));
+    }
+    if (args.includes('log')) return Promise.resolve(log(args.at(-1)!));
+    return Promise.resolve('');
+  };
+  const count = (command: string) =>
+    state.calls.filter((args) => args.includes(command)).length;
+  /** Adds a commit on top of the branch and moves the head to it. */
+  const push = (sha: string, message: string, at = 1_700_000_000) => {
+    state.commits.unshift({ sha, at, message });
+    state.head = sha;
+  };
+  return { count, git, push, state };
+}
+
+test('ticket trailers and repository names are parsed', () => {
+  assert.deepEqual(
+    ticketTrailers('fix: login\n\nBody #9\n\nTicket: #3, #4\nticket: #3'),
+    [3, 4],
+  );
+  assert.deepEqual(ticketTrailers('fix: no trailer #5'), []);
+  assert.equal(repositoryName('git@github.com:a/Tsugimori.git'), 'tsugimori');
+  assert.equal(repositoryName('https://example.com/a/b/repo/'), 'repo');
+});
+
+test('/dev switches the chat mode, shows it without an argument, and is owner-only', async (t) => {
+  const f = await groupFixture(t);
+  const m = ticketMessages('en').dev;
+  assert.equal((await f.command('/dev')).text, m.off);
+  assert.match((await f.command('/dev maybe')).text, /^Usage.*\/dev.*off/u);
+  assert.equal((await f.command('/dev on')).text, m.on);
+  assert.equal(f.store.getChat(chat)?.devMode, true);
+  assert.equal((await f.command('/dev')).text, m.on);
+  // The mode is per chat.
+  assert.equal(f.store.getChat(groupChat)?.devMode, false);
+  // A member cannot switch it.
+  await f.platform.emit(inbound('g-dev', '/dev on', group()));
+  await f.settled();
+  assert.equal(f.store.getChat(groupChat)?.devMode, false);
+  assert.equal((await f.command('/dev off')).text, m.off);
+  assert.equal(f.store.getChat(chat)?.devMode, false);
+  // /help lists it.
+  assert.match((await f.command('/help')).text, /\/dev/u);
+});
+
+test('chat mode carries no ticket list or state; dev mode carries both, with the same tools', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Fix login' });
+  await f.settled();
+  await f.send('m2', 'anything new?');
+  await f.settled();
+  const chatTurn = f.turns.at(-1)!;
+  assert.equal(data(chatTurn, 'Open tickets'), undefined);
+  assert.equal(data(chatTurn, 'Ticket state'), undefined);
+  // Chat mode guidance: suggest a ticket or /dev, act after agreement.
+  assert.ok(hasBlock(chatTurn, 'This chat is in chat mode'));
+  assert.ok(hasBlock(chatTurn, 'with /dev on'));
+  assert.ok(hasBlock(chatTurn, 'only after the owner agrees'));
+
+  // A ticket turn carries the header and the state, also in chat mode.
+  await f.send('m3', 'more details', {
+    replyTo: { id: f.sent('m1').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  const ticketTurn = f.turns.at(-1)!;
+  assert.equal(f.store.getMessage(chat, 'm3')?.ticketId, 1);
+  assert.equal(header(ticketTurn)?.title, 'Fix login');
+  assert.deepEqual(data(ticketTurn, 'Ticket state')?.open, {
+    discussing: [1],
+  });
+  assert.deepEqual(data(ticketTurn, 'Ticket state')?.changedToday, [1]);
+
+  await f.dev();
+  await f.send('m4', 'anything new?');
+  await f.settled();
+  const devTurn = f.turns.at(-1)!;
+  assert.ok(data(devTurn, 'Open tickets'));
+  assert.deepEqual(data(devTurn, 'Ticket state')?.open, { discussing: [1] });
+  assert.ok(hasBlock(devTurn, 'This chat is in dev mode'));
+  assert.ok(!hasBlock(devTurn, 'This chat is in chat mode'));
+  // The tool list is the same in both modes.
+  assert.deepEqual(
+    devTurn.tools.map(({ name }) => name),
+    chatTurn.tools.map(({ name }) => name),
+  );
+  assert.ok(devTurn.tools.some(({ name }) => name === 'project.add'));
+  assert.ok(devTurn.tools.some(({ name }) => name === 'ticket.delivery'));
+});
+
+test('the ticket state lists waiting questions, and members never get it', async (t) => {
+  const f = await groupFixture(t);
+  await f.dev(group({ userId: 'owner' }));
+  await f.call(
+    'g2',
+    'ticket.ask',
+    { ticket: 2, questions: [{ text: 'Which DB?', proposal: 'SQLite' }] },
+    group({ userId: 'owner' }),
+  );
+  await f.settled();
+  await f.send('g3', 'status?', group({ userId: 'owner' }));
+  await f.settled();
+  const state = data(f.turns.at(-1)!, 'Ticket state');
+  assert.deepEqual(state?.waitingOnOwner, ['#2-Q1']);
+  // The group sees only its own tickets, not the owner's DM ticket #1.
+  assert.deepEqual(state?.open, { discussing: [2] });
+  await f.send('g4', 'status?', group());
+  await f.settled();
+  assert.equal(data(f.turns.at(-1)!, 'Ticket state'), undefined);
+  assert.ok(data(f.turns.at(-1)!, 'Open tickets'));
+});
+
+test('chat mode: members see only their own reports, and open a ticket when they agree', async (t) => {
+  const f = await groupFixture(t);
+  await f.call(
+    'g2',
+    'ticket.open',
+    { kind: 'ops', title: 'Owner ticket' },
+    group({ userId: 'owner' }),
+  );
+  await f.settled();
+  // A report: the guidance asks the member first.
+  await f.send('g3', 'the printer is broken', group());
+  await f.settled();
+  const asked = f.turns.at(-1)!;
+  assert.ok(hasBlock(asked, 'ask them whether to open a ticket for it'));
+  assert.ok(hasBlock(asked, 'when they explicitly ask to report it'));
+  // No open-ticket list in chat mode, only the member's own report (#2).
+  assert.deepEqual(data(asked, 'Open tickets')?.tickets, [
+    {
+      id: 2,
+      title: 'Group work',
+      status: 'discussing',
+      reportedBySender: true,
+    },
+  ]);
+  // The member agrees; the ticket opens from the report.
+  const opened = await f.call(
+    'g4',
+    'ticket.open',
+    { kind: 'ops', title: 'Printer broken', fromMessage: 'g3' },
+    group({ replyTo: { id: f.sent('g3').at(-1)!.messageId } }),
+  );
+  assert.equal(opened.title, 'Printer broken');
+  assert.equal(f.store.getMessage(groupChat, 'g3')?.ticketId, opened.id);
+});
+
+test('dev mode attaches one message to several tickets; chat mode moves it', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.dev();
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Login' });
+  await f.call('m2', 'ticket.open', { kind: 'dev', title: 'Logout' });
+  await f.settled();
+  await f.send('m3', 'both are broken after the redirect change');
+  await f.settled();
+  const both = await f.call('m4', 'ticket.attach_messages', {
+    items: [
+      { ticket: 1, messageIds: ['m3'] },
+      { ticket: 2, messageIds: ['m3'] },
+    ],
+  });
+  assert.equal((both.results as unknown[]).length, 2);
+  // The first ticket stays the one replies continue; both hold a copy.
+  assert.equal(f.store.getMessage(chat, 'm3')?.ticketId, 1);
+  assert.ok(f.store.getMessage(work(1), ref('m3')));
+  assert.ok(f.store.getMessage(work(2), ref('m3')));
+  // An edit reaches both copies.
+  await f.platform.emit(
+    inbound('m3', 'both are broken since the redirect change', {
+      edited: true,
+      mentionsBot: false,
+    }),
+  );
+  await until(
+    t,
+    () =>
+      f.store.getMessage(work(2), ref('m3'))?.text ===
+      'both are broken since the redirect change',
+  );
+  assert.equal(
+    f.store.getMessage(work(1), ref('m3'))?.text,
+    'both are broken since the redirect change',
+  );
+  // Moving it out of tickets takes it out of both.
+  await f.call('m5', 'ticket.move', { messageIds: ['m3'], to: 'none' });
+  await f.settled();
+  assert.equal(f.store.getMessage(chat, 'm3')?.ticketId, null);
+  assert.equal(f.store.getMessage(work(1), ref('m3'))?.deleted, true);
+  assert.equal(f.store.getMessage(work(2), ref('m3'))?.deleted, true);
+
+  // Chat mode keeps one ticket per message: attaching moves it.
+  await f.command('/dev off');
+  await f.send('m6', 'login detail');
+  await f.call('m7', 'ticket.attach_messages', {
+    ticket: 1,
+    messageIds: ['m6'],
+  });
+  await f.call('m8', 'ticket.attach_messages', {
+    ticket: 2,
+    messageIds: ['m6'],
+  });
+  await f.settled();
+  assert.equal(f.store.getMessage(chat, 'm6')?.ticketId, 2);
+  assert.ok(!f.store.getMessage(work(1), ref('m6')));
+  assert.ok(f.store.getMessage(work(2), ref('m6')));
+});
+
+test('dev mode: a reply is a hint, but a reply to a question still answers it', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Login' });
+  await f.settled();
+  await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [{ text: 'Keep the old page?', proposal: 'No' }],
+  });
+  await f.settled();
+  await f.dev();
+  // The agent's reply that opened the thread, not the question message.
+  const thread = f.sent('m1').find(({ text }) => text === 'Done')!;
+  await f.send('m3', 'unrelated: what time is it?', {
+    replyTo: { id: thread.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  const hinted = f.turns.at(-1)!;
+  assert.equal(f.store.getMessage(chat, 'm3')?.ticketId, null);
+  assert.equal(header(hinted), undefined);
+  assert.ok(hasBlock(hinted, 'replies to a message in #1'));
+  assert.ok(hasBlock(hinted, 'That is a hint, not a rule'));
+  // A reply to the question message runs in the ticket and answers it.
+  const question = f.store.ticketQuestions({ ticketId: 1 })[0]!;
+  const carrier = parseMirrorId(question.messageRef!)!;
+  await f.send('m4', '好', {
+    replyTo: { id: carrier.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.equal(f.store.getMessage(chat, 'm4')?.ticketId, 1);
+  assert.equal(f.store.ticketQuestions({ ticketId: 1 })[0]?.status, 'accepted');
+});
+
+test('project.add validates the name, remote and branch, and is owner-only', async (t) => {
+  const { git, state } = fakeGit();
+  const f = await groupFixture(t, { git });
+  let n = 0;
+  const add = (args: unknown, overrides?: Partial<InboundMessage>) =>
+    f.call(`p${++n}`, 'project.add', args, overrides);
+  const error = (result: Record<string, unknown>) => String(result.error);
+  assert.match(
+    error(await add({ name: 'Bad Name!', remote: '/srv/repo' })),
+    /lowercase letters/u,
+  );
+  assert.match(
+    error(
+      await add({
+        name: 'app',
+        remote: 'https://user:token@example.com/app.git',
+      }),
+    ),
+    /without credentials/u,
+  );
+  assert.match(
+    error(await add({ name: 'app', remote: '/srv/app.git', branch: 'dev' })),
+    /has no branch "dev"/u,
+  );
+  state.fail = 'fatal: repository not found';
+  assert.match(
+    error(await add({ name: 'app', remote: '/srv/app.git' })),
+    /could not be read: fatal: repository not found/u,
+  );
+  state.fail = undefined;
+  assert.match(
+    error(await add({ name: 'app', remote: '/srv/app.git' }, group())),
+    /Only the owner can manage projects/u,
+  );
+  assert.deepEqual(await add({ name: 'App', remote: '/srv/app.git' }), {
+    name: 'app',
+    remote: '/srv/app.git',
+    branch: 'main',
+  });
+  assert.match(
+    error(await add({ name: 'app', remote: '/srv/other.git' })),
+    /already registered/u,
+  );
+  // A ticket's project must be registered.
+  assert.match(
+    error(
+      await f.call('p-open', 'ticket.open', {
+        kind: 'dev',
+        title: 'X',
+        project: 'nope',
+      }),
+    ),
+    /Project "nope" is not registered. Registered projects: app/u,
+  );
+  const ticket = await f.call('p-open2', 'ticket.open', {
+    kind: 'dev',
+    title: 'X',
+    project: 'app',
+  });
+  assert.equal(ticket.project, 'app');
+  assert.deepEqual(await f.call('p-list', 'project.list', {}), {
+    projects: [{ name: 'app', remote: '/srv/app.git', branch: 'main' }],
+  });
+  assert.match(
+    error(await f.call('p-rm', 'project.remove', { name: 'app' })),
+    new RegExp(`used by #${String(ticket.id)}`, 'u'),
+  );
+});
+
+test('opening a ticket and listing remaining tickets find merged commits from Ticket trailers', async (t) => {
+  const { count, git, push, state } = fakeGit();
+  const started = Date.now();
+  const a = 'a'.repeat(40);
+  const b = 'b'.repeat(40);
+  // An old commit already names ticket #1.
+  push(a, 'chore: start\n\nTicket: #1', 1_600_000_000);
+  const f = await ticketsFixture(t, { git });
+  await f.call('m1', 'project.add', { name: 'app', remote: '/srv/app.git' });
+  assert.equal(count('fetch'), 0);
+  // Opening a ticket with a project checks it in the background.
+  await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: 'Login',
+    project: 'app',
+  });
+  await until(t, () => f.store.getProject('app')?.lastHead === a);
+  assert.equal(count('fetch'), 1);
+  // The first check reads the whole branch; the old merge keeps its commit
+  // time and is not new activity, so /tickets stale is not changed by it.
+  const [first] = f.store.ticketEvents({ ticketId: 1, kind: 'delivery' });
+  assert.deepEqual(
+    [first?.data?.stage, first?.data?.sha, first?.at],
+    ['merged', a, 1_600_000_000_000],
+  );
+  assert.ok(f.store.getTicket(1)!.updatedAt >= started);
+  await f.call('m3', 'ticket.open', { kind: 'dev', title: 'Docs' });
+  await f.settled();
+  // ticket.get, ticket.list and /tickets stale never run git.
+  push(b, 'fix: login\n\nTicket: #1, #2', 1_700_000_000);
+  const calls = state.calls.length;
+  const viewed = await f.call('m4', 'ticket.get', { ticket: 1 });
+  assert.equal(viewed.merged, a);
+  await f.call('m5', 'ticket.list', {});
+  await f.command('/tickets stale');
+  assert.equal(state.calls.length, calls);
+  // Listing remaining tickets reads only the commits after the last head.
+  const updatedAt = f.store.getTicket(1)!.updatedAt;
+  const remaining = await f.command('/tickets remaining');
+  assert.match(remaining.text, /#1 Login \(dev, app\) · merged bbbbbbb/u);
+  assert.equal(count('fetch'), 2);
+  assert.equal(
+    state.calls
+      .filter((args) => args.includes('log'))
+      .at(-1)
+      ?.at(-1),
+    `${a}..${b}`,
+  );
+  assert.deepEqual(
+    f.store
+      .ticketEvents({ ticketId: 1, kind: 'delivery' })
+      .map(({ data, at }) => [data?.sha, at]),
+    [
+      [a, 1_600_000_000_000],
+      [b, 1_700_000_000_000],
+    ],
+  );
+  assert.equal(f.store.getTicket(1)!.updatedAt, updatedAt);
+  // A trailer marks only tickets of the project the commit came from.
+  assert.deepEqual(f.store.ticketEvents({ ticketId: 2, kind: 'delivery' }), []);
+  // An unchanged head is not fetched again.
+  await f.command('/tickets');
+  assert.equal(count('fetch'), 2);
+  // A failed check is reported, logged in full, and retried on the next view.
+  state.fail = 'fatal: could not read from remote';
+  const failed = await f.command('/tickets');
+  assert.match(
+    failed.text,
+    /Could not check project app for merged commits: fatal: could not read from remote/u,
+  );
+  assert.ok(
+    f.logs.some(
+      ({ event, error }) =>
+        event === 'ticket.reconcile_failed' &&
+        error?.includes('could not read from remote') === true,
+    ),
+  );
+  // A job records deploys itself.
+  const deployed = await f.call('m6', 'ticket.delivery', {
+    ticket: 1,
+    stage: 'deployed',
+    commit: 'C'.repeat(40),
+  });
+  assert.equal(deployed.commit, 'c'.repeat(40));
+  const again = await f.call('m7', 'ticket.delivery', {
+    ticket: 1,
+    stage: 'deployed',
+    commit: 'c'.repeat(40),
+  });
+  assert.equal(again.alreadyRecorded, true);
+  state.fail = undefined;
+  assert.match(
+    (await f.command('/tickets remaining')).text,
+    /· deployed ccccccc/u,
+  );
+});
+
+test('only the first turn of a ticket work chat checks its project', async (t) => {
+  const { count, git, push } = fakeGit();
+  push('a'.repeat(40), 'chore: start');
+  const f = await ticketsFixture(t, { git });
+  await f.call('m1', 'project.add', { name: 'app', remote: '/srv/app.git' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: 'Login',
+    project: 'app',
+  });
+  await until(t, () => f.store.getProject('app')?.lastHead === 'a'.repeat(40));
+  await f.settled();
+  const reply = f.sent('m2').at(-1)!;
+  push('c'.repeat(40), 'fix: login\n\nTicket: #1');
+  await f.send('m3', 'more detail', {
+    replyTo: { id: reply.messageId },
+    repliesToBot: true,
+  });
+  await until(t, () => f.store.getProject('app')?.lastHead === 'c'.repeat(40));
+  await f.settled();
+  assert.equal(f.store.listChatTasks(work(1)).length, 1);
+  assert.equal(
+    f.store.ticketEvents({ ticketId: 1, kind: 'delivery' }).at(-1)?.data?.sha,
+    'c'.repeat(40),
+  );
+  const remoteReads = count('ls-remote');
+  push('d'.repeat(40), 'fix: more\n\nTicket: #1');
+  await f.send('m4', 'and more', {
+    replyTo: { id: f.sent('m3').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.equal(f.store.listChatTasks(work(1)).length, 2);
+  assert.equal(count('ls-remote'), remoteReads);
+});
+
+test('free-text ticket projects migrate once at startup', async (t) => {
+  const { git } = fakeGit();
+  const at = Date.now();
+  const f = await ticketsFixture(t, {
+    git,
+    beforeStart(store) {
+      for (const [title, project] of [
+        ['Own', 'Tsugimori'],
+        ['Other', 'openclaw'],
+        ['Own too', 'tsugimori'],
+      ] as const)
+        store.createTicket({
+          kind: 'dev',
+          title,
+          status: 'discussing',
+          parentId: null,
+          project,
+          originAdapterId: null,
+          originChatId: null,
+          originMessageId: null,
+          visibility: 'owner',
+          mixed: false,
+          createdAt: at,
+          updatedAt: at,
+          closedAt: null,
+        });
+    },
+  });
+  await until(t, () => f.store.dataMigrationApplied('ticket-projects'));
+  assert.deepEqual(
+    f.store
+      .listProjects()
+      .map(({ name, remoteUrl, defaultBranch }) => [
+        name,
+        remoteUrl,
+        defaultBranch,
+      ]),
+    [['tsugimori', 'git@github.com:someone/tsugimori.git', 'main']],
+  );
+  assert.deepEqual(
+    [1, 2, 3].map((id) => f.store.getTicket(id)?.project),
+    ['tsugimori', null, 'tsugimori'],
+  );
+  // Activity is unchanged, and the cleared value is logged in full.
+  assert.equal(f.store.getTicket(2)?.updatedAt, at);
+  const cleared = f.logs.find(
+    ({ event }) => event === 'ticket.project_cleared',
+  );
+  assert.equal(cleared?.target, 'openclaw');
+  assert.match(cleared?.reason ?? '', /#2/u);
+});
+
+test('the ticket project migration drops credentials from the origin URL', async (t) => {
+  const { git, state } = fakeGit();
+  state.origin = 'https://someone:ghp_secret@github.com/someone/tsugimori.git';
+  const at = Date.now();
+  const f = await ticketsFixture(t, {
+    git,
+    beforeStart(store) {
+      store.createTicket({
+        kind: 'dev',
+        title: 'Own',
+        status: 'discussing',
+        parentId: null,
+        project: 'tsugimori',
+        originAdapterId: null,
+        originChatId: null,
+        originMessageId: null,
+        visibility: 'owner',
+        mixed: false,
+        createdAt: at,
+        updatedAt: at,
+        closedAt: null,
+      });
+    },
+  });
+  await until(t, () => f.store.dataMigrationApplied('ticket-projects'));
+  assert.equal(
+    f.store.getProject('tsugimori')?.remoteUrl,
+    'https://github.com/someone/tsugimori.git',
+  );
+  // The remote is read and logged without the token.
+  assert.ok(
+    state.calls
+      .filter((args) => args.includes('ls-remote'))
+      .every((args) => !args.join(' ').includes('ghp_secret')),
+  );
+  assert.ok(!JSON.stringify(f.logs).includes('ghp_secret'));
+});
+
+test('/tickets stale lists active tickets idle past the threshold, oldest first', async (t) => {
+  const f = await ticketsFixture(t);
+  for (const [id, title] of ['Old', 'Older', 'Fresh', 'Paused'].entries())
+    await f.call(`m${id}`, 'ticket.open', { kind: 'dev', title });
+  await f.settled();
+  const day = 86_400_000;
+  const now = Date.now();
+  f.store.updateTicket(1, { updatedAt: now - 8 * day });
+  f.store.updateTicket(2, { updatedAt: now - 30 * day });
+  f.store.updateTicket(4, { status: 'deferred', updatedAt: now - 30 * day });
+  const stale = (await f.command('/tickets stale')).text;
+  assert.match(stale, /^Open tickets without activity for 7 days\n/u);
+  assert.deepEqual(
+    [...stale.matchAll(/^#(\d+) /gmu)].map(([, id]) => Number(id)),
+    [2, 1],
+  );
+  assert.match(stale, /#2 Older \(discussing\) · last activity \d{4}-/u);
+  assert.match(
+    (await f.command('/tickets nonsense')).text,
+    /^Usage.*today.*stale/u,
+  );
+  f.store.updateTicket(1, { updatedAt: now });
+  f.store.updateTicket(2, { updatedAt: now });
+  assert.equal(
+    (await f.command('/tickets stale')).text,
+    'Open tickets without activity for 7 days\nNo open ticket has been idle for 7 days.',
   );
 });

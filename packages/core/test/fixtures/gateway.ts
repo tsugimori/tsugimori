@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Logger } from '../../src/index.ts';
+import type { GitRunner } from '../../src/projects.ts';
 import type { WebImageNetwork } from '../../src/web-image.ts';
 
 import { Gateway, PluginRegistry } from '../../src/index.ts';
@@ -147,6 +148,7 @@ export async function fixture(
     durable?: boolean;
     economyModel?: AgentConnector['economyModel'];
     exec?: Config['exec'];
+    git?: GitRunner;
     imageLimits?: ImageLimits;
     ingress?: Config['ingress'];
     isolatedRuntime?: boolean;
@@ -284,6 +286,7 @@ export async function fixture(
   ]);
   const logs: Parameters<Logger>[0][] = [];
   const gateway = new Gateway({
+    git: options.git,
     now: options.now,
     store,
     workspace,
