@@ -142,6 +142,10 @@ test('a remote runner needs ingress and gets its code in the owner DM', async (t
   });
   assert.match(
     f.secrets[0]!,
+    /install\.sh \| sh -s -- --runner https:\/\/hooks\.example\.com\/runner abcdefghijklmnop/u,
+  );
+  assert.match(
+    f.secrets[0]!,
     /tsugimori runner connect https:\/\/hooks\.example\.com\/runner abcdefghijklmnop/u,
   );
   assert.match(
@@ -235,5 +239,11 @@ test('pairing codes in runner connect lines are redacted', () => {
       'run tsugimori runner connect wss://hooks.example.com/runner abcdefghijklmnop now',
     ),
     'run tsugimori runner connect wss://hooks.example.com/runner [redacted] now',
+  );
+  assert.equal(
+    redactPairingCodes(
+      'sh -s -- --runner https://hooks.example.com/runner abcdefghijklmnop',
+    ),
+    'sh -s -- --runner https://hooks.example.com/runner [redacted]',
   );
 });

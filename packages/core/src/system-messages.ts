@@ -8,7 +8,10 @@ import type {
 import type { JobStatus, SandboxCapabilities } from '@tsugimori/plugin-sdk';
 
 import { pairingCodeHours } from '@tsugimori/auth';
-import { updateCommitLimit } from '@tsugimori/launcher/protocol';
+import {
+  installCommand,
+  updateCommitLimit,
+} from '@tsugimori/launcher/protocol';
 import { setupCode as c } from '@tsugimori/plugin-sdk';
 
 import type { PreviousStop } from './startup-state.ts';
@@ -368,7 +371,7 @@ const messages = {
       thisHost: 'this host',
       anotherMachine: 'another machine',
       code: (url: string, code: string) =>
-        `Run this on the machine within 24 hours:\n${c(`tsugimori runner connect ${url} ${code}`)}`,
+        `Run this on the machine within 24 hours:\n${c(`${installCommand} -s -- --runner ${url} ${code}`)}\nWhere Tsugimori is already installed:\n${c(`tsugimori runner connect ${url} ${code}`)}`,
       codeSent: (id: string) =>
         `The pairing code for runner ${c(id)} is in your DM.`,
       localStarted: (id: string) =>
@@ -1050,7 +1053,7 @@ const messages = {
       thisHost: '本機',
       anotherMachine: '其他機器',
       code: (url: string, code: string) =>
-        `請在 24 小時內於該機器執行：\n${c(`tsugimori runner connect ${url} ${code}`)}`,
+        `請在 24 小時內於該機器執行：\n${c(`${installCommand} -s -- --runner ${url} ${code}`)}\n已安裝 Tsugimori 的機器則執行：\n${c(`tsugimori runner connect ${url} ${code}`)}`,
       codeSent: (id: string) => `執行器 ${c(id)} 的配對碼已私訊給你。`,
       localStarted: (id: string) =>
         `正在本機設定執行器 ${c(id)}，連線後會在這裡通知。`,

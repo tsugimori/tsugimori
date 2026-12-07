@@ -12,7 +12,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { RunnerConfig } from '../src/config.ts';
 
 import { createBackend } from '../src/backends.ts';
-import { RunnerLoop } from '../src/loop.ts';
+import { type LoopDeps, RunnerLoop } from '../src/loop.ts';
 import { Redactor } from '../src/redact.ts';
 import { identity, runnerFixture, until } from './helpers.ts';
 
@@ -53,7 +53,7 @@ async function gateway(onUpgrade?: 'reject') {
   };
 }
 
-async function loopFixture(url: string) {
+async function loopFixture(url: string, extra: Partial<LoopDeps> = {}) {
   const fixture = await runnerFixture();
   const config: RunnerConfig = {
     gateway: { url, runnerId: 'runner', token: 'runner-token-secret' },
@@ -86,6 +86,7 @@ async function loopFixture(url: string) {
     sha: 'abc123',
     sshPublicKey: 'ssh-ed25519 AAAA test',
     version: '0.0.0',
+    ...extra,
   });
   return { fixture, loop };
 }
@@ -250,6 +251,82 @@ test('close code 4401 also ends the runner', async () => {
     await until(() => gw.sockets.length === 1);
     gw.sockets[0]!.close(4401, 'removed');
     assert.equal(await exit, 0);
+  } finally {
+    loop.stop();
+    gw.close();
+  }
+});
+
+const welcome = (update?: {
+  required: boolean;
+  sha: string;
+}): GatewayMessage => ({
+  type: 'welcome',
+  protocol: 1,
+  minProtocol: 1,
+  gatewaySha: 'def456',
+  heartbeatSec: 30,
+  locale: 'en',
+  reconcile: { keep: [], cancel: [] },
+  ...(update && { update }),
+});
+
+test('an update the runner cannot take is reported and releases the queue', async () => {
+  const gw = await gateway();
+  const updates: string[] = [];
+  const { loop } = await loopFixture(gw.url, {
+    onUpdate: async ({ sha }) => {
+      updates.push(sha);
+      return {
+        exit: false,
+        report: {
+          type: 'runner.update',
+          fromSha: 'abc123',
+          toSha: sha,
+          ok: false,
+          error: 'pnpm check failed',
+        },
+      };
+    },
+    onWelcome: async () => ({
+      type: 'runner.update',
+      fromSha: 'old',
+      toSha: 'abc123',
+      ok: true,
+    }),
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome({ required: false, sha: 'def456' }));
+    await until(() =>
+      gw.received.some(
+        (message) => message.type === 'runner.update' && !message.ok,
+      ),
+    );
+    assert.deepEqual(updates, ['def456']);
+    // The switch that started this revision is reported first.
+    const reports = gw.received.filter(
+      (message) => message.type === 'runner.update',
+    );
+    assert.equal(reports[0]?.type === 'runner.update' && reports[0].ok, true);
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a runner that takes an update exits with 75', async () => {
+  const gw = await gateway();
+  const { loop } = await loopFixture(gw.url, {
+    onUpdate: async () => ({ exit: true }),
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome({ required: true, sha: 'def456' }));
+    assert.equal(await exit, 75);
   } finally {
     loop.stop();
     gw.close();

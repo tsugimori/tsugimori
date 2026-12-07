@@ -14,7 +14,9 @@ boolean() {
   esac
 }
 
-root=${TSUGIMORI_DIR:-$HOME/tsugimori}
+root=${TSUGIMORI_DIR:-}
+runner_url=
+runner_code=
 repo=${TSUGIMORI_REPO:-https://github.com/tsugimori/tsugimori.git}
 ref=${TSUGIMORI_VERSION:-}
 browser=${TSUGIMORI_BROWSER:-}
@@ -35,6 +37,11 @@ while [ "$#" -gt 0 ]; do
         --sandbox) sandbox=$2; sandbox_flag=yes ;;
       esac
       shift 2 ;;
+    --runner)
+      case "${2:-}" in ''|-*) fail 'A gateway URL and a pairing code are required for --runner.' ;; esac
+      case "${3:-}" in ''|-*) fail 'A gateway URL and a pairing code are required for --runner.' ;; esac
+      runner_url=$2; runner_code=$3
+      shift 3 ;;
     -y|--yes) yes=yes; shift ;;
     --no-onboard) no_onboard=yes; shift ;;
     --dry-run) dry_run=yes; shift ;;
@@ -45,6 +52,19 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+runner=no
+if [ -n "$runner_url" ]; then
+  # A runner machine gets the runtime and app slots only: no workspace,
+  # gateway, browser, or bootloader. Its jobs run in rootless Podman.
+  runner=yes
+  root=${root:-$HOME/tsugimori-runner}
+  browser=no
+  case "$sandbox" in
+    ''|podman) sandbox=podman; sandbox_flag=yes ;;
+    *) fail 'A runner uses rootless Podman; --sandbox must be podman.' ;;
+  esac
+fi
+root=${root:-$HOME/tsugimori}
 yes=$(boolean TSUGIMORI_YES "$yes")
 no_onboard=$(boolean TSUGIMORI_NO_ONBOARD "$no_onboard")
 dry_run=$(boolean TSUGIMORI_DRY_RUN "$dry_run")
@@ -281,13 +301,18 @@ if [ -n "$subid_flags" ]; then
 fi
 printf '  Private runtime: %s (%s)\n' "$node_path" "$runtime_action"
 printf '  App: %s (%s from %s)\n' "$app" "$revision" "$repo"
-printf '  Workspace: %s\n' "$ws"
-if [ "$no_onboard" = yes ] || [ "$yes" = yes ] || [ "$tty" = no ]; then
-  printf '  Setup wizards: skipped\n'
+if [ "$runner" = yes ]; then
+  printf '  Runner: %s (data in %s)\n' "$runner_url" "$root/runner"
+  printf '  Runner service: tsugimori-runner.service, installed by runner connect\n'
 else
-  printf '  Setup wizards: offer missing platform and agent setup\n'
+  printf '  Workspace: %s\n' "$ws"
+  if [ "$no_onboard" = yes ] || [ "$yes" = yes ] || [ "$tty" = no ]; then
+    printf '  Setup wizards: skipped\n'
+  else
+    printf '  Setup wizards: offer missing platform and agent setup\n'
+  fi
+  printf '  User service: %s\n  Linger: %s\n' "$service_plan" "$linger_plan"
 fi
-printf '  User service: %s\n  Linger: %s\n' "$service_plan" "$linger_plan"
 if [ "$dry_run" = yes ]; then exit 0; fi
 if [ "$tty" = yes ] && [ "$yes" = no ] &&
   ! confirm 'Proceed with installation? [y/N]' no; then
@@ -355,7 +380,8 @@ git_repo() {
   git --git-dir="$app/repo.git" "$@"
 }
 
-mkdir -p "$app" "$ws"
+mkdir -p "$app"
+if [ "$runner" = no ]; then mkdir -p "$ws"; fi
 if [ ! -d "$app/repo.git" ]; then
   git clone --bare -- "$repo" "$scratch/repo.git"
   mv -T "$scratch/repo.git" "$app/repo.git"
@@ -410,6 +436,34 @@ if [ ! -e "$app/current" ] || [ -n "$ref" ]; then
 else
   branch=$(git_repo config --get tsugimori.branch ||
     git_repo symbolic-ref --short HEAD || printf 'main')
+fi
+
+if [ "$runner" = yes ]; then
+  # Pairs with the gateway and installs tsugimori-runner.service, which runs
+  # from app/current; the runner updates its own slots (docs/runners.md).
+  cli=$app/current/packages/cli/dist/index.js
+  connect() {
+    "$node_path" --conditions=production "$cli" runner connect "$runner_url" "$runner_code" --dir "$root/runner"
+  }
+  if [ "$tty" = yes ]; then
+    connect </dev/tty >/dev/tty 2>/dev/tty || connect_failed=yes
+  else
+    connect </dev/null || connect_failed=yes
+  fi
+  slot=$(cd "$app/current" && pwd -P)
+  printf 'Install summary\n'
+  printf '  System packages installed: %s\n' "${installed:-none}"
+  printf '  Subordinate IDs added: %s\n' "${subids_added:-none}"
+  printf '  Private runtime: %s (%s)\n' "$node_path" "$("$node_path" --version)"
+  printf '  App: %s\n  Slot: %s\n  SHA: %s\n' "$app" "${slot##*/}" "$(git -C "$slot" rev-parse HEAD)"
+  if [ "${connect_failed:-}" = yes ]; then
+    printf 'Remaining steps\n  Ask the owner for a new code with /setup add runner, then run:\n'
+    printf '  %s --conditions=production %s runner connect <url> <code> --dir %s\n' \
+      "$(shell_quote "$node_path")" "$(shell_quote "$cli")" "$(shell_quote "$root/runner")"
+    exit 1
+  fi
+  printf 'Installation complete.\n'
+  exit 0
 fi
 
 cp "$app/current/packages/launcher/bootloader.mjs" "$scratch/bootloader.mjs"

@@ -45,6 +45,7 @@ import {
   runnerUnit,
   writeProxyEnv,
 } from './service.ts';
+import { installedApp, RunnerUpdater, stablePath } from './update.ts';
 
 export { RunnerLoop } from './loop.ts';
 
@@ -248,12 +249,16 @@ export async function runnerMain(
     });
     if (result !== 0) return result;
     if (await hasUserSystemd()) {
-      const cli = join(
+      // The unit follows app/current, so it runs the new slot after an update.
+      const cli = await stablePath(
+        join(
+          here,
+          '..',
+          '..',
+          'cli',
+          production ? 'dist/index.js' : 'src/cli.ts',
+        ),
         here,
-        '..',
-        '..',
-        'cli',
-        production ? 'dist/index.js' : 'src/cli.ts',
       );
       await installService(
         runnerUnit({ cli, dir: paths.root, node: process.execPath }),
@@ -489,10 +494,21 @@ async function runLoop(
         paths,
         secret: (value) => redactor.add(value),
       });
-  const loop = new RunnerLoop({
+  const updater = new RunnerUpdater({
+    app: await installedApp(here),
+    local: shared,
+    log: (level, event, fields) =>
+      logLine(redactor.redact, level, event, fields as Record<string, unknown>),
+    sha,
+    stop: (code) => loop.stop(code),
+  });
+  if (await updater.start()) return runnerUpdateExitCode;
+  const loop: RunnerLoop = new RunnerLoop({
     backend,
     backendErrors: chosen.failures,
     agentStatus,
+    onUpdate: (update) => updater.update(update),
+    onWelcome: () => updater.welcomed(),
     jobEnv: async () => {
       const secrets = claudeSecretEnv(await readClaudeSecrets(paths));
       redactor.add(...Object.values(secrets));

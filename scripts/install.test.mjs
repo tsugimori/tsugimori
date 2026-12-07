@@ -912,3 +912,50 @@ test(
     await stat(f.unit);
   },
 );
+
+test('a runner install builds the app slots and pairs without a workspace or gateway', async (t) => {
+  const f = await fixture(t);
+  const missing = f.run(['--runner', 'https://hooks.example.com/runner']);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /gateway URL and a pairing code are required/);
+  const wrong = f.run(['--runner', 'u', 'c', '--sandbox', 'bubblewrap']);
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /--sandbox must be podman/);
+  const plan = f.run([
+    '--runner',
+    'https://hooks.example.com/runner',
+    'abcdefghijklmnop',
+    '--dry-run',
+  ]);
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /Sandbox backend: podman/);
+  assert.match(
+    plan.stdout,
+    /Runner: https:\/\/hooks\.example\.com\/runner \(data in .*Tsugimori test\/runner\)/,
+  );
+  assert.doesNotMatch(plan.stdout, /Workspace:|Chromium browser: yes/);
+  // The unreachable gateway makes the pairing step fail after the build.
+  const result = f.run([
+    '--runner',
+    'http://127.0.0.1:9/runner',
+    'abcdefghijklmnop',
+  ]);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const app = join(f.root, 'app');
+  assert.equal(await readlink(join(app, 'current')), 'slots/a');
+  assert.equal(git(join(app, 'slots', 'a'), 'rev-parse', 'HEAD'), f.sha);
+  assert.match(
+    await f.calls(),
+    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect http:\/\/127\.0\.0\.1:9\/runner abcdefghijklmnop --dir .*Tsugimori test\/runner/,
+  );
+  assert.match(
+    result.stdout,
+    /Remaining steps\n {2}Ask the owner for a new code/,
+  );
+  assert.doesNotMatch(result.stdout, /abcdefghijklmnop/);
+  await assert.rejects(stat(join(f.root, 'ws')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(f.root, 'bootloader.mjs')), {
+    code: 'ENOENT',
+  });
+  await assert.rejects(stat(f.unit), { code: 'ENOENT' });
+});

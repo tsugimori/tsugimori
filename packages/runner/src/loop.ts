@@ -13,6 +13,7 @@ import {
   runnerDiffChunkBytes,
   runnerFrameBytes,
   runnerProtocol,
+  runnerUpdateExitCode,
 } from '@tsugimori/core/runner-protocol';
 import { readdir, readFile, rm, statfs } from 'node:fs/promises';
 import { arch, availableParallelism, hostname, platform } from 'node:os';
@@ -70,8 +71,17 @@ export interface LoopDeps {
   };
   mcpHelper: string;
   now?: () => number;
-  /** Called with `welcome.update` once no job runs; returns whether it exits for the update. */
-  onUpdate?(update: { required: boolean; sha: string }): Promise<void>;
+  /**
+   * Called with `welcome.update` once no job runs (at once when required).
+   * `exit` stops the runner with `runnerUpdateExitCode`; otherwise queued
+   * jobs start again and `report` goes to the gateway.
+   */
+  onUpdate?(update: {
+    required: boolean;
+    sha: string;
+  }): Promise<{ exit: boolean; report?: RunnerMessage }>;
+  /** Called after each `welcome`; a returned report goes to the gateway. */
+  onWelcome?(): Promise<RunnerMessage | undefined>;
   paths: RunnerPaths;
   redactor: Redactor;
   sha: string;
@@ -127,6 +137,7 @@ export class RunnerLoop {
   #lastActiveAt: number;
   #containerStopped = false;
   #update?: { required: boolean; sha: string };
+  #updating = false;
   #blocked?: RunnerQueuedReason;
   #lastPing = 0;
   locale: RunnerLocale = 'en';
@@ -451,14 +462,41 @@ export class RunnerLoop {
       if (seq) await this.#outbox.ack(jobId, seq);
     }
     this.#update = message.update;
+    const report = await this.#deps.onWelcome?.();
+    if (report) this.#send(report);
     await this.#capacity(true);
-    await this.#maybeUpdate();
+    void this.#maybeUpdate();
   }
 
+  /**
+   * Updates once no job is running (§16); a required update does not wait,
+   * since detached agents survive the restart.
+   */
   async #maybeUpdate() {
-    if (!this.#update || !this.#deps.onUpdate) return;
-    if (this.#activeJobs().some((job) => job.meta.state !== 'queued')) return;
-    await this.#deps.onUpdate(this.#update);
+    const update = this.#update;
+    if (!update || !this.#deps.onUpdate || this.#updating) return;
+    if (
+      !update.required &&
+      this.#activeJobs().some((job) => job.meta.state === 'running' || job.busy)
+    )
+      return;
+    this.#updating = true;
+    try {
+      const { exit, report } = await this.#deps.onUpdate(update);
+      if (report) this.#send(report);
+      if (exit) return this.stop(runnerUpdateExitCode);
+      if (this.#update === update) this.#update = undefined;
+      void this.#startQueued();
+    } catch (error) {
+      this.#log('error', 'runner.update_failed', {
+        sha: update.sha,
+        detail: errorDetail(error),
+      });
+      if (this.#update === update) this.#update = undefined;
+      void this.#startQueued();
+    } finally {
+      this.#updating = false;
+    }
   }
 
   async #message(text: string) {

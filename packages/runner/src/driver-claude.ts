@@ -190,6 +190,11 @@ export class ClaudeJob {
     return this.#dir;
   }
 
+  /** Whether the runner is preparing, collecting or pushing for this job. */
+  get busy() {
+    return this.#busy;
+  }
+
   static newMeta(dispatch: RunnerDispatch, slot: number): JobMeta {
     const rest: Partial<RunnerDispatch> = { ...dispatch };
     delete rest.requestId;

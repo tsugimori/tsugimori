@@ -20,7 +20,7 @@ export function hasPrivateArguments(name: string) {
 
 /** The code in `tsugimori runner connect <url> <code>` (runner pairing). */
 const runnerPairingCode =
-  /(runner\s+connect\s+\S+\s+)(?:[\w-]{16}(?![\w-])|\[redacted\])/gi;
+  /((?:runner\s+connect|--runner)\s+\S+\s+)(?:[\w-]{16}(?![\w-])|\[redacted\])/gi;
 
 export function redactPairingCodes(text: string) {
   return text

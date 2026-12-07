@@ -24,6 +24,39 @@ Pairing steps, printed before they start (Ctrl+C cancels at any step):
 6. Build the runner image and create the container.
 7. Install `tsugimori-runner.service`.
 
+## Install on another machine
+
+`/setup add runner` with "another machine" sends the owner a one-use code and this command:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --runner <gateway URL> <code>
+```
+
+`install.sh --runner` installs the private Node.js runtime, rootless Podman with its packages and subordinate IDs,
+and the app slots (`app/repo.git`, `app/slots/a|b`, `app/current`) under `~/tsugimori-runner` (`--dir` changes it),
+then runs `runner connect` with the code; the runner's own state goes to `~/tsugimori-runner/runner`. There is no
+workspace, gateway service, browser or bootloader. When pairing fails, the summary says to ask for a new code and
+shows the command to run again.
+
+## Updates
+
+The gateway compares the runner's revision with its own in `welcome` (§16 of the design):
+
+- A protocol outside the gateway's accepted range must update at once (close code `4426`). Any other revision
+  difference updates once no job is running; until then new jobs wait as `updating`.
+- On the gateway host the runner runs from the gateway's `app/current`. It exits with status 75 once that holds the
+  gateway's revision, and systemd starts it again from there. The gateway's launcher does the build.
+- A runner installed with `install.sh --runner` fetches the gateway's revision into `app/repo.git`, builds and checks
+  it in the spare slot like the launcher (`pnpm install --frozen-lockfile`, `build`, `check`), switches
+  `app/current` and exits with 75. When the new revision does not reach `welcome` within 2 minutes, it switches back;
+  the old revision reports the failure to the gateway, which tells the owner. A failed revision is recorded in
+  `app/failed/<sha>` and not built again.
+- A runner started from a plain checkout cannot update itself. It logs `runner.update_unavailable` and keeps running
+  jobs.
+
+The service unit runs `app/current/packages/cli/dist/index.js`, so it always starts the active slot. Detached agents
+keep running across the restart.
+
 ## Isolation
 
 `runner.isolation` is an ordered list, default `["podman", "docker"]`. The runner uses the first backend that passes
