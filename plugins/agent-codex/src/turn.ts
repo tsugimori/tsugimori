@@ -491,7 +491,7 @@ export class TurnOutput {
         const base = resolve(workdir, cwd);
         const showPath = (value: unknown) =>
           typeof value === 'string' ? displayPath(resolve(base, value)) : value;
-        const text = JSON.stringify(
+        return JSON.stringify(
           { cwd: displayPath(base), details },
           (key, value: unknown) => {
             if (key === 'path' || key === 'move_path' || key === 'grantRoot')
@@ -509,7 +509,6 @@ export class TurnOutput {
             return value;
           },
         );
-        return text.length > 3_500 ? text.slice(0, 3_500) + '…' : text;
       },
     };
   }

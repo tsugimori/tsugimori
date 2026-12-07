@@ -229,7 +229,7 @@ export function toolPermission(
                 typeof path === 'string'
                   ? displayPath(resolve(workdir, path))
                   : path;
-              const text = stable({
+              return stable({
                 workdir: displayPath(workdir),
                 target: showPath(target),
                 resolved: showPath(resolved),
@@ -242,7 +242,6 @@ export function toolPermission(
                     isAbsolute(pattern) && { [patternKey]: showPath(pattern) }),
                 },
               });
-              return text.length > 3_500 ? text.slice(0, 3_500) + '…' : text;
             },
           },
           toolUseID,

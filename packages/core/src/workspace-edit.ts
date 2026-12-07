@@ -17,6 +17,7 @@ import fs, { constants, lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { diff } from 'node:util';
 
+import { approvalContentLimit } from './approval-messages.ts';
 import {
   checkSkillFrontmatter,
   maxContentBytes,
@@ -426,15 +427,16 @@ export function prepareWorkspaceEdit(
   );
 }
 
+/**
+ * The approval card content: the summary and unified diffs, with a preview that
+ * shows the start of each diff when the whole does not fit on the card.
+ */
 export function workspaceEditCard(args: unknown, review: WorkspaceEditReview) {
   const { summary } = args as EditArgs;
   const { diffs } = review;
-  const limit = 3200;
-  const size = diffs.reduce(
-    (total, patch) => total + patch.length + 2,
-    summary.length,
-  );
-  if (size <= limit) return [summary, ...diffs].join('\n\n');
+  const limit = approvalContentLimit;
+  const description = [summary, ...diffs].join('\n\n');
+  if (description.length <= limit) return { description };
   const header =
     summary.length > 1600
       ? summary.slice(0, 1600).toWellFormed() + '…'
@@ -459,7 +461,7 @@ export function workspaceEditCard(args: unknown, review: WorkspaceEditReview) {
     available -= excerpt.length;
     return excerpt;
   });
-  return [header, ...previews].join('\n\n');
+  return { description, preview: [header, ...previews].join('\n\n') };
 }
 
 export function isWorkspaceEditApproval(

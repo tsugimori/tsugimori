@@ -12,6 +12,7 @@ import type {
   ContextBlock,
   InboundAttachment,
   InboundMessage,
+  MediaDestination,
   MediaExtractor,
   OutboundMessage,
   OutboundPart,
@@ -61,6 +62,7 @@ import { realpath } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
+import type { FullContentLocation } from './approval-messages.ts';
 import type { ApprovalReview } from './approval-review.ts';
 import type { QuotedAttachmentSources } from './attachments.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
@@ -120,7 +122,12 @@ import {
 } from './executions.ts';
 import { asksForScheduling, promisedFollowUp } from './follow-through.ts';
 import { messageIncognitoThreadId } from './inbound-message.ts';
-import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
+import {
+  FfmpegMissing,
+  findFfmpeg,
+  mediaUpload,
+  prepareImage,
+} from './media.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
 import { serviceLookup } from './registry.ts';
 import {
@@ -4746,10 +4753,7 @@ export class Tasks {
         return false;
       const review = prepareWorkspaceEdit(workspace, continuation.args);
       continuation = { ...continuation, workspaceEdit: review };
-      request = {
-        ...request,
-        description: workspaceEditCard(continuation.args, review),
-      };
+      request = { ...request, ...workspaceEditCard(continuation.args, review) };
     }
     if (rules && !work.input.scheduled) {
       const owner = () => auth.isOwner({ ...work.chat, userId: requester });
@@ -5013,17 +5017,22 @@ export class Tasks {
           (!review ||
             buttons.length <=
               (cardAdapter.capabilities.maxInlineButtons ?? Infinity));
-        const { text, pre, entities } = review
-          ? sandboxApprovalPrompt(
-              review,
-              locale,
-              useButtons,
-              sandboxRequest?.review?.verdict === 'escalate'
-                ? sandboxRequest.review.reason
-                : undefined,
-            )
+        const { text, pre, entities, full } = review
+          ? {
+              ...sandboxApprovalPrompt(
+                review,
+                locale,
+                useButtons,
+                sandboxRequest?.review?.verdict === 'escalate'
+                  ? sandboxRequest.review.reason
+                  : undefined,
+              ),
+              full: undefined,
+            }
           : approvalPrompt({
               chat,
+              fullContentIn: (content) =>
+                fullContentFile(cardAdapter, content) ? 'file' : 'messages',
               locale,
               mentionSyntax: runtime.mentionSyntax(chat.adapterId),
               ownerId: owner,
@@ -5050,6 +5059,14 @@ export class Tasks {
           sessionCommand: input.sessionCommand?.mode,
           threadReplyTo: input.message.messageId,
         };
+        if (full)
+          await this.#sendFullContent(
+            work,
+            cardAdapter,
+            address ?? reply(input.message, ''),
+            { ...full, approvalId: approval.id, action: request.action },
+            recording,
+          );
         const receipt = await this.#sendApprovalCard(
           work,
           cardAdapter,
@@ -5128,6 +5145,96 @@ export class Tasks {
         throw error;
       }
     });
+  }
+
+  /**
+   * Send the complete content that an approval card shortens, to the card's
+   * destination before the card: as one UTF-8 text file where the platform
+   * takes files, otherwise as text that the adapter splits at its message
+   * limit. If it cannot be delivered, the approval must not be decided blind,
+   * so the caller cancels it and the tool call fails.
+   */
+  async #sendFullContent(
+    work: Work,
+    adapter: PlatformAdapter,
+    { chatId, replyTo, threadId }: MediaDestination,
+    {
+      action,
+      approvalId,
+      content,
+      in: location,
+    }: {
+      action: string;
+      approvalId: string;
+      content: string;
+      in: FullContentLocation;
+    },
+    options: {
+      incognitoId?: number;
+      incognitoThreadId?: number;
+      sessionCommand?: SessionCommand['mode'];
+      signal: AbortSignal;
+      threadReplyTo?: string;
+    },
+  ) {
+    const { log, outbound, toolDetails } = this.#deps;
+    const { chat, id: taskId } = work;
+    const onDelivery = (ids: readonly string[], error?: unknown) =>
+      this.#recordDelivery(work, ids, error);
+    // The full content is part of the approval prompt, so it is sent like the
+    // card: unformatted and, on metered platforms, pushed.
+    const message = {
+      chatId,
+      replyTo,
+      threadId,
+      approval: true,
+      parseTextMentions: false,
+    } as const;
+    try {
+      if (location === 'messages') {
+        await outbound.send(
+          adapter,
+          { ...message, text: content },
+          { ...options, onDelivery },
+        );
+        return;
+      }
+      const edit = action === workspaceEditAction;
+      const file = {
+        bytes: new TextEncoder().encode(content),
+        mime: edit ? 'text/x-diff' : 'text/plain',
+        name: `${edit ? 'workspace-edit' : 'approval'}-${approvalId.slice(0, 8)}.${edit ? 'diff' : 'txt'}`,
+      };
+      const sent = await outbound.sendMedia(
+        adapter,
+        { ...message, text: '[file]' },
+        options.signal,
+        taskId,
+        (address, active) =>
+          adapter.sendFile!(mediaUpload(address, { file }, active), active),
+        onDelivery,
+        options,
+      );
+      if ('queued' in sent)
+        throw new Error('The platform queued the file instead of sending it');
+    } catch (error) {
+      options.signal.throwIfAborted();
+      log({
+        level: 'error',
+        event: 'approval.full_content_failed',
+        ...chat,
+        taskId,
+        approvalId,
+        cardAdapterId: adapter.id,
+        kind: location,
+        textLength: content.length,
+        error: describeError(error, toolDetails.redactor()),
+      });
+      throw new ToolFailure(
+        'The complete content to approve could not be sent with the approval card, so the approval was cancelled',
+        { cause: error },
+      );
+    }
   }
 
   /**
@@ -5227,6 +5334,17 @@ export class Tasks {
     }
     return sendCard(queued);
   }
+}
+
+/** Whether the adapter can take this content as one plain text file. */
+function fullContentFile(adapter: PlatformAdapter, content: string) {
+  const files = adapter.capabilities.files;
+  return Boolean(
+    files &&
+    !files.mp4Only &&
+    adapter.sendFile &&
+    Buffer.byteLength(content) <= files.maxBytes,
+  );
 }
 
 export function reply(message: TaskInput['message'], text: string) {

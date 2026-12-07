@@ -1,8 +1,60 @@
 import { chatSetupText } from '@tsugimori/plugin-sdk';
+import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { approvalMessages } from '../src/approval-messages.ts';
+import {
+  approvalContentLimit,
+  approvalMessages,
+  approvalPrompt,
+} from '../src/approval-messages.ts';
+
+const chat = { adapterId: 'test', chatId: 'chat' };
+
+test('approval cards shorten long content and return it in full for delivery before the card', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const prompt = (
+    description: string,
+    locale: 'en' | 'zh-TW' = 'en',
+    preview?: string,
+  ) =>
+    approvalPrompt({
+      chat,
+      fullContentIn: (content) =>
+        content.length > 2 * approvalContentLimit ? 'messages' : 'file',
+      locale,
+      mentionSyntax: undefined,
+      request: {
+        action: 'rules.write',
+        description,
+        preview,
+        resource: { type: 'path', path: '/workspace/rules/a.md' },
+      },
+      store,
+      useButtons: true,
+      workspace: '/workspace',
+    });
+
+  const short = 'x'.repeat(approvalContentLimit);
+  const shown = prompt(short);
+  assert.equal(shown.full, undefined);
+  assert.ok(shown.text.endsWith('\n' + short));
+  assert.doesNotMatch(shown.text, /Full content/);
+
+  const long = 'y'.repeat(approvalContentLimit) + 'tail';
+  const file = prompt(long);
+  assert.deepEqual(file.full, { content: long, in: 'file' });
+  assert.match(file.text, /^Full content: attached file above$/m);
+  assert.ok(file.text.endsWith('y'.repeat(approvalContentLimit) + '…'));
+  assert.equal(file.pre?.length, approvalContentLimit + 1);
+
+  const huge = 'z'.repeat(2 * approvalContentLimit + 1);
+  const messages = prompt(huge, 'zh-TW', 'Preview');
+  assert.deepEqual(messages.full, { content: huge, in: 'messages' });
+  assert.match(messages.text, /^完整內容：見上方訊息$/m);
+  assert.ok(messages.text.endsWith('\nPreview'));
+});
 
 test('an applied content approval lists its paths as code and counts the rest', () => {
   const paths = ['a.md', 'b.md', 'c.md', 'd.md', 'e.md', 'f.md', 'g.md'];

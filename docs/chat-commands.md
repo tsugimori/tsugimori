@@ -359,6 +359,8 @@ Sandbox cards also accept `no: <reason>` to deny with a reason of up to 300 char
 
 A card can include an image, such as a screenshot of the browser control an action will press. Where the platform can put buttons on an image, the card is one captioned image. Otherwise the image goes first and the card follows, in one batch where the platform batches replies. If the image is missing or fails to send, the card is sent as text and the gateway logs the reason. The admin UI shows the image path on the approval.
 
+<a id="long-content"></a>An approver can read everything they approve on the card's platform. When the reviewed content, such as a rule file, a command's input or a workspace diff, is longer than 3,500 characters, the card shows its start and says where the full content is. The gateway first sends the complete content to the same conversation: as one UTF-8 text file (`approval-<id>.txt`, or `workspace-edit-<id>.diff` for workspace edits) where the platform accepts files, otherwise as plain messages split at the platform's message limit. The card with the buttons comes last. If the complete content cannot be sent, the gateway cancels the approval, the tool call fails, and the log records `approval.full_content_failed` with the full error. Schedule and sandbox cards always show their content in full.
+
 While a card waits, the gateway adds a reaction to the request where supported. The agent's own reply says briefly which part is waiting for confirmation. Only when the card went to another conversation and the turn ends without any reply does the gateway itself tell the requester that the action needs a confirmation first. Outcome replies use the workspace locale and tell the requester what happened; an approved content write (`workspace.write`, `rules.write`, `workspace.edit`) lists the applied paths, up to five and then a count of the rest. Standalone outcome notices need free push; on metered platforms the owner can check the latest decision in `/status` or in the [admin UI](../plugins/web/README.md).
 
 ### Waiting and expiry
@@ -375,7 +377,7 @@ The owner and operators with `rules` make these changes directly; a `--global` u
 
 ### Delegated content approvals
 
-An operator with `approvals` can press buttons for plain content writes in the same chat. Approving another member's rule or skill write needs both `rules` and `approvals`.
+An operator with `approvals` can press buttons for plain content writes in the same chat. Content write and rule or skill write cards show the new file text, with [long content](#long-content) sent in full before the card. Approving another member's rule or skill write needs both `rules` and `approvals`.
 
 At approval and write time, the gateway checks the requested and resolved paths. Delegated writes exclude dot-prefixed path segments such as `.config/`, files named `settings.json`, `permissions.json`, `AGENTS.md`, `memory.md` or `tsugimori.json`, the chat's `memory/` directory, and paths outside the chat workdir.
 
@@ -389,7 +391,7 @@ Only the verified platform owner can request `workspace.edit`. A request has a o
 | `skills/<name>/**`, `references/**`  | No symlinks or dot-prefixed segments. `skills/<name>/SKILL.md` needs valid YAML frontmatter. |
 | `platform-guides/*.md`               | Markdown files directly under `platform-guides/`.                                            |
 
-Each batch needs one approval card, sent to the owner's direct message on the [primary platform](operations.md#owner-notices) when the gateway knows one, with the summary and unified diffs. Long diffs are shortened on the card; with tool details enabled, the admin task page shows the full diff. The owner or a system operator with `workspace` approves. If any target changed while approval was pending, the whole request is stale. The tool call returns pending as soon as the card is sent, and the turn goes on with the rest of the request. Approved edits apply together, the outcome reply lists the applied paths, and the edits take effect on the next turn. In a Git workspace, the gateway records the changed paths in a local `docs(workspace): <summary>` commit under the requester's native ID; it never pushes.
+Each batch needs one approval card, sent to the owner's direct message on the [primary platform](operations.md#owner-notices) when the gateway knows one, with the summary and unified diffs. When they do not fit on the card, the card shows the start of each diff and the complete summary and diffs arrive right before it as a [full-content file](#long-content), such as `workspace-edit-1a2b3c4d.diff`. The owner or a system operator with `workspace` approves. If any target changed while approval was pending, the whole request is stale. The tool call returns pending as soon as the card is sent, and the turn goes on with the rest of the request. Approved edits apply together, the outcome reply lists the applied paths, and the edits take effect on the next turn. In a Git workspace, the gateway records the changed paths in a local `docs(workspace): <summary>` commit under the requester's native ID; it never pushes.
 
 ### Schedule approvals
 

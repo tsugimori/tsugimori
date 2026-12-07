@@ -133,6 +133,10 @@ const catalogs = {
     requester: 'Requested by',
     when: 'When',
     content: 'Content',
+    fullContent: {
+      file: 'Full content: attached file above',
+      messages: 'Full content: in the messages above',
+    },
     model: 'Model',
     path: 'Path',
     globalScope: 'Scope: Global',
@@ -253,6 +257,10 @@ const catalogs = {
     requester: '發起',
     when: '時間',
     content: '內容',
+    fullContent: {
+      file: '完整內容：見上方附件',
+      messages: '完整內容：見上方訊息',
+    },
     model: '模型',
     path: '路徑',
     globalScope: '範圍：全域',
@@ -281,6 +289,15 @@ const catalogs = {
     names: '、',
   },
 };
+
+/**
+ * Longest reviewed content an approval card shows. Longer content is shortened
+ * on the card and delivered in full before it, so the approver can read
+ * everything they approve.
+ */
+export const approvalContentLimit = 3500;
+
+export type FullContentLocation = 'file' | 'messages';
 
 export function approvalMessages(locale: Config['locale']) {
   return catalogs[locale];
@@ -414,8 +431,11 @@ export function approvalPrompt({
   store,
   useButtons,
   workspace,
+  fullContentIn = () => 'messages',
 }: {
   chat: ChatRef;
+  /** Where the gateway can deliver complete content that the card shortens. */
+  fullContentIn?: (content: string) => FullContentLocation;
   hideScheduleDestination?: boolean;
   locale: Config['locale'];
   /** Mention link syntax of the chat's platform, or undefined when it has none. */
@@ -428,7 +448,13 @@ export function approvalPrompt({
   store: Store;
   useButtons: boolean;
   workspace: string;
-}): { entities: TextEntity[]; pre?: TextRange; text: string } {
+}): {
+  entities: TextEntity[];
+  /** Complete content that the card shortened, to send before the card. */
+  full?: { content: string; in: FullContentLocation };
+  pre?: TextRange;
+  text: string;
+} {
   const m = approvalMessages(locale);
   const entities: TextEntity[] = [];
   const field = (label: string, value: string) => label + m.separator + value;
@@ -445,7 +471,7 @@ export function approvalPrompt({
     };
   };
   if (!schedule) {
-    const { action, description, resource } = request;
+    const { action, description, preview, resource } = request;
     const workdir = chatDirectory(workspace, chat);
     const displayPath = (path: string) =>
       approvalPath(path, workdir, workspace);
@@ -459,7 +485,15 @@ export function approvalPrompt({
         : resource.type === 'chat'
           ? target.chatId
           : undefined;
-    return withContent(
+    const content =
+      typeof description === 'function'
+        ? description(displayPath)
+        : description;
+    const full =
+      content !== undefined && content.length > approvalContentLimit
+        ? { content, in: fullContentIn(content) }
+        : undefined;
+    const prompt = withContent(
       [
         field(m.title, title),
         field(m.chat, withoutPings(scheduleChatName(store, target, locale))),
@@ -468,12 +502,15 @@ export function approvalPrompt({
           : []),
         ...(resource.type === 'global' ? [m.globalScope] : []),
         ...(reference ? [field(m.reference, reference)] : []),
+        ...(full ? [m.fullContent[full.in]] : []),
         ...(useButtons ? [] : [m.reply]),
       ],
-      typeof description === 'function'
-        ? description(displayPath)
-        : description,
+      full
+        ? (preview ??
+            content!.slice(0, approvalContentLimit).toWellFormed() + '…')
+        : content,
     );
+    return full ? { ...prompt, full } : prompt;
   }
 
   const { dueAt, recipients, repeat, timezone, until } = schedule;

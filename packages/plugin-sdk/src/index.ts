@@ -728,6 +728,12 @@ export interface ApprovalRequest {
   /** Requires a live approval. A saved grant cannot authorize this action. */
   liveAction?: true;
   pendingSummary?: { en: string; 'zh-TW': string };
+  /**
+   * Card text, at most `approvalContentLimit` characters, for a description
+   * longer than that. Without it the card shows the description's start.
+   * Either way the gateway sends the complete description before the card.
+   */
+  preview?: string;
   resource: ResourceRef;
   reuseGrant?: false;
 }

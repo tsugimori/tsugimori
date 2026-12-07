@@ -16937,7 +16937,7 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
   await f.gateway.idle();
   assert.equal((results[0] as { pending: boolean }).pending, true);
   assert.equal(requests[1]?.resumeSessionId, 'workspace-edit-1');
-  const cards = f.platform.sent.filter(({ approval }) => approval);
+  const cards = f.platform.sent.filter(({ buttons }) => buttons);
   assert.equal(cards.length, 1);
   const [card] = cards;
   assert.ok(card?.buttons);
@@ -16946,10 +16946,22 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
   assert.match(card.text, /-Plain style\n\+Warm style/);
   assert.match(card.text, /--- a\/WORDING\.md\n\+\+\+ \/dev\/null/);
   assert.match(card.text, /… \d+ more lines$/m);
+  // Without file uploads, the complete diff arrives as text right before the card.
+  assert.match(card.text, /^Full content: in the messages above$/m);
+  const full = f.platform.sent[f.platform.sent.indexOf(card) - 1];
+  assert.equal(full?.approval, true);
+  assert.equal(full.buttons, undefined);
   assert.equal(await readFile(join(root, 'SOUL.md'), 'utf8'), 'Plain style\n');
   await assert.rejects(readFile(join(root, 'AGENTS.md')), { code: 'ENOENT' });
   const [approval] = f.store.listApprovals();
   assert.ok(approval);
+  assert.equal(
+    full.text,
+    'Refresh workspace guidelines\n\n' +
+      (approval.continuation?.kind === 'tool' &&
+        approval.continuation.workspaceEdit?.diffs.join('\n\n')),
+  );
+  assert.match(full.text, /\+End of the diff$/);
   const task = await f.gateway.admin.task(approval.taskId);
   assert.match(
     task?.task.tools.find(({ name }) => name === 'workspace.edit')?.diff ?? '',
@@ -17024,6 +17036,96 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
         name === 'session.reset' && attrs.reason === 'instructions_changed',
     ),
   );
+});
+
+test('workspace.edit attaches the complete diff before a shortened card, and cancels the approval when it cannot be sent', async (t) => {
+  const results: unknown[] = [];
+  const f = await fixture(t, async function* (request) {
+    const summary = request.context.at(-1)?.content ?? '';
+    results.push(
+      await request.tools
+        .find(({ name }) => name === 'workspace.edit')!
+        .run({
+          summary,
+          changes: [
+            {
+              path: 'AGENTS.md',
+              text:
+                summary === 'Short edit' ? 'Short\n' : 'line\n'.repeat(2_000),
+            },
+          ],
+        })
+        .catch((error: unknown) => error),
+    );
+    yield { type: 'text.final', text: 'Done' };
+  });
+  const { platform, sent } = f.platform;
+  const files: Parameters<NonNullable<PlatformAdapter['sendFile']>>[0][] = [];
+  let rejectUpload = false;
+  platform.capabilities.files = { maxBytes: 1024 ** 2 };
+  platform.sendFile = async (upload) => {
+    if (rejectUpload) throw new Error('Upload rejected');
+    files.push(upload);
+    const messageId = 'file-' + files.length;
+    sent.push({ chatId: upload.chatId, text: '[file]', messageId });
+    return { messageId };
+  };
+
+  await f.platform.emit(inbound('long-edit', 'Long edit'));
+  await f.gateway.idle();
+  const card = sent.find(({ buttons }) => buttons);
+  assert.ok(card);
+  assert.equal(sent[sent.indexOf(card) - 1]?.messageId, 'file-1');
+  assert.match(card.text, /^Full content: attached file above$/m);
+  assert.match(card.text, /… \d+ more lines$/m);
+  const [approval] = f.store.listApprovals();
+  assert.equal(approval?.status, 'pending');
+  const [file] = files;
+  assert.equal(
+    file?.file.name,
+    `workspace-edit-${approval.id.slice(0, 8)}.diff`,
+  );
+  assert.equal(file.file.mime, 'text/x-diff');
+  assert.equal(
+    Buffer.from(file.file.bytes).toString('utf8'),
+    'Long edit\n\n' +
+      (approval.continuation?.kind === 'tool' &&
+        approval.continuation.workspaceEdit?.diffs.join('\n\n')),
+  );
+
+  let start = sent.length;
+  await f.platform.emit(inbound('short-edit', 'Short edit'));
+  await f.gateway.idle();
+  assert.equal(files.length, 1);
+  const short = sent.slice(start).filter(({ approval }) => approval);
+  assert.equal(short.length, 1);
+  assert.ok(short[0]?.buttons);
+  assert.match(short[0].text, /\+Short$/m);
+  assert.doesNotMatch(short[0].text, /Full content/);
+
+  rejectUpload = true;
+  start = sent.length;
+  await f.platform.emit(inbound('failed-edit', 'Long edit'));
+  await f.gateway.idle();
+  const failure = results.at(-1);
+  assert.ok(failure instanceof ToolFailure);
+  assert.match(failure.message, /could not be sent.*approval was cancelled/);
+  assert.equal(
+    sent.slice(start).some(({ buttons }) => buttons),
+    false,
+  );
+  const approvals = f.store.listApprovals();
+  assert.equal(approvals.length, 3);
+  assert.deepEqual(approvals.map(({ status }) => status).sort(), [
+    'cancelled',
+    'pending',
+    'pending',
+  ]);
+  const logged = f.logs.find(
+    ({ event }) => event === 'approval.full_content_failed',
+  );
+  assert.equal(logged?.kind, 'file');
+  assert.match(logged.error ?? '', /Upload rejected/);
 });
 
 test('workspace.edit rejects members, global operators, and invalid changes before sending a card', async (t) => {

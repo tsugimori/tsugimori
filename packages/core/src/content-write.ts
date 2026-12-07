@@ -411,14 +411,10 @@ function writeTool(
     },
     permission: {
       action,
-      ...(rules && {
-        describe: (args: unknown) => {
-          const change = args as WriteArgs;
-          if ('delete' in change) return 'Delete this file.';
-          const text = change.text;
-          return text.length > 3500 ? text.slice(0, 3500) + '…' : text;
-        },
-      }),
+      describe: (args: unknown) => {
+        const change = args as WriteArgs;
+        return 'delete' in change ? 'Delete this file.' : change.text;
+      },
       resource: (args, { chat }) => ({
         type: 'path',
         path: resolveTarget(chat, args).target,
