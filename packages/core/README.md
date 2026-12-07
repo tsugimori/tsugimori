@@ -60,6 +60,7 @@ Only `store` and `workspace` are required. `log` defaults to JSON lines on stder
 | `stop()`, `idle()`                         | Stops the gateway, or waits until no work is running.                                              |
 | `doctor()`                                 | Reruns environment checks in the running gateway.                                                  |
 | `promptReport()`                           | Builds the data behind `tsugimori prompt-report`.                                                  |
+| `speedReport(days)`                        | Builds the data behind `tsugimori speed-report` from the trace spans of recent turns.              |
 | `removeInstance(plan, actor?, adapterId?)` | Executes a confirmed removal plan while running, detaching the instance first.                     |
 | `activateLogin(target, signal?)`           | Restarts an instance after `setup login` installs new credentials.                                 |
 | `waitForPlatformDetach(id)`                | Resolves when a platform has detached.                                                             |
@@ -112,11 +113,11 @@ Behavior: [Web tools](../../docs/web-tools.md), [Messages and media](../../docs/
 
 ### Delivery and endpoints
 
-| Area                 | Files                                                       | Responsibility                                                                                           |
-| -------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| Outbound delivery    | `outbound.ts`, `outbound-rate.ts`                           | Sending, splitting and rate-limiting replies, secret delivery to direct messages, and delivery receipts. |
-| Webhooks and ingress | `webhooks.ts`, `webhook-listener.ts`                        | The local webhook listener, ingress publications and the public probe.                                   |
-| Diagnostics          | `prompt-report.ts`, `admin.ts`, `version.ts`, `commands.ts` | Prompt size reports, the admin read model, build information, and process spawning.                      |
+| Area                 | Files                                                                          | Responsibility                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Outbound delivery    | `outbound.ts`, `outbound-rate.ts`                                              | Sending, splitting and rate-limiting replies, secret delivery to direct messages, and delivery receipts. |
+| Webhooks and ingress | `webhooks.ts`, `webhook-listener.ts`                                           | The local webhook listener, ingress publications and the public probe.                                   |
+| Diagnostics          | `prompt-report.ts`, `speed-report.ts`, `admin.ts`, `version.ts`, `commands.ts` | Prompt size and speed reports, the admin read model, build information, and process spawning.            |
 
 ## Plugin lifecycle hooks
 

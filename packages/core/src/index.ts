@@ -162,6 +162,7 @@ import { defaultAgent, Removal } from './removal.ts';
 import { Runtime } from './runtime.ts';
 import { SandboxPackages } from './sandbox-packages.ts';
 import { GuidedSetup } from './setup.ts';
+import { buildSpeedReport } from './speed-report.ts';
 import { readStartupState } from './startup-state.ts';
 import { contextCard, statusCard } from './status.ts';
 import { StickerIndex } from './stickers.ts';
@@ -1581,6 +1582,17 @@ export class Gateway {
           : null;
       },
     );
+  }
+
+  /** Measures the answered turns of the last `days` days against the speed targets. */
+  speedReport(days: number) {
+    const until = this.#now();
+    const since = until - days * 86_400_000;
+    return buildSpeedReport(this.#deps.store.listSpeedTurns(since), {
+      days,
+      since,
+      until,
+    });
   }
 
   #notifyAdminReload() {

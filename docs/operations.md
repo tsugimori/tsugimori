@@ -142,7 +142,7 @@ Use a service user with access to the workspace and Node.js 24 on its `PATH`, an
 
 ## Run CLI commands
 
-Run CLI commands from the active slot as the gateway's OS account. Commands that talk to the running gateway, such as `doctor`, `prompt-report`, `remove`, and `setup login`, use the workspace's local socket, which only that account can open.
+Run CLI commands from the active slot as the gateway's OS account. Commands that talk to the running gateway, such as `doctor`, `prompt-report`, `speed-report`, `remove`, and `setup login`, use the workspace's local socket, which only that account can open.
 
 ```sh
 cd ~/tsugimori/app/current
@@ -196,6 +196,21 @@ After each start, the gateway sends one startup notice to the owner's direct cha
 The gateway writes structured events to stderr as one JSON object per line, with `level` and `event` fields. The launcher writes its `update.*` events to stdout as one JSON object per line with an `event` field. Under the installer's user service, read both with `journalctl --user -u tsugimori.service`.
 
 Use `/status` or the [admin web UI](../plugins/web/README.md) for persisted task traces and chat state. `corepack pnpm exec tsugimori prompt-report [dir] [--json]` reports prompt sizes and cache usage from the running gateway; see [Memory and context](memory-and-context.md).
+
+## Speed report
+
+`corepack pnpm exec tsugimori speed-report [dir] [--days <n>] [--json]` measures the answered turns of the last 7 days, or `--days` days, against the speed targets. It reads the trace spans of each task through the running gateway. A turn is a task that a person's message started and that finished with status `sent` or `completed`; scheduled turns and job wakes are left out.
+
+| Target                     | Measured as                                                                                                                                              | Met when                         |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| First feedback within 1 s  | From receiving the message to the first typing request, or to the first message, progress message, or reaction that the platform accepted.               | Every turn is within 1000 ms.    |
+| Framework time under 0.5 s | From receiving the message to the end of the task, minus queue waits, agent runs (model and tools), model classification, platform calls, and approvals. | The 95th percentile is < 500 ms. |
+
+- A task that starts while another task in the same conversation already shows the typing indicator records a zero-length `outbound.typing` span with `shared: true`. Traces written before this span existed count such turns as late.
+- Queue waits are listed on their own, because a queued task waits for another task's model time. Typing starts when a task leaves the queue, so a long wait shows up as late first feedback.
+- Model times are recorded for comparison only: the time to the first text and the run time per agent, model, and purpose. The time to the first text includes any tool calls before it.
+- Turns are grouped by tool calls (0, 1-2, 3-5, 6+), with p50 and p95 of the total, model, tool, platform, and framework time, so turns with several rounds of searching can be compared with plain answers.
+- The report also lists each timed span name with its kind and durations, the 10 slowest turns, and up to 10 turns that missed the first-feedback target, each with the time spent per kind.
 
 ## Backups
 

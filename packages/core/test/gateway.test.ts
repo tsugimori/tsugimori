@@ -2702,6 +2702,23 @@ for (const limit of [1, 2, undefined]) {
           `Reply ${id}`,
         );
       assert.ok(typing.every(({ aborted }) => aborted));
+      // A task that joins a running typing indicator records it as its own
+      // first feedback, so the speed report does not count it as missing.
+      const typingSpans = () =>
+        store
+          .listChatTasks(chat)
+          .filter(({ sourceMessageId }) => messages.includes(sourceMessageId))
+          .map(({ id }) =>
+            store
+              .taskTrace(id)
+              .filter(({ name }) => name === 'outbound.typing'),
+          );
+      await until(t, () => typingSpans().every((spans) => spans.length === 1));
+      assert.equal(typingSpans().length, messages.length);
+      assert.equal(
+        typingSpans().some(([span]) => span?.attrs.shared === true),
+        count > 1,
+      );
     },
   );
 }

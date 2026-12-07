@@ -22,6 +22,7 @@ import { terminalIO } from './setup.ts';
 type WebhookInfo = ReturnType<Gateway['webhookInfo']>;
 type PromptReport = Awaited<ReturnType<Gateway['promptReport']>>;
 type DoctorReport = Awaited<ReturnType<Gateway['doctor']>>;
+type SpeedReport = ReturnType<Gateway['speedReport']>;
 
 interface Controller {
   activateLogin?(target: RemovalTarget, restoring: boolean): Promise<void>;
@@ -31,6 +32,7 @@ interface Controller {
   logError?(event: string, error: unknown): void;
   plan(target: RemovalTarget): Promise<RemovalPlan>;
   promptReport?(): Promise<PromptReport>;
+  speedReport?(days: number): Promise<SpeedReport>;
   webhookInfo?(platformId?: string): Promise<WebhookInfo>;
 }
 
@@ -39,6 +41,7 @@ type Response =
   | { error: string }
   | { doctor: DoctorReport }
   | { promptReport: PromptReport }
+  | { speedReport: SpeedReport }
   | { result: string }
   | { webhook: WebhookInfo }
   | { activated: true };
@@ -160,6 +163,24 @@ async function serve(socket: Socket, controller: Controller) {
       const response: Response = controller.promptReport
         ? { promptReport: await controller.promptReport() }
         : { error: 'The running gateway does not provide prompt reports.' };
+      socket.end(JSON.stringify(response) + '\n');
+      return;
+    }
+    if (
+      payload &&
+      typeof payload === 'object' &&
+      'action' in payload &&
+      payload.action === 'speed-report'
+    ) {
+      const days =
+        'days' in payload && typeof payload.days === 'number'
+          ? reportDays(payload.days)
+          : undefined;
+      const response: Response = !days
+        ? { error: 'Invalid number of days.' }
+        : controller.speedReport
+          ? { speedReport: await controller.speedReport(days) }
+          : { error: 'The running gateway does not provide speed reports.' };
       socket.end(JSON.stringify(response) + '\n');
       return;
     }
@@ -383,6 +404,34 @@ export async function readGatewayPromptReport(workspace: string) {
   if ('promptReport' in response) return response.promptReport;
   throw new SetupError(
     'Could not read the prompt report from the running gateway.',
+  );
+}
+
+/** Accepts a whole number of days from 1 to 365. */
+export function reportDays(value: number) {
+  return Number.isInteger(value) && value >= 1 && value <= 365
+    ? value
+    : undefined;
+}
+
+export async function readGatewaySpeedReport(
+  workspace: string,
+  days: number,
+): Promise<SpeedReport> {
+  const response = await requestGateway(
+    workspace,
+    { action: 'speed-report', days },
+    60_000,
+  );
+  if (!response)
+    throw new SetupError(
+      'Start the gateway in this workspace before running a speed report.',
+    );
+  if ('speedReport' in response) return response.speedReport;
+  throw new SetupError(
+    'error' in response
+      ? response.error
+      : 'Could not read the speed report from the running gateway.',
   );
 }
 

@@ -41,6 +41,7 @@ In a managed installation, put the private runtime first on `PATH`: `PATH="$HOME
 | `pair [dir] --adapter <id>`                                | Print a pairing code that claims ownership of a platform instance.                                       |
 | `previews [dir]`                                           | Print active previews, one JSON object per line.                                                         |
 | `prompt-report [dir] [--json]`                             | Report prompt sizes and cache usage from the running gateway.                                            |
+| `speed-report [dir] [--days <n>] [--json]`                 | Measure recent turns against the speed targets from trace spans in the running gateway.                  |
 | `--help`, `-h`                                             | Print the usage line.                                                                                    |
 
 An unknown command or invalid argument prints the usage line as a `cli.failed` error and exits with status 1.
@@ -84,6 +85,10 @@ Prints `Send /setup pair <code> to the bot in a direct message. The code expires
 ### prompt-report
 
 Reads the report from the running gateway and fails when no gateway is running in the workspace. The text output lists framework tool sizes per platform, the `/new` carry-over summary limit, recent runs per chat with token and cache usage, and p50, p90, and maximum values across chats. `--json` prints the raw report. See [Memory and context](../../docs/memory-and-context.md).
+
+### speed-report
+
+Reads the report from the running gateway and fails when no gateway is running in the workspace. `--days` sets the period, a whole number from 1 to 365; the default is 7. The report covers answered turns started by a person's message in that period; scheduled turns and job wakes are left out. The text output lists the speed targets, queue waits, turns grouped by tool calls, model times, span durations, the slowest turns, and the turns that missed the first-feedback target. `--json` prints the raw report. See [Speed report](../../docs/operations.md#speed-report).
 
 ## Exit status
 

@@ -1510,6 +1510,13 @@ export class Tasks {
       this.#deps.trace.span('outbound.typing', { ...chat, taskId: id }, () =>
         adapter.typing?.(input.message, activity.controller.signal),
       );
+    // The indicator another task started is this task's first feedback too.
+    else
+      this.#deps.trace.record('outbound.typing', {
+        ...chat,
+        taskId: id,
+        shared: true,
+      });
   }
 
   resolveApproval(id: string, result?: ApprovalAnswer) {

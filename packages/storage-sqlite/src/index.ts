@@ -42,6 +42,7 @@ import type {
   SessionHistory,
   SessionMetric,
   SetupRun,
+  SpeedTurnRecord,
   StickerDescription,
   Store,
   StoredGrant,
@@ -2526,6 +2527,56 @@ export class SqliteStore implements Store {
       order by ${chats.adapterId}, ${chats.chatId}
     `) as PromptSessionRecord[];
     return { runs, sessions };
+  }
+
+  listSpeedTurns(since: number) {
+    // A message that joins a running task arrives later, so the earliest
+    // decision is the message that started the task.
+    const receivedAt = min(triggerDecisions.at);
+    const turns = this.#db
+      .select({
+        id: tasks.id,
+        adapterId: tasks.adapterId,
+        chatId: tasks.chatId,
+        status: tasks.status,
+        finishedAt: tasks.finishedAt,
+        receivedAt,
+      })
+      .from(tasks)
+      .innerJoin(triggerDecisions, eq(triggerDecisions.taskId, tasks.id))
+      .where(
+        and(
+          gte(tasks.createdAt, since),
+          eq(triggerDecisions.triggered, true),
+          inArray(tasks.status, ['sent', 'completed']),
+          isNotNull(tasks.finishedAt),
+        ),
+      )
+      .groupBy(tasks.id)
+      .having(
+        and(
+          gte(receivedAt, since),
+          // Scheduled turns and job wakes have nobody waiting for a reply.
+          sql`count(*) filter (where ${triggerDecisions.reason} in ('scheduled', 'job')) = 0`,
+        ),
+      )
+      .orderBy(receivedAt)
+      .all() as SpeedTurnRecord[];
+    const spans: TraceSpan[] = [];
+    // Chunks stay below SQLite's limit on bound parameters.
+    for (let index = 0; index < turns.length; index += 500) {
+      const ids = turns.slice(index, index + 500).map(({ id }) => id);
+      spans.push(
+        ...this.#db
+          .select()
+          .from(traceSpans)
+          .where(
+            inArray(sql`json_extract(${traceSpans.attrs}, '$.taskId')`, ids),
+          )
+          .all(),
+      );
+    }
+    return { spans, turns };
   }
 
   sessionHistory(scope: string): SessionHistory {

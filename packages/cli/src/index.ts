@@ -56,7 +56,9 @@ import {
   activateGatewayLogin,
   listenForRemoval,
   readGatewayPromptReport,
+  readGatewaySpeedReport,
   readGatewayWebhook,
+  reportDays,
   runGatewayDoctor,
   runRemoval,
 } from './removal.ts';
@@ -67,9 +69,10 @@ import {
   runSetup,
   terminalIO,
 } from './setup.ts';
+import { formatSpeedReport } from './speed-report.ts';
 
 const usage =
-  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | setup [dir] [--yes] [--upgrade] [--guided] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes]';
+  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | speed-report [dir] [--days <n>] [--json] | setup [dir] [--yes] [--upgrade] [--guided] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes]';
 
 class UsageError extends Error {}
 
@@ -114,6 +117,7 @@ export async function main(
     command !== 'previews' &&
     command !== 'doctor' &&
     command !== 'prompt-report' &&
+    command !== 'speed-report' &&
     command !== 'setup' &&
     command !== 'add' &&
     command !== 'remove'
@@ -131,18 +135,20 @@ export async function main(
           ? { adapter: { type: 'string' } }
           : command === 'doctor' || command === 'prompt-report'
             ? { json: { type: 'boolean' } }
-            : command === 'setup'
-              ? {
-                  yes: { type: 'boolean' },
-                  upgrade: { type: 'boolean' },
-                  guided: { type: 'boolean' },
-                  'remaining-file': { type: 'string' },
-                }
-              : command === 'add'
-                ? { id: { type: 'string' }, dir: { type: 'string' } }
-                : command === 'remove'
-                  ? { dir: { type: 'string' }, yes: { type: 'boolean' } }
-                  : {},
+            : command === 'speed-report'
+              ? { json: { type: 'boolean' }, days: { type: 'string' } }
+              : command === 'setup'
+                ? {
+                    yes: { type: 'boolean' },
+                    upgrade: { type: 'boolean' },
+                    guided: { type: 'boolean' },
+                    'remaining-file': { type: 'string' },
+                  }
+                : command === 'add'
+                  ? { id: { type: 'string' }, dir: { type: 'string' } }
+                  : command === 'remove'
+                    ? { dir: { type: 'string' }, yes: { type: 'boolean' } }
+                    : {},
     });
   } catch {
     throw new UsageError(usage);
@@ -228,6 +234,21 @@ export async function main(
         parsed.values.json
           ? JSON.stringify(report, null, 2)
           : formatPromptReport(report),
+      );
+      return;
+    }
+    case 'speed-report': {
+      const { days, json } = parsed.values;
+      const period =
+        days === undefined
+          ? 7
+          : typeof days === 'string' && /^\d+$/.test(days)
+            ? reportDays(Number(days))
+            : undefined;
+      if (period === undefined) throw new UsageError(usage);
+      const report = await readGatewaySpeedReport(workspace, period);
+      console.log(
+        json ? JSON.stringify(report, null, 2) : formatSpeedReport(report),
       );
       return;
     }
@@ -627,6 +648,7 @@ async function start(
           restoring ? undefined : AbortSignal.timeout(20_000),
         ),
       promptReport: async () => (await gateway()).promptReport(),
+      speedReport: async (days) => (await gateway()).speedReport(days),
       doctor: async () => (await gateway()).doctor(),
       logError: (event, error) =>
         void ready.promise.then((active) => active?.logError(event, error)),

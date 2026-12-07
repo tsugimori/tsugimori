@@ -321,6 +321,15 @@ export interface PromptRunRecord extends ChatRef {
   toolsHash: string | null;
 }
 
+/** An answered task that a platform message triggered. */
+export interface SpeedTurnRecord extends ChatRef {
+  finishedAt: number;
+  id: string;
+  /** When the gateway received the first message that triggered the task. */
+  receivedAt: number;
+  status: TaskStatus;
+}
+
 export interface PromptSessionRecord extends ChatRef {
   compactions: number;
   lastCompactionAt: number | null;
@@ -1008,6 +1017,14 @@ export interface Store {
     sessions: PromptSessionRecord[];
   };
   listSchedules(ref: ChatRef): ScheduleRecord[];
+  /**
+   * Answered turns whose triggering message arrived at or after `since`,
+   * oldest first, with every trace span of those tasks.
+   */
+  listSpeedTurns(since: number): {
+    spans: TraceSpan[];
+    turns: SpeedTurnRecord[];
+  };
   listStickerSets(): StickerSetStatus[];
   listTicketJobs(ticketId: number, running?: boolean): JobRecord[];
   /** Most recently updated first. */
