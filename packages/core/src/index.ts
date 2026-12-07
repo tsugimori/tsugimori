@@ -705,10 +705,12 @@ export class Gateway {
                 .send(target.adapter, {
                   ...target.address,
                   parseTextMentions: false,
-                  text: m.offlineJobs(
-                    runnerId,
-                    group.length,
-                    runnerLimits.reconnectGraceMs / 60_000,
+                  ...chatSetupText(
+                    m.offlineJobs(
+                      runnerId,
+                      group.length,
+                      runnerLimits.reconnectGraceMs / 60_000,
+                    ),
                   ),
                 })
                 .catch((error: unknown) =>
@@ -2513,7 +2515,7 @@ export class Gateway {
         chatId: address.chatId,
         threadId: address.threadId,
         parseTextMentions: false,
-        text,
+        ...chatSetupText(text),
       }),
     );
   }
@@ -3658,7 +3660,7 @@ export class Gateway {
         chatId: target.chatId,
         threadId: target.threadId,
         parseTextMentions: false,
-        text,
+        ...chatSetupText(text),
       })
       .catch((error: unknown) =>
         this.#deps.log({

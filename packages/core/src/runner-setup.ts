@@ -6,6 +6,7 @@ import type { Tracer } from '@tsugimori/trace';
 import {
   isInstanceId,
   plainSetupText,
+  setupCode,
   SetupError,
 } from '@tsugimori/plugin-sdk';
 
@@ -321,7 +322,7 @@ export class RunnerSetup {
           id,
           cancelled,
           runnerCleanupCommands(id, backend)
-            .map((line) => `\`${line}\``)
+            .map((line) => setupCode(line))
             .join('\n'),
         );
       },

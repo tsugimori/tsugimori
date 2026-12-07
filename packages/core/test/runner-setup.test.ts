@@ -1,7 +1,7 @@
 import type { PromptChoice } from '@tsugimori/plugin-sdk';
 import type { RunnerRecord } from '@tsugimori/storage';
 
-import { plainSetupText } from '@tsugimori/plugin-sdk';
+import { chatSetupText, plainSetupText } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
@@ -250,7 +250,13 @@ test('removal lists unfinished jobs, then revokes and prints the cleanup', async
   plan.text = plainSetupText(plan.text);
   assert.match(plan.text, /取消 1 個未完成的工作/u);
   assert.match(plan.text, new RegExp(job.id.slice(0, 8), 'u'));
-  const done = plainSetupText(await plan.execute('owner', chat.adapterId));
+  const raw = await plan.execute('owner', chat.adapterId);
+  // Each cleanup command is its own copyable code span in chat.
+  assert.match(
+    chatSetupText(raw).text,
+    /^`systemctl --user disable --now tsugimori-runner`$/mu,
+  );
+  const done = plainSetupText(raw);
   assert.deepEqual(f.calls.at(-1), { name: 'remove', args: ['box'] });
   assert.match(done, /docker rm -f tsugimori-runner-box/u);
   assert.match(done, /systemctl --user disable --now tsugimori-runner/u);
