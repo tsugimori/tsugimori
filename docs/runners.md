@@ -42,7 +42,8 @@ Typed forms: `/setup add runner here --id <id> --tools <tools>` and
 `--tools` the reply asks with the buttons. When the runner connects
 for the first time, the owner gets its backend, agent, job limit and the SSH public key to add to the repository as a
 deploy key with write access. Leads push with this key; see [Credentials](#credentials) for what each delivery mode
-needs.
+needs. Later connections post nothing; `/runner show <id>` shows the key again at any time, also while the runner is
+offline. The key's comment is `tsugimori-runner-<random id>`, so keys from different runners can be told apart.
 
 ## How a requirement runs
 
@@ -150,6 +151,12 @@ The `then` text of `job.start` is shown again in every wake, so the agent keeps 
 <id>` cancels one. For the owner, `/status` adds one line per runner: connected or offline since when, backend, jobs
 in use and the maximum, revision, Claude login, installed `gh` and `glab`, backends that could not be used, and a
 missing host journal.
+
+`/runner` (owner only) shows the same facts on demand. `/runner list` gives one line per registered runner: connected
+or offline since when, backend, jobs in use and the maximum, and installed `gh` and `glab`. `/runner show <id>` adds
+the revision, Claude login and unusable backends, and the runner's SSH public key as copyable code to add to a
+repository's Deploy keys with write access; an offline runner shows what it reported last. `/runner` alone or
+`/runner show` without an ID replies with the usage and a button per runner.
 
 ## Claude login
 

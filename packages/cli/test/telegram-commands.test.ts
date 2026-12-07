@@ -236,6 +236,7 @@ test(
         'preview',
         'previews',
         'review',
+        'runner',
         'sandbox',
         'status',
         'setup',

@@ -77,6 +77,10 @@ const descriptions = {
     en: 'Reply to one of my replies to find why it went wrong and propose a rule fix',
     'zh-TW': '回覆我的某則回覆，找出出錯原因並提出規則修正',
   },
+  runner: {
+    en: `List runners or show one with its SSH key (${c('list')}, ${c('show')} <id>)`,
+    'zh-TW': `列出執行器，或查看某個執行器及其 SSH 金鑰（${c('list')}、${c('show')} <id>）`,
+  },
   sandbox: {
     en: systemMessages('en').sandbox.command,
     'zh-TW': systemMessages('zh-TW').sandbox.command,
@@ -163,9 +167,10 @@ export const commandScopes = {
   setup: 'system',
   sticker: 'system',
   update: 'system',
-  // Grant management, cross-chat ticket views and dev mode stay with the owner.
+  // Grant management, cross-chat ticket views, dev mode and runners stay with the owner.
   dev: 'owner',
   operator: 'owner',
+  runner: 'owner',
   tickets: 'owner',
 } as const satisfies Record<
   Command['name'],

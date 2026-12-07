@@ -425,6 +425,15 @@ const messages = {
         backendsMissing: (names: string) => `not usable: ${names}`,
       },
       line: (id: string, parts: string) => `Runner ${c(id)}: ${parts}`,
+      command: {
+        usage: `Usage: ${c('/runner list')} or ${c('/runner show <id>')}`,
+        ownerOnly: 'Only the owner can view runners.',
+        none: `No runners are registered. Add one with ${c('/setup add runner')}.`,
+        key: 'SSH public key:',
+        keyHint: 'Add it to a repository’s Deploy keys with write access.',
+        noKey: (id: string) =>
+          `Runner ${c(id)} has not reported an SSH key yet; it reports one when it connects.`,
+      },
     },
     parallel: {
       current: (limit: number, running: number) =>
@@ -1113,6 +1122,15 @@ const messages = {
         backendsMissing: (names: string) => `無法使用：${names}`,
       },
       line: (id: string, parts: string) => `執行器 ${c(id)}：${parts}`,
+      command: {
+        usage: `用法：${c('/runner list')} 或 ${c('/runner show <id>')}`,
+        ownerOnly: '只有擁有者能查看執行器。',
+        none: `尚未註冊任何執行器。請用 ${c('/setup add runner')} 新增。`,
+        key: 'SSH 公鑰：',
+        keyHint: '請把它加到儲存庫的 Deploy keys，並允許寫入。',
+        noKey: (id: string) =>
+          `執行器 ${c(id)} 尚未回報 SSH 金鑰；連線時會回報。`,
+      },
     },
     parallel: {
       current: (limit: number, running: number) =>

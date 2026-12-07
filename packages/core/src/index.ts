@@ -34,6 +34,7 @@ import type {
   ChatRoute,
   MessageRecord,
   RemovalTarget,
+  RunnerRecord,
   ScheduleRecord,
   ScheduleRun,
   Store,
@@ -3671,11 +3672,20 @@ export class Gateway {
       );
   }
 
-  /**
-   * `/status` lines for runners: connection, backend, slots in use, revision,
-   * Claude login and a missing journal mount.
-   */
+  /** `/status` lines for runners; see {@link #runnerLine}. */
   #runnerStatusLines() {
+    return this.#deps.store
+      .listRunners()
+      .map((runner) => this.#runnerLine(runner));
+  }
+
+  /**
+   * A runner's status line: connection, backend, slots in use and tools; with
+   * `details`, also revision, Claude login, unusable backends and a missing
+   * journal mount. `/status` and `/runner show` use the details, `/runner list`
+   * does not.
+   */
+  #runnerLine(runner: RunnerRecord, details = true) {
     const locale = this.#runtime.config.locale;
     const m = systemMessages(locale).runners;
     const { format } = new Intl.DateTimeFormat('sv-SE', {
@@ -3683,44 +3693,44 @@ export class Gateway {
       timeStyle: 'short',
       timeZone: this.#runtime.config.timezone,
     });
-    return this.#deps.store.listRunners().map((runner) => {
-      const capabilities = this.#runners.capabilities(runner.id);
-      const load = this.#runners.load(runner.id);
-      const connected = this.#runners.connected(runner.id);
-      const seen = runner.lastSeenAt ?? runner.lastConnectedAt;
-      const journal = capabilities?.gatewayHost?.journal;
-      const parts = [
-        connected
-          ? m.status.connected
-          : seen === null
-            ? m.status.neverConnected
-            : m.status.offline(format(seen)),
-        ...(capabilities
-          ? [
-              capabilities.backend,
-              ...(load ? [m.status.jobs(load.used, load.max)] : []),
-              ...(runner.sha ? [m.status.rev(runner.sha.slice(0, 7))] : []),
-              ...capabilities.agents.map((agent) =>
-                m.status.claude(agent.login),
-              ),
-              m.status.tools(capabilities.tools.join(', ') || m.status.noTools),
-              ...(capabilities.backendErrors.length
-                ? [
-                    m.status.backendsMissing(
-                      capabilities.backendErrors
-                        .map(({ backend }) => backend)
-                        .join(', '),
-                    ),
-                  ]
-                : []),
-              ...(journal && !journal.available
-                ? [m.status.journalMissing(journal.error ?? '—')]
-                : []),
-            ]
-          : []),
-      ];
-      return m.line(runner.id, parts.join(' · '));
-    });
+    const capabilities = this.#runners.capabilities(runner.id);
+    const load = this.#runners.load(runner.id);
+    const connected = this.#runners.connected(runner.id);
+    const seen = runner.lastSeenAt ?? runner.lastConnectedAt;
+    const journal = capabilities?.gatewayHost?.journal;
+    const parts = [
+      connected
+        ? m.status.connected
+        : seen === null
+          ? m.status.neverConnected
+          : m.status.offline(format(seen)),
+      ...(capabilities
+        ? [
+            capabilities.backend,
+            ...(load ? [m.status.jobs(load.used, load.max)] : []),
+            ...(details && runner.sha
+              ? [m.status.rev(runner.sha.slice(0, 7))]
+              : []),
+            ...(details
+              ? capabilities.agents.map((agent) => m.status.claude(agent.login))
+              : []),
+            m.status.tools(capabilities.tools.join(', ') || m.status.noTools),
+            ...(details && capabilities.backendErrors.length
+              ? [
+                  m.status.backendsMissing(
+                    capabilities.backendErrors
+                      .map(({ backend }) => backend)
+                      .join(', '),
+                  ),
+                ]
+              : []),
+            ...(details && journal && !journal.available
+              ? [m.status.journalMissing(journal.error ?? '—')]
+              : []),
+          ]
+        : []),
+    ];
+    return m.line(runner.id, parts.join(' · '));
   }
 
   /** Shows a runner job's state and progress in its chat. */
@@ -5463,6 +5473,15 @@ export class Gateway {
         await send(this.#execution.networkStatus(chat, locale));
       return;
     }
+    // Runners are owner-only; members and operators of this chat are told so.
+    if (
+      name === 'runner' &&
+      !owner &&
+      !finish &&
+      (allowlisted ||
+        this.#operators.effectiveItems(chat, message.userId).length > 0)
+    )
+      return send(m.runners.command.ownerOnly);
     if (
       !((name === 'stop' || name === 'jobs') && allowlisted) &&
       !canRunCommand(name, owner, allowlisted) &&
@@ -6258,6 +6277,45 @@ export class Gateway {
             commandChoices(['on', 'off']),
             m.usage,
           );
+        break;
+      }
+      case 'runner': {
+        const r = m.runners;
+        const show = /^show(?:\s+(\S+))?$/u.exec(args);
+        const runnerId = show?.[1];
+        if (args === 'list') {
+          const runners = store.listRunners();
+          await send(
+            runners.length
+              ? runners
+                  .map((runner) => this.#runnerLine(runner, false))
+                  .join('\n')
+              : r.command.none,
+          );
+        } else if (runnerId) {
+          const runner = store.getRunner(runnerId);
+          const key =
+            runner && this.#runners.capabilities(runner.id)?.sshPublicKey;
+          await send(
+            !runner
+              ? r.notFound(runnerId)
+              : [
+                  this.#runnerLine(runner),
+                  ...(key
+                    ? [r.command.key, setupCode(key), r.command.keyHint]
+                    : [r.command.noKey(runner.id)]),
+                ].join('\n'),
+          );
+        } else {
+          // `/runner`, `/runner show` or other arguments: usage and a button per runner.
+          const runners = store.listRunners();
+          await send(
+            runners.length
+              ? r.command.usage
+              : `${r.command.usage}\n${r.command.none}`,
+            runners.map(({ id }) => ({ value: `show ${id}`, label: id })),
+          );
+        }
         break;
       }
       case 'jobs': {

@@ -665,3 +665,92 @@ test('/jobs lists runner jobs with their reasons first and /status shows runners
   await f.ask('remove-runner', '/setup remove runner nope');
   assert.match(plain(), /There is no runner\W+nope/u);
 });
+
+test('/runner lists runners and shows one with its SSH key to the owner only', async (t) => {
+  const f = await jobsFixture(t);
+  // The fake platform escapes Markdown; compare the plain text.
+  const plain = () => f.lastText()!.replace(/\\(.)/gu, '$1');
+  const record = (
+    id: string,
+    capabilities: Record<string, unknown> | null,
+  ) => ({
+    id,
+    tokenHash: 'hash',
+    pairingDigest: null,
+    pairingExpiresAt: null,
+    local: false,
+    createdByAdapterId: chat.adapterId,
+    createdByUserId: 'owner',
+    setupChat: null,
+    createdAt: Date.now(),
+    pairedAt: Date.now(),
+    lastConnectedAt: Date.parse('2026-12-01T08:00:00Z'),
+    lastSeenAt: Date.parse('2026-12-01T09:00:00Z'),
+    sha: '0123456789abcdef',
+    protocol: 1,
+    capabilities,
+  });
+  const key =
+    'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkey tsugimori-runner-abcd2345';
+  f.store.saveRunner(
+    record('box', {
+      agents: [{ kind: 'claude', login: 'ok' }],
+      arch: 'x64',
+      backend: 'podman',
+      backendErrors: [{ backend: 'docker', error: 'missing', fix: '' }],
+      git: { email: 'bot@example.com', name: 'Bot' },
+      hostname: 'box',
+      maxJobs: 3,
+      os: 'linux',
+      proxy: { https: false },
+      sshPublicKey: key,
+      tools: ['gh'],
+    }),
+  );
+  f.store.saveRunner(record('fresh', null));
+
+  await f.ask('runner-list', '/runner list');
+  const [box, fresh] = plain().split('\n');
+  assert.match(
+    box!,
+    /^Runner `box`: offline since .+ · podman · 0\/3 jobs · tools gh$/u,
+  );
+  assert.match(fresh!, /^Runner `fresh`: offline since [^·]+$/u);
+
+  await f.ask('runner-show', '/runner show box');
+  // The key is one Markdown code span the user can copy.
+  assert.ok(f.lastText()!.includes(`\n\`${key}\`\n`));
+  assert.match(
+    plain(),
+    /rev 0123456 · Claude ok · tools gh · not usable: docker/u,
+  );
+  assert.match(plain(), /Deploy keys with write access/u);
+
+  await f.ask('runner-no-key', '/runner show fresh');
+  assert.match(plain(), /Runner `fresh` has not reported an SSH key yet/u);
+  await f.ask('runner-unknown', '/runner show nope');
+  assert.match(plain(), /There is no runner `nope`/u);
+
+  for (const [id, text] of [
+    ['runner-bare', '/runner'],
+    ['runner-show-bare', '/runner show'],
+  ] as const) {
+    await f.ask(id, text);
+    assert.match(plain(), /^Usage: `\/runner list` or `\/runner show <id>`/u);
+    assert.deepEqual(
+      f.platform.sent.at(-1)!.buttons?.map(({ label }) => label),
+      ['box', 'fresh'],
+    );
+  }
+
+  // Members of an allowlisted chat are refused and never see the key.
+  const group = { chatKind: 'group' as const, chatId: 'group' };
+  await f.ask('allow', '/allowlist add', group);
+  const before = f.platform.sent.length;
+  await f.ask('member-runner', '/runner show box', {
+    ...group,
+    userId: 'member',
+  });
+  assert.equal(f.platform.sent.length, before + 1);
+  assert.equal(plain(), 'Only the owner can view runners.');
+});
