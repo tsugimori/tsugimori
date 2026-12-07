@@ -2,7 +2,7 @@ import type { RunnerBackendKind } from '@tsugimori/core/runner-protocol';
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -284,10 +284,15 @@ class ContainerBackend implements Backend {
     if ((await run(this.kind, ['image', 'inspect', tag])).code === 0) return;
     const context = await mkdtemp(join(tmpdir(), 'tsugimori-runner-image-'));
     try {
+      // A file, not `-f -`: the engine opens /dev/stdin, which fails on the socket Node gives a child's stdin.
+      const file = join(context, 'Containerfile');
+      await writeFile(file, containerfile);
       const result = await run(
         this.kind,
-        ['build', '-t', tag, '-f', '-', context],
-        { input: containerfile, timeoutMs: 60 * 60_000 },
+        ['build', '-t', tag, '-f', file, context],
+        {
+          timeoutMs: 60 * 60_000,
+        },
       );
       if (result.code !== 0) {
         const tail = (result.stdout + result.stderr).slice(-8192);
