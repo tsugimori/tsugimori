@@ -17,18 +17,18 @@ export const toolReleases: Record<
   { archive: string; checksums: string; version: string }
 > = {
   gh: {
-    version: '2.63.2',
+    version: '2.106.1',
     archive:
       'https://github.com/cli/cli/releases/download/v{version}/gh_{version}_linux_{arch}.tar.gz',
     checksums:
       'https://github.com/cli/cli/releases/download/v{version}/gh_{version}_checksums.txt',
   },
   glab: {
-    version: '1.51.0',
+    version: '1.135.0',
     archive:
-      'https://gitlab.com/gitlab-org/cli/-/releases/v{version}/downloads/glab_{version}_linux_{arch}.tar.gz',
+      'https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/{version}/glab_{version}_linux_{arch}.tar.gz',
     checksums:
-      'https://gitlab.com/gitlab-org/cli/-/releases/v{version}/downloads/checksums.txt',
+      'https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/{version}/checksums.txt',
   },
 };
 

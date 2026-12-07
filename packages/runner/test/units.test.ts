@@ -531,7 +531,7 @@ test('the image installs the chosen tools at pinned, checksum-verified versions'
   assert.doesNotMatch(containerfile([]), /cli\/cli|glab/);
   const both = containerfile(['gh', 'glab']);
   for (const tool of ['gh', 'glab'] as const) {
-    assert.ok(both.includes(`v${toolReleases[tool].version}`), tool);
+    assert.ok(both.includes(`_${toolReleases[tool].version}_linux_`), tool);
     assert.ok(both.includes(`/usr/local/bin/${tool}`), tool);
   }
   assert.match(both, /sha256sum -c sum/);
