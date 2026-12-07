@@ -1712,13 +1712,18 @@ export interface RunnerJobResult {
 
 /** A change job's delivery as the lead reported it. */
 export interface RunnerJobDelivery {
+  /**
+   * The page where the owner can open a pull/merge request, reported when the
+   * lead pushed the branch but could not open one.
+   */
+  compareUrl?: string;
   /** The full error of a failed push or pull/merge request, as the lead reported it. */
   error?: string;
   mode: DeliveryMode;
   /** The branch the lead pushed: the job branch, or the base in `direct` mode. */
   ref: null | string;
   sha: null | string;
-  /** The pull request or merge request the lead opened. */
+  /** The pull request or merge request the lead opened or updated; never a compare page. */
   url?: string;
 }
 

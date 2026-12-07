@@ -117,8 +117,9 @@ job (`continue`) resumes the same session on the same branch.
   and `runner.env`. Git over SSH, for the runner and the lead, uses `StrictHostKeyChecking=accept-new` with
   `hosts/known_hosts`: the first connection to a host records its key, and a later different key fails with ssh's
   full error. GitHub's published keys are pre-seeded there. Before its
-  final message it reports the pushed ref and commit, the base it rebased onto, the pull or merge request URL and the
-  full error of anything that failed with the `delivery` tool. The runner then fetches and checks that the remote
+  final message it reports the pushed ref and commit, the base it rebased onto, the URL of the pull or merge request it
+  opened (or, when it pushed but could not open one, `compareUrl`: the page where the owner can open it) and the full
+  error of anything that failed with the `delivery` tool. The runner then fetches and checks that the remote
   branch contains the reported commit; the result carries the report, the check and the commits counted from the
   reported base. A missing report or a commit the remote does not have is added to the delivery error.
 - Cancel sends `TERM` to the process group, `KILL` after 15 s, and kills processes whose working directory is inside

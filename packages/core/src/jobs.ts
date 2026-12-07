@@ -221,14 +221,20 @@ export function jobWakeText(
     lines.push(
       `Branch ${job.branch ?? 'none'} at ${job.headSha?.slice(0, 7) ?? 'none'} (base ${job.request?.base ?? 'main'} ${job.baseSha?.slice(0, 7) ?? 'none'}), ${result.commits.length} commits, ${diffstat.files} files +${diffstat.insertions} −${diffstat.deletions}`,
     );
-    if (delivery)
-      lines.push(
-        `Delivery ${delivery.mode}: ${
-          delivery.ref && delivery.sha
-            ? `${delivery.ref} at ${delivery.sha}${result.pushed ? ' pushed' : ' reported by the lead but not found on the remote'}`
-            : 'nothing pushed'
-        }${delivery.url ? `, pull/merge request ${delivery.url}` : ''}`,
-      );
+    if (delivery) {
+      const branch =
+        delivery.ref && delivery.sha
+          ? `${delivery.ref} at ${delivery.sha}${result.pushed ? ' pushed' : ' reported by the lead but not found on the remote'}`
+          : 'nothing pushed';
+      // Only an opened pull/merge request is called one; a compare page is
+      // where the owner can still open it.
+      const request = delivery.url
+        ? `, pull/merge request ${delivery.url}`
+        : delivery.mode === 'pr'
+          ? `, no pull/merge request was opened${delivery.compareUrl ? `; the owner can open one at ${delivery.compareUrl}` : ''}`
+          : '';
+      lines.push(`Delivery ${delivery.mode}: ${branch}${request}`);
+    }
   }
   if (job.status !== 'done' && !late)
     lines.push(
@@ -240,7 +246,7 @@ export function jobWakeText(
     lines.push(
       job.branch === null
         ? 'The lead on the runner answered this query. Report the answer.'
-        : 'The lead on the runner reviewed and checked this work and delivered it as listed above. Report the result with the delivery mode, pushed branch, commit and pull/merge request link; job.diff shows the diff. Further work on this requirement continues the same lead with job.start continue.',
+        : 'The lead on the runner reviewed and checked this work and delivered it as listed above. Report the result with the delivery mode, pushed branch, commit and the pull/merge request link, or, when none was opened, say so and give the page where the owner can open one; job.diff shows the diff. Further work on this requirement continues the same lead with job.start continue.',
     );
   if (result?.delivery?.error)
     lines.push(

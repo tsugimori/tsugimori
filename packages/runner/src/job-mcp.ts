@@ -41,7 +41,7 @@ export const jobMcpTools = [
   {
     name: 'delivery',
     description:
-      'Report how you delivered the work, once, right before your final message: the branch you pushed (ref), the commit it points to (sha), the base commit your commits sit on (base), and the pull request or merge request URL when you opened one. When a push or the pull/merge request failed, pass error with the full command output, together with whatever did succeed.',
+      'Report how you delivered the work, once, right before your final message: the branch you pushed (ref), the commit it points to (sha), the base commit your commits sit on (base), and in url the pull request or merge request you opened or updated. When you pushed the branch but could not open the pull/merge request, leave url out and pass compareUrl, the page where the owner can open one (such as a GitHub compare page). When a push or the pull/merge request failed, pass error with the full command output, together with whatever did succeed.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -49,6 +49,7 @@ export const jobMcpTools = [
         sha: { type: 'string', pattern: '^[0-9a-f]{40,64}$' },
         base: { type: 'string', pattern: '^[0-9a-f]{40,64}$' },
         url: { type: 'string', maxLength: 500 },
+        compareUrl: { type: 'string', maxLength: 500 },
         error: { type: 'string', maxLength: 16000 },
       },
       additionalProperties: false,
@@ -59,6 +60,7 @@ export const jobMcpTools = [
 export interface JobMcpDelivery {
   at: number;
   base?: string;
+  compareUrl?: string;
   error?: string;
   ref?: string;
   sha?: string;
@@ -149,11 +151,17 @@ export function handleJobMcp(
         const sha = field('sha', 64);
         const base = field('base', 64);
         const url = field('url', 500);
+        const compareUrl = field('compareUrl', 500);
         const error = field('error', 16_000);
         if ((sha && !shaPattern.test(sha)) || (base && !shaPattern.test(base)))
           return text('sha and base are full commit hashes.', true);
         if (Boolean(ref) !== Boolean(sha))
           return text('Pass ref and sha together.', true);
+        if (url && compareUrl)
+          return text(
+            'Pass url for a pull/merge request you opened, or compareUrl when you could not open one, not both.',
+            true,
+          );
         if (!ref && !error)
           return text(
             'Pass ref and sha, or error when nothing was pushed.',
@@ -164,6 +172,7 @@ export function handleJobMcp(
           ...(sha && { sha }),
           ...(base && { base }),
           ...(url && { url }),
+          ...(compareUrl && { compareUrl }),
           ...(error && { error }),
         });
         record(entry);

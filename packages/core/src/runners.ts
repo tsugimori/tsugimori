@@ -1134,6 +1134,9 @@ export class RunnerHub {
         ref: event.delivery.ref,
         sha: event.delivery.sha,
         ...(event.delivery.url && { url: event.delivery.url }),
+        ...(event.delivery.compareUrl && {
+          compareUrl: event.delivery.compareUrl,
+        }),
         ...(event.delivery.error && {
           error: redact(event.delivery.error),
         }),

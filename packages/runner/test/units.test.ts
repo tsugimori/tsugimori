@@ -315,6 +315,25 @@ test('the job MCP server records delivery reports and refuses incomplete ones', 
     /Recorded/,
   );
   assert.match(call({ error: 'remote: Permission denied (403)' }), /Recorded/);
+  const compareUrl = 'https://github.com/o/a/compare/main...tsugimori/7-a';
+  assert.match(
+    call({
+      ref: 'tsugimori/7-a',
+      sha,
+      url: 'https://github.com/o/a/pull/3',
+      compareUrl,
+    }),
+    /not both/,
+  );
+  assert.match(
+    call({
+      ref: 'tsugimori/7-a',
+      sha,
+      compareUrl,
+      error: 'pull request create failed: HTTP 403',
+    }),
+    /Recorded/,
+  );
   assert.deepEqual(records, [
     {
       tool: 'delivery',
@@ -325,6 +344,14 @@ test('the job MCP server records delivery reports and refuses incomplete ones', 
       url: 'https://gitlab.com/o/a/-/merge_requests/3',
     },
     { tool: 'delivery', at: 7, error: 'remote: Permission denied (403)' },
+    {
+      tool: 'delivery',
+      at: 7,
+      ref: 'tsugimori/7-a',
+      sha,
+      compareUrl,
+      error: 'pull request create failed: HTTP 403',
+    },
   ]);
 });
 

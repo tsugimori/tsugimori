@@ -86,7 +86,7 @@ ${shared}
 - Before you deliver, review the whole change against the requirement, \`git fetch origin\`, rebase \`${branch}\` onto \`origin/${base}\`, resolve conflicts and rerun the project's checks (for example \`corepack pnpm check\` when package.json has a \`check\` script) until they pass.
 ${deliverySteps({ base, branch, delivery, repo })}
 - When a push or the pull/merge request fails, for example for a missing permission, stop there: do not switch to another delivery mode, branch or remote. The owner decides how to go on.
-- Right before your final message, call the \`delivery\` tool once: \`ref\` and \`sha\` of what you pushed, \`base\` (the \`origin/${base}\` commit you rebased onto), \`url\` of the pull or merge request, and \`error\` with the full command output of anything that failed.
-- Your final message is the report: the delivery mode and what was pushed (branch, commit, pull/merge request URL), what changed, how it was reviewed and tested, and what is left, with the full error of a failed push or request. Put the last lines of the check output under a "Tests" heading.
+- Right before your final message, call the \`delivery\` tool once: \`ref\` and \`sha\` of what you pushed, \`base\` (the \`origin/${base}\` commit you rebased onto), \`url\` of the pull or merge request you opened or updated, \`compareUrl\` instead when you pushed the branch but could not open one (the page where the owner can open it, such as a GitHub compare page), and \`error\` with the full command output of anything that failed.
+- Your final message is the report: the delivery mode and what was pushed (branch, commit, pull/merge request URL, or that none was opened and where to open one), what changed, how it was reviewed and tested, and what is left, with the full error of a failed push or request. Put the last lines of the check output under a "Tests" heading.
 `;
 }

@@ -138,11 +138,14 @@ export type RunnerDeliveryMode = 'branch' | 'direct' | 'pr';
 
 /** What the lead reported with its `delivery` tool, plus the mode. */
 export interface RunnerDelivery {
+  /** The page where a pull/merge request can be opened, when none was. */
+  compareUrl?: string;
   /** The full error of a failed push or pull/merge request. */
   error?: string;
   mode: RunnerDeliveryMode;
   ref: null | string;
   sha: null | string;
+  /** The pull/merge request the lead opened or updated. */
   url?: string;
 }
 

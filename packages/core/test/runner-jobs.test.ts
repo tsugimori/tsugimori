@@ -180,6 +180,101 @@ test('a refused push wakes the agent with the full error for the owner', async (
   assert.ok(text.includes(`Delivery error:\n${error}\nJOB_OUTPUT_`));
 });
 
+test('a pushed branch whose pull request failed is not called a pull request', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'running');
+  const error = 'pull request create failed: GraphQL: Resource not accessible';
+  const compareUrl =
+    'https://github.com/o/r/compare/main...tsugimori/7-abc?expand=1';
+  await f.jobs.transition(job.id, 'done', {
+    patch: {
+      branch: 'tsugimori/7-abc',
+      headSha: '1a2b3c4bbbb',
+      result: {
+        summary: 'Changed things; the pull request could not be opened.',
+        commits: [{ sha: '1a2b3c4bbbb', subject: 'fix: x' }],
+        diffstat: { files: 1, insertions: 3, deletions: 1, perFile: [] },
+        testTail: '',
+        pushed: true,
+        delivery: {
+          mode: 'pr',
+          ref: 'tsugimori/7-abc',
+          sha: '1a2b3c4bbbb',
+          compareUrl,
+          error,
+        },
+      },
+    },
+  });
+  const text = f.woken.at(-1)!.text;
+  assert.ok(
+    text.includes(
+      `\nDelivery pr: tsugimori/7-abc at 1a2b3c4bbbb pushed, no pull/merge request was opened; the owner can open one at ${compareUrl}\n`,
+    ),
+  );
+  assert.doesNotMatch(text, /pull\/merge request https?:/u);
+  assert.match(text, /Delivery failed or is incomplete/u);
+  assert.ok(text.includes(`Delivery error:\n${error}\nJOB_OUTPUT_`));
+});
+
+test('a pr job that pushed nothing names neither a branch nor a pull request', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'running');
+  const error = 'remote: Permission to o/r.git denied to deploy key.';
+  await f.jobs.transition(job.id, 'done', {
+    patch: {
+      branch: 'tsugimori/7-abc',
+      headSha: '1a2b3c4bbbb',
+      result: {
+        summary: 'The push was refused.',
+        commits: [{ sha: '1a2b3c4bbbb', subject: 'fix: x' }],
+        diffstat: { files: 1, insertions: 3, deletions: 1, perFile: [] },
+        testTail: '',
+        pushed: false,
+        delivery: { mode: 'pr', ref: null, sha: null, error },
+      },
+    },
+  });
+  const text = f.woken.at(-1)!.text;
+  assert.match(
+    text,
+    /\nDelivery pr: nothing pushed, no pull\/merge request was opened\n/u,
+  );
+  assert.ok(text.includes(`Delivery error:\n${error}\nJOB_OUTPUT_`));
+});
+
+test('a reported push missing on the remote is not called pushed', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'running');
+  await f.jobs.transition(job.id, 'done', {
+    patch: {
+      branch: 'tsugimori/7-abc',
+      headSha: '1a2b3c4bbbb',
+      result: {
+        summary: 'Pushed.',
+        commits: [{ sha: '1a2b3c4bbbb', subject: 'fix: x' }],
+        diffstat: { files: 1, insertions: 3, deletions: 1, perFile: [] },
+        testTail: '',
+        pushed: false,
+        delivery: {
+          mode: 'branch',
+          ref: 'tsugimori/7-abc',
+          sha: '1a2b3c4bbbb',
+          error:
+            'The runner did not find 1a2b3c4bbbb on origin/tsugimori/7-abc.',
+        },
+      },
+    },
+  });
+  assert.match(
+    f.woken.at(-1)!.text,
+    /\nDelivery branch: tsugimori\/7-abc at 1a2b3c4bbbb reported by the lead but not found on the remote\n/u,
+  );
+});
+
 test('interrupted wake names the reason and the salvage ref; a late result wakes once more', async (t) => {
   const f = setup(t);
   const job = f.create();

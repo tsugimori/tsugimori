@@ -745,6 +745,7 @@ export class ClaudeJob {
               ref: report?.ref ?? null,
               sha: report?.sha ?? null,
               ...(report?.url && { url: report.url }),
+              ...(report?.compareUrl && { compareUrl: report.compareUrl }),
               ...(report?.error && { error: report.error }),
             },
       commits: [],
