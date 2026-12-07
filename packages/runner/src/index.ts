@@ -336,7 +336,11 @@ export async function runnerMain(
       () => false,
     );
     if (!installed) {
-      const config = await readRunnerConfig(paths);
+      let config = await readRunnerConfig(paths);
+      if (tools) {
+        config = { ...config, tools };
+        await writeRunnerConfig(paths, config);
+      }
       const chosen = await chooseBackend(config.isolation, fixes(locale));
       if (!chosen.kind) {
         print(
@@ -356,6 +360,7 @@ export async function runnerMain(
       }
       print(text().resuming);
       try {
+        await seedKnownHosts(paths);
         if (chosen.kind !== 'host') print(text().image);
         await createBackend(chosen.kind, backendSetup(config, paths)).ensure();
       } catch (error) {
