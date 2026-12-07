@@ -42,6 +42,7 @@ In a managed installation, put the private runtime first on `PATH`: `PATH="$HOME
 | `previews [dir]`                                           | Print active previews, one JSON object per line.                                                         |
 | `prompt-report [dir] [--json]`                             | Report prompt sizes and cache usage from the running gateway.                                            |
 | `speed-report [dir] [--days <n>] [--json]`                 | Measure recent turns against the speed targets from trace spans in the running gateway.                  |
+| `runner connect [<url> <code>] [--dir <dir>]`              | Pair this machine as a runner, or run the paired runner. See [the runner](../runner/README.md).          |
 | `--help`, `-h`                                             | Print the usage line.                                                                                    |
 
 An unknown command or invalid argument prints the usage line as a `cli.failed` error and exits with status 1.

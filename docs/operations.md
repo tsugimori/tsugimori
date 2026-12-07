@@ -28,17 +28,18 @@ Pass flags after `sh -s --` when piping the installer. Flags override their envi
 curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --dir /opt/tsugimori
 ```
 
-| Flag                           | Environment            | Effect                                                                                                                                                                                              |
-| ------------------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-y`, `--yes`                  | `TSUGIMORI_YES`        | Accept defaults, including Chromium, and skip interactive installer prompts and wizards.                                                                                                            |
-| `--no-onboard`                 | `TSUGIMORI_NO_ONBOARD` | Skip platform and agent wizards. System packages, the selected browser, and the service are still installed.                                                                                        |
-| `--dry-run`                    | `TSUGIMORI_DRY_RUN`    | Print the plan and exit successfully without making changes.                                                                                                                                        |
-| `--browser`, `--no-browser`    | `TSUGIMORI_BROWSER`    | Select or skip Chromium. With no terminal, Chromium is skipped unless selected or defaults are accepted with `--yes`.                                                                               |
-| `--sandbox podman\|bubblewrap` | `TSUGIMORI_SANDBOX`    | Choose the sandbox backend for a new Linux install. Defaults to `podman`. The installer writes it as a one-item `exec.kind` list, such as `["podman"]`. Use the flag to change an existing install. |
-| `--version <ref>`              | `TSUGIMORI_VERSION`    | Install a Git branch, tag, or commit. A fresh install defaults to `main`.                                                                                                                           |
-| `--dir <path>`                 | `TSUGIMORI_DIR`        | Set the installation root, which defaults to `~/tsugimori`.                                                                                                                                         |
-| `--repo <url>`                 | `TSUGIMORI_REPO`       | Set the Git repository for a new checkout.                                                                                                                                                          |
-| `--no-service`                 | `TSUGIMORI_NO_SERVICE` | Skip the user service and linger and print the manual start command.                                                                                                                                |
+| Flag                           | Environment            | Effect                                                                                                                                                                                                  |
+| ------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-y`, `--yes`                  | `TSUGIMORI_YES`        | Accept defaults, including Chromium, and skip interactive installer prompts and wizards.                                                                                                                |
+| `--no-onboard`                 | `TSUGIMORI_NO_ONBOARD` | Skip platform and agent wizards. System packages, the selected browser, and the service are still installed.                                                                                            |
+| `--dry-run`                    | `TSUGIMORI_DRY_RUN`    | Print the plan and exit successfully without making changes.                                                                                                                                            |
+| `--browser`, `--no-browser`    | `TSUGIMORI_BROWSER`    | Select or skip Chromium. With no terminal, Chromium is skipped unless selected or defaults are accepted with `--yes`.                                                                                   |
+| `--sandbox podman\|bubblewrap` | `TSUGIMORI_SANDBOX`    | Choose the sandbox backend for a new Linux install. Defaults to `podman`. The installer writes it as a one-item `exec.kind` list, such as `["podman"]`. Use the flag to change an existing install.     |
+| `--version <ref>`              | `TSUGIMORI_VERSION`    | Install a Git branch, tag, or commit. A fresh install defaults to `main`.                                                                                                                               |
+| `--dir <path>`                 | `TSUGIMORI_DIR`        | Set the installation root, which defaults to `~/tsugimori`.                                                                                                                                             |
+| `--repo <url>`                 | `TSUGIMORI_REPO`       | Set the Git repository for a new checkout.                                                                                                                                                              |
+| `--no-service`                 | `TSUGIMORI_NO_SERVICE` | Skip the user service and linger and print the manual start command.                                                                                                                                    |
+| `--runner <url> <code>`        |                        | Install a [runner](runners.md) instead of a gateway: runtime, rootless Podman and app slots under `~/tsugimori-runner`, no workspace, gateway service, browser or bootloader. Then pairs with the code. |
 
 ### Onboarding
 
@@ -71,6 +72,10 @@ An installer-managed installation has this layout under the installation root.
 | `runtime/bin/`     | Installer-managed Node.js and Corepack.                                                                                     |
 | `runtime/<name>/`  | Plugin runtimes, such as managed Codex releases in `runtime/codex/<version>/` and the browser. Sandboxes cannot write here. |
 | `ws/`              | The workspace: `tsugimori.json`, `data/`, rules, skills, and chat directories.                                              |
+
+A runner added with "this host" keeps its state in `~/tsugimori-runner` (`runner.json`, the work SSH key, job
+directories, git mirrors and worktrees) and runs as `tsugimori-runner.service` from `app/current`. See the
+[runner package](../packages/runner/README.md).
 
 Inside the workspace, these paths matter for operations:
 

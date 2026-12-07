@@ -53,6 +53,7 @@ Core packages live in `packages/`. Official plugins live in `plugins/` and build
 | [`core`](packages/core/README.md)                     | Gateway runtime: tasks, triggers, commands, approvals, setup, agent tools. |
 | [`cli`](packages/cli/README.md)                       | The `tsugimori` command: `start`, `doctor`, `setup`, `pair`, and more.     |
 | [`launcher`](packages/launcher/README.md)             | Bootloader and self-update with A/B slots and rollback.                    |
+| [`runner`](packages/runner/README.md)                 | Runs lead agents for delegated requirements on this or another machine.    |
 | [`config`](packages/config/README.md)                 | Loads, validates, and watches `tsugimori.json`.                            |
 | [`auth`](packages/auth/README.md)                     | Owners, operator grants, and approval decisions.                           |
 | [`context`](packages/context/README.md)               | Message model, skill discovery, and agent context assembly.                |

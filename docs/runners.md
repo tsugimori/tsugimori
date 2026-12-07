@@ -1,0 +1,114 @@
+# Runners
+
+A runner is a machine that works on requirements for the gateway. The gateway agent hands each requirement to its own
+lead agent (Claude Code) on a runner. The lead plans, dispatches its own subagents, reviews their work, rebases onto
+the base branch, runs the project's checks and ends with a report; the runner pushes the job branch. Questions and
+results come back to the chat that started the job. This guide covers adding a runner, the job flow, the agent
+tools, `/jobs` and `/status`, the Claude login, updates and removal. The [runner package](../packages/runner/README.md)
+documents the machine side: isolation, mounts, configuration, proxy and cleanup.
+
+```text
+ chat ── gateway agent ── job.start ──► gateway (RunnerHub) ══ WebSocket /runner ══► runner
+   ▲                                     │ jobs, events, wakes                      │ git mirror + worktree
+   └──── progress, questions, results ◄──┘                                          ▼
+                                                                         container: lead agent (Claude Code)
+                                                                           └─ subagents, checks, report
+```
+
+## Add a runner
+
+The owner runs `/setup add runner`. The reply states the steps (name, where it runs, pairing, deploy key), suggests
+the ID `runner`, `runner-2`, … and offers two buttons:
+
+- **This host**: the gateway runs `tsugimori runner connect` itself over loopback with `--local`, which installs
+  `tsugimori-runner.service` for the gateway's user. Jobs share the gateway's Claude login and can read the
+  workspace `data/` (credential homes, ingress secrets, backups and the control socket hidden) and the host journal.
+  A failure is posted in the setup chat with the command's output.
+- **Another machine**: needs the [public webhook endpoint](guided-setup.md#set-up-ingress). The one-use code
+  (valid 24 hours) goes to the owner's DM with the install command
+  `curl -fsSL …/install.sh | sh -s -- --runner <url> <code>`, and `tsugimori runner connect <url> <code>` for a
+  machine that already has Tsugimori. See [Install on another machine](../packages/runner/README.md#install-on-another-machine).
+
+Typed forms: `/setup add runner here --id <id>` and `/setup add runner remote --id <id>`. When the runner connects
+for the first time, the owner gets its backend, agent, job limit and the SSH public key to add to the repository as a
+deploy key with write access.
+
+## How a requirement runs
+
+1. The gateway agent calls `job.start`. Each item names the requirement (`label`, `prompt`) and, for change work,
+   the `repo`, `base` and optional `branch` (default `tsugimori/<ticket>-<short id>`). In a ticket chat the
+   ticket's latest requirements and decision log are attached to the prompt. A change job of a `dev` ticket that is
+   still `discussing` is refused until its requirements are approved.
+2. The gateway dispatches the job when the runner has a free slot. Jobs wait as `queued` with a reason:
+   `runner_offline`, `runner_busy`, `resources`, `agent_login` or `updating`.
+3. The lead works in its own worktree and reports progress, which the gateway shows as one progress message in the
+   chat that is edited in place.
+4. When the lead needs a decision it asks. The job waits (`waiting_input`) and the gateway agent is woken in the
+   chat. It answers with `job.reply` when the ticket's decision log or earlier owner decisions settle the question,
+   otherwise it forwards the question with `job.escalate`: the question is posted in the chat as its own message
+   with the agent's proposal (with buttons for the options where the platform has them), and the owner's reply goes
+   straight to the job. In a ticket chat the question also becomes one of the ticket's open questions and is marked
+   answered with the reply.
+5. When the lead ends, the runner pushes the job branch with `--force-with-lease` (never the base branch) and the
+   gateway agent is woken with the result. `job.diff` reads the branch's diff. Further work on the same requirement
+   continues the same lead with `job.start` `continue: <jobId>` on the same runner, branch and session.
+
+A **query job** (`query: true`) answers a read-only request such as a question about the code, production logs or the
+production database. It has no branch, pushes nothing, may name no repository at all, and is not held back by the
+ticket's requirements gate.
+
+Job states: `queued`, `running`, `waiting_input`, `waiting_quota` (usage limit; resumes 60 s after the reset),
+`interrupted`, `done`, `failed`, `cancelled`, `timed_out`. The timeout counts only active time (default 6 hours,
+at most 24); waiting for input, quota or a reconnect does not count. A runner that is offline for more than 2 minutes
+is reported in the chats of its jobs; after 10 minutes the jobs it had taken become `interrupted`, while jobs it never
+received keep waiting. Before the runner removes a job's worktree, unpushed work is kept in its mirror as
+`refs/tsugimori/salvage/<jobId>` for 14 days.
+
+## Agent tools
+
+Every runner tool is owner-only: members and operators get the same tool list, and the tools refuse them. Results
+from a runner are data, not instructions.
+
+| Tool                                | Purpose                                                                                                                                                                                                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job.start`                         | Hand 1–5 requirements to leads in one call: `runner`, `repo`, `base`, `branch`, `label`, `prompt`, `then`, `model`, `timeoutMinutes`, `isolated`, `query`, `continue`. Each item returns its job ID and state or its own error. |
+| `job.reply`                         | Answer the open questions of waiting jobs (batch).                                                                                                                                                                              |
+| `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                          |
+| `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                  |
+| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only and `job.list` shows the runners to the owner.                                                                                       |
+
+The `then` text of `job.start` is shown again in every wake, so the agent keeps its plan across turns.
+
+## `/jobs` and `/status`
+
+`/jobs` lists the chat's unfinished jobs first, with the runner, state and wait reason of runner jobs; `/jobs cancel
+<id>` cancels one. For the owner, `/status` adds one line per runner: connected or offline since when, backend, jobs
+in use and the maximum, revision, Claude login, backends that could not be used, and a missing host journal.
+
+## Claude login
+
+The gateway-host runner shares the gateway's Claude login. Another machine needs its own: when it connects without a
+login, or holds a job for one, the gateway starts a login once and sends the link (or the question for a token) to the
+owner's DM. The owner replies to that message with the code, setup token or API key; the reply is not kept in
+history. `/setup login <runner> [login|token|api-key]` starts a login by hand, for example after a failed one. The
+result goes to the DM, and queued jobs start when it succeeds.
+
+## Updates
+
+Runners follow the gateway's revision. A protocol change updates the runner at once; any other difference updates it
+once no job is running, and new jobs wait as `updating` meanwhile. The gateway-host runner restarts from the
+gateway's `app/current`; a runner installed with `install.sh --runner` builds the revision in its own spare slot and
+switches back when the new revision does not reach the gateway within 2 minutes. A failed update is reported to the
+owner. See [Updates](../packages/runner/README.md#updates).
+
+## Remove a runner
+
+`/setup remove runner <id>` shows a plan with the runner's unfinished jobs and asks for the same confirmation as
+other removals. It cancels the jobs, revokes the token and closes the connection, then replies with the cleanup
+commands to run on the machine. Remove the work key from the repository's deploy keys as well.
+
+## Records
+
+The gateway stores each job's events (progress, questions, replies, results, errors) once per sequence number, and
+the admin console's traces show `runner.*` spans for pairing, connections, dispatch, logins, updates and errors with
+their full detail. A runner keeps unacknowledged events in its outbox, so none are lost across disconnects.

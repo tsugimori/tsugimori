@@ -103,6 +103,13 @@ Ingress publishes the webhook and other public endpoints. Only the owner can set
 
 See the [ingress README](../packages/ingress/README.md) and the [Cloudflare Tunnel plugin](../plugins/tunnel-cloudflare/README.md).
 
+## Add a runner
+
+A runner works on requirements that the agent hands to it, on this host or another machine. `/setup add runner`
+(owner only) states the steps and offers both places; another machine needs ingress first. `/setup login <runner>`
+signs a runner in to Claude through the owner's DM, and `/setup remove runner <id>` removes one. See
+[Runners](runners.md).
+
 ## Credentials
 
 Guided setup saves credentials to private files: mode `0600` inside private homes with mode `0700`.

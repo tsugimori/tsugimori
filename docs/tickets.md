@@ -129,6 +129,10 @@ Every review is logged (`ticket.decision_review`) and traced in full: the action
 
 A new `requirements` version cancels the ticket's running background jobs, because they were started against the old version. The ticket records a `jobs_voided` event with the cancelled job IDs, and the tool result tells the agent to re-plan.
 
+## Runner jobs
+
+Implementation and project queries go to a lead agent on a [runner](runners.md) with `job.start`, one lead per requirement. In a work chat the job records the ticket, and the ticket's latest `requirements` and decision log are attached to the lead's prompt. A change job of a `dev` ticket that is still `discussing` is refused until the requirements are approved; a query job (`query: true`) is not. When a lead asks a question, the agent answers it with `job.reply` if the decision log or earlier owner decisions settle it, and otherwise forwards it with `job.escalate`, which also adds it to the ticket's open questions; the owner's reply goes to the job and marks the question answered. Follow-up work on the same requirement continues the same lead with `continue`.
+
 ## Autonomous decisions
 
 `ticket.decide` logs a decision as a ticket event. With `autonomous`, the decision was made while the owner was away and waits for review: it appears under **Waiting on you** in `/tickets` and in the ticket header until the agent records the owner's acknowledgment with `acknowledge`.

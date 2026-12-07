@@ -14,6 +14,7 @@ These guides cover topics that span several packages and plugins. Each package a
 | [Messages and media](messages-and-media.md) | Reply delivery, reply language, attachments, sending images, files, and audio, and stickers.                                                |
 | [Web tools](web-tools.md)                   | Agent web policy, native search, `web.fetch`, `web.download`, and `web.media`.                                                              |
 | [Tickets](tickets.md)                       | Ticket work chats, how chat messages join tickets, open questions, forwarded evidence, member access, `/tickets`, and the `ticket.*` tools. |
+| [Runners](runners.md)                       | Adding runners, how a lead agent works on a requirement, query jobs, the `job.*` tools, `/jobs`, the Claude login, updates, and removal.    |
 | [Chat replay](replay.md)                    | Developer harness that replays an exported thread through the real pipeline and measures ticket routing, ticket context size, and latency.  |
 
 ## Where to start
