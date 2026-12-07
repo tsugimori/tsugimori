@@ -87,6 +87,8 @@ Tests live in the `test/` directory of each package and plugin and run under `no
 | Access verification in the admin UI | Locally generated signing keys and a fake JWKS response.                                                              |
 | Previews and the Cloudflare tunnel  | Fake DNS requests and fake `cloudflared` processes.                                                                   |
 
+To measure ticket routing, ticket context size, and latency on a real exported thread with a real model, use the replay harness: `corepack pnpm replay`. See [Chat replay](docs/replay.md).
+
 ## Secrets
 
 - Keep deployment data and credentials in a separate workspace, never in the framework checkout.

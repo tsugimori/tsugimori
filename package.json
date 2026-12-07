@@ -17,7 +17,8 @@
     "test": "node --test --test-concurrency=2",
     "build": "tsc -b tsconfig.build.json && corepack pnpm --filter @tsugimori/web build",
     "check": "corepack pnpm typecheck && corepack pnpm lint && corepack pnpm format:check && corepack pnpm test && corepack pnpm build",
-    "prepare": "node scripts/install-git-hooks.mjs"
+    "prepare": "node scripts/install-git-hooks.mjs",
+    "replay": "node packages/cli/test-support/replay.ts"
   },
   "devDependencies": {
     "@commitlint/cli": "21.2.4",
