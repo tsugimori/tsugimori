@@ -1,0 +1,255 @@
+import type {
+  GatewayMessage,
+  RunnerMessage,
+} from '@tsugimori/core/runner-protocol';
+
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import { WebSocket, WebSocketServer } from 'ws';
+
+import type { RunnerConfig } from '../src/config.ts';
+
+import { createBackend } from '../src/backends.ts';
+import { RunnerLoop } from '../src/loop.ts';
+import { Redactor } from '../src/redact.ts';
+import { identity, runnerFixture, until } from './helpers.ts';
+
+async function gateway(onUpgrade?: 'reject') {
+  const server = createServer();
+  const wss = new WebSocketServer({ noServer: true });
+  const sockets: WebSocket[] = [];
+  const received: RunnerMessage[] = [];
+  const headers: string[] = [];
+  server.on('upgrade', (req, socket, head) => {
+    headers.push(req.headers.authorization ?? '');
+    if (onUpgrade === 'reject') {
+      socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      sockets.push(ws);
+      ws.on('message', (data) =>
+        received.push(JSON.parse(data.toString()) as RunnerMessage),
+      );
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  return {
+    url: `ws://127.0.0.1:${port}/runner`,
+    received,
+    headers,
+    sockets,
+    send: (message: GatewayMessage) =>
+      sockets.at(-1)!.send(JSON.stringify(message)),
+    close: () => {
+      for (const socket of sockets) socket.terminate();
+      wss.close();
+      server.close();
+    },
+  };
+}
+
+async function loopFixture(url: string) {
+  const fixture = await runnerFixture();
+  const config: RunnerConfig = {
+    gateway: { url, runnerId: 'runner', token: 'runner-token-secret' },
+    git: { name: 'Runner Test', email: 'runner@example.com' },
+    isolation: ['host'],
+    maxJobs: 2,
+    resources: { minDiskMiB: 0, minMemoryMiB: 0 },
+    share: [],
+    env: { SECRET_VALUE: 'env-value-to-hide' },
+    agent: { model: null },
+  };
+  const redactor = new Redactor();
+  redactor.add(config.gateway.token, 'env-value-to-hide');
+  const loop = new RunnerLoop({
+    backend: createBackend('host', {
+      config,
+      paths: fixture.paths,
+      binDir: '',
+    }),
+    backendErrors: [
+      { backend: 'podman', error: 'not installed', fix: 'install podman' },
+    ],
+    agentStatus: async () => ({ login: 'ok', version: '9.9.9' }),
+    jobEnv: async () => ({ ...identity, SECRET_VALUE: 'env-value-to-hide' }),
+    config,
+    git: fixture.git,
+    mcpHelper: '/nonexistent/job-mcp.ts',
+    paths: fixture.paths,
+    redactor,
+    sha: 'abc123',
+    sshPublicKey: 'ssh-ed25519 AAAA test',
+    version: '0.0.0',
+  });
+  return { fixture, loop };
+}
+
+test('the runner says hello, takes a dispatch, streams events and drops acked ones', async () => {
+  const gw = await gateway();
+  const { fixture, loop } = await loopFixture(gw.url);
+  const printed: string[] = [];
+  const exit = loop.run((text) => printed.push(text), 'cleanup');
+  try {
+    await until(() => gw.received.some((message) => message.type === 'hello'));
+    assert.equal(gw.headers[0], 'Bearer runner-token-secret');
+    const hello = gw.received.find((message) => message.type === 'hello');
+    assert.ok(hello?.type === 'hello');
+    assert.equal(hello.sha, 'abc123');
+    assert.equal(hello.capabilities.backend, 'host');
+    assert.deepEqual(hello.capabilities.agents, [
+      { kind: 'claude', login: 'ok', version: '9.9.9' },
+    ]);
+    assert.deepEqual(hello.jobs, []);
+    gw.send({
+      type: 'welcome',
+      protocol: 1,
+      minProtocol: 1,
+      gatewaySha: 'abc123',
+      heartbeatSec: 30,
+      locale: 'zh-TW',
+      reconcile: { keep: [], cancel: [] },
+    });
+    await until(() =>
+      gw.received.some((message) => message.type === 'capacity'),
+    );
+    gw.send({
+      type: 'job.dispatch',
+      requestId: 'request-1',
+      jobId: 'job-1',
+      label: 'test',
+      repo: fixture.repo,
+      base: 'main',
+      branch: 'tsugimori/test-1',
+      prompt: 'Add the feature',
+      agent: { kind: 'claude' },
+      timeoutMs: 60_000,
+      activeMs: 0,
+      isolated: false,
+    });
+    await until(() =>
+      gw.received.some((message) => message.type === 'job.result'),
+    );
+    assert.ok(
+      gw.received.some(
+        (message) =>
+          message.type === 'done' && message.requestId === 'request-1',
+      ),
+    );
+    const events = gw.received.filter(
+      (
+        message,
+      ): message is Extract<RunnerMessage, { jobId: string; seq: number }> =>
+        'seq' in message && message.type.startsWith('job.'),
+    );
+    assert.deepEqual(
+      events.map((event) => event.seq),
+      events.map((_event, index) => index + 1),
+    );
+    assert.equal(events[0]?.type, 'job.accepted');
+    // Nothing the runner sends contains the token or env values.
+    assert.doesNotMatch(
+      JSON.stringify(gw.received),
+      /runner-token-secret|env-value-to-hide/,
+    );
+    assert.equal(loop.locale, 'zh-TW');
+    // A duplicate dispatch is answered once.
+    const before = gw.received.length;
+    gw.send({
+      type: 'job.dispatch',
+      requestId: 'request-1',
+      jobId: 'job-1',
+      label: 'test',
+      repo: fixture.repo,
+      base: 'main',
+      branch: 'tsugimori/test-1',
+      prompt: 'Add the feature',
+      agent: { kind: 'claude' },
+      timeoutMs: 60_000,
+      activeMs: 0,
+      isolated: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(
+      gw.received.slice(before).filter((message) => message.type === 'done')
+        .length,
+      0,
+    );
+    // Unacknowledged events are resent after a reconnect, then dropped on ack.
+    gw.sockets.at(-1)!.close(1001, 'restart');
+    await until(
+      () =>
+        gw.sockets.length === 2 &&
+        gw.received.filter((m) => m.type === 'hello').length === 2,
+      async () => {},
+      10_000,
+    );
+    const secondHello = gw.received
+      .filter((message) => message.type === 'hello')
+      .at(-1);
+    assert.ok(secondHello?.type === 'hello');
+    assert.deepEqual(
+      secondHello.jobs.map((job) => [job.jobId, job.state]),
+      [['job-1', 'done']],
+    );
+    const count = gw.received.length;
+    gw.send({
+      type: 'welcome',
+      protocol: 1,
+      minProtocol: 1,
+      gatewaySha: 'abc123',
+      heartbeatSec: 30,
+      locale: 'en',
+      reconcile: { keep: ['job-1'], cancel: [] },
+    });
+    await until(() =>
+      gw.received.slice(count).some((message) => message.type === 'job.result'),
+    );
+    const last = events.at(-1)!;
+    gw.send({ type: 'ack', jobId: 'job-1', seq: last.seq });
+    await until(async () => {
+      const { Outbox } = await import('../src/outbox.ts');
+      return (await new Outbox(fixture.paths.outbox).pending()).length === 0;
+    });
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a revoked runner exits 0 and prints the cleanup', async () => {
+  const gw = await gateway('reject');
+  const { loop } = await loopFixture(gw.url);
+  const printed: string[] = [];
+  try {
+    assert.equal(
+      await loop.run((text) => printed.push(text), 'rm -r ~/tsugimori-runner'),
+      0,
+    );
+    assert.ok(
+      printed.some((text) => text.includes('rm -r ~/tsugimori-runner')),
+    );
+  } finally {
+    gw.close();
+  }
+});
+
+test('close code 4401 also ends the runner', async () => {
+  const gw = await gateway();
+  const { loop } = await loopFixture(gw.url);
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.sockets[0]!.close(4401, 'removed');
+    assert.equal(await exit, 0);
+  } finally {
+    loop.stop();
+    gw.close();
+  }
+});

@@ -16,6 +16,7 @@
     "@tsugimori/bitwarden": "workspace:*",
     "@tsugimori/config": "workspace:*",
     "@tsugimori/core": "workspace:*",
+    "@tsugimori/runner": "workspace:*",
     "@tsugimori/storage-sqlite": "workspace:*",
     "@tsugimori/auth": "workspace:*",
     "@tsugimori/platform-line": "workspace:*",

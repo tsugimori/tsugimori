@@ -1,0 +1,97 @@
+# @tsugimori/runner
+
+The runner executes delegated coding jobs for a Tsugimori gateway. It connects to the gateway over a WebSocket, runs
+each job as a detached Claude Code session in its own git worktree, and reports progress, questions and results back.
+The gateway never loads this package; the CLI loads it only for `tsugimori runner`.
+
+## Commands
+
+| Command                                                                             | Purpose                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsugimori runner connect <gateway URL> <code> [--dir <dir>] [--local <workspace>]` | Pair with a code from `/setup add runner`, run first-time setup, then install and start `tsugimori-runner.service` (or run in the foreground without a systemd user manager). |
+| `tsugimori runner connect [--dir <dir>]`                                            | Run the runner loop with the saved state. The service uses this form.                                                                                                         |
+
+`--dir` defaults to `~/tsugimori-runner`. `--local` is set by the gateway's "this host" setup path. The gateway marks
+a runner local only when it paired over loopback.
+
+Pairing steps, printed before they start (Ctrl+C cancels at any step):
+
+1. Probe the isolation backends. When none works, stop with each backend's error and fix before the code is spent.
+2. Exchange the code (`POST /runner/pair`) and write `runner.json` (mode 0600).
+3. Generate the work SSH key and print its public key. Add it to the repository as a deploy key with write access.
+4. Ask for the git author name and email (defaults from `git config --global`).
+5. Gateway host only: find the Claude home of the gateway's `claude-sdk` agent and the host journal.
+6. Build the runner image and create the container.
+7. Install `tsugimori-runner.service`.
+
+## Isolation
+
+`runner.isolation` is an ordered list, default `["podman", "docker"]`. The runner uses the first backend that passes
+its probe and reports it to the gateway (`/status`). `host` runs jobs directly as the runner user and is used only
+when listed; there is no silent fallback.
+
+- `podman` must run rootless; root in the container maps to the runner user.
+- `docker`: with rootful Docker, root in the container is real root, so the agent has host-root-equivalent access to
+  the mounted paths (`work/`, `jobs/`, shares).
+
+One long-lived container `tsugimori-runner-<id>` serves all jobs and stops after 30 minutes without a job; its
+writable layer keeps `apt` installs. The image `tsugimori-runner:<hash>` is built from `node:24-trixie` with Claude
+Code pinned to the gateway's Agent SDK version, `DISABLE_AUTOUPDATER=1` and `IS_SANDBOX=1` (Claude Code refuses
+`--dangerously-skip-permissions` as root outside a sandbox). Jobs with `isolated: true` get a fresh container that is
+removed afterwards.
+
+Mounts: the home volume `tsugimori-runner-<id>-home` at `/root`; `work/`, `jobs/` and the runner code at their host
+paths (git worktrees record absolute paths); `runner.share` entries read-only. On the gateway host also the Claude home
+of the gateway's agent (read-write, `CLAUDE_CONFIG_DIR`), the workspace `data/` read-only with `platforms`,
+`ingress`, `backups`, `.remove`, `gh` and `credentials` hidden, and the host journal read-only when readable.
+
+## Jobs
+
+- Each job gets `work/trees/<jobId>` on its branch, created from a bare mirror under `work/repos/<host>/<path>.git`.
+- The agent runs detached (`setsid claude -p --output-format stream-json …`), so runner restarts and updates do not
+  stop it; the runner follows `jobs/<jobId>/agent.jsonl` from a stored offset.
+- The job's MCP server `tsugimori` offers `progress` and `ask`. Commentary before tool calls becomes progress until
+  the agent uses `progress`; at most one progress event is sent every 3 s.
+- A question pauses the job (`waiting_input`) until the reply resumes the session. A usage limit pauses it
+  (`waiting_quota`) and resumes 60 s after the reset.
+- The work key stays with the runner process: the agent commits, and the runner pushes the job branch when the job
+  is done. It never pushes the base branch.
+- Cancel sends `TERM` to the process group, `KILL` after 15 s, and kills processes whose working directory is inside
+  the worktree. Unpushed work is saved to `refs/tsugimori/salvage/<jobId>` in the mirror before the worktree is
+  removed. Salvage refs and finished job directories are kept for 14 days.
+- Job events wait in `outbox/<jobId>.jsonl` until the gateway acknowledges them, so none are lost across
+  disconnects and restarts.
+
+## Configuration (`runner.json`)
+
+| Key           | Default                                      | Meaning                                                                                  |
+| ------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `gateway`     | from pairing                                 | `url`, `runnerId`, `token`                                                               |
+| `git`         | from pairing                                 | Author `name` and `email` for job commits                                                |
+| `isolation`   | `["podman", "docker"]`                       | Ordered backends; add `"host"` explicitly                                                |
+| `maxJobs`     | `10`                                         | Concurrent jobs (1–50)                                                                   |
+| `resources`   | `{"minDiskMiB": 2048, "minMemoryMiB": 1024}` | Jobs wait (`resources`) below these                                                      |
+| `share`       | `[]`                                         | `[{path, target?}]` read-only mounts of non-rotating logins                              |
+| `env`         | `{}`                                         | `{NAME: "value"}` or `{NAME: {fromEnv: "HOST_NAME"}}` for every job; values are redacted |
+| `agent.model` | `null`                                       | Default Claude model; a job's model overrides it                                         |
+
+## Proxy
+
+`HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (either case) apply to pairing and the WebSocket through an HTTP `CONNECT`
+tunnel; credentials in the proxy URL become `Proxy-Authorization` and are never logged. They are saved to
+`proxy.env` for the service and passed into containers. Behind a proxy, git pushes over SSH go to
+`ssh.github.com:443` through the same tunnel. `NODE_EXTRA_CA_CERTS` is honored and mounted into containers.
+
+## Removal
+
+`/setup remove runner <id>` on the gateway cancels the runner's jobs and revokes its token. The runner then exits
+and prints the cleanup commands:
+
+```sh
+systemctl --user disable --now tsugimori-runner
+podman rm -f tsugimori-runner-<id>
+podman volume rm tsugimori-runner-<id>-home
+rm -r ~/tsugimori-runner
+```
+
+Also remove the work key from the repository's deploy keys.

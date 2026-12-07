@@ -33,6 +33,25 @@ export const runnerDiffChunkBytes = 256 * 1024;
 
 export type RunnerBackendKind = 'podman' | 'docker' | 'host';
 
+/** The commands that remove a runner from its machine (§10.4). */
+export function runnerCleanupCommands(
+  id: string,
+  backend?: null | string,
+  dir = '~/tsugimori-runner',
+) {
+  const engine = backend === 'docker' ? 'docker' : 'podman';
+  return [
+    'systemctl --user disable --now tsugimori-runner',
+    ...(backend === 'host'
+      ? []
+      : [
+          `${engine} rm -f tsugimori-runner-${id}`,
+          `${engine} volume rm tsugimori-runner-${id}-home`,
+        ]),
+    `rm -r ${dir}`,
+  ];
+}
+
 export interface RunnerError {
   code: string;
   /** Full detail: message, cause chain, stack or stderr, already redacted. */

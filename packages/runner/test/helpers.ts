@@ -1,0 +1,87 @@
+import { execFileSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+import type { DriverDeps } from '../src/driver-claude.ts';
+
+import { createBackend } from '../src/backends.ts';
+import { runnerPaths } from '../src/config.ts';
+
+const fixture = resolve(import.meta.dirname, '..', 'fixtures', 'claude.mjs');
+
+export const identity = {
+  GIT_AUTHOR_NAME: 'Runner Test',
+  GIT_AUTHOR_EMAIL: 'runner@example.com',
+  GIT_COMMITTER_NAME: 'Runner Test',
+  GIT_COMMITTER_EMAIL: 'runner@example.com',
+};
+
+/** A bare `origin` with one commit on `main`, a fake `claude` on PATH and runner paths. */
+export async function runnerFixture() {
+  const root = await mkdtemp(join(tmpdir(), 'tsugimori-runner-test-'));
+  const origin = join(root, 'origin.git');
+  const seed = join(root, 'seed');
+  const env = { ...process.env, ...identity };
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { env });
+  execFileSync('git', ['init', '-q', '-b', 'main', seed], { env });
+  await writeFile(join(seed, 'README.md'), '# test\n');
+  execFileSync('git', ['add', '.'], { cwd: seed, env });
+  execFileSync('git', ['commit', '-q', '-m', 'chore: start'], {
+    cwd: seed,
+    env,
+  });
+  execFileSync('git', ['push', '-q', origin, 'main'], { cwd: seed, env });
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  await writeFile(
+    join(bin, 'claude'),
+    `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`,
+  );
+  await chmod(join(bin, 'claude'), 0o755);
+  if (!process.env.PATH?.startsWith(bin))
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+  const paths = runnerPaths(join(root, 'runner'));
+  await mkdir(paths.jobs, { recursive: true });
+  const git = { paths, env: { ...process.env, ...identity } };
+  return { root, origin, paths, git, repo: `file://${origin}` };
+}
+
+export function driverDeps(
+  fixture: Awaited<ReturnType<typeof runnerFixture>>,
+  events: Parameters<DriverDeps['emit']>[0][],
+  extra: Partial<DriverDeps> = {},
+): DriverDeps {
+  return {
+    backend: createBackend('host', {
+      config: {} as never,
+      paths: fixture.paths,
+      binDir: '',
+    }),
+    env: identity,
+    git: fixture.git,
+    jobsDir: fixture.paths.jobs,
+    mcpHelper: '/nonexistent/job-mcp.ts',
+    model: null,
+    log: () => {},
+    emit: async (event) => {
+      events.push(event);
+    },
+    onFinal: () => {},
+    ...extra,
+  };
+}
+
+export async function until(
+  check: () => Promise<boolean> | boolean,
+  step: () => Promise<void> = async () => {},
+  timeoutMs = 20_000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await step();
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('Timed out waiting for the condition');
+}

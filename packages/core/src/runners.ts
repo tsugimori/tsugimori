@@ -25,6 +25,7 @@ import type {
 
 import { describeError } from './errors.ts';
 import { newJobRecord, outputTail, runnerJobProvider } from './jobs.ts';
+export { runnerCleanupCommands } from './runner-protocol.ts';
 import {
   minRunnerProtocol,
   parseFrame,
@@ -107,20 +108,6 @@ export function hashRunnerSecret(secret: string) {
 }
 
 /** The cleanup commands printed after a runner is removed. */
-export function runnerCleanupCommands(id: string, backend?: null | string) {
-  const engine = backend === 'docker' ? 'docker' : 'podman';
-  return [
-    'systemctl --user disable --now tsugimori-runner',
-    ...(backend === 'host'
-      ? []
-      : [
-          `${engine} rm -f tsugimori-runner-${id}`,
-          `${engine} volume rm tsugimori-runner-${id}-home`,
-        ]),
-    'rm -r ~/tsugimori-runner',
-  ];
-}
-
 interface Pending {
   chunks?: string[];
   reject(error: Error): void;

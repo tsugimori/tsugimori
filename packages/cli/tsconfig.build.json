@@ -8,6 +8,9 @@
       "path": "../core/tsconfig.build.json"
     },
     {
+      "path": "../runner/tsconfig.build.json"
+    },
+    {
       "path": "../storage-sqlite/tsconfig.build.json"
     },
     {

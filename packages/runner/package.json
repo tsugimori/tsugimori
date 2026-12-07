@@ -1,0 +1,19 @@
+{
+  "name": "@tsugimori/runner",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "production": "./dist/index.js",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@tsugimori/core": "workspace:*",
+    "ws": "8.23.0"
+  }
+}

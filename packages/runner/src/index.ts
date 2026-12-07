@@ -1,0 +1,519 @@
+import type { RunnerCapabilities } from '@tsugimori/core/runner-protocol';
+
+import {
+  runnerPaths as gatewayPaths,
+  runnerCleanupCommands,
+  runnerProtocol,
+  runnerUpdateExitCode,
+} from '@tsugimori/core/runner-protocol';
+import { access, mkdir, readFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { hostname } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import type { RunnerConfig, RunnerPaths } from './config.ts';
+import type { RunnerLocale } from './messages.ts';
+
+import { chooseBackend, createBackend, run } from './backends.ts';
+import { containerPaths } from './backends.ts';
+import {
+  claudeSecretEnv,
+  claudeStatus,
+  readClaudeSecrets,
+} from './claude-auth.ts';
+import {
+  defaultRunnerDir,
+  readRunnerConfig,
+  resolveRunnerEnv,
+  runnerDefaults,
+  runnerPaths,
+  writeRunnerConfig,
+} from './config.ts';
+import { ensureWorkKey, gitEnv, writeKnownHosts } from './git.ts';
+import { RunnerLoop } from './loop.ts';
+import { localeFromEnv, runnerMessages } from './messages.ts';
+import { proxyAgent, proxySettings } from './proxy.ts';
+import { errorDetail, logLine, Redactor } from './redact.ts';
+import {
+  hasUserSystemd,
+  installService,
+  runnerUnit,
+  writeProxyEnv,
+} from './service.ts';
+
+export { RunnerLoop } from './loop.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const production = import.meta.url.endsWith('.js');
+
+/** The checkout's revision, reported in `hello` and compared for updates. */
+export async function runnerRevision() {
+  const result = await run('git', ['-C', here, 'rev-parse', 'HEAD']).catch(
+    () => undefined,
+  );
+  return result?.code === 0 ? result.stdout.trim() : '';
+}
+
+async function packageVersion() {
+  try {
+    const text = await readFile(join(here, '..', 'package.json'), 'utf8');
+    return (JSON.parse(text) as { version?: string }).version ?? '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+/** `<base>/runner/pair` for a gateway URL given as `ws(s)://…/runner` or `http(s)://…`. */
+export function pairUrl(gatewayUrl: string) {
+  const url = new URL(gatewayUrl);
+  if (url.protocol === 'wss:') url.protocol = 'https:';
+  if (url.protocol === 'ws:') url.protocol = 'http:';
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    throw new Error(`Unsupported gateway URL ${gatewayUrl}`);
+  url.pathname =
+    url.pathname
+      .replace(/\/+$/, '')
+      .replace(new RegExp(`${gatewayPaths.socket}$`), '') + gatewayPaths.pair;
+  url.search = '';
+  return url;
+}
+
+export async function exchangeCode(
+  gatewayUrl: string,
+  body: { code: string; hostname: string; protocol: number; sha: string },
+) {
+  const url = pairUrl(gatewayUrl);
+  const agent = proxyAgent(url, proxySettings());
+  const payload = JSON.stringify(body);
+  return new Promise<{ body: string; status: number }>(
+    (resolvePromise, reject) => {
+      const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(payload),
+          },
+          timeout: 30_000,
+          ...(agent && { agent }),
+        },
+        (response) => {
+          let text = '';
+          response.setEncoding('utf8');
+          response.on(
+            'data',
+            (chunk: string) => (text += chunk.slice(0, 16_384)),
+          );
+          response.on('end', () =>
+            resolvePromise({ status: response.statusCode ?? 0, body: text }),
+          );
+        },
+      );
+      request.on('timeout', () =>
+        request.destroy(new Error('The gateway did not answer within 30 s')),
+      );
+      request.on('error', reject);
+      request.end(payload);
+    },
+  );
+}
+
+/** Claude homes of the gateway's `claude-sdk` agents, from `tsugimori.json`. */
+export async function gatewayClaudeHomes(workspace: string) {
+  const config = JSON.parse(
+    await readFile(join(workspace, 'tsugimori.json'), 'utf8'),
+  ) as {
+    agents?: { id: string; kind: string; options?: { claudeHome?: unknown } }[];
+  };
+  return (config.agents ?? [])
+    .filter((agent) => agent.kind === 'claude-sdk')
+    .map((agent) => ({
+      id: agent.id,
+      home: resolve(
+        workspace,
+        typeof agent.options?.claudeHome === 'string'
+          ? agent.options.claudeHome
+          : join('agents', agent.id, 'home'),
+      ),
+    }));
+}
+
+/** The host journal directory, persistent first, then volatile. */
+export async function findJournal(): Promise<{
+  error?: string;
+  path?: string;
+}> {
+  let machineId: string;
+  try {
+    machineId = (await readFile('/etc/machine-id', 'utf8')).trim();
+  } catch (error) {
+    return { error: `Cannot read /etc/machine-id: ${errorDetail(error)}` };
+  }
+  const errors: string[] = [];
+  for (const root of ['/var/log/journal', '/run/log/journal']) {
+    const path = join(root, machineId);
+    try {
+      await access(path);
+      const result = await run('journalctl', [
+        '--directory',
+        path,
+        '-n',
+        '1',
+        '-q',
+      ]);
+      if (result.code === 0) return { path };
+      errors.push(
+        `${path}: ${result.stderr.trim() || `journalctl exited with ${result.code}`}`,
+      );
+    } catch (error) {
+      errors.push(
+        `${path}: ${(error as NodeJS.ErrnoException).code ?? String(error)}`,
+      );
+    }
+  }
+  return { error: errors.join('; ') };
+}
+
+interface Prompt {
+  ask(question: string): Promise<string>;
+  close(): void;
+}
+
+function terminalPrompt(): Prompt {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  return { ask: (question) => rl.question(question), close: () => rl.close() };
+}
+
+async function gitDefault(key: string) {
+  const result = await run('git', ['config', '--global', key]).catch(
+    () => undefined,
+  );
+  return result?.code === 0 ? result.stdout.trim() : '';
+}
+
+const fixes = (locale: RunnerLocale) => runnerMessages(locale).fix;
+
+/** `tsugimori runner connect [<url> <code>] [--dir <dir>] [--local <workspace>]`. */
+export async function runnerMain(
+  argv: string[],
+  {
+    print = console.log,
+    prompt,
+  }: { print?: (text: string) => void; prompt?: Prompt } = {},
+) {
+  const locale: RunnerLocale = localeFromEnv();
+  const text = () => runnerMessages(locale);
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: { dir: { type: 'string' }, local: { type: 'string' } },
+    });
+  } catch {
+    print(text().usage);
+    return 2;
+  }
+  const [action, url, code] = parsed.positionals;
+  if (
+    action !== 'connect' ||
+    parsed.positionals.length === 2 ||
+    parsed.positionals.length > 3
+  ) {
+    print(text().usage);
+    return 2;
+  }
+  const paths = runnerPaths(parsed.values.dir ?? defaultRunnerDir());
+  const sha = await runnerRevision();
+  if (url && code) {
+    const result = await pair(paths, {
+      url,
+      code,
+      sha,
+      print,
+      prompt: prompt ?? terminalPrompt(),
+      ...(parsed.values.local && { local: resolve(parsed.values.local) }),
+    });
+    if (result !== 0) return result;
+    if (await hasUserSystemd()) {
+      const cli = join(
+        here,
+        '..',
+        '..',
+        'cli',
+        production ? 'dist/index.js' : 'src/cli.ts',
+      );
+      await installService(
+        runnerUnit({ cli, dir: paths.root, node: process.execPath }),
+      );
+      print(text().service);
+      print(text().linger);
+      return 0;
+    }
+    print(text().foreground);
+  }
+  return runLoop(paths, sha, print);
+}
+
+async function pair(
+  paths: RunnerPaths,
+  {
+    code,
+    local,
+    print,
+    prompt,
+    sha,
+    url,
+  }: {
+    code: string;
+    local?: string;
+    print: (text: string) => void;
+    prompt: Prompt;
+    sha: string;
+    url: string;
+  },
+) {
+  const locale: RunnerLocale = localeFromEnv();
+  const text = () => runnerMessages(locale);
+  let token: string | undefined;
+  const cancel = () => {
+    print(text().cancelled);
+    process.exit(130);
+  };
+  process.once('SIGINT', cancel);
+  try {
+    print(text().steps(Boolean(local)));
+    // 1. Backends, before the code is spent.
+    print(text().probing);
+    const isolation = runnerDefaults.isolation;
+    const chosen = await chooseBackend(isolation, fixes(locale));
+    if (!chosen.kind) {
+      print(
+        text().backendFailed(
+          chosen.failures
+            .map((failure) =>
+              text().backendError(failure.backend, failure.error, failure.fix),
+            )
+            .join('\n'),
+        ),
+      );
+      return 1;
+    }
+    print(text().backendChosen(chosen.kind));
+    // 2. Pairing code.
+    print(text().pairing);
+    const response = await exchangeCode(url, {
+      code,
+      hostname: hostname(),
+      protocol: runnerProtocol,
+      sha,
+    });
+    if (response.status !== 200) {
+      print(text().pairFailed(response.status, response.body.slice(0, 200)));
+      return 1;
+    }
+    const paired = JSON.parse(response.body) as {
+      local?: boolean;
+      runnerId: string;
+      token: string;
+    };
+    token = paired.token;
+    print(text().paired(paired.runnerId));
+    // 3. SSH key.
+    await writeKnownHosts(paths);
+    const publicKey = await ensureWorkKey(paths, paired.runnerId);
+    print(text().sshKey(publicKey));
+    // 4. Git identity.
+    const defaults = {
+      name: await gitDefault('user.name'),
+      email: await gitDefault('user.email'),
+    };
+    const name =
+      (await prompt.ask(text().gitName(defaults.name))).trim() || defaults.name;
+    const email =
+      (await prompt.ask(text().gitEmail(defaults.email))).trim() ||
+      defaults.email;
+    if (!name || !email) {
+      print(text().gitMissing);
+      return 1;
+    }
+    // 5. Gateway-host extras.
+    let localConfig: RunnerConfig['local'];
+    if (local && paired.local) {
+      const homes = await gatewayClaudeHomes(local);
+      let home = homes[0]?.home;
+      if (homes.length > 1) {
+        const answer = (
+          await prompt.ask(
+            text().claudeHome(
+              homes
+                .map((entry, index) => `${index + 1}. ${entry.id}`)
+                .join(' '),
+            ),
+          )
+        ).trim();
+        home =
+          homes[
+            Math.max(0, Math.min(homes.length - 1, Number(answer) - 1 || 0))
+          ]?.home;
+      }
+      const journal = await findJournal();
+      localConfig = {
+        workspace: local,
+        claudeHome: home ?? join(local, 'agents', 'claude', 'home'),
+        ...(journal.path && { journal: journal.path }),
+      };
+    }
+    const config: RunnerConfig = {
+      gateway: { url, runnerId: paired.runnerId, token: paired.token },
+      git: { name, email },
+      isolation: [...runnerDefaults.isolation],
+      maxJobs: runnerDefaults.maxJobs,
+      resources: { ...runnerDefaults.resources },
+      share: [],
+      env: {},
+      agent: { model: null },
+      ...(localConfig && { local: localConfig }),
+    };
+    await writeRunnerConfig(paths, config);
+    await writeProxyEnv(paths.proxyEnv, process.env);
+    // 6. Image and container.
+    if (chosen.kind !== 'host') print(text().image);
+    await createBackend(chosen.kind, backendSetup(config, paths)).ensure();
+    return 0;
+  } catch (error) {
+    print(errorDetail(error));
+    return 1;
+  } finally {
+    process.off('SIGINT', cancel);
+    prompt.close();
+    void token;
+  }
+}
+
+function backendSetup(config: RunnerConfig, paths: RunnerPaths) {
+  return { config, paths, binDir: here };
+}
+
+async function runLoop(
+  paths: RunnerPaths,
+  sha: string,
+  print: (text: string) => void,
+) {
+  const config = await readRunnerConfig(paths);
+  const locale = localeFromEnv();
+  const redactor = new Redactor();
+  redactor.add(config.gateway.token);
+  const proxy = proxySettings();
+  for (const value of [proxy.http, proxy.https])
+    if (value) {
+      const parsed = new URL(value);
+      redactor.add(decodeURIComponent(parsed.password));
+    }
+  const env = resolveRunnerEnv(config.env);
+  redactor.add(...Object.values(env));
+  for (const share of config.share) await access(share.path);
+  const chosen = await chooseBackend(config.isolation, fixes(locale));
+  if (!chosen.kind) {
+    print(
+      runnerMessages(locale).backendFailed(
+        chosen.failures
+          .map((failure) =>
+            runnerMessages(locale).backendError(
+              failure.backend,
+              failure.error,
+              failure.fix,
+            ),
+          )
+          .join('\n'),
+      ),
+    );
+    return 1;
+  }
+  await mkdir(paths.jobs, { recursive: true, mode: 0o700 });
+  await mkdir(paths.trees, { recursive: true });
+  const backend = createBackend(chosen.kind, backendSetup(config, paths));
+  const shared = Boolean(config.local);
+  const claudeConfigDir = config.local
+    ? chosen.kind === 'host'
+      ? resolve(config.local.workspace, config.local.claudeHome)
+      : containerPaths.claudeHome
+    : undefined;
+  const sshPublicKey = (await readFile(`${paths.key}.pub`, 'utf8')).trim();
+  let gatewayHost: RunnerCapabilities['gatewayHost'];
+  if (config.local) {
+    const exists = (path: string) =>
+      access(path).then(
+        () => true,
+        () => false,
+      );
+    const journal = config.local.journal
+      ? await findJournal()
+      : { error: 'No journal directory was found at pairing' };
+    gatewayHost = {
+      claudeHome: await exists(
+        resolve(config.local.workspace, config.local.claudeHome),
+      ),
+      data: await exists(join(config.local.workspace, 'data')),
+      journal: journal.path
+        ? { available: true }
+        : { available: false, error: journal.error ?? 'unavailable' },
+    };
+  }
+  const loop = new RunnerLoop({
+    backend,
+    backendErrors: chosen.failures,
+    agentStatus: () => claudeStatus(backend, paths, { shared }),
+    jobEnv: async () => {
+      const secrets = claudeSecretEnv(await readClaudeSecrets(paths));
+      redactor.add(...Object.values(secrets));
+      return {
+        ...env,
+        ...secrets,
+        GIT_AUTHOR_NAME: config.git.name,
+        GIT_AUTHOR_EMAIL: config.git.email,
+        GIT_COMMITTER_NAME: config.git.name,
+        GIT_COMMITTER_EMAIL: config.git.email,
+      };
+    },
+    config,
+    git: {
+      paths,
+      env: gitEnv(paths, {
+        connectHelper: join(
+          here,
+          production ? 'connect-proxy.js' : 'connect-proxy.ts',
+        ),
+        proxied: Boolean(proxy.https ?? proxy.http),
+      }),
+    },
+    mcpHelper: join(here, production ? 'job-mcp.js' : 'job-mcp.ts'),
+    paths,
+    redactor,
+    sha,
+    sshPublicKey,
+    version: await packageVersion(),
+    ...(claudeConfigDir && { claudeConfigDir }),
+    ...(gatewayHost && { gatewayHost }),
+  });
+  const cleanup = runnerCleanupCommands(
+    config.gateway.runnerId,
+    chosen.kind,
+    paths.root,
+  ).join('\n');
+  const stop = () => loop.stop(0);
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  logLine(redactor.redact, 'info', 'runner.started', {
+    backend: chosen.kind,
+    sha,
+  });
+  return loop.run(print, cleanup);
+}
+
+export { runnerUpdateExitCode };

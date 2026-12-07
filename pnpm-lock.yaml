@@ -281,6 +281,9 @@ importers:
       '@tsugimori/platform-telegram':
         specifier: workspace:*
         version: link:../../plugins/platform-telegram
+      '@tsugimori/runner':
+        specifier: workspace:*
+        version: link:../runner
       '@tsugimori/storage-sqlite':
         specifier: workspace:*
         version: link:../storage-sqlite
@@ -383,6 +386,15 @@ importers:
   packages/launcher: {}
 
   packages/plugin-sdk: {}
+
+  packages/runner:
+    dependencies:
+      '@tsugimori/core':
+        specifier: workspace:*
+        version: link:../core
+      ws:
+        specifier: 8.23.0
+        version: 8.23.0
 
   packages/scheduler:
     dependencies:

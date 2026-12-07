@@ -1,0 +1,444 @@
+import type { RunnerBackendKind } from '@tsugimori/core/runner-protocol';
+
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+import type { RunnerConfig, RunnerPaths } from './config.ts';
+
+import { claudeCodeVersion, containerfile } from './image.ts';
+
+export interface CommandResult {
+  code: number;
+  stderr: string;
+  stdout: string;
+}
+
+export class CommandError extends Error {
+  readonly code: number;
+  readonly stderr: string;
+  readonly stdout: string;
+
+  constructor(command: string, result: CommandResult) {
+    super(
+      `${command} exited with ${result.code}${result.stderr.trim() ? `: ${result.stderr.trim().slice(-4000)}` : ''}`,
+    );
+    this.name = 'CommandError';
+    this.code = result.code;
+    this.stderr = result.stderr;
+    this.stdout = result.stdout;
+  }
+}
+
+/** Runs a command and collects its output; never throws for a non-zero exit. */
+export function run(
+  command: string,
+  args: readonly string[],
+  {
+    cwd,
+    env,
+    input,
+    timeoutMs = 10 * 60_000,
+    maxBytes = 8 * 1024 * 1024,
+  }: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    input?: string;
+    maxBytes?: number;
+    timeoutMs?: number;
+  } = {},
+): Promise<CommandResult> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, {
+      cwd,
+      env: env ?? process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    const keep = (current: string, chunk: Buffer) =>
+      (current + chunk.toString('utf8')).slice(-maxBytes);
+    child.stdout.on('data', (chunk: Buffer) => (stdout = keep(stdout, chunk)));
+    child.stderr.on('data', (chunk: Buffer) => (stderr = keep(stderr, chunk)));
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      stderr += `\n[killed after ${Math.round(timeoutMs / 1000)} s]`;
+    }, timeoutMs);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      resolvePromise({
+        code: code ?? (signal ? 128 : 1),
+        stdout,
+        stderr,
+      });
+    });
+    child.stdin.end(input ?? '');
+  });
+}
+
+/** Like `run`, but throws a CommandError with the full stderr on failure. */
+export async function runChecked(
+  command: string,
+  args: readonly string[],
+  options?: Parameters<typeof run>[2],
+) {
+  const result = await run(command, args, options);
+  if (result.code !== 0)
+    throw new CommandError([command, ...args.slice(0, 3)].join(' '), result);
+  return result;
+}
+
+export interface ExecOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  input?: string;
+  timeoutMs?: number;
+}
+
+/** Where jobs run: a container (podman or docker) or the host itself. */
+export interface Backend {
+  /** Starts the long-lived container (or does nothing on the host). */
+  ensure(): Promise<void>;
+  /** Runs a shell script and waits for it. */
+  exec(script: string, options?: ExecOptions): Promise<CommandResult>;
+  /** Starts a shell script that outlives the runner process. */
+  execDetached(script: string, options?: ExecOptions): Promise<void>;
+  /** Starts a fresh container for one job (`isolated`), returning its backend. */
+  isolate(jobId: string): Promise<Backend & { remove(): Promise<void> }>;
+  readonly kind: RunnerBackendKind;
+  /** Stops the container after idle time; keeps its writable layer. */
+  stop(): Promise<void>;
+}
+
+export interface BackendSetup {
+  /** The directory holding the runner's code (`job-mcp`, helpers). */
+  binDir: string;
+  config: RunnerConfig;
+  paths: RunnerPaths;
+}
+
+export const containerPaths = {
+  claudeHome: '/run/tsugimori/claude-home',
+  data: '/gateway/data',
+  journal: '/gateway/journal',
+} as const;
+
+/** Directories under the gateway's `data` that jobs must not read. */
+export const maskedDataDirs = [
+  'platforms',
+  'ingress',
+  'backups',
+  '.remove',
+  'gh',
+  'credentials',
+];
+
+export function imageTag() {
+  return `tsugimori-runner:${createHash('sha256')
+    .update(containerfile)
+    .update(claudeCodeVersion)
+    .digest('hex')
+    .slice(0, 12)}`;
+}
+
+class HostBackend implements Backend {
+  readonly kind = 'host' as const;
+
+  async ensure() {}
+
+  exec(script: string, { cwd, env, input, timeoutMs }: ExecOptions = {}) {
+    return run('sh', ['-c', script], {
+      cwd,
+      env: { ...process.env, ...env },
+      input,
+      timeoutMs,
+    });
+  }
+
+  async execDetached(script: string, { cwd, env }: ExecOptions = {}) {
+    const child = spawn('setsid', ['sh', '-c', script], {
+      cwd,
+      env: { ...process.env, ...env },
+      detached: true,
+      stdio: 'ignore',
+    });
+    await new Promise<void>((resolvePromise, reject) => {
+      child.once('spawn', resolvePromise);
+      child.once('error', reject);
+    });
+    child.unref();
+  }
+
+  async isolate() {
+    return Object.assign(new HostBackend(), { remove: async () => {} });
+  }
+
+  async stop() {}
+}
+
+class ContainerBackend implements Backend {
+  readonly kind: 'docker' | 'podman';
+  readonly #setup: BackendSetup;
+  readonly #name: string;
+  readonly #ephemeral: boolean;
+  #ready?: Promise<void>;
+
+  constructor(
+    kind: 'docker' | 'podman',
+    setup: BackendSetup,
+    name = `tsugimori-runner-${setup.config.gateway.runnerId}`,
+    ephemeral = false,
+  ) {
+    this.kind = kind;
+    this.#setup = setup;
+    this.#name = name;
+    this.#ephemeral = ephemeral;
+  }
+
+  #mounts() {
+    const { config, paths, binDir } = this.#setup;
+    const id = config.gateway.runnerId;
+    // Work, jobs and the runner code keep their host paths, because git
+    // worktrees record absolute paths and the runner process reads them too.
+    const args = [
+      '-v',
+      `tsugimori-runner-${id}-home:/root`,
+      '-v',
+      `${paths.work}:${paths.work}`,
+      '-v',
+      `${paths.jobs}:${paths.jobs}`,
+      '-v',
+      `${binDir}:${binDir}:ro`,
+    ];
+    if (process.env.NODE_EXTRA_CA_CERTS)
+      args.push(
+        '-v',
+        `${process.env.NODE_EXTRA_CA_CERTS}:${process.env.NODE_EXTRA_CA_CERTS}:ro`,
+      );
+    for (const share of config.share)
+      args.push('-v', `${share.path}:${share.target ?? share.path}:ro`);
+    if (config.local) {
+      const workspace = config.local.workspace;
+      const data = join(workspace, 'data');
+      args.push(
+        '-v',
+        `${resolve(workspace, config.local.claudeHome)}:${containerPaths.claudeHome}`,
+        '-v',
+        `${data}:${containerPaths.data}:ro`,
+      );
+      // Credential homes, ingress secrets, backups and the control socket stay hidden.
+      for (const dir of maskedDataDirs)
+        args.push('--tmpfs', `${containerPaths.data}/${dir}:ro,size=4k`);
+      if (config.local.journal)
+        args.push('-v', `${config.local.journal}:${containerPaths.journal}:ro`);
+    }
+    return args;
+  }
+
+  async #engine(args: string[], options?: Parameters<typeof run>[2]) {
+    return runChecked(this.kind, args, options);
+  }
+
+  async #buildImage(tag: string) {
+    if ((await run(this.kind, ['image', 'inspect', tag])).code === 0) return;
+    const context = await mkdtemp(join(tmpdir(), 'tsugimori-runner-image-'));
+    try {
+      const result = await run(
+        this.kind,
+        ['build', '-t', tag, '-f', '-', context],
+        { input: containerfile, timeoutMs: 60 * 60_000 },
+      );
+      if (result.code !== 0) {
+        const tail = (result.stdout + result.stderr).slice(-8192);
+        throw new CommandError(`${this.kind} build`, {
+          ...result,
+          stderr: tail,
+        });
+      }
+    } finally {
+      await rm(context, { recursive: true, force: true });
+    }
+  }
+
+  ensure() {
+    this.#ready ??= this.#ensure().finally(() => {
+      this.#ready = undefined;
+    });
+    return this.#ready;
+  }
+
+  async #ensure() {
+    const tag = imageTag();
+    await this.#buildImage(tag);
+    const inspect = await run(this.kind, [
+      'inspect',
+      '--format',
+      '{{index .Config.Labels "tsugimori.image"}} {{.State.Running}}',
+      this.#name,
+    ]);
+    if (inspect.code === 0) {
+      const [image, running] = inspect.stdout.trim().split(' ');
+      if (image === tag) {
+        if (running !== 'true') await this.#engine(['start', this.#name]);
+        return;
+      }
+      // A new image: recreate. The home volume survives.
+      await this.#engine(['rm', '-f', this.#name]);
+    }
+    const proxy = Object.entries(process.env).filter(
+      ([name, value]) =>
+        value !== undefined &&
+        /^(https?_proxy|no_proxy|node_extra_ca_certs)$/i.test(name),
+    );
+    await this.#engine([
+      'run',
+      '-d',
+      ...(this.#ephemeral ? ['--rm'] : []),
+      '--name',
+      this.#name,
+      '--label',
+      `tsugimori.image=${tag}`,
+      '--hostname',
+      this.#name,
+      ...this.#mounts(),
+      ...proxy.flatMap(([name, value]) => ['-e', `${name}=${value}`]),
+      '-e',
+      'DISABLE_AUTOUPDATER=1',
+      '-e',
+      // Claude Code refuses to skip permissions as root outside a sandbox.
+      'IS_SANDBOX=1',
+      tag,
+      'sleep',
+      'infinity',
+    ]);
+  }
+
+  #execArgs(script: string, detached: boolean, { cwd, env }: ExecOptions) {
+    return [
+      'exec',
+      ...(detached ? ['-d'] : ['-i']),
+      ...(cwd ? ['-w', cwd] : []),
+      ...Object.entries(env ?? {}).flatMap(([name, value]) => [
+        '-e',
+        `${name}=${value}`,
+      ]),
+      this.#name,
+      'sh',
+      '-c',
+      script,
+    ];
+  }
+
+  async exec(script: string, options: ExecOptions = {}) {
+    await this.ensure();
+    return run(this.kind, this.#execArgs(script, false, options), {
+      input: options.input,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  async execDetached(script: string, options: ExecOptions = {}) {
+    await this.ensure();
+    await runChecked(
+      this.kind,
+      this.#execArgs(`exec setsid sh -c ${shellQuote(script)}`, true, options),
+    );
+  }
+
+  async isolate(jobId: string) {
+    const backend = new ContainerBackend(
+      this.kind,
+      this.#setup,
+      `${this.#name}-${jobId.slice(0, 8)}`,
+      true,
+    );
+    await backend.ensure();
+    return Object.assign(backend, {
+      remove: async () => {
+        await run(this.kind, ['rm', '-f', backend.#name]);
+      },
+    });
+  }
+
+  async stop() {
+    await run(this.kind, ['stop', '-t', '5', this.#name]);
+  }
+}
+
+export function shellQuote(value: string) {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+export interface ProbeFailure {
+  backend: RunnerBackendKind;
+  error: string;
+  fix: string;
+}
+
+/** Checks one backend; throws with the command's full output when unusable. */
+export async function probeBackend(kind: RunnerBackendKind) {
+  if (kind === 'host') {
+    await runChecked('git', ['--version']);
+    await runChecked('claude', ['--version']);
+    return;
+  }
+  const info = await runChecked(kind, ['info', '--format', 'json']);
+  if (kind === 'podman') {
+    let rootless: unknown;
+    try {
+      rootless = (
+        JSON.parse(info.stdout) as {
+          host?: { security?: { rootless?: unknown } };
+        }
+      ).host?.security?.rootless;
+    } catch (error) {
+      throw new Error('podman info did not return JSON', { cause: error });
+    }
+    if (rootless !== true)
+      throw new Error(
+        'podman is not running rootless for this user; jobs must not run as host root',
+      );
+  }
+}
+
+/**
+ * Picks the first backend in `isolation` that passes its probe. `host` is
+ * used only when listed; there is never a silent fallback.
+ */
+export async function chooseBackend(
+  isolation: readonly RunnerBackendKind[],
+  fix: Record<RunnerBackendKind, string>,
+  probe: (kind: RunnerBackendKind) => Promise<void> = probeBackend,
+) {
+  const failures: ProbeFailure[] = [];
+  for (const kind of isolation) {
+    try {
+      await probe(kind);
+      return { kind, failures };
+    } catch (error) {
+      const detail =
+        error instanceof CommandError
+          ? `${error.message}${error.stdout.trim() ? `\n${error.stdout.trim().slice(-2000)}` : ''}`
+          : error instanceof Error
+            ? `${error.message}${(error as NodeJS.ErrnoException).code === 'ENOENT' ? ' (not installed)' : ''}`
+            : String(error);
+      failures.push({ backend: kind, error: detail, fix: fix[kind] });
+    }
+  }
+  return { kind: undefined, failures };
+}
+
+export function createBackend(
+  kind: RunnerBackendKind,
+  setup: BackendSetup,
+): Backend {
+  return kind === 'host'
+    ? new HostBackend()
+    : new ContainerBackend(kind, setup);
+}

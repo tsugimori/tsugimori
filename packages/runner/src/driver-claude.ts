@@ -1,0 +1,771 @@
+import type {
+  RunnerDispatch,
+  RunnerError,
+  RunnerJobEvent,
+  RunnerJobResultMessage,
+  RunnerJobState,
+  RunnerQueuedReason,
+} from '@tsugimori/core/runner-protocol';
+
+import { randomUUID } from 'node:crypto';
+import {
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import { join } from 'node:path';
+
+import type { Backend } from './backends.ts';
+import type { GitContext } from './git.ts';
+import type { JobMcpRecord } from './job-mcp.ts';
+
+import { shellQuote } from './backends.ts';
+import {
+  addWorktree,
+  collectResult,
+  fetchMirror,
+  pushBranch,
+  removeWorktree,
+} from './git.ts';
+import { errorDetail } from './redact.ts';
+import { jobRules } from './rules.ts';
+
+/** `jobs/<jobId>/meta.json`: everything needed to re-attach after a restart. */
+export interface JobMeta {
+  baseSha: null | string;
+  dispatch: Omit<RunnerDispatch, 'requestId' | 'type'>;
+  finishedAt?: number;
+  lastText: string;
+  mcpOffset: number;
+  mirror?: string;
+  offset: number;
+  /** Once the agent used `progress`, commentary no longer becomes progress. */
+  ownProgress: boolean;
+  question?: { options?: string[]; questionId: string; text: string };
+  /** Set while the agent waits for the next turn after a usage limit. */
+  quotaResetAt?: number;
+  rateLimitResetAt?: number;
+  reason?: RunnerQueuedReason;
+  sessionId: null | string;
+  slot: number;
+  state: RunnerJobState;
+  tree?: string;
+  turn: number;
+  /** The last assistant text and the turn result, for the summary. */
+  turnResult?: { isError: boolean; text: string };
+}
+
+export interface DriverDeps {
+  backend: Backend;
+  /** `CLAUDE_CONFIG_DIR` inside the job, when the home is shared. */
+  claudeConfigDir?: string;
+  emit(event: DistributiveOmit<RunnerJobEvent, 'seq'>): Promise<void>;
+  env: Record<string, string>;
+  git: GitContext;
+  jobsDir: string;
+  log(
+    level: 'error' | 'info' | 'warn',
+    event: string,
+    fields: Record<string, unknown>,
+  ): void;
+  /** Absolute path of `job-mcp.(ts|js)`, mounted at the same path in containers. */
+  mcpHelper: string;
+  model: null | string;
+  now?: () => number;
+  /** Called after a job reached a final state and was cleaned up. */
+  onFinal(jobId: string): void;
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
+
+export const driverLimits = {
+  progressIntervalMs: 3_000,
+  commentaryChars: 160,
+  summaryBytes: 16 * 1024,
+  testTailBytes: 8 * 1024,
+  killGraceMs: 15_000,
+  quotaResumeDelayMs: 60_000,
+  /** When a usage limit gives no reset time, try again after this long. */
+  quotaFallbackMs: 30 * 60_000,
+  /** How long without output before checking that the agent still lives. */
+  livenessAfterMs: 60_000,
+};
+
+export const resumePrompt = 'Continue where you stopped.';
+
+const finalStates = new Set<RunnerJobState>([
+  'cancelled',
+  'done',
+  'failed',
+  'timed_out',
+]);
+
+export function isFinalState(state: RunnerJobState) {
+  return finalStates.has(state);
+}
+
+function firstLine(text: string, max: number) {
+  const line = text.trim().split('\n')[0]?.trim() ?? '';
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function tailBytes(text: string, bytes: number) {
+  const buffer = Buffer.from(text, 'utf8');
+  return buffer.length <= bytes
+    ? text
+    : buffer
+        .subarray(buffer.length - bytes)
+        .toString('utf8')
+        .replace(/^�+/, '');
+}
+
+function headBytes(text: string, bytes: number) {
+  const buffer = Buffer.from(text, 'utf8');
+  return buffer.length <= bytes
+    ? text
+    : buffer.subarray(0, bytes).toString('utf8').replace(/�+$/, '');
+}
+
+/** The text under the last "Tests" heading of the final message, if any. */
+export function testTail(summary: string) {
+  const match = /^(?:#{1,6}\s*Tests?\b.*|\*\*Tests?\*\*.*|Tests?:.*)$/gim;
+  let start = -1;
+  for (const found of summary.matchAll(match)) start = found.index;
+  if (start < 0) return '';
+  const rest = summary.slice(start).split('\n').slice(1);
+  const end = rest.findIndex((line) => /^#{1,6}\s/.test(line));
+  return tailBytes(
+    (end < 0 ? rest : rest.slice(0, end)).join('\n').trim(),
+    driverLimits.testTailBytes,
+  );
+}
+
+/** Reads the reset time (ms) from a `rate_limit_event` stream line. */
+function rateLimitReset(line: Record<string, unknown>) {
+  const info = line.rate_limit_info as
+    | { overageResetsAt?: unknown; resetsAt?: unknown; status?: unknown }
+    | undefined;
+  if (info?.status !== 'rejected') return;
+  const value = typeof info.resetsAt === 'number' ? info.resetsAt : undefined;
+  if (value === undefined || !Number.isFinite(value)) return 0;
+  return value < 1e12 ? value * 1000 : value;
+}
+
+/**
+ * Drives one Claude Code job: each turn runs detached (`setsid`) inside the
+ * container or on the host, so runner restarts and updates do not kill it.
+ * The runner follows `agent.jsonl` and `mcp.jsonl` from stored offsets.
+ */
+export class ClaudeJob {
+  readonly id: string;
+  meta: JobMeta;
+  readonly #deps: DriverDeps;
+  readonly #dir: string;
+  #backend: Backend & { remove?: () => Promise<void> };
+  #pendingProgress?: string;
+  #lastProgressAt = 0;
+  #lastOutputAt: number;
+  #busy = false;
+
+  constructor(deps: DriverDeps, meta: JobMeta) {
+    this.#deps = deps;
+    this.meta = meta;
+    this.id = meta.dispatch.jobId;
+    this.#dir = join(deps.jobsDir, this.id);
+    this.#backend = deps.backend;
+    this.#lastOutputAt = this.#now();
+  }
+
+  #now() {
+    return (this.#deps.now ?? Date.now)();
+  }
+
+  get dir() {
+    return this.#dir;
+  }
+
+  static newMeta(dispatch: RunnerDispatch, slot: number): JobMeta {
+    const rest: Partial<RunnerDispatch> = { ...dispatch };
+    delete rest.requestId;
+    delete rest.type;
+    return {
+      dispatch: rest as JobMeta['dispatch'],
+      state: 'queued',
+      sessionId: dispatch.continue?.sessionId ?? null,
+      baseSha: null,
+      slot,
+      turn: 0,
+      offset: 0,
+      mcpOffset: 0,
+      ownProgress: false,
+      lastText: '',
+    };
+  }
+
+  static async load(deps: DriverDeps, jobId: string) {
+    const meta = JSON.parse(
+      await readFile(join(deps.jobsDir, jobId, 'meta.json'), 'utf8'),
+    ) as JobMeta;
+    const job = new ClaudeJob(deps, meta);
+    if (meta.dispatch.isolated && !isFinalState(meta.state))
+      job.#backend = await deps.backend.isolate(jobId);
+    return job;
+  }
+
+  async save() {
+    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+    const file = join(this.#dir, 'meta.json');
+    await writeFile(`${file}.tmp`, JSON.stringify(this.meta, null, 2), {
+      mode: 0o600,
+    });
+    await rename(`${file}.tmp`, file);
+  }
+
+  /** Records why the job waits on the runner (resources, login, update). */
+  async queue(reason: RunnerQueuedReason) {
+    const same =
+      this.meta.state === 'queued' &&
+      this.meta.reason?.code === reason.code &&
+      this.meta.reason.detail === reason.detail;
+    this.meta.reason = reason;
+    await this.save();
+    if (!same)
+      await this.#deps.emit({ type: 'job.queued', jobId: this.id, reason });
+  }
+
+  /** Prepares the worktree and starts the first turn. */
+  async start() {
+    if (this.meta.state !== 'queued') return;
+    this.#busy = true;
+    try {
+      const { dispatch } = this.meta;
+      if (dispatch.isolated && !this.#backend.remove)
+        this.#backend = await this.#deps.backend.isolate(this.id);
+      await this.#backend.ensure();
+      const mirror = await fetchMirror(this.#deps.git, dispatch.repo);
+      const { baseSha, tree } = await addWorktree(this.#deps.git, {
+        base: dispatch.base,
+        branch: dispatch.branch,
+        jobId: this.id,
+        mirror,
+        ...(dispatch.continue && { continueBranch: dispatch.continue.branch }),
+      });
+      Object.assign(this.meta, {
+        mirror,
+        tree,
+        baseSha,
+        state: 'running' as const,
+      });
+      delete this.meta.reason;
+      await this.#writeJobFiles();
+      await this.save();
+      await this.#deps.emit({
+        type: 'job.started',
+        jobId: this.id,
+        branch: dispatch.branch,
+        baseSha,
+        sessionId: this.meta.sessionId,
+      });
+      await this.#startTurn(dispatch.prompt);
+    } catch (error) {
+      await this.#fail(
+        'prepare_failed',
+        'Could not prepare the job workspace',
+        error,
+      );
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #writeJobFiles() {
+    const { dispatch } = this.meta;
+    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+    await writeFile(join(this.#dir, 'rules.md'), jobRules(dispatch));
+    await writeFile(
+      join(this.#dir, 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          tsugimori: {
+            command: 'node',
+            args: [this.#deps.mcpHelper],
+            env: { TSUGIMORI_JOB_DIR: this.#dir },
+          },
+        },
+      }),
+    );
+  }
+
+  #env(): Record<string, string> {
+    const tree = this.meta.tree!;
+    return {
+      ...this.#deps.env,
+      TSUGIMORI_JOB_DIR: this.#dir,
+      TMPDIR: join(tree, '.tmp'),
+      PORT_BASE: String(20_000 + this.meta.slot * 100),
+      npm_config_store_dir: '/root/.local/share/pnpm/store',
+      ...(this.#deps.claudeConfigDir && {
+        CLAUDE_CONFIG_DIR: this.#deps.claudeConfigDir,
+      }),
+    };
+  }
+
+  async #startTurn(prompt: string) {
+    this.meta.turn += 1;
+    delete this.meta.question;
+    delete this.meta.turnResult;
+    delete this.meta.rateLimitResetAt;
+    const turn = this.meta.turn;
+    const promptFile = join(this.#dir, `turn-${turn}.md`);
+    await writeFile(promptFile, prompt);
+    await rm(join(this.#dir, `exit-${turn}`), { force: true });
+    const dir = shellQuote(this.#dir);
+    const model = this.meta.dispatch.agent.model ?? this.#deps.model;
+    const args = [
+      'claude',
+      '-p',
+      '--output-format stream-json',
+      '--verbose',
+      '--dangerously-skip-permissions',
+      `--append-system-prompt "$(cat ${dir}/rules.md)"`,
+      `--mcp-config ${dir}/mcp.json`,
+      ...(model ? [`--model ${shellQuote(model)}`] : []),
+      ...(this.meta.sessionId
+        ? [`--resume ${shellQuote(this.meta.sessionId)}`]
+        : []),
+    ].join(' ');
+    const script = [
+      `echo $$ > ${dir}/pid`,
+      `${args} < ${shellQuote(promptFile)} >> ${dir}/agent.jsonl 2>> ${dir}/agent.err`,
+      `echo $? > ${dir}/exit-${turn}.tmp`,
+      `mv ${dir}/exit-${turn}.tmp ${dir}/exit-${turn}`,
+    ].join('\n');
+    this.#lastOutputAt = this.#now();
+    await this.save();
+    await this.#backend.execDetached(script, {
+      cwd: this.meta.tree,
+      env: this.#env(),
+    });
+    this.#deps.log('info', 'runner.job_turn', { jobId: this.id, turn });
+  }
+
+  async #readNew(file: string, offset: number) {
+    let handle;
+    try {
+      handle = await open(join(this.#dir, file), 'r');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+        return { lines: [], offset };
+      throw error;
+    }
+    try {
+      const { size } = await handle.stat();
+      if (size <= offset) return { lines: [], offset };
+      const buffer = Buffer.alloc(size - offset);
+      await handle.read(buffer, 0, buffer.length, offset);
+      const end = buffer.lastIndexOf(0x0a);
+      if (end < 0) return { lines: [], offset };
+      return {
+        lines: buffer
+          .subarray(0, end)
+          .toString('utf8')
+          .split('\n')
+          .filter(Boolean),
+        offset: offset + end + 1,
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  #progress(text: string) {
+    this.#pendingProgress = text;
+  }
+
+  async #flushProgress(force = false) {
+    if (!this.#pendingProgress) return;
+    const now = this.#now();
+    if (!force && now - this.#lastProgressAt < driverLimits.progressIntervalMs)
+      return;
+    const text = this.#pendingProgress;
+    this.#pendingProgress = undefined;
+    this.#lastProgressAt = now;
+    await this.#deps.emit({
+      type: 'job.progress',
+      jobId: this.id,
+      text,
+      at: now,
+    });
+  }
+
+  async #readStream() {
+    const agent = await this.#readNew('agent.jsonl', this.meta.offset);
+    for (const raw of agent.lines) {
+      let line: Record<string, unknown>;
+      try {
+        line = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      this.#lastOutputAt = this.#now();
+      if (
+        line.type === 'system' &&
+        line.subtype === 'init' &&
+        typeof line.session_id === 'string'
+      ) {
+        if (line.session_id !== this.meta.sessionId) {
+          this.meta.sessionId = line.session_id;
+          await this.#deps.emit({
+            type: 'job.session',
+            jobId: this.id,
+            sessionId: line.session_id,
+          });
+        }
+      } else if (line.type === 'assistant') {
+        const content = (line.message as { content?: unknown } | undefined)
+          ?.content;
+        if (!Array.isArray(content)) continue;
+        const text = content
+          .filter((block: { type?: string }) => block?.type === 'text')
+          .map((block: { text?: string }) => block.text ?? '')
+          .join('\n')
+          .trim();
+        if (text) this.meta.lastText = text;
+        const usesTool = content.some(
+          (block: { type?: string }) => block?.type === 'tool_use',
+        );
+        if (text && usesTool && !this.meta.ownProgress)
+          this.#progress(firstLine(text, driverLimits.commentaryChars));
+      } else if (line.type === 'rate_limit_event') {
+        const reset = rateLimitReset(line);
+        if (reset !== undefined) this.meta.rateLimitResetAt = reset;
+      } else if (line.type === 'result') {
+        this.meta.turnResult = {
+          isError: line.is_error === true || line.subtype !== 'success',
+          text:
+            typeof line.result === 'string' ? line.result : this.meta.lastText,
+        };
+      }
+    }
+    this.meta.offset = agent.offset;
+    const mcp = await this.#readNew('mcp.jsonl', this.meta.mcpOffset);
+    for (const raw of mcp.lines) {
+      let entry: JobMcpRecord;
+      try {
+        entry = JSON.parse(raw) as JobMcpRecord;
+      } catch {
+        continue;
+      }
+      if (entry.tool === 'progress') {
+        this.meta.ownProgress = true;
+        this.#progress(entry.text);
+      } else if (entry.tool === 'ask')
+        this.meta.question = {
+          questionId: randomUUID(),
+          text: entry.question,
+          ...(entry.options && { options: entry.options }),
+        };
+    }
+    this.meta.mcpOffset = mcp.offset;
+  }
+
+  async #exitCode() {
+    try {
+      return Number(
+        (
+          await readFile(join(this.#dir, `exit-${this.meta.turn}`), 'utf8')
+        ).trim(),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  }
+
+  async #alive() {
+    let pid: string;
+    try {
+      pid = (await readFile(join(this.#dir, 'pid'), 'utf8')).trim();
+    } catch {
+      return false;
+    }
+    if (!/^\d+$/.test(pid)) return false;
+    const result = await this.#backend.exec(`kill -0 ${pid}`);
+    return result.code === 0;
+  }
+
+  /** Follows the running turn; called about once a second by the loop. */
+  async poll() {
+    if (this.#busy) return;
+    this.#busy = true;
+    try {
+      if (this.meta.state === 'waiting_quota') {
+        if (this.#now() >= (this.meta.quotaResetAt ?? 0)) {
+          delete this.meta.quotaResetAt;
+          this.meta.state = 'running';
+          await this.#deps.emit({
+            type: 'job.resumed',
+            jobId: this.id,
+            cause: 'quota',
+          });
+          await this.#startTurn(resumePrompt);
+        }
+        return;
+      }
+      if (this.meta.state !== 'running') return;
+      await this.#readStream();
+      await this.#flushProgress();
+      const code = await this.#exitCode();
+      if (code === undefined) {
+        if (
+          this.#now() - this.#lastOutputAt > driverLimits.livenessAfterMs &&
+          !(await this.#alive())
+        ) {
+          // The exit file may have landed between the two reads.
+          if ((await this.#exitCode()) === undefined)
+            await this.#fail(
+              'agent_lost',
+              'The agent process ended without an exit status',
+              await this.#stderrTail(),
+            );
+          return;
+        }
+        await this.save();
+        return;
+      }
+      await this.#readStream();
+      await this.#flushProgress(true);
+      await this.#turnEnded(code);
+    } catch (error) {
+      this.#deps.log('error', 'runner.job_poll_failed', {
+        jobId: this.id,
+        detail: errorDetail(error),
+      });
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #stderrTail() {
+    try {
+      return tailBytes(
+        await readFile(join(this.#dir, 'agent.err'), 'utf8'),
+        8192,
+      );
+    } catch {
+      return '';
+    }
+  }
+
+  async #turnEnded(code: number) {
+    const { question, turnResult, rateLimitResetAt } = this.meta;
+    if (question) {
+      this.meta.state = 'waiting_input';
+      await this.save();
+      await this.#deps.emit({
+        type: 'job.question',
+        jobId: this.id,
+        ...question,
+      });
+      return;
+    }
+    if (rateLimitResetAt !== undefined && (turnResult?.isError ?? code !== 0)) {
+      const resetAt =
+        rateLimitResetAt || this.#now() + driverLimits.quotaFallbackMs;
+      this.meta.state = 'waiting_quota';
+      this.meta.quotaResetAt = resetAt + driverLimits.quotaResumeDelayMs;
+      await this.save();
+      await this.#deps.emit({
+        type: 'job.quota',
+        jobId: this.id,
+        resetAt,
+        detail: turnResult?.text ?? 'usage limit reached',
+      });
+      return;
+    }
+    if (!turnResult) {
+      await this.#fail(
+        'agent_failed',
+        `The agent exited with status ${code} without a result`,
+        await this.#stderrTail(),
+      );
+      return;
+    }
+    if (turnResult.isError) {
+      await this.#finish('failed', {
+        code: 'agent_failed',
+        message:
+          firstLine(turnResult.text, 300) ||
+          `The agent exited with status ${code}`,
+        detail: `${turnResult.text}\n${await this.#stderrTail()}`.trim(),
+      });
+      return;
+    }
+    await this.#finish('done');
+  }
+
+  async #fail(code: string, message: string, error: unknown) {
+    const detail = typeof error === 'string' ? error : errorDetail(error);
+    this.#deps.log('error', 'runner.job_failed', {
+      jobId: this.id,
+      code,
+      detail,
+    });
+    await this.#finish('failed', { code, message, detail });
+  }
+
+  /** Answers the pending question by resuming the session. */
+  async reply(questionId: string, text: string) {
+    if (this.meta.state !== 'waiting_input')
+      throw Object.assign(new Error('The job is not waiting for an answer'), {
+        code: 'not_waiting',
+      });
+    if (this.meta.question && this.meta.question.questionId !== questionId)
+      throw Object.assign(new Error('The question was already answered'), {
+        code: 'stale_question',
+      });
+    this.meta.state = 'running';
+    await this.#deps.emit({
+      type: 'job.resumed',
+      jobId: this.id,
+      cause: 'reply',
+    });
+    await this.#startTurn(text);
+  }
+
+  async #kill() {
+    let pid = '';
+    try {
+      pid = (await readFile(join(this.#dir, 'pid'), 'utf8')).trim();
+    } catch {
+      // Never started.
+    }
+    const tree = this.meta.tree;
+    const cwdKill = tree
+      ? `for p in /proc/[0-9]*; do case "$(readlink "$p/cwd" 2>/dev/null)" in ${shellQuote(tree)}|${shellQuote(tree)}/*) kill -KILL "\${p#/proc/}" 2>/dev/null;; esac; done`
+      : ':';
+    if (/^\d+$/.test(pid)) {
+      await this.#backend.exec(`kill -TERM -${pid} 2>/dev/null; true`);
+      const deadline = this.#now() + driverLimits.killGraceMs;
+      while (this.#now() < deadline) {
+        if (
+          (await this.#backend.exec(`kill -0 -${pid} 2>/dev/null`)).code !== 0
+        )
+          break;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      await this.#backend.exec(`kill -KILL -${pid} 2>/dev/null; true`);
+    }
+    await this.#backend.exec(`${cwdKill}; true`);
+  }
+
+  /** Stops the agent and finishes the job as cancelled or timed out. */
+  async cancel(reason: 'runner_removed' | 'superseded' | 'timeout' | 'user') {
+    if (isFinalState(this.meta.state)) return;
+    while (this.#busy) await new Promise((resolve) => setTimeout(resolve, 100));
+    this.#busy = true;
+    try {
+      await this.#kill();
+      await this.#readStream().catch(() => {});
+      await this.#finish(reason === 'timeout' ? 'timed_out' : 'cancelled');
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #finish(status: RunnerJobResultMessage['status'], error?: RunnerError) {
+    const { dispatch, tree, baseSha } = this.meta;
+    const summary = headBytes(
+      this.meta.turnResult?.text ?? this.meta.lastText,
+      driverLimits.summaryBytes,
+    );
+    const result: RunnerJobResultMessage = {
+      status,
+      summary,
+      branch: dispatch.branch,
+      baseSha,
+      headSha: null,
+      pushed: false,
+      commits: [],
+      diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+      testTail: testTail(summary),
+      ...(error && { error }),
+    };
+    if (tree) {
+      try {
+        Object.assign(
+          result,
+          await collectResult(this.#deps.git, { base: dispatch.base, tree }),
+        );
+      } catch (collectError) {
+        this.#deps.log('error', 'runner.result_failed', {
+          jobId: this.id,
+          detail: errorDetail(collectError),
+        });
+      }
+      if (status === 'done' && result.commits.length)
+        try {
+          result.pushed = await pushBranch(this.#deps.git, {
+            base: dispatch.base,
+            branch: dispatch.branch,
+            tree,
+          });
+        } catch (pushError) {
+          const detail = errorDetail(pushError);
+          this.#deps.log('error', 'runner.push_failed', {
+            jobId: this.id,
+            detail,
+          });
+          await this.#deps.emit({
+            type: 'job.error',
+            jobId: this.id,
+            code: 'push_failed',
+            message: `Could not push ${dispatch.branch}`,
+            detail,
+          });
+        }
+    }
+    this.meta.state = status;
+    this.meta.finishedAt = this.#now();
+    await this.save();
+    await this.#deps.emit({ type: 'job.result', jobId: this.id, ...result });
+    await this.cleanup(!(status === 'done' && result.pushed));
+    this.#deps.onFinal(this.id);
+  }
+
+  /** Removes the worktree (salvaging unpushed work) and an isolated container. */
+  async cleanup(salvage: boolean) {
+    const { tree } = this.meta;
+    if (tree)
+      try {
+        await removeWorktree(this.#deps.git, { jobId: this.id, salvage, tree });
+      } catch (error) {
+        this.#deps.log('error', 'runner.cleanup_failed', {
+          jobId: this.id,
+          detail: errorDetail(error),
+        });
+      }
+    if (this.#backend.remove)
+      await this.#backend.remove().catch((error: unknown) =>
+        this.#deps.log('error', 'runner.cleanup_failed', {
+          jobId: this.id,
+          detail: errorDetail(error),
+        }),
+      );
+  }
+
+  /** The age of the job directory, for pruning old finished jobs. */
+  async age() {
+    try {
+      return this.#now() - (await stat(join(this.#dir, 'meta.json'))).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+}

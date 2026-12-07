@@ -72,7 +72,7 @@ import {
 import { formatSpeedReport } from './speed-report.ts';
 
 const usage =
-  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | speed-report [dir] [--days <n>] [--json] | setup [dir] [--yes] [--upgrade] [--guided] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes]';
+  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | speed-report [dir] [--days <n>] [--json] | setup [dir] [--yes] [--upgrade] [--guided] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes] | runner connect [<gateway URL> <code>] [--dir <dir>] [--local <workspace>]';
 
 class UsageError extends Error {}
 
@@ -106,6 +106,11 @@ export async function main(
   const command =
     guided && (target === 'agent' || target === 'platform') ? 'add' : action;
   const args = login ? parameters.slice(1) : parameters;
+  if (action === 'runner') {
+    // Loaded only for this command, so the gateway never loads the runner.
+    const { runnerMain } = await import('@tsugimori/runner');
+    return runnerMain(parameters);
+  }
   if (command === '--help' || command === '-h') {
     console.log(usage);
     return;
