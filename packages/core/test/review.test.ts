@@ -122,6 +122,7 @@ test('/review reads the record of the reviewed task without rerunning it and rec
       content: reviewGuidance,
     } satisfies ContextBlock,
   );
+  assert.match(reviewGuidance, /rule not applied/);
   const record = reviewRecord(request)!;
   assert.equal(record.block.trust, 'untrusted');
   const parsed = JSON.parse(

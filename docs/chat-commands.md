@@ -157,13 +157,14 @@ Both commands answer one question without disturbing the chat's main session. Se
 
 Reply `/review` to one of the agent's replies in the same chat when it went wrong, optionally with a note such as `/review it ignored the attached file`. Without a reply target, or when the replied-to message has no task record in this chat, the bot explains the usage instead.
 
-The review runs as its own task with the chat's current agent and model. It reads the reviewed task's record only and does not rerun it: the task's input and context, the rules, skills and guides it loaded, its tool calls, events, trace, outcome and reply. It answers in the chat with:
+The review runs as its own task with the chat's current agent and model. It reads the reviewed task's record only and does not rerun it: the task's input and context, the rules, skills and guides it loaded, its tool calls, events, trace, outcome and reply. Before it picks a cause, it looks for the loaded rules, guides and listed skills that already cover what went wrong. It answers in the chat with:
 
-- the cause: missing rule, rule conflict, misleading tool description, missing context, or other;
-- the evidence from the record;
-- a concrete proposed diff.
+- the cause: rule not applied, missing rule, rule conflict, misleading tool description, missing context, or other. Rule not applied means a loaded rule or listed skill already covered the case but the reply did not follow it; missing rule means nothing loaded covers it;
+- the evidence from the record, including the existing rules and skills that already cover the case, each with its path;
+- the smallest concrete proposed diff. It changes the existing passage first, or for rule not applied the rule or skill description that should have triggered it, and adds a new rule only when no existing passage can carry the fix;
+- brief checks: the fix names nothing specific to this case and covers two or three other situations, it does not make a reply that is correct today worse, such as a clear request now getting a needless question, and which other fixes it considered and why it did not choose them.
 
-The fix targets the chat's own rules or skills by default and is submitted with `rules.write`, so the [usual rules](#chat-rules-and-skills-ruleswrite) apply: the owner and operators with `rules` apply it directly, and other members' fixes wait for approval. Workspace-wide files such as `AGENTS.md`, `SOUL.md`, platform guides and workspace skills change only when the owner explicitly asks for it in the `/review`, and then only through a `workspace.edit` approval card.
+The fix targets the chat's own rules or skills by default and is submitted with `rules.write`, so the [usual rules](#chat-rules-and-skills-ruleswrite) apply: the owner and operators with `rules` apply it directly, and other members' fixes wait for approval. Workspace-wide files such as `AGENTS.md`, `SOUL.md`, platform guides and workspace skills change only when the owner explicitly asks for it in the `/review`, and then only through a `workspace.edit` approval card. Otherwise the review only describes the global change and does not copy it into a chat rule instead.
 
 A review does not read another person's personal memory. When you review a task someone else triggered, that person's and other people's personal memory entries, and memory tool calls about them, are withheld from the record, and memory tools in the review return only chat-level notes, global notes and your own entries. The review's own task, with its full input, tool calls, trace and any error, appears in the admin console like any other task.
 

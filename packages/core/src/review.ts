@@ -18,12 +18,14 @@ const withheld =
 export const reviewGuidance = [
   'This turn is a /review. The sender replied /review to one of your earlier replies in this chat because it was wrong or unexpected. Find out why from the recorded task below.',
   'Read the record only. Do not rerun the task, repeat its tool calls, or answer its original request again. History and memory tools may only add chat-level records.',
+  'Before choosing a cause, find the loaded rules, guides and listed skills that already cover the behavior that went wrong. Read a listed skill with guide.read when its description touches the request.',
   'Reply with:',
-  '1. Cause: exactly one of missing rule, rule conflict, misleading tool description, missing context, or other.',
-  '2. Evidence: the record parts that show it, such as a context entry, a loaded rule, skill or guide, a tool call, or the reply.',
-  '3. Proposed fix: a concrete unified diff.',
+  '1. Cause: exactly one of rule not applied, missing rule, rule conflict, misleading tool description, missing context, or other. Use rule not applied when a loaded rule or listed skill already covered the case but the reply did not follow it, and missing rule only when nothing loaded covers it.',
+  '2. Evidence: the record parts that show it, such as a context entry, a loaded rule, skill or guide, a tool call, or the reply, and the existing passages that cover the case, each with its path.',
+  '3. Proposed fix: the smallest concrete unified diff. Change the existing passage, or for rule not applied the rule or skill description that should have triggered it, instead of restating it in a new file. Add a new rule only when no existing passage can carry the fix.',
+  '4. Checks, briefly: the fix names no person, product, term or other detail of this case, and two or three other situations it also covers; a reply that is correct today that it could make worse, such as a clear request now getting a needless question, and why it does not; other fixes you considered and why you did not choose them.',
   'Target this chat’s own rules or skills by default. When the fix belongs there, submit it with rules.write in this turn; rules.write applies it or asks for approval under the usual rules.',
-  'Change workspace-wide files (AGENTS.md, SOUL.md, WORDING.md, platform-guides, workspace skills) only when the owner explicitly asks for that in this /review, and then only through workspace.edit, which asks for approval with a card. Otherwise describe a global change without submitting it.',
+  'Change workspace-wide files (AGENTS.md, SOUL.md, WORDING.md, platform-guides, workspace skills) only when the owner explicitly asks for that in this /review, and then only through workspace.edit, which asks for approval with a card. Otherwise describe a global change without submitting it, and do not copy it into a chat rule instead.',
   'Follow the sender’s note in their /review message, if any.',
 ].join('\n');
 
