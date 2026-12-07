@@ -51,14 +51,17 @@ const keyIdAlphabet = 'abcdefghijklmnopqrstuvwxyz234567';
 
 /**
  * Creates the work key with `ssh-keygen` unless it exists; returns the public
- * key. A new key's comment is `tsugimori-runner-<random id>` (8 base32
- * characters), so keys from different runners can be told apart.
+ * key and whether it was created now. A new key's comment is
+ * `tsugimori-runner-<random id>` (8 base32 characters), so keys from
+ * different runners can be told apart.
  */
 export async function ensureWorkKey(paths: RunnerPaths) {
   await mkdir(paths.ssh, { recursive: true, mode: 0o700 });
+  let created = false;
   try {
     await access(paths.key);
   } catch {
+    created = true;
     await runChecked('ssh-keygen', [
       '-q',
       '-t',
@@ -71,7 +74,8 @@ export async function ensureWorkKey(paths: RunnerPaths) {
       paths.key,
     ]);
   }
-  return (await readFile(`${paths.key}.pub`, 'utf8')).trim();
+  const publicKey = (await readFile(`${paths.key}.pub`, 'utf8')).trim();
+  return { created, publicKey };
 }
 
 /**

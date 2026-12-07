@@ -23,7 +23,9 @@ Pairing steps, printed before they start (Ctrl+C cancels at any step):
 1. Probe the isolation backends. When none works, stop with each backend's error and fix before the code is spent.
 2. Exchange the code (`POST /runner/pair`) and write `runner.json` (mode 0600).
 3. Generate the work SSH key (comment `tsugimori-runner-<random id>`) and print its public key. Add it to the
-   repository as a deploy key with write access; `/runner show <id>` on the gateway shows it again later.
+   repository as a deploy key with write access; `/runner show <id>` on the gateway shows it again later. An existing
+   key is kept. When the key is missing later, `runner connect` generates a new one the same way, logs
+   `runner.work_key_created` and connects; `/runner show <id>` then shows the new key to add.
    Seed `hosts/known_hosts` with GitHub's published host keys.
 4. Ask for the git author name and email (defaults from `git config --global`).
 5. Take `--tools` or ask which of `gh` and `glab` to install in the image. Without an answer none is installed, and
