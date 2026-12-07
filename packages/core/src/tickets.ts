@@ -31,6 +31,11 @@ import type { Tracer } from '@tsugimori/trace';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { workAdapterId } from '@tsugimori/storage';
 
+import type {
+  DecisionReviewInput,
+  DecisionReviewResult,
+  ReviewedAction,
+} from './decision-review.ts';
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
 import type { Projects, TicketCommit } from './projects.ts';
@@ -38,7 +43,7 @@ import type { OriginRef } from './work-adapter.ts';
 
 import { describeError } from './errors.ts';
 import { conversationId } from './outbound.ts';
-import { ticketMessages } from './ticket-messages.ts';
+import { reviewReport, ticketMessages } from './ticket-messages.ts';
 import {
   mirrorAttachment,
   mirrorId,
@@ -147,6 +152,14 @@ export interface TicketDependencies {
       }
     | undefined;
   projects: Projects;
+  /**
+   * Runs the decision reviewer: a one-shot request in a fresh context that
+   * reads only `input`. It resolves with the findings or the failure.
+   */
+  reviewDecision(
+    input: DecisionReviewInput,
+    signal: AbortSignal,
+  ): Promise<DecisionReviewResult>;
   store: Store;
   trace: Tracer;
 }
@@ -227,6 +240,19 @@ function clip(text: string, limit: number) {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 }
 
+/** The message of an error's cause when it has one, else its own message. */
+function errorText(error: unknown) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof Error
+    ? cause.message
+    : error instanceof Error
+      ? error.message
+      : String(error);
+}
+
+/** How much of each decision log message a decision review reads. */
+const reviewMessageChars = 4_000;
+
 /** Batch tools take one item at the top level, or several in `items`. */
 function batchItems<T>(args: unknown): T[] {
   const value = args as { items?: T[] } & T;
@@ -292,6 +318,9 @@ export class Tickets {
     string,
     { chat: string; ticketId: number; userId: string }
   >();
+  /** Decision reviews in flight, which `stop` cancels and waits for. */
+  readonly #reviews = new Set<Promise<void>>();
+  readonly #stopped = new AbortController();
 
   constructor(deps: TicketDependencies) {
     this.#deps = deps;
@@ -447,7 +476,7 @@ export class Tickets {
    * Returns a visibility check for one conversation. The owner's DM sees every
    * ticket. A work chat sees its own ticket, owner tickets when its ticket is an
    * owner ticket, and chat tickets of its ticket's origin chat. Other chats see
-   * chat tickets opened in them.
+   * chat tickets opened in them and the tickets whose home chat they are.
    */
   visibleIn(chat: ChatRef): (ticket: TicketRecord) => boolean {
     const { store } = this.#deps;
@@ -465,9 +494,103 @@ export class Tickets {
     if (this.#ownerChat(chat)) return () => true;
     const resolved = store.resolveChat(chat);
     return (ticket) =>
-      ticket.visibility === 'chat' &&
-      ticket.originAdapterId === resolved.adapterId &&
-      ticket.originChatId === resolved.chatId;
+      (ticket.visibility === 'chat' &&
+        ticket.originAdapterId === resolved.adapterId &&
+        ticket.originChatId === resolved.chatId) ||
+      (ticket.homeAdapterId === resolved.adapterId &&
+        ticket.homeChatId === resolved.chatId);
+  }
+
+  /** A chat's name for notices: its title, else its platform and chat ID. */
+  #chatName(chat: ChatRef) {
+    return (
+      this.#deps.store.getChat(chat)?.title ??
+      `${chat.adapterId}/${chat.chatId}`
+    );
+  }
+
+  /**
+   * `/tickets home`: makes `chat` the ticket's home chat, where its questions,
+   * cards, job updates, notices and turns without a reply target go. A
+   * confirmation tagged with the ticket goes to the home chat as a reply to
+   * the command, and the origin chat gets one notice naming the new home.
+   * Returns a text for the command reply when something went wrong.
+   */
+  async setHome(
+    value: string,
+    chat: ChatRef,
+    commandMessageId: string,
+  ): Promise<string | undefined> {
+    const { store, outbound } = this.#deps;
+    const m = this.#m.home;
+    const id = parseTicketId(value);
+    const ticket = id === undefined ? undefined : this.get(id);
+    if (!ticket) return id === undefined ? m.usage : m.notFound(value);
+    const home = store.resolveChat(chat);
+    const name = this.#chatName(home);
+    store.updateTicket(ticket.id, {
+      homeAdapterId: home.adapterId,
+      homeChatId: home.chatId,
+      updatedAt: this.#now(),
+    });
+    this.#event(ticket.id, 'home', name, { ...home, chat: name });
+    try {
+      await outbound.send(this.workAdapter, {
+        chatId: String(ticket.id),
+        replyTo: mirrorId({ ...home, messageId: commandMessageId }),
+        text: m.set(ticket.id, ticket.title),
+      });
+    } catch (error) {
+      this.#deps.log({
+        level: 'error',
+        event: 'ticket.home_confirm_failed',
+        ...home,
+        target: `#${ticket.id}`,
+        error: describeError(error),
+      });
+      return m.failed(ticket.id, errorText(error));
+    }
+    const origin = this.originChat(workChat(ticket.id));
+    if (
+      !origin ||
+      (origin.adapterId === home.adapterId && origin.chatId === home.chatId)
+    )
+      return;
+    try {
+      const notice = m.moved(ticket.id, ticket.title, name);
+      if (ticket.originMessageId)
+        // Relayed as a reply to the message that opened the ticket, and
+        // tagged with it, so a reply to the notice continues the ticket.
+        await outbound.send(this.workAdapter, {
+          chatId: String(ticket.id),
+          replyTo: mirrorId({ ...origin, messageId: ticket.originMessageId }),
+          text: notice,
+        });
+      else {
+        const adapter = this.#deps.adapter(origin.adapterId);
+        const address = store.deliveryAddress(origin);
+        if (!adapter || !address)
+          throw new Error('The ticket’s origin chat is unavailable');
+        await outbound.send(adapter, {
+          chatId: address.chatId,
+          threadId: address.threadId,
+          text: notice,
+        });
+      }
+    } catch (error) {
+      this.#deps.log({
+        level: 'error',
+        event: 'ticket.home_notice_failed',
+        ...origin,
+        target: `#${ticket.id}`,
+        error: describeError(error),
+      });
+      return m.noticeFailed(
+        ticket.id,
+        this.#chatName(origin),
+        errorText(error),
+      );
+    }
   }
 
   visible(ticket: TicketRecord, chat: ChatRef) {
@@ -512,6 +635,8 @@ export class Tickets {
       // Visible in its origin chat; only tickets from the owner's DM (or none) are owner-only.
       visibility: originChat && !this.#ownerChat(originChat) ? 'chat' : 'owner',
       mixed: false,
+      homeAdapterId: null,
+      homeChatId: null,
       createdAt: at,
       updatedAt: at,
       closedAt: null,
@@ -956,16 +1081,163 @@ export class Tickets {
     return ticket && this.visible(ticket, chat) ? ticket.id : undefined;
   }
 
+  /** A message of the decision log as the decision review reads it. */
+  #logMessage(ticketId: number, id: string | null) {
+    if (!id) return;
+    const message = this.#deps.store.getMessage(workChat(ticketId), id);
+    return message && { id, text: clip(message.text, reviewMessageChars) };
+  }
+
+  /**
+   * What a decision review reads besides the action: the ticket, its
+   * questions, answers and decisions with the messages they came from, and the
+   * current requirements document. Taken before the action is applied.
+   */
+  #reviewInput(
+    ticket: TicketRecord,
+    action: ReviewedAction,
+  ): DecisionReviewInput {
+    const { store } = this.#deps;
+    const requirements = store
+      .ticketArtifacts(ticket.id, true)
+      .find(({ kind }) => kind === 'requirements');
+    return {
+      ticket: {
+        id: ticket.id,
+        title: ticket.title,
+        kind: ticket.kind,
+        status: ticket.status,
+      },
+      action,
+      decisionLog: {
+        questions: store.ticketQuestions({ ticketId: ticket.id }).map((q) => {
+          const askedIn = this.#logMessage(ticket.id, q.messageRef);
+          const answeredBy = this.#logMessage(ticket.id, q.answerRef);
+          return {
+            id: questionId(ticket.id, q.n),
+            text: q.text,
+            proposal: q.proposal,
+            status: q.status,
+            answer: q.answer,
+            ...(askedIn && { askedIn }),
+            ...(answeredBy && { answeredBy }),
+          };
+        }),
+        decisions: store
+          .ticketEvents({ ticketId: ticket.id, kind: 'decision' })
+          .map(({ at, data, text }) => {
+            const source = this.#logMessage(
+              ticket.id,
+              typeof data?.source === 'string' ? data.source : null,
+            );
+            return {
+              at: new Date(at).toISOString(),
+              text,
+              autonomous: data?.autonomous === true,
+              ...(Array.isArray(data?.questions) && {
+                questions: data.questions.map(String),
+              }),
+              ...(source && { source }),
+            };
+          }),
+      },
+      requirements: requirements
+        ? {
+            version: requirements.version,
+            title: requirements.title,
+            body: requirements.body ?? '',
+          }
+        : null,
+    };
+  }
+
+  /**
+   * Runs the decision reviewer on an action without waiting for it: the
+   * action goes ahead. Findings, with their proposed fixes, are recorded as a
+   * `review` event, which the next owner turn on the ticket sees, and posted
+   * to the ticket's chat at once. No findings post nothing. A failed review
+   * says so briefly in the ticket's chat; the reviewer logs and traces every
+   * review in full.
+   */
+  #review(input: DecisionReviewInput) {
+    const { action, ticket } = input;
+    const post = async (text: string) => {
+      try {
+        await this.#deps.outbound.send(this.workAdapter, {
+          chatId: String(ticket.id),
+          text,
+        });
+      } catch (error) {
+        this.#deps.log({
+          level: 'error',
+          event: 'ticket.decision_review_post_failed',
+          target: `#${ticket.id}`,
+          kind: action.kind,
+          error: describeError(error),
+        });
+      }
+    };
+    if (this.#stopped.signal.aborted) return;
+    const running = (async () => {
+      const result = await this.#deps.reviewDecision(
+        input,
+        this.#stopped.signal,
+      );
+      // A review cut short by the gateway stopping has nothing to report.
+      if (this.#stopped.signal.aborted) return;
+      const { locale } = this.#deps.config();
+      if (result.status === 'failed') {
+        await post(
+          this.#m.review.failed(ticket.id, this.#m.review.action(action)),
+        );
+        return;
+      }
+      if (!result.findings.length) return;
+      this.#event(
+        ticket.id,
+        'review',
+        `${action.kind}: ${result.findings.length} findings`,
+        { action: reviewedSummary(action), findings: result.findings },
+      );
+      await post(reviewReport(locale, ticket.id, action, result.findings));
+    })()
+      .catch((error: unknown) =>
+        this.#deps.log({
+          level: 'error',
+          event: 'ticket.decision_review_failed',
+          target: `#${ticket.id}`,
+          kind: action.kind,
+          error: describeError(error),
+        }),
+      )
+      .finally(() => this.#reviews.delete(running));
+    this.#reviews.add(running);
+  }
+
+  /** Cancels decision reviews in flight and waits for them to end. */
+  async stop() {
+    this.#stopped.abort();
+    await Promise.allSettled(this.#reviews);
+  }
+
   /** Records the start and result of a job started from a ticket. */
   recordJob(job: JobRecord) {
-    if (job.ticketId === null || !this.get(job.ticketId)) return;
-    if (job.status === 'running')
-      this.#event(job.ticketId, 'job_started', job.label, {
+    const ticket = job.ticketId === null ? undefined : this.get(job.ticketId);
+    if (!ticket) return;
+    if (job.status === 'running') {
+      this.#review(
+        this.#reviewInput(ticket, {
+          kind: 'job',
+          label: job.label,
+          provider: job.provider,
+        }),
+      );
+      this.#event(ticket.id, 'job_started', job.label, {
         jobId: job.id,
         label: job.label,
       });
-    else
-      this.#event(job.ticketId, 'job_finished', `${job.label}: ${job.status}`, {
+    } else
+      this.#event(ticket.id, 'job_finished', `${job.label}: ${job.status}`, {
         jobId: job.id,
         label: job.label,
         status: job.status,
@@ -1326,6 +1598,14 @@ export class Tickets {
         kind === 'merged' && typeof data?.from === 'number' ? [data.from] : [],
       );
     const requirements = artifacts.find(({ kind }) => kind === 'requirements');
+    // Decision reviews that finished since the previous turn of the ticket
+    // started; the turn's own task is already recorded.
+    const previousTurn = store.listChatTasks(workChat(ticket.id))[1];
+    const reviews = store.ticketEvents({
+      ticketId: ticket.id,
+      kind: 'review',
+      since: previousTurn?.createdAt ?? 0,
+    });
     const decidedSince = decided.some(
       ({ closedAt }) =>
         closedAt !== null &&
@@ -1357,6 +1637,11 @@ export class Tickets {
       ...(mergedIn.length
         ? [
             `Merged into this ticket: ${mergedIn.map((from) => `#${from}`).join(', ')}. Their messages are in the history.`,
+          ]
+        : []),
+      ...(reviews.length
+        ? [
+            'A separate reviewer checked recent actions on this ticket against its decision log and requirements, and found problems; decisionReviews in the data block lists them with proposed fixes. The report was posted to the owner, who answers in chat when they disagree with a fix. Take the findings and fixes into account.',
           ]
         : []),
     ];
@@ -1408,6 +1693,13 @@ export class Tickets {
           .map((r) => ({ from: r.fromId, kind: r.kind, to: r.toId })),
         ...(review.length && {
           autonomousDecisionsAwaitingOwner: review.map(({ text }) => text),
+        }),
+        ...(reviews.length && {
+          decisionReviews: reviews.map(({ at, data }) => ({
+            at: new Date(at).toISOString(),
+            action: data?.action,
+            findings: data?.findings,
+          })),
         }),
       }),
     ];
@@ -1510,6 +1802,15 @@ export class Tickets {
     const previous = store
       .ticketArtifacts(ticket.id, true)
       .find(({ kind }) => kind === input.kind);
+    // The review reads the requirements as they were before this version.
+    const review =
+      input.kind === 'requirements'
+        ? this.#reviewInput(ticket, {
+            kind: 'requirements',
+            title: input.title,
+            body: input.body,
+          })
+        : undefined;
     const at = this.#now();
     const artifact = store.addTicketArtifact({
       ticketId: ticket.id,
@@ -1522,6 +1823,7 @@ export class Tickets {
       createdAt: at,
     });
     if (!artifact) throw new ToolFailure('The artifact could not be saved');
+    if (review) this.#review(review);
     this.#event(
       ticket.id,
       'artifact',
@@ -2594,6 +2896,17 @@ export class Tickets {
         }>((item, ctx) => {
           this.#ownerOnly(ctx, 'ticket.decide');
           const ticket = this.#ticket(ctx, item.ticket, true);
+          // The review reads the decision log as it was before this decision.
+          const review = this.#reviewInput(ticket, {
+            kind: 'decision',
+            text: item.text,
+            autonomous: item.autonomous === true,
+            questions: (item.questions ?? []).map(({ n, status, answer }) => ({
+              id: questionId(ticket.id, n),
+              status,
+              ...(answer !== undefined && { answer }),
+            })),
+          });
           const closed: string[] = [];
           const at = this.#now();
           const questions = store.ticketQuestions({ ticketId: ticket.id });
@@ -2637,6 +2950,7 @@ export class Tickets {
             },
             item.autonomous === true,
           );
+          this.#review(review);
           return {
             ticket: ticket.id,
             decision: event && this.#eventView(event),
@@ -2744,6 +3058,13 @@ export function evidenceWithout(
         ? title
         : clip(text.split('\n')[0] || 'Evidence', 120),
   };
+}
+
+/** A reviewed action as a review event stores it, without long bodies. */
+function reviewedSummary(action: ReviewedAction) {
+  return action.kind === 'requirements'
+    ? { kind: action.kind, title: action.title }
+    : action;
 }
 
 function trustedBlock(content: string): ContextBlock {

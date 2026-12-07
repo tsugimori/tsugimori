@@ -1,18 +1,19 @@
 # Tickets
 
-Tickets give development and operations work its own record and its own agent context, independent of any chat platform. The owner keeps talking in the same topic, group, or DM and replies to a ticket message to continue that piece of work. This guide covers chat mode and dev mode, how chat messages join tickets, how a ticket turn runs, open questions, forwarded evidence, what members can do, the `/tickets` command, projects and merge tracking, the agent tools, and where tickets are stored.
+Tickets give development and operations work its own record and its own agent context, independent of any chat platform. The owner keeps talking in the same topic, group, or DM and replies to a ticket message to continue that piece of work. This guide covers chat mode and dev mode, the home chat, how chat messages join tickets, how a ticket turn runs, open questions, the decision review, forwarded evidence, what members can do, the `/tickets` command, projects and merge tracking, the agent tools, and where tickets are stored.
 
 ## Terms
 
-| Term        | Meaning                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------ |
-| Ticket      | One piece of work, shown as `#N`. Numbers are global. The local record is the source of truth.               |
-| Kind        | `dev` for development work, `ops` for operations such as outages, configuration changes, backups, renewals.  |
-| Origin chat | The platform conversation where the ticket was opened.                                                       |
-| Work chat   | The ticket's own conversation on the built-in `~work` adapter, with the ticket number as its chat ID.        |
-| Question    | A point inside a ticket that needs an owner decision, shown as `#7-Q3`.                                      |
-| Artifact    | A versioned Markdown output of a ticket: requirements, design, mockup, diff, test report, deploy record...   |
-| Event       | An entry in the ticket's append-only log: status changes, decisions, artifact versions, job starts and ends. |
+| Term        | Meaning                                                                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ticket      | One piece of work, shown as `#N`. Numbers are global. The local record is the source of truth.                                                            |
+| Kind        | `dev` for development work, `ops` for operations such as outages, configuration changes, backups, renewals.                                               |
+| Origin chat | The platform conversation where the ticket was opened.                                                                                                    |
+| Home chat   | The platform conversation the owner chose with `/tickets home` to discuss the ticket in.                                                                  |
+| Work chat   | The ticket's own conversation on the built-in `~work` adapter, with the ticket number as its chat ID.                                                     |
+| Question    | A point inside a ticket that needs an owner decision, shown as `#7-Q3`.                                                                                   |
+| Artifact    | A versioned Markdown output of a ticket: requirements, design, mockup, diff, test report, deploy record...                                                |
+| Event       | An entry in the ticket's append-only log: status changes, decisions, artifact versions, job starts and ends, home chat changes, decision review findings. |
 
 ## Statuses
 
@@ -37,7 +38,20 @@ Messages that belong to a ticket are mirrored into its work chat. A mirrored mes
 
 Messages the agent sends in a work chat are relayed to the platform conversation of the message they reply to, or, without a reply target, to the ticket's origin chat as a reply to the message that opened the ticket. A ticket without a platform origin sends to the owner's DM on the primary platform, falling back in config order. When no chat can receive the message, the send fails instead of being dropped. The platform copy is tagged with the ticket, so replying to it continues the ticket. This includes approval cards: buttons and text replies on a relayed card decide the approval in the work chat. Private cards, such as `workspace.edit` cards with their diffs, go to the owner's DM like other [owner notices](operations.md#owner-notices): on the primary platform, or on the ticket's origin platform with `notifications.privatePlatform` set to `"origin"`, falling back in config order. They never go into the ticket thread; when the owner has no DM, the card is not sent and the request is not approved. Typing indicators and progress messages are relayed the same way.
 
+When the owner set a [home chat](#home-chat), messages without a reply target go there instead of the origin chat.
+
 The work adapter's ID is `~work`. Configured platform IDs have the form `<kind>-<name>` and cannot contain `~`, so no platform ID in `tsugimori.json` can take it; see [Configuration](configuration.md#platforms-and-agents).
+
+## Home chat
+
+The owner sends `/tickets home <number>` in the chat where they want to discuss a ticket, such as `/tickets home 7` in a project group. That chat becomes the ticket's home chat:
+
+- The confirmation goes to the home chat as a reply to the command and is a ticket message, so replying to it continues the ticket there.
+- From then on, every ticket message without a reply target goes to the home chat instead of the origin chat: questions from `ticket.ask`, [decision review](#decision-review) reports, job wake-ups and their replies, and other notices and cards of turns without a platform trigger. A turn's ticket platform for buttons, rich text, and media is the home chat's platform when the turn has no platform trigger.
+- The origin chat gets one short notice that names the home chat. The notice is a ticket message there, and a reply in the origin chat to any of the ticket's messages still continues the ticket as before; that turn answers in the origin chat, as a reply to the triggering message.
+- The ticket becomes visible in the home chat (see [Privacy](#privacy)): replies there join it, its turns there see it, and in dev mode it is listed among the chat's tickets. Choosing a home chat therefore shows the ticket to that chat's members, which is the owner's decision.
+
+Running the command again in another chat moves the home again and notifies the origin chat again; running it in the origin chat sends no notice. The change is recorded as a `home` event. `/tickets home` is owner-only like the rest of `/tickets`. Private cards still go to the owner's DM as described in [The work chat](#the-work-chat).
 
 ## Chat mode and dev mode
 
@@ -97,6 +111,20 @@ When the agent needs several owner decisions, `ticket.ask` creates one question 
 - A short acknowledgment that cannot be matched to one question, such as "好" with several open questions and no reply target, is not applied to all of them; the agent asks which ones.
 - When no questions remain open or answered, the agent writes a new `requirements` version that contains the decisions. That version is the converged result.
 
+## Decision review
+
+A separate reviewer checks three ticket actions automatically: `ticket.decide`, a new `requirements` version from `ticket.artifact`, and the start of a background job from the ticket's work chat. It is one model request without tools in a fresh context, with the default agent and its main model (not the economy model). It reads only:
+
+- the proposed action and its content: the decision text, its question answers and whether it is autonomous; the new requirements title and body; or the job label and provider;
+- the ticket's decision log: its questions with proposals, statuses and answers, and its decisions, each with the text of the message it came from;
+- the current requirements document, as it was before the action.
+
+It reports four kinds of problems, each with a concrete proposed fix: extras nobody discussed, earlier decisions or promises dropped, conflicts with earlier decisions, and points that were never decided. The reviewer edits nothing.
+
+The review does not block: the action goes ahead at once, and the review runs next to it. When it finds problems, the report with the proposed fixes is posted at once to the ticket's chat (the [home chat](#home-chat), else the origin chat), recorded as a `review` event, and listed in the ticket header of the owner's next turn on the ticket (`decisionReviews`), so the agent sees the findings and fixes. The owner answers in chat when they disagree with a fix. Without findings nothing is posted.
+
+Every review is logged (`ticket.decision_review`) and traced in full: the action and its content, the ticket, the findings, the model, the duration, and any error. When the review fails, for example because no agent is available, the model errors, or its answer is not valid, the full error is logged and traced, the ticket's chat gets one short message saying that the review failed and the action went ahead unreviewed, and the action is not affected. A review still running when the gateway stops is cancelled.
+
 ## Requirement changes
 
 A new `requirements` version cancels the ticket's running background jobs, because they were started against the old version. The ticket records a `jobs_voided` event with the cancelled job IDs, and the tool result tells the agent to re-plan.
@@ -118,7 +146,7 @@ Evidence is stored as an `evidence` artifact with each message's origin chat, or
 A ticket's visibility derives from its origin chat. Tickets opened in the owner's DM, or with no platform origin, have visibility `owner`. Tickets opened in any other chat, including a group, a topic, or a member's DM, have visibility `chat`: they are visible in that chat and to the owner.
 
 - The owner's DM sees every ticket.
-- Another chat sees only `chat` tickets opened in it.
+- Another chat sees `chat` tickets opened in it and the tickets whose [home chat](#home-chat) it is.
 - A work chat sees its own ticket, `owner` tickets when its ticket is an `owner` ticket, and `chat` tickets of its ticket's origin chat. A work chat is never treated as the owner's chat.
 
 Ticket tools refuse tickets that are not visible in the current chat unless the requester is the owner, and a reply in a chat never joins a ticket that is not visible there. Putting messages or children into a ticket, with `ticket.open` (parent), `ticket.split`, `ticket.attach_messages`, or `ticket.move`, needs the ticket to be visible in the triggering chat, also for the owner; the owner can still read such a ticket with `ticket.get`.
@@ -143,7 +171,7 @@ Everything else is owner-only: `ticket.get`, `ticket.list`, `ticket.status`, `ti
 
 ## Cross-ticket views
 
-`/tickets` (owner only) shows the first three views; name one to show only that view:
+`/tickets` (owner only) shows the first three views; name one to show only that view. `/tickets home <number>` sets a ticket's [home chat](#home-chat).
 
 | Command              | View                                                                                                                                                                                                                                                         |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -199,7 +227,7 @@ Tickets live in the SQLite database with the rest of the chat history.
 
 | Table              | Holds                                                                                                                                                                                          |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tickets`          | Number, kind, title, status, parent, project, origin adapter, chat and message, visibility, and created, updated, and closed times.                                                            |
+| `tickets`          | Number, kind, title, status, parent, project, origin adapter, chat and message, home adapter and chat, visibility, and created, updated, and closed times.                                     |
 | `ticket_relations` | `(from_id, to_id, kind)` with kind `blocks`, `regression_of`, or `release`. Parent and child use `tickets.parent_id`.                                                                          |
 | `ticket_events`    | The append-only event log, with `needs_review` and `reviewed_at` for autonomous decisions.                                                                                                     |
 | `ticket_questions` | Questions by ticket and number, with the proposal, status (`open`, `answered`, `accepted`, `changed`, `deferred`), answer, the message that carries the question and the one that answered it. |

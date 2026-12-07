@@ -167,8 +167,9 @@ export class WorkAdapter implements PlatformAdapter {
   /**
    * The work adapter for one ticket's turn. Its capabilities are those of the
    * platform the turn replies to: `platform`, the trigger's platform, when
-   * given, else the ticket's origin platform, or the owner's DM platform for
-   * tickets without one. Sends still check each destination.
+   * given, else the platform of the ticket's home chat or origin chat, or the
+   * owner's DM platform for tickets without either. Sends still check each
+   * destination.
    */
   forTicket(ticketId: number, platform?: string) {
     return new WorkAdapter(this.#deps, () => {
@@ -178,6 +179,7 @@ export class WorkAdapter implements PlatformAdapter {
           : undefined;
       const id =
         platform ??
+        ticket?.homeAdapterId ??
         ticket?.originAdapterId ??
         this.#deps.ownerChat()?.adapterId;
       const adapter = id === undefined ? undefined : this.#deps.adapter(id);
@@ -345,8 +347,23 @@ export class WorkAdapter implements PlatformAdapter {
     return { origin, adapter, address };
   }
 
-  /** Where a work chat message without a platform reply target goes. */
+  /**
+   * Where a work chat message without a platform reply target goes: the
+   * ticket's home chat when the owner set one elsewhere, else its origin chat
+   * as a reply to the message that opened the ticket.
+   */
   #ticketOrigin(ticket: TicketRecord) {
+    if (
+      ticket.homeAdapterId &&
+      ticket.homeChatId &&
+      (ticket.homeAdapterId !== ticket.originAdapterId ||
+        ticket.homeChatId !== ticket.originChatId)
+    )
+      return {
+        adapterId: ticket.homeAdapterId,
+        chatId: ticket.homeChatId,
+        messageId: undefined,
+      };
     if (ticket.originAdapterId && ticket.originChatId)
       return {
         adapterId: ticket.originAdapterId,

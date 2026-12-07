@@ -713,6 +713,8 @@ export const tickets = sqliteTable(
       .notNull()
       .default('owner'),
     mixed: integer('mixed', { mode: 'boolean' }).notNull().default(false),
+    homeAdapterId: text('home_adapter_id'),
+    homeChatId: text('home_chat_id'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
     closedAt: integer('closed_at'),
@@ -723,6 +725,9 @@ export const tickets = sqliteTable(
       .on(table.parentId)
       .where(sql`${table.parentId} is not null`),
     index('tickets_origin').on(table.originAdapterId, table.originChatId),
+    index('tickets_home')
+      .on(table.homeAdapterId, table.homeChatId)
+      .where(sql`${table.homeChatId} is not null`),
   ],
 );
 

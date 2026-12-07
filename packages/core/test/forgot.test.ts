@@ -163,6 +163,8 @@ test('/forgot as a reply deletes the message, its task records and evidence, and
     originMessageId: null,
     visibility: 'owner',
     mixed: false,
+    homeAdapterId: null,
+    homeChatId: null,
     createdAt: 1,
     updatedAt: 1,
     closedAt: null,

@@ -11,6 +11,12 @@ import type {
 
 import { setupCode as c } from '@tsugimori/plugin-sdk';
 
+import type {
+  DecisionFinding,
+  FindingType,
+  ReviewedAction,
+} from './decision-review.ts';
+
 type DeliveryStage = 'deployed' | 'merged';
 
 interface EventTemplates {
@@ -19,6 +25,7 @@ interface EventTemplates {
   attached(count: number): string;
   decision(text: string, autonomous: boolean): string;
   delivery(stage: DeliveryStage, sha: string): string;
+  home(chat: string): string;
   jobFinished(label: string, status: string): string;
   jobStarted(label: string): string;
   jobsVoided(count: number, version: number): string;
@@ -29,6 +36,7 @@ interface EventTemplates {
   plan(done: number, items: number): string;
   question(id: string, text: string): string;
   relation(kind: string, id: number): string;
+  review(action: string, count: number): string;
   splitChild(id: number, title: string): string;
   splitParent(id: number): string;
   status(from: string, to: string, note?: string): string;
@@ -85,6 +93,7 @@ const messages = {
         `${autonomous ? 'Decided while you were away' : 'Decision'}: ${text}`,
       delivery: (stage, sha) =>
         `${stage === 'merged' ? 'Merged' : 'Deployed'} ${sha}`,
+      home: (chat) => `Now discussed in ${chat}`,
       jobFinished: (label, status) => `Job ${status}: ${label}`,
       jobStarted: (label) => `Job started: ${label}`,
       jobsVoided: (count, version) =>
@@ -97,6 +106,8 @@ const messages = {
       plan: (done, items) => `Plan updated: ${done}/${items} done`,
       question: (id, text) => `Asked ${id}: ${text}`,
       relation: (kind, id) => `${kind} #${id}`,
+      review: (action, count) =>
+        `Review of ${action}: ${count} ${count === 1 ? 'finding' : 'findings'}`,
       splitChild: (id, title) => `Split into #${id}: ${title}`,
       splitParent: (id) => `Split from #${id}`,
       status: (from, to, note) =>
@@ -137,7 +148,42 @@ const messages = {
       `#${id}: decision made while you were away · ${text}`,
     eventLine: (time: string, id: number, text: string) =>
       `${time} #${id} ${text}`,
-    usage: `Usage: ${c('/tickets')} [remaining|waiting|today|stale]`,
+    usage: `Usage: ${c('/tickets')} [remaining|waiting|today|stale] or ${c('/tickets home')} <number>`,
+    home: {
+      usage: `Usage: ${c('/tickets home')} <number>, sent in the chat where you want to discuss the ticket.`,
+      notFound: (id: string) => `Ticket ${id} does not exist.`,
+      set: (id: number, title: string) =>
+        `#${id} ${title} is now discussed in this chat. Its questions, cards, job updates and notices come here; reply to this message to continue it.`,
+      moved: (id: number, title: string, chat: string) =>
+        `#${id} ${title} moved to ${chat}. Replies to its messages here still continue it.`,
+      failed: (id: number, error: string) =>
+        `#${id} could not be moved here: ${error}`,
+      noticeFailed: (id: number, chat: string, error: string) =>
+        `#${id} is now discussed here, but the notice to ${chat} could not be sent: ${error}`,
+    },
+    review: {
+      action: (action: ReviewedAction) =>
+        action.kind === 'decision'
+          ? 'the decision'
+          : action.kind === 'requirements'
+            ? 'the new requirements'
+            : `the job “${action.label}”`,
+      type: {
+        extra: 'Not discussed',
+        dropped: 'Earlier decision dropped',
+        conflict: 'Conflicts with an earlier decision',
+        undecided: 'Not decided yet',
+      } satisfies Record<FindingType, string>,
+      report: (id: number, action: string, findings: readonly string[]) =>
+        [
+          `#${id} review of ${action}: ${findings.length} ${findings.length === 1 ? 'issue' : 'issues'}, with proposed fixes. Reply if you disagree with a fix.`,
+          ...findings,
+        ].join('\n'),
+      finding: (n: number, type: string, problem: string, fix: string) =>
+        `${n}. ${type}: ${problem}\n   Proposed fix: ${fix}`,
+      failed: (id: number, action: string) =>
+        `#${id}: the automatic review of ${action} failed, so it went ahead unreviewed. The error is in the log.`,
+    },
     dev: {
       on: 'Dev mode is on in this chat: my turns list the open tickets and the ticket state, and I file messages into tickets myself.',
       off: 'Dev mode is off in this chat: I suggest a ticket when something looks like development or operations work, and file messages only after you agree. Replies to ticket messages still continue the ticket.',
@@ -199,6 +245,7 @@ const messages = {
         `${autonomous ? '你不在時做的決定' : '決定'}：${text}`,
       delivery: (stage, sha) =>
         `${stage === 'merged' ? '已合併' : '已部署'} ${sha}`,
+      home: (chat) => `改在 ${chat} 討論`,
       jobFinished: (label, status) => `背景工作${status}：${label}`,
       jobStarted: (label) => `背景工作開始：${label}`,
       jobsVoided: (count, version) =>
@@ -211,6 +258,7 @@ const messages = {
       plan: (done, items) => `更新計畫：完成 ${done}/${items}`,
       question: (id, text) => `提問 ${id}：${text}`,
       relation: (kind, id) => `${kind} #${id}`,
+      review: (action, count) => `審查${action}：${count} 個問題`,
       splitChild: (id, title) => `拆出 #${id}：${title}`,
       splitParent: (id) => `從 #${id} 拆出`,
       status: (from, to, note) =>
@@ -249,7 +297,42 @@ const messages = {
       `#${id}：你不在時做的決定 · ${text}`,
     eventLine: (time: string, id: number, text: string) =>
       `${time} #${id} ${text}`,
-    usage: `用法：${c('/tickets')} [remaining|waiting|today|stale]`,
+    usage: `用法：${c('/tickets')} [remaining|waiting|today|stale] 或 ${c('/tickets home')} <編號>`,
+    home: {
+      usage: `用法：在想討論工單的聊天室傳送 ${c('/tickets home')} <編號>。`,
+      notFound: (id: string) => `工單 ${id} 不存在。`,
+      set: (id: number, title: string) =>
+        `#${id} ${title} 之後改在這個聊天室討論。它的問題、卡片、背景工作進度和通知都會傳到這裡；回覆這則訊息即可接續。`,
+      moved: (id: number, title: string, chat: string) =>
+        `#${id} ${title} 已改到 ${chat} 討論。在這裡回覆它的訊息仍會接續這張工單。`,
+      failed: (id: number, error: string) =>
+        `#${id} 無法改到這裡討論：${error}`,
+      noticeFailed: (id: number, chat: string, error: string) =>
+        `#${id} 已改到這裡討論，但無法通知 ${chat}：${error}`,
+    },
+    review: {
+      action: (action: ReviewedAction) =>
+        action.kind === 'decision'
+          ? '這項決定'
+          : action.kind === 'requirements'
+            ? '新版需求'
+            : `背景工作「${action.label}」`,
+      type: {
+        extra: '沒討論過的新增',
+        dropped: '漏掉先前的決定',
+        conflict: '與先前的決定衝突',
+        undecided: '尚未決定',
+      } satisfies Record<FindingType, string>,
+      report: (id: number, action: string, findings: readonly string[]) =>
+        [
+          `#${id} ${action}的審查發現 ${findings.length} 個問題，並附上修正建議。對建議有意見請直接回覆。`,
+          ...findings,
+        ].join('\n'),
+      finding: (n: number, type: string, problem: string, fix: string) =>
+        `${n}. ${type}：${problem}\n   修正建議：${fix}`,
+      failed: (id: number, action: string) =>
+        `#${id}：${action}的自動審查失敗，動作已照常進行、未經審查。錯誤已記錄在日誌。`,
+    },
     dev: {
       on: '這個聊天室已開啟開發模式：我每次回應都會看到未完成的工單和工單狀態，並自己把訊息歸到工單。',
       off: '這個聊天室已關閉開發模式：看起來像開發或維運工作時，我會建議開工單，等你同意後才把訊息歸到工單。回覆工單訊息仍會接續那張工單。',
@@ -356,7 +439,33 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
         data.stage === 'deployed' ? 'deployed' : 'merged',
         string(data.sha).slice(0, 7),
       );
+    case 'home':
+      return e.home(string(data.chat) || event.text);
+    case 'review': {
+      const action = data.action as ReviewedAction | undefined;
+      return e.review(
+        action ? m.review.action(action) : event.text,
+        Array.isArray(data.findings) ? data.findings.length : 0,
+      );
+    }
   }
+}
+
+/** A decision review report: one numbered line per finding with its fix. */
+export function reviewReport(
+  locale: Config['locale'],
+  ticketId: number,
+  action: ReviewedAction,
+  findings: readonly DecisionFinding[],
+) {
+  const m = messages[locale].review;
+  return m.report(
+    ticketId,
+    m.action(action),
+    findings.map((finding, index) =>
+      m.finding(index + 1, m.type[finding.type], finding.problem, finding.fix),
+    ),
+  );
 }
 
 export function ticketMessages(locale: Config['locale']) {

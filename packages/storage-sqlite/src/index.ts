@@ -2800,13 +2800,19 @@ export class SqliteStore implements Store {
     openedIn?: ChatRef,
   ) {
     ref = this.resolveChat(ref);
-    // A ticket belongs to a chat when it holds a message of the chat or was
-    // opened there, such as a split child that has no message yet. Joining a
-    // message updates the ticket, so updated_at also orders by activity.
+    // A ticket belongs to a chat when it holds a message of the chat, was
+    // opened there, such as a split child that has no message yet, or has the
+    // chat as its home. Joining a message updates the ticket, so updated_at
+    // also orders by activity.
     const tagged = this.#db
       .select({ one: sql`1` })
       .from(messages)
       .where(and(chatScope(messages, ref), eq(messages.ticketId, tickets.id)));
+    const home = (chat: ChatRef) =>
+      and(
+        eq(tickets.homeAdapterId, chat.adapterId),
+        eq(tickets.homeChatId, chat.chatId),
+      );
     return this.#db
       .select(getColumns(tickets))
       .from(tickets)
@@ -2818,13 +2824,17 @@ export class SqliteStore implements Store {
               eq(tickets.originAdapterId, ref.adapterId),
               eq(tickets.originChatId, ref.chatId),
             ),
+            home(ref),
             exists(tagged),
           ),
           openedIn &&
-            and(
-              eq(tickets.visibility, 'chat'),
-              eq(tickets.originAdapterId, openedIn.adapterId),
-              eq(tickets.originChatId, openedIn.chatId),
+            or(
+              and(
+                eq(tickets.visibility, 'chat'),
+                eq(tickets.originAdapterId, openedIn.adapterId),
+                eq(tickets.originChatId, openedIn.chatId),
+              ),
+              home(openedIn),
             ),
         ),
       )

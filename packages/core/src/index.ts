@@ -121,6 +121,7 @@ import {
   rulesWriteAction,
   rulesWriteTool,
 } from './content-write.ts';
+import { reviewDecision } from './decision-review.ts';
 import { describeError } from './errors.ts';
 import {
   Executions,
@@ -674,6 +675,26 @@ export class Gateway {
       outbound: this.#outbound,
       ownerRoute: (origin) => this.#ownerRoute(origin),
       projects: this.#projects,
+      // The default agent's main model, in a fresh context without tools.
+      reviewDecision: (input, signal) =>
+        reviewDecision(input, {
+          locale: this.#runtime.config.locale,
+          log,
+          redact: (text) => toolDetails.redactor()(text),
+          reviewer: () => {
+            const selected = this.#runtime.defaultAgent();
+            return (
+              selected && {
+                agent: selected.agent,
+                model: selected.config.model ?? 'default',
+              }
+            );
+          },
+          sandbox: async () =>
+            scope(await this.#context.workdir(workChat(input.ticket.id))),
+          signal,
+          trace: this.#trace,
+        }),
       store,
       trace: this.#trace,
     });
@@ -2479,6 +2500,7 @@ export class Gateway {
         await this.#summaries.stop();
         await this.#backgroundMemory.stop();
         await this.#expiry;
+        await this.#tickets.stop();
         await this.#runtime.stop();
         await this.#previews.stop();
         await this.#webhooks.stop();
@@ -5795,6 +5817,18 @@ export class Gateway {
         break;
       }
       case 'tickets': {
+        const home = /^home(?:\s+(.*))?$/u.exec(args);
+        if (home) {
+          const reply = home[1]
+            ? await this.#tickets.setHome(
+                home[1].trim(),
+                store.resolveChat(chat),
+                message.messageId,
+              )
+            : ticketMessages(this.#runtime.config.locale).home.usage;
+          if (reply) await send(reply);
+          break;
+        }
         const view =
           args === ''
             ? undefined

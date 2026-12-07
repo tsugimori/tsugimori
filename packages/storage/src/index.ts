@@ -118,6 +118,9 @@ export type TicketVisibility = 'owner' | 'chat';
 export interface TicketRecord {
   closedAt: number | null;
   createdAt: number;
+  /** The platform chat the owner chose with `/tickets home` to discuss the ticket in. */
+  homeAdapterId: string | null;
+  homeChatId: string | null;
   id: number;
   kind: TicketKind;
   /**
@@ -171,7 +174,9 @@ export type TicketEventKind =
   | 'job_started'
   | 'job_finished'
   | 'jobs_voided'
-  | 'delivery';
+  | 'delivery'
+  | 'home'
+  | 'review';
 
 /** A project whose repository holds ticket work, referenced by `TicketRecord.project`. */
 export interface ProjectRecord {
@@ -783,16 +788,18 @@ export interface Store {
     sourceMessageId?: string,
     sourceChatId?: string,
   ): string[];
+  /**
+   * Tickets with messages in this conversation, opened in it, or with it as
+   * their home, most recently updated first. `openedIn` keeps only
+   * chat-visible tickets opened in that conversation and tickets whose home
+   * it is.
+   */
   chatTickets(
     ref: ChatRef,
     statuses: readonly TicketStatus[],
     limit: number,
     openedIn?: ChatRef,
   ): TicketRecord[];
-  /**
-   * Tickets with messages in this conversation, most recent message first.
-   * `openedIn` keeps only chat-visible tickets opened in that conversation.
-   */
   /** Arguments and results of one tool's recorded calls in a conversation's tasks. */
   chatToolCalls(
     ref: ChatRef,
@@ -1279,6 +1286,8 @@ export interface Store {
       Pick<
         TicketRecord,
         | 'closedAt'
+        | 'homeAdapterId'
+        | 'homeChatId'
         | 'kind'
         | 'mixed'
         | 'parentId'

@@ -1115,10 +1115,15 @@ export function agentWebPolicy({
 
 /**
  * Purposes that ask for one reply without tools and read it verbatim: the
- * approval reviewer and the classifier for messages that arrive during a task.
+ * approval reviewer, the ticket decision reviewer, and the classifier for
+ * messages that arrive during a task.
  */
 export function isOneShotPurpose(purpose: AgentRequest['purpose']) {
-  return purpose === 'approval-review' || purpose === 'task-classifier';
+  return (
+    purpose === 'approval-review' ||
+    purpose === 'decision-review' ||
+    purpose === 'task-classifier'
+  );
 }
 
 export interface AgentRequest {
@@ -1131,6 +1136,7 @@ export interface AgentRequest {
   model: string;
   purpose?:
     | 'approval-review'
+    | 'decision-review'
     | 'memory'
     | 'summary'
     | 'sticker-index'
