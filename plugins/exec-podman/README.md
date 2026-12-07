@@ -12,12 +12,12 @@ The installer installs `podman`, `uidmap` (`shadow-utils` on dnf), and `passt` w
 
 ## Setup
 
-The Linux installer selects rootless Podman by default and writes `exec.kind` as `podman`. Pass `--sandbox podman` to select it explicitly, or set `TSUGIMORI_SANDBOX=podman` for a new install. You can also select it in the workspace's owner-managed `tsugimori.json`:
+The Linux installer selects rootless Podman by default and writes `exec.kind` as `["podman"]`. Pass `--sandbox podman` to select it explicitly, or set `TSUGIMORI_SANDBOX=podman` for a new install. You can also select it in the workspace's owner-managed `tsugimori.json`:
 
 ```json
 {
   "exec": {
-    "kind": "podman",
+    "kind": ["podman"],
     "idleMinutes": 10,
     "limits": { "pids": 256, "memoryMiB": 1024 },
     "network": { "mode": "allowlist" }
@@ -25,18 +25,18 @@ The Linux installer selects rootless Podman by default and writes `exec.kind` as
 }
 ```
 
-To use the package-free bubblewrap backend instead, set `exec.kind` to `local-sandbox`.
+To use the package-free bubblewrap backend instead, set `exec.kind` to `["local-sandbox"]`. To fall back to it when Podman's checks fail, list both: `["podman", "local-sandbox"]`, which is the default. See [Sandbox backend](../../docs/configuration.md#sandbox-backend).
 
 ## Configuration
 
-| Key                     | Default         | Description                                                                                                     |
-| ----------------------- | --------------- | --------------------------------------------------------------------------------------------------------------- |
-| `exec.kind`             | `local-sandbox` | Set `podman` to select this backend.                                                                            |
-| `exec.idleMinutes`      | `10`            | Minutes of inactivity before the chat's container stops, 1–1,440.                                               |
-| `exec.limits.pids`      | `256`           | Process limit per container, 16–32,768.                                                                         |
-| `exec.limits.memoryMiB` | `1024`          | Memory limit per container in MiB, 64–65,536.                                                                   |
-| `exec.denyRead`         | `[]`            | Extra paths hidden from the sandbox, as for the [local sandbox](../exec-local-sandbox/README.md#configuration). |
-| `exec.network.mode`     | `allowlist`     | Workspace default network mode. See [Network modes](../exec-local-sandbox/README.md#network-modes).             |
+| Key                     | Default                       | Description                                                                                                     |
+| ----------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `exec.kind`             | `["podman", "local-sandbox"]` | Sandbox backends in order of preference. Include `podman` to use this backend.                                  |
+| `exec.idleMinutes`      | `10`                          | Minutes of inactivity before the chat's container stops, 1–1,440.                                               |
+| `exec.limits.pids`      | `256`                         | Process limit per container, 16–32,768.                                                                         |
+| `exec.limits.memoryMiB` | `1024`                        | Memory limit per container in MiB, 64–65,536.                                                                   |
+| `exec.denyRead`         | `[]`                          | Extra paths hidden from the sandbox, as for the [local sandbox](../exec-local-sandbox/README.md#configuration). |
+| `exec.network.mode`     | `allowlist`                   | Workspace default network mode. See [Network modes](../exec-local-sandbox/README.md#network-modes).             |
 
 ## How commands run
 

@@ -452,14 +452,14 @@ export class Runtime {
     return reports;
   }
 
+  /** The exec backend kind selected by the last configuration load. */
+  get execBackend() {
+    return execBackend(this.#reports);
+  }
+
   disabled(capability: string) {
-    const { config } = this;
-    const { registry } = this.#deps;
-    const plugin =
-      capability === 'exec'
-        ? registry.forFeature('exec', config.exec?.kind ?? 'local-sandbox')
-        : undefined;
-    if (plugin && !pluginEnabled(config, plugin.name)) return true;
+    if (capability === 'exec' && this.config.exec && !this.execBackend)
+      return true;
     return this.#reports.some(
       (item) =>
         item.status === 'fail' && item.capabilities?.includes(capability),
@@ -724,16 +724,17 @@ export class Runtime {
         }
         nextAgents.set(id, { ...entry, defaults });
       }
+      const backend = execBackend(reports);
       const sandboxChanged =
         this.#snapshot &&
         (Boolean(this.config.exec) !== Boolean(config.exec) ||
-          this.config.exec?.kind !== config.exec?.kind ||
-          (config.exec?.kind === 'podman' &&
+          this.execBackend !== backend ||
+          (backend === 'podman' &&
             (this.config.locale !== config.locale ||
-              this.config.exec?.idleMinutes !== config.exec.idleMinutes ||
+              this.config.exec?.idleMinutes !== config.exec?.idleMinutes ||
               !isDeepStrictEqual(
                 this.config.exec?.limits,
-                config.exec.limits,
+                config.exec?.limits,
               ))) ||
           !isDeepStrictEqual(
             this.config.exec?.denyRead,
@@ -747,10 +748,11 @@ export class Runtime {
             sandboxHomes(config),
           ) ||
           this.disabled('exec') !==
-            reports.some(
-              (item) =>
-                item.status === 'fail' && item.capabilities?.includes('exec'),
-            ));
+            (Boolean(config.exec && !backend) ||
+              reports.some(
+                (item) =>
+                  item.status === 'fail' && item.capabilities?.includes('exec'),
+              )));
       if (changedAdapters.size || changedAgents.size || sandboxChanged)
         this.#transition = ready.promise;
       // Stop the previous receiver before starting a replacement for the same platform identity.
@@ -888,9 +890,29 @@ export class Runtime {
           target,
         });
     }
+    const selection = reports.find(isExecSelection);
+    if (
+      selection &&
+      !isDeepStrictEqual(selection, this.#reports.find(isExecSelection))
+    )
+      this.#deps.log(
+        selection.backend
+          ? {
+              level: selection.cause ? 'warn' : 'info',
+              event: 'exec.backend_selected',
+              kind: selection.backend,
+              ...(selection.cause && { error: selection.cause }),
+            }
+          : {
+              level: 'error',
+              event: 'exec.backend_unavailable',
+              error: selection.cause,
+            },
+      );
     for (const item of reports) {
       if (
         item.status === 'ok' ||
+        isExecSelection(item) ||
         (item.startup && item.target.startsWith('plugin/')) ||
         this.#reports.some((old) => isDeepStrictEqual(old, item))
       )
@@ -1262,6 +1284,15 @@ function checkIdentity(
   if (entry.id !== plugin.id || entry.kind !== plugin.kind) {
     throw new Error('Plugin instance identity differs from its configuration');
   }
+}
+
+function isExecSelection({ id, target }: CheckReport) {
+  return target === 'exec' && id === 'exec-backend';
+}
+
+/** The exec backend kind that the checks selected, if any. */
+function execBackend(reports: readonly CheckReport[]) {
+  return reports.find(isExecSelection)?.backend;
 }
 
 function sandboxHomes(config: Config, excluded?: string) {

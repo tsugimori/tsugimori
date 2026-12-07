@@ -169,7 +169,9 @@ unit=$unit_dir/tsugimori.service
 configured_sandbox() {
   config_script='
     const { exec } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-    if (exec) console.log(exec.kind === "podman" ? "podman" : "bubblewrap");
+    // Provision the first preferred backend. The default list starts with Podman.
+    // A workspace the gateway has not started on yet may still hold one kind as a string.
+    if (exec) console.log([exec.kind ?? "podman"].flat()[0] === "podman" ? "podman" : "bubblewrap");
   '
   "$node_path" -e "$config_script" "$ws/tsugimori.json" 2>/dev/null ||
     node -e "$config_script" "$ws/tsugimori.json" 2>/dev/null

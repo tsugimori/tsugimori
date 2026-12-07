@@ -62,6 +62,7 @@ import { systemMessages } from './system-messages.ts';
 import { originGrantee } from './tickets.ts';
 
 export const workspaceLayoutMigration = 'workspace-layout';
+export const execKindListMigration = 'exec-kind-list';
 
 /** Database backups kept in `data/backups/` after the migration. */
 export const keptDatabaseBackups = 10;
@@ -96,6 +97,7 @@ interface RawConfig {
   agents?: RawPlatform[];
   approvals?: { review?: { agent?: unknown } };
   defaultAgent?: unknown;
+  exec?: { kind?: unknown };
   locale?: unknown;
   owner?: Record<string, unknown>;
   platforms?: RawPlatform[];
@@ -252,6 +254,7 @@ export async function requireCurrentWorkspaceLayout(workspace: string) {
   const text = await readConfigText(workspace);
   const config = text === undefined ? undefined : readRawConfig(text);
   if (
+    typeof config?.exec?.kind === 'string' ||
     config?.platforms?.some(
       ({ id, kind }) =>
         typeof id === 'string' &&
@@ -397,12 +400,7 @@ export async function migrateWorkspaceLayout(
   const config = text === undefined ? undefined : readRawConfig(text);
   if (!config) return;
   const data = join(workspace, 'data');
-  const database = resolve(
-    workspace,
-    typeof config.storage?.path === 'string'
-      ? config.storage.path
-      : join('data', 'tsugimori.db'),
-  );
+  const database = databasePath(workspace, config);
   let recorded = false;
   try {
     // Before the database opens, so an earlier gateway's database stays untouched.
@@ -449,6 +447,59 @@ export async function migrateWorkspaceLayout(
       error: describeError(error),
     });
   }
+}
+
+/**
+ * Converts `exec.kind` in `tsugimori.json` from one backend name to the
+ * ordered backend list, keeping exactly the configured backend: `"podman"`
+ * becomes `["podman"]`. Recorded as a data migration, so it runs once.
+ * Runs at gateway start after {@link migrateWorkspaceLayout}, before the
+ * configuration is validated.
+ */
+export async function migrateExecKindList(
+  workspace: string,
+  { log = logToStderr, now = Date.now, openStore }: Options,
+) {
+  const text = await readConfigText(workspace);
+  const config = text === undefined ? undefined : readRawConfig(text);
+  if (!config) return;
+  const database = databasePath(workspace, config);
+  try {
+    await mkdir(dirname(database), { recursive: true });
+    const store = openStore(database);
+    try {
+      if (store.dataMigrationApplied(execKindListMigration)) return;
+      const kind = config.exec?.kind;
+      if (typeof kind === 'string') {
+        config.exec!.kind = [kind];
+        await writeJson(join(workspace, configFilename), config);
+      }
+      store.recordDataMigration(execKindListMigration, now());
+      log({
+        level: 'info',
+        event: 'workspace.exec_kind_migrated',
+        ...(typeof kind === 'string' && { kind }),
+      });
+    } finally {
+      store.close();
+    }
+  } catch (error) {
+    log({
+      level: 'error',
+      event: 'workspace.exec_kind_migration_failed',
+      error: describeError(error),
+    });
+    throw error;
+  }
+}
+
+function databasePath(workspace: string, config: RawConfig) {
+  return resolve(
+    workspace,
+    typeof config.storage?.path === 'string'
+      ? config.storage.path
+      : join('data', 'tsugimori.db'),
+  );
 }
 
 /** Whether a gateway of an earlier release answers on its socket. */

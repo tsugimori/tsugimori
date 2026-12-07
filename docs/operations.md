@@ -28,17 +28,17 @@ Pass flags after `sh -s --` when piping the installer. Flags override their envi
 curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --dir /opt/tsugimori
 ```
 
-| Flag                           | Environment            | Effect                                                                                                                |
-| ------------------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `-y`, `--yes`                  | `TSUGIMORI_YES`        | Accept defaults, including Chromium, and skip interactive installer prompts and wizards.                              |
-| `--no-onboard`                 | `TSUGIMORI_NO_ONBOARD` | Skip platform and agent wizards. System packages, the selected browser, and the service are still installed.          |
-| `--dry-run`                    | `TSUGIMORI_DRY_RUN`    | Print the plan and exit successfully without making changes.                                                          |
-| `--browser`, `--no-browser`    | `TSUGIMORI_BROWSER`    | Select or skip Chromium. With no terminal, Chromium is skipped unless selected or defaults are accepted with `--yes`. |
-| `--sandbox podman\|bubblewrap` | `TSUGIMORI_SANDBOX`    | Choose the sandbox backend for a new Linux install. Defaults to `podman`. Use the flag to change an existing install. |
-| `--version <ref>`              | `TSUGIMORI_VERSION`    | Install a Git branch, tag, or commit. A fresh install defaults to `main`.                                             |
-| `--dir <path>`                 | `TSUGIMORI_DIR`        | Set the installation root, which defaults to `~/tsugimori`.                                                           |
-| `--repo <url>`                 | `TSUGIMORI_REPO`       | Set the Git repository for a new checkout.                                                                            |
-| `--no-service`                 | `TSUGIMORI_NO_SERVICE` | Skip the user service and linger and print the manual start command.                                                  |
+| Flag                           | Environment            | Effect                                                                                                                                                                                              |
+| ------------------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-y`, `--yes`                  | `TSUGIMORI_YES`        | Accept defaults, including Chromium, and skip interactive installer prompts and wizards.                                                                                                            |
+| `--no-onboard`                 | `TSUGIMORI_NO_ONBOARD` | Skip platform and agent wizards. System packages, the selected browser, and the service are still installed.                                                                                        |
+| `--dry-run`                    | `TSUGIMORI_DRY_RUN`    | Print the plan and exit successfully without making changes.                                                                                                                                        |
+| `--browser`, `--no-browser`    | `TSUGIMORI_BROWSER`    | Select or skip Chromium. With no terminal, Chromium is skipped unless selected or defaults are accepted with `--yes`.                                                                               |
+| `--sandbox podman\|bubblewrap` | `TSUGIMORI_SANDBOX`    | Choose the sandbox backend for a new Linux install. Defaults to `podman`. The installer writes it as a one-item `exec.kind` list, such as `["podman"]`. Use the flag to change an existing install. |
+| `--version <ref>`              | `TSUGIMORI_VERSION`    | Install a Git branch, tag, or commit. A fresh install defaults to `main`.                                                                                                                           |
+| `--dir <path>`                 | `TSUGIMORI_DIR`        | Set the installation root, which defaults to `~/tsugimori`.                                                                                                                                         |
+| `--repo <url>`                 | `TSUGIMORI_REPO`       | Set the Git repository for a new checkout.                                                                                                                                                          |
+| `--no-service`                 | `TSUGIMORI_NO_SERVICE` | Skip the user service and linger and print the manual start command.                                                                                                                                |
 
 ### Onboarding
 
@@ -103,6 +103,10 @@ The first start after an update to this layout converts the workspace once. It r
 A failed run logs `workspace.layout_migration_failed` with the full error and stops the start, and nothing is pruned. `tsugimori.json` keeps the earlier IDs unless the failure happens while it is rewritten. The next start continues where it stopped. The database renames come from the saved maps, so a database restored from before the migration, for example by an update rollback, converges on the next start even though the files are already converted. Directories that an earlier build recreated under a converted ID in its old places merge into the new layout. Earlier releases cannot run on the converted layout; there is no rollback to it.
 
 A LINE instance whose ID changed has a new webhook path, `/line/<new-id>/`. When the LINE platform starts with a known ingress base URL, it sets the new URL in LINE itself and logs `line.webhook_endpoint_updated`; see [LINE](../plugins/platform-line/README.md#webhook-endpoint). Earlier paths, hosted media URLs, and IDs are not read after the migration.
+
+### Sandbox backend list migration
+
+Right after the layout migration, the first start converts a single `exec.kind` string in `tsugimori.json` to a list with the same backend, so `"kind": "podman"` becomes `["podman"]`. It adds no other backend. It records the migration in the database, logs `workspace.exec_kind_migrated`, and does not run again. A failure logs `workspace.exec_kind_migration_failed` with the full error and stops the start. Until a start has converted the file, other commands ask you to run `tsugimori start` once. See [Sandbox backend](configuration.md#sandbox-backend).
 
 ## Run as a service
 

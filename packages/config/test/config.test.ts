@@ -147,19 +147,25 @@ test('validates approval reviewer settings', () => {
     assert.throws(() => review(invalid), /\/approvals\/review/);
 });
 
-test('validates Podman backend settings and preserves bubblewrap as the default', () => {
+test('validates the ordered sandbox backend list and Podman settings', () => {
   const sandbox = (exec: object) => parseConfig(JSON.stringify({ exec })).exec;
-  assert.equal(sandbox({})?.kind, 'local-sandbox');
-  assert.equal(sandbox({ kind: 'podman' })?.idleMinutes, 10);
+  assert.deepEqual(sandbox({})?.kind, ['podman', 'local-sandbox']);
+  assert.deepEqual(sandbox({ kind: ['local-sandbox'] })?.kind, [
+    'local-sandbox',
+  ]);
+  assert.equal(sandbox({ kind: ['podman'] })?.idleMinutes, 10);
   assert.deepEqual(
-    sandbox({ kind: 'podman', idleMinutes: 8, limits: { pids: 64 } })?.limits,
+    sandbox({ kind: ['podman'], idleMinutes: 8, limits: { pids: 64 } })?.limits,
     {
       pids: 64,
       memoryMiB: 1024,
     },
   );
   for (const exec of [
-    { kind: 'docker' },
+    { kind: 'podman' },
+    { kind: [] },
+    { kind: ['docker'] },
+    { kind: ['podman', 'podman'] },
     { idleMinutes: 0 },
     { limits: { pids: 0 } },
     { limits: { memoryMiB: 0 } },
@@ -296,7 +302,7 @@ test('defaults and validates conversation summary settings', () => {
     );
 });
 
-test('Codex async compaction is a boolean opt-in', () => {
+test('Codex async compaction is a boolean that defaults to on', () => {
   const options = (value: object) =>
     parseConfig(
       JSON.stringify({
@@ -305,8 +311,8 @@ test('Codex async compaction is a boolean opt-in', () => {
         ],
       }),
     ).agents[0]?.options;
-  assert.equal(options({})?.asyncCompaction, false);
-  assert.equal(options({ asyncCompaction: true })?.asyncCompaction, true);
+  assert.equal(options({})?.asyncCompaction, true);
+  assert.equal(options({ asyncCompaction: false })?.asyncCompaction, false);
   assert.throws(() => options({ asyncCompaction: 'true' }), /asyncCompaction/);
 });
 

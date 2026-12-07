@@ -20,6 +20,7 @@ import {
   EnvironmentChecks,
   Gateway,
   GuidedSetup,
+  migrateExecKindList,
   migrateWorkspaceLayout,
   platformGuidesDirectory,
   PluginRegistry,
@@ -283,14 +284,14 @@ export async function main(
           workspace,
           registry,
           exec
-            ? { kind }
+            ? { kind: [kind] }
             : guided && linux && registry.execution('local-sandbox')
               ? {}
               : undefined,
         );
       else if (exec)
         await updateSettings(workspace, registry, (current) => {
-          current.exec = { ...current.exec, kind };
+          current.exec = { ...current.exec, kind: [kind] };
           const options = current.plugins?.[exec.name];
           if (options?.enabled === false) options.enabled = true;
         });
@@ -513,7 +514,7 @@ function cliWebhookSetup(
 async function initialize(
   workspace: string,
   registry: PluginRegistry,
-  exec?: Config['exec'],
+  exec?: Partial<NonNullable<Config['exec']>>,
 ) {
   for (const dir of ['data', 'rules', platformGuidesDirectory, 'chats']) {
     await mkdir(join(workspace, dir), { recursive: true });
@@ -615,6 +616,9 @@ async function start(
     try {
       // Before the configuration is validated.
       await migrateWorkspaceLayout(workspace, {
+        openStore: (path) => new SqliteStore(path),
+      });
+      await migrateExecKindList(workspace, {
         openStore: (path) => new SqliteStore(path),
       });
       await startGateway(

@@ -4459,7 +4459,7 @@ async function sandboxFixture(
     true,
     {
       approvals: review?.config && { review: review.config },
-      exec: mode && { network: { mode } },
+      exec: mode && { kind: ['local-sandbox'], network: { mode } },
       locale,
       reviewerModel: () => 'test-reviewer',
       plugins: [
@@ -4944,7 +4944,9 @@ test('sandbox network overrides take precedence and owners or sandbox operators 
     await say('/sandbox network'),
     '網路模式：allowlist（內建預設）',
   );
-  await f.configure(true, { exec: { network: { mode: 'open' } } });
+  await f.configure(true, {
+    exec: { kind: ['local-sandbox'], network: { mode: 'open' } },
+  });
   await until(t, () => f.logs.some(({ event }) => event === 'config.reloaded'));
   assert.equal(await say('/sandbox network'), '網路模式：open（工作區預設）');
   assert.equal(
@@ -5019,7 +5021,9 @@ for (const setting of ['chat', 'global'] as const) {
           inbound('change-mode', '/sandbox network strict'),
         );
       } else {
-        await f.configure(true, { exec: { network: { mode: 'strict' } } });
+        await f.configure(true, {
+          exec: { kind: ['local-sandbox'], network: { mode: 'strict' } },
+        });
         await until(t, () =>
           f.logs.some(({ event }) => event === 'config.reloaded'),
         );
@@ -14591,10 +14595,13 @@ test('send.audio validates sources, encodes voice and music, and records deliver
       await writeFile(join(request.workdir, 'local.wav'), wav);
       await assert.rejects(
         audio.run({ items: [{ path: 'fake.wav' }, { path: 'missing.wav' }] }),
-        {
-          message:
-            'fake.wav: Could not decode and encode this audio with ffmpeg\n' +
-            'missing.wav: File is outside the accessible chat workspace or is unavailable',
+        // Each item's error carries its cause, such as ffmpeg's error, but no stack.
+        (error: Error) => {
+          assert.match(
+            error.message,
+            /^fake\.wav: Could not decode and encode this audio with ffmpeg — caused by: ffmpeg could not decode or encode this media\nmissing\.wav: File is outside the accessible chat workspace or is unavailable$/,
+          );
+          return true;
         },
       );
       const sentAudio = (await audio.run({

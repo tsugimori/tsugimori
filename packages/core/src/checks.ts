@@ -32,6 +32,8 @@ import { systemMessages } from './system-messages.ts';
 import { Webhooks } from './webhooks.ts';
 
 export interface CheckReport extends CheckItem {
+  /** The exec backend kind that the `exec-backend` check selected. */
+  backend?: string;
   /**
    * Full redacted error behind a failure. Only owner-only surfaces show it;
    * chat text shows its first line.
@@ -257,25 +259,8 @@ export class EnvironmentChecks {
     startup = false,
   ) {
     const { config } = snapshot;
-    const exec = config.exec?.kind ?? 'local-sandbox';
-    const sandbox = registry.forFeature('exec', exec);
     const checks: Promise<CheckReport[]>[] = [];
-    if (sandbox && config.exec && pluginEnabled(config, sandbox.name))
-      checks.push(
-        this.plugin(
-          sandbox,
-          {
-            ...this.context({ id: exec, kind: exec }),
-            buildSandboxBase: (backend) =>
-              this.#sandboxPackages.buildBase(
-                backend,
-                AbortSignal.timeout(15 * 60_000),
-              ),
-          },
-          `exec/${exec}`,
-          'exec',
-        ),
-      );
+    if (config.exec) checks.push(this.#execBackend(config, registry));
     for (const plugin of registry.enabled(config)) {
       const options = config.plugins?.[plugin.name];
       if (
@@ -298,6 +283,133 @@ export class EnvironmentChecks {
       );
     }
     return Promise.all(checks).then((items) => items.flat());
+  }
+
+  /**
+   * Checks every backend in `exec.kind` and selects the first one whose
+   * checks pass. The `exec-backend` report names the selection in `backend`.
+   * Reports of backends listed before it become warnings so they do not
+   * disable execution, and reports of later backends are dropped. Without a
+   * usable backend every report keeps its failure and `exec-backend` fails
+   * with each backend's error.
+   */
+  async #execBackend(
+    config: Config,
+    registry: PluginRegistry,
+  ): Promise<CheckReport[]> {
+    const kinds = config.exec?.kind ?? [];
+    const results = await Promise.all(
+      kinds.map(async (kind) => {
+        const target = `exec/${kind}`;
+        const sandbox = registry.forFeature('exec', kind);
+        const reports =
+          sandbox && pluginEnabled(config, sandbox.name)
+            ? await this.plugin(
+                sandbox,
+                {
+                  ...this.context({ id: kind, kind }),
+                  buildSandboxBase: (backend) =>
+                    this.#sandboxPackages.buildBase(
+                      backend,
+                      AbortSignal.timeout(15 * 60_000),
+                    ),
+                },
+                target,
+                'exec',
+              )
+            : [
+                {
+                  target,
+                  id: 'exec-plugin',
+                  status: 'fail' as const,
+                  title: 'Sandbox plugin',
+                  detail: sandbox
+                    ? `The ${sandbox.name} plugin is turned off.`
+                    : `No installed plugin provides the ${kind} backend.`,
+                  localized: {
+                    'zh-TW': {
+                      title: '沙箱插件',
+                      detail: sandbox
+                        ? `${sandbox.name} 插件已關閉。`
+                        : `沒有已安裝的插件提供 ${kind} 後端。`,
+                    },
+                  },
+                  capabilities: ['exec'],
+                },
+              ];
+        const failures = reports.filter(({ status }) => status === 'fail');
+        return {
+          kind,
+          reports,
+          error: failures.length
+            ? failures
+                .map(({ cause, detail }) =>
+                  cause ? `${detail}\n${cause}` : detail,
+                )
+                .join('\n')
+            : undefined,
+        };
+      }),
+    );
+    const selected = results.findIndex(({ error }) => error === undefined);
+    const title = 'Sandbox backend';
+    const zhTitle = '沙箱後端';
+    if (selected === -1) {
+      const errors = results.map(({ error, kind }) => `${kind}: ${error}`);
+      return [
+        ...results.flatMap(({ reports }) => reports),
+        {
+          target: 'exec',
+          id: 'exec-backend',
+          status: 'fail',
+          title,
+          detail: `No sandbox backend is usable. ${errors.join(' ')}`,
+          cause: errors.join('\n'),
+          fix: { hint: 'Fix one of the backends above, or change exec.kind.' },
+          localized: {
+            'zh-TW': {
+              title: zhTitle,
+              detail: `沒有可用的沙箱後端。${errors.join(' ')}`,
+              hint: '請修正上列其中一個後端，或修改 exec.kind。',
+            },
+          },
+          capabilities: ['exec'],
+        },
+      ];
+    }
+    const { kind, reports } = results[selected]!;
+    const skipped = results.slice(0, selected);
+    const errors = skipped.map(({ error, kind }) => `${kind}: ${error}`);
+    return [
+      ...skipped.flatMap(({ reports }) =>
+        // A skipped backend's failures must not turn execution off.
+        reports.map((item) =>
+          item.status === 'fail'
+            ? { ...item, status: 'warn' as const, capabilities: undefined }
+            : item,
+        ),
+      ),
+      ...reports,
+      {
+        target: 'exec',
+        id: 'exec-backend',
+        status: skipped.length ? 'warn' : 'ok',
+        title,
+        detail: skipped.length
+          ? `Using ${kind}. Skipped unusable backends: ${errors.join(' ')}`
+          : `Using ${kind}.`,
+        ...(skipped.length && { cause: errors.join('\n') }),
+        localized: {
+          'zh-TW': {
+            title: zhTitle,
+            detail: skipped.length
+              ? `使用 ${kind}。已略過無法使用的後端：${errors.join(' ')}`
+              : `使用 ${kind}。`,
+          },
+        },
+        backend: kind,
+      },
+    ];
   }
 
   async all(snapshot: WorkspaceConfig, registry: PluginRegistry) {

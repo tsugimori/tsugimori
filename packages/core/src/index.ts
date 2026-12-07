@@ -651,10 +651,14 @@ export class Gateway {
       store,
       summary: summary ?? { get: (chat) => this.#summaries.get(chat) },
     }));
-    const backend = () =>
-      this.#runtime.config.exec && !this.#runtime.disabled('exec')
-        ? registry.execution(this.#runtime.config.exec.kind ?? 'local-sandbox')
+    const backend = () => {
+      const kind = this.#runtime.execBackend;
+      return this.#runtime.config.exec &&
+        kind &&
+        !this.#runtime.disabled('exec')
+        ? registry.execution(kind)
         : undefined;
+    };
     const scope = (workdir: string) => ({
       ...sandboxSpec(
         workspace,
@@ -670,9 +674,9 @@ export class Gateway {
             }) ?? [],
         ),
       ),
-      ...(this.#runtime.config.exec?.kind === 'podman' && {
-        idleMinutes: this.#runtime.config.exec.idleMinutes,
-        limits: this.#runtime.config.exec.limits,
+      ...(this.#runtime.execBackend === 'podman' && {
+        idleMinutes: this.#runtime.config.exec?.idleMinutes,
+        limits: this.#runtime.config.exec?.limits,
         locale: this.#runtime.config.locale,
       }),
     });
@@ -5872,6 +5876,8 @@ export class Gateway {
 
 export { GuidedSetup, SetupCancelled } from './setup.ts';
 export {
+  execKindListMigration,
+  migrateExecKindList,
   migrateWorkspaceLayout,
   requireCurrentWorkspaceLayout,
   workspaceLayoutMigration,

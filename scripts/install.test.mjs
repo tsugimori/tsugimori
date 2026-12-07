@@ -484,7 +484,7 @@ test('installer uses a bare clone and two worktrees, installs the service, and r
     /PATH (node|corepack) used|telegram getMe/,
   );
   assert.match(result.stdout, /sudo loginctl enable-linger fixture/);
-  assert.equal((await f.config()).exec.kind, 'podman');
+  assert.deepEqual((await f.config()).exec.kind, ['podman']);
   assert.match(result.stdout, new RegExp('Slot: a\\n  SHA: ' + f.sha));
   const unit = await readFile(f.unit, 'utf8');
   assert.ok(
@@ -517,7 +517,7 @@ test('installer uses a bare clone and two worktrees, installs the service, and r
       { id: 'telegram-my-bot', kind: 'telegram', tokenEnv: 'TEST_TOKEN' },
     ],
     agents: [{ id: 'my-agent', kind: 'codex', web: { fetch: false } }],
-    exec: { kind: 'local-sandbox', network: { mode: 'strict' } },
+    exec: { kind: ['local-sandbox'], network: { mode: 'strict' } },
   };
   const configPath = join(f.root, 'ws/tsugimori.json');
   await writeFile(configPath, JSON.stringify(configured));
@@ -542,7 +542,7 @@ test('installer uses a bare clone and two worktrees, installs the service, and r
   const switched = f.run(['--sandbox', 'podman', '--no-service']);
   assert.equal(switched.status, 0, switched.stderr);
   const { exec } = await f.config();
-  assert.equal(exec.kind, 'podman');
+  assert.deepEqual(exec.kind, ['podman']);
   assert.equal(exec.network.mode, 'strict');
 });
 
@@ -625,7 +625,7 @@ test('unattended installer batches missing Git, bubblewrap, and the selected Chr
     await readFile(join(f.root, 'ws/tsugimori.json'), 'utf8'),
   );
   assert.deepEqual(config.plugins['browser-chromium'], {});
-  assert.equal(config.exec.kind, 'local-sandbox');
+  assert.deepEqual(config.exec.kind, ['local-sandbox']);
   const again = f.run(['--browser', '--no-onboard']);
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /System packages installed: none/);
@@ -652,7 +652,7 @@ test('installer batches Podman and Chromium packages with dnf on an RPM system',
     'dnf install -y git podman shadow-utils passt nss ()',
   ]);
   assert.doesNotMatch(await f.calls(), /^usermod /m);
-  assert.equal((await f.config()).exec.kind, 'podman');
+  assert.deepEqual((await f.config()).exec.kind, ['podman']);
 });
 
 test('installer validates flags and prints the dry-run plan without changing anything', async (t) => {
@@ -745,7 +745,7 @@ test('Podman is the unattended Linux default and batches packages and missing su
     calls.match(/^sudo /gm)?.length ?? 0,
     process.getuid() === 0 ? 0 : 1,
   );
-  assert.equal((await f.config()).exec.kind, 'podman');
+  assert.deepEqual((await f.config()).exec.kind, ['podman']);
 
   const again = f.run(args);
   assert.equal(again.status, 0, again.stderr);
@@ -846,7 +846,7 @@ test(
     assert.equal(config.platforms[0].kind, 'telegram');
     assert.equal(config.platforms[0].id, 'telegram-test');
     assert.equal(config.owner['telegram-test'], '123456789');
-    assert.equal(config.exec.kind, 'local-sandbox');
+    assert.deepEqual(config.exec.kind, ['local-sandbox']);
     assert.equal(config.plugins, undefined);
   },
 );

@@ -669,7 +669,7 @@ export class CodexAgent implements AgentConnector {
     signal.throwIfAborted();
     const compaction = codexCompactionConfig(
       support,
-      this.#options.asyncCompaction === true,
+      this.#options.asyncCompaction !== false,
       this.#options.compactAt ?? defaultCompactAt,
       window,
     );
@@ -1251,7 +1251,7 @@ export default definePlugin({
           ...codexLocation(config, workspace),
           logError,
           workspace,
-          asyncCompaction: config.options?.asyncCompaction === true,
+          asyncCompaction: config.options?.asyncCompaction !== false,
           compactAt: config.compactAt,
           images: imageLimits(defaultImageLimits, config.options),
         }),

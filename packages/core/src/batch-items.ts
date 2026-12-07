@@ -3,7 +3,7 @@ import type { Tracer } from '@tsugimori/trace';
 
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 
-import { describeError } from './errors.ts';
+import { describeError, describeErrorForModel } from './errors.ts';
 
 /** Shared limit for tools that take several items in one call. */
 export const maxBatchItems = 20;
@@ -107,18 +107,22 @@ export function itemResults<T extends object>(
   results: readonly (ItemFailure | T)[],
   label: (index: number) => string,
   report: (index: number, cause: unknown) => void,
+  redact: (text: string) => string,
 ): ({ error: string } | T)[] {
   for (const [index, result] of results.entries())
     if (failed(result)) report(index, result.cause);
+  // A ToolFailure's per-item error carries its cause chain for the model.
+  const error = ({ cause, error }: ItemFailure) =>
+    cause instanceof ToolFailure ? describeErrorForModel(cause, redact) : error;
   if (results.every(failed)) {
     if (results.length === 1) throw results[0]!.cause;
     throw new ToolFailure(
       results
-        .map((result, index) => `${label(index)}: ${result.error}`)
+        .map((result, index) => `${label(index)}: ${error(result)}`)
         .join('\n'),
     );
   }
   return results.map((result) =>
-    failed(result) ? { error: result.error } : result,
+    failed(result) ? { error: error(result) } : result,
   );
 }

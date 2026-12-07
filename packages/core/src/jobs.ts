@@ -16,7 +16,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import type { Logger } from './hooks.ts';
 
-import { describeError } from './errors.ts';
+import { describeError, describeErrorForModel } from './errors.ts';
 import { systemMessages } from './system-messages.ts';
 import { ticketMember, ticketOfWorkChat } from './work-adapter.ts';
 
@@ -250,7 +250,10 @@ export class Jobs {
             });
           result = {
             status: 'failed',
-            output: error instanceof Error ? error.message : String(error),
+            output:
+              error instanceof Error
+                ? describeErrorForModel(error, this.#deps.redact)
+                : String(error),
           };
         }
         await this.#finish(job.id, result);

@@ -11,14 +11,14 @@ The backend needs no credentials. It does not install packages; for apt and pip 
 
 ## Setup
 
-The Linux installer selects Podman by default. To choose bubblewrap, pass `--sandbox bubblewrap`, set `TSUGIMORI_SANDBOX=bubblewrap` for a new install, or answer `bubblewrap` at the installer prompt. The installer adds `bubblewrap` to the system package batch if needed and writes `exec.kind` as `local-sandbox`.
+The Linux installer selects Podman by default. To choose bubblewrap, pass `--sandbox bubblewrap`, set `TSUGIMORI_SANDBOX=bubblewrap` for a new install, or answer `bubblewrap` at the installer prompt. The installer adds `bubblewrap` to the system package batch if needed and writes `exec.kind` as `["local-sandbox"]`.
 
-For a manually configured workspace, add an `exec` section. An `exec` section without a `kind` also uses bubblewrap.
+For a manually configured workspace, add an `exec` section. An `exec` section without a `kind` tries Podman first and uses bubblewrap when Podman's checks fail; see [Sandbox backend](../../docs/configuration.md#sandbox-backend).
 
 ```json
 {
   "exec": {
-    "kind": "local-sandbox",
+    "kind": ["local-sandbox"],
     "denyRead": ["~/private", "private-data"],
     "network": { "mode": "allowlist" }
   }
@@ -29,11 +29,11 @@ For a manually configured workspace, add an `exec` section. An `exec` section wi
 
 ## Configuration
 
-| Key                 | Default         | Description                                                                                                                                   |
-| ------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `exec.kind`         | `local-sandbox` | Sandbox backend. `podman` selects the [Podman backend](../exec-podman/README.md).                                                             |
-| `exec.denyRead`     | `[]`            | Up to 64 distinct extra paths hidden from the sandbox. Relative paths resolve from the workspace; `~/` resolves from the service user's home. |
-| `exec.network.mode` | `allowlist`     | Workspace default network mode: `strict`, `allowlist`, `auto-approve`, or `open`. See [Network modes](#network-modes).                        |
+| Key                 | Default                       | Description                                                                                                                                   |
+| ------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exec.kind`         | `["podman", "local-sandbox"]` | Sandbox backends in order of preference. The first one whose checks pass runs. `podman` is the [Podman backend](../exec-podman/README.md).    |
+| `exec.denyRead`     | `[]`                          | Up to 64 distinct extra paths hidden from the sandbox. Relative paths resolve from the workspace; `~/` resolves from the service user's home. |
+| `exec.network.mode` | `allowlist`                   | Workspace default network mode: `strict`, `allowlist`, `auto-approve`, or `open`. See [Network modes](#network-modes).                        |
 
 Built-in read restrictions cover workspace credentials, agent login directories, `~/.ssh`, `~/.aws`, `~/.cloudflared`, `~/.codex`, `~/.claude`, the workspace `.env`, the permission, egress, and package manifest files, backups, plugin and ingress homes, and private host and chat paths.
 

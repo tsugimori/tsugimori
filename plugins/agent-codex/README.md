@@ -56,7 +56,7 @@ Add an entry under `agents` in `tsugimori.json`:
   "options": {
     "command": "codex",
     "codexHome": "agents/codex/home",
-    "asyncCompaction": false
+    "asyncCompaction": true
   }
 }
 ```
@@ -76,7 +76,7 @@ Replace the example `version` with an installed release, or omit it.
 | `web`                         | Workspace `agentWeb`    | Per-agent override of `search` and `fetch`. See [Web capabilities](#web-capabilities).                                                                                                                                                                                                                              |
 | `options.command`             | `codex`                 | Executable to run when no `version` is pinned. Paths that contain a slash or backslash resolve from the workspace.                                                                                                                                                                                                  |
 | `options.codexHome`           | `agents/<id>/home`      | Login and configuration directory, passed as `CODEX_HOME`. Use a path in the workspace outside `chats/`, or an absolute path to a private directory outside the workspace owned by the service user.                                                                                                                |
-| `options.asyncCompaction`     | `false`                 | Use Codex async compaction when the CLI supports it.                                                                                                                                                                                                                                                                |
+| `options.asyncCompaction`     | `true`                  | Use Codex async compaction when the CLI supports it. Set to `false` to use post-turn compaction instead.                                                                                                                                                                                                            |
 | `options.imageMaxEdge`        | `2048`                  | Longest edge in pixels for inbound images sent to the model.                                                                                                                                                                                                                                                        |
 | `options.imageMaxBytes`       | `10000000`              | Maximum bytes per image sent to the model.                                                                                                                                                                                                                                                                          |
 | `options.imageMaxPixels`      | `2560000` (2,500 × 32²) | Pixel budget per image.                                                                                                                                                                                                                                                                                             |
@@ -109,7 +109,7 @@ See [Web tools](../../docs/web-tools.md).
 
 ## Compaction
 
-The gateway configures Codex's post-turn compaction on CLIs that support it. Set `options.asyncCompaction` to `true` to use async compaction when the CLI supports it. Both modes derive a percentage threshold from `compactAt` and the model's context window. With an unknown context window or unsupported timing, native auto-compaction is the fallback.
+The gateway configures Codex's async compaction on CLIs that support it, and post-turn compaction on CLIs that support only that. Set `options.asyncCompaction` to `false` to use post-turn compaction even when async compaction is available. Both modes derive a percentage threshold from `compactAt` and the model's context window. With an unknown context window or unsupported timing, native auto-compaction is the fallback.
 
 The native safety net uses `model_auto_compact_token_limit`. Its value is the larger of `compactAt × 1.6` (rounded up) and `compactAt + 150,000`, capped at the known model context window and subject to Codex's own limits.
 

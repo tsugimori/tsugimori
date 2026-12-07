@@ -21,6 +21,7 @@ import {
   finalAgentText,
   renderContextLine,
   renderStableInstructions,
+  ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { Ajv } from 'ajv';
@@ -31,7 +32,11 @@ import type { HookRunner, Logger } from './hooks.ts';
 import type { TaskRecorder } from './task-recorder.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
 
-import { describeError, describeStickerError } from './errors.ts';
+import {
+  describeError,
+  describeErrorForModel,
+  describeStickerError,
+} from './errors.ts';
 
 interface AgentRunDependencies {
   approvalPending?: AbortSignal;
@@ -758,7 +763,19 @@ export function protectTools(
           status = isPendingApproval(result) ? 'pending-approval' : 'ok';
         } catch (error) {
           result = error;
-          throw error;
+          // Agents return a ToolFailure's message to the model, so every
+          // failure carries its message and cause chain. Records keep the
+          // original error with its stack. Aborts pass through unchanged.
+          throw (error instanceof ToolFailure && error.cause === undefined) ||
+            (error instanceof Error && error.name === 'AbortError')
+            ? error
+            : new ToolFailure(
+                describeErrorForModel(
+                  error instanceof Error ? error : new Error(String(error)),
+                  toolDetails?.redactor(),
+                ),
+                { cause: error },
+              );
         } finally {
           timed?.();
           detail?.finish(status, result);

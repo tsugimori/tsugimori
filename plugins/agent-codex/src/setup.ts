@@ -224,7 +224,7 @@ export async function codexChecks(ctx: CheckContext): Promise<CheckItem[]> {
   });
   const mode = compactionMode(
     support,
-    ctx.entry.options?.asyncCompaction === true,
+    ctx.entry.options?.asyncCompaction !== false,
   );
   const compaction = compactionMessages[mode];
   return [

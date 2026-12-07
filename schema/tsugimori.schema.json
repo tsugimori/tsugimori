@@ -268,7 +268,7 @@
                   "properties": {
                     "asyncCompaction": {
                       "type": "boolean",
-                      "default": false
+                      "default": true
                     },
                     "command": {
                       "type": "string",
@@ -411,9 +411,14 @@
       "additionalProperties": false,
       "properties": {
         "kind": {
-          "description": "Owner-managed sandbox backend",
-          "enum": ["local-sandbox", "podman"],
-          "default": "local-sandbox"
+          "description": "Owner-managed sandbox backends in order of preference. The gateway uses the first one whose checks pass.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": ["local-sandbox", "podman"]
+          },
+          "uniqueItems": true,
+          "default": ["podman", "local-sandbox"]
         },
         "idleMinutes": {
           "description": "Owner-managed idle timeout for warm Podman containers",

@@ -1329,13 +1329,14 @@ test('runtime isolates agent and execution failures and keeps owner-visible chat
     ],
     defaultAgent: 'bad',
     locale: 'zh-TW',
-    exec: {},
+    exec: { kind: ['local-sandbox'] },
     context: { summary: { enabled: false } },
   });
   assert.deepEqual(platform.sent[0]?.text.split('\n'), [
     '環境檢查有問題：',
     'core · Git：請執行 tsugimori setup 查看安裝指令。',
     'exec/local-sandbox · Bubblewrap：請安裝 bwrap。',
+    'exec · 沙箱後端：請修正上列其中一個後端，或修改 exec.kind。原因：local-sandbox: Missing bwrap.',
     'agent/bad · 代理程式登入：請先登入。',
   ]);
   assert.equal(platform.sent[0]?.chatId, ownerId);
@@ -1346,7 +1347,7 @@ test('runtime isolates agent and execution failures and keeps owner-visible chat
     /^chat-main、good · Test Connector 運作中\nbad · Test SDK 無法使用 · 請先登入。$/m,
   );
   assert.match(status, /^Agent：bad · Test SDK$/m);
-  assert.match(status, /^沙箱已停用 · 環境檢查 3 項未通過$/m);
+  assert.match(status, /^沙箱已停用 · 環境檢查 4 項未通過$/m);
   assert.match(status, /^🔴 tsugimori/u);
   await platform.receive('unavailable', 'Hello');
   await f.gateway.idle();

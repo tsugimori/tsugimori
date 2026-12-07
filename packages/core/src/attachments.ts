@@ -203,6 +203,7 @@ export function attachmentTool(
             taskId,
             tool: 'attachment.get',
           }),
+          redact,
         ).map((result, index) =>
           'error' in result ? { ...items[index]!, ...result } : result,
         ),

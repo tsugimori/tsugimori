@@ -80,7 +80,8 @@ export interface Config {
   exec?: {
     denyRead?: string[];
     idleMinutes?: number;
-    kind?: 'local-sandbox' | 'podman';
+    /** Backends in order of preference; the first one whose checks pass runs. */
+    kind: ('local-sandbox' | 'podman')[];
     limits?: { memoryMiB?: number; pids?: number };
     network?: { mode?: SandboxNetworkMode };
   };

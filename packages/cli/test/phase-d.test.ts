@@ -1480,13 +1480,13 @@ test('doctor distinguishes bubblewrap namespaces from Cloudflare ingress checks'
   assert.ok(!output.includes('fake-api-token'));
 });
 
-test('doctor checks only the configured sandbox backend', async (t) => {
+test('doctor checks only the configured sandbox backends', async (t) => {
   const logs = t.mock.method(console, 'log', () => {});
   for (const [kind, executable, unused] of [
     ['podman', 'podman', 'bwrap'],
     ['local-sandbox', 'bwrap', 'podman'],
   ] as const) {
-    const workspace = await fixture(t, { exec: { kind } });
+    const workspace = await fixture(t, { exec: { kind: [kind] } });
     const probes: string[] = [];
     const status = await main(['doctor', workspace, '--json'], undefined, {
       platform: 'linux',
@@ -1506,4 +1506,53 @@ test('doctor checks only the configured sandbox backend', async (t) => {
     assert.ok(probes.includes(executable));
     assert.ok(!probes.includes(unused));
   }
+});
+
+test('doctor selects the first usable sandbox backend in order', async (t) => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const doctor = async (usable: string[]) => {
+    const workspace = await fixture(t, { exec: {} });
+    await main(['doctor', workspace, '--json'], undefined, {
+      platform: 'linux',
+      async runCommand([bin]) {
+        return bin === 'git' || usable.includes(bin) ? ok : missing;
+      },
+    });
+    return JSON.parse(String(logs.mock.calls.at(-1)?.arguments[0])) as {
+      backend?: string;
+      cause?: string;
+      detail: string;
+      id: string;
+      status: string;
+      target: string;
+    }[];
+  };
+
+  // Podman comes first by default; when it is missing, bubblewrap runs.
+  const fallback = await doctor(['bwrap']);
+  const selection = fallback.find(({ id }) => id === 'exec-backend');
+  assert.equal(selection?.status, 'warn');
+  assert.equal(selection?.backend, 'local-sandbox');
+  assert.match(selection?.cause ?? '', /^podman: Podman is unavailable/);
+  assert.ok(
+    fallback
+      .filter(({ target }) => target === 'exec/podman')
+      .every(({ status }) => status === 'warn'),
+  );
+  assert.ok(!fallback.some(({ status }) => status === 'fail'));
+
+  const none = await doctor([]);
+  const failure = none.find(({ id }) => id === 'exec-backend');
+  assert.equal(failure?.status, 'fail');
+  assert.equal(failure?.backend, undefined);
+  assert.match(failure?.detail ?? '', /podman: Podman is unavailable/);
+  assert.match(
+    failure?.detail ?? '',
+    /local-sandbox: Bubblewrap is unavailable/,
+  );
+  assert.ok(
+    none.some(
+      ({ status, target }) => target === 'exec/podman' && status === 'fail',
+    ),
+  );
 });

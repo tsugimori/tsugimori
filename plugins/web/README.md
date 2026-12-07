@@ -100,7 +100,7 @@ Task detail also includes `task.agentRuns` with per-run totals. Each run's `prom
 
 ## Tool details
 
-The gateway stores each framework or supported agent tool call's name, ID when supplied, timing, status, arguments, and result or error in the workspace database. An error is kept in full: name, message, code, stack, and cause chain, with secrets redacted. The console shows these details. They stay out of agent context and summaries.
+The gateway stores each framework or supported agent tool call's name, ID when supplied, timing, status, arguments, and result or error in the workspace database. An error is kept in full: name, message, code, stack, and cause chain, with secrets redacted. The console shows these details. The stack stays out of agent context and summaries; the agent sees a `ToolFailure`'s message and the message and code of each cause.
 
 Each field keeps up to `toolDetails.maxChars` characters. Longer fields keep the beginning and end with an omitted-length marker. Before writing tool details, the gateway replaces known workspace secret values, process environment values referenced by configuration, common token patterns, and fields named like tokens, passwords, secrets, API keys, or authorization with `[redacted]`. Setup secret prompts are outside this recording path.
 

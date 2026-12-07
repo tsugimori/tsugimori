@@ -24,6 +24,8 @@ import type { Logger } from '../src/index.ts';
 
 import { checks as teamsChecks } from '../../../plugins/platform-teams-personal/src/setup.ts';
 import {
+  execKindListMigration,
+  migrateExecKindList,
   migrateWorkspaceLayout,
   requireCurrentWorkspaceLayout,
   SetupError,
@@ -1121,4 +1123,53 @@ test('the live database stays in place when its path reaches data/ another way',
   }
   await lstat(open);
   await missing(join(workspace, 'data', 'backups', 'other.db'));
+});
+
+test('a single exec.kind becomes a one-item list once, keeping exactly that backend', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-exec-kind-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const config = join(workspace, 'tsugimori.json');
+  await writeFile(
+    config,
+    JSON.stringify({ exec: { kind: 'podman', network: { mode: 'strict' } } }),
+  );
+  await assert.rejects(
+    requireCurrentWorkspaceLayout(workspace),
+    (error) =>
+      error instanceof SetupError && /tsugimori start/.test(error.message),
+  );
+  const logs: Parameters<Logger>[0][] = [];
+  const run = () =>
+    migrateExecKindList(workspace, {
+      log: (entry) => logs.push(entry),
+      openStore: (path) => new SqliteStore(path),
+    });
+  await run();
+  const migrated = JSON.parse(await readFile(config, 'utf8'));
+  assert.deepEqual(migrated.exec, {
+    kind: ['podman'],
+    network: { mode: 'strict' },
+  });
+  assert.deepEqual(parseConfig(JSON.stringify(migrated)).exec?.kind, [
+    'podman',
+  ]);
+  assert.deepEqual(
+    logs.map(({ event, kind }) => ({ event, kind })),
+    [{ event: 'workspace.exec_kind_migrated', kind: 'podman' }],
+  );
+  await requireCurrentWorkspaceLayout(workspace);
+  const store = new SqliteStore(join(workspace, 'data', 'tsugimori.db'));
+  try {
+    assert.ok(store.dataMigrationApplied(execKindListMigration));
+  } finally {
+    store.close();
+  }
+
+  // Recorded: a later run leaves the file alone.
+  await writeFile(config, JSON.stringify({ exec: { kind: 'local-sandbox' } }));
+  await run();
+  assert.equal(
+    JSON.parse(await readFile(config, 'utf8')).exec.kind,
+    'local-sandbox',
+  );
 });

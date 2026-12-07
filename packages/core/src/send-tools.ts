@@ -232,15 +232,17 @@ export function sendTools(
       next.catch(() => {});
     }
     if (queued.length) onQueued({ media: queued });
+    const redact = deps.toolDetails.redactor();
     return {
       items: itemResults(
         results,
         (index) => sourceLabel(items[index]!),
-        itemFailureTrace(deps.trace, deps.toolDetails.redactor(), {
+        itemFailureTrace(deps.trace, redact, {
           ...task.chat,
           taskId: task.taskId,
           tool,
         }),
+        redact,
       ),
     };
   };

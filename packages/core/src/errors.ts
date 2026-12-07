@@ -9,16 +9,67 @@ const tokenPattern = /\bbot\d+:[\w-]+/g;
  * stack, with secrets, Telegram bot tokens and pairing codes removed.
  */
 export function describeError(error: unknown, redact = (text: string) => text) {
-  return errorDetail(error, (text) =>
-    redactPairingCodes(
-      redact(
-        text
-          .replace(
-            /https?:\/\/api\.telegram\.org\/[^\s<>"']*/gi,
-            '<redacted URL>',
-          )
-          .replace(tokenPattern, 'bot<redacted>'),
-      ),
+  return errorDetail(error, (text) => redactErrorText(text, redact));
+}
+
+/**
+ * The error text that a failed tool call or job returns to the model: the
+ * message followed by each cause's message and code, such as
+ * `Web page download failed — caused by: getaddrinfo ENOTFOUND example.invalid (ENOTFOUND)`.
+ * Secrets are removed as in `describeError`. The stack stays in logs, tool
+ * records and traces.
+ */
+export function describeErrorForModel(
+  error: Error,
+  redact = (text: string) => text,
+) {
+  const seen = new Set<unknown>([error]);
+  const describe = (value: unknown, depth: number): string => {
+    if (seen.has(value)) return '[circular]';
+    if (depth > maxCauseDepth) return '[more causes omitted]';
+    if (typeof value === 'object' && value !== null) seen.add(value);
+    if (!(value instanceof Error)) return plainText(value);
+    const { code } = value as { code?: unknown };
+    let text =
+      (value.message || value.name) +
+      (typeof code === 'string' || typeof code === 'number'
+        ? ` (${code})`
+        : '');
+    if (value instanceof AggregateError && value.errors.length)
+      text += ` [${value.errors
+        .map((item: unknown, index) => `${index}: ${describe(item, depth + 1)}`)
+        .join('; ')}]`;
+    if (value.cause !== undefined)
+      text += ` — caused by: ${describe(value.cause, depth + 1)}`;
+    return text;
+  };
+  const text =
+    error.cause === undefined
+      ? error.message
+      : `${error.message} — caused by: ${describe(error.cause, 1)}`;
+  return redactErrorText(text, redact);
+}
+
+const maxCauseDepth = 8;
+
+function plainText(value: unknown) {
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
+function redactErrorText(text: string, redact: (text: string) => string) {
+  return redactPairingCodes(
+    redact(
+      text
+        .replace(
+          /https?:\/\/api\.telegram\.org\/[^\s<>"']*/gi,
+          '<redacted URL>',
+        )
+        .replace(tokenPattern, 'bot<redacted>'),
     ),
   );
 }

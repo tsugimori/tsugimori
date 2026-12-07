@@ -1,0 +1,184 @@
+import type { Tracer } from '@tsugimori/trace';
+
+import { ToolFailure } from '@tsugimori/plugin-sdk';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { HookRunner } from '../src/hooks.ts';
+import type { ToolDetails } from '../src/tool-details.ts';
+
+import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
+import { protectTools } from '../src/agent-run.ts';
+import { itemResults, runItem } from '../src/batch-items.ts';
+import { describeErrorForModel } from '../src/errors.ts';
+import { webFetchTool } from '../src/web-fetch.ts';
+
+const signal = new AbortController().signal;
+const task = {
+  chat: { adapterId: 'fake', chatId: 'one' },
+  principal: { adapterId: 'fake', userId: 'user' },
+  taskId: 'task-one',
+  signal,
+};
+
+function lookupFailure(host: string) {
+  return Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), {
+    code: 'ENOTFOUND',
+    errno: -3008,
+    syscall: 'getaddrinfo',
+    hostname: host,
+  });
+}
+
+test('a failed web.fetch returns its cause message and code to the model without the stack', async () => {
+  const host = 'nonexistent-host.invalid';
+  const recorded: unknown[] = [];
+  const toolDetails = {
+    begin: () => ({
+      finish: (_status: string, result: unknown) => recorded.push(result),
+      resume() {},
+      seq: 1,
+    }),
+    associate: (invocation: object) => invocation,
+    redactor: () => (text: string) => text.replaceAll('s3cret', '[redacted]'),
+    traceError: () => ({}),
+    traceResult: () => undefined,
+  } as unknown as ToolDetails;
+  const [tool] = protectTools(
+    {
+      hooks: { emit: async () => {} } as unknown as HookRunner,
+      trace: { begin: () => () => {} } as unknown as Tracer,
+      task,
+      toolDetails,
+      requestApproval: async () => true,
+    },
+    [
+      webFetchTool({
+        connect: connectWebSocket,
+        resolve: async (name) => {
+          throw lookupFailure(name);
+        },
+        request: async () => {
+          throw new Error('unreachable');
+        },
+      }),
+    ],
+  );
+  const error: unknown = await tool!
+    .run({ url: `https://${host}/?key=s3cret` }, undefined, 'call-1')
+    .then(
+      () => assert.fail('web.fetch should fail'),
+      (error: unknown) => error,
+    );
+  // Both agents return a ToolFailure's message to the model as the tool result.
+  assert.ok(error instanceof ToolFailure);
+  assert.equal(
+    error.message,
+    `Web page download failed — caused by: getaddrinfo ENOTFOUND ${host} (ENOTFOUND)`,
+  );
+  assert.doesNotMatch(error.message, /\n|\bat .+:\d+:\d+/);
+  // The tool record keeps the original error with its stack.
+  const [original] = recorded;
+  assert.ok(original instanceof ToolFailure);
+  assert.equal(original.message, 'Web page download failed');
+  assert.match(String((original.cause as Error).stack), /\n\s+at /);
+});
+
+test('an unexpected tool error reaches the model with its message and causes, redacted', async () => {
+  const [tool] = protectTools(
+    {
+      hooks: { emit: async () => {} } as unknown as HookRunner,
+      trace: { begin: () => () => {} } as unknown as Tracer,
+      task,
+      toolDetails: {
+        begin: () => ({ finish() {}, resume() {}, seq: 1 }),
+        associate: (invocation: object) => invocation,
+        redactor: () => (text: string) =>
+          text.replaceAll('s3cret', '[redacted]'),
+        traceError: () => ({}),
+        traceResult: () => undefined,
+      } as unknown as ToolDetails,
+      requestApproval: async () => true,
+    },
+    [
+      {
+        name: 'demo.fail',
+        description: 'Fails',
+        schema: { type: 'object', properties: {} },
+        run: async () => {
+          throw new TypeError('Cannot read s3cret of undefined', {
+            cause: Object.assign(new Error('socket hang up'), {
+              code: 'ECONNRESET',
+            }),
+          });
+        },
+      },
+    ],
+  );
+  const error: unknown = await tool!.run({}, undefined, 'call-2').then(
+    () => assert.fail('demo.fail should fail'),
+    (error: unknown) => error,
+  );
+  assert.ok(error instanceof ToolFailure);
+  assert.equal(
+    error.message,
+    'Cannot read [redacted] of undefined — caused by: socket hang up (ECONNRESET)',
+  );
+});
+
+test('the model text lists every cause and aggregated error, redacted', () => {
+  const failure = new ToolFailure('Upload failed', {
+    cause: new Error('Request to https://api.example/?token=abc failed', {
+      cause: new AggregateError(
+        [
+          Object.assign(new Error('connect ECONNREFUSED 10.0.0.1:443'), {
+            code: 'ECONNREFUSED',
+          }),
+          'plain reason',
+        ],
+        'All attempts failed',
+      ),
+    }),
+  });
+  assert.equal(
+    describeErrorForModel(failure, (text) => text.replace('abc', '[x]')),
+    'Upload failed — caused by: Request to https://api.example/?token=[x] failed — caused by: All attempts failed [0: connect ECONNREFUSED 10.0.0.1:443 (ECONNREFUSED); 1: plain reason]',
+  );
+  assert.equal(describeErrorForModel(new ToolFailure('No cause')), 'No cause');
+  const loop = new Error('loop');
+  loop.cause = loop;
+  assert.equal(
+    describeErrorForModel(new ToolFailure('Outer', { cause: loop })),
+    'Outer — caused by: loop — caused by: [circular]',
+  );
+});
+
+test('a per-item ToolFailure in a batch carries its cause chain', async () => {
+  const results = [
+    await runItem(signal, 'Item failed', async () => ({ ok: true })),
+    await runItem(signal, 'Item failed', async () => {
+      throw new ToolFailure('Attachment download failed', {
+        cause: lookupFailure('files.invalid'),
+      });
+    }),
+    await runItem(signal, 'Item failed', async () => {
+      throw new Error('internal detail');
+    }),
+  ];
+  assert.deepEqual(
+    itemResults(
+      results,
+      (index) => `Item ${index}`,
+      () => {},
+      (text) => text,
+    ),
+    [
+      { ok: true },
+      {
+        error:
+          'Attachment download failed — caused by: getaddrinfo ENOTFOUND files.invalid (ENOTFOUND)',
+      },
+      { error: 'Item failed' },
+    ],
+  );
+});
