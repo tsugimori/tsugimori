@@ -180,7 +180,7 @@ function entry(
       finishedMs: firstReplyMs === null ? null : firstReplyMs + 100,
     },
     replies: firstReplyMs === null ? [] : [{ messageId: 'r', text: 'ok' }],
-    stoppedApprovals: [],
+    unansweredApprovals: [],
     tasks: [
       {
         id: `task-${id}`,
@@ -335,6 +335,12 @@ function fakeAgent(turns: AgentRequest[]): PluginDefinition {
             await tool('guarded_tool')
               .run({ id: 'x' })
               .catch(() => {});
+          // A deferred card: the turn ends and the card stays pending.
+          if (prompt === 'write rule')
+            await tool('rules.write').run({
+              path: 'rules/style.md',
+              text: 'Be brief.\n',
+            });
           yield { type: 'text.final', text: 'Done' };
         },
       }),
@@ -375,6 +381,7 @@ test('a replay runs the real pipeline and reports tickets, context and latency',
   const source = await sourceWorkspace(t);
   const turns: AgentRequest[] = [];
   const progress: string[] = [];
+  const streamed: string[] = [];
   const report = await runReplay({
     source,
     owner: 'owner',
@@ -382,6 +389,11 @@ test('a replay runs the real pipeline and reports tickets, context and latency',
     model: 'second',
     plugins: [fakeAgent(turns)],
     progress: (line) => progress.push(line),
+    // Each entry arrives before its progress line, so before the next message.
+    onEntry: (entry) => {
+      assert.equal(progress.length, streamed.length);
+      streamed.push(JSON.stringify(entry));
+    },
     range: { root: '1' },
     messages: parseReplayInput([
       { id: 10, from: 'owner', date: 'd', replyTo: 1, text: 'open Fix login' },
@@ -395,6 +407,10 @@ test('a replay runs the real pipeline and reports tickets, context and latency',
   assert.equal(report.run.model, 'second');
   assert.equal(report.run.dev, 'current');
   assert.equal(progress.length, 4);
+  assert.deepEqual(
+    streamed.map((line) => JSON.parse(line) as ReplayEntry),
+    report.messages.map((entry) => ({ ...entry, tickets: [] })),
+  );
   assert.deepEqual(
     report.tickets.map(({ id, title }) => [id, title]),
     [[1, 'Fix login']],
@@ -467,9 +483,31 @@ test('a replay stops turns that wait for an approval nobody can give', async (t)
   });
   const [guarded, next] = report.messages;
   assert.deepEqual(
-    guarded!.stoppedApprovals.map(({ action }) => action),
+    guarded!.unansweredApprovals.map(({ action }) => action),
     ['test.use'],
   );
+  assert.equal(next!.replies[0]!.text, 'Done');
+});
+
+test('a replay records a card left pending after its turn and moves on', async (t) => {
+  const source = await sourceWorkspace(t);
+  const report = await runReplay({
+    source,
+    owner: 'owner',
+    dev: 'current',
+    plugins: [fakeAgent([])],
+    messages: parseReplayInput([
+      { id: 1, from: 'alice', date: 'd', replyTo: null, text: 'write rule' },
+      { id: 2, from: 'owner', date: 'd', replyTo: null, text: 'next' },
+    ]),
+  });
+  const [written, next] = report.messages;
+  assert.equal(written!.tasks[0]!.status, 'completed');
+  assert.deepEqual(
+    written!.unansweredApprovals.map(({ action }) => action),
+    ['rules.write'],
+  );
+  assert.deepEqual(next!.unansweredApprovals, []);
   assert.equal(next!.replies[0]!.text, 'Done');
 });
 

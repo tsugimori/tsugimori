@@ -121,14 +121,17 @@ export interface ReplayEntry {
   /** The original reply target and the ID it was replayed as. */
   replyTo: { original: string; replayed: string | null } | null;
   role: 'member' | 'owner';
-  /** Pending approvals the harness stopped, because nobody can answer them. */
-  stoppedApprovals: { action: string; id: string }[];
   tasks: ReplayTask[];
   text: string;
   /** Tickets of the message at the end of the run. */
   tickets: number[];
   /** Tickets of the message right after its own turn. */
   ticketsAfterTurn: number[];
+  /**
+   * Approval cards the message's turns left pending, because nobody answers
+   * them in a replay. Turns still running then were stopped.
+   */
+  unansweredApprovals: { action: string; id: string }[];
 }
 
 export interface Distribution {
@@ -520,6 +523,12 @@ export interface ReplayOptions {
   messages: readonly ReplayMessage[];
   /** Model override for the agent. */
   model?: string;
+  /**
+   * Called with each message entry as soon as its turns finished, before the
+   * next message is fed; `tickets` is still empty then. Lets a caller keep
+   * the completed entries when a long run fails.
+   */
+  onEntry?(entry: ReplayEntry): Promise<void> | void;
   /** Owner username; every other non-bot sender is a member. */
   owner: string;
   /** Installed plugins, such as the CLI's default registry. */
@@ -723,42 +732,45 @@ export async function runReplay(options: ReplayOptions): Promise<ReplayReport> {
         userUsername: message.userId,
         ...message,
       });
-    const stopped = new Set<string>();
+    const seen = new Set<string>();
     /**
      * Waits until every turn finished. Nobody answers approval cards in a
-     * replay, so a pending approval is recorded and its turns are stopped.
+     * replay, so each pending approval is recorded once, and while turns are
+     * still running they are stopped, because one may wait for its card. A
+     * card that stays pending after its turn ended needs no stop.
      */
     const settle = async () => {
-      const handled: { action: string; id: string }[] = [];
+      const unanswered: { action: string; id: string }[] = [];
+      const recordPending = () => {
+        const pending = db
+          .listApprovals(Date.now())
+          .filter(({ id, status }) => status === 'pending' && !seen.has(id));
+        for (const { id, action } of pending) {
+          seen.add(id);
+          unanswered.push({ id, action });
+        }
+        return pending.length > 0;
+      };
       for (;;) {
         const idle = running.idle().then(() => true);
-        for (;;) {
-          const done = await Promise.race([
+        let stopped = false;
+        while (
+          !(await Promise.race([
             idle,
             delay(settleIntervalMs).then(() => false),
-          ]);
-          if (done) break;
-          const pending = db
-            .listApprovals(Date.now())
-            .filter(
-              ({ id, status }) => status === 'pending' && !stopped.has(id),
-            );
-          if (!pending.length) continue;
-          for (const { id, action } of pending) {
-            stopped.add(id);
-            handled.push({ id, action });
-          }
+          ]))
+        ) {
+          if (!recordPending()) continue;
+          stopped = true;
           await emit({
             messageId: `replay-control-${++controls}`,
             text: '/stop',
             userId: options.owner,
           });
         }
-        await idle;
-        const pending = db
-          .listApprovals(Date.now())
-          .some(({ id, status }) => status === 'pending' && !stopped.has(id));
-        if (!pending) return handled;
+        recordPending();
+        // A stop can start more work, such as a cancellation reply.
+        if (!stopped) return unanswered;
       }
     };
 
@@ -799,7 +811,7 @@ export async function runReplay(options: ReplayOptions): Promise<ReplayReport> {
         }),
       });
       texts.set(message.id, message.text);
-      const stoppedApprovals = await settle();
+      const unansweredApprovals = await settle();
       const window = spans.slice(spanStart);
       const replies = platform.sent
         .slice(sentStart)
@@ -904,10 +916,11 @@ export async function runReplay(options: ReplayOptions): Promise<ReplayReport> {
           ),
         },
         replies,
-        stoppedApprovals,
+        unansweredApprovals,
         tasks,
       });
       const entry = entries.at(-1)!;
+      await options.onEntry?.(entry);
       options.progress?.(
         `[${at + 1}/${plan.length}] ${message.id} ${message.from}: ${entry.ticketsAfterTurn.map((ticket) => `#${ticket}`).join(', ') || 'no ticket'}, ${entry.context.ticketBytes} ticket bytes, ${ms(entry.latency.finishedMs)}`,
       );

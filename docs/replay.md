@@ -9,7 +9,7 @@ The replay harness feeds an exported chat thread through the gateway's real turn
 - A fake platform adapter (`replay-main`, from the core test fixtures), so nothing is sent to a real platform. Agent web search and web tools are turned off, so the only network traffic is to the model provider.
 - One group chat that is allowlisted and uses trigger mode `always`, so every fed message, from the owner or a member, starts a turn as in a work group.
 
-Messages are fed one at a time: the next message is sent after every turn of the previous one has finished. A turn that waits for an approval card would never finish, because nobody answers cards in a replay; the harness records the pending approval in `stoppedApprovals` and sends `/stop` as the owner.
+Messages are fed one at a time: the next message is sent after every turn of the previous one has finished. Nobody answers approval cards in a replay. The harness records each pending approval once in `unansweredApprovals`; while turns are still running it sends `/stop` as the owner, because a turn that waits for its card would never finish. A card that stays pending after its turn finished, such as a `workspace.edit` card, is only recorded.
 
 ## Run it
 
@@ -33,6 +33,8 @@ corepack pnpm replay --input thread.json --workspace /path/to/ws --owner <userna
 | `--ticket-map <file>`    | Explicit ticket key mapping for `--expected`.                                                                                  |
 
 Progress goes to standard error, one line per message. A failed run prints the full error with its cause chain and stack.
+
+Each message entry is also appended to `<out>.partial.jsonl` (the report path without `.json`) as soon as its turns finish, one JSON entry per line, so a crashed or killed run keeps every completed message. Its `tickets` field is still empty there; `ticketsAfterTurn` is filled. The file is deleted once the full report is written. To continue after a crash, start a new run with `--from` set to the next message ID of the input; the new run starts from an empty chat, so the agent has no history of the earlier messages.
 
 ## Input
 
@@ -79,7 +81,7 @@ The JSON report has `run` (agent, model, dev mode, range, times), `tickets` (eve
 | `context`                     | `inputBytes`: the turn's new context blocks as recorded for the task, rendered as the agent receives them. `ticketBytes`: the part of that which ticket context added (the open-ticket list or the ticket header). `withoutTicketsBytes`: the same turn without those blocks. Token counts are estimated as bytes / 4. |
 | `latency`                     | From the `inbound.received` trace span to the end of the first `outbound.send` span of the message's turns (`firstReplyMs`), and to the latest task finish time (`finishedMs`).                                                                                                                                        |
 | `replies`                     | The replayed agent's replies to the message.                                                                                                                                                                                                                                                                           |
-| `stoppedApprovals`            | Approvals the harness stopped.                                                                                                                                                                                                                                                                                         |
+| `unansweredApprovals`         | Approval cards the message's turns left pending; turns still running then were stopped.                                                                                                                                                                                                                                |
 
 `totals` counts messages, turns, replies, and messages in tickets, and gives the count, sum, p50, p90, and maximum of ticket bytes, turn input bytes, and both latencies, plus the ticket share of all turn input. The Markdown summary shows the same totals, the ticket list, and one row per message with its ID, sender, a text snippet, tickets, ticket and input bytes, and latencies.
 

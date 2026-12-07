@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { inspect, parseArgs } from 'node:util';
 
@@ -65,6 +65,11 @@ async function main(argv: string[]) {
   const map = values['ticket-map']
     ? parseTicketMap(await readJson(values['ticket-map']))
     : undefined;
+  const out = resolve(values.out);
+  const base = out.replace(/\.json$/u, '');
+  // Completed entries survive a crashed or killed run; the report replaces them.
+  const partial = `${base}.partial.jsonl`;
+  await writeFile(partial, '');
   const report = await runReplay({
     source: resolve(values.workspace),
     owner: values.owner,
@@ -80,6 +85,7 @@ async function main(argv: string[]) {
     },
     plugins: defaultRegistry().plugins,
     progress: (line) => console.error(line),
+    onEntry: (entry) => appendFile(partial, JSON.stringify(entry) + '\n'),
   });
   if (labels)
     report.comparison = compareExpected(
@@ -88,10 +94,10 @@ async function main(argv: string[]) {
       labels,
       map,
     );
-  const out = resolve(values.out);
-  const markdown = out.replace(/\.json$/u, '') + '.md';
+  const markdown = `${base}.md`;
   await writeFile(out, JSON.stringify(report, null, 2) + '\n');
   await writeFile(markdown, renderMarkdown(report));
+  await rm(partial);
   console.log(`Report: ${out}\nSummary: ${markdown}`);
 }
 
