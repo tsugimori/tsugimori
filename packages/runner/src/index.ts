@@ -43,6 +43,7 @@ import {
   hasUserSystemd,
   installService,
   runnerUnit,
+  unitPath,
   useUserRuntimeDir,
   writeProxyEnv,
 } from './service.ts';
@@ -280,6 +281,44 @@ export async function runnerMain(
       ...(parsed.values.local && { local: resolve(parsed.values.local) }),
     });
     if (result !== 0) return result;
+  } else if (paired && !process.env.INVOCATION_ID && (await hasUserSystemd())) {
+    // Run by hand (not by the service) on a paired runner without its unit:
+    // an earlier pairing stopped after writing the config, so finish it.
+    const installed = await access(unitPath()).then(
+      () => true,
+      () => false,
+    );
+    if (!installed) {
+      const config = await readRunnerConfig(paths);
+      const chosen = await chooseBackend(config.isolation, fixes(locale));
+      if (!chosen.kind) {
+        print(
+          text().backendFailed(
+            chosen.failures
+              .map((failure) =>
+                text().backendError(
+                  failure.backend,
+                  failure.error,
+                  failure.fix,
+                ),
+              )
+              .join('\n'),
+          ),
+        );
+        return 1;
+      }
+      print(text().resuming);
+      try {
+        if (chosen.kind !== 'host') print(text().image);
+        await createBackend(chosen.kind, backendSetup(config, paths)).ensure();
+      } catch (error) {
+        print(errorDetail(error));
+        return 1;
+      }
+      target = { url: config.gateway.url, code: '' };
+    }
+  }
+  if (target) {
     if (await hasUserSystemd()) {
       // The unit follows app/current, so it runs the new slot after an update.
       const cli = await stablePath(

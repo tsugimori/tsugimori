@@ -72,6 +72,7 @@ no_onboard=$(boolean TSUGIMORI_NO_ONBOARD "$no_onboard")
 dry_run=$(boolean TSUGIMORI_DRY_RUN "$dry_run")
 no_service=$(boolean TSUGIMORI_NO_SERVICE "$no_service")
 no_runner=$(boolean TSUGIMORI_NO_RUNNER "$no_runner")
+runner_unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/tsugimori-runner.service
 if [ -n "$browser" ]; then
   browser=$(boolean TSUGIMORI_BROWSER "$browser")
 fi
@@ -317,7 +318,7 @@ else
   printf '  User service: %s\n  Linger: %s\n' "$service_plan" "$linger_plan"
   if [ "$no_runner" = yes ]; then
     printf '  Gateway-host runner: skipped (--no-runner)\n'
-  elif [ -f "$HOME/tsugimori-runner/runner.json" ]; then
+  elif [ -f "$HOME/tsugimori-runner/runner.json" ] && [ -f "$runner_unit" ]; then
     printf '  Gateway-host runner: keep the paired runner in %s\n' "$HOME/tsugimori-runner"
   else
     printf '  Gateway-host runner: pair with the gateway once its service runs\n'
@@ -579,7 +580,8 @@ esac
 # backend's error and fix; the gateway install still succeeds.
 runner_state='skipped (--no-runner)'
 if [ "$no_runner" = no ]; then
-  if [ -f "$HOME/tsugimori-runner/runner.json" ]; then
+  # A paired runner without its unit stopped mid-setup; runner connect finishes it.
+  if [ -f "$HOME/tsugimori-runner/runner.json" ] && [ -f "$runner_unit" ]; then
     runner_state="kept ($HOME/tsugimori-runner)"
   elif [ "$service_state" != 'running (systemd user service)' ]; then
     runner_state='not set up: the gateway service is not running'

@@ -39,6 +39,8 @@ const messages = {
       `Several Claude homes are configured. Which one should jobs share? ${options}: `,
     image: 'Building the runner image (the first run can take minutes)…',
     service: 'Installed and started tsugimori-runner.service.',
+    resuming:
+      'This runner is paired but its setup did not finish. Finishing the image and the service.',
     linger:
       'To keep the runner running after you log out, run: sudo loginctl enable-linger $USER',
     foreground: 'No systemd user manager found; running in the foreground.',
@@ -86,6 +88,7 @@ const messages = {
       `設定了多個 Claude home，工作要共用哪一個？${options}：`,
     image: '正在建立執行器映像（第一次可能需要數分鐘）…',
     service: '已安裝並啟動 tsugimori-runner.service。',
+    resuming: '這個 runner 已配對，但設定沒有做完。接著建立映像並安裝服務。',
     linger: '若要在登出後繼續執行，請執行：sudo loginctl enable-linger $USER',
     foreground: '找不到 systemd 使用者服務，改在前景執行。',
     connecting: (url: string) => `正在連線到 ${url}…`,

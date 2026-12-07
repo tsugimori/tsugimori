@@ -993,11 +993,18 @@ test('the installer pairs the gateway-host runner by default and keeps a paired 
   const home = join(f.root, '..');
   await mkdir(join(home, 'tsugimori-runner'), { recursive: true });
   await writeFile(join(home, 'tsugimori-runner', 'runner.json'), '{}');
+  // Paired without its unit: the earlier setup stopped, so connect finishes it.
+  const unfinished = f.run([], { TSUGIMORI_NO_RUNNER: 'no' });
+  assert.equal(unfinished.status, 0, unfinished.stderr);
+  assert.doesNotMatch(unfinished.stdout, /Gateway-host runner: kept/);
+  const units = join(home, '.config', 'systemd', 'user');
+  await mkdir(units, { recursive: true });
+  await writeFile(join(units, 'tsugimori-runner.service'), '');
   const again = f.run([], { TSUGIMORI_NO_RUNNER: 'no' });
   assert.equal(again.status, 0, again.stderr);
   assert.match(
     again.stdout,
     /Gateway-host runner: kept \(.*tsugimori-runner\)/,
   );
-  assert.equal((await f.calls()).match(/runner connect --local/g)?.length, 1);
+  assert.equal((await f.calls()).match(/runner connect --local/g)?.length, 2);
 });
