@@ -69,6 +69,11 @@ offline. The key's comment is `tsugimori-runner-<random id>`, so keys from diffe
    branch's diff. Further work on the same requirement continues the same lead with `job.start` `continue: <jobId>`
    on the same runner, branch, session and delivery mode.
 
+A question or end that arrives while the turn that started the job is still running wakes the agent only after that
+turn has ended and sent its reply, so its reply comes first in the chat. The held wake-up is recorded as a `job.wake`
+trace with `outcome: held` and the starting task's ID. When the gateway restarts in the meantime, the wake-up is sent
+after the restart.
+
 A **query job** (`query: true`) answers a read-only request such as a question about the code, production logs or the
 production database. It has no branch, pushes nothing, may name no repository at all, and is not held back by the
 ticket's requirements gate.
