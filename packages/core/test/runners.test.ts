@@ -359,6 +359,74 @@ test('an incompatible protocol is told to update and closed with 4426; a differe
   await f.until(() => f.store.getJob(job.id)?.stateReason?.code === 'updating');
 });
 
+test('a runner without a Claude login is asked to log in once until it succeeds', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const loggedOut = {
+    ...capabilities,
+    agents: [{ kind: 'claude' as const, login: 'missing' as const }],
+  };
+  const runner = await f.connect(token, { capabilities: loggedOut });
+  const start = await runner.next('login.start');
+  assert.equal(start.method, 'login');
+  runner.send({ type: 'done', requestId: start.requestId });
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.queued',
+    jobId: job.id,
+    seq: 1,
+    reason: { code: 'agent_login', detail: 'claude login missing' },
+  });
+  await f.until(
+    () => f.store.getJob(job.id)?.stateReason?.code === 'agent_login',
+  );
+  // A failed login is reported and not retried on its own.
+  runner.send({
+    type: 'login.result',
+    loginId: 'l1',
+    ok: false,
+    error: { code: 'login_timeout', message: 'No code arrived in time' },
+  });
+  await f.until(() => f.notices.some(({ kind }) => kind === 'loginResult'));
+  const second = f.startJob();
+  runner.send({
+    type: 'job.queued',
+    jobId: second.id,
+    seq: 1,
+    reason: { code: 'agent_login', detail: 'claude login missing' },
+  });
+  await f.until(
+    () => f.store.getJob(second.id)?.stateReason?.code === 'agent_login',
+  );
+  assert.equal(
+    runner.received.filter(({ type }) => type === 'login.start').length,
+    1,
+  );
+  // A gateway-host runner shares the gateway login and is never asked.
+  const local = await f.connect(await f.register('here', true), {
+    capabilities: {
+      ...loggedOut,
+      agents: [{ kind: 'claude', login: 'expired' }],
+    },
+  });
+  await f.until(() =>
+    f.trace.recent.some(
+      ({ name, attrs }) => name === 'runner.hello' && attrs.runnerId === 'here',
+    ),
+  );
+  assert.equal(
+    local.received.some(({ type }) => type === 'login.start'),
+    false,
+  );
+});
+
 test('dispatch waits for free slots and runner-side queue reasons; events are stored once and acknowledged', async (t) => {
   const f = await hubFixture(t);
   const offline = f.startJob();

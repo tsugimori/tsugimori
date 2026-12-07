@@ -1,6 +1,6 @@
 import type { RunnerBackendKind } from '@tsugimori/core/runner-protocol';
 
-import { spawn } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -117,9 +117,23 @@ export interface Backend {
   exec(script: string, options?: ExecOptions): Promise<CommandResult>;
   /** Starts a shell script that outlives the runner process. */
   execDetached(script: string, options?: ExecOptions): Promise<void>;
+  /**
+   * Starts a shell script with open pipes, for a dialogue such as a login
+   * that waits for a pasted code.
+   */
+  interactive(
+    script: string,
+    options?: Omit<ExecOptions, 'input' | 'timeoutMs'>,
+  ): Promise<ChildProcessWithoutNullStreams>;
   /** Starts a fresh container for one job (`isolated`), returning its backend. */
   isolate(jobId: string): Promise<Backend & { remove(): Promise<void> }>;
   readonly kind: RunnerBackendKind;
+  /**
+   * Gives files the agent wrote back to the runner's user. Rootful Docker
+   * writes them as host root; it runs `chown` inside the container, so host
+   * ownership never blocks the runner's own git steps and cleanup.
+   */
+  restoreOwnership(paths: readonly string[]): Promise<void>;
   /** Stops the container after idle time; keeps its writable layer. */
   stop(): Promise<void>;
 }
@@ -183,9 +197,22 @@ class HostBackend implements Backend {
     child.unref();
   }
 
+  async interactive(
+    script: string,
+    { cwd, env }: Omit<ExecOptions, 'input' | 'timeoutMs'> = {},
+  ) {
+    return spawn('sh', ['-c', script], {
+      cwd,
+      env: { ...process.env, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  }
+
   async isolate() {
     return Object.assign(new HostBackend(), { remove: async () => {} });
   }
+
+  async restoreOwnership() {}
 
   async stop() {}
 }
@@ -357,6 +384,33 @@ class ContainerBackend implements Backend {
       this.kind,
       this.#execArgs(`exec setsid sh -c ${shellQuote(script)}`, true, options),
     );
+  }
+
+  async interactive(
+    script: string,
+    options: Omit<ExecOptions, 'input' | 'timeoutMs'> = {},
+  ) {
+    await this.ensure();
+    return spawn(this.kind, this.#execArgs(script, false, options), {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  }
+
+  async restoreOwnership(paths: readonly string[]) {
+    // Rootless Podman maps container root to the runner's user already.
+    const uid = process.getuid?.();
+    const gid = process.getgid?.();
+    if (
+      this.kind !== 'docker' ||
+      uid === undefined ||
+      gid === undefined ||
+      !paths.length
+    )
+      return;
+    const result = await this.exec(
+      `chown -R ${uid}:${gid} ${paths.map(shellQuote).join(' ')}`,
+    );
+    if (result.code !== 0) throw new CommandError('docker exec chown', result);
   }
 
   async isolate(jobId: string) {

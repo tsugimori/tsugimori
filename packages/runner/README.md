@@ -32,7 +32,8 @@ when listed; there is no silent fallback.
 
 - `podman` must run rootless; root in the container maps to the runner user.
 - `docker`: with rootful Docker, root in the container is real root, so the agent has host-root-equivalent access to
-  the mounted paths (`work/`, `jobs/`, shares).
+  the mounted paths (`work/`, `jobs/`, shares). Files the agent writes there belong to host root, so the runner runs
+  `chown` inside the container before its own git steps and cleanup and hands them back to the runner user.
 
 One long-lived container `tsugimori-runner-<id>` serves all jobs and stops after 30 minutes without a job; its
 writable layer keeps `apt` installs. The image `tsugimori-runner:<hash>` is built from `node:24-trixie` with Claude
@@ -69,6 +70,20 @@ job (`continue`) resumes the same session on the same branch.
   removed. Salvage refs and finished job directories are kept for 14 days.
 - Job events wait in `outbox/<jobId>.jsonl` until the gateway acknowledges them, so none are lost across
   disconnects and restarts.
+
+## Claude login
+
+On the gateway host the runner shares the gateway's own Claude login. Elsewhere a job needs a stored setup token, API
+key or `claude auth login` credentials (kept in the `/root` volume or, with `host`, the user's Claude config). When a
+runner without a login connects or holds a job for it, the gateway starts a login once and sends the link or the
+question to the owner's DM; `/setup login <runner> [login|token|api-key]` starts one by hand, for example after a
+failed attempt.
+
+- `login` runs `claude auth login` where jobs run, relays its link, and passes the code from the owner's reply.
+- `token` and `api-key` take the value from the reply and keep it in `secrets/claude.json` (mode 0600); jobs get it
+  as `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`.
+- A login ends after 10 minutes without an answer. The result, with Claude's output when it fails, goes to the DM.
+  Queued jobs start when it succeeds.
 
 ## Configuration (`runner.json`)
 

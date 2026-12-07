@@ -196,6 +196,8 @@ export class RunnerHub {
   readonly #connections = new Map<string, Connection>();
   /** Since when each running job's active clock runs. */
   readonly #runningSince = new Map<string, number>();
+  /** Runners asked to log in on their own, until a login succeeds or they reconnect. */
+  readonly #loginRequested = new Set<string>();
   readonly #offline = new Map<
     string,
     { grace: NodeJS.Timeout; notice?: NodeJS.Timeout; since: number }
@@ -697,6 +699,8 @@ export class RunnerHub {
         return;
       }
       case 'login.result': {
+        // After a failed login the owner retries with /setup login; no new prompt.
+        if (message.ok) this.#loginRequested.delete(connection.runnerId);
         const runner = this.#deps.store.getRunner(connection.runnerId);
         this.#deps.trace.record(
           'runner.login',
@@ -873,6 +877,32 @@ export class RunnerHub {
         store.getRunner(runner.id) ?? runner,
         hello.capabilities,
       );
+    // A new connection may be a new runner process without the old login.
+    this.#loginRequested.delete(runner.id);
+    if (
+      hello.capabilities.agents.some(
+        (agent) => agent.login === 'missing' || agent.login === 'expired',
+      )
+    )
+      this.#autoLogin(runner.id);
+  }
+
+  /**
+   * Starts the relayed login once when a runner without a Claude login comes
+   * up or holds a job for it; the owner gets the link in the DM.
+   */
+  #autoLogin(runnerId: string) {
+    const runner = this.#deps.store.getRunner(runnerId);
+    if (!runner || runner.local || this.#loginRequested.has(runnerId)) return;
+    this.#loginRequested.add(runnerId);
+    this.#deps.trace.record('runner.login_auto', { runnerId });
+    this.startLogin(runnerId).catch((error: unknown) => {
+      this.#loginRequested.delete(runnerId);
+      this.#log('warn', 'runner.login_auto_failed', {
+        runnerId,
+        error: describeError(error, this.#deps.redact),
+      });
+    });
   }
 
   /** Stores a job event once, acknowledges it and applies its effect. */
@@ -1000,6 +1030,8 @@ export class RunnerHub {
           patch: pause(job.id),
         });
         if (updated) this.#deps.progress(updated);
+        if (event.reason?.code === 'agent_login')
+          this.#autoLogin(connection.runnerId);
         break;
       }
       case 'job.started': {

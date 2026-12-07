@@ -34,6 +34,7 @@ import {
   writeRunnerConfig,
 } from './config.ts';
 import { ensureWorkKey, gitEnv, writeKnownHosts } from './git.ts';
+import { ClaudeLogin } from './login.ts';
 import { RunnerLoop } from './loop.ts';
 import { localeFromEnv, runnerMessages } from './messages.ts';
 import { proxyAgent, proxySettings } from './proxy.ts';
@@ -471,10 +472,27 @@ async function runLoop(
         : { available: false, error: journal.error ?? 'unavailable' },
     };
   }
+  const agentStatus = () => claudeStatus(backend, paths, { shared });
+  // The gateway-host runner shares the gateway's own Claude login.
+  const login = shared
+    ? undefined
+    : new ClaudeLogin({
+        agentStatus,
+        backend,
+        log: (level, event, fields) =>
+          logLine(
+            redactor.redact,
+            level,
+            event,
+            fields as Record<string, unknown>,
+          ),
+        paths,
+        secret: (value) => redactor.add(value),
+      });
   const loop = new RunnerLoop({
     backend,
     backendErrors: chosen.failures,
-    agentStatus: () => claudeStatus(backend, paths, { shared }),
+    agentStatus,
     jobEnv: async () => {
       const secrets = claudeSecretEnv(await readClaudeSecrets(paths));
       redactor.add(...Object.values(secrets));
@@ -506,6 +524,7 @@ async function runLoop(
     version: await packageVersion(),
     ...(claudeConfigDir && { claudeConfigDir }),
     ...(gatewayHost && { gatewayHost }),
+    ...(login && { login }),
   });
   const cleanup = runnerCleanupCommands(
     config.gateway.runnerId,

@@ -325,8 +325,22 @@ export class ClaudeJob {
     };
   }
 
+  /** Hands files the agent wrote back to the runner's user (rootful Docker). */
+  async #reclaim() {
+    const paths = [this.#dir, this.meta.tree, this.meta.mirror].filter(
+      (path): path is string => path !== undefined,
+    );
+    await this.#backend.restoreOwnership(paths).catch((error: unknown) =>
+      this.#deps.log('error', 'runner.chown_failed', {
+        jobId: this.id,
+        detail: errorDetail(error),
+      }),
+    );
+  }
+
   async #startTurn(prompt: string) {
     // Later turns see the current base, so the lead can rebase onto it.
+    if (this.meta.turn > 0) await this.#reclaim();
     if (this.meta.turn > 0 && this.meta.mirror && this.meta.dispatch.repo)
       await fetchMirror(this.#deps.git, this.meta.dispatch.repo).catch(
         (error: unknown) =>
@@ -715,6 +729,7 @@ export class ClaudeJob {
       testTail: testTail(summary),
       ...(error && { error }),
     };
+    await this.#reclaim();
     // A query has no branch: nothing to collect or push.
     if (tree && dispatch.branch !== null && this.meta.mirror) {
       const branch = dispatch.branch;
