@@ -7,6 +7,7 @@ import type {
   AdminToolCall,
   ApprovalFeedback,
   ChatRef,
+  DeliveryMode,
   Grant,
   InboundMessage,
   IngressConfig,
@@ -207,6 +208,8 @@ export interface RunnerRecord {
 export interface ProjectRecord {
   createdAt: number;
   defaultBranch: string;
+  /** How runner jobs deliver work unless a job names its own mode. */
+  delivery: DeliveryMode;
   /** The branch head the last reconciliation scanned. */
   lastHead: string | null;
   name: string;
@@ -1283,6 +1286,8 @@ export interface Store {
   setMessageDeleted(seq: number, deleted: boolean): void;
   setMessageTicket(seq: number, ticketId: number | null): void;
   setParallelLimit(ref: ChatRef, limit: number | null): void;
+  /** Sets a project's default delivery mode; false when it is not registered. */
+  setProjectDelivery(name: string, delivery: DeliveryMode): boolean;
   setProjectHead(name: string, head: string): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;

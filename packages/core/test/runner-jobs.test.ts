@@ -52,6 +52,7 @@ function setup(t: TestContext) {
           base: 'main',
           branch: 'tsugimori/7-abc',
           continue: null,
+          delivery: 'pr',
           isolated: false,
           model: null,
           prompt: 'Do it',
@@ -115,6 +116,12 @@ test('a runner job wakes once per question and once at the end, each with its ow
         },
         testTail: 'all green',
         pushed: true,
+        delivery: {
+          mode: 'pr',
+          ref: 'tsugimori/7-abc',
+          sha: '1a2b3c4bbbb',
+          url: 'https://github.com/o/r/pull/7',
+        },
       },
     },
   });
@@ -124,7 +131,7 @@ test('a runner job wakes once per question and once at the end, each with its ow
   assert.match(end.messageId, new RegExp(`^job:${job.id}:-\\d+$`));
   assert.match(
     end.text,
-    /^\[Runner job finished\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=done duration=\S+ active=1:02:03\nBranch tsugimori\/7-abc at 1a2b3c4 \(base main 9f8e7d6\), pushed, 1 commits, 1 files \+3 −1\nPlanned next step: Review, then merge\.\nThe lead on the runner reviewed and checked this work/u,
+    /^\[Runner job finished\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=done duration=\S+ active=1:02:03\nBranch tsugimori\/7-abc at 1a2b3c4 \(base main 9f8e7d6\), 1 commits, 1 files \+3 −1\nDelivery pr: tsugimori\/7-abc at 1a2b3c4bbbb pushed, pull\/merge request https:\/\/github\.com\/o\/r\/pull\/7\nPlanned next step: Review, then merge\.\nThe lead on the runner reviewed and checked this work and delivered it/u,
   );
   assert.match(
     end.text,
@@ -144,6 +151,35 @@ test('a runner job wakes once per question and once at the end, each with its ow
   assert.equal(await f.jobs.transition(job.id, 'failed'), undefined);
 });
 
+test('a refused push wakes the agent with the full error for the owner', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'running');
+  const error =
+    'remote: Permission to o/r.git denied to deploy key.\nfatal: unable to access';
+  await f.jobs.transition(job.id, 'done', {
+    patch: {
+      branch: 'tsugimori/7-abc',
+      headSha: '1a2b3c4bbbb',
+      result: {
+        summary: 'Changed things; the push to main was refused.',
+        commits: [{ sha: '1a2b3c4bbbb', subject: 'fix: x' }],
+        diffstat: { files: 1, insertions: 3, deletions: 1, perFile: [] },
+        testTail: '',
+        pushed: false,
+        delivery: { mode: 'direct', ref: null, sha: null, error },
+      },
+    },
+  });
+  const text = f.woken.at(-1)!.text;
+  assert.match(text, /\nDelivery direct: nothing pushed\n/u);
+  assert.match(
+    text,
+    /Delivery failed or is incomplete: tell the owner the full delivery error below\. The owner decides whether to add the missing permission or to deliver in another mode/u,
+  );
+  assert.ok(text.includes(`Delivery error:\n${error}\nJOB_OUTPUT_`));
+});
+
 test('interrupted wake names the reason and the salvage ref; a late result wakes once more', async (t) => {
   const f = setup(t);
   const job = f.create();
@@ -161,7 +197,8 @@ test('interrupted wake names the reason and the salvage ref; a late result wakes
       commits: [],
       diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
       testTail: '',
-      pushed: true,
+      pushed: false,
+      delivery: null,
       late: true,
     },
   });

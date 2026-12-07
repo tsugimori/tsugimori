@@ -133,6 +133,7 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
       activeMs: 0,
       isolated: false,
       query: false,
+      delivery: 'branch',
     });
     await until(() =>
       gw.received.some((message) => message.type === 'job.result'),
@@ -176,6 +177,7 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
       activeMs: 0,
       isolated: false,
       query: false,
+      delivery: 'branch',
     });
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(

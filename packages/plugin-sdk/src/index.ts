@@ -1660,6 +1660,14 @@ export interface JobStateReason {
   detail?: string;
 }
 
+/**
+ * How a change job's lead delivers its work: `pr` pushes the job branch and
+ * opens a pull request (GitHub) or merge request (GitLab), `branch` pushes the
+ * job branch only, and `direct` rebases onto the base branch and pushes it.
+ */
+export const deliveryModes = ['pr', 'branch', 'direct'] as const;
+export type DeliveryMode = (typeof deliveryModes)[number];
+
 /** What a runner job was asked to do; kept to (re)dispatch it. */
 export interface RunnerJobRequest {
   agent: 'claude';
@@ -1672,6 +1680,8 @@ export interface RunnerJobRequest {
     jobId: string;
     sessionId: null | string;
   };
+  /** How the lead delivers the work; null for a query. */
+  delivery: DeliveryMode | null;
   isolated: boolean;
   model: null | string;
   prompt: string;
@@ -1683,6 +1693,8 @@ export interface RunnerJobRequest {
 
 export interface RunnerJobResult {
   commits: { sha: string; subject: string }[];
+  /** What the lead delivered; null for a query. */
+  delivery: RunnerJobDelivery | null;
   diffstat: {
     deletions: number;
     files: number;
@@ -1692,9 +1704,22 @@ export interface RunnerJobResult {
   error?: { code: string; detail?: string; message: string };
   /** The result arrived after the job had already ended. */
   late?: boolean;
+  /** Whether the runner found `delivery.sha` on the remote `delivery.ref`. */
   pushed: boolean;
   summary: string;
   testTail: string;
+}
+
+/** A change job's delivery as the lead reported it. */
+export interface RunnerJobDelivery {
+  /** The full error of a failed push or pull/merge request, as the lead reported it. */
+  error?: string;
+  mode: DeliveryMode;
+  /** The branch the lead pushed: the job branch, or the base in `direct` mode. */
+  ref: null | string;
+  sha: null | string;
+  /** The pull request or merge request the lead opened. */
+  url?: string;
 }
 
 /** Where a runner job's progress message and escalated questions appear. */

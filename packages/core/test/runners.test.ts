@@ -1,4 +1,4 @@
-import type { JobRecord } from '@tsugimori/plugin-sdk';
+import type { DeliveryMode, JobRecord } from '@tsugimori/plugin-sdk';
 
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
@@ -16,6 +16,7 @@ import type { RunnerRelay } from '../src/runner-relay.ts';
 import type { RunnerLimits } from '../src/runners.ts';
 
 import { Jobs } from '../src/jobs.ts';
+import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
 import { runnerTools } from '../src/runner-tools.ts';
 import { hashRunnerSecret, RunnerHub } from '../src/runners.ts';
@@ -210,6 +211,7 @@ export async function hubFixture(
           base: 'main',
           branch: 'tsugimori/x',
           continue: null,
+          delivery: 'pr',
           isolated: false,
           model: null,
           prompt: 'Do it',
@@ -443,6 +445,7 @@ test('dispatch waits for free slots and runner-side queue reasons; events are st
   assert.equal(dispatch.jobId, offline.id);
   assert.equal(dispatch.prompt, 'Do it');
   assert.equal(dispatch.repo, 'git@example.com:o/r.git');
+  assert.equal(dispatch.delivery, 'pr');
   // The only slot is taken: the next job waits as busy.
   const busy = f.startJob();
   assert.deepEqual(f.store.getJob(busy.id)?.stateReason, {
@@ -576,6 +579,13 @@ test('questions wake the lead, replies reach the runner, and a result ends the j
     baseSha: 'base',
     headSha: 'head',
     pushed: true,
+    delivery: {
+      mode: 'pr',
+      ref: 'tsugimori/x',
+      sha: 'head',
+      url: 'https://github.com/o/r/pull/1',
+      error: 'labels: token hunter2 lacks scope',
+    },
     commits: [{ sha: 'head', subject: 'fix: it' }],
     diffstat: {
       files: 1,
@@ -589,6 +599,13 @@ test('questions wake the lead, replies reach the runner, and a result ends the j
   const done = f.store.getJob(job.id)!;
   assert.equal(done.status, 'done');
   assert.equal(done.headSha, 'head');
+  assert.deepEqual(done.result?.delivery, {
+    mode: 'pr',
+    ref: 'tsugimori/x',
+    sha: 'head',
+    url: 'https://github.com/o/r/pull/1',
+    error: 'labels: token [REDACTED] lacks scope',
+  });
   assert.match(f.woken[1]!.text, /^\[Runner job finished\]/);
   assert.match(f.woken[1]!.text, /Planned next step: Review, then merge\./);
 });
@@ -662,6 +679,7 @@ test('reconnect reconciles keep, cancel and missing-on-runner; grace expiry inte
     baseSha: 'base',
     headSha: 'late-head',
     pushed: true,
+    delivery: { mode: 'branch', ref: 'b0', sha: 'late-head' },
     commits: [],
     diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
     testTail: '',
@@ -811,6 +829,109 @@ test('runner job tools are owner-only and job.start validates each item of a bat
   assert.equal(follow.request?.branch, fix!.branch);
   assert.equal(follow.request?.repo, 'git@example.com:o/r.git');
   assert.equal(follow.request?.continue?.jobId, fix!.jobId);
+});
+
+test('job.start resolves the delivery mode: override, continued job, project default, then pr', async (t) => {
+  const f = await hubFixture(t);
+  const { call, tools } = toolsFixture(f);
+  await f.register();
+  const project = (name: string, remoteUrl: string, delivery: DeliveryMode) =>
+    f.store.addProject({
+      name,
+      remoteUrl,
+      defaultBranch: 'main',
+      delivery,
+      lastHead: null,
+      createdAt: 0,
+    });
+  project('ops', 'git@example.com:o/ops.git', 'direct');
+  project('web', 'https://example.com/o/web', 'branch');
+  const start = async (item: Record<string, unknown>) => {
+    const result = (await call('job.start', {
+      jobs: [{ label: 'x', prompt: 'y', ...item }],
+    })) as { jobs: (Started & { delivery?: string })[] };
+    const started = result.jobs[0]!;
+    assert.equal(started.error, undefined);
+    const job = f.store.getJob(started.jobId!)!;
+    assert.equal(started.delivery, job.request?.delivery ?? undefined);
+    return job;
+  };
+  // The project's default, matched by its remote with or without `.git`.
+  const ops = await start({ repo: 'git@example.com:o/ops.git' });
+  assert.equal(ops.request?.delivery, 'direct');
+  assert.equal(
+    (await start({ repo: 'https://example.com/o/web.git/' })).request?.delivery,
+    'branch',
+  );
+  // No registered project: pr.
+  assert.equal(
+    (await start({ repo: 'git@example.com:o/other.git' })).request?.delivery,
+    'pr',
+  );
+  // The owner named a mode for this requirement.
+  assert.equal(
+    (await start({ repo: 'git@example.com:o/ops.git', delivery: 'pr' })).request
+      ?.delivery,
+    'pr',
+  );
+  // A continue job keeps the earlier job's mode unless it names its own.
+  await f.jobs.cancel(ops.id);
+  const more = await start({ continue: ops.id });
+  assert.equal(more.request?.delivery, 'direct');
+  await f.jobs.cancel(more.id);
+  assert.equal(
+    (await start({ continue: more.id, delivery: 'branch' })).request?.delivery,
+    'branch',
+  );
+  // A query delivers nothing.
+  assert.equal(
+    (await start({ repo: 'git@example.com:o/ops.git', query: true })).request
+      ?.delivery,
+    null,
+  );
+  const description = tools.find(
+    ({ name }) => name === 'job.start',
+  )!.description;
+  assert.match(description, /Omit delivery to use the project’s default mode/u);
+  assert.match(
+    description,
+    /set it only when the owner named a mode for this requirement/u,
+  );
+});
+
+test('the delivery mode falls back from the request to the project to pr', () => {
+  assert.equal(resolveDelivery({}), 'pr');
+  assert.equal(resolveDelivery({ project: { delivery: 'branch' } }), 'branch');
+  assert.equal(
+    resolveDelivery({ continued: 'direct', project: { delivery: 'branch' } }),
+    'direct',
+  );
+  assert.equal(
+    resolveDelivery({
+      requested: 'pr',
+      continued: 'direct',
+      project: { delivery: 'branch' },
+    }),
+    'pr',
+  );
+  const projects = [
+    {
+      name: 'app',
+      remoteUrl: 'https://example.com/o/app.git',
+      defaultBranch: 'main',
+      delivery: 'direct' as const,
+      lastHead: null,
+      createdAt: 0,
+    },
+  ];
+  assert.equal(
+    projectForRemote(projects, 'https://example.com/o/app')?.name,
+    'app',
+  );
+  assert.equal(
+    projectForRemote(projects, 'https://example.com/o/app2'),
+    undefined,
+  );
 });
 
 test('job.reply answers only open questions; job.escalate and job.diff reach the runner', async (t) => {

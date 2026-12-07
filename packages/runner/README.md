@@ -77,7 +77,8 @@ Code pinned to the gateway's Agent SDK version, `DISABLE_AUTOUPDATER=1` and `IS_
 removed afterwards.
 
 Mounts: the home volume `tsugimori-runner-<id>-home` at `/root`; `work/`, `jobs/` and the runner code at their host
-paths (git worktrees record absolute paths); `runner.share` entries read-only. On the gateway host also the Claude home
+paths (git worktrees record absolute paths); `ssh/` (the work key and known hosts) read-only, so the lead can fetch
+and push; `runner.share` entries read-only. A container is recreated when its image or its mounts change. On the gateway host also the Claude home
 of the gateway's agent (read-write, `CLAUDE_CONFIG_DIR`), the workspace `data/` read-only with `platforms`,
 `ingress`, `backups`, `.remove`, `gh` and `credentials` hidden, and the host journal read-only when readable.
 
@@ -85,7 +86,8 @@ of the gateway's agent (read-write, `CLAUDE_CONFIG_DIR`), the workspace `data/` 
 
 Each job is one requirement for its own lead agent (Claude Code). The appended system prompt (`src/rules.ts`) makes
 it the lead: it plans, dispatches its own subagents when useful, reviews their work, rebases onto the base branch,
-reruns the project's checks, reports progress, asks only when a decision is missing, and ends with a report. A follow-up
+reruns the project's checks, delivers the work in the job's [delivery mode](../../docs/runners.md#delivery-modes)
+(`pr`, `branch` or `direct`), reports progress, asks only when a decision is missing, and ends with a report. A follow-up
 job (`continue`) resumes the same session on the same branch.
 
 - A change job gets `work/trees/<jobId>` on its branch, created from a bare mirror under `work/repos/<host>/<path>.git`.
@@ -94,12 +96,16 @@ job (`continue`) resumes the same session on the same branch.
 - The mirror is fetched before each later turn, so the lead can rebase onto the current `origin/<base>`.
 - The agent runs detached (`setsid claude -p --output-format stream-json …`), so runner restarts and updates do not
   stop it; the runner follows `jobs/<jobId>/agent.jsonl` from a stored offset.
-- The job's MCP server `tsugimori` offers `progress` and `ask`. Commentary before tool calls becomes progress until
+- The job's MCP server `tsugimori` offers `progress`, `ask` and `delivery`. Commentary before tool calls becomes progress until
   the agent uses `progress`; at most one progress event is sent every 3 s.
 - A question pauses the job (`waiting_input`) until the reply resumes the session. A usage limit pauses it
   (`waiting_quota`) and resumes 60 s after the reset.
-- The work key stays with the runner process: the lead commits and rebases, and the runner pushes the job branch
-  (`--force-with-lease`) when the lead ends its final turn. It never pushes the base branch.
+- The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a
+  proxy through the same CONNECT tunnel), and `gh`, `glab` or tokens from `runner.share` and `runner.env`. Before its
+  final message it reports the pushed ref and commit, the base it rebased onto, the pull or merge request URL and the
+  full error of anything that failed with the `delivery` tool. The runner then fetches and checks that the remote
+  branch contains the reported commit; the result carries the report, the check and the commits counted from the
+  reported base. A missing report or a commit the remote does not have is added to the delivery error.
 - Cancel sends `TERM` to the process group, `KILL` after 15 s, and kills processes whose working directory is inside
   the worktree. Unpushed work is saved to `refs/tsugimori/salvage/<jobId>` in the mirror before the worktree is
   removed. Salvage refs and finished job directories are kept for 14 days.
@@ -137,8 +143,8 @@ failed attempt.
 
 `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (either case) apply to pairing and the WebSocket through an HTTP `CONNECT`
 tunnel; credentials in the proxy URL become `Proxy-Authorization` and are never logged. They are saved to
-`proxy.env` for the service and passed into containers. Behind a proxy, git pushes over SSH go to
-`ssh.github.com:443` through the same tunnel. `NODE_EXTRA_CA_CERTS` is honored and mounted into containers.
+`proxy.env` for the service and passed into containers. Behind a proxy, git over SSH, for the runner and for the lead,
+goes to `ssh.github.com:443` through the same tunnel. `NODE_EXTRA_CA_CERTS` is honored and mounted into containers.
 
 ## Removal
 

@@ -98,11 +98,26 @@ export interface RunnerQueuedReason {
   detail?: string;
 }
 
+/** How a change job's lead delivers its work (see `DeliveryMode` in the SDK). */
+export type RunnerDeliveryMode = 'branch' | 'direct' | 'pr';
+
+/** What the lead reported with its `delivery` tool, plus the mode. */
+export interface RunnerDelivery {
+  /** The full error of a failed push or pull/merge request. */
+  error?: string;
+  mode: RunnerDeliveryMode;
+  ref: null | string;
+  sha: null | string;
+  url?: string;
+}
+
 export interface RunnerJobResultMessage {
   baseSha: null | string;
   /** Null for a query job, which has no branch. */
   branch: null | string;
   commits: { sha: string; subject: string }[];
+  /** Null for a query job. */
+  delivery: null | RunnerDelivery;
   diffstat: {
     deletions: number;
     files: number;
@@ -111,6 +126,7 @@ export interface RunnerJobResultMessage {
   };
   error?: RunnerError;
   headSha: null | string;
+  /** Whether the runner found `delivery.sha` on the remote `delivery.ref`. */
   pushed: boolean;
   status: 'cancelled' | 'done' | 'failed' | 'timed_out';
   summary: string;
@@ -220,6 +236,8 @@ export interface RunnerDispatch {
   base: string;
   branch: null | string;
   continue?: { branch: null | string; sessionId: null | string };
+  /** How the lead delivers a change job; null for a query. */
+  delivery: null | RunnerDeliveryMode;
   isolated: boolean;
   jobId: string;
   label: string;

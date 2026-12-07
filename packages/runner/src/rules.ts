@@ -1,21 +1,73 @@
+import type { RunnerDeliveryMode } from '@tsugimori/core/runner-protocol';
+
+/** The host kind of a git remote, for opening a pull or merge request. */
+export function forgeOf(repo: null | string): 'github' | 'gitlab' | undefined {
+  if (!repo) return;
+  const host = (
+    /^[\w.-]+@([\w.-]+):/u.exec(repo)?.[1] ??
+    /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)/iu.exec(repo)?.[1] ??
+    ''
+  ).toLowerCase();
+  if (host.includes('github')) return 'github';
+  if (host.includes('gitlab')) return 'gitlab';
+}
+
+function requestStep(repo: null | string, base: string, branch: string) {
+  switch (forgeOf(repo)) {
+    case 'github':
+      return `open a GitHub pull request from \`${branch}\` into \`${base}\`: \`gh pr create --base ${base} --head ${branch}\` when \`gh\` is installed and logged in, otherwise the REST API with \`$GH_TOKEN\` or \`$GITHUB_TOKEN\``;
+    case 'gitlab':
+      return `open a GitLab merge request from \`${branch}\` into \`${base}\`: \`glab mr create --target-branch ${base} --source-branch ${branch}\` when \`glab\` is installed and logged in, otherwise the REST API with \`$GITLAB_TOKEN\``;
+    default:
+      return `open a pull request (GitHub) or merge request (GitLab) from \`${branch}\` into \`${base}\`; find out from the remote URL which host it is and use its CLI or the token you have`;
+  }
+}
+
+function deliverySteps({
+  base,
+  branch,
+  delivery,
+  repo,
+}: {
+  base: string;
+  branch: string;
+  delivery: RunnerDeliveryMode;
+  repo: null | string;
+}) {
+  const pushBranch = `push \`${branch}\` with \`git push --force-with-lease origin HEAD:refs/heads/${branch}\``;
+  switch (delivery) {
+    case 'branch':
+      return `- Delivery mode \`branch\`: ${pushBranch}. Do not push \`${base}\` and do not open a pull or merge request.`;
+    case 'pr':
+      return `- Delivery mode \`pr\`: ${pushBranch}, then ${requestStep(repo, base, branch)}. Use the report's summary as its title and description. If one is already open for \`${branch}\`, pushing updates it; report its URL. Do not push \`${base}\`.`;
+    case 'direct':
+      return `- Delivery mode \`direct\`: when the checks pass on \`${branch}\`, push it to the base branch with \`git push origin HEAD:refs/heads/${base}\` (never force). When the push is rejected because \`${base}\` moved, fetch, rebase onto the new \`origin/${base}\`, rerun the checks and push again; repeat until it succeeds. When a conflict cannot be resolved without a decision, do not push \`${base}\`: report the conflicting files and both sides.`;
+  }
+}
+
 /**
  * The system prompt appended to the lead agent of every job: one lead per
  * requirement, which plans, delegates to its own subagents, reviews, checks
- * and pushes (change jobs) or answers (query jobs).
+ * and delivers the work in the job's delivery mode (change jobs) or answers
+ * (query jobs).
  */
 export function leadRules({
   base,
   branch,
+  delivery,
+  repo,
 }: {
   base: string;
   branch: null | string;
+  delivery: null | RunnerDeliveryMode;
+  repo: null | string;
 }) {
   const shared = `- Plan first. Dispatch your own subagents (the Task tool) when parts of the work can run in parallel or need a separate focus, and review everything they return before you rely on it.
 - When a decision is missing and you cannot settle it from the requirement, the decisions in the prompt or the project's rules, call the \`ask\` tool of the \`tsugimori\` MCP server, then end your turn; the answer arrives as the next message. Do not ask about anything you can decide or find out yourself.
 - Report milestones with its \`progress\` tool, in one short line each.
 - Use \`$PORT_BASE\` to \`$PORT_BASE+99\` for test and dev servers, and stop them before you finish.
 - The project's own rules (AGENTS.md, CLAUDE.md) apply.`;
-  if (branch === null)
+  if (branch === null || delivery === null)
     return `# Tsugimori runner lead (query)
 
 You are the lead agent for one read-only request from Tsugimori. Nobody watches this session; Tsugimori relays your questions and your final answer.
@@ -28,10 +80,13 @@ ${shared}
 
 You are the lead agent for one requirement from Tsugimori. Nobody watches this session; Tsugimori relays your questions, your progress and your final report.
 
-- Work in the current directory, a git worktree on branch \`${branch}\` based on \`${base}\`. Commit on \`${branch}\` with Conventional Commits. Do not switch branches.
+- Work in the current directory, a git worktree on the feature branch \`${branch}\` based on \`${base}\`. Commit on \`${branch}\` with Conventional Commits. Do not switch branches; other requirements run in parallel on their own branches.
 ${shared}
-- Before you finish, review the whole change against the requirement, rebase \`${branch}\` onto \`origin/${base}\` (the runner fetches it at the start of each of your turns; you have no key to fetch or push yourself), resolve conflicts and rerun the project's checks (for example \`corepack pnpm check\` when package.json has a \`check\` script) until they pass.
-- The runner pushes \`${branch}\` with its own key when you end your final turn; it never pushes \`${base}\`. Leave the branch committed and rebased.
-- Your final message is the report: what changed, how it was reviewed and tested, and what is left. Put the last lines of the check output under a "Tests" heading.
+- You fetch and push yourself with the credentials this runner has: its SSH key (already set in \`GIT_SSH_COMMAND\`), and \`gh\`, \`glab\` or a token in the environment when present.
+- Before you deliver, review the whole change against the requirement, \`git fetch origin\`, rebase \`${branch}\` onto \`origin/${base}\`, resolve conflicts and rerun the project's checks (for example \`corepack pnpm check\` when package.json has a \`check\` script) until they pass.
+${deliverySteps({ base, branch, delivery, repo })}
+- When a push or the pull/merge request fails, for example for a missing permission, stop there: do not switch to another delivery mode, branch or remote. The owner decides how to go on.
+- Right before your final message, call the \`delivery\` tool once: \`ref\` and \`sha\` of what you pushed, \`base\` (the \`origin/${base}\` commit you rebased onto), \`url\` of the pull or merge request, and \`error\` with the full command output of anything that failed.
+- Your final message is the report: the delivery mode and what was pushed (branch, commit, pull/merge request URL), what changed, how it was reviewed and tested, and what is left, with the full error of a failed push or request. Put the last lines of the check output under a "Tests" heading.
 `;
 }

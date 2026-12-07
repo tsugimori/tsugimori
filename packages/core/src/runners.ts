@@ -1129,6 +1129,15 @@ export class RunnerHub {
       commits: event.commits.slice(0, 20),
       testTail: redact(outputTail(event.testTail, 8 * 1024)),
       pushed: event.pushed,
+      delivery: event.delivery && {
+        mode: event.delivery.mode,
+        ref: event.delivery.ref,
+        sha: event.delivery.sha,
+        ...(event.delivery.url && { url: event.delivery.url }),
+        ...(event.delivery.error && {
+          error: redact(event.delivery.error),
+        }),
+      },
       ...(event.error && {
         error: {
           code: event.error.code,
@@ -1220,6 +1229,7 @@ export class RunnerHub {
         activeMs: job.activeMs,
         isolated: request.isolated,
         query: request.query,
+        delivery: request.delivery,
         ...(request.continue && {
           continue: {
             branch: request.continue.branch,

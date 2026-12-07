@@ -5,6 +5,7 @@ import type {
   AdminTaskSummary,
   ChatRef,
   ContextBlock,
+  DeliveryMode,
   JobEvent,
   JobRecord,
   PreviewCloseReason,
@@ -4135,6 +4136,16 @@ export class SqliteStore implements Store {
   removeProject(name: string) {
     return (
       this.#db.delete(projects).where(eq(projects.name, name)).run().changes > 0
+    );
+  }
+
+  setProjectDelivery(name: string, delivery: DeliveryMode) {
+    return (
+      this.#db
+        .update(projects)
+        .set({ delivery })
+        .where(eq(projects.name, name))
+        .run().changes > 0
     );
   }
 

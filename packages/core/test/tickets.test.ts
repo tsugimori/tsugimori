@@ -706,6 +706,7 @@ test('ticket tools accept batch forms', async (t) => {
       name,
       remoteUrl: `https://example.com/${name}.git`,
       defaultBranch: 'main',
+      delivery: 'pr',
       lastHead: null,
       createdAt: 0,
     });
@@ -3040,7 +3041,12 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
     name: 'app',
     remote: '/srv/app.git',
     branch: 'main',
+    delivery: 'pr',
   });
+  assert.deepEqual(
+    await add({ name: 'ops', remote: '/srv/ops.git', delivery: 'direct' }),
+    { name: 'ops', remote: '/srv/ops.git', branch: 'main', delivery: 'direct' },
+  );
   assert.match(
     error(await add({ name: 'app', remote: '/srv/other.git' })),
     /already registered/u,
@@ -3062,8 +3068,56 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
     project: 'app',
   });
   assert.equal(ticket.project, 'app');
+  // The owner changes a project's default delivery mode.
+  assert.match(
+    error(
+      await f.call(
+        'p-up0',
+        'project.update',
+        { name: 'app', delivery: 'branch' },
+        group(),
+      ),
+    ),
+    /Only the owner can manage projects/u,
+  );
+  assert.match(
+    error(
+      await f.call('p-up1', 'project.update', {
+        name: 'nope',
+        delivery: 'branch',
+      }),
+    ),
+    /Project "nope" is not registered/u,
+  );
+  assert.deepEqual(
+    await f.call('p-up2', 'project.update', {
+      name: 'app',
+      delivery: 'branch',
+    }),
+    {
+      updated: {
+        name: 'app',
+        remote: '/srv/app.git',
+        branch: 'main',
+        delivery: 'branch',
+      },
+    },
+  );
   assert.deepEqual(await f.call('p-list', 'project.list', {}), {
-    projects: [{ name: 'app', remote: '/srv/app.git', branch: 'main' }],
+    projects: [
+      {
+        name: 'app',
+        remote: '/srv/app.git',
+        branch: 'main',
+        delivery: 'branch',
+      },
+      {
+        name: 'ops',
+        remote: '/srv/ops.git',
+        branch: 'main',
+        delivery: 'direct',
+      },
+    ],
   });
   assert.match(
     error(await f.call('p-rm', 'project.remove', { name: 'app' })),

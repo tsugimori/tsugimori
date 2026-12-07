@@ -2,7 +2,7 @@ import type { RunnerDispatch } from '@tsugimori/core/runner-protocol';
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, readFile } from 'node:fs/promises';
+import { access, appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 
@@ -17,7 +17,12 @@ type Event = Parameters<DriverDeps['emit']>[0];
 const saved = { ...driverLimits };
 afterEach(() => Object.assign(driverLimits, saved));
 
-function dispatch(repo: string, jobId: string, prompt: string): RunnerDispatch {
+function dispatch(
+  repo: string,
+  jobId: string,
+  prompt: string,
+  delivery: RunnerDispatch['delivery'] = 'branch',
+): RunnerDispatch {
   return {
     type: 'job.dispatch',
     requestId: `request-${jobId}`,
@@ -32,15 +37,20 @@ function dispatch(repo: string, jobId: string, prompt: string): RunnerDispatch {
     activeMs: 0,
     isolated: false,
     query: false,
+    delivery,
   };
 }
 
-async function started(prompt: string, jobId: string) {
+async function started(
+  prompt: string,
+  jobId: string,
+  delivery: RunnerDispatch['delivery'] = 'branch',
+) {
   const fixture = await runnerFixture();
   const events: Event[] = [];
   const job = new ClaudeJob(
     driverDeps(fixture, events),
-    ClaudeJob.newMeta(dispatch(fixture.repo, jobId, prompt), 0),
+    ClaudeJob.newMeta(dispatch(fixture.repo, jobId, prompt, delivery), 0),
   );
   await job.save();
   await job.start();
@@ -49,7 +59,12 @@ async function started(prompt: string, jobId: string) {
 
 const types = (events: Event[]) => events.map((event) => event.type);
 
-test('a job runs to done, captures the session, pushes and reports', async () => {
+const originHead = (origin: string, ref: string) =>
+  execFileSync('git', ['rev-parse', `refs/heads/${ref}`], { cwd: origin })
+    .toString()
+    .trim();
+
+test('a job runs to done, captures the session and reports what the lead pushed', async () => {
   const { fixture, events, job } = await started('Add the feature', 'job-done');
   await until(
     () => job.meta.state === 'done',
@@ -75,21 +90,126 @@ test('a job runs to done, captures the session, pushes and reports', async () =>
   assert.ok(result?.type === 'job.result');
   assert.equal(result.status, 'done');
   assert.equal(result.pushed, true);
+  assert.deepEqual(result.delivery, {
+    mode: 'branch',
+    ref: job.meta.dispatch.branch,
+    sha: result.headSha,
+  });
   assert.equal(result.commits.length, 1);
   assert.equal(result.commits[0]?.subject, 'feat: add the feature');
   assert.equal(result.diffstat.files, 1);
   assert.equal(result.diffstat.perFile[0]?.path, 'feature.txt');
   assert.equal(result.testTail, 'all 3 tests passed');
-  const remote = execFileSync(
-    'git',
-    ['rev-parse', `refs/heads/${job.meta.dispatch.branch}`],
-    { cwd: fixture.origin },
-  )
-    .toString()
-    .trim();
-  assert.equal(remote, result.headSha);
+  assert.equal(
+    originHead(fixture.origin, job.meta.dispatch.branch!),
+    result.headSha,
+  );
+  // The lead pushed the job branch only.
+  assert.notEqual(originHead(fixture.origin, 'main'), result.headSha);
   // The pushed worktree is removed; the branch stays in the mirror.
   await assert.rejects(access(job.meta.tree!));
+});
+
+test('pr mode reports the pull request URL', async () => {
+  const { events, job } = await started('Add the feature', 'job-pr', 'pr');
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.pushed, true);
+  assert.deepEqual(result.delivery, {
+    mode: 'pr',
+    ref: job.meta.dispatch.branch,
+    sha: result.headSha,
+    url: 'https://github.com/owner/app/pull/7',
+  });
+});
+
+test('direct mode pushes the base and still reports the job’s own commits', async () => {
+  const { fixture, events, job } = await started(
+    'Add the feature',
+    'job-direct',
+    'direct',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.pushed, true);
+  assert.deepEqual(result.delivery, {
+    mode: 'direct',
+    ref: 'main',
+    sha: result.headSha,
+  });
+  assert.equal(originHead(fixture.origin, 'main'), result.headSha);
+  // Counted from the base the lead reported, not from the pushed main.
+  assert.equal(result.commits.length, 1);
+  assert.equal(result.diffstat.files, 1);
+});
+
+test('a refused push reaches the result with the full error and keeps the work', async () => {
+  const { fixture, events, job } = await started(
+    'Add the feature DENIED',
+    'job-denied',
+    'direct',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.pushed, false);
+  assert.equal(result.delivery?.mode, 'direct');
+  assert.equal(result.delivery?.ref, null);
+  assert.match(
+    result.delivery?.error ?? '',
+    /Permission to owner\/app\.git denied to deploy key\nfatal: Could not read from remote repository\./,
+  );
+  // Unpushed work is salvaged.
+  execFileSync('git', ['rev-parse', salvageRef('job-denied')], {
+    cwd: mirrorPath(fixture.paths, fixture.repo),
+  });
+});
+
+test('a finished job without a delivery report says nothing is known to be pushed', async () => {
+  const { events, job } = await started('Add it NODELIVERY', 'job-silent');
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.pushed, false);
+  assert.match(result.delivery?.error ?? '', /did not report a delivery/);
+});
+
+test('a reported push the remote does not have is flagged', async () => {
+  const { events, job } = await started('Add it NODELIVERY', 'job-false');
+  await appendFile(
+    join(job.dir, 'mcp.jsonl'),
+    JSON.stringify({
+      tool: 'delivery',
+      at: Date.now(),
+      ref: 'tsugimori/elsewhere',
+      sha: 'a'.repeat(40),
+    }) + '\n',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.pushed, false);
+  assert.match(
+    result.delivery?.error ?? '',
+    /did not find a{40} on origin\/tsugimori\/elsewhere/,
+  );
 });
 
 test('ask waits for input and the reply resumes the session', async () => {
@@ -217,6 +337,7 @@ test('a query job has no branch, pushes nothing and uses the query rules', async
           repo: withRepo ? fixture.repo : null,
           branch: null,
           query: true,
+          delivery: null,
         },
         0,
       ),
@@ -230,11 +351,12 @@ test('a query job has no branch, pushes nothing and uses the query rules', async
     );
     const rules = await readFile(join(job.dir, 'rules.md'), 'utf8');
     assert.match(rules, /runner lead \(query\)/);
-    assert.doesNotMatch(rules, /runner pushes/);
+    assert.doesNotMatch(rules, /Delivery mode/);
     const result = events.at(-1);
     assert.ok(result?.type === 'job.result');
     assert.equal(result.branch, null);
     assert.equal(result.pushed, false);
+    assert.equal(result.delivery, null);
     assert.equal(result.summary, 'Finished.');
     await assert.rejects(access(tree));
     if (withRepo)
@@ -258,7 +380,8 @@ test('the change rules describe the lead role', async () => {
     rules,
     /rebase `tsugimori\/test-job-lead-rules` onto `origin\/main`/,
   );
-  assert.match(rules, /never pushes `main`/);
+  assert.match(rules, /Delivery mode `branch`/);
+  assert.match(rules, /call the `delivery` tool/);
   await until(
     () => job.meta.state === 'done',
     () => job.poll(),

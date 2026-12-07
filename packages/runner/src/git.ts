@@ -44,14 +44,19 @@ export async function ensureWorkKey(paths: RunnerPaths, runnerId: string) {
 }
 
 /**
- * The environment for git commands the runner process runs with the work
- * key. The key never enters the job container. Behind a proxy, SSH goes
- * through a CONNECT tunnel to `ssh.github.com:443`.
+ * The git environment that uses the work key: the runner process's own git
+ * steps and the lead agent, which fetches and pushes itself. Behind a proxy,
+ * SSH goes through a CONNECT tunnel to `ssh.github.com:443`. `node` is the
+ * Node binary where git runs (inside a container it is `node` on the PATH).
  */
 export function gitEnv(
   paths: RunnerPaths,
-  { connectHelper, proxied }: { connectHelper: string; proxied: boolean },
-): NodeJS.ProcessEnv {
+  {
+    connectHelper,
+    node = process.execPath,
+    proxied,
+  }: { connectHelper: string; node?: string; proxied: boolean },
+): Record<string, string> {
   const ssh = [
     'ssh',
     '-i',
@@ -63,14 +68,10 @@ export function gitEnv(
     '-o',
     'StrictHostKeyChecking=yes',
     ...(proxied
-      ? [
-          '-o',
-          shellQuote(`ProxyCommand=${process.execPath} ${connectHelper} %h %p`),
-        ]
+      ? ['-o', shellQuote(`ProxyCommand=${node} ${connectHelper} %h %p`)]
       : []),
   ].join(' ');
   return {
-    ...process.env,
     GIT_SSH_COMMAND: ssh,
     GIT_TERMINAL_PROMPT: '0',
     ...(proxied && {
@@ -225,12 +226,20 @@ export async function addWorktree(
 const maxCommits = 20;
 const maxFiles = 200;
 
-/** Commits, diffstat and head of the job branch (§6.4). */
+/**
+ * Commits, diffstat and head of the job branch (§6.4), counted from `from`
+ * (the base commit the lead rebased onto, which it reports) or else from
+ * `origin/<base>`. After a `direct` push `origin/<base>` is the head itself,
+ * so only the reported commit shows the job's own commits.
+ */
 export async function collectResult(
   ctx: GitContext,
-  { base, tree }: { base: string; tree: string },
+  { base, from, tree }: { base: string; from?: string; tree: string },
 ): Promise<Pick<RunnerJobResultMessage, 'commits' | 'diffstat' | 'headSha'>> {
-  const range = `refs/remotes/origin/${base}..HEAD`;
+  const start =
+    (from && (await refExists(ctx, tree, from))) ??
+    `refs/remotes/origin/${base}`;
+  const range = `${start}..HEAD`;
   const head = (await git(ctx, tree, ['rev-parse', 'HEAD'])).stdout.trim();
   const log = await git(ctx, tree, [
     'log',
@@ -245,7 +254,7 @@ export async function collectResult(
   const numstat = await git(ctx, tree, [
     'diff',
     '--numstat',
-    `refs/remotes/origin/${base}...HEAD`,
+    `${start}...HEAD`,
   ]);
   const perFile = numstat.stdout
     .split('\n')
@@ -270,25 +279,25 @@ export async function collectResult(
   };
 }
 
-/** Pushes the job branch, never the base. Returns whether origin now has HEAD. */
-export async function pushBranch(
+/**
+ * Whether the remote branch `ref` contains `sha`, after fetching the mirror.
+ * The lead pushes; this only checks what it reported. A later push by someone
+ * else on top of `sha` still counts. Throws with git's full error when the
+ * fetch fails.
+ */
+export async function remoteContains(
   ctx: GitContext,
-  { base, branch, tree }: { base: string; branch: string; tree: string },
+  { ref, repo, sha }: { ref: string; repo: string; sha: string },
 ) {
-  if (branch === base || branch === 'main' || branch === 'master')
-    throw new Error(`Refusing to push the protected branch ${branch}`);
-  const head = (await git(ctx, tree, ['rev-parse', 'HEAD'])).stdout.trim();
-  const remote = await refExists(ctx, tree, `refs/remotes/origin/${branch}`);
-  if (remote === head) return true;
-  await git(ctx, tree, [
-    'push',
-    '-q',
-    '--force-with-lease',
-    'origin',
-    `HEAD:refs/heads/${branch}`,
-  ]);
-  await git(ctx, tree, ['update-ref', `refs/remotes/origin/${branch}`, head]);
-  return true;
+  const mirror = await fetchMirror(ctx, repo);
+  const head = await refExists(ctx, mirror, `refs/remotes/origin/${ref}`);
+  if (!head) return false;
+  if (head === sha) return true;
+  const result = await run('git', ['merge-base', '--is-ancestor', sha, head], {
+    cwd: mirror,
+    env: ctx.env,
+  });
+  return result.code === 0;
 }
 
 /** Commits uncommitted changes to the salvage ref, then removes the worktree. */

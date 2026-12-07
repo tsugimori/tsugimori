@@ -217,10 +217,18 @@ export function jobWakeText(
       : `[Runner job finished] ${runnerJobTitle(job)} status=${job.status} duration=${jobDuration(job)} active=${formatElapsed(job.activeMs)}`,
   ];
   if (result && job.branch !== null) {
-    const { diffstat } = result;
+    const { delivery, diffstat } = result;
     lines.push(
-      `Branch ${job.branch ?? 'none'} at ${job.headSha?.slice(0, 7) ?? 'none'} (base ${job.request?.base ?? 'main'} ${job.baseSha?.slice(0, 7) ?? 'none'}), ${result.pushed ? 'pushed' : 'not pushed'}, ${result.commits.length} commits, ${diffstat.files} files +${diffstat.insertions} −${diffstat.deletions}`,
+      `Branch ${job.branch ?? 'none'} at ${job.headSha?.slice(0, 7) ?? 'none'} (base ${job.request?.base ?? 'main'} ${job.baseSha?.slice(0, 7) ?? 'none'}), ${result.commits.length} commits, ${diffstat.files} files +${diffstat.insertions} −${diffstat.deletions}`,
     );
+    if (delivery)
+      lines.push(
+        `Delivery ${delivery.mode}: ${
+          delivery.ref && delivery.sha
+            ? `${delivery.ref} at ${delivery.sha}${result.pushed ? ' pushed' : ' reported by the lead but not found on the remote'}`
+            : 'nothing pushed'
+        }${delivery.url ? `, pull/merge request ${delivery.url}` : ''}`,
+      );
   }
   if (job.status !== 'done' && !late)
     lines.push(
@@ -232,7 +240,11 @@ export function jobWakeText(
     lines.push(
       job.branch === null
         ? 'The lead on the runner answered this query. Report the answer.'
-        : 'The lead on the runner reviewed and checked this work and pushed what is listed above. Report the result; job.diff shows the diff. Further work on this requirement continues the same lead with job.start continue.',
+        : 'The lead on the runner reviewed and checked this work and delivered it as listed above. Report the result with the delivery mode, pushed branch, commit and pull/merge request link; job.diff shows the diff. Further work on this requirement continues the same lead with job.start continue.',
+    );
+  if (result?.delivery?.error)
+    lines.push(
+      'Delivery failed or is incomplete: tell the owner the full delivery error below. The owner decides whether to add the missing permission or to deliver in another mode (job.start continue with delivery).',
     );
   const body = result
     ? [
@@ -244,6 +256,9 @@ export function jobWakeText(
               `${path} +${insertions} −${deletions}`,
           ),
         ...(result.testTail ? ['Tests:', result.testTail] : []),
+        ...(result.delivery?.error
+          ? ['Delivery error:', result.delivery.error]
+          : []),
         ...(result.error
           ? [
               `Error ${result.error.code}: ${result.error.message}`,

@@ -1,0 +1,1 @@
+ALTER TABLE `projects` ADD `delivery` text DEFAULT 'pr' NOT NULL;

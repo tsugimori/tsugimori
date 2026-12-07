@@ -38,11 +38,40 @@ export const jobMcpTools = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'delivery',
+    description:
+      'Report how you delivered the work, once, right before your final message: the branch you pushed (ref), the commit it points to (sha), the base commit your commits sit on (base), and the pull request or merge request URL when you opened one. When a push or the pull/merge request failed, pass error with the full command output, together with whatever did succeed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', maxLength: 200 },
+        sha: { type: 'string', pattern: '^[0-9a-f]{40,64}$' },
+        base: { type: 'string', pattern: '^[0-9a-f]{40,64}$' },
+        url: { type: 'string', maxLength: 500 },
+        error: { type: 'string', maxLength: 16000 },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
+
+export interface JobMcpDelivery {
+  at: number;
+  base?: string;
+  error?: string;
+  ref?: string;
+  sha?: string;
+  tool: 'delivery';
+  url?: string;
+}
 
 export type JobMcpRecord =
   | { at: number; options?: string[]; question: string; tool: 'ask' }
-  | { at: number; text: string; tool: 'progress' };
+  | { at: number; text: string; tool: 'progress' }
+  | JobMcpDelivery;
+
+const shaPattern = /^[0-9a-f]{40,64}$/u;
 
 interface Request {
   id?: number | string;
@@ -109,6 +138,36 @@ export function handleJobMcp(
         return text(
           'Question recorded. End your turn now without further tool calls; the answer arrives as the next message.',
         );
+      }
+      if (request.params?.name === 'delivery') {
+        const field = (name: string, max: number) =>
+          typeof args[name] === 'string' && args[name].trim()
+            ? args[name].trim().slice(0, max)
+            : undefined;
+        const entry: JobMcpDelivery = { tool: 'delivery', at: now() };
+        const ref = field('ref', 200);
+        const sha = field('sha', 64);
+        const base = field('base', 64);
+        const url = field('url', 500);
+        const error = field('error', 16_000);
+        if ((sha && !shaPattern.test(sha)) || (base && !shaPattern.test(base)))
+          return text('sha and base are full commit hashes.', true);
+        if (Boolean(ref) !== Boolean(sha))
+          return text('Pass ref and sha together.', true);
+        if (!ref && !error)
+          return text(
+            'Pass ref and sha, or error when nothing was pushed.',
+            true,
+          );
+        Object.assign(entry, {
+          ...(ref && { ref }),
+          ...(sha && { sha }),
+          ...(base && { base }),
+          ...(url && { url }),
+          ...(error && { error }),
+        });
+        record(entry);
+        return text('Recorded.');
       }
       return fail(-32602, `Unknown tool ${String(request.params?.name)}`);
     }

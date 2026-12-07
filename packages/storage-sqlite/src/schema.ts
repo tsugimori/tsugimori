@@ -1,4 +1,5 @@
 import type {
+  DeliveryMode,
   JobEvent,
   JobEventKind,
   JobRecord,
@@ -798,6 +799,8 @@ export const projects = sqliteTable('projects', {
   name: text('name').primaryKey(),
   remoteUrl: text('remote_url').notNull(),
   defaultBranch: text('default_branch').notNull(),
+  /** The default delivery mode of the project's runner jobs. */
+  delivery: text('delivery').$type<DeliveryMode>().notNull().default('pr'),
   /** The branch head the last reconciliation scanned. */
   lastHead: text('last_head'),
   createdAt: integer('created_at').notNull(),

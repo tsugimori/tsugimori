@@ -387,7 +387,7 @@ const messages = {
         max: number,
         key: string,
       ) =>
-        `Runner ${c(id)} connected: ${backend}, ${agents}, up to ${max} jobs. SSH key to add as a deploy key with write access:\n${c(key)}`,
+        `Runner ${c(id)} connected: ${backend}, ${agents}, up to ${max} jobs. SSH key to add as a deploy key with write access:\n${c(key)}\nLeads push with this key. Delivery ${c('pr')} also needs ${c('gh')}, ${c('glab')} or a token on the runner to open the pull or merge request; ${c('direct')} needs the base branch to accept this key's pushes.`,
       needsIngress: `A remote runner needs the public webhook endpoint. Set up ingress with ${c('/setup add ingress')} first.`,
       loginPrompt: (id: string, url: string, code: string) =>
         `Runner ${c(id)} needs a Claude login. Open ${url}${code ? ` and enter ${c(code)}` : ''}, then reply to this message with the code.`,
@@ -1070,7 +1070,7 @@ const messages = {
         max: number,
         key: string,
       ) =>
-        `執行器 ${c(id)} 已連線：${backend}、${agents}、最多 ${max} 個工作。請把這把 SSH 金鑰加為有寫入權限的 deploy key：\n${c(key)}`,
+        `執行器 ${c(id)} 已連線：${backend}、${agents}、最多 ${max} 個工作。請把這把 SSH 金鑰加為有寫入權限的 deploy key：\n${c(key)}\n主導代理用這把金鑰推送。交付模式 ${c('pr')} 還需要執行器上有 ${c('gh')}、${c('glab')} 或 token 才能開 pull request 或 merge request；${c('direct')} 需要基底分支接受這把金鑰的推送。`,
       needsIngress: `遠端執行器需要公開的 webhook 端點，請先用 ${c('/setup add ingress')} 設定 ingress。`,
       loginPrompt: (id: string, url: string, code: string) =>
         `執行器 ${c(id)} 需要登入 Claude。請開啟 ${url}${code ? ` 並輸入 ${c(code)}` : ''}，再回覆這則訊息貼上授權碼。`,

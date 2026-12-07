@@ -1,5 +1,6 @@
 import type { Config } from '@tsugimori/config';
 import type {
+  DeliveryMode,
   JobRecord,
   OutboundMessage,
   PlatformAdapter,
@@ -11,7 +12,11 @@ import type {
 import type { Store, TicketRecord } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { isFinalJobStatus, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  deliveryModes,
+  isFinalJobStatus,
+  ToolFailure,
+} from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 
 import type { Jobs } from './jobs.ts';
@@ -20,6 +25,7 @@ import type { RunnerRelay } from './runner-relay.ts';
 import type { RunnerHub } from './runners.ts';
 
 import { jobQuestion, runnerJobProvider, shortJobId } from './jobs.ts';
+import { projectForRemote, resolveDelivery } from './projects.ts';
 import { runnerDiffChunkBytes } from './runner-protocol.ts';
 import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
@@ -53,6 +59,7 @@ interface StartItem {
   base?: string;
   branch?: string;
   continue?: string;
+  delivery?: DeliveryMode;
   isolated?: boolean;
   label: string;
   model?: string;
@@ -189,6 +196,16 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     const prompt = ticket
       ? `${item.prompt}\n\n${ticketJobContext(store, ticket)}`
       : item.prompt;
+    const delivery = query
+      ? null
+      : resolveDelivery({
+          requested: item.delivery,
+          continued: earlier?.request?.delivery,
+          project:
+            repo === null
+              ? undefined
+              : projectForRemote(store.listProjects(), repo),
+        });
     const request: RunnerJobRequest = {
       agent: 'claude',
       base,
@@ -200,6 +217,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
             sessionId: earlier.sessionId,
           }
         : null,
+      delivery,
       isolated: item.isolated ?? false,
       model: item.model ?? null,
       prompt,
@@ -234,6 +252,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
       jobId: job.id,
       status: job.status,
       ...(branch !== null && { branch }),
+      ...(delivery !== null && { delivery }),
       ...(job.stateReason && { reason: job.stateReason }),
     };
   };
@@ -242,7 +261,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.start',
       description:
-        'Hand requirements to lead agents on runners (owner only). Each item gets its own lead agent (Claude Code) that plans, dispatches its own subagents, reviews their work, rebases onto base, runs the checks and has the runner push its branch; it reports progress, asks only when a decision is missing, and ends with a report. Send every project-related request this way, including read-only questions about code, prod logs or the prod database (query: true: no branch, nothing pushed, repo optional). Write in prompt what the lead needs: goal, acceptance, constraints and the decisions that apply; in a ticket chat the ticket’s requirements and decision log are attached automatically. Follow-up work on the same requirement continues its lead with continue: <jobId> (same runner, branch and session). runner is needed only when several are registered. The call returns at once; you are woken in this chat when a lead asks or finishes, so end your turn instead of waiting. then is your planned next step, shown again in every wake.',
+        'Hand requirements to lead agents on runners (owner only). Each item gets its own lead agent (Claude Code) that plans, dispatches its own subagents, reviews their work, rebases onto base, runs the checks and delivers the work itself; it reports progress, asks only when a decision is missing, and ends with a report. Send every project-related request this way, including read-only questions about code, prod logs or the prod database (query: true: no branch, nothing pushed, repo optional). Write in prompt what the lead needs: goal, acceptance, constraints and the decisions that apply; in a ticket chat the ticket’s requirements and decision log are attached automatically. Follow-up work on the same requirement continues its lead with continue: <jobId> (same runner, branch, session and delivery mode). Every change job works on its own feature branch; delivery is how the lead hands it over: pr (push the branch and open a GitHub pull request or GitLab merge request), branch (push the branch only) or direct (rebase onto base, rerun the checks and push base). Omit delivery to use the project’s default mode (pr when the repo is not a registered project or has none set); set it only when the owner named a mode for this requirement, such as “urgent, push straight to main” for direct. runner is needed only when several are registered. The call returns at once; you are woken in this chat when a lead asks or finishes, so end your turn instead of waiting. then is your planned next step, shown again in every wake.',
       schema: {
         type: 'object',
         additionalProperties: false,
@@ -268,6 +287,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
                   minimum: 1,
                   maximum: runnerLimits.maxTimeoutMs / 60_000,
                 },
+                delivery: { type: 'string', enum: deliveryModes },
                 isolated: { type: 'boolean' },
                 query: { type: 'boolean' },
                 continue: jobId,

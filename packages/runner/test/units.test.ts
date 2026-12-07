@@ -25,6 +25,7 @@ import {
   proxyFor,
 } from '../src/proxy.ts';
 import { errorDetail, Redactor } from '../src/redact.ts';
+import { forgeOf, leadRules } from '../src/rules.ts';
 
 const fix = { podman: 'fix podman', docker: 'fix docker', host: 'fix host' };
 
@@ -228,7 +229,7 @@ test('the job MCP server records progress and questions', () => {
     (list as { result: { tools: { name: string }[] } }).result.tools.map(
       (tool) => tool.name,
     ),
-    ['progress', 'ask'],
+    ['progress', 'ask', 'delivery'],
   );
   handleJobMcp(
     {
@@ -260,6 +261,100 @@ test('the job MCP server records progress and questions', () => {
     handleJobMcp({ method: 'notifications/initialized' }, record),
     undefined,
   );
+});
+
+test('the job MCP server records delivery reports and refuses incomplete ones', () => {
+  const records: unknown[] = [];
+  const call = (args: Record<string, unknown>) =>
+    JSON.stringify(
+      handleJobMcp(
+        {
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'delivery', arguments: args },
+        },
+        (entry) => records.push(entry),
+        () => 7,
+      ),
+    );
+  const sha = 'b'.repeat(40);
+  assert.match(call({ ref: 'main' }), /ref and sha together/);
+  assert.match(call({ ref: 'main', sha: 'abc' }), /full commit hashes/);
+  assert.match(call({}), /or error when nothing was pushed/);
+  assert.match(
+    call({
+      ref: 'tsugimori/7-a',
+      sha,
+      base: 'c'.repeat(40),
+      url: 'https://gitlab.com/o/a/-/merge_requests/3',
+    }),
+    /Recorded/,
+  );
+  assert.match(call({ error: 'remote: Permission denied (403)' }), /Recorded/);
+  assert.deepEqual(records, [
+    {
+      tool: 'delivery',
+      at: 7,
+      ref: 'tsugimori/7-a',
+      sha,
+      base: 'c'.repeat(40),
+      url: 'https://gitlab.com/o/a/-/merge_requests/3',
+    },
+    { tool: 'delivery', at: 7, error: 'remote: Permission denied (403)' },
+  ]);
+});
+
+test('the lead rules describe each delivery mode', () => {
+  const rules = (
+    delivery: 'branch' | 'direct' | 'pr',
+    repo = 'git@github.com:o/app.git',
+  ) => leadRules({ base: 'main', branch: 'tsugimori/7-a', delivery, repo });
+  for (const delivery of ['branch', 'direct', 'pr'] as const) {
+    const text = rules(delivery);
+    // Every mode works on the feature branch and reports through `delivery`.
+    assert.match(text, /git worktree on the feature branch `tsugimori\/7-a`/);
+    assert.match(text, /call the `delivery` tool once/);
+    assert.match(text, /do not switch to another delivery mode/);
+    assert.match(text, new RegExp(`Delivery mode \`${delivery}\``));
+  }
+  const branch = rules('branch');
+  assert.match(
+    branch,
+    /git push --force-with-lease origin HEAD:refs\/heads\/tsugimori\/7-a/,
+  );
+  assert.match(branch, /do not open a pull or merge request/);
+  assert.doesNotMatch(branch, /HEAD:refs\/heads\/main/);
+  const pr = rules('pr');
+  assert.match(pr, /GitHub pull request .*gh pr create --base main/);
+  assert.doesNotMatch(pr, /HEAD:refs\/heads\/main/);
+  assert.match(
+    rules('pr', 'https://gitlab.example.com/o/app.git'),
+    /GitLab merge request .*glab mr create --target-branch main/,
+  );
+  assert.match(
+    rules('pr', 'ssh://git@git.example.com/o/app.git'),
+    /find out from the remote URL which host it is/,
+  );
+  const direct = rules('direct');
+  assert.match(
+    direct,
+    /git push origin HEAD:refs\/heads\/main` \(never force\)/,
+  );
+  assert.match(
+    direct,
+    /rebase onto the new `origin\/main`, rerun the checks and push again/,
+  );
+  assert.match(direct, /report the conflicting files/);
+  const query = leadRules({
+    base: 'main',
+    branch: null,
+    delivery: null,
+    repo: null,
+  });
+  assert.doesNotMatch(query, /delivery/i);
+  assert.equal(forgeOf('git@github.com:o/a.git'), 'github');
+  assert.equal(forgeOf('https://token@gitlab.com/o/a'), 'gitlab');
+  assert.equal(forgeOf('file:///srv/a.git'), undefined);
 });
 
 test('URLs, mirrors, backoff and config', () => {

@@ -1,8 +1,12 @@
-import type { ToolContext, ToolDefinition } from '@tsugimori/plugin-sdk';
+import type {
+  DeliveryMode,
+  ToolContext,
+  ToolDefinition,
+} from '@tsugimori/plugin-sdk';
 import type { ProjectRecord, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { deliveryModes, ToolFailure } from '@tsugimori/plugin-sdk';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdir, rm, stat } from 'node:fs/promises';
@@ -172,6 +176,41 @@ export function repositoryName(remote: string) {
   return name?.toLowerCase();
 }
 
+/** A remote URL compared without credentials, a trailing `/` or `.git`. */
+function remoteKey(remote: string) {
+  return withoutCredentials(remote.trim())
+    .replace(/\/+$/u, '')
+    .replace(/\.git$/u, '');
+}
+
+/** The registered project whose remote is `repo`, if any. */
+export function projectForRemote(
+  projects: readonly ProjectRecord[],
+  repo: string,
+) {
+  const key = remoteKey(repo);
+  return projects.find((project) => remoteKey(project.remoteUrl) === key);
+}
+
+/** The delivery mode used when neither the job nor its project names one. */
+export const defaultDelivery: DeliveryMode = 'pr';
+
+/**
+ * A change job's delivery mode: the mode named for this requirement, else
+ * the mode of the job it continues, else the project's default, else `pr`.
+ */
+export function resolveDelivery({
+  continued,
+  project,
+  requested,
+}: {
+  continued?: DeliveryMode | null;
+  project?: Pick<ProjectRecord, 'delivery'>;
+  requested?: DeliveryMode;
+}): DeliveryMode {
+  return requested ?? continued ?? project?.delivery ?? defaultDelivery;
+}
+
 export interface ProjectDependencies {
   /** Directory for fetched copies of project repositories. */
   cacheDirectory: string;
@@ -247,7 +286,12 @@ export class Projects {
   }
 
   /** Registers a project after checking that the remote branch exists. */
-  async add(input: { branch?: string; name: string; remote: string }) {
+  async add(input: {
+    branch?: string;
+    delivery?: DeliveryMode;
+    name: string;
+    remote: string;
+  }) {
     const name = input.name.trim().toLowerCase();
     const remote = input.remote.trim();
     if (!namePattern.test(name))
@@ -292,6 +336,7 @@ export class Projects {
       name,
       remoteUrl: remote,
       defaultBranch: branch,
+      delivery: input.delivery ?? defaultDelivery,
       lastHead: null,
       createdAt: this.#deps.now(),
     };
@@ -299,6 +344,17 @@ export class Projects {
       throw new ToolFailure(`Project "${name}" is already registered.`);
     this.#deps.trace.record('project.added', { project: name });
     return project;
+  }
+
+  /** Changes a project's default delivery mode. */
+  setDelivery(name: string, delivery: DeliveryMode) {
+    const project = this.require(name);
+    this.#deps.store.setProjectDelivery(project.name, delivery);
+    this.#deps.trace.record('project.updated', {
+      project: project.name,
+      delivery,
+    });
+    return { ...project, delivery };
   }
 
   /** Removes a project that no ticket references, with its fetched copy. */
@@ -456,7 +512,12 @@ export class Projects {
       const value = project.trim().toLowerCase();
       if (own && value === own.name) {
         if (!store.getProject(own.name))
-          store.addProject({ ...own, lastHead: null, createdAt: now() });
+          store.addProject({
+            ...own,
+            delivery: defaultDelivery,
+            lastHead: null,
+            createdAt: now(),
+          });
         for (const id of ids) {
           const ticket = store.getTicket(id);
           if (ticket && ticket.project !== own.name)
@@ -491,12 +552,16 @@ export class Projects {
     store.recordDataMigration(ticketProjectsMigration, now());
   }
 
-  /** project.add, project.list and project.remove; only the owner uses them. */
+  /**
+   * project.add, project.list, project.update and project.remove; only the
+   * owner uses them.
+   */
   tools(ownerOnly: (ctx: ToolContext) => void): ToolDefinition[] {
     const summary = (project: ProjectRecord) => ({
       name: project.name,
       remote: project.remoteUrl,
       branch: project.defaultBranch,
+      delivery: project.delivery,
     });
     const items = <T>(args: unknown) => {
       const value = args as { items?: T[] } & T;
@@ -522,12 +587,18 @@ export class Projects {
         maxLength: 200,
         description: 'Default branch; the remote’s HEAD branch when omitted.',
       },
+      delivery: {
+        type: 'string',
+        enum: deliveryModes,
+        description:
+          'How runner jobs deliver work in this project unless a job names its own mode: pr (push the job branch and open a pull/merge request, the default), branch (push the job branch only) or direct (rebase onto the default branch and push it).',
+      },
     };
     return [
       {
         name: 'project.add',
         description:
-          'Register a project (owner only): a name, its repository remote and default branch. A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
+          'Register a project (owner only): a name, its repository remote, default branch and default delivery mode (pr when omitted). A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
         schema: {
           type: 'object',
           additionalProperties: false,
@@ -551,6 +622,7 @@ export class Projects {
           ownerOnly(ctx);
           const list = items<{
             branch?: string;
+            delivery?: DeliveryMode;
             name: string;
             remote: string;
           }>(args);
@@ -566,6 +638,30 @@ export class Projects {
         run: (_args, ctx) => {
           ownerOnly(ctx);
           return Promise.resolve({ projects: this.list().map(summary) });
+        },
+      },
+      {
+        name: 'project.update',
+        description:
+          'Change a registered project’s default delivery mode (owner only), when the owner asks for it for the project as a whole.',
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            name: projectFields.name,
+            delivery: projectFields.delivery,
+          },
+          required: ['name', 'delivery'],
+        },
+        run: (args, ctx) => {
+          ownerOnly(ctx);
+          const { delivery, name } = args as {
+            delivery: DeliveryMode;
+            name: string;
+          };
+          return Promise.resolve({
+            updated: summary(this.setDelivery(name, delivery)),
+          });
         },
       },
       {

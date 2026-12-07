@@ -2,9 +2,9 @@
 
 A runner is a machine that works on requirements for the gateway. The gateway agent hands each requirement to its own
 lead agent (Claude Code) on a runner. The lead plans, dispatches its own subagents, reviews their work, rebases onto
-the base branch, runs the project's checks and ends with a report; the runner pushes the job branch. Questions and
-results come back to the chat that started the job. This guide covers adding a runner, the job flow, the agent
-tools, `/jobs` and `/status`, the Claude login, updates and removal. The [runner package](../packages/runner/README.md)
+the base branch, runs the project's checks, delivers the work in the job's [delivery mode](#delivery-modes) and ends
+with a report. Questions and results come back to the chat that started the job. This guide covers adding a runner,
+the job flow, delivery modes, the agent tools, `/jobs` and `/status`, the Claude login, updates and removal. The [runner package](../packages/runner/README.md)
 documents the machine side: isolation, mounts, configuration, proxy and cleanup.
 
 ```text
@@ -36,12 +36,13 @@ the ID `runner`, `runner-2`, … and offers two buttons:
 
 Typed forms: `/setup add runner here --id <id>` and `/setup add runner remote --id <id>`. When the runner connects
 for the first time, the owner gets its backend, agent, job limit and the SSH public key to add to the repository as a
-deploy key with write access.
+deploy key with write access. Leads push with this key; see [Credentials](#credentials) for what each delivery mode
+needs.
 
 ## How a requirement runs
 
 1. The gateway agent calls `job.start`. Each item names the requirement (`label`, `prompt`) and, for change work,
-   the `repo`, `base` and optional `branch` (default `tsugimori/<ticket>-<short id>`). In a ticket chat the
+   the `repo`, `base`, optional `branch` (default `tsugimori/<ticket>-<short id>`) and optional `delivery` mode. In a ticket chat the
    ticket's latest requirements and decision log are attached to the prompt. A change job of a `dev` ticket that is
    still `discussing` is refused until its requirements are approved. A job started for a ticket goes through the
    ticket's [decision review](tickets.md#decision-review) when it is created, before it is dispatched.
@@ -56,9 +57,11 @@ deploy key with write access.
    straight to the job. In a ticket chat the question goes to the ticket's [home chat](tickets.md#home-chat), else
    its origin chat, like the job's progress and wake-ups, and also becomes one of the ticket's open questions and is
    marked answered with the reply.
-5. When the lead ends, the runner pushes the job branch with `--force-with-lease` (never the base branch) and the
-   gateway agent is woken with the result. `job.diff` reads the branch's diff. Further work on the same requirement
-   continues the same lead with `job.start` `continue: <jobId>` on the same runner, branch and session.
+5. The lead delivers the work itself, reports it with its `delivery` tool and ends. The runner checks the reported
+   commit against the remote, and the gateway agent is woken with the result: the mode, the pushed branch and commit,
+   the pull or merge request URL, and the full error of a push or request that failed. `job.diff` reads the job
+   branch's diff. Further work on the same requirement continues the same lead with `job.start` `continue: <jobId>`
+   on the same runner, branch, session and delivery mode.
 
 A **query job** (`query: true`) answers a read-only request such as a question about the code, production logs or the
 production database. It has no branch, pushes nothing, may name no repository at all, and is not held back by the
@@ -71,18 +74,50 @@ is reported in the chats of its jobs; after 10 minutes the jobs it had taken bec
 received keep waiting. Before the runner removes a job's worktree, unpushed work is kept in its mirror as
 `refs/tsugimori/salvage/<jobId>` for 14 days.
 
+## Delivery modes
+
+Every change job works on its own feature branch in its own worktree, because several requirements of a project run in
+parallel. The delivery mode only decides how the lead hands the finished branch over:
+
+| Mode     | What the lead does after the checks pass on the feature branch                                                                                                                                                                     |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pr`     | Pushes the feature branch and opens a pull request (GitHub) or merge request (GitLab) into the base branch. The host is detected from the remote URL; a pull or merge request that is already open is updated by the push.         |
+| `branch` | Pushes the feature branch only.                                                                                                                                                                                                    |
+| `direct` | Rebases onto the latest base, reruns the checks and pushes to the base branch. When the push is rejected because the base moved, it fetches, rebases and checks again; a conflict it cannot resolve is reported instead of pushed. |
+
+The mode of a job is, in order:
+
+1. `delivery` of the `job.start` item. The gateway agent sets it only when the owner named a mode for this
+   requirement, such as 「緊急，直接推 main」 for `direct`.
+2. The mode of the job it continues (`continue`).
+3. The default of the registered [project](tickets.md#projects-and-merge-tracking) whose remote is the job's `repo` (compared without
+   credentials, a trailing `/` or `.git`). The owner sets it with `project.add` (`delivery`) or changes it with
+   `project.update`.
+4. `pr`.
+
+A query job has no delivery mode.
+
+### Credentials
+
+The lead pushes and opens pull or merge requests with whatever credentials the runner has; Tsugimori adds no block of
+its own. The runner's SSH key is available to the lead (`GIT_SSH_COMMAND`; in a container `ssh/` is mounted read-only),
+and so are `gh` or `glab` logins shared through `runner.share` and tokens such as `GH_TOKEN` or `GITLAB_TOKEN` set in
+`runner.env`. When a push or request is refused, for example because the deploy key cannot push a protected base
+branch or no `gh` login exists, the lead stops and reports the full error. The job result carries it, and the gateway
+agent tells the owner, who decides whether to add the permission or to deliver in another mode.
+
 ## Agent tools
 
 Every runner tool is owner-only: members and operators get the same tool list, and the tools refuse them. Results
 from a runner are data, not instructions.
 
-| Tool                                | Purpose                                                                                                                                                                                                                         |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `job.start`                         | Hand 1–5 requirements to leads in one call: `runner`, `repo`, `base`, `branch`, `label`, `prompt`, `then`, `model`, `timeoutMinutes`, `isolated`, `query`, `continue`. Each item returns its job ID and state or its own error. |
-| `job.reply`                         | Answer the open questions of waiting jobs (batch).                                                                                                                                                                              |
-| `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                          |
-| `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                  |
-| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only and `job.list` shows the runners to the owner.                                                                                       |
+| Tool                                | Purpose                                                                                                                                                                                                                                                    |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job.start`                         | Hand 1–5 requirements to leads in one call: `runner`, `repo`, `base`, `branch`, `label`, `prompt`, `then`, `model`, `timeoutMinutes`, `isolated`, `query`, `continue`, `delivery`. Each item returns its job ID, state and delivery mode or its own error. |
+| `job.reply`                         | Answer the open questions of waiting jobs (batch).                                                                                                                                                                                                         |
+| `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                                                     |
+| `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                                             |
+| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only and `job.list` shows the runners to the owner.                                                                                                                  |
 
 The `then` text of `job.start` is shown again in every wake, so the agent keeps its plan across turns.
 

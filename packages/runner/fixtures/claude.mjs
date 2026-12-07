@@ -80,5 +80,43 @@ if (prompt.includes('ASK')) {
   writeFileSync('feature.txt', `answer: ${prompt.trim()}\n`);
   execFileSync('git', ['add', 'feature.txt']);
   execFileSync('git', ['commit', '-q', '-m', 'feat: add the feature']);
+  deliver();
   result('Added the feature.\n\n## Tests\nall 3 tests passed');
+}
+
+// Delivers like a lead following rules.md: the mode decides what is pushed.
+function deliver() {
+  if (prompt.includes('NODELIVERY')) return;
+  const rules = readFileSync(join(dir, 'rules.md'), 'utf8');
+  const mode = /Delivery mode `(\w+)`/.exec(rules)?.[1];
+  const git = (...gitArgs) =>
+    execFileSync('git', gitArgs, { encoding: 'utf8' }).trim();
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
+  git('fetch', '-q', 'origin');
+  const base = git('rev-parse', 'origin/main');
+  const report = (entry) =>
+    appendFileSync(
+      join(dir, 'mcp.jsonl'),
+      JSON.stringify({ tool: 'delivery', at: Date.now(), ...entry }) + '\n',
+    );
+  if (prompt.includes('DENIED')) {
+    report({
+      error:
+        'ERROR: Permission to owner/app.git denied to deploy key\nfatal: Could not read from remote repository.',
+    });
+    return;
+  }
+  if (mode === 'direct') {
+    git('rebase', '-q', 'origin/main');
+    git('push', '-q', 'origin', 'HEAD:refs/heads/main');
+    report({ ref: 'main', sha: git('rev-parse', 'HEAD'), base });
+    return;
+  }
+  git('push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
+  report({
+    ref: branch,
+    sha: git('rev-parse', 'HEAD'),
+    base,
+    ...(mode === 'pr' && { url: 'https://github.com/owner/app/pull/7' }),
+  });
 }

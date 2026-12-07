@@ -250,6 +250,9 @@ class ContainerBackend implements Backend {
       `${paths.jobs}:${paths.jobs}`,
       '-v',
       `${binDir}:${binDir}:ro`,
+      // The work key and known hosts, so the lead can fetch and push itself.
+      '-v',
+      `${paths.ssh}:${paths.ssh}:ro`,
     ];
     if (process.env.NODE_EXTRA_CA_CERTS)
       args.push(
@@ -316,6 +319,12 @@ class ContainerBackend implements Backend {
   async #ensure() {
     const tag = imageTag();
     await this.#buildImage(tag);
+    const mounts = this.#mounts();
+    // A container is recreated when its image or its mounts change.
+    const spec = `${tag}@${createHash('sha256')
+      .update(JSON.stringify(mounts))
+      .digest('hex')
+      .slice(0, 12)}`;
     const inspect = await run(this.kind, [
       'inspect',
       '--format',
@@ -324,11 +333,11 @@ class ContainerBackend implements Backend {
     ]);
     if (inspect.code === 0) {
       const [image, running] = inspect.stdout.trim().split(' ');
-      if (image === tag) {
+      if (image === spec) {
         if (running !== 'true') await this.#engine(['start', this.#name]);
         return;
       }
-      // A new image: recreate. The home volume survives.
+      // A new image or new mounts: recreate. The home volume survives.
       await this.#engine(['rm', '-f', this.#name]);
     }
     const proxy = Object.entries(process.env).filter(
@@ -343,10 +352,10 @@ class ContainerBackend implements Backend {
       '--name',
       this.#name,
       '--label',
-      `tsugimori.image=${tag}`,
+      `tsugimori.image=${spec}`,
       '--hostname',
       this.#name,
-      ...this.#mounts(),
+      ...mounts,
       ...proxy.flatMap(([name, value]) => ['-e', `${name}=${value}`]),
       '-e',
       'DISABLE_AUTOUPDATER=1',

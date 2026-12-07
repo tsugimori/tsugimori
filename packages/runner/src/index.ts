@@ -574,6 +574,11 @@ async function runLoop(
     stop: (code) => loop.stop(code),
   });
   if (await updater.start()) return runnerUpdateExitCode;
+  const connectHelper = join(
+    here,
+    production ? 'connect-proxy.js' : 'connect-proxy.ts',
+  );
+  const proxied = Boolean(proxy.https ?? proxy.http);
   const loop: RunnerLoop = new RunnerLoop({
     backend,
     backendErrors: chosen.failures,
@@ -586,6 +591,13 @@ async function runLoop(
       return {
         ...env,
         ...secrets,
+        // The lead fetches and pushes itself with the work key; in a
+        // container the key and the proxy helper are mounted at these paths.
+        ...gitEnv(paths, {
+          connectHelper,
+          proxied,
+          node: chosen.kind === 'host' ? process.execPath : 'node',
+        }),
         GIT_AUTHOR_NAME: config.git.name,
         GIT_AUTHOR_EMAIL: config.git.email,
         GIT_COMMITTER_NAME: config.git.name,
@@ -595,13 +607,7 @@ async function runLoop(
     config,
     git: {
       paths,
-      env: gitEnv(paths, {
-        connectHelper: join(
-          here,
-          production ? 'connect-proxy.js' : 'connect-proxy.ts',
-        ),
-        proxied: Boolean(proxy.https ?? proxy.http),
-      }),
+      env: { ...process.env, ...gitEnv(paths, { connectHelper, proxied }) },
     },
     mcpHelper: join(here, production ? 'job-mcp.js' : 'job-mcp.ts'),
     paths,

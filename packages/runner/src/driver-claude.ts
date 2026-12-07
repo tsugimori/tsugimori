@@ -21,14 +21,14 @@ import { join } from 'node:path';
 
 import type { Backend } from './backends.ts';
 import type { GitContext } from './git.ts';
-import type { JobMcpRecord } from './job-mcp.ts';
+import type { JobMcpDelivery, JobMcpRecord } from './job-mcp.ts';
 
 import { shellQuote } from './backends.ts';
 import {
   addWorktree,
   collectResult,
   fetchMirror,
-  pushBranch,
+  remoteContains,
   removeWorktree,
 } from './git.ts';
 import { errorDetail } from './redact.ts';
@@ -37,6 +37,8 @@ import { leadRules } from './rules.ts';
 /** `jobs/<jobId>/meta.json`: everything needed to re-attach after a restart. */
 export interface JobMeta {
   baseSha: null | string;
+  /** The lead's last `delivery` report. */
+  delivery?: JobMcpDelivery;
   dispatch: Omit<RunnerDispatch, 'requestId' | 'type'>;
   finishedAt?: number;
   lastText: string;
@@ -502,7 +504,8 @@ export class ClaudeJob {
       if (entry.tool === 'progress') {
         this.meta.ownProgress = true;
         this.#progress(entry.text);
-      } else if (entry.tool === 'ask')
+      } else if (entry.tool === 'delivery') this.meta.delivery = entry;
+      else if (entry.tool === 'ask')
         this.meta.question = {
           questionId: randomUUID(),
           text: entry.question,
@@ -722,6 +725,7 @@ export class ClaudeJob {
       this.meta.turnResult?.text ?? this.meta.lastText,
       driverLimits.summaryBytes,
     );
+    const report = this.meta.delivery;
     const result: RunnerJobResultMessage = {
       status,
       summary,
@@ -729,19 +733,32 @@ export class ClaudeJob {
       baseSha,
       headSha: null,
       pushed: false,
+      delivery:
+        dispatch.delivery === null
+          ? null
+          : {
+              mode: dispatch.delivery,
+              ref: report?.ref ?? null,
+              sha: report?.sha ?? null,
+              ...(report?.url && { url: report.url }),
+              ...(report?.error && { error: report.error }),
+            },
       commits: [],
       diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
       testTail: testTail(summary),
       ...(error && { error }),
     };
     await this.#reclaim();
-    // A query has no branch: nothing to collect or push.
+    // A query has no branch: nothing to collect or check.
     if (tree && dispatch.branch !== null && this.meta.mirror) {
-      const branch = dispatch.branch;
       try {
         Object.assign(
           result,
-          await collectResult(this.#deps.git, { base: dispatch.base, tree }),
+          await collectResult(this.#deps.git, {
+            base: dispatch.base,
+            tree,
+            ...(report?.base && { from: report.base }),
+          }),
         );
       } catch (collectError) {
         this.#deps.log('error', 'runner.result_failed', {
@@ -749,36 +766,59 @@ export class ClaudeJob {
           detail: errorDetail(collectError),
         });
       }
-      if (status === 'done' && result.commits.length)
-        try {
-          result.pushed = await pushBranch(this.#deps.git, {
-            base: dispatch.base,
-            branch,
-            tree,
-          });
-        } catch (pushError) {
-          const detail = errorDetail(pushError);
-          this.#deps.log('error', 'runner.push_failed', {
-            jobId: this.id,
-            detail,
-          });
-          await this.#deps.emit({
-            type: 'job.error',
-            jobId: this.id,
-            code: 'push_failed',
-            message: `Could not push ${branch}`,
-            detail,
-          });
-        }
+      result.pushed = await this.#checkDelivery(status, result.delivery);
     }
     this.meta.state = status;
     this.meta.finishedAt = this.#now();
     await this.save();
     await this.#deps.emit({ type: 'job.result', jobId: this.id, ...result });
-    await this.cleanup(
-      dispatch.branch !== null && !(status === 'done' && result.pushed),
-    );
+    await this.cleanup(dispatch.branch !== null && !result.pushed);
     this.#deps.onFinal(this.id);
+  }
+
+  /**
+   * Checks the lead's delivery report against the remote. The lead pushes
+   * with the runner's credentials; a finished job without a report, or a
+   * report the remote does not match, is noted in the delivery's error.
+   */
+  async #checkDelivery(
+    status: RunnerJobResultMessage['status'],
+    delivery: RunnerJobResultMessage['delivery'],
+  ) {
+    const repo = this.meta.dispatch.repo;
+    if (!delivery || !repo) return false;
+    const problem = (text: string) => {
+      delivery.error = [delivery.error, text].filter(Boolean).join('\n\n');
+      return false;
+    };
+    if (!delivery.ref || !delivery.sha)
+      return status === 'done' && !delivery.error
+        ? problem(
+            'The lead did not report a delivery, so nothing is known to be pushed.',
+          )
+        : false;
+    try {
+      if (
+        await remoteContains(this.#deps.git, {
+          repo,
+          ref: delivery.ref,
+          sha: delivery.sha,
+        })
+      )
+        return true;
+      return problem(
+        `The runner did not find ${delivery.sha} on origin/${delivery.ref}.`,
+      );
+    } catch (checkError) {
+      const detail = errorDetail(checkError);
+      this.#deps.log('error', 'runner.delivery_check_failed', {
+        jobId: this.id,
+        detail,
+      });
+      return problem(
+        `The runner could not check origin/${delivery.ref}: ${detail}`,
+      );
+    }
   }
 
   /** Removes the worktree (salvaging unpushed work) and an isolated container. */
