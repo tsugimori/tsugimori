@@ -204,6 +204,8 @@ export function toolPermission(
       contains(workdir, resolved) &&
       (toolName === 'Read' || (searching && localPattern))
     ) {
+      // The SDK waits for this callback, so the read runs after the report.
+      if (toolName === 'Read') await io.reportFileRead?.(resolved);
       return { behavior: 'allow', updatedInput: input };
     }
 

@@ -28,7 +28,52 @@ import { codexTurnFailure } from '../src/failure.ts';
 import { CodexAgent } from '../src/index.ts';
 import { mergeQuota } from '../src/quota.ts';
 import { codexChecks } from '../src/setup.ts';
-import { TurnOutput } from '../src/turn.ts';
+import { commandReads, TurnOutput } from '../src/turn.ts';
+
+test('Codex shell commands report the files Codex parsed as reads', () => {
+  const frame = (item: Record<string, unknown>, method = 'item/started') => ({
+    method,
+    params: {
+      turnId: 't',
+      item: { id: 'c', type: 'commandExecution', ...item },
+    },
+  });
+  const read = (path: string) => ({
+    type: 'read',
+    command: `cat ${path}`,
+    name: path,
+    path,
+  });
+  assert.deepEqual(
+    commandReads(
+      frame({
+        cwd: '/chat/rules',
+        commandActions: [
+          read('style.md'),
+          read('/chat/skills/a.md'),
+          { type: 'search', command: 'rg x', query: 'x', path: '.' },
+          { type: 'listFiles', command: 'ls', path: '.' },
+          { type: 'unknown', command: 'python3 x.py' },
+        ],
+      }),
+      '/chat',
+    ),
+    ['/chat/rules/style.md', '/chat/skills/a.md'],
+  );
+  // Without a cwd the command runs in the turn's workdir.
+  assert.deepEqual(
+    commandReads(frame({ commandActions: [read('rules/r.md')] }), '/chat'),
+    ['/chat/rules/r.md'],
+  );
+  // Only the start of a command counts, so each read is reported once.
+  assert.deepEqual(
+    commandReads(
+      frame({ commandActions: [read('r.md')] }, 'item/completed'),
+      '/chat',
+    ),
+    [],
+  );
+});
 
 test('describes model, effort and service tier configured at the root of the Codex home', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'tsugimori-codex-defaults-'));

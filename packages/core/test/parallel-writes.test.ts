@@ -2,7 +2,14 @@ import type { TraceSpan } from '@tsugimori/storage';
 
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -78,6 +85,25 @@ test('reading a file again before writing it refreshes the baseline', async (t) 
   await writes.saw('b', rule);
   await writes.saw('a', rule);
   await writes.check('a', rule);
+  assert.deepEqual(records, []);
+});
+
+test('a read reported through a symlinked path refreshes the baseline', async (t) => {
+  const { records, workdir, writes } = await setup(t);
+  const rule = join(workdir, 'rules', 'style.md');
+  const link = join(workdir, 'linked');
+  await symlink(join(workdir, 'rules'), link);
+  writes.start('a', chat, Promise.resolve(workdir), []);
+  writes.start('b', chat, Promise.resolve(workdir), ['a']);
+  await writes.check('b', rule);
+  await writeFile(rule, 'v2 by b');
+  await writes.saw('b', rule);
+  // An agent's own Read tool reports the path it was given.
+  await writes.saw('a', join(link, 'style.md'));
+  await writes.check('a', rule);
+  // Reads of missing files or by untracked tasks are ignored.
+  await writes.saw('a', join(workdir, 'rules', 'missing.md'));
+  await writes.saw('gone', rule);
   assert.deepEqual(records, []);
 });
 

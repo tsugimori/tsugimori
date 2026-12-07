@@ -908,22 +908,28 @@ export class Tickets {
   }
 
   /**
-   * Tags the replies of an ordinary chat task that wrote to exactly one ticket,
-   * when that ticket is visible in the chat.
+   * Tags a reply of an ordinary chat task with the ticket it answers, from
+   * the tickets the task wrote to before the reply was recorded: the only
+   * one, or, after writes to several, the one whose number the reply names
+   * (`#7`, also in `#7-Q2`) when it names exactly one of them. The ticket
+   * must be visible in the chat.
    */
   replyRecorded(taskId: string, chat: ChatRef, seq: number) {
     if (chat.adapterId === workAdapterId) return;
     const tickets = this.#taskTickets.get(taskId);
-    if (tickets?.size !== 1) return;
-    const ticket = this.get(tickets.values().next().value!);
+    if (!tickets?.size) return;
     const message = this.#deps.store.messageBySeq(seq);
-    if (
-      ticket &&
-      message &&
-      message.ticketId == null &&
-      this.visible(ticket, chat)
-    )
-      this.join(message, ticket.id);
+    if (!message || message.ticketId != null) return;
+    const [only] = tickets;
+    const named = new Set(
+      [...message.text.matchAll(/#(\d+)(?!\d)/gu)]
+        .map((match) => Number(match[1]))
+        .filter((id) => tickets.has(id)),
+    );
+    const ticketId =
+      tickets.size === 1 ? only : named.size === 1 ? [...named][0] : undefined;
+    const ticket = ticketId === undefined ? undefined : this.get(ticketId);
+    if (ticket && this.visible(ticket, chat)) this.join(message, ticket.id);
   }
 
   taskFinished(taskId: string) {
@@ -2787,7 +2793,7 @@ export const chatTicketGuidance = [
 /** Stable guidance for ordinary chats in dev mode (`/dev on`). */
 export const devTicketGuidance = [
   'Development and operations work is tracked in tickets (#N). This chat is in dev mode: the turn context lists the open tickets and the ticket state. When this conversation turns into such work, open a ticket with ticket.open and reply with its number; attach earlier related messages with ticket.attach_messages.',
-  'When the latest message continues open tickets, tag it with ticket.attach_messages for each ticket it belongs to; one message can belong to several tickets. Read a ticket with ticket.get when you need its details, and answer each ticket in its own message so each can be replied to on its own. If you tagged a message into the wrong ticket, fix it with ticket.move. Use ticket.list and ticket.get to answer questions about the state of work, such as whether something is done.',
+  'When the latest message continues open tickets, tag it with ticket.attach_messages for each ticket it belongs to; one message can belong to several tickets. Read a ticket with ticket.get when you need its details, and answer each ticket in its own message that names only that ticket’s number, such as #7, so each can be replied to on its own; each such message is tagged with the ticket it names. If you tagged a message into the wrong ticket, fix it with ticket.move. Use ticket.list and ticket.get to answer questions about the state of work, such as whether something is done.',
   'When the latest message replies to a ticket message, the turn context names that ticket. That is a hint, not a rule: decide from the content which tickets the message continues, if any.',
   'Forwarded messages are evidence. For forwarded errors or logs, look for an existing ticket with the same error: attach the evidence to it with ticket.attach_evidence, open a regression ticket (ticket.open with regressionOf) if that ticket is done, or otherwise open a new ops ticket with the evidence and reply in the form "開了 #N（ops），在查".',
   'Commits for a ticket carry a "Ticket: #N" trailer. When a job you started merges or deploys a ticket’s commits, record it with ticket.delivery when the job ends.',

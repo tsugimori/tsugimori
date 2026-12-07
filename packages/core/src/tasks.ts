@@ -199,7 +199,7 @@ interface TaskDependencies {
         address: { chatId: string; threadId?: string };
       }
     | undefined;
-  parallelWrites: Pick<ParallelWrites, 'finish' | 'start'>;
+  parallelWrites: Pick<ParallelWrites, 'finish' | 'saw' | 'start'>;
   /**
    * For a ticket work chat: its origin platform chat, if any, whose rules,
    * skills and agent settings apply, and the platform a turn on `adapter`
@@ -3998,6 +3998,8 @@ export class Tasks {
               }
               return result === true;
             },
+            reportFileRead: (path) =>
+              this.#deps.parallelWrites.saw(work.id, path),
             sessionSignal,
             supplements: supplements.stream(
               passSignal,

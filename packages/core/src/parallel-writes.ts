@@ -217,11 +217,23 @@ export class ParallelWrites {
    * Counts the current version as seen by the task, after it wrote the
    * file under the chat lock or before it reads the file. A write by
    * another task between this call and the read fails this task's next
-   * write, which may be needless but never loses a change.
+   * write, which may be needless but never loses a change. Agent connectors
+   * call this for reads with the agent's own tools. Never rejects.
    */
   async saw(taskId: string, path: string) {
     const tracked = this.#tasks.get(taskId);
-    const name = tracked && (await this.#name(tracked, path));
+    if (!tracked) return;
+    // Write tools address files through the resolved workspace path.
+    let resolved = path;
+    try {
+      resolved = await realpath(path);
+    } catch (error) {
+      if (!missing(error)) {
+        this.#warn('task.read_baseline_failed', taskId, error);
+        return;
+      }
+    }
+    const name = await this.#name(tracked, resolved);
     if (name) tracked.seen.delete(name);
   }
 

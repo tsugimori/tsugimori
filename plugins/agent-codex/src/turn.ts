@@ -85,6 +85,28 @@ export function observeSupplementFrame(
   }
 }
 
+/**
+ * Files a starting shell command reads, from the read actions Codex parses
+ * out of the command, such as `cat` or `sed -n`. Paths are relative to the
+ * command's working directory. Commands Codex cannot parse report none.
+ */
+export function commandReads(
+  { method, params }: ServerFrame,
+  workdir: string,
+): string[] {
+  if (method !== 'item/started') return [];
+  const item = asRecord(params.item);
+  if (item.type !== 'commandExecution' || !Array.isArray(item.commandActions))
+    return [];
+  const cwd = typeof item.cwd === 'string' ? item.cwd : workdir;
+  return item.commandActions.flatMap((action) => {
+    const { type, path } = asRecord(action);
+    return type === 'read' && typeof path === 'string' && path
+      ? [resolve(cwd, path)]
+      : [];
+  });
+}
+
 export function renderContext(blocks: ContextBlock[], resumed: boolean) {
   return renderTurnContext(
     blocks,

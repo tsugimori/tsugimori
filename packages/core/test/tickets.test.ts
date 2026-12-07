@@ -77,6 +77,17 @@ async function ticketsFixture(
       turns.push(request);
       const prompt = lastMessage(request) ?? '';
       const call = /^call (\S+) ([\s\S]+)$/u.exec(prompt);
+      // `calls [[tool, args], ...]` runs several tools in order in one turn.
+      const calls = /^calls (\[[\s\S]+\])$/u.exec(prompt);
+      if (calls)
+        for (const [name, args] of JSON.parse(calls[1]!) as [
+          string,
+          unknown,
+        ][]) {
+          const tool = request.tools.find((tool) => tool.name === name);
+          assert.ok(tool, `tool ${name}`);
+          results.push(await tool.run(args));
+        }
       if (call) {
         const tool = request.tools.find(({ name }) => name === call[1]);
         assert.ok(tool, `tool ${call[1]}`);
@@ -310,6 +321,36 @@ test('ordinary turns list the chat’s open tickets and the agent tags messages'
   await f.send('m4', 'what is the weather like?');
   await f.settled();
   assert.equal(f.store.getMessage(chat, 'm4')?.ticketId, null);
+});
+
+test('each message of a multi-ticket turn is tagged with the ticket it names', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.dev();
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Fix login' });
+  await f.call('m2', 'ticket.open', { kind: 'dev', title: 'Fix logout' });
+  await f.settled();
+
+  const steps = [
+    ['ticket.attach_messages', { ticket: 1, messageIds: ['m3'] }],
+    ['ticket.attach_messages', { ticket: 2, messageIds: ['m3'] }],
+    ['send.message', { text: '#1: the redirect is fixed' }],
+    ['send.message', { text: '#2-Q1 still needs your answer' }],
+    ['send.message', { text: 'Both #1 and #2 are covered' }],
+    ['send.message', { text: 'See #12 for the old one' }],
+  ];
+  await f.send('m3', `calls ${JSON.stringify(steps)}`);
+  await f.settled();
+  const ticketOf = (text: string) => {
+    const sent = f.sent('m3').find((message) => message.text === text);
+    assert.ok(sent, text);
+    return f.store.getMessage(chat, sent.messageId)?.ticketId;
+  };
+  assert.equal(ticketOf('#1: the redirect is fixed'), 1);
+  assert.equal(ticketOf('#2-Q1 still needs your answer'), 2);
+  // Naming several or none of the turn's tickets leaves a message untagged.
+  assert.equal(ticketOf('Both #1 and #2 are covered'), null);
+  assert.equal(ticketOf('See #12 for the old one'), null);
+  assert.equal(ticketOf('Done'), null);
 });
 
 test('chats without open tickets get no ticket list', async (t) => {

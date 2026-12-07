@@ -1755,6 +1755,29 @@ test('Claude search approval descriptions format absolute glob patterns', async 
   assert.equal(requests, 2);
 });
 
+test('Claude reports a Read of a chat file before the read runs', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'tsugimori-claude-read-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const workdir = await realpath(temp);
+  await mkdir(join(workdir, 'rules'));
+  await writeFile(join(workdir, 'rules', 'style.md'), 'v1');
+  const reads: string[] = [];
+  const permission = toolPermission(
+    workdir,
+    { ...io, reportFileRead: async (path) => void reads.push(path) },
+    t.signal,
+  );
+  const options = { requestId: 'request', signal: t.signal, toolUseID: 'r' };
+  const input = { file_path: 'rules/style.md' };
+  assert.deepEqual(await permission('Read', input, options), {
+    behavior: 'allow',
+    updatedInput: input,
+  });
+  // Searches show matching lines only and are not counted as reads.
+  await permission('Grep', { pattern: 'v1', path: 'rules' }, options);
+  assert.deepEqual(reads, [join(workdir, 'rules', 'style.md')]);
+});
+
 test('Claude asks for host approval for unscoped native web tools', async () => {
   const approvals: string[] = [];
   const agent = turnAgent(

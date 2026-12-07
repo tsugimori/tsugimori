@@ -136,6 +136,81 @@ test('the owner searches several chats, including a DM, in one call', async (t) 
   assert.match(detail?.result ?? '', /The deploy failed on staging/);
 });
 
+test('the owner searches every chat without listing them, and an oversized match is noted', async (t) => {
+  const f = await crossChatFixture(t);
+  seed(f);
+  const bob = { userId: 'bob', display: 'Bob' };
+  // A match whose replied-to text alone is larger than the whole result size.
+  f.store.recordInbound(
+    opsRoom as Parameters<typeof f.store.recordInbound>[0],
+    { adapterId, ...bob },
+    {
+      adapterId,
+      chatId: opsRoom.chatId,
+      messageId: 'o2',
+      direction: 'inbound',
+      userId: bob.userId,
+      text: 'rollback again',
+      threadId: null,
+      replyTo: 'o1',
+      raw: null,
+      metadata: { replyTo: { id: 'o1', text: 'x'.repeat(60_000) } },
+    },
+  );
+  type Found = {
+    moreChats?: string[];
+    results: {
+      chat: { id: string };
+      messages: { text: string }[];
+      next?: Record<string, unknown>;
+      oversized?: number[];
+    }[];
+  };
+  const found = (await f.call('s1', 'history.search_chats', {
+    query: ['deploy', 'rollback'],
+    limit: 1,
+  })) as Found;
+  assert.equal(found.moreChats, undefined);
+  const byChat = new Map(
+    found.results.map((result) => [result.chat.id, result]),
+  );
+  // The owner's own chat matches too: the call names the terms.
+  assert.deepEqual(
+    [...byChat.keys()].filter((id) => id !== `${adapterId}:room`).sort(),
+    [`${adapterId}:alice`, `${adapterId}:dev`, `${adapterId}:ops`],
+  );
+  // Chats with newer matches come first.
+  const order = found.results.map(({ chat }) => chat.id);
+  assert.ok(
+    order.indexOf(`${adapterId}:ops`) < order.indexOf(`${adapterId}:dev`),
+  );
+  const ops = byChat.get(`${adapterId}:ops`)!;
+  // It is left out with a note instead of failing the call.
+  assert.deepEqual(ops.messages, []);
+  assert.deepEqual(ops.oversized, [f.store.getMessage(opsRoom, 'o2')!.seq]);
+  assert.ok(JSON.stringify(found).length < 41_000);
+  // Each chat's next continues that chat.
+  const older = (await f.call('s2', 'history.search_chats', {
+    query: ['deploy', 'rollback'],
+    limit: 1,
+    ...ops.next,
+  })) as Found;
+  assert.deepEqual(
+    older.results.map(({ messages }) => messages.map(({ text }) => text)),
+    [['Rollback finished']],
+  );
+  // beforeSeq alone cannot pick a chat.
+  assert.match(
+    (
+      await f.call('s3', 'history.search_chats', {
+        query: 'deploy',
+        beforeSeq: 5,
+      })
+    ).error!,
+    /beforeSeq needs chats that match one chat/u,
+  );
+});
+
 test('the owner resolves chats by name and platform and reads a DM time window', async (t) => {
   const f = await crossChatFixture(t);
   const { later } = seed(f);

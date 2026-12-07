@@ -311,6 +311,7 @@ The gateway passes `AgentIO` to `run`:
 | `supplements`                                          | Follow-up messages for the active turn.                                                                      |
 | `contextSupplements(signal)`, `contextFinished()`      | Context-only follow-ups and edits while the model waits on a tool. Set `acceptsSupplements` to receive them. |
 | `reportCompaction(event)`                              | Record a compaction.                                                                                         |
+| `reportFileRead(path)`                                 | Report a file the agent reads with its own tools, before the read when the backend waits for the connector.  |
 | `reportToolActivity(tool)`, `reportToolDenial(callId)` | Report native tool effects and denials.                                                                      |
 | `sessionSignal`                                        | Lifetime of an ephemeral session that can be reused within the task.                                         |
 

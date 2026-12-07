@@ -57,6 +57,7 @@ import {
 } from './setup.ts';
 import {
   approvalsReviewer,
+  commandReads,
   declineApproval,
   lastUsage,
   observeSupplementFrame,
@@ -954,6 +955,10 @@ export class CodexAgent implements AgentConnector {
         const tool = output.nativeTool(item);
         if (tool && item.status !== 'declined') io.reportToolActivity?.(tool);
       }
+      // Codex runs the command without waiting, so this lags the read slightly.
+      if (!turnId || frame.params.turnId === turnId)
+        for (const path of commandReads(frame, workdir))
+          void io.reportFileRead?.(path);
       if (turnId) observeSupplementFrame(gate, turnId, frame);
       else earlyFrames.push(frame);
       frames.push(frame);

@@ -1159,6 +1159,12 @@ export interface AgentIO {
   contextFinished?(): void;
   contextSupplements?(signal: AbortSignal): AsyncIterable<ContextSupplement>;
   reportCompaction?(event: AgentCompactionEvent): void;
+  /**
+   * Report a file the agent reads with its own tools, before the read runs
+   * when the backend allows it, so the gateway counts the file's current
+   * version as the one this task saw. Never rejects.
+   */
+  reportFileRead?(path: string): Promise<void>;
   /** Report native tool effects observed before their events can be yielded. */
   reportToolActivity?(tool: { name: string } & ToolMetadata): void;
   reportToolDenial?(callId: string): void;
