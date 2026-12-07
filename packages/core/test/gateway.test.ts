@@ -78,6 +78,7 @@ import {
   shouldTrigger,
 } from '../src/index.ts';
 import { OutboundRate } from '../src/outbound-rate.ts';
+import { noActionsSummary } from '../src/rerun-summary.ts';
 import { requestedPackages } from '../src/sandbox-packages.ts';
 import {
   adapterId,
@@ -86,6 +87,7 @@ import {
   fixture,
   inbound,
   staticStickerPng,
+  testRerunSummary,
   until,
 } from './fixtures/gateway.ts';
 
@@ -6485,7 +6487,7 @@ for (const chatKind of ['group', 'dm'] as const) {
 
 for (const agentKind of ['claude-sdk', 'codex'] as const) {
   test(
-    `a plain-text source edit aborts and resumes a ${agentKind}-like turn`,
+    `a plain-text source edit aborts a ${agentKind}-like turn and reruns without its session`,
     { timeout: 8_000 },
     async (t) => {
       const started = Promise.withResolvers<void>();
@@ -6518,11 +6520,14 @@ for (const agentKind of ['claude-sdk', 'codex'] as const) {
             return;
           }
           assert.deepEqual(cleanup, [agentKind]);
-          assert.equal(request.resumeSessionId, 'native');
+          // The chat had no session before the task, so the rerun starts one.
+          assert.equal(request.resumeSessionId, undefined);
           assert.match(
-            request.context.at(-2)!.content,
+            request.context.at(-3)!.content,
             /user edited their question/,
           );
+          assert.equal(request.context.at(-2)!.content, noActionsSummary);
+          assert.equal(request.context.at(-2)!.trust, 'untrusted');
           assert.equal(
             request.context.at(-1)?.content,
             'What time is it in New York?',
@@ -6562,8 +6567,145 @@ for (const agentKind of ['claude-sdk', 'codex'] as const) {
           .getTaskEvents(tasks[0]!.id)
           .filter(({ kind }) => kind === 'rerun')
           .map(({ data }) => data),
-        [{ attempt: 1, reason: 'source_edited' }],
+        [
+          {
+            attempt: 1,
+            reason: 'source_edited',
+            summary: noActionsSummary,
+          },
+        ],
       );
+    },
+  );
+}
+
+for (const resumeAt of [true, false]) {
+  test(
+    `a source edit reruns from the session before the task ${resumeAt ? 'at its checkpoint' : 'or a new one without a checkpoint'} and carries the summary`,
+    { timeout: 8_000 },
+    async (t) => {
+      const requests: AgentRequest[] = [];
+      const summaryRequests: AgentRequest[] = [];
+      const working = Promise.withResolvers<void>();
+      const f = await fixture(
+        t,
+        async function* (request) {
+          requests.push(request);
+          if (requests.length === 1) {
+            yield { type: 'sessionId', sessionId: 'before-task' };
+            yield { type: 'checkpoint', checkpoint: 'cp-before' };
+            yield { type: 'text.final', text: 'First answer' };
+            return;
+          }
+          if (requests.length === 2) {
+            assert.equal(request.resumeSessionId, 'before-task');
+            assert.equal(request.resumeAt, undefined);
+            yield { type: 'sessionId', sessionId: 'before-task' };
+            yield {
+              type: 'tool.started',
+              callId: 'write',
+              name: 'Write',
+              args: { path: 'notes.md' },
+            };
+            yield {
+              type: 'tool.finished',
+              callId: 'write',
+              name: 'Write',
+              status: 'ok',
+              result: 'written',
+            };
+            working.resolve();
+            await new Promise<void>((resolve) =>
+              request.signal.addEventListener('abort', () => resolve(), {
+                once: true,
+              }),
+            );
+            return;
+          }
+          if (resumeAt) {
+            assert.equal(request.resumeSessionId, 'before-task');
+            assert.equal(request.resumeAt, 'cp-before');
+          } else {
+            assert.equal(request.resumeSessionId, undefined);
+            assert.equal(request.resumeAt, undefined);
+          }
+          assert.match(
+            request.context.at(-3)!.content,
+            /user edited their question[\s\S]*were not undone/,
+          );
+          assert.equal(request.context.at(-2)!.content, testRerunSummary);
+          assert.equal(request.context.at(-2)!.trust, 'untrusted');
+          assert.equal(request.context.at(-1)!.content, 'Edited question');
+          yield { type: 'sessionId', sessionId: 'after-rerun' };
+          yield { type: 'checkpoint', checkpoint: 'cp-after' };
+          yield { type: 'text.final', text: 'Edited answer' };
+        },
+        true,
+        {
+          acceptsSupplements: true,
+          supportsResumeAt: resumeAt,
+          economyModel: () => 'economy',
+          async *rerunSummary(request) {
+            summaryRequests.push(request);
+            yield { type: 'text.final', text: testRerunSummary };
+          },
+        },
+      );
+      const group = { chatKind: 'group', mentionsBot: true } as const;
+      await f.platform.emit(inbound('first', 'First question', group));
+      await f.gateway.idle();
+      await f.platform.emit(inbound('source', 'Question', group));
+      await working.promise;
+      await f.platform.emit(
+        inbound('source', 'Edited question', { ...group, edited: true }),
+      );
+      await f.gateway.idle();
+
+      assert.equal(requests.length, 3);
+      assert.deepEqual(
+        f.platform.sent.map(({ text }) => text),
+        ['First answer', 'Edited answer'],
+      );
+      // The summary reads the stopped attempt's tool call from the record.
+      assert.equal(summaryRequests.length, 1);
+      assert.equal(summaryRequests[0]!.purpose, 'rerun-summary');
+      assert.equal(summaryRequests[0]!.model, 'economy');
+      assert.match(
+        summaryRequests[0]!.context.at(-1)!.content,
+        /"name":"Write"[\s\S]*notes\.md/,
+      );
+      const task = f.store
+        .listChatTasks(chat)
+        .find(({ sourceMessageId }) => sourceMessageId === 'source')!;
+      assert.deepEqual(
+        f.store
+          .getTaskEvents(task.id)
+          .filter(({ kind }) => kind === 'rerun')
+          .map(({ data }) => data),
+        [
+          {
+            attempt: 1,
+            reason: 'source_edited',
+            summary: testRerunSummary,
+            summaryModel: 'economy',
+          },
+        ],
+      );
+      const session = f.trace.recent.find(
+        ({ name }) => name === 'task.rerun_session',
+      )?.attrs;
+      assert.equal(session?.attemptRanInSession, true);
+      assert.equal(session?.mode, resumeAt ? 'resumed' : 'new');
+      assert.equal(
+        resumeAt ? session?.resumedAt : session?.reason,
+        resumeAt ? 'cp-before' : 'rerun-without-checkpoint',
+      );
+      const refs = f.store.getTaskExecution(task.id)?.refs.session;
+      assert.equal(refs?.sessionId, 'after-rerun');
+      if (resumeAt) assert.equal(refs?.resumedAt, 'cp-before');
+      const stored = f.store.getSession(chat, task.agentId!);
+      assert.equal(stored?.sessionId, 'after-rerun');
+      assert.equal(stored?.checkpoint, 'cp-after');
     },
   );
 }
@@ -6678,8 +6820,8 @@ test(
         .filter(({ kind }) => kind === 'rerun')
         .map(({ data }) => data),
       [
-        { attempt: 1, reason: 'source_edited' },
-        { attempt: 2, reason: 'source_edited' },
+        { attempt: 1, reason: 'source_edited', summary: noActionsSummary },
+        { attempt: 2, reason: 'source_edited', summary: noActionsSummary },
       ],
     );
   },
@@ -6742,9 +6884,11 @@ test(
         runs++;
         if (runs === 2) {
           assert.match(
-            request.context.at(-6)!.content,
-            /previous turn is obsolete/,
+            request.context.at(-7)!.content,
+            /user edited their question/,
           );
+          // The stopped attempt's lookup stays in effect, so the rerun reads it.
+          assert.equal(request.context.at(-6)?.content, testRerunSummary);
           assert.equal(
             request.context.at(-5)?.content,
             'Edited question after final',
@@ -6761,7 +6905,8 @@ test(
               'Pending at final',
             ],
           );
-          assert.equal(request.resumeSessionId, 'native');
+          // The stopped attempt's session is not resumed.
+          assert.equal(request.resumeSessionId, undefined);
           assert.ok(io.contextSupplements);
           yield {
             type: 'tool.started',

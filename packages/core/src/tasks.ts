@@ -26,6 +26,7 @@ import type {
   SendReceipt,
   ServiceFactory,
   TaskOutcome,
+  TaskRefs,
   TaskToolContext,
   ToolContext,
   ToolDefinition,
@@ -121,6 +122,14 @@ import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
 import { serviceLookup } from './registry.ts';
+import {
+  attemptRecord,
+  listSummary,
+  noActionsSummary,
+  rerunContext,
+  rerunSummaryTimeoutMs,
+  summarizeAttempt,
+} from './rerun-summary.ts';
 import { reviewGuidance, reviewRecord, reviewRecordBlock } from './review.ts';
 import { hasPackages, requestedPackages } from './sandbox-packages.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
@@ -247,12 +256,16 @@ type QueuedSend =
       media?: readonly QueuedMedia[];
     };
 
+type RerunReason = 'follow_up_withdrawn' | 'source_edited';
+
 type Work = {
   abort: AbortController;
   acceptsContext?: boolean;
   acceptsSupplements: boolean;
   adapter: PlatformAdapter;
   agentAttempts: number;
+  /** Where the current attempt's record starts, for the summary a rerun reads. */
+  attemptStart: { at: number; replies: number; sideEffects: boolean };
   cancel: AbortController;
   chat: ChatRef;
   concurrent?: { earliestSourceSeq: number };
@@ -283,7 +296,11 @@ type Work = {
   quotedAttachments: QuotedAttachmentSources;
   recorder?: TaskRecorder;
   replySequences: number[];
+  /** Why the current attempt stops for a rerun. */
+  rerun?: { messageId?: string; reason: RerunReason };
   rerunRequested?: boolean;
+  /** Each rerun's reason and what its stopped attempt did that was not undone, oldest first. */
+  reruns: { reason: RerunReason; summary: string }[];
   resolve(): void;
   route?: { agentId: string; model: string };
   sessionId?: string;
@@ -291,6 +308,8 @@ type Work = {
   sessionScopeChatId?: string | null;
   sessionScopeModel?: string;
   sessionSuperseded?: boolean;
+  /** An attempt ran the agent in the stored pre-task session itself, so it holds that attempt. */
+  sessionTouched?: boolean;
   sessionValid: boolean;
   sideQuestionFallback?: boolean;
   sourceEdit?: { retryAt: number; revision: number };
@@ -314,6 +333,8 @@ type Work = {
 type RunSession = {
   instructionsHash?: string | null;
   model: string;
+  /** A rerun resumes the stored session at this checkpoint, before the task. */
+  resumeAt?: string;
   scopeChatId?: string | null;
   seenAfter: readonly number[];
   sessionId: string;
@@ -934,10 +955,12 @@ export class Tasks {
       resolve,
       abort: new AbortController(),
       agentAttempts: 0,
+      attemptStart: { at: createdAt, replies: 0, sideEffects: false },
       cancel: new AbortController(),
       endForApproval: new AbortController(),
       messageIds: new Set([messageId]),
       outboundInFlight: 0,
+      reruns: [],
       sourceReruns: 0,
       transientAgentRetries: 0,
       supplements: new Supplements(
@@ -1174,10 +1197,118 @@ export class Tasks {
     if (!this.#sourceNeedsRerun(work)) return;
     clearTimeout(work.sourceTimer);
     work.rerunRequested = true;
+    work.rerun = { reason: 'source_edited' };
     const { store } = this.#deps;
     if (store.getTask(work.id)?.status === 'sending')
       store.updateTask(work.id, { status: 'running' });
     this.#abortAttempt(work);
+  }
+
+  /**
+   * Why a task that received a withdrawn follow-up keeps running with a
+   * notice instead of running again, or undefined when it can run again.
+   */
+  #keepsRunning(work: Work) {
+    if (
+      work.input.scheduled?.memory === false ||
+      this.#deps.jobs
+        .running(work.chat)
+        .some(({ taskId }) => taskId === work.id)
+    )
+      return 'background-job';
+    if (work.outboundCommitted || work.outboundInFlight)
+      return 'reply-delivering';
+    if (
+      work.sourceReruns >= sourceRerunLimit ||
+      work.agentAttempts >= agentAttemptLimit
+    )
+      return 'rerun-limit';
+  }
+
+  /**
+   * What the stopped attempt did that was not undone, for the rerun's context.
+   * The economy model writes it; on failure the rerun reads a plain list of
+   * the attempt's tool calls and sent messages, and the error is recorded.
+   */
+  async #summarizeAttempt(
+    work: Work,
+    cancelled: AbortSignal,
+  ): Promise<{
+    summary: string;
+    summaryError?: string;
+    summaryModel?: string;
+  }> {
+    const { context, log, runtime, scope, store, toolDetails } = this.#deps;
+    const redact = toolDetails.redactor();
+    const { at, replies, sideEffects } = work.attemptStart;
+    const sent = work.replySequences.slice(replies);
+    if (!sideEffects && !sent.length) return { summary: noActionsSummary };
+    const record = attemptRecord(store, work.id, at, sent);
+    let model: string | undefined;
+    try {
+      const signal = AbortSignal.any([
+        cancelled,
+        AbortSignal.timeout(rerunSummaryTimeoutMs),
+      ]);
+      const { selected } = this.route(work.chat);
+      if (!selected)
+        throw new Error('No agent is available to summarize the attempt');
+      const settings = runtime.config.context.summary;
+      model =
+        settings?.model ??
+        (await untilAborted(signal, async () =>
+          selected.agent.economyModel?.(),
+        )) ??
+        work.route?.model ??
+        'default';
+      const workdir = await untilAborted(signal, () =>
+        context.workdir(work.chat),
+      );
+      const thinking =
+        settings?.thinking ?? selected.agent.settings?.thinking?.[0];
+      const summary = await summarizeAttempt(
+        {
+          agent: selected.agent,
+          model,
+          onCloseFailed: (error) =>
+            log({
+              level: 'warn',
+              event: 'task.rerun_summary_close_failed',
+              ...work.chat,
+              taskId: work.id,
+              error: describeError(error, redact),
+            }),
+          sandbox: scope(workdir),
+          signal,
+          ...(thinking !== undefined && { thinking }),
+        },
+        record,
+      );
+      return { summary: redact(summary), summaryModel: redact(model) };
+    } catch (error) {
+      const summaryError = describeError(error, redact);
+      log({
+        level: 'warn',
+        event: 'task.rerun_summary_failed',
+        ...work.chat,
+        taskId: work.id,
+        error: summaryError,
+      });
+      return {
+        summary: redact(listSummary(record)),
+        summaryError,
+        ...(model !== undefined && { summaryModel: redact(model) }),
+      };
+    }
+  }
+
+  /** Stops the attempt and runs the task again without the withdrawn follow-up. */
+  #rerunWithout(work: Work, messageId: string) {
+    if (work.rerunRequested) return;
+    clearTimeout(work.sourceTimer);
+    work.rerunRequested = true;
+    work.rerun = { reason: 'follow_up_withdrawn', messageId };
+    this.#abortAttempt(work, true);
   }
 
   #abortAttempt(work: Work, taskOnly = false) {
@@ -1376,19 +1507,25 @@ export class Tasks {
         task.sourceChatId !== (sourceChatId ?? null) ||
         work.input.message.messageId !== messageId
       ) {
-        // A withdrawn follow-up never cancels the task it was merged into.
-        // The agent is told to disregard it if it already received it.
-        const outcome =
+        // A withdrawn follow-up is dropped if the agent has not received it.
+        // A chat task that received it runs again without it; a task that
+        // must keep running gets a notice to disregard it instead.
+        const withdrawn =
           (task.status === 'queued' || task.status === 'running') &&
           work.supplements.withdraw(messageId, sourceChatId);
-        if (outcome)
-          trace.record('task.supplement_withdrawn', {
-            ...chat,
-            taskId: task.id,
-            messageId,
-            outcome,
-            status: task.status,
-          });
+        if (!withdrawn) continue;
+        const keptBecause =
+          withdrawn === 'notified' ? this.#keepsRunning(work) : undefined;
+        const rerun = withdrawn === 'notified' && !keptBecause;
+        if (rerun) this.#rerunWithout(work, messageId);
+        trace.record('task.supplement_withdrawn', {
+          ...chat,
+          taskId: task.id,
+          messageId,
+          outcome: rerun ? 'rerun' : withdrawn,
+          status: task.status,
+          ...(keptBecause && { keptBecause }),
+        });
         continue;
       }
       handled.add(work.id);
@@ -1782,10 +1919,18 @@ export class Tasks {
     let outcome: TaskOutcome;
     try {
       for (;;) {
+        work.attemptStart = {
+          at: Date.now(),
+          replies: work.replySequences.length,
+          sideEffects: false,
+        };
         outcome = await this.#attempt(work, recorder);
         if (!work.rerunRequested) break;
         const { signal } = work.cancel;
-        while (!signal.aborted) {
+        const rerun = work.rerun!;
+        // The summary runs while a source edit settles.
+        const summary = this.#summarizeAttempt(work, signal);
+        while (!signal.aborted && rerun.reason === 'source_edited') {
           const remaining = work.sourceEdit!.retryAt - performance.now();
           if (remaining <= 0) break;
           await delay(remaining, undefined, { signal }).catch(
@@ -1794,19 +1939,35 @@ export class Tasks {
             },
           );
         }
+        const summarized = await summary;
         if (signal.aborted) {
           store.updateTask(id, { status: 'cancelled', finishedAt: Date.now() });
           outcome = { kind: 'cancelled' };
           break;
         }
-        recorder.rerun(++work.sourceReruns);
+        work.reruns.push({ reason: rerun.reason, summary: summarized.summary });
+        const data = {
+          attempt: ++work.sourceReruns,
+          reason: rerun.reason,
+          ...(rerun.messageId !== undefined && { messageId: rerun.messageId }),
+          ...summarized,
+        };
+        recorder.rerun(data);
+        this.#deps.trace.record(
+          'task.rerun',
+          { ...work.chat, taskId: id, ...data },
+          0,
+          summarized.summaryError ? 'error' : 'ok',
+        );
+        work.rerun = undefined;
         work.abort = new AbortController();
         work.endForApproval = new AbortController();
         work.rerunRequested = false;
         work.stopExec = undefined;
         work.quotedAttachments.clear();
         work.temporaryFiles.clear();
-        work.supplements.restartContext();
+        // The remaining follow-ups reach the rerun as they reached the attempt.
+        work.supplements.restartContext(rerun.reason === 'follow_up_withdrawn');
         work.progress.stage = 'preparing';
       }
       const fileOverlaps = await this.#deps.parallelWrites.finish(id);
@@ -2111,6 +2272,7 @@ export class Tasks {
           store.setSession({
             ...chat,
             agentId: selected.agent.id,
+            checkpoint: result.checkpoint ?? null,
             instructionsHash: result.instructionsHash,
             model: result.scopeModel ?? model,
             sessionId: result.sessionId,
@@ -3292,22 +3454,26 @@ export class Tasks {
         previousSession.model === model)
         ? previousSession
         : undefined;
-    // Keep the pre-task cursor when resuming the interrupted native turn.
-    const storedSession = attempt.fresh
+    // A rerun goes back to the session from before the task, never the
+    // stopped attempt's. When an attempt ran in that session itself, only a
+    // connector checkpoint can return to it; otherwise the rerun starts anew.
+    const rerun = work.sourceReruns > 0 && !attempt.session;
+    const rewind =
+      rerun &&
+      committedSession !== undefined &&
+      work.sessionTouched === true &&
+      !(work.concurrent && tracksSession && agent.supportsSessionFork);
+    const rerunCheckpoint =
+      rewind && agent.supportsResumeAt
+        ? (committedSession.checkpoint ?? undefined)
+        : undefined;
+    const storedSession: RunSession | undefined = attempt.fresh
       ? undefined
       : (attempt.session ??
-        (work.sourceReruns && work.sessionValid && work.sessionId
-          ? {
-              sessionId: work.sessionId,
-              instructionsHash: work.sessionInstructionsHash,
-              scopeChatId: work.sessionScopeChatId,
-              model: work.sessionScopeModel ?? model,
-              throughSeq: Math.min(
-                committedSession?.throughSeq ?? input.seq - 1,
-                (work.concurrent?.earliestSourceSeq ?? input.seq) - 1,
-              ),
-              seenAfter: committedSession?.seenAfter ?? [],
-            }
+        (rewind
+          ? rerunCheckpoint === undefined
+            ? undefined
+            : { ...committedSession, resumeAt: rerunCheckpoint }
           : committedSession));
     work.acceptsSupplements = !ephemeral;
     if (
@@ -3421,10 +3587,9 @@ export class Tasks {
             false
             ? storedSession
             : undefined;
+        // A rerun of a branched task branches again from the untouched parent.
         const useBranch =
-          (btw || (work.concurrent && tracksSession)) &&
-          !attempt.session &&
-          !(work.sourceReruns && work.sessionId);
+          (btw || (work.concurrent && tracksSession)) && !attempt.session;
         const forkSessionId =
           useBranch && agent.supportsSessionFork
             ? compatibleSession?.sessionId
@@ -3442,22 +3607,26 @@ export class Tasks {
             { mode: btw && !work.sideQuestionFallback ? 'fork' : 'ephemeral' },
             forkSessionId ?? session?.sessionId,
           );
-        } else
-          recorder.session(
-            forkSessionId
-              ? { mode: 'fork', previousSessionId: forkSessionId }
-              : session
-                ? {
-                    mode: 'resumed',
-                    sessionId: session.sessionId,
-                    previousSessionId: session.sessionId,
-                  }
-                : {
-                    mode: 'new',
-                    previousSessionId:
-                      storedSession?.sessionId ?? previousSession?.sessionId,
-                    reason: attempt.fresh
-                      ? 'agent-failed'
+        } else {
+          const sessionRef: TaskRefs['session'] = forkSessionId
+            ? { mode: 'fork', previousSessionId: forkSessionId }
+            : session
+              ? {
+                  mode: 'resumed',
+                  sessionId: session.sessionId,
+                  previousSessionId: session.sessionId,
+                  ...(session.resumeAt !== undefined && {
+                    resumedAt: session.resumeAt,
+                  }),
+                }
+              : {
+                  mode: 'new',
+                  previousSessionId:
+                    storedSession?.sessionId ?? previousSession?.sessionId,
+                  reason: attempt.fresh
+                    ? 'agent-failed'
+                    : rewind && !storedSession
+                      ? 'rerun-without-checkpoint'
                       : input.scheduled
                         ? 'scheduled'
                         : instructionsChanged
@@ -3469,8 +3638,28 @@ export class Tasks {
                               : previousSession
                                 ? 'agent-or-model-changed'
                                 : 'no-session',
-                  },
-          );
+                };
+          recorder.session(sessionRef);
+          // Which session the rerun continues, and why.
+          if (rerun) {
+            const scoped = sessionRef.previousSessionId ?? session?.sessionId;
+            trace.record('task.rerun_session', {
+              ...attrs,
+              attempt: work.sourceReruns,
+              mode: sessionRef.mode,
+              ...(sessionRef.reason !== undefined && {
+                reason: sessionRef.reason,
+              }),
+              ...(sessionRef.resumedAt !== undefined && {
+                resumedAt: sessionRef.resumedAt,
+              }),
+              attemptRanInSession: work.sessionTouched === true,
+              sessionScope: scoped
+                ? sessionScope(chat, agent.id, model, scoped)
+                : null,
+            });
+          }
+        }
         if (
           !session &&
           !attempt.fresh &&
@@ -3635,17 +3824,16 @@ export class Tasks {
         const source = entries.find(
           (entry) => entry.kind === 'new' && entry.seq === input.seq,
         );
-        if (work.sourceReruns)
-          entries.splice(source ? entries.indexOf(source) : entries.length, 0, {
-            kind: 'new',
-            block: {
-              scope: 'inline',
-              source: 'system',
-              trust: 'trusted',
-              content:
-                'The user edited their question. Answer the version below, which replaces the earlier question. The previous turn is obsolete.',
-            },
-          });
+        const lastRerun = work.reruns.at(-1);
+        if (lastRerun)
+          entries.splice(
+            source ? entries.indexOf(source) : entries.length,
+            0,
+            ...rerunContext(
+              lastRerun.reason,
+              work.reruns.map(({ summary }) => summary),
+            ).map((block) => ({ kind: 'new' as const, block })),
+          );
         for (const entry of entries) {
           const { block } = entry;
           if (entry.kind === 'new' && entry.seq === input.seq)
@@ -3839,7 +4027,9 @@ export class Tasks {
       for (const block of initialContextBlocks)
         if (block.source === 'message') newMessages.add(block);
     }
-    const initialReplies = attempt.replaySupplements
+    // A retry, or a rerun after a withdrawn follow-up, replays the remaining follow-ups.
+    const replay = attempt.replaySupplements || work.sourceReruns > 0;
+    const initialReplies = replay
       ? supplements
           .takePending()
           .replies.map((input) => deliverSupplement(input).block)
@@ -3849,10 +4039,12 @@ export class Tasks {
     let media = [
       ...assembled.media,
       ...initialReplies,
-      ...(attempt.replaySupplements ? initialContextBlocks : []),
+      ...(replay ? initialContextBlocks : []),
     ];
     const seenImages = new Set<string>();
     let firstPass = true;
+    // Where the session stands after the last pass, for a later rerun.
+    let checkpoint: string | undefined;
     for (;;) {
       let answered = false;
       signal.throwIfAborted();
@@ -3866,7 +4058,9 @@ export class Tasks {
         setImmediate(() => pass.abort());
       };
       const onSideEffect = ({ readOnly }: Pick<ToolDefinition, 'readOnly'>) => {
-        if (!readOnly) attempt.blocked = true;
+        if (readOnly) return;
+        attempt.blocked = true;
+        work.attemptStart.sideEffects = true;
       };
       const requestApproval = (
         request: ApprovalRequest,
@@ -3938,6 +4132,17 @@ export class Tasks {
         seenImages,
       );
       const endAgent = recorder.timing('agentMs');
+      // Resuming at a checkpoint continues in a copy and leaves the session as it was.
+      const resumeAt =
+        sessionId !== undefined && sessionId === session?.sessionId
+          ? session.resumeAt
+          : undefined;
+      if (
+        sessionId !== undefined &&
+        sessionId === committedSession?.sessionId &&
+        resumeAt === undefined
+      )
+        work.sessionTouched = true;
       try {
         work.progress.stage = 'agent';
         const instructionsChanged = firstPass && assembled.instructionsChanged;
@@ -4001,6 +4206,7 @@ export class Tasks {
             ...(forkSessionId && !sessionId && { forkSessionId }),
             ...(images.length && { images }),
             resumeSessionId: sessionId,
+            ...(resumeAt !== undefined && { resumeAt }),
             signal: passSignal,
             workdir: assembled.workdir,
             tools,
@@ -4049,6 +4255,7 @@ export class Tasks {
         answered = Boolean(result.text.trim());
         if (answered) answers.push(result.text);
         sessionId = result.sessionId ?? sessionId;
+        checkpoint = result.checkpoint;
       } finally {
         pass.abort();
         await Promise.allSettled(pending);
@@ -4104,6 +4311,7 @@ export class Tasks {
     ].filter((seq) => seq > assembled.throughSeq);
     return {
       text: answers.join('\n\n'),
+      checkpoint,
       instructionsHash: instructions.instructionsHash,
       sessionId,
       scopeChatId:

@@ -230,6 +230,8 @@ export interface TaskRefs {
     mode: 'ephemeral' | 'fork' | 'new' | 'resumed';
     previousSessionId?: string;
     reason?: string;
+    /** A rerun resumed the session as it was at this checkpoint, before the task. */
+    resumedAt?: string;
     sessionId?: string;
   };
   summary?: { chatId?: string; revision: number };
@@ -321,7 +323,18 @@ export type TaskEvent = { at: number; seq: number } & (
       kind: 'retry';
     }
   | {
-      data: { attempt: number; reason: 'message_changed' | 'source_edited' };
+      data: {
+        attempt: number;
+        /** The withdrawn follow-up the rerun leaves out. */
+        messageId?: string;
+        reason: 'follow_up_withdrawn' | 'source_edited';
+        /** What the stopped attempt did that was not undone, as the rerun reads it. */
+        summary: string;
+        /** Full redacted error when the model summary failed and a list was used instead. */
+        summaryError?: string;
+        /** The model asked for the summary; absent when the attempt had nothing to summarize. */
+        summaryModel?: string;
+      };
       kind: 'rerun';
     }
   | {

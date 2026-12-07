@@ -96,6 +96,8 @@ Run `/model` and choose the Codex instance and a model, or send `/model <agentId
 
 Codex supports session forks. `/btw` answers on an ephemeral fork of the chat's active Codex thread, and overlapping tasks in the same chat fork the stored session.
 
+The connector reports no session checkpoints. When a task reruns after its attempt ran in the chat's thread itself, the rerun starts a new thread whose context is rebuilt from the chat history; a rerun of an overlapping task forks the stored session again. See [Reruns](../../docs/memory-and-context.md#reruns).
+
 ## Web capabilities
 
 Set `agentWeb.search` and `agentWeb.fetch` for the workspace, or override either under this agent's `web` object. Both default to `true`.

@@ -315,6 +315,14 @@ The gateway passes `AgentIO` to `run`:
 | `reportToolActivity(tool)`, `reportToolDenial(callId)` | Report native tool effects and denials.                                                                      |
 | `sessionSignal`                                        | Lifetime of an ephemeral session that can be reused within the task.                                         |
 
+### Sessions and checkpoints
+
+A connector reports the session it used with a `sessionId` event. A connector that sets `supportsSessionFork` accepts `forkSessionId` to start a child of a session.
+
+A connector that sets `supportsResumeAt` emits a `checkpoint` event at the end of each chat turn with an opaque point in the session after that turn, and accepts `resumeAt` together with `resumeSessionId`. It then continues in a new session that holds the resumed session only up to that checkpoint, and reports the new session's ID. The gateway saves the checkpoint with the chat's session and uses it when a task reruns, so the rerun starts from the session before the task instead of the stopped attempt's (see [Reruns](../../docs/memory-and-context.md#reruns)). Do not emit checkpoints for runs with a `purpose` or `ephemeral`.
+
+Requests with a `purpose` are background runs without the chat's tools. `isOneShotPurpose(purpose)` is true for `approval-review`, `task-classifier`, and `rerun-summary`, which ask for one reply and read it verbatim.
+
 ### Usage events
 
 An agent's `usage` event reports `inputTokens` as total processed input, including tokens read from or written to the provider prompt cache. `cachedInputTokens` counts cache reads and `cacheWriteTokens` counts cache writes (Claude only). The prompt cache hit ratio is `cachedInputTokens / inputTokens` when both are known and input is positive. Leave unreported counters undefined and report zero when the provider supplies zero.

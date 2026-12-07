@@ -242,6 +242,7 @@ export class ClaudeAgent implements AgentConnector {
   readonly kind = 'claude-sdk';
   readonly loop = 'external';
   readonly supportsEphemeralResume = false;
+  readonly supportsResumeAt = true;
   readonly settings: AgentSettings = {
     perTurn: ['model', 'thinking', 'serviceTier'],
     serviceTiers: ['fast', 'default'],
@@ -617,6 +618,12 @@ export class ClaudeAgent implements AgentConnector {
         persistSession:
           request.ephemeral || request.purpose ? false : undefined,
         resume: request.resumeSessionId,
+        // A rerun continues a copy of the session as it was at the checkpoint.
+        ...(request.resumeSessionId &&
+          request.resumeAt && {
+            resumeSessionAt: request.resumeAt,
+            forkSession: true,
+          }),
         effort: effortLevels.find((level) => level === request.thinking),
         systemPrompt: instructions || undefined,
         tools:
@@ -819,6 +826,8 @@ export class ClaudeAgent implements AgentConnector {
     let lastContext: number | undefined;
     let streamedContext: number | undefined;
     let sawNativeCompaction = false;
+    // The last main-chain assistant entry, where a later rerun can resume.
+    let checkpoint: string | undefined;
     let result:
       Extract<SDKMessage, { subtype: 'success'; type: 'result' }> | undefined;
     const tools = new Map<string, { name: string; searchStarted?: number }>();
@@ -934,6 +943,7 @@ export class ClaudeAgent implements AgentConnector {
         if (event.parent_tool_use_id === null) {
           streamedText = false;
           thinkingBlocks.clear();
+          checkpoint = event.uuid;
         }
       } else if (
         event.type === 'user' &&
@@ -1040,6 +1050,8 @@ export class ClaudeAgent implements AgentConnector {
       ? result.result
       : turn.final(result.result);
     if (text) yield { type: 'text.final', text };
+    if (checkpoint && !request.purpose && !request.ephemeral)
+      yield { type: 'checkpoint', checkpoint };
   }
 }
 

@@ -665,6 +665,63 @@ test('Claude applies model, effort and fast mode to a resumed query', async () =
   ]);
 });
 
+test('Claude reports a checkpoint after each turn and resumes a copy at one', async () => {
+  const entry = (text: string, uuid: string, parent: string | null = null) =>
+    frame({
+      type: 'assistant',
+      parent_tool_use_id: parent,
+      uuid,
+      message: { content: [{ type: 'text', text }], stop_reason: 'end_turn' },
+    });
+  const optionsSeen: unknown[] = [];
+  const agent = turnAgent(
+    {
+      async *query({ options }) {
+        optionsSeen.push({
+          resume: options?.resume,
+          resumeSessionAt: options?.resumeSessionAt,
+          forkSession: options?.forkSession,
+        });
+        yield frame({ type: 'system', subtype: 'init' });
+        yield entry('Working', 'entry-1');
+        yield entry('Sub-agent', 'sub-entry', 'tool');
+        yield entry('Done', 'entry-2');
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  const events = await collect(agent.run(request(tmpdir()), io));
+  // The checkpoint is the turn's last main-chain entry, reported last.
+  assert.deepEqual(events.at(-1), {
+    type: 'checkpoint',
+    checkpoint: 'entry-2',
+  });
+  await collect(
+    agent.run(
+      {
+        ...request(tmpdir()),
+        resumeSessionId: 'claude-native',
+        resumeAt: 'entry-1',
+      },
+      io,
+    ),
+  );
+  const summary = await collect(
+    agent.run({ ...request(tmpdir()), purpose: 'summary' }, io),
+  );
+  assert.equal(summary.filter(({ type }) => type === 'checkpoint').length, 0);
+  assert.deepEqual(optionsSeen.slice(0, 2), [
+    { resume: undefined, resumeSessionAt: undefined, forkSession: undefined },
+    {
+      resume: 'claude-native',
+      resumeSessionAt: 'entry-1',
+      forkSession: true,
+    },
+  ]);
+});
+
 test('Claude adds no co-author attribution to commits or pull requests', async () => {
   const attributions: unknown[] = [];
   const agent = turnAgent(

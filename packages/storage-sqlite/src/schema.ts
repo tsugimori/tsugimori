@@ -200,6 +200,8 @@ export const agentSessions = sqliteTable(
     throughSeq: integer('through_seq').notNull(),
     seenAfter: text('seen_after', { mode: 'json' }).$type<number[]>().notNull(),
     instructionsHash: text('instructions_hash'),
+    /** The connector's point in the session after the last committed turn. */
+    checkpoint: text('checkpoint'),
   },
   (table) => [
     primaryKey({

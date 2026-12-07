@@ -297,6 +297,7 @@ export async function runAgent(
     };
     let final: string | undefined;
     let sessionId: string | undefined;
+    let checkpoint: string | undefined;
     const errorDetail = (error: unknown) => {
       if (recorder) return recorder.errorDetail(error);
       const redactSecrets = toolDetails?.redactor();
@@ -430,6 +431,7 @@ export async function runAgent(
           return {
             text: final ?? finalAgentText(deltas),
             sessionId,
+            checkpoint,
             resolvedModel,
           };
         }
@@ -472,6 +474,9 @@ export async function runAgent(
             onSession?.(sessionId);
             break;
           }
+          case 'checkpoint':
+            checkpoint = event.checkpoint;
+            break;
           case 'tool.started':
             flushCommentary(event.name);
             if (tools.has(event.callId)) finishTool(event.callId, 'error');

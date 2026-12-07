@@ -1121,13 +1121,15 @@ export function agentWebPolicy({
 
 /**
  * Purposes that ask for one reply without tools and read it verbatim: the
- * approval reviewer, the ticket decision reviewer, and the classifier for
- * messages that arrive during a task.
+ * approval reviewer, the ticket decision reviewer, the classifier for messages
+ * that arrive during a task, and the summary of what a stopped attempt did
+ * before its task reruns.
  */
 export function isOneShotPurpose(purpose: AgentRequest['purpose']) {
   return (
     purpose === 'approval-review' ||
     purpose === 'decision-review' ||
+    purpose === 'rerun-summary' ||
     purpose === 'task-classifier'
   );
 }
@@ -1144,9 +1146,15 @@ export interface AgentRequest {
     | 'approval-review'
     | 'decision-review'
     | 'memory'
+    | 'rerun-summary'
     | 'summary'
     | 'sticker-index'
     | 'task-classifier';
+  /**
+   * With `resumeSessionId`: continue in a new session that holds the resumed
+   * session only up to this checkpoint, dropping the turns after it.
+   */
+  resumeAt?: string;
   resumeSessionId?: string;
   sandbox?: SandboxSpec;
   serviceTier?: string;
@@ -1354,7 +1362,12 @@ export type AgentEvent =
       outputTokens?: number;
       type: 'usage';
     }
-  | { sessionId: string; type: 'sessionId' };
+  | { sessionId: string; type: 'sessionId' }
+  /**
+   * An opaque point in the session after this turn. Connectors with
+   * `supportsResumeAt` accept it later as `AgentRequest.resumeAt`.
+   */
+  | { checkpoint: string; type: 'checkpoint' };
 
 export function toolWireName(name: string) {
   return name.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -1431,6 +1444,8 @@ export interface AgentConnector {
   start?(): Promise<void>;
   stop?(): Promise<void>;
   supportsEphemeralResume?: boolean;
+  /** The connector reports `checkpoint` events and accepts `AgentRequest.resumeAt`. */
+  supportsResumeAt?: boolean;
   supportsSessionFork?: boolean;
   /** Supported efforts in ascending order, or undefined when the catalog has no data. */
   thinkingLevels?(model?: string): Promise<readonly string[] | undefined>;

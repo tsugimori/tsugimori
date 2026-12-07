@@ -518,17 +518,47 @@ useHead({
                 </template>
                 <pre class="prose-block">{{ event.data.text }}</pre>
               </div>
-              <p v-else-if="event.kind === 'rerun'">
-                <strong
-                  >{{ t('Rerun', '重新執行') }} {{ event.data.attempt }}</strong
-                >
-                ·
-                {{
-                  event.data.reason === 'message_changed'
-                    ? t('Request changed by a new message', '新訊息變更了請求')
-                    : t('Source question edited', '原始問題已編輯')
-                }}
-              </p>
+              <div v-else-if="event.kind === 'rerun'">
+                <p>
+                  <strong
+                    >{{ t('Rerun', '重新執行') }}
+                    {{ event.data.attempt }}</strong
+                  >
+                  ·
+                  {{
+                    event.data.reason === 'follow_up_withdrawn'
+                      ? t('Follow-up message deleted', '補充訊息已刪除')
+                      : t('Source question edited', '原始問題已編輯')
+                  }}
+                  <template v-if="event.data.messageId">
+                    · <code>{{ event.data.messageId }}</code>
+                  </template>
+                  <template v-if="event.data.summaryModel">
+                    · {{ t('Summary model', '摘要模型') }}
+                    <code>{{ event.data.summaryModel }}</code>
+                  </template>
+                </p>
+                <p>
+                  <strong>{{
+                    t(
+                      'Earlier attempt’s actions, not undone',
+                      '先前嘗試未復原的動作',
+                    )
+                  }}</strong>
+                </p>
+                <pre class="prose-block">{{ event.data.summary }}</pre>
+                <template v-if="event.data.summaryError">
+                  <p>
+                    <strong>{{
+                      t(
+                        'Summary failed; a plain list was used',
+                        '摘要失敗，改用動作清單',
+                      )
+                    }}</strong>
+                  </p>
+                  <pre class="prose-block">{{ event.data.summaryError }}</pre>
+                </template>
+              </div>
               <template v-else-if="event.kind === 'retry'">
                 <p>
                   <strong
@@ -770,7 +800,11 @@ useHead({
                   ><code>{{ data.refs.session.previousSessionId }}</code></small
                 ><small v-if="data.refs.session.reason">{{
                   data.refs.session.reason
-                }}</small>
+                }}</small
+                ><small v-if="data.refs.session.resumedAt"
+                  >{{ t('Resumed at', '續接於') }}
+                  <code>{{ data.refs.session.resumedAt }}</code></small
+                >
               </dd></template
             >
           </dl>

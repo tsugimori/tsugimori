@@ -98,6 +98,8 @@ See [Web tools](../../docs/web-tools.md).
 
 ## Compaction
 
+After each chat turn, the connector reports the UUID of the turn's last main-chain assistant message as a checkpoint, which the gateway saves with the chat's session. When a task reruns after its attempt ran in that session, the connector resumes the session at the checkpoint with `resumeSessionAt` and `forkSession`, so the rerun continues in a new copy without the stopped attempt. See [Reruns](../../docs/memory-and-context.md#reruns).
+
 After a completed turn reports a context above `compactAt`, the connector queues a background `/compact`. Further turns on that session wait for it. The owner can also send `/compact` for the current session. The gateway records native, manual, and post-turn compaction, with before and after token counts when supplied.
 
 Native auto-compaction is a safety net for long turns. Claude receives `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as the larger of `compactAt × 1.6` (rounded up) and `compactAt + 150,000`, capped at the known model context window and subject to Claude's own limits.

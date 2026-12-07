@@ -225,6 +225,8 @@ export class Supplements {
       : this.#collected.slice();
     if (replayReplies) this.#queue.push(...this.#replies);
     this.#sourceEdit = undefined;
+    // A new attempt never saw the withdrawn messages, so it needs no notice.
+    this.#withdrawn = [];
   }
 
   takeContext(now: number, includeSource = true) {

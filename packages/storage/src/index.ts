@@ -347,6 +347,11 @@ export interface PromptSessionRecord extends ChatRef {
 
 export interface AgentSession extends ChatRef {
   agentId: string;
+  /**
+   * The connector's point in the session after the last committed turn. A
+   * rerun resumes the session at this point, without the stopped attempt.
+   */
+  checkpoint?: string | null;
   instructionsHash: string | null;
   /** The model at session creation, which keeps the session scope stable. */
   model: string;

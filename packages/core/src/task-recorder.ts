@@ -233,8 +233,11 @@ export class TaskRecorder {
     if (id) this.#errorSessionIds.add(id);
     const previous = this.#refs.session;
     if (ephemeral) return;
+    // Resuming at a checkpoint always continues in a new copy of the session.
     this.#refs.session =
-      previous.mode === 'resumed' && previous.sessionId !== id
+      previous.mode === 'resumed' &&
+      previous.sessionId !== id &&
+      previous.resumedAt === undefined
         ? {
             mode: 'new',
             previousSessionId: previous.sessionId,
@@ -278,9 +281,9 @@ export class TaskRecorder {
     this.#refs.workspace = undefined;
   }
 
-  rerun(attempt: number) {
+  rerun(data: Extract<TaskEvent, { kind: 'rerun' }>['data']) {
     this.restartContext();
-    this.event({ kind: 'rerun', data: { attempt, reason: 'source_edited' } });
+    this.event({ kind: 'rerun', data });
   }
 
   text(kind: TextKind, text: string) {

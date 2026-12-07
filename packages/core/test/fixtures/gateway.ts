@@ -125,6 +125,13 @@ export async function* parallelClassifier(): ReturnType<AgentConnector['run']> {
   yield { type: 'text.final', text: '{"decision":"parallel","task":null}' };
 }
 
+/** The default summary of a stopped attempt in tests. */
+export const testRerunSummary = '- Ran the lookup tool.';
+
+async function* fixedRerunSummary(): ReturnType<AgentConnector['run']> {
+  yield { type: 'text.final', text: testRerunSummary };
+}
+
 export async function fixture(
   t: TestContext,
   run: AgentConnector['run'],
@@ -179,9 +186,12 @@ export async function fixture(
     };
     preview?: Config['preview'];
     reactions?: true | PlatformAdapter['setApprovalReaction'];
+    /** Answers the summary of a stopped attempt before its task reruns. */
+    rerunSummary?: AgentConnector['run'];
     reviewerModel?: AgentConnector['reviewerModel'];
     setup?: SetupDependencies;
     stickers?: Config['stickers'];
+    supportsResumeAt?: boolean;
     supportsSessionFork?: boolean;
     tasks?: Config['tasks'];
     thinkingLevels?: AgentConnector['thinkingLevels'];
@@ -241,7 +251,10 @@ export async function fixture(
           run: (request, io) =>
             request.purpose === 'task-classifier'
               ? (options.classifier ?? parallelClassifier)(request, io)
-              : run(request, io),
+              : request.purpose === 'rerun-summary'
+                ? (options.rerunSummary ?? fixedRerunSummary)(request, io)
+                : run(request, io),
+          supportsResumeAt: options.supportsResumeAt,
           supportsSessionFork: options.supportsSessionFork,
           settings: options.agentSettings?.(id),
           thinkingLevels: options.thinkingLevels,

@@ -5043,6 +5043,7 @@ export class SqliteStore implements Store {
     }
     const {
       agentId,
+      checkpoint,
       instructionsHash,
       model,
       sessionId,
@@ -5052,7 +5053,7 @@ export class SqliteStore implements Store {
     } = session;
     this.#db.transaction((tx) => {
       tx.insert(agentSessions)
-        .values(session)
+        .values({ ...session, checkpoint: checkpoint ?? null })
         .onConflictDoUpdate({
           target: [
             agentSessions.adapterId,
@@ -5061,6 +5062,7 @@ export class SqliteStore implements Store {
             agentSessions.model,
           ],
           set: {
+            checkpoint: checkpoint ?? null,
             instructionsHash,
             sessionId,
             throughSeq,

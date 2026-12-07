@@ -201,9 +201,15 @@ The agent can stop another running or queued task in the same chat with `task.st
 
 When a person withdraws or deletes a message and the platform reports it, the gateway cancels the task started by that message in the same chat. A queued task is removed before it runs. A running task stops, and its pending output, such as the final answer, is not sent. Approval cards the task was waiting on are withdrawn.
 
-If the reply is already being sent or was sent, the gateway keeps it and does not delete it. Withdrawing a follow-up that a running task absorbed, such as a supplement or a message added as context, does not cancel that task. If the agent has not received the follow-up yet, the gateway drops it. If the agent already received it, the gateway tells the agent that the user deleted that message and that it should disregard it; the notice arrives with the next context update or, after the current pass, in a new pass whose answer replaces the earlier one.
+If the reply is already being sent or was sent, the gateway keeps it and does not delete it.
 
-Each affected task gets a `task.withdrawn` entry in its trace with the stage it was in (`queued`, `running`, `delivering`, or `finished`) and whether it was cancelled. A withdrawn follow-up gets a `task.supplement_withdrawn` entry in the trace of the task it joined, with the outcome: `dropped` or `notified`. The chat's trigger decisions record the deletion as `deleted`.
+Withdrawing a follow-up that a running task absorbed, such as a supplement or a message added as context, is handled by what the agent has seen:
+
+- If the agent has not received the follow-up yet, the gateway drops it and the task continues.
+- If the agent already received it, the gateway stops the current attempt and [reruns](#reruns) the task without that message.
+- A task that must keep running is not stopped: a task whose background job is still running, a job wake-up, a task whose reply is already being sent, or a task that has used its reruns. The gateway tells the agent instead that the user deleted that message and that it should disregard it. The notice arrives with the next context update or, after the current pass, in a new pass whose answer replaces the earlier one.
+
+Each affected task gets a `task.withdrawn` entry in its trace with the stage it was in (`queued`, `running`, `delivering`, or `finished`) and whether it was cancelled. A withdrawn follow-up gets a `task.supplement_withdrawn` entry in the trace of the task it joined, with the outcome `dropped`, `rerun`, or `notified`, and for `notified` the reason in `keptBecause`: `background-job`, `reply-delivering`, or `rerun-limit`. The chat's trigger decisions record the deletion as `deleted`.
 
 | Platform | Withdrawal event                             |
 | -------- | -------------------------------------------- |
@@ -221,6 +227,20 @@ Messages that arrive while a task is working can reach it as context-only supple
 The window lasts up to 60 seconds from the original question. It closes when the model writes its final answer or the task sends its first message, whichever comes first. Supplements reach the model only while it waits on a tool call, so a follow-up never starts another response after the answer is written. If a late response is silent, the earlier answer is kept.
 
 Each task accepts up to 20 supplement entries and 4,000 characters in total, including edits. The task record marks these entries as context-only supplements.
+
+### Reruns
+
+A running task runs again when its source message is edited after the agent already read the earlier text, or when a follow-up the agent received is [withdrawn](#withdrawn-messages). A task reruns at most twice, and not once its reply is being sent. Side effects of the stopped attempt, such as changed files, commands, sent messages, saved memory, or started jobs, are not rolled back.
+
+1. The gateway stops the current attempt. Approval cards it was waiting on are withdrawn, and its sandbox processes stop.
+2. It summarises what the stopped attempt did that stays in effect. If the attempt ran no tool with side effects and sent nothing, the summary is one fixed line. Otherwise the chat's agent writes it in one tool-free call from the attempt's recorded tool calls and sent messages, with `context.summary.model`, else the agent's economy model, else the task's model, and `context.summary.thinking`, else the agent's lowest effort, within 30 seconds. If that call fails, the rerun reads a plain list of the attempt's tool calls and sent messages instead, and the error is recorded. For a source edit, the summary runs while the edit settles for 1.5 seconds.
+3. The rerun goes back to the agent session from before the task started, never the stopped attempt's session:
+   - If the stopped attempt did not run in the stored session itself, for example because it ran in a fork, the rerun resumes or forks that session as the first attempt did.
+   - If it did, the rerun resumes that session at the checkpoint saved when the session's last task finished, in a new copy without the stopped attempt. The Claude connector supports checkpoints.
+   - Without a checkpoint, such as with Codex or a session saved before checkpoints existed, the rerun starts a new session whose context is rebuilt from the chat history.
+4. The rerun's context says why it runs again, for example that the question was edited or a follow-up was deleted, and lists the summaries of all stopped attempts as untrusted data marked as actions that were not undone, so the model does not repeat them or conflict with them. The remaining follow-ups are included; a withdrawn one is not.
+
+The task page shows each rerun with its reason, the withdrawn message, the summary, the summary model, and the full error when the summary failed, and the task's session shows the checkpoint it resumed at. The trace records `task.rerun` with the same data and `task.rerun_session` with the session mode, the checkpoint or the reason for a new session, and whether the stopped attempt ran in the stored session.
 
 ## Context assembly
 
@@ -253,6 +273,8 @@ The gateway keeps a rolling summary of each chat's older messages in the backgro
 | `model`               | Chat's model | Optional model override for summary turns.                                                                                                                    |
 | `thinking`            | `low`        | Reasoning effort for summary turns.                                                                                                                           |
 | `timeoutMs`           | `120000`     | Time limit in milliseconds for each summary turn.                                                                                                             |
+
+`model` and `thinking` also apply to the summary of a stopped attempt before a [rerun](#reruns); `timeoutMs` does not.
 
 The first summary can run as soon as the backlog reaches `minMessages`. When `maxBatchChars` cuts a batch and at least `minMessages` remain, the next batch skips the interval. Summary settings reload while the gateway runs.
 
@@ -309,7 +331,7 @@ The gateway can retry a failed agent turn before any answer or media has been de
 | Refusal or invalid request                                                                                                                                             | Once, immediately, in a fresh session.                                                                                                                             |
 | Authentication, billing, account hold, OAuth or verification error, missing model, output limit, cloud credential error, context assembly failure, or delivery failure | None. The task ends.                                                                                                                                               |
 
-Each task has at most three attempts. Stopping the task, deleting its source message, or rerunning it for an edit cancels pending retries.
+Each task has at most three attempts. Stopping the task, deleting its source message, or [rerunning](#reruns) it cancels pending retries.
 
 Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat; a failure notice for a provider error is sent only after the last attempt. The task page in the web console shows the failed attempts, redacted errors, and retry delays. Each error shows a short summary, and **Full error** expands the redacted message, cause chain, and stack.
 
