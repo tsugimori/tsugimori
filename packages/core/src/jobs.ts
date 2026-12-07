@@ -334,13 +334,18 @@ export class Jobs {
     return this.#deps.now?.() ?? Date.now();
   }
 
+  /**
+   * The chat's jobs that have not ended: in-process jobs this gateway runs,
+   * and runner jobs in any unfinished state (queued, running or waiting).
+   */
   running(chat: ChatRef, provider?: string) {
     return this.#deps.store
       .listJobs(chat, jobLimits.total)
       .filter(
         (job) =>
-          job.status === 'running' &&
-          this.#running.has(job.id) &&
+          (job.runnerId === null
+            ? job.status === 'running' && this.#running.has(job.id)
+            : !isFinalJobStatus(job.status)) &&
           (provider === undefined || job.provider === provider),
       );
   }

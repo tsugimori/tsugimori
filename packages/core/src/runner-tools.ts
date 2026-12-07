@@ -37,7 +37,10 @@ interface Dependencies {
   redact(text: string): string;
   relay: RunnerRelay;
   store: Store;
-  /** Where a job's escalated question is posted: the job's chat. */
+  /**
+   * Where a job's escalated question is posted: the job's chat without a reply
+   * target, so a ticket job's question goes to the ticket's home chat.
+   */
   target(
     job: JobRecord,
   ):
@@ -361,7 +364,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.escalate',
       description:
-        'Forward a runner job’s open question to the owner (owner only) when the decision log and earlier decisions do not settle it: it is posted in this chat as a separate message with your proposal, and the owner’s reply goes straight to the job. In a ticket chat the question is also listed among the ticket’s open questions.',
+        'Forward a runner job’s open question to the owner (owner only) when the decision log and earlier decisions do not settle it: it is posted in this chat, or in a ticket’s home chat when the owner set one, as a separate message with your proposal, and the owner’s reply goes straight to the job. In a ticket chat the question is also listed among the ticket’s open questions.',
       schema: {
         type: 'object',
         additionalProperties: false,

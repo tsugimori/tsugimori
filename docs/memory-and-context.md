@@ -217,7 +217,7 @@ Withdrawing a follow-up that a running task absorbed, such as a supplement or a 
 
 - If the agent has not received the follow-up yet, the gateway drops it and the task continues.
 - If the agent already received it, the gateway stops the current attempt and [reruns](#reruns) the task without that message.
-- A task that must keep running is not stopped: a task whose background job is still running, a job wake-up, a task whose reply is already being sent, or a task that has used its reruns. The gateway tells the agent instead that the user deleted that message and that it should disregard it. The notice arrives with the next context update or, after the current pass, in a new pass whose answer replaces the earlier one.
+- A task that must keep running is not stopped: a task whose background job has not ended (an in-process job that is running, or a [runner](runners.md) job that is queued, running, or waiting), a job wake-up, a task whose reply is already being sent, or a task that has used its reruns. The gateway tells the agent instead that the user deleted that message and that it should disregard it. The notice arrives with the next context update or, after the current pass, in a new pass whose answer replaces the earlier one.
 
 Each affected task gets a `task.withdrawn` entry in its trace with the stage it was in (`queued`, `running`, `delivering`, or `finished`) and whether it was cancelled. A withdrawn follow-up gets a `task.supplement_withdrawn` entry in the trace of the task it joined, with the outcome `dropped`, `rerun`, or `notified`, and for `notified` the reason in `keptBecause`: `background-job`, `reply-delivering`, or `rerun-limit`. The chat's trigger decisions record the deletion as `deleted`.
 

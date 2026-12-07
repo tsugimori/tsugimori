@@ -41,8 +41,15 @@ interface Dependencies {
    * resolves with its exit status and output.
    */
   runConnect(args: string[]): Promise<{ code: number; output: string }>;
-  /** Sends a private message to the owner's DM; false when no DM took it. */
-  sendOwnerSecret(text: string, target: string): Promise<boolean>;
+  /**
+   * Sends a private message to the owner's DM; false when no DM took it.
+   * `origin` is the platform the request came from.
+   */
+  sendOwnerSecret(
+    text: string,
+    target: string,
+    origin: string,
+  ): Promise<boolean>;
   store: Store;
   trace: Tracer;
   workspace: string;
@@ -118,6 +125,7 @@ export class RunnerSetup {
       const sent = await this.#deps.sendOwnerSecret(
         m.code(url, code),
         `runner/${id}`,
+        context.chat.adapterId,
       );
       await context.reply(sent ? m.codeSent(id) : m.codeNotSent(id));
       return;

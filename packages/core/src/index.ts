@@ -865,7 +865,8 @@ export class Gateway {
       publicReady: () => this.#webhooks.status().state === 'ok',
       publicUrl: (path) => this.#webhooks.url(path),
       runConnect: (args) => runCli(args),
-      sendOwnerSecret: (text, target) => this.#sendOwnerSecret(text, target),
+      sendOwnerSecret: (text, target, origin) =>
+        this.#sendOwnerSecret(text, target, origin),
       store,
       trace: this.#trace,
       workspace,
@@ -1421,7 +1422,7 @@ export class Gateway {
           redact: (text) => toolDetails.redactor()(text),
           relay: this.#runnerRelay,
           store,
-          target: (job) => this.#jobProgressTarget(job),
+          target: (job) => this.#jobAddress(job),
           trace: this.#trace,
         }),
         ...this.#tickets.tools(),
@@ -3726,8 +3727,8 @@ export class Gateway {
 
   /**
    * Where a job's progress appears: its chat (a ticket work chat forwards to
-   * the ticket's origin), replying to the task's source message like the
-   * task's own progress.
+   * the ticket's home chat, else its origin), replying to the task's source
+   * message like the task's own progress.
    */
   #jobProgressTarget(job: JobRecord) {
     const target = this.#jobAddress(job);
@@ -3775,7 +3776,11 @@ export class Gateway {
     return delivery.status === 'sent' ? delivery.value : undefined;
   }
 
-  /** The adapter and platform address of a job's chat. */
+  /**
+   * The adapter and platform address of a job's chat. A ticket work chat
+   * delivers messages without a reply target to the ticket's home chat, else
+   * its origin chat.
+   */
   #jobAddress(job: JobRecord) {
     const chat = this.#deps.store.resolveChat({
       adapterId: job.adapterId,

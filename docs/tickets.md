@@ -47,7 +47,7 @@ The work adapter's ID is `~work`. Configured platform IDs have the form `<kind>-
 The owner sends `/tickets home <number>` in the chat where they want to discuss a ticket, such as `/tickets home 7` in a project group. That chat becomes the ticket's home chat:
 
 - The confirmation goes to the home chat as a reply to the command and is a ticket message, so replying to it continues the ticket there.
-- From then on, every ticket message without a reply target goes to the home chat instead of the origin chat: questions from `ticket.ask`, [decision review](#decision-review) reports, job wake-ups and their replies, and other notices and cards of turns without a platform trigger. A turn's ticket platform for buttons, rich text, and media is the home chat's platform when the turn has no platform trigger.
+- From then on, every ticket message without a reply target goes to the home chat instead of the origin chat: questions from `ticket.ask`, [decision review](#decision-review) reports, job wake-ups and their replies, runner job questions forwarded with `job.escalate` and runner offline notices, and other notices and cards of turns without a platform trigger. A turn's ticket platform for buttons, rich text, and media is the home chat's platform when the turn has no platform trigger.
 - The origin chat gets one short notice that names the home chat. The notice is a ticket message there, and a reply in the origin chat to any of the ticket's messages still continues the ticket as before; that turn answers in the origin chat, as a reply to the triggering message.
 - The ticket becomes visible in the home chat (see [Privacy](#privacy)): replies there join it, its turns there see it, and in dev mode it is listed among the chat's tickets. Choosing a home chat therefore shows the ticket to that chat's members, which is the owner's decision.
 
@@ -113,7 +113,7 @@ When the agent needs several owner decisions, `ticket.ask` creates one question 
 
 ## Decision review
 
-A separate reviewer checks three ticket actions automatically: `ticket.decide`, a new `requirements` version from `ticket.artifact`, and the start of a background job from the ticket's work chat. It is one model request without tools in a fresh context, with the default agent and its main model (not the economy model). It reads only:
+A separate reviewer checks three ticket actions automatically: `ticket.decide`, a new `requirements` version from `ticket.artifact`, and the start of a background job from the ticket's work chat (a runner job is reviewed when it is created as `queued`, before it is dispatched to the runner). It is one model request without tools in a fresh context, with the default agent and its main model (not the economy model). It reads only:
 
 - the proposed action and its content: the decision text, its question answers and whether it is autonomous; the new requirements title and body; or the job label and provider;
 - the ticket's decision log: its questions with proposals, statuses and answers, and its decisions, each with the text of the message it came from;
@@ -131,7 +131,7 @@ A new `requirements` version cancels the ticket's running background jobs, becau
 
 ## Runner jobs
 
-Implementation and project queries go to a lead agent on a [runner](runners.md) with `job.start`, one lead per requirement. In a work chat the job records the ticket, and the ticket's latest `requirements` and decision log are attached to the lead's prompt. A change job of a `dev` ticket that is still `discussing` is refused until the requirements are approved; a query job (`query: true`) is not. When a lead asks a question, the agent answers it with `job.reply` if the decision log or earlier owner decisions settle it, and otherwise forwards it with `job.escalate`, which also adds it to the ticket's open questions; the owner's reply goes to the job and marks the question answered. Follow-up work on the same requirement continues the same lead with `continue`.
+Implementation and project queries go to a lead agent on a [runner](runners.md) with `job.start`, one lead per requirement. In a work chat the job records the ticket, and the ticket's latest `requirements` and decision log are attached to the lead's prompt. A change job of a `dev` ticket that is still `discussing` is refused until the requirements are approved; a query job (`query: true`) is not. When a lead asks a question, the agent answers it with `job.reply` if the decision log or earlier owner decisions settle it, and otherwise forwards it with `job.escalate`, which posts it to the ticket's chat (the [home chat](#home-chat), else the origin chat) and adds it to the ticket's open questions; the owner's reply goes to the job and marks the question answered. Follow-up work on the same requirement continues the same lead with `continue`.
 
 ## Autonomous decisions
 

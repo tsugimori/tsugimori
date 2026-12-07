@@ -3529,29 +3529,28 @@ test('a failed decision review is logged in full and said briefly in the ticket 
   );
 });
 
-test('a job started for a ticket is reviewed', async (t) => {
-  const f = await ticketsFixture(t, {
-    plugins: [
-      {
-        name: 'fake-runner',
-        createTaskTools(ctx) {
-          return {
-            tools: [
-              {
-                name: 'runner.start',
-                description: 'Start a remote job',
-                schema: { type: 'object' },
-                run: () =>
-                  Promise.resolve(
-                    ctx.jobs.start({ provider: 'runner', label: 'deploy' }),
-                  ),
-              },
-            ],
-          };
-        },
-      },
-    ],
-  });
+/** A paired runner that has not connected, so its jobs stay queued. */
+const savedRunner = (id: string) => ({
+  id,
+  tokenHash: 'hash',
+  pairingDigest: null,
+  pairingExpiresAt: null,
+  local: false,
+  createdByAdapterId: adapterId,
+  createdByUserId: 'owner',
+  setupChat: null,
+  createdAt: Date.now(),
+  pairedAt: Date.now(),
+  lastConnectedAt: null,
+  lastSeenAt: null,
+  sha: null,
+  protocol: null,
+  capabilities: null,
+});
+
+test('a runner job started for a ticket is reviewed once, before it is dispatched', async (t) => {
+  const f = await ticketsFixture(t);
+  f.store.saveRunner(savedRunner('box'));
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
   await f.settled();
   const reply = f.sent('m1').at(-1)!;
@@ -3564,12 +3563,15 @@ test('a job started for a ticket is reviewed', async (t) => {
       },
     ],
   });
-  await f.call(
+  const result = (await f.call(
     'm2',
-    'runner.start',
-    {},
+    'job.start',
+    { jobs: [{ label: 'deploy', prompt: 'Check the deploy', query: true }] },
     { replyTo: { id: reply.messageId }, repliesToBot: true },
-  );
+  )) as { jobs: { jobId?: string; status?: string }[] };
+  const started = result.jobs[0]!;
+  // The runner is not connected: the job waits as queued, already reviewed.
+  assert.equal(started.status, 'queued');
   await until(t, () =>
     f.platform.sent.some(({ text }) => text.startsWith('#1 review of')),
   );
@@ -3582,7 +3584,27 @@ test('a job started for a ticket is reviewed', async (t) => {
     f.platform.sent.find(({ text }) => text.startsWith('#1 review of'))!.text,
     /review of the job “deploy”: 1 issue/u,
   );
+  const job = f.store.getJob(started.jobId!)!;
+  assert.equal(job.ticketId, 1);
+  assert.equal(job.runnerId, 'box');
   assert.equal(f.store.listTicketJobs(1).length, 1);
+  assert.equal(
+    f.store.ticketEvents({ ticketId: 1, kind: 'job_started' }).length,
+    1,
+  );
+  // Ending the job records it without another review.
+  await f.call(
+    'm3',
+    'job.cancel',
+    { jobId: job.id },
+    { replyTo: { id: reply.messageId }, repliesToBot: true },
+  );
+  await until(
+    t,
+    () =>
+      f.store.ticketEvents({ ticketId: 1, kind: 'job_finished' }).length === 1,
+  );
+  assert.equal(f.reviews.length, 1);
 });
 
 test('/tickets home moves a ticket’s discussion to the chat where the owner runs it', async (t) => {
@@ -3651,6 +3673,48 @@ test('/tickets home moves a ticket’s discussion to the chat where the owner ru
   await f.settled();
   assert.equal(f.store.listChatTasks(work(2)).length, before + 2);
   assert.equal(f.sent('g9').at(-1)?.chatId, 'group');
+});
+
+test('a runner job’s escalated question goes to the ticket’s home chat', async (t) => {
+  const f = await groupFixture(t);
+  const confirmed = await f.command('/tickets home #2');
+  assert.equal(confirmed.chatId, 'room');
+  const job = newJobRecord({
+    ...work(2),
+    label: 'banner',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: Date.now(),
+    status: 'waiting_input',
+    ticketId: 2,
+    userId: 'owner',
+  });
+  f.store.createJob(job, { chat: 10, total: 10 });
+  f.store.addJobEvent({
+    jobId: job.id,
+    seq: 1,
+    kind: 'question',
+    text: 'Which colour?',
+    data: { questionId: 'q1' },
+    at: Date.now(),
+  });
+  // Asked from the origin group's ticket thread, the question still goes to
+  // the home chat, like the ticket's own questions.
+  const result = await f.call(
+    'g5',
+    'job.escalate',
+    { jobId: job.id, proposal: 'Blue' },
+    f.inThread({ userId: 'owner' }),
+  );
+  assert.equal(result.escalated, true);
+  assert.equal(result.ticketQuestion, '#2-Q1');
+  const posted = f.platform.sent.filter(({ text }) =>
+    text?.includes('Which colour?'),
+  );
+  assert.deepEqual(
+    posted.map(({ chatId }) => chatId),
+    ['room'],
+  );
 });
 
 test('a ticket homed in a group is visible there, and the origin gets no notice when it is the home', async (t) => {

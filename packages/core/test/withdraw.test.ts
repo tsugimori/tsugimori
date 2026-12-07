@@ -334,7 +334,7 @@ test(
                   schema: { type: 'object' },
                   run: () =>
                     Promise.resolve(
-                      ctx.jobs.start({ provider: 'runner', label: 'remote' }),
+                      ctx.jobs.start({ provider: 'remote', label: 'remote' }),
                     ),
                 },
               ],
@@ -381,6 +381,6 @@ test(
       f.store.getTaskEvents(task.id).filter(({ kind }) => kind === 'rerun'),
       [],
     );
-    await jobs!.complete(job!.id, { status: 'succeeded', output: 'done' });
+    await jobs!.complete(job!.id, { status: 'done', output: 'done' });
   },
 );

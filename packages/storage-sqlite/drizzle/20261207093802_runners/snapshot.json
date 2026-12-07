@@ -1,9 +1,10 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "c8baac1d-b01b-426e-a20d-02fd9731c39e",
+  "id": "8b562257-edf9-4848-a520-e4d83bfbf203",
   "prevIds": [
-    "f7efbd8c-5b60-4b0b-83a7-e15157cfa475"
+    "655fcbc9-1045-4f4b-8d7e-cbc2c7bce6ef",
+    "b613aef3-02b0-496d-a3d7-7b669998bcd6"
   ],
   "ddl": [
     {
@@ -301,6 +302,16 @@
     {
       "table": "agent_sessions",
       "name": "instructions_hash",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "agent_sessions",
+      "name": "checkpoint",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -3300,6 +3311,26 @@
     },
     {
       "table": "tickets",
+      "name": "home_adapter_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tickets",
+      "name": "home_chat_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "tickets",
       "name": "created_at",
       "type": "integer",
       "notNull": true,
@@ -4411,6 +4442,24 @@
       ],
       "isUnique": false,
       "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "tickets",
+      "name": "tickets_home",
+      "columns": [
+        {
+          "value": "home_adapter_id",
+          "isExpression": false
+        },
+        {
+          "value": "home_chat_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"tickets\".\"home_chat_id\" is not null",
       "origin": "manual",
       "entityType": "indexes"
     },

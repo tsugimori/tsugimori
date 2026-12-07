@@ -43,7 +43,8 @@ deploy key with write access.
 1. The gateway agent calls `job.start`. Each item names the requirement (`label`, `prompt`) and, for change work,
    the `repo`, `base` and optional `branch` (default `tsugimori/<ticket>-<short id>`). In a ticket chat the
    ticket's latest requirements and decision log are attached to the prompt. A change job of a `dev` ticket that is
-   still `discussing` is refused until its requirements are approved.
+   still `discussing` is refused until its requirements are approved. A job started for a ticket goes through the
+   ticket's [decision review](tickets.md#decision-review) when it is created, before it is dispatched.
 2. The gateway dispatches the job when the runner has a free slot. Jobs wait as `queued` with a reason:
    `runner_offline`, `runner_busy`, `resources`, `agent_login` or `updating`.
 3. The lead works in its own worktree and reports progress, which the gateway shows as one progress message in the
@@ -52,8 +53,9 @@ deploy key with write access.
    chat. It answers with `job.reply` when the ticket's decision log or earlier owner decisions settle the question,
    otherwise it forwards the question with `job.escalate`: the question is posted in the chat as its own message
    with the agent's proposal (with buttons for the options where the platform has them), and the owner's reply goes
-   straight to the job. In a ticket chat the question also becomes one of the ticket's open questions and is marked
-   answered with the reply.
+   straight to the job. In a ticket chat the question goes to the ticket's [home chat](tickets.md#home-chat), else
+   its origin chat, like the job's progress and wake-ups, and also becomes one of the ticket's open questions and is
+   marked answered with the reply.
 5. When the lead ends, the runner pushes the job branch with `--force-with-lease` (never the base branch) and the
    gateway agent is woken with the result. `job.diff` reads the branch's diff. Further work on the same requirement
    continues the same lead with `job.start` `continue: <jobId>` on the same runner, branch and session.

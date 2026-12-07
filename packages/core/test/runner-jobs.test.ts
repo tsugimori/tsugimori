@@ -194,6 +194,26 @@ test('an agent-cancelled runner job ends without a wake; the runner provider is 
   );
 });
 
+test('a runner job counts as running in its chat until it ends', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  // Queued, running and waiting all count: the task that started it keeps
+  // running instead of starting over (withdrawn follow-ups).
+  assert.deepEqual(
+    f.jobs.running(chat).map(({ id }) => id),
+    [job.id],
+  );
+  await f.jobs.transition(job.id, 'running');
+  await f.jobs.transition(job.id, 'waiting_input');
+  assert.equal(f.jobs.running(chat, runnerJobProvider).length, 1);
+  assert.equal(f.jobs.running(chat, 'exec').length, 0);
+  await f.jobs.transition(job.id, 'cancelled', {
+    reason: { code: 'user' },
+    silent: true,
+  });
+  assert.equal(f.jobs.running(chat).length, 0);
+});
+
 test('exec wake text is unchanged by the runner fields', () => {
   const job = newJobRecord({
     ...chat,
