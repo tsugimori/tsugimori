@@ -308,7 +308,13 @@ function cliRunner(
       );
       return ok;
     }
-    if (bin === 'apt-get' || bin === 'sudo') return ok;
+    // The package install, with `sudo` or, as root, without it.
+    if (
+      bin === 'sudo' ||
+      (bin === 'env' && args[1] === 'apt-get') ||
+      bin === 'apt-get'
+    )
+      return ok;
     assert.fail(`Unexpected external command ${bin}`);
   };
 }

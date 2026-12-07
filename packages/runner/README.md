@@ -106,6 +106,9 @@ job (`continue`) resumes the same session on the same branch.
 - A change job gets `work/trees/<jobId>` on its branch, created from a bare mirror under `work/repos/<host>/<path>.git`.
   A query job (read-only request) has no branch: a detached worktree at the base, or an empty directory when it names
   no repository. It commits and pushes nothing.
+- The lead's `TMPDIR` is `/tmp/tsugimori-<first 8 characters of the job ID>` where the agent runs: outside the
+  worktree, so a project's linters and formatters never see the caches that tools write there, and short, so Unix
+  socket paths under it stay within the 108-byte limit. It is removed with the worktree.
 - The mirror is fetched before each later turn, so the lead can rebase onto the current `origin/<base>`.
 - The agent runs detached (`setsid claude -p --output-format stream-json …`), so runner restarts and updates do not
   stop it; the runner follows `jobs/<jobId>/agent.jsonl` from a stored offset.

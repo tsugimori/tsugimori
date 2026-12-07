@@ -90,7 +90,11 @@ async function fakeTools(t: TestContext, gh: boolean) {
   process.env.PATH = bin;
   delete process.env.GIT_SSH_COMMAND;
   t.after(async () => {
-    process.env = saved;
+    // Restore in place: replacing the object leaves the process's real
+    // environment, which child processes are looked up with, on this PATH.
+    for (const name of Object.keys(process.env))
+      if (!(name in saved)) delete process.env[name];
+    Object.assign(process.env, saved);
     await rm(directory, { recursive: true, force: true });
   });
   return directory;

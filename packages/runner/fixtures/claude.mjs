@@ -13,7 +13,7 @@ const prompt = readFileSync(0, 'utf8');
 const dir = process.env.TSUGIMORI_JOB_DIR;
 appendFileSync(
   join(dir, 'calls.jsonl'),
-  JSON.stringify({ args, prompt }) + '\n',
+  JSON.stringify({ args, prompt, tmpdir: process.env.TMPDIR }) + '\n',
 );
 const resume = args.indexOf('--resume');
 const session = resume >= 0 ? args[resume + 1] : 'session-1';
@@ -77,6 +77,8 @@ if (prompt.includes('ASK')) {
   result('Finished.');
 } else {
   say('Editing the files', true);
+  // A tool's cache, like jiti's under a lint run.
+  writeFileSync(join(process.env.TMPDIR, 'cache.mjs'), 'export {};\n');
   writeFileSync('feature.txt', `answer: ${prompt.trim()}\n`);
   execFileSync('git', ['add', 'feature.txt']);
   execFileSync('git', ['commit', '-q', '-m', 'feat: add the feature']);
