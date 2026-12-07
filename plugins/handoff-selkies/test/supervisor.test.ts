@@ -7,6 +7,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
+import { untilAborted } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
@@ -25,8 +26,10 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
+import { withChild } from '../src/child.ts';
 import handoffSelkies from '../src/index.ts';
 import { installHandoff, selkiesExecutable } from '../src/install.ts';
+import { ProcessRegistry } from '../src/processes.ts';
 
 interface ChildEvent {
   args: string[];
@@ -373,6 +376,58 @@ test(
     const stopped = (await f.events()).filter(({ stopped }) => stopped);
     assert.ok(stopped.some(({ pid }) => pid === helper.pid));
     assert.throws(() => process.kill(parent.pid, 0), { code: 'ESRCH' });
+  },
+);
+
+test(
+  'starting stops the processes a gateway left behind before it spawns its own',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await fixture(t);
+    const runtimeDir = f.file('');
+    await mkdir(runtimeDir, { recursive: true });
+    // The earlier gateway was killed, so the helper's finally never ran.
+    const running = Promise.withResolvers<void>();
+    const leftover = withChild(
+      [
+        process.execPath,
+        '-e',
+        "process.stderr.write('ready\\n'); setInterval(() => {}, 1000);",
+      ],
+      { PATH: process.env.PATH },
+      { fd: 2, text: 'ready\n', timeoutMs: 5_000 },
+      new ProcessRegistry(runtimeDir, { logError() {}, warn() {} }),
+      new AbortController().signal,
+      (active) => {
+        running.resolve();
+        return untilAborted(active, () => new Promise<void>(() => {}));
+      },
+    ).catch(() => {});
+    await running.promise;
+    const [record] = JSON.parse(
+      await readFile(f.file('processes.json'), 'utf8'),
+    ) as { pid: number }[];
+    await f.apply({ xvfb: false });
+    await leftover;
+    assert.throws(() => process.kill(-record!.pid, 0), { code: 'ESRCH' });
+    const stopped = f.warnings.findIndex(
+      ({ event, reason }) =>
+        event === 'selkies.leftover_stopped' &&
+        reason.includes(`pid ${record!.pid},`),
+    );
+    assert.ok(stopped >= 0, JSON.stringify(f.warnings));
+    assert.ok(
+      stopped < f.warnings.findIndex(({ event }) => event === 'selkies.ready'),
+    );
+    const [control] = await f.events();
+    assert.deepEqual(
+      (
+        JSON.parse(await readFile(f.file('processes.json'), 'utf8')) as {
+          pid: number;
+        }[]
+      ).map(({ pid }) => pid),
+      [control!.pid],
+    );
   },
 );
 

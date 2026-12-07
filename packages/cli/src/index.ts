@@ -571,13 +571,29 @@ async function start(
 ) {
   const ready = Promise.withResolvers<Gateway | undefined>();
   const terminated = Promise.withResolvers<void>();
-  const stop = () => terminated.resolve();
+  let stopRequested = false;
+  // Logged before stopping, so an exit that never reaches gateway.stopped still shows why it began.
+  const requestStop = (reason: NodeJS.Signals | 'disconnect') => {
+    if (!stopRequested)
+      console.error(
+        JSON.stringify({
+          level: 'info',
+          event: 'gateway.stop_requested',
+          reason,
+          pid: process.pid,
+        }),
+      );
+    stopRequested = true;
+    terminated.resolve();
+  };
+  const stop = (signal: NodeJS.Signals) => requestStop(signal);
+  const disconnected = () => requestStop('disconnect');
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
   const updates = await connectToLauncher();
   const writeStderr = process.stderr.write;
   if (updates) {
-    process.on('disconnect', stop);
+    process.on('disconnect', disconnected);
     process.stderr.write = (
       chunk,
       encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
@@ -592,7 +608,7 @@ async function start(
         ? writeStderr.call(process.stderr, chunk, undefined, encodingOrCallback)
         : writeStderr.call(process.stderr, chunk, encodingOrCallback, callback);
     };
-    if (!updates.connected) stop();
+    if (!updates.connected) disconnected();
   }
   const gateway = async () => {
     const active = await ready.promise;
@@ -639,7 +655,7 @@ async function start(
     process.off('SIGTERM', stop);
     process.off('SIGINT', stop);
     if (updates) {
-      process.off('disconnect', stop);
+      process.off('disconnect', disconnected);
       process.stderr.write = writeStderr;
       updates.close();
     }

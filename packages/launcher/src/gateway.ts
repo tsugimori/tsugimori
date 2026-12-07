@@ -8,12 +8,33 @@ import type { GatewayRequests, LauncherHello } from './protocol.ts';
 
 import { connectToGateway } from './protocol.ts';
 
+/** How a gateway process ended, logged by the launcher for every exit. */
+export interface GatewayExit {
+  code: number | null;
+  /** Set when the process could not be started or signalled. */
+  error?: string;
+  /** Whether the gateway ignored SIGTERM past the grace period and was killed. */
+  killed: boolean;
+  pid?: number;
+  /** Whether the launcher asked the gateway to stop. */
+  planned: boolean;
+  signal: NodeJS.Signals | null;
+  /** Time from the stop request to the exit, for a planned stop. */
+  stopMs?: number;
+  uptimeMs: number;
+}
+
+export function exitReason({ code, signal, error }: GatewayExit) {
+  return error ?? 'gateway exited with ' + (code ?? signal);
+}
+
 interface GatewayChild {
   child: ChildProcess;
-  exited: Promise<string>;
+  exited: Promise<GatewayExit>;
   ipc: ReturnType<typeof connectToGateway>;
+  killed: boolean;
   started: number;
-  stopping: boolean;
+  stopRequested?: number;
 }
 
 export class Gateway {
@@ -26,18 +47,22 @@ export class Gateway {
   readonly #workspace: string;
   readonly #hello: LauncherHello;
   readonly #handlers: Parameters<typeof connectToGateway>[2];
-  onExit?: (reason: string) => void;
+  readonly #stopGraceMs: number;
+  /** Called for every exit, planned or not. */
+  onExit?: (exit: GatewayExit) => void;
 
   constructor(
     slot: string,
     workspace: string,
     hello: LauncherHello,
     handlers: Parameters<typeof connectToGateway>[2],
+    stopGraceMs = 60_000,
   ) {
     this.#slot = slot;
     this.#workspace = workspace;
     this.#hello = hello;
     this.#handlers = handlers;
+    this.#stopGraceMs = stopGraceMs;
   }
 
   get logs() {
@@ -76,29 +101,41 @@ export class Gateway {
         .subarray(-2_500)
         .toString();
     });
-    const ended = Promise.withResolvers<string>();
+    const ended = Promise.withResolvers<GatewayExit>();
     const running: GatewayChild = {
       child,
       ipc,
       exited: ended.promise,
+      killed: false,
       started: Date.now(),
-      stopping: false,
     };
     this.#running = running;
-    const finish = (reason: string) => {
+    const finish = (
+      code: number | null,
+      signal: NodeJS.Signals | null,
+      error?: Error,
+    ) => {
       if (this.#running !== running) return;
       this.#running = undefined;
       ipc.close();
-      ended.resolve(reason);
-      if (!running.stopping) {
-        if (Date.now() - running.started >= 10 * 60_000) this.#backoff = 1_000;
-        this.onExit?.(reason);
-      }
+      const now = Date.now();
+      const planned = running.stopRequested !== undefined;
+      const exit: GatewayExit = {
+        pid: child.pid,
+        code,
+        signal,
+        ...(error ? { error: error.message } : {}),
+        planned,
+        uptimeMs: now - running.started,
+        ...(planned ? { stopMs: now - running.stopRequested! } : {}),
+        killed: running.killed,
+      };
+      if (!planned && exit.uptimeMs >= 10 * 60_000) this.#backoff = 1_000;
+      ended.resolve(exit);
+      this.onExit?.(exit);
     };
-    child.once('error', (error) => finish(error.message));
-    child.once('exit', (code, signal) =>
-      finish('gateway exited with ' + (code ?? signal)),
-    );
+    child.once('error', (error) => finish(null, null, error));
+    child.once('exit', (code, signal) => finish(code, signal));
     return running;
   }
 
@@ -131,9 +168,12 @@ export class Gateway {
     this.#restart?.abort();
     const running = this.#running;
     if (!running) return;
-    running.stopping = true;
+    running.stopRequested ??= Date.now();
     running.child.kill('SIGTERM');
-    const kill = setTimeout(() => running.child.kill('SIGKILL'), 60_000);
+    const kill = setTimeout(() => {
+      running.killed = true;
+      running.child.kill('SIGKILL');
+    }, this.#stopGraceMs);
     try {
       await running.exited;
     } finally {

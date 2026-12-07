@@ -53,7 +53,9 @@ The bootloader itself changes only when you re-run the installer, which copies i
 
 The launcher starts the gateway from the active slot with `--conditions=production` and passes it the running revision. The gateway forwards its stderr to the launcher, which keeps the last 2,500 characters for health reports.
 
-If the gateway exits unexpectedly, the launcher restarts it after a delay that starts at one second and doubles up to one minute. The delay resets after the gateway has run for ten minutes. To stop the gateway, the launcher sends SIGTERM and sends SIGKILL after 60 seconds.
+If the gateway exits unexpectedly, the launcher restarts it after a delay that starts at one second and doubles up to one minute. The delay resets after the gateway has run for ten minutes. To stop the gateway, the launcher sends SIGTERM and sends SIGKILL after 60 seconds. The gateway logs `gateway.stop_requested` with the signal, or `disconnect` when the update channel closed, before it starts stopping.
+
+The launcher logs `gateway.exited` for every gateway exit, planned or not, with `pid`, `code`, `signal`, `planned` (whether the launcher asked it to stop), `uptimeMs`, `stopMs` (time from the stop request to the exit, for a planned stop), `killed` (whether SIGKILL was needed), and a readable `reason`. A planned exit with `killed: true` and no `gateway.stopped` line means the gateway did not finish stopping within 60 seconds.
 
 ## Update checks
 

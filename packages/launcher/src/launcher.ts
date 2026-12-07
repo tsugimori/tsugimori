@@ -13,7 +13,7 @@ import type {
 } from './protocol.ts';
 import type { Slot, SwitchState } from './state.ts';
 
-import { Gateway } from './gateway.ts';
+import { exitReason, Gateway } from './gateway.ts';
 import {
   backupDatabase,
   BuildFailure,
@@ -130,9 +130,10 @@ export class Launcher {
             this.#scheduleChecks(checkMinutes),
         },
       );
-      this.#gateway.onExit = (reason) => {
-        this.#log('gateway.exited', { reason });
-        if (!this.#recovering) this.#gateway.restartAfterExit();
+      this.#gateway.onExit = (exit) => {
+        this.#log('gateway.exited', { ...exit, reason: exitReason(exit) });
+        if (!exit.planned && !this.#recovering)
+          this.#gateway.restartAfterExit();
       };
       await this.#start();
       return await this.#exit.promise;
@@ -313,7 +314,9 @@ export class Launcher {
   async #startAndCheck(sha: string): Promise<UpdateHealthFailure | undefined> {
     const running = this.#gateway.start();
     const exited = new AbortController();
-    void running.exited.then((reason) => exited.abort(new Error(reason)));
+    void running.exited.then((exit) =>
+      exited.abort(new Error(exitReason(exit))),
+    );
     const signal = AbortSignal.any([this.#options.signal, exited.signal]);
     const deadline = Date.now() + this.#timing.health;
     let reason: UpdateHealthFailure = { kind: 'timed_out' };

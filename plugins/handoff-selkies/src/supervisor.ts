@@ -14,6 +14,7 @@ import type { HandoffOptions } from './config.ts';
 import { withChild } from './child.ts';
 import { loopback } from './config.ts';
 import { selkiesExecutable, viewerPort } from './install.ts';
+import { ProcessRegistry } from './processes.ts';
 import { startViewProxy, viewerUser } from './view-proxy.ts';
 import { randomPassword, viewerSecret } from './viewer-secret.ts';
 
@@ -64,6 +65,7 @@ export class Supervisor {
   readonly #controller = new AbortController();
   readonly #initial = Promise.withResolvers<void>();
   readonly #lockPath: string;
+  readonly #processes: ProcessRegistry;
   readonly #ctx: PluginLifecycleContext;
   readonly #ports = new Set<number>();
   readonly #ownerChanged: () => void;
@@ -84,6 +86,7 @@ export class Supervisor {
     this.options = options;
     this.#ownerChanged = ownerChanged;
     this.#lockPath = join(ctx.runtimeDir, 'owner.lock');
+    this.#processes = new ProcessRegistry(ctx.runtimeDir, ctx);
     this.#work = this.#start(this.#controller.signal).finally(
       this.#initial.resolve,
     );
@@ -279,6 +282,14 @@ export class Supervisor {
   }
 
   async #start(signal: AbortSignal) {
+    // A gateway that exited without its normal stop leaves Xvfb and Selkies holding the display and ports.
+    try {
+      await mkdir(this.#ctx.runtimeDir, { recursive: true, mode: 0o700 });
+      await this.#processes.stopLeftovers();
+    } catch (error) {
+      this.#ctx.logError('selkies.leftover_stop_failed', error);
+    }
+    if (signal.aborted) return;
     if (!this.options.xvfb) {
       await this.#streams(signal);
       return;
@@ -299,6 +310,7 @@ export class Supervisor {
         ],
         this.#env(),
         { fd: 3, text: '\n', timeoutMs: 5_000 },
+        this.#processes,
         signal,
         (active) => {
           ready();
@@ -350,6 +362,7 @@ export class Supervisor {
         text: `Selkies server running on http://${loopback}:${port}\n`,
         timeoutMs: 12_000,
       },
+      this.#processes,
       signal,
       async (active) => {
         this.#ports.add(port);

@@ -138,7 +138,7 @@ To run the gateway without managed updates, run it in the foreground from a repo
 corepack pnpm exec tsugimori start /absolute/path/to/workspace
 ```
 
-Use a service user with access to the workspace and Node.js 24 on its `PATH`, and set the repository as `WorkingDirectory` under systemd. SIGINT or SIGTERM stops the gateway, waits for running work, flushes traces, and writes the clean-shutdown marker.
+Use a service user with access to the workspace and Node.js 24 on its `PATH`, and set the repository as `WorkingDirectory` under systemd. SIGINT or SIGTERM stops the gateway, waits for running work, flushes traces, and writes the clean-shutdown marker. The gateway logs `gateway.stop_requested` when the signal arrives and `gateway.stopped` when it is done.
 
 ## Run CLI commands
 

@@ -199,6 +199,8 @@ test(
     await f.flag('hold-build');
     await f.flag('busy');
     await f.flag('github-origin');
+    const lines: string[] = [];
+    t.mock.method(console, 'log', (line: string) => lines.push(line));
     const launcher = f.launch();
     const response = await f.until((events) =>
       events.find(({ id }) => id === 'boot'),
@@ -244,6 +246,26 @@ test(
       events.findIndex(({ event }) => event === 'check') <
         events.findIndex(({ event }) => event === 'drain'),
     );
+    const logged = lines.map(
+      (line) => JSON.parse(line) as Record<string, unknown>,
+    );
+    const exited = logged.findIndex(({ event }) => event === 'gateway.exited');
+    // The old gateway's planned stop is logged before the switch.
+    assert.ok(
+      exited >= 0 &&
+        exited < logged.findIndex(({ event }) => event === 'update.switching'),
+    );
+    const { stopMs, uptimeMs, pid, ...exit } = logged[exited]!;
+    assert.ok(typeof stopMs === 'number' && typeof uptimeMs === 'number');
+    assert.equal(typeof pid, 'number');
+    assert.deepEqual(exit, {
+      event: 'gateway.exited',
+      code: 0,
+      signal: null,
+      planned: true,
+      killed: false,
+      reason: 'gateway exited with 0',
+    });
   },
 );
 

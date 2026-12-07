@@ -66,6 +66,8 @@ Both endpoints are restricted, with an allow list of `["owner"]` by default. Con
 
 The gateway supervises Xvfb, the control stream, and the viewer. It restarts failed processes with backoff and stops them on shutdown.
 
+Each process runs in its own process group, which the gateway records in `runtime/handoff-selkies/processes.json` and removes when the group stops normally. A gateway that is killed before its normal stop leaves these processes running, and they keep the display and the control port. Before the plugin starts its own processes, it stops every recorded group that still runs the recorded command: SIGTERM first, then SIGKILL after two seconds. It identifies a process by its ID, start time, and boot, so it never stops an unrelated process that reused the ID. Each stopped group is logged as `selkies.leftover_stopped` with its process ID, command, and reason, and a recorded process that is already gone is logged as `selkies.leftover_gone`.
+
 All HTTP and WebSocket listeners bind to `127.0.0.1`. The read-only Selkies process uses a dynamically selected internal port behind an in-process proxy. The proxy forwards HTTP and WebSocket requests with view-only credentials. The gateway creates and reuses the private `runtime/handoff-selkies/viewer-secret` file with mode `0600`.
 
 ## Owner control
