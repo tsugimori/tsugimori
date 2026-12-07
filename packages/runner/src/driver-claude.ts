@@ -178,6 +178,7 @@ export class ClaudeJob {
   #lastProgressAt = 0;
   #lastOutputAt: number;
   #busy = false;
+  #starting = false;
 
   constructor(deps: DriverDeps, meta: JobMeta) {
     this.#deps = deps;
@@ -252,7 +253,10 @@ export class ClaudeJob {
 
   /** Prepares the worktree and starts the first turn. */
   async start() {
-    if (this.meta.state !== 'queued') return;
+    // The loop offers every queued job again whenever capacity changes, and
+    // the job stays queued until its worktree is ready: one start at a time.
+    if (this.meta.state !== 'queued' || this.#starting) return;
+    this.#starting = true;
     this.#busy = true;
     try {
       const { dispatch } = this.meta;
@@ -305,6 +309,7 @@ export class ClaudeJob {
       );
     } finally {
       this.#busy = false;
+      this.#starting = false;
     }
   }
 

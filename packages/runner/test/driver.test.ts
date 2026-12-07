@@ -110,6 +110,32 @@ test('a job runs to done, captures the session and reports what the lead pushed'
   await assert.rejects(access(job.meta.tree!));
 });
 
+test('a job offered twice while it prepares starts one lead', async () => {
+  const fixture = await runnerFixture();
+  const events: Event[] = [];
+  const job = new ClaudeJob(
+    driverDeps(fixture, events),
+    ClaudeJob.newMeta(
+      dispatch(fixture.repo, 'job-once', 'Add the feature', 'branch'),
+      0,
+    ),
+  );
+  await job.save();
+  // The loop calls start for every queued job on each capacity change.
+  await Promise.all([job.start(), job.start()]);
+  // A second start would fail on the existing worktree or begin a second turn.
+  assert.deepEqual(types(events), ['job.started']);
+  assert.equal(job.meta.turn, 1);
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  assert.equal(
+    types(events).filter((type) => type === 'job.started').length,
+    1,
+  );
+});
+
 test('pr mode reports the pull request URL', async () => {
   const { events, job } = await started('Add the feature', 'job-pr', 'pr');
   await until(
