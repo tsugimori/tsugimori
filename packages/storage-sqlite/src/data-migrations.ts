@@ -86,12 +86,31 @@ function nestedChatSettings(tx: Database) {
   }
 }
 
+// Earlier runners reported no login state for their gh and glab; a stored
+// runner without one shows its tools as not logged in until it reconnects.
+function runnerLoggedInTools(tx: Database) {
+  for (const row of tx.all<{ capabilities: string; id: string }>(
+    sql`SELECT id, capabilities FROM runners WHERE capabilities IS NOT NULL`,
+  )) {
+    const capabilities = JSON.parse(row.capabilities) as Record<
+      string,
+      unknown
+    > | null;
+    if (!capabilities || 'loggedInTools' in capabilities) continue;
+    const updated = JSON.stringify({ ...capabilities, loggedInTools: [] });
+    tx.run(
+      sql`UPDATE runners SET capabilities = ${updated} WHERE id = ${row.id}`,
+    );
+  }
+}
+
 const migrations: readonly [
   name: string,
   run: (tx: Database, now: number) => void,
 ][] = [
   ['platform-guidance-refs', platformGuidanceRefs],
   ['nested-chat-settings', nestedChatSettings],
+  ['runner-logged-in-tools', runnerLoggedInTools],
 ];
 
 /** Run each data conversion once, recording it in data_migrations. */

@@ -3685,7 +3685,7 @@ export class Gateway {
 
   /**
    * A runner's status line: connection, backend, slots in use and tools; with
-   * `details`, also revision, Claude login, unusable backends and a missing
+   * `details`, also revision, Claude login, each tool's login, unusable backends and a missing
    * journal mount. `/status` and `/runner show` use the details, `/runner list`
    * does not.
    */
@@ -3718,7 +3718,18 @@ export class Gateway {
             ...(details
               ? capabilities.agents.map((agent) => m.status.claude(agent.login))
               : []),
-            m.status.tools(capabilities.tools.join(', ') || m.status.noTools),
+            m.status.tools(
+              capabilities.tools
+                .map((tool) =>
+                  details
+                    ? m.status.toolLogin(
+                        tool,
+                        capabilities.loggedInTools.includes(tool),
+                      )
+                    : tool,
+                )
+                .join(', ') || m.status.noTools,
+            ),
             ...(details && capabilities.backendErrors.length
               ? [
                   m.status.backendsMissing(

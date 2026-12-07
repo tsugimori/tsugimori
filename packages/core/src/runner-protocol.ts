@@ -58,6 +58,27 @@ export function parseRunnerTools(text: string): RunnerTool[] | undefined {
   return runnerTools.filter((tool) => names.includes(tool));
 }
 
+/** The host kind of a git remote, for opening a pull or merge request. */
+export function forgeOf(repo: null | string): 'github' | 'gitlab' | undefined {
+  if (!repo) return;
+  const host = (
+    /^[\w.-]+@([\w.-]+):/u.exec(repo)?.[1] ??
+    /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)/iu.exec(repo)?.[1] ??
+    ''
+  ).toLowerCase();
+  if (host.includes('github')) return 'github';
+  if (host.includes('gitlab')) return 'gitlab';
+}
+
+/** The CLI that opens a pull or merge request on a forge. */
+export const forgeTools = {
+  github: 'gh',
+  gitlab: 'glab',
+} as const satisfies Record<
+  NonNullable<ReturnType<typeof forgeOf>>,
+  RunnerTool
+>;
+
 /** `gh,glab`, `gh` or `none`: the argument form of a tool choice. */
 export function formatRunnerTools(tools: readonly RunnerTool[]) {
   return tools.length ? tools.join(',') : 'none';
@@ -106,6 +127,11 @@ export interface RunnerCapabilities {
   };
   git: { email: string; name: string };
   hostname: string;
+  /**
+   * The tools in `tools` that are logged in with the jobs' environment
+   * (`gh auth status`, `glab auth status`), checked when the runner connects.
+   */
+  loggedInTools: RunnerTool[];
   maxJobs: number;
   os: string;
   /** Whether a proxy is in use and the `NO_PROXY` value; never the proxy URL. */
