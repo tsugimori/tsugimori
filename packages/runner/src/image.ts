@@ -69,12 +69,15 @@ RUN if [ -n "$HTTPS_PROXY$https_proxy" ]; then \\
  && apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
       build-essential ca-certificates curl git jq openssh-client procps \\
-      python3 ripgrep sqlite3 systemd \\
+      python3 ripgrep sqlite3 systemd tini \\
  && rm -rf /var/lib/apt/lists/* \\
  && corepack enable \\
  && npm install -g @anthropic-ai/claude-code@${claudeCodeVersion} \\
  && npm cache clean --force
 ${install}ENV DISABLE_AUTOUPDATER=1 IS_SANDBOX=1
 WORKDIR /root
+# PID 1 reaps orphaned processes, such as a cancelled job's, and forwards stop
+# signals; \`sleep\` would leave them as zombies.
+ENTRYPOINT ["/usr/bin/tini", "--"]
 `;
 }

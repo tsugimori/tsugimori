@@ -81,7 +81,8 @@ when listed; there is no silent fallback.
 One long-lived container `tsugimori-runner-<id>` serves all jobs and stops after 30 minutes without a job; its
 writable layer keeps `apt` installs. The image `tsugimori-runner:<hash>` is built from `node:24-trixie` with Claude
 Code pinned to the gateway's Agent SDK version, `DISABLE_AUTOUPDATER=1` and `IS_SANDBOX=1` (Claude Code refuses
-`--dangerously-skip-permissions` as root outside a sandbox). The `gh` and `glab` releases chosen in `tools` are
+`--dangerously-skip-permissions` as root outside a sandbox). Its entrypoint `tini` is PID 1: it runs
+`sleep infinity`, reaps orphaned processes, such as a cancelled job's, and passes stop signals on. The `gh` and `glab` releases chosen in `tools` are
 pinned in `src/image.ts`; the build downloads each archive with its release's published checksum list and stops when
 the SHA-256 does not match. The hash covers the image text, so a new pin or tool choice builds a new image and
 recreates the container. Jobs with `isolated: true` get a fresh container that is
