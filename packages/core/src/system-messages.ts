@@ -180,7 +180,8 @@ const messages = {
     allowlistUsage: `Use ${c('/allowlist')}, ${c('/allowlist add')}, or ${c('/allowlist remove')}.`,
     agentUnavailable: 'That agent is not attached.',
     noAgent: 'No agent is attached.',
-    taskFailed: 'The task could not be completed.',
+    taskFailed: (reason: string) =>
+      `The task could not be completed: ${reason}`,
     taskQueued: (ahead: number) =>
       `Queued, ${ahead} ${ahead === 1 ? 'task' : 'tasks'} ahead`,
     settingLabels: {
@@ -895,7 +896,7 @@ const messages = {
     allowlistUsage: `請使用 ${c('/allowlist')}、${c('/allowlist add')} 或 ${c('/allowlist remove')}。`,
     agentUnavailable: '該代理程式尚未接上。',
     noAgent: '目前沒有接上的代理程式。',
-    taskFailed: '無法完成此任務。',
+    taskFailed: (reason: string) => `無法完成此任務：${reason}`,
     taskQueued: (ahead: number) => `排隊中，前面還有 ${ahead} 個任務`,
     settingLabels: {
       provider: '供應商',

@@ -1221,7 +1221,10 @@ test('/btw uses a fresh session without a parent or fork support', async (t) => 
     'failed',
   );
   assert.deepEqual(store.getSession(chat, 'test'), original);
-  assert.equal(platform.sent.at(-1)?.text, 'The task could not be completed.');
+  assert.match(
+    platform.sent.at(-1)?.text ?? '',
+    /^The task could not be completed: Error: /u,
+  );
   assert.ok(!trace.recent.some(({ name }) => name === 'session.reset'));
 
   await platform.emit(inbound('resume', 'Resume the conversation'));
@@ -12650,8 +12653,8 @@ test('/stop cancels a retry waiting in backoff', async (t) => {
   assert.equal(attempts, 1);
   assert.equal(f.store.listChatTasks(chat)[0]?.status, 'cancelled');
   assert.ok(
-    !f.platform.sent.some(
-      ({ text }) => text === 'The task could not be completed.',
+    !f.platform.sent.some(({ text }) =>
+      text.startsWith('The task could not be completed'),
     ),
   );
 });
@@ -12672,7 +12675,7 @@ test('a task stops after three attempts across transient and fresh-session failu
   assert.deepEqual(sessions, [undefined, 'original', undefined]);
   assert.deepEqual(
     f.platform.sent.map(({ text }) => text),
-    ['The task could not be completed.'],
+    ['The task could not be completed: Error: Agent failed'],
   );
   const [task] = f.store.listChatTasks(chat);
   assert.equal(task?.status, 'failed');
@@ -12683,6 +12686,57 @@ test('a task stops after three attempts across transient and fresh-session failu
     [0, 0, null],
   );
 });
+
+test(
+  'a failed scheduled turn tells the chat why, and an SSH git URL is not a mention',
+  { timeout: 5_000 },
+  async (t) => {
+    const replies = [
+      'Cloned git@github.com:owner/repo.git for a@b.com',
+      'Done, ping @someone',
+    ];
+    const f = await fixture(t, async function* (request) {
+      const prompt = request.context.find(({ content }) =>
+        content.startsWith('[Scheduled task]'),
+      );
+      if (prompt) {
+        yield { type: 'text.final', text: replies.shift()! };
+        return;
+      }
+      for (const delay of [200, 400])
+        await request.tools
+          .find(({ name }) => name === 'schedule.create')!
+          .run({
+            action: { kind: 'agent', prompt: 'Report' },
+            trigger: { kind: 'once', at: Date.now() + delay },
+          });
+      yield { type: 'text.final', text: 'Scheduled' };
+    });
+    await f.platform.emit(inbound('schedule-twice', 'Schedule two reports'));
+    await until(t, () =>
+      f.platform.sent.some(({ text }) =>
+        text.startsWith('The task could not be completed'),
+      ),
+    );
+    await f.gateway.idle();
+    assert.deepEqual(
+      f.platform.sent.map(({ text }) => text),
+      [
+        'Scheduled',
+        'Cloned git@github.com:owner/repo.git for a@b.com',
+        'The task could not be completed: Error: Scheduled response contains an unapproved mention',
+      ],
+    );
+    assert.equal(f.platform.sent.at(-1)?.parseTextMentions, false);
+    const failed = f.store
+      .listChatTasks(chat)
+      .find(({ status }) => status === 'failed');
+    assert.ok(failed);
+    const error = f.store.getTaskExecution(failed.id)?.outcome.error;
+    assert.equal(error?.stage, 'agent');
+    assert.match(error?.detail ?? '', /unapproved mention\n {4}at /u);
+  },
+);
 
 test(
   'a scheduled refusal retries without changing the main session',
@@ -12776,7 +12830,11 @@ test('a refusal discards the final reply, cleans up progress, and resets the mai
     f.platform.sent
       .filter(({ replyTo }) => replyTo === 'refused')
       .map(({ text }) => text),
-    ['Working', 'Already delivered', 'The task could not be completed.'],
+    [
+      'Working',
+      'Already delivered',
+      'The task could not be completed: Error: Claude refused the request',
+    ],
   );
   assert.deepEqual(deleted, ['bot-2']);
   const task = f.store

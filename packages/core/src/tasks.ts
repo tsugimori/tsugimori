@@ -50,6 +50,7 @@ import {
   AgentFailure,
   isStableInstruction,
   pendingApprovalResult,
+  PushWithheld,
   ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
@@ -2500,8 +2501,13 @@ export class Tasks {
           taskId: id,
           error: detail,
         });
-        if (stage === 'agent' && error instanceof AgentFailure)
-          await this.#notifyTaskFailure(work);
+        // Outbound already handles these: the reply may have arrived, or the
+        // platform's push setting holds every further message too.
+        if (
+          !(error instanceof DeliveryError) &&
+          !(error instanceof PushWithheld)
+        )
+          await this.#notifyTaskFailure(work, message);
       }
     } finally {
       work.deliveredSourceRevision = undefined;
@@ -2528,16 +2534,21 @@ export class Tasks {
     return outcome;
   }
 
-  async #notifyTaskFailure(work: Work) {
+  /** Tells the chat that the task failed, with the short redacted error line. */
+  async #notifyTaskFailure(work: Work, reason: string) {
     const { log, outbound, runtime } = this.#deps;
     const { adapter, input, abort, id } = work;
     work.acceptsSupplements = false;
     work.deliveredSourceRevision = undefined;
     work.progressMessage?.stopUpdates();
-    const message = reply(
-      input.message,
-      systemMessages(runtime.config.locale).taskFailed,
-    );
+    // The error can quote agent text, so it must not ping anyone.
+    const message: OutboundMessage = {
+      ...reply(
+        input.message,
+        systemMessages(runtime.config.locale).taskFailed(reason),
+      ),
+      parseTextMentions: false,
+    };
     if (input.scheduled) message.replyTo = undefined;
     try {
       await outbound.send(adapter, message, {

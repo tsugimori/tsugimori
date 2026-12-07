@@ -52,6 +52,31 @@ test('without a syntax only @name counts as a mention', () => {
   ]);
 });
 
+test('an @ inside an email address or user@host is not a mention', () => {
+  for (const syntax of [undefined, chat]) {
+    for (const text of [
+      'git@github.com:o/r.git',
+      'clone git@github.com:owner/repo.git now',
+      'a@b.com',
+      'mail first.last+tag@example.com',
+      'ssh deploy-bot@host',
+    ])
+      assert.equal(containsMention(text, syntax), false, text);
+    for (const text of [
+      '@someone hi',
+      'ping @someone',
+      '（@someone）',
+      '(@someone)',
+      '請看，@someone',
+    ])
+      assert.equal(containsMention(text, syntax), true, text);
+  }
+  assert.deepEqual(
+    textMentionMatches('ping @ann, not ann@example.com', undefined),
+    ['@ann'],
+  );
+});
+
 test('compileMentionSyntax rejects an invalid pattern', () => {
   assert.throws(
     () => compileMentionSyntax({ linkPrefix: 'bad://', userId: '(' }),

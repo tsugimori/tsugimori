@@ -343,7 +343,7 @@ The gateway can retry a failed agent turn before any answer or media has been de
 
 Each task has at most three attempts. Stopping the task, deleting its source message, or [rerunning](#reruns) it cancels pending retries.
 
-Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat; a failure notice for a provider error is sent only after the last attempt. The task page in the web console shows the failed attempts, redacted errors, and retry delays. Each error shows a short summary, and **Full error** expands the redacted message, cause chain, and stack.
+Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat. When a task fails, for example after a provider error on the last attempt, a reply blocked before delivery, or a message the platform rejected, the chat gets a short failure notice with the redacted first line of the error, such as `The task could not be completed: Error: Scheduled response contains an unapproved mention`. A stopped or cancelled task sends no notice, and neither does a delivery whose outcome is unknown or a reply held by the platform's push setting, because the reply may have arrived or the push setting holds the notice too. The task page in the web console shows the failed attempts, redacted errors, and retry delays. Each error shows a short summary, and **Full error** expands the redacted message, cause chain, and stack.
 
 ## Execution records
 

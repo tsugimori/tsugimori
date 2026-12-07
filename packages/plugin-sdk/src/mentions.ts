@@ -24,7 +24,9 @@ interface Patterns {
   mentions: RegExp;
 }
 
-const textMention = '@[\\p{L}\\p{N}_]+';
+// An @ right after a word character, '.', '-', '+' or '%' belongs to an email
+// address or a user@host form such as `git@github.com:o/r.git`, not a mention.
+const textMention = '(?<![\\p{L}\\p{N}\\p{M}_.+%-])@[\\p{L}\\p{N}_]+';
 const plain: Patterns = { mentions: new RegExp(textMention, 'giu') };
 const patterns = new WeakMap<MentionSyntax, Patterns>();
 
