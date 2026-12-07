@@ -352,6 +352,45 @@ export class SendFailure extends Error {
   readonly retryAfterMs?: number;
 }
 
+/** Why a reply could not be used for the withheld content. */
+export type PushWithheldReason =
+  'no-reply-token' | 'reply-token-expired' | 'reply-failed' | 'reply-limit';
+
+/**
+ * The adapter could not reply and its push setting withholds the push. Parts
+ * already delivered by reply are in `parts`. With `mode: 'ask'`, the gateway
+ * asks the owner and resends `remaining` with `approvedPush` once approved.
+ */
+export class PushWithheld extends SendFailure {
+  constructor(options: {
+    mode: 'ask' | 'never';
+    parts: readonly SendPart[];
+    reason: PushWithheldReason;
+    remaining: readonly OutboundPart[];
+  }) {
+    super(
+      { deliveryUnknown: false, parts: options.parts },
+      new Error(
+        `Push withheld by the platform's push setting (${options.mode}): ${options.reason}`,
+      ),
+    );
+    this.message = `Push withheld (${options.mode}): ${options.reason}`;
+    this.mode = options.mode;
+    this.reason = options.reason;
+    this.remaining = options.remaining;
+    this.textLength = options.remaining.reduce(
+      (total, part) => total + ('text' in part ? part.text.length : 0),
+      0,
+    );
+  }
+
+  readonly mode: 'ask' | 'never';
+  readonly reason: PushWithheldReason;
+  readonly remaining: readonly OutboundPart[];
+  /** UTF-16 length of all withheld text. */
+  readonly textLength: number;
+}
+
 /** Read a provider's backoff hint, including a provider error wrapped in SendFailure. */
 export function outboundRetryAfterMs(error: unknown): number | undefined {
   return (
@@ -507,6 +546,8 @@ export interface PlatformAdapter {
   send(
     message: OutboundMessage,
     options?: {
+      /** The owner approved pushing this delivery; push even if the push setting withholds it. */
+      approvedPush?: true;
       /** Native call deadline on the performance.now() clock. The signal may abort sooner. */
       deadline?: number;
       /** A definitively throttled send must leave these handles available for retry. */

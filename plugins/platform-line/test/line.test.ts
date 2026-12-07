@@ -13,6 +13,7 @@ import type { TestContext } from 'node:test';
 
 import {
   PlatformStartError,
+  PushWithheld,
   SendFailure,
   SetupError,
 } from '@tsugimori/plugin-sdk';
@@ -234,6 +235,7 @@ async function fixture(
     mediaDirectory?: string;
     now?: number;
     publicMedia?: boolean;
+    push?: 'auto' | 'ask' | 'never';
     replyTokenTtlMs?: number;
   } = {},
 ) {
@@ -261,6 +263,7 @@ async function fixture(
       postbackDirectory: mediaDirectory,
       secret,
       token,
+      push: options.push,
       replyTokenTtlMs: options.replyTokenTtlMs,
     },
   );
@@ -1445,6 +1448,192 @@ test('LINE reports ingress bind failures and honors startup cancellation', async
   await assert.rejects(starting, { name: 'AbortError' });
 });
 
+test('setup saves the chosen push mode and rejects other answers', async () => {
+  const step = line.setupSteps?.find(({ id }) => id === 'push');
+  assert.ok(step);
+  for (const answer of ['auto', 'ask', 'never', 'maybe']) {
+    let patch: Parameters<SetupContext['writeConfig']>[0] | undefined;
+    const prompts: Parameters<SetupContext['prompt']>[0][] = [];
+    const context: Pick<
+      SetupContext,
+      'entry' | 'locale' | 'prompt' | 'writeConfig'
+    > = {
+      entry: { id: 'main', kind: 'line' },
+      locale: 'zh-TW',
+      prompt: async (options) => {
+        prompts.push(options);
+        return answer;
+      },
+      writeConfig: (value) => {
+        patch = value;
+      },
+    };
+    const run = Promise.resolve(step.run(context as SetupContext));
+    if (answer === 'maybe') {
+      await assert.rejects(run, SetupError);
+      continue;
+    }
+    await run;
+    assert.deepEqual(patch, { entry: { push: answer } });
+    assert.deepEqual(
+      prompts[0]?.choices?.map(({ value }) => value),
+      ['auto', 'ask', 'never'],
+    );
+    assert.match(prompts[0]!.text, /推播/);
+  }
+  const schema = line.configSchema as {
+    properties: Record<string, unknown>;
+  };
+  assert.deepEqual(schema.properties.push, {
+    type: 'string',
+    enum: ['auto', 'ask', 'never'],
+    default: 'auto',
+  });
+});
+
+test('push auto pushes when a reply token expired, is missing, or was rejected', async (t) => {
+  const api = fakeApi(({ body, path }) =>
+    path.endsWith('/reply') && body?.replyToken === 'token-invalid'
+      ? Response.json({ message: 'Invalid reply token' }, { status: 400 })
+      : undefined,
+  );
+  const f = await fixture(t, api, { push: 'auto', replyTokenTtlMs: 10 });
+  await f.post([message('old')]);
+  await f.waitFor(1);
+  f.advance(10);
+  const expired = await f.adapter.send({
+    chatId: userId,
+    replyTo: 'old',
+    text: 'expired',
+  });
+  assert.equal(expired.parts?.[0]?.metered, true);
+  await f.adapter.send({ chatId: userId, text: 'no token' });
+  await f.post([message('invalid')]);
+  await f.waitFor(2);
+  await f.adapter.send({ chatId: userId, replyTo: 'invalid', text: 'x' });
+  assert.deepEqual(
+    api.calls
+      .filter(({ path }) => path.includes('/message/'))
+      .map(({ path, body }) => [path.split('/').at(-1), body?.replyToken]),
+    [
+      ['push', undefined],
+      ['push', undefined],
+      ['reply', 'token-invalid'],
+      ['push', undefined],
+    ],
+  );
+});
+
+for (const mode of ['ask', 'never'] as const) {
+  test(`push ${mode} withholds pushes for expired, missing, rejected, and overflowing replies`, async (t) => {
+    const api = fakeApi(({ body, path }) =>
+      path.endsWith('/reply') && body?.replyToken === 'token-invalid'
+        ? Response.json({ message: 'Invalid reply token' }, { status: 400 })
+        : undefined,
+    );
+    const f = await fixture(t, api, { push: mode, replyTokenTtlMs: 10 });
+    await f.post([message('old')]);
+    await f.waitFor(1);
+    f.advance(10);
+    const withheld = async (
+      send: Promise<unknown>,
+      reason: PushWithheld['reason'],
+      remaining: number,
+      delivered = 0,
+    ) => {
+      const error = await send.then(
+        () => assert.fail('Expected the push to be withheld'),
+        (error: unknown) => error,
+      );
+      assert.ok(error instanceof PushWithheld);
+      assert.equal(error.mode, mode);
+      assert.equal(error.reason, reason);
+      assert.equal(error.deliveryUnknown, false);
+      assert.equal(error.remaining.length, remaining);
+      assert.equal(error.parts.length, delivered);
+      return error;
+    };
+    // An expired token does not push without approval.
+    const expired = await withheld(
+      f.adapter.send({ chatId: userId, replyTo: 'old', text: 'expired' }),
+      'reply-token-expired',
+      1,
+    );
+    assert.deepEqual(expired.remaining, [{ text: 'expired' }]);
+    assert.equal(expired.textLength, 'expired'.length);
+    await withheld(
+      f.adapter.send({ chatId: userId, text: 'no token' }),
+      'no-reply-token',
+      1,
+    );
+    await f.post([message('invalid')]);
+    await f.waitFor(2);
+    await withheld(
+      f.adapter.send({ chatId: userId, replyTo: 'invalid', text: 'rejected' }),
+      'reply-failed',
+      1,
+    );
+    assert.equal(f.errors.at(-1)?.event, 'line.reply_failed');
+    await f.post([message('long')]);
+    await f.waitFor(3);
+    const long = 'a'.repeat(5000 * 5 + 10);
+    const overflow = await withheld(
+      f.adapter.send({ chatId: userId, replyTo: 'long', text: long }),
+      'reply-limit',
+      1,
+      5,
+    );
+    assert.equal(overflow.textLength, 10);
+    assert.ok(!api.calls.some(({ path }) => path.endsWith('/push')));
+
+    // Approval covers exactly the withheld content.
+    const receipt = await f.adapter.send(
+      { chatId: userId, replyTo: 'old', text: 'expired' },
+      { approvedPush: true, parts: expired.remaining },
+    );
+    assert.equal(receipt.parts?.[0]?.metered, true);
+    const pushes = api.calls.filter(({ path }) => path.endsWith('/push'));
+    assert.deepEqual(
+      pushes.map(({ body }) =>
+        body?.messages?.map((m) => m.type === 'text' && m.text),
+      ),
+      [['expired']],
+    );
+  });
+
+  test(`push ${mode} keeps queued media for the approved push`, async (t) => {
+    const f = await fixture(t, fakeApi(), { push: mode });
+    const media = await f.adapter.sendSticker(
+      { chatId: userId, fileId: '52002734' },
+      new AbortController().signal,
+    );
+    assert.ok('queued' in media);
+    const error = await f.adapter
+      .send({ chatId: userId, text: '' }, { media: [media] })
+      .catch((error: unknown) => error);
+    assert.ok(error instanceof PushWithheld);
+    assert.deepEqual(error.remaining, [{ media }]);
+    const receipt = await f.adapter.send(
+      { chatId: userId, text: '' },
+      { approvedPush: true, media: [media], parts: error.remaining },
+    );
+    assert.equal(receipt.parts?.[0]?.mediaId, media.id);
+  });
+
+  test(`push ${mode} drops approval feedback that cannot use a reply token`, async (t) => {
+    const f = await fixture(t, fakeApi(), { push: mode });
+    await f.adapter.respondToApproval({
+      chatId: groupId,
+      messageId: 'card',
+      decision: 'deny',
+      decisionText: '❌ Denied',
+      notice: '❌ Denied',
+    });
+    assert.ok(!f.api.calls.some(({ path }) => path.endsWith('/push')));
+    assert.deepEqual(f.warnings, ['line.push_withheld']);
+  });
+}
+
 test('setup hides credentials, validates the token, and confirms the bot', async () => {
   const api = fakeApi();
   const entry: PluginInstanceConfig = { id: 'main', kind: 'line' };
@@ -1483,7 +1672,10 @@ test('setup hides credentials, validates the token, and confirms the bot', async
   };
   const setup = line.setupSteps?.[0];
   assert.ok(setup);
-  assert.equal(line.setupSteps?.length, 1);
+  assert.deepEqual(
+    line.setupSteps?.map(({ id }) => id),
+    ['credentials', 'push'],
+  );
   assert.deepEqual(line.credentialNames?.(entry), [
     'LINE_CHANNEL_SECRET',
     'LINE_CHANNEL_ACCESS_TOKEN',

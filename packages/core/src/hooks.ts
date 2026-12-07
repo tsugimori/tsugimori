@@ -20,6 +20,7 @@ const lifecycleTimeoutMs = 5_000;
 
 export type Logger = (entry: {
   adapterId?: string;
+  approvalId?: string;
   approverId?: string;
   attempt?: number;
   bytes?: number;
@@ -29,6 +30,7 @@ export type Logger = (entry: {
   code?: number | null;
   /** Row counts per table, such as the records `/forgot` deleted. */
   counts?: Record<string, number>;
+  deliveredParts?: number;
   durationMs?: number;
   endpoint?: string;
   error?: string;
@@ -37,6 +39,7 @@ export type Logger = (entry: {
   kind?: string;
   level: 'debug' | 'error' | 'info' | 'warn';
   match?: string;
+  mediaCount?: number;
   method?: string;
   migratedToChatId?: string;
   mode?: SandboxNetworkMode;
@@ -47,6 +50,7 @@ export type Logger = (entry: {
   preview?: boolean;
   profile?: string;
   provider?: string;
+  pushMode?: 'ask' | 'never';
   reason?: string;
   reasonCode?: string;
   retryAfterMs?: number;
@@ -60,6 +64,7 @@ export type Logger = (entry: {
   target?: string;
   taskId?: string;
   tasks?: number;
+  textLength?: number;
   userId?: string;
   verdict?: 'approve' | 'escalate';
 }) => void;

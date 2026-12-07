@@ -17,6 +17,7 @@ import type { Store, TaskRecord } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import {
+  PushWithheld,
   retryableSend,
   SendFailure,
   ToolFailure,
@@ -63,9 +64,19 @@ export function ownerDirectMessage(
   }
 }
 
+/** A delivery that the adapter's push setting held back. */
+export interface WithheldPush {
+  adapter: PlatformAdapter;
+  error: PushWithheld;
+  message: OutboundMessage;
+  taskId?: string;
+}
+
 interface OutboundDependencies {
   hooks: HookRunner;
   log: Logger;
+  /** Asks the owner to approve a push that the adapter held back. */
+  pushWithheld?(withheld: WithheldPush): void;
   store: Store;
   trace: Tracer;
   webImageNetwork?: WebImageNetwork;
@@ -96,6 +107,8 @@ export function deliveryMayHaveSucceeded(error: unknown) {
 }
 
 interface SendOptions extends ReplyRecording {
+  /** The owner approved pushing this delivery. */
+  approvedPush?: true;
   beforeDelivery?: BeforeDelivery;
   completeTask?: boolean;
   images?: readonly OutboundImage[];
@@ -693,6 +706,32 @@ export class Outbound {
     if (sendText) await this.send(adapter, { ...message, text }, delivery);
   }
 
+  #withheld(withheld: WithheldPush) {
+    const { adapter, error, message, taskId } = withheld;
+    const entry = {
+      adapterId: adapter.id,
+      chatId: conversationId(message),
+      pushMode: error.mode,
+      reason: error.reason,
+      textLength: error.textLength,
+      mediaCount: error.remaining.filter((part) => 'media' in part).length,
+      deliveredParts: error.parts.length,
+    };
+    this.#deps.log({
+      level: 'warn',
+      event: 'outbound.push_withheld',
+      ...entry,
+      taskId,
+    });
+    this.#deps.trace.record(
+      'outbound.push_withheld',
+      { ...entry, taskId: taskId ?? null },
+      0,
+      'error',
+    );
+    if (error.mode === 'ask') this.#deps.pushWithheld?.(withheld);
+  }
+
   #failDelivery(taskId: string | undefined, error: unknown): never {
     if (
       !taskId ||
@@ -760,8 +799,12 @@ export class Outbound {
         return trace.span('outbound.send', attrs, () =>
           adapter.send(
             message,
-            taskId || options.media?.length || options.parts?.length
+            taskId ||
+              options.media?.length ||
+              options.parts?.length ||
+              options.approvedPush
               ? {
+                  approvedPush: options.approvedPush,
                   deadline,
                   media: options.media,
                   parts: options.parts,
@@ -816,6 +859,8 @@ export class Outbound {
         options.onParts?.(sent, error);
         if (sent.length)
           this.#recordParts(adapter.id, message, sent, attrs, recording);
+        if (error instanceof PushWithheld)
+          this.#withheld({ adapter, error, message, taskId });
         throw error;
       }
       const parts = receipt.parts?.length

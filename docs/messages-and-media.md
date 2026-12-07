@@ -30,7 +30,7 @@ On those platforms the agent also has `send.progress`, which shows or updates on
 
 After a send tool, the agent adds text only if it adds something, and ends with `NO_REPLY` when the send completed the reply.
 
-LINE keeps separate bubbles when the turn fits in five message objects. For longer turns, it joins each run of adjacent text and splits oversized runs at paragraph or line breaks where possible. Any remaining overflow uses metered push. See [LINE delivery](../plugins/platform-line/README.md#delivery-and-limits).
+LINE keeps separate bubbles when the turn fits in five message objects. For longer turns, it joins each run of adjacent text and splits oversized runs at paragraph or line breaks where possible. Any remaining overflow uses metered push, or waits for the owner's approval or is dropped, depending on the LINE [push mode](../plugins/platform-line/README.md#push-mode). See [LINE delivery](../plugins/platform-line/README.md#delivery-and-limits).
 
 ## Reply language
 

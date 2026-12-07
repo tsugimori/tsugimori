@@ -8,10 +8,12 @@ import type {
   MediaHost,
   MediaUpload,
   OutboundMessage,
+  OutboundPart,
   PlatformAdapter,
   PlatformCapabilities,
   PlatformFactory,
   PlatformInboundEvent,
+  PushWithheldReason,
   QueuedMedia,
   SendPart,
   WebhookIngress,
@@ -23,6 +25,7 @@ import {
   adapterDirectory,
   definePlugin,
   PlatformStartError,
+  PushWithheld,
   SendFailure,
   sniffImageMime,
   ToolFailure,
@@ -51,6 +54,7 @@ import {
   lineCredentials,
   lineIdentityFailure,
   lineListenFailure,
+  linePushMode,
   lineSetup,
   validToken,
 } from './setup.ts';
@@ -87,6 +91,15 @@ interface ReplyToken {
   messageId: string;
   receivedAt: number;
   token: string;
+}
+
+type PushMode = ReturnType<typeof linePushMode>;
+
+/** LINE rejected the reply token, and the push setting does not allow push. */
+class ReplyRejected extends Error {
+  constructor(cause: unknown) {
+    super('LINE rejected the reply token', { cause });
+  }
 }
 
 class Lru<Value> {
@@ -126,6 +139,8 @@ interface LineOptions {
   ingress: WebhookIngress;
   mediaHost: MediaHost;
   postbackDirectory: string;
+  /** What to do when a reply is not possible: push (default), ask the owner first, or drop. */
+  push?: PushMode;
   replyTokenTtlMs?: number;
   secret: string;
   token: string;
@@ -135,6 +150,7 @@ interface Listener {
   controller: AbortController;
   logError?: AdapterContext['logError'];
   logInfo?: AdapterContext['logInfo'];
+  logWarning?: AdapterContext['logWarning'];
   signal: AbortSignal;
   start: Promise<() => Promise<void>>;
   stop?: Promise<void>;
@@ -247,6 +263,7 @@ export class LineAdapter implements PlatformAdapter {
       controller,
       logError: (event, error) => ctx.logError?.(event, error),
       logInfo: (event, fields) => ctx.logInfo?.(event, fields),
+      logWarning: (event, reason) => ctx.logWarning?.(event, reason),
       signal,
       start: this.#start(route, signal),
     };
@@ -718,10 +735,29 @@ export class LineAdapter implements PlatformAdapter {
           ? undefined
           : this.#quotes.get(messageKey(chatId, replyTo));
       const items: {
-        mediaId?: string;
+        handle?: QueuedMedia;
         payload: LineMessage | PendingMedia;
         text: string;
       }[] = [];
+      const mode = this.#options.push ?? 'auto';
+      const push = options?.approvedPush || mode === 'auto';
+      // Hand undelivered items back so the gateway can push them after approval.
+      const withhold = (from: number, reason: PushWithheldReason) => {
+        const remaining = items
+          .slice(from)
+          .map(({ handle, text }): OutboundPart => {
+            if (!handle) return { text };
+            this.#queued.set(handle, claimed.get(handle)!);
+            claimed.delete(handle);
+            return { media: handle };
+          });
+        return new PushWithheld({
+          mode: mode as Exclude<PushMode, 'auto'>,
+          parts: [...parts],
+          reason,
+          remaining,
+        });
+      };
       // LINE displays the quick replies of the last object in a send.
       const promptChunk = prompt && chunks.findLast((part) => 'text' in part);
       let promptItem: (typeof items)[number] | undefined;
@@ -759,7 +795,7 @@ export class LineAdapter implements PlatformAdapter {
         claimed.set(handle, queued);
         const { type } = queued;
         items.push({
-          mediaId: handle.id,
+          handle,
           payload:
             type === 'sticker'
               ? {
@@ -828,6 +864,11 @@ export class LineAdapter implements PlatformAdapter {
           signal.throwIfAborted();
           const reply =
             i === 0 ? this.#takeReplyToken(chatId, replyTo) : undefined;
+          if (!push && !reply?.token)
+            throw withhold(
+              i,
+              i > 0 ? 'reply-limit' : (reply?.missing ?? 'no-reply-token'),
+            );
           if (prompt && batch.at(-1) === promptItem) {
             const sending = Promise.withResolvers<void>();
             this.#sendingPrompts.set(prompt.key, sending.promise);
@@ -841,6 +882,7 @@ export class LineAdapter implements PlatformAdapter {
             messages,
             chatId,
             reply?.token,
+            push,
             deadline === undefined
               ? AbortSignal.any([signal, AbortSignal.timeout(8_000)])
               : signal,
@@ -851,7 +893,8 @@ export class LineAdapter implements PlatformAdapter {
             if (!signal.aborted)
               this.#sent.set(messageKey(chatId, messageId), true);
             const item = batch[index]!;
-            const { mediaId, text } = item;
+            const { text } = item;
+            const mediaId = item.handle?.id;
             parts.push({
               messageId,
               text,
@@ -876,6 +919,10 @@ export class LineAdapter implements PlatformAdapter {
               );
             }
           }
+          if (error instanceof ReplyRejected) {
+            listener.logError?.('line.reply_failed', error.cause);
+            throw withhold(i, 'reply-failed');
+          }
           throw error;
         }
       }
@@ -886,6 +933,7 @@ export class LineAdapter implements PlatformAdapter {
         parts,
       };
     } catch (error) {
+      if (error instanceof PushWithheld) throw error;
       if (
         error instanceof LineApiError &&
         error.status === 429 &&
@@ -907,8 +955,13 @@ export class LineAdapter implements PlatformAdapter {
     }
   }
 
-  #takeReplyToken(chatId: string, replyTo?: string) {
-    if (replyTo === undefined) return;
+  #takeReplyToken(
+    chatId: string,
+    replyTo?: string,
+  ):
+    | { missing?: undefined; restore: () => void; token: string }
+    | { missing: PushWithheldReason; restore?: undefined; token?: undefined } {
+    if (replyTo === undefined) return { missing: 'no-reply-token' };
     const listener = this.#listener;
     const key = messageKey(chatId, replyTo);
     const inbound = this.#replies.get(key);
@@ -933,6 +986,9 @@ export class LineAdapter implements PlatformAdapter {
             replies.set(key, reply);
         },
       };
+    return {
+      missing: inbound || choices ? 'reply-token-expired' : 'no-reply-token',
+    };
   }
 
   #takeChoiceReply(key: string) {
@@ -985,11 +1041,39 @@ export class LineAdapter implements PlatformAdapter {
     ]);
     const token = this.#usableToken(reply);
     const chunks = messageParts({ chatId, text });
+    const mode = this.#options.push ?? 'auto';
+    const push = mode === 'auto';
+    // Card feedback gets no approval card of its own, so ask drops it like never.
+    const withheld = (from: number, reason: PushWithheldReason) => {
+      const textLength = chunks
+        .slice(from)
+        .reduce((total, chunk) => total + chunk.length, 0);
+      listener.logWarning?.(
+        'line.push_withheld',
+        `mode=${mode}; reason=${reason}; textLength=${textLength}; kind=approval-feedback; chatId=${chatId}`,
+      );
+    };
     for (let i = 0; i < chunks.length; i += messagesPerRequest) {
       const batch = chunks
         .slice(i, i + messagesPerRequest)
         .map((text): LineMessage => ({ type: 'text', text }));
-      await this.#sendBatch(batch, chatId, i === 0 ? token : undefined, signal);
+      const batchToken = i === 0 ? token : undefined;
+      if (!push && !batchToken)
+        return withheld(
+          i,
+          i > 0
+            ? 'reply-limit'
+            : reply
+              ? 'reply-token-expired'
+              : 'no-reply-token',
+        );
+      try {
+        await this.#sendBatch(batch, chatId, batchToken, push, signal);
+      } catch (error) {
+        if (!(error instanceof ReplyRejected)) throw error;
+        listener.logError?.('line.reply_failed', error.cause);
+        return withheld(i, 'reply-failed');
+      }
     }
   }
 
@@ -997,6 +1081,7 @@ export class LineAdapter implements PlatformAdapter {
     batch: LineMessage[],
     chatId: string,
     token: string | undefined,
+    push: boolean,
     signal: AbortSignal,
     restoreReply?: () => void,
     retryPushUntil?: number,
@@ -1012,6 +1097,7 @@ export class LineAdapter implements PlatformAdapter {
           restoreReply?.();
         if (!(error instanceof LineApiError) || !error.invalidReplyToken)
           throw error;
+        if (!push) throw new ReplyRejected(error);
       }
     }
     return {
@@ -1064,6 +1150,7 @@ const line: PlatformFactory = (config, ctx) => {
     ingress: ctx.webhookIngress,
     mediaHost: ctx.mediaHost,
     postbackDirectory: adapterDirectory(ctx.workspace, config.id, 'state'),
+    push: linePushMode(config),
     replyTokenTtlMs: config.replyTokenTtlMs as number | undefined,
   });
 };

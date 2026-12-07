@@ -24,7 +24,18 @@ export const defaultSecretEnv = 'LINE_CHANNEL_SECRET';
 export const defaultTokenEnv = 'LINE_CHANNEL_ACCESS_TOKEN';
 export const defaultReplyTokenTtlMs = 50_000;
 
+export const linePushModes = ['auto', 'ask', 'never'] as const;
+
+/** What the adapter does when a reply is not possible. */
+export function linePushMode(
+  entry: PluginInstanceConfig,
+): (typeof linePushModes)[number] {
+  const mode = 'push' in entry ? entry.push : undefined;
+  return linePushModes.find((item) => item === mode) ?? 'auto';
+}
+
 const optionProperties = {
+  push: { type: 'string', enum: linePushModes, default: 'auto' },
   replyTokenTtlMs: {
     type: 'integer',
     minimum: 1,
@@ -222,6 +233,13 @@ const messages = {
     reminder: 'Enable “Use webhook” in the LINE Developers Console.',
     saved: (reason: string) =>
       `Saved, but the webhook is disconnected and cannot receive LINE messages: ${reason} Fix the issue, then run ${setupCode('/ingress check')} or verify the URL in the LINE Developers Console.`,
+    push: `Replies use LINE's free reply token. When a reply is not possible, for example after the token expires, LINE needs a push, which counts against the messaging quota. Choose ${setupCode('auto')} to push, ${setupCode('ask')} to push only after you approve each one, or ${setupCode('never')} to drop the message and log it.`,
+    invalidPush: `Enter ${setupCode('auto')}, ${setupCode('ask')}, or ${setupCode('never')}.`,
+    pushModes: {
+      auto: 'auto: push',
+      ask: 'ask: ask me first',
+      never: 'never: do not push',
+    },
   },
   'zh-TW': {
     secret: '請輸入 LINE 頻道密鑰。',
@@ -245,6 +263,13 @@ const messages = {
     reminder: '請在 LINE Developers Console 啟用「Use webhook」。',
     saved: (reason: string) =>
       `已儲存，但 webhook 還沒接通，現在收不到 LINE 訊息：${reason}修好後執行 ${setupCode('/ingress check')}，或在 LINE Developers Console 驗證網址。`,
+    push: `回覆會使用 LINE 免費的回覆權杖。無法回覆時（例如權杖已過期），LINE 需要改用推播，推播會計入訊息額度。選 ${setupCode('auto')} 直接推播，選 ${setupCode('ask')} 每次推播前先經你核准，選 ${setupCode('never')} 不推播，捨棄訊息並記錄在日誌。`,
+    invalidPush: `請輸入 ${setupCode('auto')}、${setupCode('ask')} 或 ${setupCode('never')}。`,
+    pushModes: {
+      auto: 'auto：直接推播',
+      ask: 'ask：先問我',
+      never: 'never：不推播',
+    },
   },
 };
 
@@ -309,6 +334,40 @@ export const lineSetup: SetupStep[] = [
       ctx.writeCredential(secretEnv, secret);
       ctx.writeCredential(tokenEnv, token);
       ctx.writeConfig({ entry: { secretEnv, tokenEnv } });
+    },
+  },
+  {
+    id: 'push',
+    supportsDelegatedLogin: true,
+    title: 'Choose whether to push when a reply is not possible',
+    localized: { 'zh-TW': '選擇無法回覆時是否改用推播' },
+    asks: [
+      {
+        text: 'Push mode (auto/ask/never)',
+        localized: { 'zh-TW': '推播模式（auto/ask/never）' },
+      },
+    ],
+    saves: {
+      text: `saves ${setupCode('push')} in the instance options`,
+      localized: { 'zh-TW': `將 ${setupCode('push')} 儲存至執行個體選項` },
+    },
+    async run(ctx) {
+      const m = messages[ctx.locale ?? 'en'];
+      const answer = (
+        await ctx.prompt({
+          choices: linePushModes.map((value) => ({
+            value,
+            label: messages.en.pushModes[value],
+            localized: { 'zh-TW': messages['zh-TW'].pushModes[value] },
+          })),
+          text: m.push,
+        })
+      )
+        .trim()
+        .toLowerCase();
+      const push = linePushModes.find((mode) => mode === answer);
+      if (!push) throw new SetupError(m.invalidPush);
+      ctx.writeConfig({ entry: { push } });
     },
   },
 ];

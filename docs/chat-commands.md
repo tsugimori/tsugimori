@@ -332,7 +332,7 @@ This workspace file grants a system operator updates and setup:
 
 ## Approvals
 
-Some agent actions need a person's approval: schedule deliveries, chat rule and skill writes by members, workspace guideline edits, sandbox network and package requests, browser site requests, framework updates, and agent tool permissions. The gateway sends an approval card and holds or defers the action until someone decides.
+Some agent actions need a person's approval: schedule deliveries, chat rule and skill writes by members, workspace guideline edits, sandbox network and package requests, browser site requests, framework updates, agent tool permissions, and LINE pushes with [`push: "ask"`](../plugins/platform-line/README.md#push-mode). The gateway sends an approval card and holds or defers the action until someone decides.
 
 ### Approve or deny
 
@@ -352,7 +352,7 @@ When the card appears in the requesting conversation, the gateway adds a reactio
 
 ### Waiting and expiry
 
-The requesting agent usually waits up to two minutes for a decision. Rule, skill and workspace guideline edit requests return pending as soon as the card is sent. Pending requests survive a restart.
+The requesting agent usually waits up to two minutes for a decision. Rule, skill and workspace guideline edit requests return pending as soon as the card is sent. Pending requests survive a restart, except push approvals: the held message is not stored, so approving one after a restart tells the owner that nothing was pushed.
 
 Schedule approvals expire at the schedule's first eligible run or after 24 hours, whichever comes first. Sandbox requests expire after two minutes. Other approvals expire after 24 hours. Where supported, expiry edits the card and removes its buttons. Withdrawing a request, such as cancelling a schedule that waits for approval, also removes the buttons.
 

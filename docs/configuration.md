@@ -121,11 +121,11 @@ Fields common to every entry:
 
 Platform entries:
 
-| Kind             | Fields                                                                                                                                       | Reference                                                        |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `telegram`       | `tokenEnv` (required when enabled), `richMessages` (default `false`; only Telegram accepts it)                                               | [Telegram](../plugins/platform-telegram/README.md#configuration) |
-| `line`           | `tokenEnv` (default `LINE_CHANNEL_ACCESS_TOKEN`), `secretEnv` (default `LINE_CHANNEL_SECRET`), `replyTokenTtlMs` (1–60,000, default `50000`) | [LINE](../plugins/platform-line/README.md)                       |
-| `teams-personal` | `options.accountMri`                                                                                                                         | [Teams Personal](../plugins/platform-teams-personal/README.md)   |
+| Kind             | Fields                                                                                                                                                                                           | Reference                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `telegram`       | `tokenEnv` (required when enabled), `richMessages` (default `false`; only Telegram accepts it)                                                                                                   | [Telegram](../plugins/platform-telegram/README.md#configuration) |
+| `line`           | `tokenEnv` (default `LINE_CHANNEL_ACCESS_TOKEN`), `secretEnv` (default `LINE_CHANNEL_SECRET`), `replyTokenTtlMs` (1–60,000, default `50000`), `push` (`auto`, `ask`, or `never`; default `auto`) | [LINE](../plugins/platform-line/README.md)                       |
+| `teams-personal` | `options.accountMri`                                                                                                                                                                             | [Teams Personal](../plugins/platform-teams-personal/README.md)   |
 
 Agent entries:
 

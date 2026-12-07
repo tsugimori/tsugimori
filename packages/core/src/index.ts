@@ -151,6 +151,7 @@ import {
 import { pairingContact } from './pairing.ts';
 import { Previews } from './previews.ts';
 import { buildPromptReport, platformPromptSizes } from './prompt-report.ts';
+import { pushApprovalAction, PushApprovals } from './push-approvals.ts';
 import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
@@ -306,6 +307,7 @@ export class Gateway {
   readonly #auth: Auth;
   readonly #operators: Operators;
   readonly #outbound: Outbound;
+  readonly #pushApprovals: PushApprovals;
   readonly #now: () => number;
   readonly #tasks: Tasks;
   readonly #context: ContextAssembler;
@@ -513,6 +515,13 @@ export class Gateway {
       trace: this.#trace,
       hooks: this.#hooks,
       webImageNetwork,
+      pushWithheld: (withheld) => {
+        void this.#pushApprovals
+          .request(withheld)
+          .catch((error: unknown) =>
+            this.logError('outbound.push_approval_failed', error),
+          );
+      },
     });
     this.#auth = new Auth({
       store,
@@ -530,6 +539,17 @@ export class Gateway {
         chat: (chat) => this.#tickets.originChat(chat),
         principal: (principal) => this.#tickets.originPrincipal(principal),
       },
+    });
+    this.#pushApprovals = new PushApprovals({
+      auth: this.#auth,
+      describe: (error) => this.#describe(error),
+      getAdapter: (id) => this.#runtime.getAdapter(id),
+      locale: () => this.#runtime.config.locale,
+      log,
+      outbound: this.#outbound,
+      route: () => this.#startupNoticeRoute(new Set()),
+      store,
+      trace: this.#trace,
     });
     this.#operators = new Operators({
       platformUsers: (id) => {
@@ -3713,7 +3733,9 @@ export class Gateway {
           )
         : undefined;
     const reaction =
-      source && record.action !== deploymentAction
+      source &&
+      record.action !== deploymentAction &&
+      record.action !== pushApprovalAction
         ? this.#outbound.reactToApproval(
             adapter,
             source,
@@ -3837,8 +3859,14 @@ export class Gateway {
                 threadId: address.threadId,
               },
             );
+          this.#pushApprovals.discard(id);
           const source = store.getTask(taskId);
-          if (!source || record.action === deploymentAction) return;
+          if (
+            !source ||
+            record.action === deploymentAction ||
+            record.action === pushApprovalAction
+          )
+            return;
           await this.#outbound.reactToApproval(adapter, source, 'expired');
           if (record.action === sandboxRequestAction) return;
           const m = approvalMessages(this.#runtime.config.locale).outcomes;
@@ -3860,6 +3888,7 @@ export class Gateway {
     const record = store.getApproval(id);
     if (record?.status !== 'cancelled') return;
     this.#tasks.resolveApproval(id);
+    this.#pushApprovals.discard(id);
     if (!record.promptMessageId) return;
     const { adapterId, chatId, promptMessageId, promptFormat } = record;
     const chat = { adapterId, chatId };
@@ -3908,6 +3937,8 @@ export class Gateway {
     const reacted = await result.reaction;
     const { store, log } = this.#deps;
     const { record, approved, scheduleApplied } = result;
+    if (record.action === pushApprovalAction)
+      return this.#pushApprovals.decide(record, approved);
     const source = store.getTask(record.taskId);
     if (
       !source ||

@@ -1,6 +1,6 @@
 # LINE
 
-The LINE plugin connects a LINE Messaging API channel to the gateway through signed webhooks. It handles direct messages, groups, and rooms, and sends text, approval and choice buttons, stickers, images, MP4 video, and audio. Replies use LINE reply tokens when available; other sends use metered push.
+The LINE plugin connects a LINE Messaging API channel to the gateway through signed webhooks. It handles direct messages, groups, and rooms, and sends text, approval and choice buttons, stickers, images, MP4 video, and audio. Replies use LINE reply tokens when available; other sends use metered push, depending on the [push mode](#push-mode).
 
 ## Requirements
 
@@ -47,7 +47,8 @@ Add an entry under `platforms` in `tsugimori.json`. The example shows the defaul
   "enabled": true,
   "secretEnv": "LINE_CHANNEL_SECRET",
   "tokenEnv": "LINE_CHANNEL_ACCESS_TOKEN",
-  "replyTokenTtlMs": 50000
+  "replyTokenTtlMs": 50000,
+  "push": "auto"
 }
 ```
 
@@ -59,6 +60,9 @@ Add an entry under `platforms` in `tsugimori.json`. The example shows the defaul
 | `secretEnv`       | `LINE_CHANNEL_SECRET`       | Credential name of the channel secret.                                                            |
 | `tokenEnv`        | `LINE_CHANNEL_ACCESS_TOKEN` | Credential name of the channel access token.                                                      |
 | `replyTokenTtlMs` | `50000`                     | Age in milliseconds after which the adapter stops using an inbound reply token. Accepts 1–60,000. |
+| `push`            | `auto`                      | What to do when a reply is not possible: `auto`, `ask`, or `never`. See [Push mode](#push-mode).  |
+
+Guided setup asks for `push` after the credentials.
 
 The instance looks up `secretEnv` and `tokenEnv` in its private credential store first, then in the process environment. Use separate credential names for multiple instances.
 
@@ -72,7 +76,24 @@ The instance looks up `secretEnv` and `tokenEnv` in its private credential store
 ### Reply tokens and metered push
 
 - The first batch of a reply can use a fresh reply token from the matching inbound message or quick-reply tap.
-- Later batches, messages without a usable token, and replies rejected for an invalid reply token use metered push. Push counts against the LINE account's messaging quota, including scheduled messages. The task delivery record marks each pushed part as `metered`.
+- Later batches, messages without a usable token, and replies rejected for an invalid reply token need a metered push. Push counts against the LINE account's messaging quota, including scheduled messages. The task delivery record marks each pushed part as `metered`. The `push` option decides whether the push happens.
+
+### Push mode
+
+Delivery always tries a reply first. When a reply is not possible, `push` decides what happens to the content the reply could not carry:
+
+| `push`           | Behavior                                                                                                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auto` (default) | Push.                                                                                                                                                                                                                           |
+| `ask`            | Send the owner an approval card with the target chat, the reason, the length, and the start of the message. **Approve** pushes only that one delivery; **Deny** or expiry drops it. A gateway restart drops a pending delivery. |
+| `never`          | Do not push. Drop the content.                                                                                                                                                                                                  |
+
+A reply is not possible when there is no reply token (for example scheduled messages or sends without a source message), when the token is older than `replyTokenTtlMs`, when LINE rejects the token, or for content beyond the five objects of one reply. Parts that fit in the reply are still delivered.
+
+The gateway log records every withheld push as `outbound.push_withheld` with the mode, the reason (`no-reply-token`, `reply-token-expired`, `reply-failed`, or `reply-limit`), the withheld text length, the media count, and the parts already delivered. The trace records the same as an error span, and the task shows the failed delivery. With `ask`, `outbound.push_approved`, `outbound.push_denied`, and `outbound.push_dropped` record the outcome.
+
+The approval card goes to the owner's direct message, preferring Telegram, and may itself use a push. Decision feedback on approval cards is not worth a card of its own: with `ask` or `never`, feedback that cannot use a reply token is dropped and logged as `line.push_withheld`.
+
 - LINE shows no temporary progress messages. The gateway uses them only on free-push platforms that can edit and delete messages.
 
 ### Bubbles
@@ -80,7 +101,7 @@ The instance looks up `secretEnv` and `tokenEnv` in its private credential store
 - Queued text, stickers, images, video, and audio are delivered in tool-call order, followed by the final answer text.
 - When the turn fits in five message objects, each text or media item keeps its own bubble.
 - For longer turns, the adapter joins each run of adjacent text with blank lines and splits runs over 5,000 UTF-16 code units, preferring paragraph breaks, then line breaks. Media separate text runs and stay in order.
-- The reply holds up to five objects, including on media-only turns. Any remaining overflow uses metered push.
+- The reply holds up to five objects, including on media-only turns. Any remaining overflow needs metered push; see [Push mode](#push-mode).
 
 ### Buttons and menus
 

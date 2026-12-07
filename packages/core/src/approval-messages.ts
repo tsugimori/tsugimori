@@ -4,6 +4,7 @@ import type {
   ApprovalRequest,
   ChatRef,
   MentionSyntax,
+  PushWithheldReason,
   ScheduleApprovalRequest,
   TextEntity,
   TextRange,
@@ -29,6 +30,27 @@ import { systemMessages } from './system-messages.ts';
 const catalogs = {
   en: {
     privateDestination: 'Another chat',
+    push: {
+      title: 'Push this message?',
+      summary:
+        'The reply could not use a reply token, so this message needs a push. A push counts against the platform’s messaging quota.',
+      chat: (name: string) => `Chat: ${name}`,
+      reason: (reason: PushWithheldReason) =>
+        `Reason: ${
+          {
+            'no-reply-token': 'no reply token',
+            'reply-token-expired': 'the reply token expired',
+            'reply-failed': 'the platform rejected the reply',
+            'reply-limit': 'more than one reply can hold',
+          }[reason]
+        }`,
+      size: (characters: number, media: number) =>
+        `Length: ${characters} characters${media ? `, ${media} media` : ''}`,
+      preview: 'Message:',
+      failed: (detail: string) => `The push failed: ${detail}`,
+      unavailable:
+        'The message is no longer available, for example after a restart, so nothing was pushed.',
+    },
     buttons: {
       approve: 'Approve',
       deny: 'Deny',
@@ -129,6 +151,26 @@ const catalogs = {
   },
   'zh-TW': {
     privateDestination: '其他聊天室',
+    push: {
+      title: '要推播這則訊息嗎？',
+      summary:
+        '這則回覆無法使用回覆權杖，需要改用推播。推播會計入平台的訊息額度。',
+      chat: (name: string) => `聊天室：${name}`,
+      reason: (reason: PushWithheldReason) =>
+        `原因：${
+          {
+            'no-reply-token': '沒有回覆權杖',
+            'reply-token-expired': '回覆權杖已過期',
+            'reply-failed': '平台拒絕了回覆',
+            'reply-limit': '超過一次回覆能容納的則數',
+          }[reason]
+        }`,
+      size: (characters: number, media: number) =>
+        `長度：${characters} 字元${media ? `，${media} 個媒體` : ''}`,
+      preview: '訊息內容：',
+      failed: (detail: string) => `推播失敗：${detail}`,
+      unavailable: '這則訊息已無法取得（例如服務重新啟動過），所以沒有推播。',
+    },
     buttons: {
       approve: '同意',
       deny: '拒絕',
