@@ -12,7 +12,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { RunnerConfig } from '../src/config.ts';
 
 import { createBackend } from '../src/backends.ts';
-import { type LoopDeps, RunnerLoop } from '../src/loop.ts';
+import { type LoopDeps, loopLimits, RunnerLoop } from '../src/loop.ts';
 import { Redactor } from '../src/redact.ts';
 import { identity, runnerFixture, until } from './helpers.ts';
 
@@ -337,6 +337,161 @@ test('a runner that takes an update exits with 75', async () => {
     assert.equal(await exit, 75);
   } finally {
     loop.stop();
+    gw.close();
+  }
+});
+
+const dispatch = (
+  repo: string,
+  jobId: string,
+  prompt: string,
+): GatewayMessage => ({
+  type: 'job.dispatch',
+  requestId: `request-${jobId}`,
+  jobId,
+  label: jobId,
+  repo,
+  base: 'main',
+  branch: `tsugimori/${jobId}`,
+  prompt,
+  agent: { kind: 'claude' },
+  timeoutMs: 120_000,
+  activeMs: 0,
+  isolated: false,
+  query: false,
+  delivery: 'branch',
+});
+
+const jobEvent = (received: RunnerMessage[], jobId: string, type: string) =>
+  received.some(
+    (message) =>
+      message.type === type && 'jobId' in message && message.jobId === jobId,
+  );
+
+const queuedUpdating = (received: RunnerMessage[], jobId: string) =>
+  received.some(
+    (message) =>
+      message.type === 'job.queued' &&
+      message.jobId === jobId &&
+      message.reason.code === 'updating',
+  );
+
+/** An `onUpdate` that waits until the test releases it. */
+function heldUpdate() {
+  const calls: string[] = [];
+  let release = () => {};
+  const done = new Promise<void>((resolve) => (release = resolve));
+  const onUpdate: LoopDeps['onUpdate'] = async ({ sha }) => {
+    calls.push(sha);
+    await done;
+    return { exit: false };
+  };
+  return { calls, onUpdate, release: () => release() };
+}
+
+test('a pending update lets new jobs start beside a running one until the drain limit', async () => {
+  const gw = await gateway();
+  const held = heldUpdate();
+  const { fixture, loop } = await loopFixture(gw.url, {
+    onUpdate: held.onUpdate,
+  });
+  const drainAfter = loopLimits.updateDrainAfterMs;
+  loopLimits.updateDrainAfterMs = 2_000;
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send(dispatch(fixture.repo, 'long', 'SLEEP'));
+    await until(() => jobEvent(gw.received, 'long', 'job.started'));
+    gw.send(welcome({ required: false, sha: 'def456' }));
+    const updateSeenAt = Date.now();
+    // A new job starts on the current revision while another runs.
+    gw.send(dispatch(fixture.repo, 'quick', 'Add the feature'));
+    await until(() => jobEvent(gw.received, 'quick', 'job.result'));
+    assert.equal(queuedUpdating(gw.received, 'quick'), false);
+    assert.deepEqual(held.calls, []);
+    // Past the drain limit new jobs wait until the runner drained and updated.
+    await new Promise((resolve) =>
+      setTimeout(resolve, updateSeenAt + 2_100 - Date.now()),
+    );
+    gw.send(dispatch(fixture.repo, 'late', 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, 'late'));
+    assert.equal(jobEvent(gw.received, 'late', 'job.started'), false);
+    gw.send({
+      type: 'job.cancel',
+      requestId: 'cancel-long',
+      jobId: 'long',
+      reason: 'user',
+    });
+    await until(() => held.calls.length === 1);
+    assert.equal(jobEvent(gw.received, 'late', 'job.started'), false);
+    held.release();
+    await until(() => jobEvent(gw.received, 'late', 'job.result'));
+    assert.deepEqual(held.calls, ['def456']);
+  } finally {
+    loopLimits.updateDrainAfterMs = drainAfter;
+    held.release();
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('with no job running a pending update goes before new jobs', async () => {
+  const gw = await gateway();
+  const held = heldUpdate();
+  const { fixture, loop } = await loopFixture(gw.url, {
+    onUpdate: held.onUpdate,
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome({ required: false, sha: 'def456' }));
+    await until(() => held.calls.length === 1);
+    gw.send(dispatch(fixture.repo, 'next', 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, 'next'));
+    assert.equal(jobEvent(gw.received, 'next', 'job.started'), false);
+    held.release();
+    await until(() => jobEvent(gw.received, 'next', 'job.result'));
+  } finally {
+    held.release();
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a required update holds new jobs even while others run', async () => {
+  const gw = await gateway();
+  const held = heldUpdate();
+  const { fixture, loop } = await loopFixture(gw.url, {
+    onUpdate: held.onUpdate,
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send(dispatch(fixture.repo, 'long', 'SLEEP'));
+    await until(() => jobEvent(gw.received, 'long', 'job.started'));
+    gw.send(welcome({ required: true, sha: 'def456' }));
+    // A required update does not wait for the running job.
+    await until(() => held.calls.length === 1);
+    gw.send(dispatch(fixture.repo, 'next', 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, 'next'));
+    assert.equal(jobEvent(gw.received, 'next', 'job.started'), false);
+    gw.send({
+      type: 'job.cancel',
+      requestId: 'cancel-long',
+      jobId: 'long',
+      reason: 'user',
+    });
+    await until(() => jobEvent(gw.received, 'long', 'job.result'));
+  } finally {
+    held.release();
+    loop.stop();
+    await exit;
     gw.close();
   }
 });

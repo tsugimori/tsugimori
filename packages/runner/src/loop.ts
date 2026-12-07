@@ -42,6 +42,11 @@ export const loopLimits = {
   idleStopMs: 30 * 60_000,
   /** Finished job directories and salvage refs are kept this long. */
   keepFinishedMs: 14 * 24 * 60 * 60_000,
+  /**
+   * A pending update that is not required lets new jobs start while others
+   * run; after this long new jobs wait so the runner drains and updates.
+   */
+  updateDrainAfterMs: 30 * 60_000,
 };
 
 export interface AgentStatus {
@@ -144,6 +149,8 @@ export class RunnerLoop {
   #containerStopped = false;
   #update?: { required: boolean; sha: string };
   #updating = false;
+  /** When the pending update's revision was first seen in `welcome`. */
+  #updateSeen?: { at: number; sha: string };
   #blocked?: RunnerQueuedReason;
   #lastPing = 0;
   locale: RunnerLocale = 'en';
@@ -349,20 +356,47 @@ export class RunnerLoop {
     void this.#startQueued();
   }
 
-  /** Starts queued jobs unless a runner gate (resources, login, update) holds them. */
+  #jobRunning() {
+    return this.#activeJobs().some(
+      (job) => job.meta.state === 'running' || job.busy,
+    );
+  }
+
+  /**
+   * Whether the pending update holds new jobs: a required one always; any
+   * other while it runs, when no job runs (it goes first), and once it has
+   * waited `updateDrainAfterMs` for the running jobs to end.
+   */
+  #updateHolds(update: { required: boolean; sha: string }) {
+    if (update.required || this.#updating || !this.#jobRunning()) return true;
+    const seen = this.#updateSeen;
+    return (
+      seen?.sha === update.sha &&
+      this.#now() - seen.at >= loopLimits.updateDrainAfterMs
+    );
+  }
+
+  /** Starts queued jobs unless a runner gate (resources, update, login) holds them. */
   async #startQueued() {
     const queued = [...this.#jobs.values()].filter(
       (job) => job.meta.state === 'queued',
     );
     if (!queued.length) return;
     let reason: RunnerQueuedReason | undefined = this.#blocked;
-    if (!reason && this.#update)
-      reason = { code: 'updating', detail: this.#update.sha };
+    let login: RunnerQueuedReason | undefined;
     if (!reason) {
       const agent = await this.#deps.agentStatus();
       if (agent.login === 'missing' || agent.login === 'expired')
-        reason = { code: 'agent_login', detail: `claude login ${agent.login}` };
+        login = { code: 'agent_login', detail: `claude login ${agent.login}` };
     }
+    // Decided after the await, with no await before the jobs start, so an
+    // update that began meanwhile is seen.
+    const update = this.#update;
+    if (!reason && update && this.#updateHolds(update)) {
+      reason = { code: 'updating', detail: update.sha };
+      void this.#maybeUpdate();
+    }
+    reason ??= login;
     for (const job of queued) {
       if (reason) await job.queue(reason);
       else {
@@ -474,6 +508,11 @@ export class RunnerLoop {
       if (seq) await this.#outbox.ack(jobId, seq);
     }
     this.#update = message.update;
+    if (message.update?.sha !== this.#updateSeen?.sha)
+      this.#updateSeen = message.update && {
+        sha: message.update.sha,
+        at: this.#now(),
+      };
     const report = await this.#deps.onWelcome?.();
     if (report) this.#send(report);
     await this.#capacity(true);
@@ -482,16 +521,13 @@ export class RunnerLoop {
 
   /**
    * Updates once no job is running (§16); a required update does not wait,
-   * since detached agents survive the restart.
+   * since detached agents survive the restart. Until then `#startQueued`
+   * still starts new jobs beside running ones (see `#updateHolds`).
    */
   async #maybeUpdate() {
     const update = this.#update;
     if (!update || !this.#deps.onUpdate || this.#updating) return;
-    if (
-      !update.required &&
-      this.#activeJobs().some((job) => job.meta.state === 'running' || job.busy)
-    )
-      return;
+    if (!update.required && this.#jobRunning()) return;
     this.#updating = true;
     try {
       const { exit, report } = await this.#deps.onUpdate(update);

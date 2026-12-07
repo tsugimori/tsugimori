@@ -216,8 +216,10 @@ result goes to the DM, and queued jobs start when it succeeds.
 
 ## Updates
 
-Runners follow the gateway's revision. A protocol change updates the runner at once; any other difference updates it
-once no job is running, and new jobs wait as `updating` meanwhile. The gateway-host runner restarts from the
+Runners follow the gateway's revision. A protocol change updates the runner at once, and new jobs wait as `updating`
+until it finished. Any other difference updates it once no job is running: until then new jobs still start beside the
+running ones, and they wait as `updating` only while the update runs, or once it has waited 30 minutes, so that a
+steady stream of jobs cannot postpone it forever. The gateway-host runner restarts from the
 gateway's `app/current`; a runner installed with `install.sh --runner` builds the revision in its own spare slot and
 switches back when the new revision does not reach the gateway within 2 minutes. A failed update is reported to the
 owner. See [Updates](../packages/runner/README.md#updates).

@@ -54,8 +54,10 @@ shows the command to run again.
 
 The gateway compares the runner's revision with its own in `welcome` (§16 of the design):
 
-- A protocol outside the gateway's accepted range must update at once (close code `4426`). Any other revision
-  difference updates once no job is running; until then new jobs wait as `updating`.
+- A protocol outside the gateway's accepted range must update at once (close code `4426`), and new jobs wait as
+  `updating` until it finished. Any other revision difference updates once no job is running. Until then new jobs
+  start on the current revision beside the running ones; they wait as `updating` while the update runs, and once the
+  same update has been pending for `updateDrainAfterMs` (30 minutes), so the runner drains and updates.
 - On the gateway host the runner runs from the gateway's `app/current`. It exits with status 75 once that holds the
   gateway's revision, and systemd starts it again from there. The gateway's launcher does the build.
 - A runner installed with `install.sh --runner` fetches the gateway's revision into `app/repo.git`, builds and checks
