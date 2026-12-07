@@ -35,6 +35,23 @@ export interface BrowserEgressTask {
     reason: string,
   ): void;
   notify(host: string, site: string): void;
+  /** Record a popup that opened or closed in the task's tab. */
+  popup?(entry: BrowserPopupLog): void;
+}
+
+export interface BrowserPopupLog {
+  /** Redacted full error detail when a step failed. */
+  error?: string;
+  event: 'closed' | 'opened';
+  id: string;
+  reason: string;
+  url: string;
+}
+
+/** A popup's first navigation, refused until the popup's guards attach. */
+export interface DeferredNavigation {
+  method: string;
+  url: string;
 }
 
 type UpdateAudit = NonNullable<ReturnType<BrowserEgressTask['audit']>>;
@@ -61,6 +78,9 @@ export interface BrowserEgressTab {
   secrets: BrowserSecret[];
   sites(): readonly BrowserSite[];
 }
+
+// How long a refused popup navigation waits for its popup to be reported.
+const deferredNavigationMs = 60_000;
 
 // Playwright's only signal that a frame shares its parent's renderer, and so
 // its requests already pause in the page's Fetch session.
@@ -203,6 +223,8 @@ export class BrowserEgress {
   readonly #blockedRequests = new WeakMap<Page, Map<string, number>>();
   readonly #blockedNavigations = new WeakMap<Page, { hostname?: string }>();
   readonly #requests = new WeakMap<Request, UpdateAudit>();
+  readonly #held = new WeakMap<Page, Promise<boolean>>();
+  readonly #deferred = new Map<string, DeferredNavigation & { at: number }>();
   readonly #signal: AbortSignal;
   readonly #ownerAccess: () => boolean;
   readonly #routeName: (hostname: string) => string;
@@ -278,6 +300,59 @@ export class BrowserEgress {
         .catch(() => {});
     });
     page.on('framedetached', (frame) => attached.delete(frame));
+  }
+
+  /**
+   * Hold the page's requests until the returned function is called: `true`
+   * lets them continue through the guards and `false` aborts them.
+   */
+  hold(page: Page) {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    this.#held.set(page, promise);
+    return (guarded: boolean) => {
+      if (this.#held.get(page) === promise) this.#held.delete(page);
+      resolve(guarded);
+    };
+  }
+
+  /**
+   * Return and clear the popup's first navigation, refused before the popup
+   * existed. Chromium keeps the refused address as the error page's entry.
+   */
+  async takeDeferredNavigation(
+    page: Page,
+  ): Promise<DeferredNavigation | undefined> {
+    if (!this.#deferred.size) return;
+    const session = await page.context().newCDPSession(page);
+    try {
+      const { currentIndex, entries } = await session.send(
+        'Page.getNavigationHistory',
+      );
+      const url = entries[currentIndex]?.url;
+      const deferred = url === undefined ? undefined : this.#deferred.get(url);
+      if (!deferred) return;
+      this.#deferred.delete(url!);
+      return { method: deferred.method, url: deferred.url };
+    } finally {
+      void session.detach().catch(() => {});
+    }
+  }
+
+  // Playwright reports a popup only after its first navigation commits, so
+  // that request cannot wait for the popup's guards. It is the only navigation
+  // without a page: refuse it and remember it, so the popup can repeat it
+  // once its guards are attached.
+  #deferPopupNavigation(request: Request) {
+    if (this.#ownerAccess() || !request.isNavigationRequest()) return false;
+    const now = Date.now();
+    for (const [url, { at }] of this.#deferred)
+      if (at < now - deferredNavigationMs) this.#deferred.delete(url);
+    this.#deferred.set(request.url(), {
+      at: now,
+      method: request.method(),
+      url: request.url(),
+    });
+    return true;
   }
 
   // Fail closed for a frame whose traffic cannot be checked: remove it from
@@ -569,6 +644,10 @@ export class BrowserEgress {
   readonly #route = async (route: Route) => {
     const request = route.request();
     const page = requestPage(request);
+    if (!page && this.#deferPopupNavigation(request))
+      return route.abort('blockedbyclient').catch(() => {});
+    const held = page && this.#held.get(page);
+    if (held && !(await held)) return route.abort().catch(() => {});
     const url = publicOrigin(request.url());
     if (!url) return routeBrowserRead(route, this.#signal);
     const method = request.method();

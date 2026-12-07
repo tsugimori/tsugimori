@@ -19,6 +19,7 @@ import {
   browserPageKind,
   withBrowserRouteFailures,
 } from './browser-network.ts';
+import { BrowserPopups, mainPageId } from './browser-popups.ts';
 
 export function isInternalBrowserUrl(url: string) {
   return /^(?:chrome-extension|chrome|devtools):/iu.test(url);
@@ -135,7 +136,12 @@ interface BrowserTab {
   current?: Page;
   egress: BrowserEgressTab;
   page?: Promise<Page>;
-  popups?: Set<Page>;
+  popups?: BrowserPopups;
+}
+
+/** The page the agent acts on: a selected popup or the tab's own page. */
+function activePage(tab: BrowserTab) {
+  return tab.current && (tab.popups?.active() ?? tab.current);
 }
 
 interface TaskTab {
@@ -270,7 +276,9 @@ export class PersistentBrowser {
   };
 
   #openPage(tab: BrowserTab, context: BrowserContext) {
+    let popups: BrowserPopups | undefined;
     const forget = () => {
+      void popups?.dispose();
       if (tab.page === opening) {
         tab.page = undefined;
         tab.current = undefined;
@@ -279,18 +287,16 @@ export class PersistentBrowser {
       }
     };
     const opening = context.newPage().then(async (page) => {
-      const popups = new Set<Page>();
-      const trackPopup = (popup: Page) => {
-        if (popup.isClosed()) return;
-        popups.add(popup);
-        popup.on('popup', trackPopup);
-        popup.once('close', () => popups.delete(popup));
-      };
-      page.once('close', forget);
-      page.on('popup', (popup) => {
-        trackPopup(popup);
-        if (!this.#ownerAccess()) void popup.close().catch(() => {});
+      popups = new BrowserPopups(page, {
+        guard: (popup) => this.#egress.add(popup, tab.egress),
+        hold: (popup) => this.#egress.hold(popup),
+        isInternal: isInternalBrowserUrl,
+        log: (entry) => tab.egress.audit?.popup?.(entry),
+        ownerAccess: this.#ownerAccess,
+        takeDeferredNavigation: (popup) =>
+          this.#egress.takeDeferredNavigation(popup),
       });
+      page.once('close', forget);
       const closeInternal = (url: string) => {
         if (isInternalBrowserUrl(url) && !this.#ownerAccess())
           void page.close().catch(() => {});
@@ -316,11 +322,14 @@ export class PersistentBrowser {
   #closePage(tab: BrowserTab) {
     if (tab.page) {
       const page = tab.page;
+      const popups = tab.popups;
       tab.page = undefined;
       tab.current = undefined;
       tab.popups = undefined;
       tab.closing = page
-        .then((page) => page.close())
+        .then(async (page) => {
+          await Promise.all([popups?.dispose(), page.close()]);
+        })
         .catch(() => {})
         .finally(() => {
           tab.egress.secrets.length = 0;
@@ -446,6 +455,46 @@ export class PersistentBrowser {
     return tab?.current ? 1 + (tab.popups?.size ?? 0) : 0;
   }
 
+  #popups(task: AbortSignal) {
+    const tab = this.#tasks.get(task);
+    if (!tab || task.aborted) throw new CurrentBrowserTabUnavailable();
+    if (!tab.active) this.#adopt(tab);
+    const popups = tab.browserTab.current && tab.browserTab.popups;
+    if (!popups) throw new CurrentBrowserTabUnavailable();
+    return popups;
+  }
+
+  /** The page the task acts on, if its tab is open. */
+  activePage(task: AbortSignal) {
+    const tab = this.#tasks.get(task)?.browserTab;
+    return tab && activePage(tab);
+  }
+
+  /** Act on a popup, or on the tab's own page with `main`, from now on. */
+  selectPage(task: AbortSignal, id: string) {
+    this.#popups(task).select(id);
+  }
+
+  closePopups(task: AbortSignal, ids: readonly string[]) {
+    return this.#popups(task).close(ids);
+  }
+
+  /** Count popups that open while `run` executes as opened by the agent. */
+  withAgentGesture<T>(task: AbortSignal, run: () => Promise<T>) {
+    const popups = this.#tasks.get(task)?.browserTab.popups;
+    return popups ? popups.gesture(run) : run();
+  }
+
+  /** The open popups and the popups closed since the last call. */
+  takePopupReport(task: AbortSignal) {
+    const popups = this.#tasks.get(task)?.browserTab.popups;
+    return {
+      activePage: popups?.activeId() ?? mainPageId,
+      closed: popups?.takeClosed() ?? [],
+      popups: popups?.list() ?? [],
+    };
+  }
+
   async handoff(
     task: AbortSignal,
     signal: AbortSignal,
@@ -464,7 +513,7 @@ export class PersistentBrowser {
       }
       wait.throwIfAborted();
       if (tab) this.#adopt(tab);
-      const page = tab?.browserTab.current;
+      const page = tab && activePage(tab.browserTab);
       if (!tab || !page) throw new CurrentBrowserTabUnavailable();
       this.#handoffActive = true;
       tab.active = true;
@@ -480,15 +529,17 @@ export class PersistentBrowser {
           const changed = this.#changed.promise;
           await untilAborted(wait, () => changed);
         }
+        // A popup the owner closed returns the agent to its opener page.
+        const current = activePage(tab.browserTab);
         try {
-          if (tab.browserTab.current === page) {
-            const title = await untilAborted(wait, () => page.title());
-            if (tab.browserTab.current === page)
-              return { returned: true, url: page.url(), title };
+          if (current) {
+            const title = await untilAborted(wait, () => current.title());
+            if (activePage(tab.browserTab) === current)
+              return { returned: true, url: current.url(), title };
           }
         } catch (error) {
           wait.throwIfAborted();
-          if (tab.browserTab.current === page) throw error;
+          if (activePage(tab.browserTab) === current) throw error;
         }
         return { returned: true, tabClosed: true };
       } finally {
@@ -568,11 +619,13 @@ export class PersistentBrowser {
           continue;
         }
         // Check the parked page's lease before taking it out of the pool.
-        const parked =
+        const parkedTab =
           !tab.browserTab.page && tab.conversation !== undefined
-            ? this.#parked.get(tab.conversation)?.browserTab.current
+            ? this.#parked.get(tab.conversation)?.browserTab
             : undefined;
-        const current = tab.browserTab.current ?? parked;
+        const parked = parkedTab?.current;
+        const current =
+          activePage(tab.browserTab) ?? (parkedTab && activePage(parkedTab));
         const site =
           typeof requestedSite === 'function'
             ? requestedSite(current)
@@ -601,14 +654,20 @@ export class PersistentBrowser {
           // Check the file again after an asynchronous launch or tab cleanup.
           this.#refreshOwner();
           const page = await untilAborted(operation, async () => {
-            if (typeof requestedSite === 'function') {
-              if (!browserTab.current) throw new CurrentBrowserTabUnavailable();
-              return browserTab.current;
+            if (typeof requestedSite !== 'function') {
+              if (!browserTab.page) adopted = false;
+              const main = await (browserTab.page ??= this.#openPage(
+                browserTab,
+                context,
+              ));
+              return activePage(browserTab) ?? main;
             }
-            if (!browserTab.page) adopted = false;
-            return (browserTab.page ??= this.#openPage(browserTab, context));
+            const page = activePage(browserTab);
+            if (!page) throw new CurrentBrowserTabUnavailable();
+            return page;
           });
           this.#refreshOwner();
+          const done = browserTab.popups?.use(page);
           const result = await untilAborted(operation, async () => {
             reading = true;
             const checkBlocked = this.#egress.blockedNavigationCheck(page);
@@ -622,6 +681,7 @@ export class PersistentBrowser {
                   )
                 : read(page, errors, operation, adopted, checkBlocked));
             } finally {
+              done?.();
               checkBlocked();
             }
           });

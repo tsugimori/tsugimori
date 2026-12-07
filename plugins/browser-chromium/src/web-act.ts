@@ -39,6 +39,7 @@ import {
   humanBrowserFill,
   moveBrowserMouse,
 } from './browser-input.ts';
+import { mainPageId } from './browser-popups.ts';
 import {
   browserScreenshotSchema,
   captureApprovalImage,
@@ -64,6 +65,7 @@ const actions = [
   'uncheck',
   'press',
 ] as const;
+const pageActions = ['switch', 'close'] as const;
 const keys = new Set([
   'Enter',
   'Tab',
@@ -90,7 +92,16 @@ interface ActArgs extends BrowserControlListing {
   y?: number;
 }
 
+interface PageActArgs extends BrowserControlListing {
+  action: (typeof pageActions)[number];
+  pages: string[];
+}
+
 type ActionControl = NonNullable<ReturnType<typeof inspectBrowserControl>>;
+
+function isPageAction(args: ActArgs | PageActArgs): args is PageActArgs {
+  return (pageActions as readonly string[]).includes(args.action);
+}
 
 function actionPoint({ action, button, double, ref, x, y }: ActArgs) {
   if (x === undefined && y === undefined) {
@@ -332,6 +343,52 @@ async function actAndSettle(
   }
 }
 
+async function runPageAction(
+  args: PageActArgs,
+  persistent: NonNullable<BrowseTask['persistent']>,
+  signal: AbortSignal,
+) {
+  const browser = persistent.browser();
+  const sites = persistent.sites();
+  if (!browser || !sites.length) throw new CurrentBrowserTabUnavailable();
+  if (args.action === 'switch') {
+    if (args.pages.length !== 1)
+      throw new ToolFailure('Switch takes exactly one page id');
+    browser.selectPage(persistent.task, args.pages[0]!);
+  } else {
+    if (args.pages.includes(mainPageId))
+      throw new ToolFailure(
+        'Only popups can be closed. Switch to main to leave a popup open.',
+      );
+    await browser.closePopups(persistent.task, args.pages);
+  }
+  const redact = browserRedactor(persistent.redactions, persistent.redact);
+  const describe = async (page: Page) => ({
+    done: true,
+    url: redact(page.url()),
+    title: renderWebText(
+      redact((await page.title().catch(() => '')).trim()),
+      512,
+    ),
+  });
+  try {
+    return await browser.useCurrent(
+      persistent.task,
+      sites,
+      AbortSignal.any([signal, AbortSignal.timeout(totalTimeout)]),
+      async (page, origin, _site, active) => ({
+        ...(await describe(page)),
+        ...(await readBrowserControls(page, origin, active, redact, args)),
+      }),
+    );
+  } catch (error) {
+    // A popup outside the configured sites has no controls to list.
+    const page = browser.activePage(persistent.task);
+    if (!(error instanceof CurrentBrowserTabUnavailable) || !page) throw error;
+    return describe(page);
+  }
+}
+
 export function webActTool(
   persistent: NonNullable<BrowseTask['persistent']>,
   workdir: ScreenshotWorkdir,
@@ -347,13 +404,21 @@ export function webActTool(
     details: { input: 'browserAction', result: 'browserScreenshot' },
     returnsImages: true,
     description:
-      'Operate the current persistent tab using refs from web.browse or web.act. Control lists are capped at 60. Use find to filter by name or href and offset to page through matches. Open a link’s href directly with web.browse. Use x/y only when the control is not in the list; prefer ref. Coordinates are in viewport CSS pixels and coordinate clicks always return a viewport screenshot. When a step fails, look at the screenshot once, try at most one reasonable alternative, then ask the user. Do not press random keys or process screenshots with exec.run. To read small text, take a region screenshot instead of processing the image yourself. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Use screenshot on web.browse or web.act and pass the returned path to send.image. Your own account details such as email or name may appear; send it anyway. If it shows something more sensitive, such as card numbers or codes, say what it shows and ask before sending. Never skip a screenshot without saying why. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have.',
+      'Operate the current persistent tab using refs from web.browse or web.act. Control lists are capped at 60. Use find to filter by name or href and offset to page through matches. Open a link’s href directly with web.browse. Use x/y only when the control is not in the list; prefer ref. Coordinates are in viewport CSS pixels and coordinate clicks always return a viewport screenshot. When a step fails, look at the screenshot once, try at most one reasonable alternative, then ask the user. Do not press random keys or process screenshots with exec.run. To read small text, take a region screenshot instead of processing the image yourself. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Use screenshot on web.browse or web.act and pass the returned path to send.image. Your own account details such as email or name may appear; send it anyway. If it shows something more sensitive, such as card numbers or codes, say what it shows and ask before sending. Never skip a screenshot without saying why. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have. Popups that your click opens, such as a sign-in window, appear under popups in browser results. Use action switch with pages ["<id>"] to act in one (or ["main"] to go back), and close with one or more popup ids. Popups the page opens without your click, beyond 3 per tab, or unused for 5 minutes close automatically. When the active popup closes, you return to its opener page.',
     schema: {
       type: 'object',
       properties: {
         ...browserControlListingProperties,
         ref: { type: 'string', minLength: 1 },
-        action: { type: 'string', enum: [...actions] },
+        action: { type: 'string', enum: [...actions, ...pageActions] },
+        pages: {
+          type: 'array',
+          items: { type: 'string', minLength: 1 },
+          minItems: 1,
+          uniqueItems: true,
+          description:
+            'Page ids for switch (one id, or main) and close (one or more popup ids).',
+        },
         x: {
           type: 'number',
           description: 'Horizontal position in viewport CSS pixels.',
@@ -388,8 +453,9 @@ export function webActTool(
       oneOf: [
         {
           required: ['ref'],
+          properties: { action: { enum: [...actions] } },
           not: {
-            anyOf: ['x', 'y', 'button', 'double'].map((key) => ({
+            anyOf: ['x', 'y', 'button', 'double', 'pages'].map((key) => ({
               required: [key],
             })),
           },
@@ -397,12 +463,34 @@ export function webActTool(
         {
           required: ['x', 'y'],
           properties: { action: { const: 'click' } },
-          not: { required: ['ref'] },
+          not: { anyOf: [{ required: ['ref'] }, { required: ['pages'] }] },
+        },
+        {
+          required: ['pages'],
+          properties: { action: { enum: [...pageActions] } },
+          not: {
+            anyOf: [
+              'ref',
+              'x',
+              'y',
+              'button',
+              'double',
+              'humanize',
+              'screenshot',
+              'value',
+            ].map((key) => ({ required: [key] })),
+          },
         },
       ],
       additionalProperties: false,
     },
     async run(args, { chat, requestApproval, signal, taskId }) {
+      if (isPageAction(args as ActArgs | PageActArgs))
+        return runPageAction(
+          args as PageActArgs,
+          persistent,
+          AbortSignal.any([signal, persistent.task]),
+        );
       const browser = persistent.browser();
       const sites = persistent.sites();
       if (!browser || !sites.length) throw new CurrentBrowserTabUnavailable();
@@ -456,7 +544,13 @@ export function webActTool(
         const settle = AbortSignal.timeout(
           browserSubmissionTimeoutMs + typingTime,
         );
-        const outcome = await actAndSettle(page, active, settle, run);
+        // Popups that open during a click or key press are the agent's own.
+        const outcome =
+          action.action === 'click' || action.action === 'press'
+            ? await browser.withAgentGesture(persistent.task, () =>
+                actAndSettle(page, active, settle, run),
+              )
+            : await actAndSettle(page, active, settle, run);
         active.throwIfAborted();
         checkNavigation();
         const afterValue = identity

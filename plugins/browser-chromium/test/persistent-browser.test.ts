@@ -1,11 +1,16 @@
 import type { TcpEgressProxy } from '@tsugimori/egress';
 import type { PageSourceResult } from '@tsugimori/egress/web-page-source';
 import type { BrowserSite } from '@tsugimori/plugin-sdk';
-import type { BrowserEgressAudit, ToolContext } from '@tsugimori/plugin-sdk';
+import type {
+  BrowserEgressAudit,
+  ToolContext,
+  ToolDefinition,
+} from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 import type {
   Browser,
   BrowserContext,
+  Page,
   Request,
   Route,
   WebSocketRoute,
@@ -13,6 +18,7 @@ import type {
 
 import { parseConfig } from '@tsugimori/config';
 import { RouteTunnels, startEgressProxy } from '@tsugimori/egress';
+import { renderWebText } from '@tsugimori/egress/web-page-source';
 import { splitToolResult, ToolFailure } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
@@ -37,6 +43,9 @@ import { runInNewContext } from 'node:vm';
 import { inflateSync } from 'node:zlib';
 import { chromium, errors } from 'playwright-core';
 
+import type { BrowserPopupLog } from '../src/browser-egress.ts';
+import type { BrowserPopupOptions } from '../src/browser-popups.ts';
+
 import { TaskRecorder } from '../../../packages/core/src/task-recorder.ts';
 import { ToolDetails } from '../../../packages/core/src/tool-details.ts';
 import {
@@ -46,10 +55,12 @@ import {
 import { browserCredentials } from '../src/browser-credentials.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import {
+  BrowserEgress,
   isInProcessFrame,
   removedFrameNote,
   withRemovedFrameNotes,
 } from '../src/browser-egress.ts';
+import { BrowserPopups, withPopupReport } from '../src/browser-popups.ts';
 import {
   browserStartupWarning,
   TaskBrowserSession,
@@ -430,10 +441,27 @@ async function fakeProfile(
       return tab;
     },
     async newCDPSession(
-      tab: Tab & { cdpError?: Error; detached?: number; fetchError?: Error },
+      tab: Tab & {
+        cdpError?: Error;
+        cdpGate?: Promise<void>;
+        detached?: number;
+        fetchError?: Error;
+        history?: string;
+      },
     ) {
+      await tab.cdpGate;
       if (tab.cdpError) throw tab.cdpError;
       const session = new EventEmitter();
+      if (tab.history !== undefined)
+        return Object.assign(session, {
+          detach: async () => {},
+          send: async (method: string) => {
+            assert.equal(method, 'Page.getNavigationHistory');
+            const url = tab.history;
+            tab.history = undefined;
+            return { currentIndex: 0, entries: [{ url }] };
+          },
+        });
       if (tab.redirectSession) tab.devtools = session;
       else tab.redirectSession = session;
       return Object.assign(session, {
@@ -499,6 +527,22 @@ async function fakeProfile(
     ownerAccess: () => ownerAccess(),
     proxy: () => proxy!.url,
     ownerTab: () => context.newPage(),
+    /** Open a popup from `opener`, as Playwright reports it. */
+    openPopup(
+      opener: Tab,
+      {
+        address = '',
+        ...options
+      }: { address?: string; cdpGate?: Promise<void>; history?: string } = {},
+    ) {
+      const popup = Object.assign(new Tab(), options);
+      popup.address = options.history
+        ? 'chrome-error://chromewebdata/'
+        : address;
+      tabs.push(popup);
+      opener.emit('popup', popup);
+      return popup;
+    },
     async request(
       tab: Tab | undefined,
       url: string,
@@ -4107,3 +4151,376 @@ test(
     assert.equal(frame.isDetached(), false);
   },
 );
+
+test(
+  'Chromium reports a popup whose first navigation the egress refused, with the refused address',
+  { timeout: 15_000 },
+  async (t) => {
+    const warning = await browserStartupWarning();
+    if (warning) return t.skip(warning);
+    const runtime = await chromium.launch({ timeout: 5_000 });
+    t.after(() => runtime.close());
+    const context = await runtime.newContext();
+    const egress = new BrowserEgress(new AbortController().signal, () => false);
+    await egress.install(context);
+    const page = await context.newPage();
+    await page.setContent(
+      '<a target="_blank" href="https://popup.test/start?step=1">Open</a>',
+    );
+    const waiting = page.waitForEvent('popup');
+    await page.click('a');
+    const popup = await waiting;
+    assert.equal(popup.url(), 'chrome-error://chromewebdata/');
+    assert.deepEqual(await egress.takeDeferredNavigation(popup), {
+      method: 'GET',
+      url: 'https://popup.test/start?step=1',
+    });
+    assert.equal(await egress.takeDeferredNavigation(popup), undefined);
+  },
+);
+
+interface PopupResult {
+  activePage?: string;
+  notes?: string[];
+  popups?: {
+    active?: boolean;
+    id: string;
+    opener: string;
+    title: string;
+    url: string;
+  }[];
+  url?: string;
+}
+
+async function until(condition: () => boolean) {
+  for (let turn = 0; turn < 100 && !condition(); turn++) await setImmediate();
+  assert.ok(condition());
+}
+
+async function popupFixture(t: TestContext) {
+  fakeBrowserDns(t);
+  const f = await fakeProfile(t);
+  const task = conversationBrowseTask(f.browser, 'popups', [serialSite]);
+  const { signal } = task.lifetime;
+  t.after(() => task.lifetime.abort());
+  const logged: BrowserPopupLog[] = [];
+  f.browser.registerTask(signal, 'popups', task.persistent.redactions, {
+    audit: () => undefined,
+    notify: () => assert.fail('No secrets were filled'),
+    popup: (entry) => void logged.push(entry),
+  });
+  const report = (tool: ToolDefinition) => {
+    const reported = withPopupReport(
+      tool,
+      () => f.browser.takePopupReport(signal),
+      () => 'en',
+      () => (text) => text,
+    );
+    return async (args: Record<string, unknown>) =>
+      (await reported.run(args, actContext(signal))) as PopupResult;
+  };
+  const browse = report(
+    webBrowseTool(async () => assert.fail('Unexpected screenshot'), task),
+  );
+  const act = report(
+    webActTool(task.persistent, async () =>
+      assert.fail('Unexpected screenshot'),
+    ),
+  );
+  await browse({ url: 'https://threads.com/', wait: 0 });
+  return { act, browse, f, logged, main: f.tabs[0]!, signal };
+}
+
+test('a popup from the agent’s click loads only after its guards attach, is listed, and returns the agent to its opener when the site closes it', async (t) => {
+  const { act, browse, f, logged, main } = await popupFixture(t);
+  const gate = Promise.withResolvers<void>();
+  let popup: ReturnType<typeof f.openPopup> | undefined;
+  main.controls.google = {
+    click: async () => {
+      // Chromium starts the popup's first navigation before Playwright
+      // reports the popup, so the request has no page yet.
+      assert.equal(
+        await f.request(undefined, 'https://threads.com/oauth', 'GET', {
+          navigation: true,
+        }),
+        false,
+      );
+      popup = f.openPopup(main, {
+        cdpGate: gate.promise,
+        history: 'https://threads.com/oauth',
+      });
+    },
+    name: 'Sign in with Google',
+    role: 'button',
+    tagName: 'BUTTON',
+  };
+  const [google] = resultControls(
+    await browse({ url: 'https://threads.com/', wait: 0 }),
+  );
+  const clicked = await act({ action: 'click', ref: google!.ref });
+  assert.ok(popup);
+  // The popup still shows Chromium's error page for its refused navigation.
+  assert.deepEqual(clicked.popups, [
+    {
+      id: 'popup-1',
+      opener: 'main',
+      title: renderWebText('Page title', 512),
+      url: 'chrome-error://chromewebdata/',
+    },
+  ]);
+  assert.equal(clicked.activePage, 'main');
+
+  // Requests wait until the popup's guards are attached.
+  let settled = false;
+  const held = f
+    .request(popup, 'https://threads.com/api', 'POST')
+    .finally(() => (settled = true));
+  for (let turn = 0; turn < 10; turn++) await setImmediate();
+  assert.equal(settled, false);
+  assert.deepEqual(popup.navigations, []);
+  gate.resolve();
+  assert.equal(await held, true);
+  await until(() => popup!.navigations.length === 1);
+  assert.deepEqual(popup.navigations, ['https://threads.com/oauth']);
+
+  const switched = await act({ action: 'switch', pages: ['popup-1'] });
+  assert.equal(switched.url, 'https://threads.com/oauth');
+  assert.equal(switched.activePage, 'popup-1');
+  assert.equal(switched.popups?.[0]?.active, true);
+  const mainNavigations = main.navigations.length;
+  await browse({ url: '/consent', wait: 0 });
+  assert.equal(popup.navigations.at(-1), 'https://threads.com/consent');
+  assert.equal(main.navigations.length, mainNavigations);
+
+  await popup.close();
+  const back = await browse({ url: '/', wait: 0 });
+  assert.deepEqual(back.notes, [
+    'Popup popup-1 closed (closed by the site): https://threads.com/consent. You are back on its opener page main.',
+  ]);
+  assert.equal(back.activePage, 'main');
+  assert.equal(back.popups, undefined);
+  assert.equal(main.navigations.at(-1), 'https://threads.com/');
+  assert.equal((await browse({ url: '/', wait: 0 })).activePage, undefined);
+  assert.deepEqual(logged, [
+    {
+      event: 'opened',
+      id: 'popup-1',
+      reason: 'agent_click, opener main',
+      url: 'https://threads.com/oauth',
+    },
+    {
+      event: 'closed',
+      id: 'popup-1',
+      reason: 'site',
+      url: 'https://threads.com/consent',
+    },
+  ]);
+});
+
+test('the gateway closes popups a page opens on its own and the oldest beyond three per tab, and keeps owner popups', async (t) => {
+  const { act, browse, f, logged, main, signal } = await popupFixture(t);
+  const script = f.openPopup(main, { address: 'https://ads.test/' });
+  await until(() => script.closed);
+  const opened: ReturnType<typeof f.openPopup>[] = [];
+  await f.browser.withAgentGesture(signal, async () => {
+    for (let index = 0; index < 3; index++)
+      opened.push(
+        f.openPopup(main, { address: `https://threads.com/${index}` }),
+      );
+    // A popup opened from a popup counts towards the same tab.
+    opened.push(f.openPopup(opened[2]!, { address: 'https://threads.com/3' }));
+  });
+  await until(() => opened[0]!.closed);
+  assert.deepEqual(
+    opened.map(({ closed }) => closed),
+    [true, false, false, false],
+  );
+  await f.setOwner(true);
+  const owned = f.openPopup(main, { address: 'https://threads.com/owner' });
+  await f.setOwner(false);
+  await until(() => opened[1]!.closed);
+  assert.equal(owned.closed, false);
+
+  const result = await browse({ url: '/', wait: 0 });
+  assert.deepEqual(result.notes, [
+    'Popup popup-1 closed (the page opened it without your click): https://ads.test/',
+    'Popup popup-2 closed (more than 3 popups were open, so the oldest closed): https://threads.com/0',
+    'Popup popup-3 closed (more than 3 popups were open, so the oldest closed): https://threads.com/1',
+  ]);
+  assert.deepEqual(
+    result.popups?.map(({ id, opener, url }) => [id, opener, url]),
+    [
+      ['popup-4', 'main', 'https://threads.com/2'],
+      ['popup-5', 'popup-4', 'https://threads.com/3'],
+      ['popup-6', 'main', 'https://threads.com/owner'],
+    ],
+  );
+  assert.deepEqual(
+    logged
+      .filter(({ event }) => event === 'opened')
+      .map(({ reason }) => reason),
+    [
+      'page_script, opener main',
+      'agent_click, opener main',
+      'agent_click, opener main',
+      'agent_click, opener main',
+      'agent_click, opener popup-4',
+      'owner, opener main',
+    ],
+  );
+
+  await assert.rejects(act({ action: 'switch', pages: ['popup-2'] }), {
+    message:
+      /^Unknown page popup-2\. Open pages: main, popup-4, popup-5, popup-6\nOpen popups: \[\{"id":"popup-4","opener":"main","url":"https:\/\/threads\.com\/2"/u,
+  });
+  await assert.rejects(act({ action: 'close', pages: ['main'] }), {
+    message:
+      /^Only popups can be closed\. Switch to main to leave a popup open\.\n/u,
+  });
+  await act({ action: 'switch', pages: ['popup-5'] });
+  const closed = await act({ action: 'close', pages: ['popup-4', 'popup-5'] });
+  assert.equal(closed.activePage, 'main');
+  assert.equal(closed.url, 'https://threads.com/');
+  assert.deepEqual(closed.notes, [
+    'Popup popup-4 closed (closed by you): https://threads.com/2',
+    'Popup popup-5 closed (closed by you): https://threads.com/3. You are back on its opener page main.',
+  ]);
+  assert.deepEqual(
+    closed.popups?.map(({ id }) => id),
+    ['popup-6'],
+  );
+});
+
+class FakePopupPage extends EventEmitter {
+  closed = false;
+  closeError?: Error;
+  address: string;
+  constructor(address = 'https://threads.com/') {
+    super();
+    this.address = address;
+  }
+  isClosed = () => this.closed;
+  mainFrame = () => this;
+  title = async () => 'Popup title';
+  url = () => this.address;
+  async close() {
+    if (this.closeError) throw this.closeError;
+    this.closed = true;
+    this.emit('close');
+  }
+}
+
+function popupTracker(options: Partial<BrowserPopupOptions> = {}) {
+  const main = new FakePopupPage();
+  const logged: BrowserPopupLog[] = [];
+  const popups = new BrowserPopups(main as unknown as Page, {
+    guard: async () => {},
+    hold: () => () => {},
+    idleMs: 30,
+    isInternal: () => false,
+    log: (entry) => void logged.push(entry),
+    ownerAccess: () => false,
+    takeDeferredNavigation: async () => undefined,
+    ...options,
+  });
+  const open = (opener: FakePopupPage = main, address?: string) => {
+    const popup = new FakePopupPage(address);
+    opener.emit('popup', popup);
+    return popup;
+  };
+  return { logged, main, open, popups };
+}
+
+test('popups the agent leaves unused for the idle time close, while a popup in use stays open', async () => {
+  const { open, popups } = popupTracker();
+  const [used, unused] = await popups.gesture(async () => [open(), open()]);
+  const done = popups.use(used as unknown as Page);
+  await delay(80);
+  assert.equal(unused!.closed, true);
+  assert.equal(used!.closed, false);
+  done();
+  await delay(80);
+  assert.equal(used!.closed, true);
+  assert.deepEqual(
+    popups.takeClosed().map(({ id, reason }) => [id, reason]),
+    [
+      ['popup-2', 'idle'],
+      ['popup-1', 'idle'],
+    ],
+  );
+});
+
+test('a popup whose guards cannot attach is closed and logged with the full error, and closing the tab closes its popups quietly', async () => {
+  const failure = new Error('Fetch.enable failed', {
+    cause: new Error('Target closed'),
+  });
+  let fail = true;
+  const released: boolean[] = [];
+  const { logged, main, open, popups } = popupTracker({
+    guard: async () => {
+      if (fail) throw failure;
+    },
+    hold: () => (guarded) => void released.push(guarded),
+  });
+  const [unguarded] = await popups.gesture(async () => [open()]);
+  await until(() => unguarded!.closed);
+  assert.deepEqual(released.slice(0, 1), [false]);
+  const closed = logged.find(({ event }) => event === 'closed');
+  assert.equal(closed?.reason, 'guard_failed');
+  assert.match(closed?.error ?? '', /Fetch\.enable failed[\s\S]+\n\s+at /u);
+  assert.match(closed?.error ?? '', /Target closed/u);
+  assert.deepEqual(
+    popups.takeClosed().map(({ reason }) => reason),
+    ['guard_failed'],
+  );
+
+  fail = false;
+  const [parent] = await popups.gesture(async () => [open()]);
+  const [child] = await popups.gesture(async () => [open(parent)]);
+  popups.select('popup-3');
+  await parent!.close();
+  await child!.close();
+  assert.deepEqual(
+    popups.takeClosed().map(({ id, returnedTo }) => [id, returnedTo]),
+    [
+      ['popup-2', undefined],
+      ['popup-3', 'main'],
+    ],
+  );
+  assert.equal(popups.active(), main as unknown as Page);
+
+  const [stuck] = await popups.gesture(async () => [open()]);
+  stuck!.closeError = new Error('Page.close timed out');
+  await popups.dispose();
+  const failed = logged.at(-1);
+  assert.equal(failed?.reason, 'tab_closed: the popup could not be closed');
+  assert.match(failed?.error ?? '', /Page\.close timed out[\s\S]+\n\s+at /u);
+  stuck!.closeError = undefined;
+  await stuck!.close();
+  assert.equal(logged.at(-1)?.reason, 'tab_closed');
+  assert.deepEqual(popups.takeClosed(), []);
+});
+
+test('popup reports follow a failed browser tool error', async () => {
+  const tool = withPopupReport(
+    {
+      name: 'web.browse',
+      description: '',
+      schema: {},
+      run: async () => {
+        throw new ToolFailure('Browser page timed out');
+      },
+    },
+    () => ({
+      activePage: 'main',
+      closed: [{ id: 'popup-1', reason: 'idle', url: 'https://x.com/' }],
+      popups: [],
+    }),
+    () => 'zh-TW',
+    () => (text) => text,
+  );
+  await assert.rejects(tool.run({}, actContext(new AbortController().signal)), {
+    message:
+      'Browser page timed out\n彈出視窗 popup-1 已關閉（5 分鐘未使用）：https://x.com/',
+  });
+});

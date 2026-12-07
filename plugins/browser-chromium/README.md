@@ -159,6 +159,34 @@ After a failed step, the agent looks at a screenshot once, tries at most one rea
 
 Repeating a click or the same key press on the same control twice without visible progress, or six consecutive actions without progress, returns `stuck: true`, an instruction, and a viewport screenshot. Progress means a change to the page URL (ignoring the fragment), the visible text, or the number of open tabs. For `fill`, `select`, `check`, and `uncheck`, a changed field value also counts. Further actions on the stuck page are blocked until its fingerprint changes, the owner takes over, or a new task starts. The agent can still read the page, send the screenshot, or request handoff.
 
+### Popups
+
+A page in a persistent tab can open popups, for example a "Sign in with Google" window or a link with `target="_blank"`. The gateway keeps a popup only when it opens during the agent's own `click` or `press` (or while the owner has control). The popup gets the same request checks as the tab, and none of its requests leave the browser before those checks are attached:
+
+1. Playwright reports a popup only after its first navigation has started, so the gateway refuses that first navigation and Chromium shows an error page.
+2. Once the popup is reported, its requests are held until its request checks are attached.
+3. The gateway then repeats the refused first navigation in the popup. A first navigation that is not GET or HEAD, such as a form POST into a new window, is not repeated and is logged.
+
+Popup navigation follows the same rules as the tab: a popup can only load configured sites, so an OAuth provider such as `accounts.google.com` must be added with `web.request_site` first.
+
+While popups are open, every `web.browse`, `web.act`, and `web.handoff` result lists them in `popups`, each with its `id` (such as `popup-1`), the `opener` page (`main` for the tab's own page, or a popup id), its `url`, its `title`, and `active: true` on the page the agent acts on. `activePage` names that page. Use `web.act` to change pages:
+
+| Action   | `pages`                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------ |
+| `switch` | One page id. Later `web.browse` and `web.act` calls act on it. `main` goes back to the tab's own page. |
+| `close`  | One or more popup ids. The tab's own page cannot be closed.                                            |
+
+Both return the page now in use with its controls, like other `web.act` results. The gateway closes popups automatically when:
+
+- the page opened them without the agent's click or key press,
+- a fourth popup opens in the same tab (the oldest closes; popups opened from popups count towards the same tab),
+- the agent has not used them for 5 minutes, or
+- the task's tab closes.
+
+When a popup closes while its tab stays open, including the site closing it after a sign-in finishes, the next result has a `notes` entry with the popup id, the reason, and its URL, in the workspace locale. If the agent was acting in that popup, it returns to the popup's opener (or the nearest opener still open), and the note says so, for example `Popup popup-1 closed (closed by the site): https://accounts.google.com/…. You are back on its opener page main.`
+
+The gateway logs `browser.popup_opened` and `browser.popup_closed` with the popup id, who opened it or why it closed, and the redacted URL. Failures, such as checks that cannot attach, a repeated first navigation that fails, or a popup that cannot be closed, are logged as warnings with the redacted error in full, including its cause chain and stack. A popup whose request checks cannot attach is closed.
+
 ### Human-like input
 
 Set `humanize: true` when the user asks for it or a site seems to ignore instant input. The browser moves the pointer before clicking and types fills character by character, up to 300 characters per fill. The default is `false`. Any required approval happens before the pointer moves.
@@ -188,7 +216,7 @@ The agent passes `route` to `web.browse` when the user asks for it or the defaul
 
 ## Request guarding
 
-Browser pages can use any HTTP method and open WebSockets through the public-address proxy. Service workers are blocked, and the gateway closes popups the agent opens.
+Browser pages can use any HTTP method and open WebSockets through the public-address proxy. Service workers are blocked. Popups get the tab's request checks before they load; see [Popups](#popups).
 
 While the agent has control, the persistent browser guards passwords and one-time codes filled by `web.login`, `web.signup`, or `web.act`. It keeps those values in memory with the tab and blocks requests and page WebSocket messages that carry them to other sites. WebSockets opened directly by workers use Chromium's native connection and bypass Playwright's frame routing. Each blocked attempt notifies the owner with the task and destination.
 
@@ -204,7 +232,7 @@ With the [Selkies plugin](../handoff-selkies/README.md) on the same display, the
 
 The gateway keeps task tabs open while the owner has control and waits to take screenshots until the owner releases control. Interrupted reads wait and resume on the same tab within their original deadline. If the owner keeps control past the 48-second deadline, `web.browse` reports that the browser is in use and the next call can reuse the tab. An interrupted sign-in or action stops so the agent can check the page before trying again.
 
-`web.handoff` is available when Selkies has a usable `handoff.control` endpoint and the task has an open persistent tab. It takes a `reason` of 1–200 characters, brings the tab to the front, and sends the reason and control link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the tab's URL and title or reports that the owner closed the tab.
+`web.handoff` is available when Selkies has a usable `handoff.control` endpoint and the task has an open persistent tab. It takes a `reason` of 1–200 characters, brings the page the agent acts on (the tab or an active [popup](#popups)) to the front, and sends the reason and control link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the URL and title of the page the agent now acts on, or reports that the owner closed the tab. Popups the owner opens while in control are kept, and a popup the owner closes returns the agent to its opener.
 
 ## Troubleshooting
 

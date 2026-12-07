@@ -7,12 +7,16 @@ import type {
 import { definePlugin, ToolFailure } from '@tsugimori/plugin-sdk';
 import { resolve } from 'node:path';
 
-import type { UncheckedFrameOutcome } from './browser-egress.ts';
+import type {
+  BrowserPopupLog,
+  UncheckedFrameOutcome,
+} from './browser-egress.ts';
 import type { BrowseTask } from './web-browse.ts';
 
 import { browserCredentials } from './browser-credentials.ts';
 import { BrowserDownloads } from './browser-downloads.ts';
 import { withRemovedFrameNotes } from './browser-egress.ts';
+import { withPopupReport } from './browser-popups.ts';
 import { launchBrowser, TaskBrowserSession } from './browser-session.ts';
 import {
   browserOptions,
@@ -132,6 +136,15 @@ export default function browserChromium() {
             reason: ctx.redact(reason),
             target: ctx.redact(target),
           }),
+        popup: ({ error, event, id, reason, url }: BrowserPopupLog) => {
+          const clean = browserRedactor(redactions, ctx.redact);
+          ctx.log({
+            event: `browser.popup_${event}`,
+            level: error ? 'warn' : 'info',
+            reason: clean(`${id}: ${reason}${error ? `\n${error}` : ''}`),
+            target: clean(url),
+          });
+        },
         notify: (host: string, site: string) => {
           const text = browserMessages[ctx.locale].egressBlocked(
             ctx.taskId,
@@ -238,13 +251,21 @@ export default function browserChromium() {
         redact: ctx.redact,
       });
     const noted = (tool: ToolDefinition) =>
-      withRemovedFrameNotes(
-        tool,
+      withPopupReport(
+        withRemovedFrameNotes(
+          tool,
+          () => {
+            const scope = getTask()?.persistent;
+            return scope?.browser()?.takeRemovedFrames(scope.task);
+          },
+          () => ctx.locale,
+        ),
         () => {
           const scope = getTask()?.persistent;
-          return scope?.browser()?.takeRemovedFrames(scope.task);
+          return scope?.browser()?.takePopupReport(scope.task);
         },
         () => ctx.locale,
+        () => browserRedactor(getTask()?.persistent?.redactions, ctx.redact),
       );
     return {
       tools: [
