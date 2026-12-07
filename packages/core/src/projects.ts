@@ -176,11 +176,21 @@ export function repositoryName(remote: string) {
   return name?.toLowerCase();
 }
 
-/** A remote URL compared without credentials, a trailing `/` or `.git`. */
+/**
+ * A remote URL as compared between projects and jobs: only the host and path
+ * count, so `https://host/path`, `ssh://user@host:port/path` and
+ * `user@host:path` name the same repository. Credentials, a trailing `/` or
+ * `.git` are ignored, the host is compared case-insensitively, and local paths
+ * are compared as they are.
+ */
 function remoteKey(remote: string) {
-  return withoutCredentials(remote.trim())
+  const value = withoutCredentials(remote.trim())
     .replace(/\/+$/u, '')
     .replace(/\.git$/u, '');
+  const address =
+    /^(?:https|ssh):\/\/(?:[^@/]*@)?([^/:@]+)(?::\d+)?\/(.+)$/iu.exec(value) ??
+    /^[\w.-]+@([\w.-]+):(?!\/)(.+)$/u.exec(value);
+  return address ? `${address[1]!.toLowerCase()}/${address[2]!}` : value;
 }
 
 /** The registered project whose remote is `repo`, if any. */

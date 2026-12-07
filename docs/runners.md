@@ -96,8 +96,10 @@ The mode of a job is, in order:
 1. `delivery` of the `job.start` item. The gateway agent sets it only when the owner named a mode for this
    requirement, such as 「緊急，直接推 main」 for `direct`.
 2. The mode of the job it continues (`continue`).
-3. The default of the registered [project](tickets.md#projects-and-merge-tracking) whose remote is the job's `repo` (compared without
-   credentials, a trailing `/` or `.git`). The owner sets it with `project.add` (`delivery`) or changes it with
+3. The default of the registered [project](tickets.md#projects-and-merge-tracking) whose remote is the job's `repo`. Only the host
+   and path are compared, so `https://host/path`, `ssh://user@host/path`, `ssh://user@host:port/path` and
+   `user@host:path` name the same project; credentials, a trailing `/` or `.git` are ignored, the host is
+   case-insensitive and the path is not. Local paths are compared as they are. The runner still gets `repo` as written. The owner sets it with `project.add` (`delivery`) or changes it with
    `project.update`.
 4. `pr`.
 
