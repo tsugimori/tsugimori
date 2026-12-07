@@ -15,7 +15,7 @@ import {
 import { access, mkdir, readFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { hostname } from 'node:os';
+import { hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -387,7 +387,14 @@ export async function runnerMain(
         runnerUnit({ cli, dir: paths.root, node: process.execPath }),
       );
       print(text().service);
-      print(text().linger);
+      // systemd keeps a lingering user's services running without a login.
+      const lingering = await access(
+        `/var/lib/systemd/linger/${userInfo().username}`,
+      ).then(
+        () => true,
+        () => false,
+      );
+      if (!lingering) print(text().linger);
       return 0;
     }
     print(text().foreground);
