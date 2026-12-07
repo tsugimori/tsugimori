@@ -17,7 +17,7 @@ import type { GitRunner } from '../src/projects.ts';
 
 import { newJobRecord } from '../src/jobs.ts';
 import { repositoryName, ticketTrailers } from '../src/projects.ts';
-import { ticketMessages } from '../src/ticket-messages.ts';
+import { reviewReport, ticketMessages } from '../src/ticket-messages.ts';
 import { isAck, isBlanketAnswer, startOfLocalDay } from '../src/tickets.ts';
 import { mirrorId, parseMirrorId } from '../src/work-adapter.ts';
 import {
@@ -218,6 +218,40 @@ test('mirror IDs round-trip platform message references', () => {
     chatId: '1',
     messageId: 'x',
   });
+});
+
+test('a review report lists one line per finding without its fix', () => {
+  const findings = [
+    {
+      type: 'extra',
+      problem: 'Adds a cache.\nNot asked for.',
+      fix: 'Drop it.',
+    },
+    { type: 'undecided', problem: 'The limit is open.', fix: 'Ask.' },
+  ] as const;
+  assert.equal(
+    reviewReport(
+      'en',
+      3,
+      { kind: 'requirements', title: 'v2', body: '' },
+      findings,
+    ),
+    '#3 review of the new requirements: 2 points found. Reply if you disagree.\n1. Not discussed: Adds a cache. Not asked for.\n2. Not decided yet: The limit is open.',
+  );
+  assert.equal(
+    reviewReport(
+      'zh-TW',
+      3,
+      {
+        kind: 'decision',
+        autonomous: false,
+        questions: [],
+        text: 'x',
+      },
+      findings.slice(1),
+    ),
+    '#3 這項決定的審查發現 1 點，有不同意見請直接回覆。\n1. 尚未決定：The limit is open.',
+  );
 });
 
 test('acks and blanket answers are recognized', () => {
@@ -3464,10 +3498,11 @@ test('decisions and requirements are reviewed without blocking, and findings rea
     text.startsWith('#1 review of'),
   )!;
   assert.equal(report.chatId, 'room');
-  assert.match(report.text, /1 issue/u);
-  assert.match(
+  // The chat report lists the problems only; the fixes stay in the event
+  // and the ticket header.
+  assert.equal(
     report.text,
-    /1\. Conflicts with an earlier decision: The owner chose Google, not GitHub\.\n {3}Proposed fix: Record #1-Q1 as changed to Google\./u,
+    '#1 review of the decision: 1 point found. Reply if you disagree.\n1. Conflicts with an earlier decision: The owner chose Google, not GitHub.',
   );
   // The report is a ticket message, recorded in the work chat.
   assert.equal(f.store.getMessage(chat, report.messageId)?.ticketId, 1);
@@ -3637,7 +3672,7 @@ test('a runner job started for a ticket is reviewed once, before it is dispatche
   });
   assert.match(
     f.platform.sent.find(({ text }) => text.startsWith('#1 review of'))!.text,
-    /review of the job “deploy”: 1 issue/u,
+    /review of the job “deploy”: 1 point found/u,
   );
   const job = f.store.getJob(started.jobId!)!;
   assert.equal(job.ticketId, 1);

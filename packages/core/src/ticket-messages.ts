@@ -179,11 +179,11 @@ const messages = {
       } satisfies Record<FindingType, string>,
       report: (id: number, action: string, findings: readonly string[]) =>
         [
-          `#${id} review of ${action}: ${findings.length} ${findings.length === 1 ? 'issue' : 'issues'}, with proposed fixes. Reply if you disagree with a fix.`,
+          `#${id} review of ${action}: ${findings.length} ${findings.length === 1 ? 'point' : 'points'} found. Reply if you disagree.`,
           ...findings,
         ].join('\n'),
-      finding: (n: number, type: string, problem: string, fix: string) =>
-        `${n}. ${type}: ${problem}\n   Proposed fix: ${fix}`,
+      finding: (n: number, type: string, problem: string) =>
+        `${n}. ${type}: ${problem}`,
       failed: (id: number, action: string) =>
         `#${id}: the automatic review of ${action} failed, so it went ahead unreviewed. The error is in the log.`,
     },
@@ -331,11 +331,11 @@ const messages = {
       } satisfies Record<FindingType, string>,
       report: (id: number, action: string, findings: readonly string[]) =>
         [
-          `#${id} ${action}的審查發現 ${findings.length} 個問題，並附上修正建議。對建議有意見請直接回覆。`,
+          `#${id} ${action}的審查發現 ${findings.length} 點，有不同意見請直接回覆。`,
           ...findings,
         ].join('\n'),
-      finding: (n: number, type: string, problem: string, fix: string) =>
-        `${n}. ${type}：${problem}\n   修正建議：${fix}`,
+      finding: (n: number, type: string, problem: string) =>
+        `${n}. ${type}：${problem}`,
       failed: (id: number, action: string) =>
         `#${id}：${action}的自動審查失敗，動作已照常進行、未經審查。錯誤已記錄在日誌。`,
     },
@@ -457,7 +457,11 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
   }
 }
 
-/** A decision review report: one numbered line per finding with its fix. */
+/**
+ * A decision review report for the chat: one numbered line per finding with
+ * its type and problem. The proposed fixes stay in the recorded `review`
+ * event and the ticket header the agent sees.
+ */
 export function reviewReport(
   locale: Config['locale'],
   ticketId: number,
@@ -469,7 +473,11 @@ export function reviewReport(
     ticketId,
     m.action(action),
     findings.map((finding, index) =>
-      m.finding(index + 1, m.type[finding.type], finding.problem, finding.fix),
+      m.finding(
+        index + 1,
+        m.type[finding.type],
+        finding.problem.replace(/\s+/gu, ' ').trim(),
+      ),
     ),
   );
 }
