@@ -189,7 +189,7 @@ After each start, the gateway sends one startup notice to the owner's direct cha
 - The notice reports whether the previous run shut down normally or stopped unexpectedly, for example after a crash or a forced stop. The first start reports neither.
 - An undelivered notice can still be sent when a platform attaches or a configuration reload makes an owner direct chat reachable.
 - A boot update check that sends a new manual update approval includes the approval card in the notice.
-- When the installed bootloader differs from the active slot's copy, the notice says that the bootloader changed and shows the installer command.
+- When the installed bootloader differs from the active slot's copy, the notice says, in the configured locale, that the bootloader changed and shows the installer command as inline code.
 
 ## Logs
 

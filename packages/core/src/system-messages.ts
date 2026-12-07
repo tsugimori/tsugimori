@@ -31,6 +31,8 @@ const messages = {
         unexpected:
           ' The gateway did not shut down normally last time (it may have crashed or been forcibly stopped).',
       }[previousStop],
+    bootloaderOutdated: (command: string) =>
+      `The bootloader changed. Re-run the installer:\n${c(command)}`,
     update: {
       title: 'Framework update available',
       ownerRequired:
@@ -590,6 +592,8 @@ const messages = {
         first: '',
         unexpected: '上次沒有正常關閉（可能是當機或被強制結束）。',
       }[previousStop],
+    bootloaderOutdated: (command: string) =>
+      `啟動程式（bootloader）有更新，請重新執行安裝程式：\n${c(command)}`,
     update: {
       title: '有框架更新可用，要部署嗎？',
       ownerRequired: '只有擁有者或具備對應更新授權的代理操作者可以管理更新。',

@@ -1957,7 +1957,7 @@ export class Gateway {
             {
               chatId: address.chatId,
               threadId: address.threadId,
-              text,
+              ...chatSetupText(text),
               approval: true,
               parseTextMentions: false,
               buttons: useButtons
@@ -2092,14 +2092,13 @@ export class Gateway {
   }
 
   #startupText(startup: StartupState) {
-    const text = systemMessages(this.#runtime.config.locale).startup(
+    const messages = systemMessages(this.#runtime.config.locale);
+    const text = messages.startup(
       startup.revision.slice(0, 7),
       startup.previousStop,
     );
     return this.#deps.updates?.connection.hello.bootloaderOutdated
-      ? text +
-          '\n\nThe bootloader changed. Re-run the installer:\n' +
-          installCommand
+      ? text + '\n\n' + messages.bootloaderOutdated(installCommand)
       : text;
   }
 
@@ -2115,7 +2114,7 @@ export class Gateway {
           chatId: address.chatId,
           threadId: address.threadId,
           parseTextMentions: false,
-          text: this.#startupText(startup),
+          ...chatSetupText(this.#startupText(startup)),
         }),
     );
     if (delivery.status === 'no_owner_dm')

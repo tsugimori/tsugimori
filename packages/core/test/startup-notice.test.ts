@@ -13,7 +13,7 @@ import {
   connectToLauncher,
   installCommand,
 } from '@tsugimori/launcher/protocol';
-import { SendFailure } from '@tsugimori/plugin-sdk';
+import { chatSetupText, SendFailure } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
 import { Gateway, type Logger, PluginRegistry } from '../src/index.ts';
+import { systemMessages } from '../src/system-messages.ts';
 
 const owner = '79';
 const fallback = 'fake-owner';
@@ -632,13 +633,29 @@ test('includes text approval instructions and the bootloader installer when need
   await f.configure();
   await f.start({ boot: true, outdated: true });
   assert.equal(f.sent.length, 1);
+  // The installer command is inline code; the rest is escaped Markdown.
+  assert.equal(f.outbound[0]?.format, 'markdown');
   assert.match(
     f.sent[0]!.text,
-    /The bootloader changed\. Re-run the installer:\n/,
+    /The bootloader changed\\\. Re\\-run the installer\\:\n/,
   );
-  assert.ok(f.sent[0]!.text.includes(installCommand));
-  assert.match(f.sent[0]!.text, /Reply yes to approve or no to deny\.$/);
+  assert.ok(f.sent[0]!.text.includes(`\n\`${installCommand}\``));
+  assert.match(f.sent[0]!.text, /Reply yes to approve or no to deny\\\.$/);
   assert.equal(f.outbound[0]?.buttons, undefined);
+});
+
+test('the bootloader notice is translated and marks the installer command as code', () => {
+  for (const locale of ['en', 'zh-TW'] as const) {
+    const text = chatSetupText(
+      systemMessages(locale).bootloaderOutdated(installCommand),
+    );
+    assert.equal(text.format, 'markdown');
+    assert.ok(text.text.endsWith(`\n\`${installCommand}\``));
+  }
+  assert.match(
+    systemMessages('zh-TW').bootloaderOutdated(installCommand),
+    /^啟動程式（bootloader）有更新/,
+  );
 });
 
 test('reuses pending and denied proposals across checks and expires older cards', async (t) => {
