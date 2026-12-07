@@ -465,6 +465,23 @@ test('a runner job question and end during the starting turn give one wake for t
   assert.match(f.woken[0]!.text, /^\[Runner job finished\]/u);
 });
 
+test('a held wake is sent once even if the ended turn still reports its promise', async (t) => {
+  // The turn has ended, but the task list returns its settled promise again.
+  const ended = Promise.resolve();
+  const f = setup(t, undefined, () => ended);
+  const job = f.jobs.forTask(owner).start({ provider: 'remote', label: 'a' });
+  await f.jobs.complete(job.id, { status: 'done', output: '' });
+  await settled(f);
+  await tick();
+  assert.equal(f.woken.length, 1);
+  assert.equal(
+    f.trace.recent.filter(
+      ({ name, attrs }) => name === 'job.wake' && attrs.outcome === 'held',
+    ).length,
+    1,
+  );
+});
+
 test('a wake held when the gateway stops is delivered after the restart', async (t) => {
   const turns = starterTurns();
   const store = new SqliteStore(':memory:');
