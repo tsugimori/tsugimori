@@ -138,6 +138,7 @@ export async function fixture(
     beforeStart?(store: SqliteStore): void;
     /** Answers task classifier requests; by default every message runs in parallel. */
     classifier?: AgentConnector['run'];
+    classifierTimeoutMs?: number;
     compact?: AgentConnector['compact'];
     context?: Config['context'];
     credentials?: Record<string, string>;
@@ -286,6 +287,7 @@ export async function fixture(
   ]);
   const logs: Parameters<Logger>[0][] = [];
   const gateway = new Gateway({
+    classifierTimeoutMs: options.classifierTimeoutMs,
     git: options.git,
     now: options.now,
     store,

@@ -89,6 +89,11 @@ export class TaskProgress {
     );
   }
 
+  /** The newest progress line. */
+  get latest(): string | undefined {
+    return this.#slots.at(-1)?.lines.at(-1);
+  }
+
   // Returns at once; the send and later edits run in the background so
   // progress never delays the agent.
   async update(text: string, signal: AbortSignal) {

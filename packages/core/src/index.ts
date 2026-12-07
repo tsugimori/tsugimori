@@ -222,6 +222,8 @@ interface TicketRouting {
 }
 
 interface GatewayDependencies {
+  /** How long the classifier for mentions during a running task may take; tests shorten it. */
+  classifierTimeoutMs?: number;
   /** Runs git for project checks; tests replace it. */
   git?: GitRunner;
   log?: Logger;
@@ -408,6 +410,7 @@ export class Gateway {
     setup = {},
     log = logToStderr,
     git = runGit,
+    classifierTimeoutMs,
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, setup, updates };
     this.#updateStartupHold = Boolean(updates?.connection.connected);
@@ -965,6 +968,7 @@ export class Gateway {
       backend,
       canCompact: (chat, userId) =>
         this.#operators.has(chat, userId, '/compact'),
+      classifierTimeoutMs,
       hasSystemGrant: ({ adapterId, userId }, item) =>
         this.#operators.hasSystem(adapterId, userId, item),
       operatorGrants: (chat, userId) =>
@@ -1248,6 +1252,44 @@ export class Gateway {
         ...this.#execution.workspaceTools(),
         ...this.#jobs.tools(),
         ...this.#tickets.tools(),
+        {
+          name: 'task.stop',
+          description:
+            'Stop another task that is running or queued in this chat, by a taskId from the running tasks in your context. Use it when the new message replaces or cancels that task’s request. Tasks started by the person you are answering can always be stopped; other people’s tasks and scheduled tasks need the same right as /stop.',
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              taskId: { type: 'string', minLength: 1, maxLength: 64 },
+            },
+            required: ['taskId'],
+          },
+          run: (args, { chat, principal, taskId: byTaskId }) => {
+            const { taskId } = args as { taskId: string };
+            if (taskId === byTaskId)
+              return Promise.resolve({
+                taskId,
+                stopped: false,
+                reason: 'self',
+              });
+            const result = this.#tasks.stop(
+              chat,
+              principal,
+              this.#auth.isOwner(principal) ||
+                this.#operators.has(chat, principal.userId, '/stop'),
+              { byTaskId, taskId },
+            );
+            return Promise.resolve(
+              typeof result === 'object'
+                ? { taskId, stopped: true }
+                : {
+                    taskId,
+                    stopped: false,
+                    reason: result === 'denied' ? 'not-allowed' : 'not-found',
+                  },
+            );
+          },
+        },
       ],
     });
     this.#backgroundMemory = new BackgroundMemory({
@@ -3223,7 +3265,6 @@ export class Gateway {
     {
       at,
       incognitoThreadId,
-      owner,
       reason,
       recordDecision,
       triggered,
@@ -3273,12 +3314,7 @@ export class Gateway {
             // A new mention, not a reply, may belong to a task already running.
             ...((reason === 'mention' || reason === 'dm-owner') &&
               !message.replyTo &&
-              incognitoThreadId === undefined && {
-                classify: {
-                  canStopAny:
-                    owner || this.#operators.has(chat, message.userId, '/stop'),
-                },
-              }),
+              incognitoThreadId === undefined && { classify: true }),
           },
           (taskId) => recordDecision(reason, triggered, stored.seq, taskId),
         ),

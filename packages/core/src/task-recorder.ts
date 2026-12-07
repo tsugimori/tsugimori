@@ -278,9 +278,9 @@ export class TaskRecorder {
     this.#refs.workspace = undefined;
   }
 
-  rerun(attempt: number, reason: 'message_changed' | 'source_edited') {
+  rerun(attempt: number) {
     this.restartContext();
-    this.event({ kind: 'rerun', data: { attempt, reason } });
+    this.event({ kind: 'rerun', data: { attempt, reason: 'source_edited' } });
   }
 
   text(kind: TextKind, text: string) {

@@ -188,12 +188,14 @@ How overlapping tasks share the session:
 - Scheduled tasks, `/ask`, `/btw`, and private incognito threads do not block a regular task from resuming its stored session.
 - A task saves its session only if no overlapping task has saved a newer one since it started. Later turns pick up chat replies that session has not yet seen.
 - A reply that qualifies as a supplement joins the newest running task it can supplement.
-- A new mention without a reply is classified against the running tasks: it supplements one, starts in parallel, or replaces a task whose question changed. See [Tasks](configuration.md#tasks).
+- A new mention without a reply starts in parallel at once and sees the running tasks in its context. A classifier checks alongside whether it only adds to one of them; if so, that task also receives it, and the new task ends quietly unless it has already replied. See [Tasks](configuration.md#tasks).
 - Each task replies to its own source message.
 
 ### Stop a task
 
 Reply `/stop` to a task's source message, to a supplement it absorbed, or to a progress message or reply the bot sent for it. This stops the matching work, including a queued task for that message. Send `/stop` on its own to stop all running tasks and clear the queue, subject to the sender's permissions.
+
+The agent can stop another running or queued task in the same chat with `task.stop`, by the task ID listed in its context, for example when a new message replaces the question of a running task. It follows the same permissions as `/stop` for the person whose message the agent is answering: their own tasks always, and other people's tasks or scheduled tasks only for the owner and operators with the `/stop` grant. The trace records the stop as `task.stopped` with the ID of the task that stopped it.
 
 ### Withdrawn messages
 

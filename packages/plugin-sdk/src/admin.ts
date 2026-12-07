@@ -263,6 +263,8 @@ export interface TaskOutcome {
   /** Files a parallel task that ended earlier also changed while both ran. */
   fileOverlaps?: FileOverlap[];
   kind: 'delivered' | 'silent' | 'failed' | 'cancelled' | 'no-agent';
+  /** The running task that took this task's message as a supplement, which ended this task. */
+  mergedInto?: string;
   silentReason?: string;
 }
 
