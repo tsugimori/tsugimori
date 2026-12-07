@@ -2582,7 +2582,13 @@ test(
             sourceMessageId === 'first' && status === 'sent',
         ),
     );
-    assert.equal(await parallel(), 'Parallel task limit: 1. Running now: 1.');
+    // The slot is released just after the reply is recorded as sent.
+    let running = await parallel();
+    while (running === 'Parallel task limit: 1. Running now: 2.') {
+      await delay(10, undefined, { signal: t.signal });
+      running = await parallel();
+    }
+    assert.equal(running, 'Parallel task limit: 1. Running now: 1.');
     assert.equal(started.has('queued'), false);
     assert.equal(
       await parallel('default'),
