@@ -1001,12 +1001,15 @@ export class Executions {
           'Stop this chat’s sandbox, its background services and its running background exec jobs.',
         schema: object({}, []),
         run: async (_args, task) => {
-          // Cancelled jobs end first so they still record their output and wake the chat.
+          // Cancelled jobs end first so they still record their output. The
+          // agent stopped them itself, so their end does not wake the chat.
           const jobs = this.#deps.jobs.running(
             this.#deps.store.resolveChat(task.chat),
             execJobProvider,
           );
-          await Promise.all(jobs.map(({ id }) => this.#deps.jobs.cancel(id)));
+          await Promise.all(
+            jobs.map(({ id }) => this.#deps.jobs.cancel(id, { wake: false })),
+          );
           return {
             stopped: await this.stopChat(task.chat),
             ...(jobs.length && { cancelledJobs: jobs.map(({ id }) => id) }),

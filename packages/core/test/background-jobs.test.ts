@@ -271,7 +271,7 @@ test('background exec validation, timeouts and failures', async (t) => {
   assert.equal(f.job(failed.jobId)?.status, 'failed');
 });
 
-test('job.cancel, /jobs cancel and exec.stop cancel jobs and still wake the chat', async (t) => {
+test('job.cancel, /jobs cancel and exec.stop cancel jobs; only /jobs cancel wakes the chat', async (t) => {
   const f = await jobsFixture(t);
   const first = await f.startJob('one', { cmd: ['hang'], background: true });
   const second = await f.startJob('two', {
@@ -294,14 +294,23 @@ test('job.cancel, /jobs cancel and exec.stop cancel jobs and still wake the chat
     cancelled: true,
     status: 'cancelled',
   });
-  assert.match((await f.wakeFor(first.jobId)).prompt, /status=cancelled/);
+  // The agent cancelled the job itself, so no wake-up follows.
+  await until(t, () => f.job(first.jobId)?.notifiedAt !== null);
+  const skipped = (jobId: string) =>
+    f.trace.recent.some(
+      ({ name, attrs }) =>
+        name === 'job.wake' &&
+        attrs.jobId === jobId &&
+        attrs.reason === 'cancelled_by_agent',
+    );
+  assert.ok(skipped(first.jobId));
 
   await f.ask('cancel-command', `/jobs cancel ${second.jobId.slice(0, 8)}`);
   assert.equal(
     f.platform.sent.find(({ replyTo }) => replyTo === 'cancel-command')?.text,
     `Cancelled background job \`${second.jobId.slice(0, 8)}\`\\.`,
   );
-  await f.wakeFor(second.jobId);
+  assert.match((await f.wakeFor(second.jobId)).prompt, /status=cancelled/);
   await f.ask('cancel-again', `/jobs cancel ${second.jobId.slice(0, 8)}`);
   assert.match(
     f.platform.sent.find(({ replyTo }) => replyTo === 'cancel-again')!.text,
@@ -313,7 +322,16 @@ test('job.cancel, /jobs cancel and exec.stop cancel jobs and still wake the chat
     stopped: true,
     cancelledJobs: [third.jobId],
   });
-  await f.wakeFor(third.jobId);
+  await until(t, () => f.job(third.jobId)?.notifiedAt !== null);
+  assert.ok(skipped(third.jobId));
+  assert.equal(
+    f.wakes.filter(({ prompt }) =>
+      [first, third].some(({ jobId }) =>
+        prompt.includes(`(job ${jobId.slice(0, 8)})`),
+      ),
+    ).length,
+    0,
+  );
   for (const { jobId } of [first, second, third])
     assert.equal(f.job(jobId)?.status, 'cancelled');
 

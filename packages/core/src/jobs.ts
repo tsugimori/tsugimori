@@ -58,6 +58,8 @@ interface Running {
   external: boolean;
   grace?: NodeJS.Timeout;
   reason?: 'cancelled' | 'timed_out';
+  /** The agent cancelled the job itself, so its end does not wake the chat. */
+  silent?: boolean;
   timer: NodeJS.Timeout;
 }
 
@@ -290,11 +292,16 @@ export class Jobs {
     return this.#finish(id, result);
   }
 
-  /** Cancels a running job and waits until it has ended. */
-  async cancel(id: string) {
+  /**
+   * Cancels a running job and waits until it has ended. With `wake: false`
+   * (the agent cancelled its own job) the end is recorded without waking the
+   * chat, because the agent already knows.
+   */
+  async cancel(id: string, { wake = true }: { wake?: boolean } = {}) {
     const entry = this.#running.get(id);
     if (!entry) return false;
     entry.reason ??= 'cancelled';
+    if (!wake) entry.silent = true;
     await this.#stop(id, entry);
     return true;
   }
@@ -328,6 +335,17 @@ export class Jobs {
       (job.endedAt ?? job.startedAt) - job.startedAt,
       status === 'succeeded' ? 'ok' : 'error',
     );
+    if (entry.silent && status === 'cancelled') {
+      this.#deps.store.markJobNotified(job.id, this.#now());
+      this.#deps.trace.record('job.wake', {
+        adapterId: job.adapterId,
+        chatId: job.chatId,
+        jobId: job.id,
+        outcome: 'skipped',
+        reason: 'cancelled_by_agent',
+      });
+      return true;
+    }
     await this.#notify(job);
     return true;
   }
@@ -417,7 +435,9 @@ export class Jobs {
         own(id) ? this.complete(id, result) : Promise.resolve(false),
       cancel: (id) => {
         this.#checkTicketOwner(owner.chat, owner.userId);
-        return own(id) ? this.cancel(id) : Promise.resolve(false);
+        return own(id)
+          ? this.cancel(id, { wake: false })
+          : Promise.resolve(false);
       },
       get: own,
       list: () => this.list(owner.chat),
@@ -483,11 +503,11 @@ export class Jobs {
       {
         name: 'job.cancel',
         description:
-          'Cancel one of this chat’s running background jobs. Jobs belong to the chat that started them; a cancelled job still wakes this chat.',
+          'Cancel one of this chat’s running background jobs. Jobs belong to the chat that started them. A job you cancel does not wake this chat when it ends.',
         schema: object({ jobId: id }, ['jobId']),
         run: async (args, task) => {
           const job = owned(task, (args as { jobId: string }).jobId);
-          const cancelled = await this.cancel(job.id);
+          const cancelled = await this.cancel(job.id, { wake: false });
           return { jobId: job.id, cancelled, status: this.get(job.id)?.status };
         },
       },

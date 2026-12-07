@@ -66,6 +66,7 @@ Commands run with a minimal environment and an isolated network. Persistent writ
 - Background runs default to a one-hour timeout and allow up to six hours.
 - Each chat can run 4 jobs at once, and the gateway 16.
 - Ending a task or `/stop` leaves background jobs running. Cancel them with `/jobs cancel <id>`, `job.cancel`, or `exec.stop`.
+- A job that the agent cancels with `job.cancel` or `exec.stop` ends without waking the agent, because the agent already knows. A job cancelled with `/jobs cancel <id>` still wakes it.
 - After a gateway restart, jobs that were running are reported as interrupted.
 - Self-updates wait until running jobs finish.
 

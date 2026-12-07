@@ -151,6 +151,64 @@ test('timeouts, throws and cancellation end the job and wake the chat', async (t
   ]);
 });
 
+test('a job the agent cancels itself ends without waking the chat', async (t) => {
+  const f = setup(t);
+  const waitForAbort = async (signal: AbortSignal) => {
+    await new Promise((resolve) =>
+      signal.addEventListener('abort', resolve, { once: true }),
+    );
+    return { status: 'failed' as const, exitCode: null, output: 'partial' };
+  };
+  const byTool = f.jobs.start(owner, {
+    provider: 'exec',
+    label: 'tool',
+    run: waitForAbort,
+  });
+  const byTask = f.jobs.start(owner, {
+    provider: 'exec',
+    label: 'task',
+    run: waitForAbort,
+  });
+  const byOwner = f.jobs.start(owner, {
+    provider: 'exec',
+    label: 'owner',
+    run: waitForAbort,
+  });
+  const cancelTool = f.jobs.tools().find(({ name }) => name === 'job.cancel')!;
+  await cancelTool.run({ jobId: byTool.id }, {
+    chat,
+    principal: { adapterId: chat.adapterId, userId: 'alice' },
+    taskId: 'task-1',
+    signal: new AbortController().signal,
+  } as never);
+  assert.equal(await f.jobs.forTask(owner).cancel(byTask.id), true);
+  // /jobs cancel from a person still wakes the chat.
+  assert.equal(await f.jobs.cancel(byOwner.id), true);
+  await settled(f);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  for (const job of [byTool, byTask, byOwner]) {
+    const stored = f.store.getJob(job.id)!;
+    assert.equal(stored.status, 'cancelled');
+    assert.notEqual(stored.notifiedAt, null);
+  }
+  assert.deepEqual(
+    f.woken.map(({ job }) => job.id),
+    [byOwner.id],
+  );
+  await f.trace.flush();
+  const skipped = f.trace.recent
+    .filter(
+      ({ name, attrs }) =>
+        name === 'job.wake' && attrs.reason === 'cancelled_by_agent',
+    )
+    .map(({ attrs }) => attrs.jobId)
+    .sort();
+  assert.deepEqual(skipped, [byTask.id, byTool.id].sort());
+  // A later delivery pass does not wake them either.
+  await f.jobs.deliverPending();
+  assert.equal(f.woken.length, 1);
+});
+
 test('external providers complete jobs later and can be cancelled through a hook', async (t) => {
   const f = setup(t);
   const task = f.jobs.forTask(owner);
