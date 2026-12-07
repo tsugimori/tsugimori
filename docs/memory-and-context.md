@@ -195,6 +195,20 @@ How overlapping tasks share the session:
 
 Reply `/stop` to a task's source message, to a supplement it absorbed, or to a progress message or reply the bot sent for it. This stops the matching work, including a queued task for that message. Send `/stop` on its own to stop all running tasks and clear the queue, subject to the sender's permissions.
 
+### Withdrawn messages
+
+When a person withdraws or deletes a message and the platform reports it, the gateway cancels the task started by that message in the same chat. A queued task is removed before it runs. A running task stops, and its pending output, such as the final answer, is not sent. Approval cards the task was waiting on are withdrawn.
+
+If the reply is already being sent or was sent, the gateway keeps it and does not delete it. Withdrawing a follow-up that a task absorbed as a supplement does not cancel that task.
+
+Each affected task gets a `task.withdrawn` entry in its trace with the stage it was in (`queued`, `running`, `delivering`, or `finished`) and whether it was cancelled. The chat's trigger decisions record the deletion as `deleted`.
+
+| Platform | Withdrawal event                             |
+| -------- | -------------------------------------------- |
+| LINE     | Yes, from the `unsend` webhook event.        |
+| Teams    | Yes, from message removal notifications.     |
+| Telegram | No. The adapter receives no deletion events. |
+
 ## Follow-ups and edits
 
 Messages that arrive while a task is working can reach it as context-only supplements:

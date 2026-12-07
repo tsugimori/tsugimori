@@ -69,6 +69,24 @@ export function mapPostback(
   };
 }
 
+/** Maps an `unsend` webhook event to a deletion of the withdrawn message. */
+export function mapUnsend(
+  event: Record<string, unknown>,
+  ctx: AdapterContext,
+): Extract<PlatformInboundEvent, { type: 'delete' }> | undefined {
+  if (event.mode === 'standby') {
+    ctx.logDebug?.('line.standby_unsend_ignored');
+    return;
+  }
+  const sender = mapSource(record(event.source));
+  const messageId = nonempty(record(event.unsend)?.messageId);
+  if (!sender || !messageId) {
+    ctx.logWarning?.('line.unsend_incomplete');
+    return;
+  }
+  return { chatId: sender.chatId, messageId, type: 'delete' };
+}
+
 export function mapEvent(
   event: Record<string, unknown>,
   ctx: AdapterContext,

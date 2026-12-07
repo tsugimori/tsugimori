@@ -1289,19 +1289,77 @@ export class Tasks {
     return denied ? 'denied' : undefined;
   }
 
+  /**
+   * Cancels unfinished tasks started by a withdrawn source message. A reply
+   * that is already being delivered or was delivered stays; the withdrawal is
+   * only recorded on that task.
+   */
   cancelSource(chat: ChatRef, messageId: string, sourceChatId?: string) {
-    const { store } = this.#deps;
+    const { store, trace } = this.#deps;
+    chat = store.resolveChat(chat);
     this.cancelApprovals(chat, messageId, sourceChatId);
     const key = chatKey(chat);
-    for (const work of this.#work.values()) {
+    const activity = this.#chats.get(key);
+    const record = (
+      task: TaskRecord,
+      stage: 'queued' | 'running' | 'delivering' | 'finished',
+    ) =>
+      trace.record('task.withdrawn', {
+        ...chat,
+        taskId: task.id,
+        messageId,
+        stage,
+        status: task.status,
+        cancelled: stage === 'queued' || stage === 'running',
+      });
+    const handled = new Set<string>();
+    for (const work of [...this.#work.values()]) {
+      const task = store.getTask(work.id);
       if (
-        chatKey(store.resolveChat(work.chat)) === key &&
-        store.getTask(work.id)?.sourceChatId === (sourceChatId ?? null) &&
-        work.messageIds.has(messageId)
-      ) {
+        !task ||
+        chatKey(store.resolveChat(work.chat)) !== key ||
+        task.sourceChatId !== (sourceChatId ?? null) ||
+        work.input.message.messageId !== messageId
+      )
+        continue;
+      handled.add(work.id);
+      if (activity?.queued.includes(work)) {
+        activity.queued = activity.queued.filter((queued) => queued !== work);
         this.#cancel(work);
+        store.updateTask(work.id, {
+          status: 'cancelled',
+          finishedAt: Date.now(),
+        });
+        record(task, 'queued');
+        work.dequeue('error');
+        this.#work.delete(work.id);
+        work.resolve();
+        continue;
       }
+      if (task.status !== 'queued' && task.status !== 'running') {
+        record(task, task.status === 'sending' ? 'delivering' : 'finished');
+        continue;
+      }
+      if (work.cancel.signal.aborted) continue;
+      if (!work.rerunRequested) this.#abortAttempt(work, true);
+      this.#cancel(work);
+      store.updateTask(work.id, {
+        status: 'cancelled',
+        finishedAt: Date.now(),
+      });
+      record(task, 'running');
     }
+    for (const task of store.listChatTasks(chat))
+      if (
+        !handled.has(task.id) &&
+        task.sourceMessageId === messageId &&
+        (task.sourceChatId ?? null) === (sourceChatId ?? null) &&
+        task.status !== 'queued' &&
+        task.status !== 'running' &&
+        task.status !== 'sending'
+      )
+        record(task, 'finished');
+    if (activity) this.#startAvailable(chat);
   }
 
   cancelApprovals(chat: ChatRef, messageId?: string, sourceChatId?: string) {

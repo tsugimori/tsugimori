@@ -59,7 +59,7 @@ import {
   validToken,
 } from './setup.ts';
 import { lineStickers, searchLineStickers } from './stickers.ts';
-import { mapEvent, mapPostback } from './updates.ts';
+import { mapEvent, mapPostback, mapUnsend } from './updates.ts';
 import { webhook, webhookPath } from './webhook.ts';
 
 const messagesPerRequest = 5;
@@ -167,7 +167,7 @@ export class LineAdapter implements PlatformAdapter {
     ...uploadLimits,
     stickers: true,
     stickerDownloadById: true,
-    deleteEvents: false,
+    deleteEvents: true,
     inlineButtons: true,
     maxInlineButtons: maxQuickReplies,
     maxTextLength: maxText,
@@ -181,6 +181,8 @@ export class LineAdapter implements PlatformAdapter {
   readonly #now: () => number;
   readonly #queued = new WeakMap<QueuedMedia, QueuedLineMedia>();
   readonly #seen = new Lru<true>(4096);
+  /** Messages still waiting for their sender profile before they are emitted. */
+  readonly #emitting = new Map<string, Promise<void>>();
   readonly #sent = new Lru<true>(4096);
   readonly #quotes = new Lru<string>(4096);
   readonly #replies = new Lru<ReplyToken>(4096);
@@ -432,6 +434,21 @@ export class LineAdapter implements PlatformAdapter {
           );
         continue;
       }
+      if (event.type === 'unsend') {
+        const deletion = mapUnsend(event, ctx);
+        if (!deletion) continue;
+        // A withdrawal follows the message it removes, which may still wait for its profile.
+        const pending = this.#emitting.get(
+          messageKey(deletion.chatId, deletion.messageId),
+        );
+        void (async () => {
+          await pending;
+          if (!signal.aborted) await ctx.emit(deletion);
+        })().catch((error: unknown) => {
+          if (!signal.aborted) ctx.logError?.('line.event_emit_failed', error);
+        });
+        continue;
+      }
       const mapped = mapEvent(event, ctx);
       if (!mapped) continue;
       const { inbound, profilePath, quoteToken, replyToken } = mapped;
@@ -449,11 +466,15 @@ export class LineAdapter implements PlatformAdapter {
       inbound.repliesToBot =
         replyTo !== undefined &&
         this.#sent.get(messageKey(chatId, replyTo)) === true;
-      void this.#emit(ctx, inbound, profilePath, signal).catch(
-        (error: unknown) => {
+      const key = messageKey(chatId, messageId);
+      const emitting = this.#emit(ctx, inbound, profilePath, signal)
+        .catch((error: unknown) => {
           if (!signal.aborted) ctx.logError?.('line.event_emit_failed', error);
-        },
-      );
+        })
+        .finally(() => {
+          if (this.#emitting.get(key) === emitting) this.#emitting.delete(key);
+        });
+      this.#emitting.set(key, emitting);
     }
   }
 

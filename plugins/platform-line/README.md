@@ -72,6 +72,7 @@ The instance looks up `secretEnv` and `tokenEnv` in its private credential store
 
 - The listener accepts signed POSTs at `/line/<id>`, `/line/<id>/`, and `/line/<id>/webhook`. It ignores query strings and limits bodies to 1 MiB.
 - Non-text inbound messages appear as type placeholders. Standby messages and messages without a sender ID are ignored.
+- An `unsend` event reports the withdrawn message to the gateway as a deletion, which cancels a task that message started and has not yet replied to. See [Withdrawn messages](../../docs/memory-and-context.md#withdrawn-messages). Other non-message events, such as join and follow, are ignored.
 
 ### Reply tokens and metered push
 

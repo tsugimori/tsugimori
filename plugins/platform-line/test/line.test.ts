@@ -177,6 +177,22 @@ function message(
   };
 }
 
+function unsend(
+  messageId: string,
+  source: object = { type: 'user', userId },
+  fields: object = {},
+) {
+  return {
+    type: 'unsend',
+    mode: 'active',
+    webhookEventId: 'unsend-' + messageId,
+    deliveryContext: { isRedelivery: false },
+    source,
+    unsend: { messageId },
+    ...fields,
+  };
+}
+
 function postback(
   id: string,
   data: string,
@@ -270,6 +286,7 @@ async function fixture(
   t.after(() => adapter.stop());
   const events: InboundMessage[] = [];
   const callbacks: Extract<PlatformInboundEvent, { type: 'callback' }>[] = [];
+  const deletions: Extract<PlatformInboundEvent, { type: 'delete' }>[] = [];
   const warnings: string[] = [];
   const errors: { error: unknown; event: string }[] = [];
   const debug: string[] = [];
@@ -281,6 +298,7 @@ async function fixture(
   await adapter.start({
     async emit(event) {
       if (event.type === 'callback') callbacks.push(event);
+      else if (event.type === 'delete') deletions.push(event);
       else {
         assert.equal(event.type, 'message');
         events.push(event);
@@ -299,6 +317,7 @@ async function fixture(
     base,
     debug,
     callbacks,
+    deletions,
     errors,
     info,
     events,
@@ -453,6 +472,49 @@ test('redeliveries dedupe and group, room, DM, media, mentions and profiles map 
       ({ path }) => path === `/v2/bot/room/${roomId}/member/${userId}`,
     ),
   );
+});
+
+test('unsend events map to deletions after the withdrawn message is emitted', async (t) => {
+  const profile = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const f = await fixture(
+    t,
+    fakeApi(async ({ path }) => {
+      if (path.startsWith('/v2/bot/group/')) await profile.promise;
+      return undefined;
+    }),
+    {
+      emit: (event) => {
+        order.push(`${event.type}:${'messageId' in event && event.messageId}`);
+        return Promise.resolve();
+      },
+    },
+  );
+  const group = { type: 'group', groupId, userId };
+  assert.equal(
+    await f.post([
+      message('mg', group),
+      unsend('mg', group),
+      unsend('md'),
+      unsend('standby', undefined, { mode: 'standby' }),
+      unsend('incomplete', { type: 'group', groupId }),
+      { ...unsend('empty'), unsend: {} },
+    ]),
+    200,
+  );
+  await waitFor(() => f.deletions.length === 1);
+  profile.resolve();
+  await waitFor(() => f.deletions.length === 2);
+  assert.deepEqual(order, ['delete:md', 'message:mg', 'delete:mg']);
+  assert.deepEqual(f.deletions, [
+    { chatId: userId, messageId: 'md', type: 'delete' },
+    { chatId: groupId, messageId: 'mg', type: 'delete' },
+  ]);
+  assert.deepEqual(f.warnings, [
+    'line.unsend_incomplete',
+    'line.unsend_incomplete',
+  ]);
+  assert.ok(f.debug.includes('line.standby_unsend_ignored'));
 });
 
 test('quick replies attach to the last text part and preserve LINE label and data limits', async (t) => {
@@ -2573,9 +2635,10 @@ test('LINE conforms to the platform contract', { timeout: 5000 }, async (t) => {
           const status = await post('http://127.0.0.1:' + port, [
             message('normal'),
             message('echo', { type: 'group', groupId, userId: bot.userId }),
+            unsend('normal'),
           ]);
           assert.equal(status, 200);
-          await waitFor(() => events.length === 2);
+          await waitFor(() => events.length === 3);
           return {
             messageId: 'normal',
             ownEcho: { disposition: 'emitted', messageId: 'echo' },
