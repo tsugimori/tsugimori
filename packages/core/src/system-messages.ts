@@ -302,6 +302,9 @@ const messages = {
       'Started a new conversation. Your next message will use a new session.',
     btwUsage: `Usage: ${c('/btw')} <message>`,
     askUsage: `Usage: ${c('/ask')} <message>`,
+    reviewUsage: `Usage: reply ${c('/review')} [note] to one of my replies in this chat. I read that task’s record, find the cause and propose a rule fix.`,
+    reviewNoRecord:
+      'No task record found for that message. Reply to one of my replies in this chat.',
     btwFresh: 'Answering in a fresh session without conversation history.',
     noPreviews: 'No open previews.',
     preview: (id: string, url: string, port: number, expires: string) =>
@@ -796,6 +799,8 @@ const messages = {
     newSuccess: '已開始新對話，下一則訊息會用新的 session。',
     btwUsage: `用法：${c('/btw')} <訊息>`,
     askUsage: `用法：${c('/ask')} <訊息>`,
+    reviewUsage: `用法：以 ${c('/review')} [備註] 回覆我在此聊天室的某則回覆。我會讀取該任務的紀錄，找出原因並提出規則修正。`,
+    reviewNoRecord: '找不到這則訊息的任務紀錄。請回覆我在此聊天室的某則回覆。',
     btwFresh: '將在不含對話紀錄的新工作階段回答。',
     noPreviews: '目前沒有開啟的預覽。',
     preview: (id: string, url: string, port: number, expires: string) =>

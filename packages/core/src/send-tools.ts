@@ -33,6 +33,7 @@ import {
 import type { AttachmentReference } from './attachments.ts';
 import type { BeforeDelivery, Outbound, OutboundImage } from './outbound.ts';
 import type { Runtime } from './runtime.ts';
+import type { SessionCommand } from './supplements.ts';
 import type { ToolDetails } from './tool-details.ts';
 
 import {
@@ -130,7 +131,7 @@ interface Round {
   onParts(parts: readonly SendPart[]): void;
   onProgress(text: string, signal: AbortSignal): Promise<unknown>;
   onReplyRecorded(chat: ChatRef, seq: number): void;
-  sessionCommand?: 'ask' | 'btw';
+  sessionCommand?: SessionCommand['mode'];
   source: string;
   /** The source chat prefix a scoped work chat turn is limited to. */
   sourcePrefix?: string;

@@ -65,6 +65,10 @@ const descriptions = {
   },
   preview: { en: 'Close a preview', 'zh-TW': '關閉預覽' },
   previews: { en: 'List open previews', 'zh-TW': '列出開啟中的預覽' },
+  review: {
+    en: 'Reply to one of my replies to find why it went wrong and propose a rule fix',
+    'zh-TW': '回覆我的某則回覆，找出出錯原因並提出規則修正',
+  },
   sandbox: {
     en: systemMessages('en').sandbox.command,
     'zh-TW': systemMessages('zh-TW').sandbox.command,
@@ -123,6 +127,7 @@ export const commandScopes = {
   help: 'member',
   incognito: 'member',
   new: 'member',
+  review: 'member',
   // Delegation applies to the conversation where the command is issued.
   compact: 'chat',
   fast: 'chat',

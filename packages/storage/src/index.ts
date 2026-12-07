@@ -787,6 +787,8 @@ export interface Store {
   deletePairingCode(adapterId: string): void;
   /** Removes a question that was never delivered. */
   deleteTicketQuestion(ticketId: number, n: number): void;
+  /** The recent task in this chat that delivered the message, if any. */
+  deliveringTask(ref: ChatRef, messageId: string): TaskRecord | undefined;
   deliveryAddress(
     ref: ChatRef,
   ):

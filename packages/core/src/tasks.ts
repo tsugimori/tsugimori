@@ -70,7 +70,11 @@ import type { OutboundImage } from './outbound.ts';
 import type { Runtime } from './runtime.ts';
 import type { StickerIndex } from './stickers.ts';
 import type { BackgroundSummaries } from './summary.ts';
-import type { PendingContext, TaskInput } from './supplements.ts';
+import type {
+  PendingContext,
+  SessionCommand,
+  TaskInput,
+} from './supplements.ts';
 import type { ToolDetail, ToolDetails } from './tool-details.ts';
 
 import {
@@ -115,6 +119,7 @@ import { messageIncognitoThreadId } from './inbound-message.ts';
 import { FfmpegMissing, findFfmpeg, prepareImage } from './media.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
 import { serviceLookup } from './registry.ts';
+import { reviewGuidance, reviewRecord, reviewRecordBlock } from './review.ts';
 import { hasPackages, requestedPackages } from './sandbox-packages.ts';
 import { canShowProgress, progressLine, sendTools } from './send-tools.ts';
 import { Supplements } from './supplements.ts';
@@ -2304,6 +2309,7 @@ export class Tasks {
             },
             canManage: () => canManageMemory(work.chat, message.userId),
             scoped: work.input.historySource !== undefined,
+            review: work.input.sessionCommand?.mode === 'review',
             isAbout: (userId: string) => {
               if (
                 message.replyTo?.sender?.id === userId ||
@@ -3060,7 +3066,9 @@ export class Tasks {
           guidance,
         );
         // A turn scoped to one source chat skips the work chat's memory notes.
+        // A review reads the memory the reviewed task had from its record.
         if (
+          sessionCommand?.mode !== 'review' &&
           incognitoId === undefined &&
           incognitoThreadId === undefined &&
           incognitoPrompt === undefined &&
@@ -3129,17 +3137,43 @@ export class Tasks {
           const at = entries.findIndex(
             (entry) => entry.kind === 'new' && entry.seq === input.seq,
           );
-          entries.splice(at < 0 ? entries.length : at, 0, {
-            kind: 'new',
-            block: {
-              scope: 'turn',
-              source: 'system',
-              trust: 'trusted',
-              content: sessionCommand.prompt
-                ? `The latest message was sent to you with the /${sessionCommand.mode} command. Reply to it.`
-                : `The user sent /${sessionCommand.mode} without text, replying to a message. Respond to the replied-to message.`,
+          const reviewed =
+            sessionCommand.mode === 'review'
+              ? store.getTask(sessionCommand.taskId)
+              : undefined;
+          entries.splice(
+            at < 0 ? entries.length : at,
+            0,
+            {
+              kind: 'new',
+              block: {
+                scope: 'turn',
+                source: 'system',
+                trust: 'trusted',
+                content:
+                  sessionCommand.mode === 'review'
+                    ? reviewGuidance
+                    : sessionCommand.prompt
+                      ? `The latest message was sent to you with the /${sessionCommand.mode} command. Reply to it.`
+                      : `The user sent /${sessionCommand.mode} without text, replying to a message. Respond to the replied-to message.`,
+              },
             },
-          });
+            ...(reviewed
+              ? [
+                  {
+                    kind: 'new' as const,
+                    block: reviewRecordBlock(
+                      await reviewRecord(
+                        store,
+                        this.#deps.workspace,
+                        reviewed,
+                        input.message.userId,
+                      ),
+                    ),
+                  },
+                ]
+              : []),
+          );
         }
         if (btw)
           entries.unshift({
@@ -4325,7 +4359,7 @@ export class Tasks {
       incognitoThreadId?: number;
       onDelivery(ids: readonly string[], error?: unknown): void;
       onReceipt(receipt: SendReceipt, image: boolean): void;
-      sessionCommand?: 'ask' | 'btw';
+      sessionCommand?: SessionCommand['mode'];
       signal: AbortSignal;
       threadReplyTo?: string;
     },

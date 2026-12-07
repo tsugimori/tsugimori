@@ -5521,13 +5521,35 @@ export class Gateway {
         break;
       case 'incognito':
       case 'ask':
-      case 'btw': {
+      case 'btw':
+      case 'review': {
         if (
           this.#removingPlatform(adapter.id) ||
           this.#removingAgentRoute(chat)
         )
           break;
-        if (name === 'incognito')
+        if (name === 'review') {
+          // Only a reply to one of the agent's replies in this chat has a record to review.
+          const reviewed =
+            message.replyTo && store.deliveringTask(chat, message.replyTo.id);
+          if (reviewed)
+            this.#tasks.dispatch(
+              adapter,
+              chat,
+              {
+                message,
+                seq,
+                incognitoThreadId,
+                sessionCommand: {
+                  mode: name,
+                  prompt: redactPairingCodes(args),
+                  taskId: reviewed.id,
+                },
+              },
+              onTask,
+            );
+          else await send(message.replyTo ? m.reviewNoRecord : m.reviewUsage);
+        } else if (name === 'incognito')
           this.#tasks.dispatch(
             adapter,
             chat,

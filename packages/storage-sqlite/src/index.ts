@@ -4625,6 +4625,23 @@ export class SqliteStore implements Store {
     }
   }
 
+  deliveringTask(ref: ChatRef, messageId: string) {
+    ref = this.resolveChat(ref);
+    const rows = this.#db
+      .select({ taskId: taskEvents.taskId, data: taskEvents.data })
+      .from(taskEvents)
+      .innerJoin(tasks, eq(tasks.id, taskEvents.taskId))
+      .where(and(chatScope(tasks, ref), eq(taskEvents.kind, 'delivery')))
+      .orderBy(desc(tasks.createdAt), taskEvents.seq)
+      .limit(5_000)
+      .all();
+    const row = rows.find(
+      ({ data }) =>
+        decodeRecord<{ messageId?: string }>(data).messageId === messageId,
+    );
+    return row && this.getTask(row.taskId);
+  }
+
   getTaskEvents(taskId: string) {
     return this.#db
       .select()

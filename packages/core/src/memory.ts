@@ -42,6 +42,8 @@ type Turn = {
   chat: ChatRef;
   isAbout(userId: string): boolean;
   isOwner(): boolean;
+  /** A /review turn reads chat-level notes and the sender's own entries only. */
+  review?: boolean;
   /**
    * The turn is limited to one source chat of a work chat that also holds other
    * chats' messages, so the work chat's shared notes may repeat them.
@@ -200,6 +202,24 @@ interface Dependencies {
   workspace: string;
 }
 
+const chatMemoryPrefix = 'Chat memory ';
+
+/** The person whose entries a recorded memory context block holds, if any. */
+export function memoryPerson(content: string) {
+  if (!content.startsWith(chatMemoryPrefix)) return;
+  try {
+    const entry = JSON.parse(content.slice(chatMemoryPrefix.length)) as {
+      scope?: unknown;
+      userId?: unknown;
+    };
+    return entry.scope === 'person' && typeof entry.userId === 'string'
+      ? entry.userId
+      : undefined;
+  } catch {
+    return;
+  }
+}
+
 export class Memory {
   readonly #deps: Dependencies;
 
@@ -312,7 +332,7 @@ export class Memory {
           scope: 'inline',
           source: 'external',
           trust: 'untrusted',
-          content: `Chat memory ${JSON.stringify(entry)}`,
+          content: `${chatMemoryPrefix}${JSON.stringify(entry)}`,
         });
     return blocks;
   }
@@ -460,6 +480,14 @@ export class Memory {
       )
         throw new ToolFailure(
           'This turn only sees messages from its own chat. The shared notes of this conversation and other people’s entries can include other chats’ content, so only the sender’s own entries and global notes are available.',
+        );
+      if (
+        addressed?.review &&
+        (args.list ||
+          (userId !== undefined && userId !== addressed.source.userId))
+      )
+        throw new ToolFailure(
+          'A review reads only the reviewed task’s record, chat-level and global notes, and the sender’s own entries, not other people’s memory.',
         );
       if (
         addressed &&

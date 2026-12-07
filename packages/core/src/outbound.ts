@@ -25,6 +25,7 @@ import {
 import { workAdapterId } from '@tsugimori/storage';
 
 import type { HookRunner, Logger } from './hooks.ts';
+import type { SessionCommand } from './supplements.ts';
 import type { WebImageNetwork } from './web-image.ts';
 
 import { replaceMarkdownImages } from './markdown-images.ts';
@@ -74,7 +75,7 @@ interface ReplyRecording {
   incognitoId?: number;
   incognitoThreadId?: number;
   onReplyRecorded?(chat: ChatRef, seq: number): void;
-  sessionCommand?: 'ask' | 'btw';
+  sessionCommand?: SessionCommand['mode'];
   threadReplyTo?: string;
   /** Tags the recorded messages with this ticket. */
   ticketId?: number;

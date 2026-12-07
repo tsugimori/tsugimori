@@ -3634,12 +3634,25 @@ test('/help formats the commands available to the sender without buttons', async
   assert.match(dmHelp, /^\/setup · /m);
   assert.match(dmHelp, /^\/operator · 管理代理操作權限$/m);
   assert.match(dmHelp, /^\/update · 檢查更新或設定自動更新/m);
-  assert.equal(dmHelp.split('\n').length, 27);
+  assert.equal(dmHelp.split('\n').length, 28);
   assert.match(dmHelp, /^\/tickets · /m);
   const memberHelp = await help('member-help', member);
   assert.deepEqual(
     memberHelp.split('\n').map((line) => line.split(' · ')[0]),
-    ['/ask', '/btw', '/context', '/help', '/incognito', '/memory', '/new'],
+    [
+      '/ask',
+      '/btw',
+      '/context',
+      '/help',
+      '/incognito',
+      '/memory',
+      '/new',
+      '/review',
+    ],
+  );
+  assert.match(
+    memberHelp,
+    /^\/review · 回覆我的某則回覆，找出出錯原因並提出規則修正$/m,
   );
   assert.match(memberHelp, /^\/help · 查看可用指令$/m);
 

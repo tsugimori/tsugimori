@@ -32,6 +32,7 @@ Ordinary messages enter chat history even when they do not trigger a turn. Group
 | `/new`                                 | Owner, members                                            | Resets the agent session and ends incognito mode. Trailing text is ignored.                                                                                     |
 | `/ask <message>`                       | Owner, members                                            | Answers in a fresh one-off session with history tools available on demand. Send it bare as a reply to ask about that message.                                   |
 | `/btw <message>`                       | Owner, members                                            | Asks a side question about this conversation. Send it bare as a reply to ask about that message.                                                                |
+| `/review [note]`                       | Owner, members                                            | Sent as a reply to one of the agent's replies in this chat, finds why it went wrong and proposes a rule fix. See [Review a reply](#review-a-reply-with-review). |
 | `/incognito [on\|off]`                 | Owner, members                                            | Toggles incognito mode, or sets it explicitly with `on` or `off`.                                                                                               |
 | `/incognito <message>`                 | Owner, members                                            | Starts a private reply thread, or sends a message in the active chat-wide incognito window.                                                                     |
 | `/context`                             | Owner, members                                            | Shows session counts, token usage, context and tool definition sizes, and incognito mode.                                                                       |
@@ -143,6 +144,20 @@ Both commands answer one question without disturbing the chat's main session. Se
 
 - `/ask` starts a fresh one-off session. It includes the explicit reply thread and loads other history only when the agent requests it through history tools. Its questions and answers are part of ordinary history.
 - `/btw` answers on an ephemeral fork of the active session when the agent supports session forks (Codex). Otherwise it answers in a fresh session and says so. `/btw` questions and answers stay out of ordinary recent history, history tools and summaries. An explicit reply can still bring them into its thread.
+
+## Review a reply with /review
+
+Reply `/review` to one of the agent's replies in the same chat when it went wrong, optionally with a note such as `/review it ignored the attached file`. Without a reply target, or when the replied-to message has no task record in this chat, the bot explains the usage instead.
+
+The review runs as its own task with the chat's current agent and model. It reads the reviewed task's record only and does not rerun it: the task's input and context, the rules, skills and guides it loaded, its tool calls, events, trace, outcome and reply. It answers in the chat with:
+
+- the cause: missing rule, rule conflict, misleading tool description, missing context, or other;
+- the evidence from the record;
+- a concrete proposed diff.
+
+The fix targets the chat's own rules or skills by default and is submitted with `rules.write`, so the [usual rules](#chat-rules-and-skills-ruleswrite) apply: the owner and operators with `rules` apply it directly, and other members' fixes wait for approval. Workspace-wide files such as `AGENTS.md`, `SOUL.md`, platform guides and workspace skills change only when the owner explicitly asks for it in the `/review`, and then only through a `workspace.edit` approval card.
+
+A review does not read another person's personal memory. When you review a task someone else triggered, that person's and other people's personal memory entries, and memory tool calls about them, are withheld from the record, and memory tools in the review return only chat-level notes, global notes and your own entries. The review's own task, with its full input, tool calls, trace and any error, appears in the admin console like any other task.
 
 ## Use incognito mode
 

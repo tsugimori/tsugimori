@@ -6,6 +6,12 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { TriggerMode } from '@tsugimori/storage';
 
+/** A one-off turn started by /ask, /btw or /review. */
+export type SessionCommand =
+  | { mode: 'ask' | 'btw'; prompt: string }
+  /** Reviews the recorded task that delivered the replied-to message. */
+  | { mode: 'review'; prompt: string; taskId: string };
+
 export interface TaskInput {
   commandAuthorized?(): boolean;
   compact?: boolean;
@@ -31,7 +37,7 @@ export interface TaskInput {
     target: Omit<OutboundMessage, 'text'>;
   };
   seq: number;
-  sessionCommand?: { mode: 'ask' | 'btw'; prompt: string };
+  sessionCommand?: SessionCommand;
   /** Trigger mode when an ordinary message was admitted. */
   triggerMode?: TriggerMode | null;
 }
