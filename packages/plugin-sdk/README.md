@@ -128,7 +128,7 @@ When a provider asks an agent connector to approve a native operation, such as a
 | `registerRedactor(fn)`, `redact(text)`                                     | Redacts text in browser output and browser tool details.                                                            |
 | `sendAllowed`, `webAllowed`                                                | The task's capabilities.                                                                                            |
 | `sendMessage(text)`                                                        | Sends to the task's chat under its delivery rules.                                                                  |
-| `notifyOwner(text)`                                                        | Sends an owner notice.                                                                                              |
+| `notifyOwner(text)`                                                        | Sends an owner notice to the owner's DM on the primary platform, falling back in config order.                      |
 | `jobs`                                                                     | Starts, completes, cancels, and lists background jobs for the task's chat. See [Background jobs](#background-jobs). |
 | `isOwner(principal)`, `hasSystemGrant(principal, item)`                    | Authority checks, for example the `browser` system grant.                                                           |
 | `getService(name)`                                                         | Resolves a service. See [Services](#services).                                                                      |

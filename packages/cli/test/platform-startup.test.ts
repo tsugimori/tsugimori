@@ -148,6 +148,24 @@ async function fixture(
     gateway,
     getMePaths,
     notices,
+    /** Records the owner's DM on a platform, so owner notices can reach it. */
+    ownerDm(id: string) {
+      const dm = { adapterId: id, chatId: owner };
+      store.recordInbound(
+        { ...dm, kind: 'dm', title: null },
+        { adapterId: id, userId: owner, display: null },
+        {
+          ...dm,
+          direction: 'inbound',
+          messageId: 'prior-dm',
+          raw: null,
+          replyTo: null,
+          text: 'Earlier message',
+          threadId: null,
+          userId: owner,
+        },
+      );
+    },
     registry,
     get requests() {
       return requests;
@@ -291,19 +309,25 @@ test('two Telegram startup 502s leave schedules due until the adapter recovers',
 
 test('Telegram 401 stops startup retries and sends a localized owner notice once', async (t) => {
   const f = await fixture(t, () => failure(401), 'zh-TW');
+  f.ownerDm(fallbackId);
   await f.gateway.start();
   await f.gateway.idle();
   assert.equal(f.requests, 1);
-  assert.deepEqual(f.notices, [
-    '環境檢查有問題：\nplatform/telegram-test · Telegram 機器人權杖：請檢查機器人權杖以及與 Telegram 的連線。',
-  ]);
+  // Telegram is the primary platform but is down, so notices fall back to the next one.
+  assert.deepEqual(
+    f.notices.filter((text) => !text.startsWith('已啟動')),
+    [
+      '環境檢查有問題：\nplatform/telegram-test · Telegram 機器人權杖：請檢查機器人權杖以及與 Telegram 的連線。',
+    ],
+  );
   assert.deepEqual(
     f.attempts.map(({ attempt, nextDelayMs }) => [attempt, nextDelayMs]),
     [[1, null]],
   );
+  const before = f.notices.length;
   await f.advance(10 * 60_000);
   assert.equal(f.requests, 1);
-  assert.equal(f.notices.length, 1);
+  assert.equal(f.notices.length, before);
   assert.match(
     (await f.status())!,
     /telegram-test · Telegram 無法使用 · 請檢查機器人權杖/,
@@ -316,23 +340,29 @@ test('Telegram retry-after delays the next attempt and the owner gets one outage
     (attempt) => (attempt === 1 ? failure(429, 360) : identity()),
     'zh-TW',
   );
+  f.ownerDm(adapterId);
+  f.ownerDm(fallbackId);
+  // The startup notice falls back to the fake platform while Telegram is down.
+  const notices = () => f.notices.filter((text) => !text.startsWith('已啟動'));
   await f.gateway.start();
   assert.equal(f.attempts[0]?.nextDelayMs, 360_000);
   await f.advance(300_000 - 1);
-  assert.equal(f.notices.length, 0);
+  assert.equal(notices().length, 0);
   await f.advance(1);
-  assert.deepEqual(f.notices, [
+  // Telegram is the primary platform, so the outage notice falls back.
+  assert.deepEqual(notices(), [
     'telegram-test 已有五分鐘無法啟動，閘道器將繼續重試。',
   ]);
   await f.advance(59_999);
   assert.equal(f.requests, 1);
-  assert.equal(f.notices.length, 1);
+  assert.equal(notices().length, 1);
   await f.advance(1);
   assert.equal(f.requests, 2);
+  // Once Telegram recovers, the recovery notice goes through it again.
   assert.deepEqual(f.sent, ['telegram-test 已恢復運作。']);
   await f.advance(360_000);
   assert.equal(f.sent.length, 1);
-  assert.equal(f.notices.length, 1);
+  assert.equal(notices().length, 1);
 });
 
 test(

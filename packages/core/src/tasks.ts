@@ -170,11 +170,8 @@ interface TaskDependencies {
   log: Logger;
   mediaExtractors(): readonly MediaExtractor[];
   memory: Memory;
-  notifyOwner(
-    adapter: PlatformAdapter,
-    text: string,
-    category?: string,
-  ): Promise<void>;
+  /** Sends a private notice to the owner's DM on the primary platform, falling back in config order. */
+  notifyOwner(text: string, category?: string): Promise<void>;
   now(): number;
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
@@ -2182,7 +2179,7 @@ export class Tasks {
     webAllowed: boolean,
     workdir: TaskToolContext['workdir'],
   ) {
-    const { adapter, chat, id } = work;
+    const { chat, id } = work;
     const lifetime = new AbortController();
     const signal = AbortSignal.any([work.cancel.signal, lifetime.signal]);
     const disposers: NonNullable<Work['taskTools']>['disposers'] = [];
@@ -2215,7 +2212,7 @@ export class Tasks {
           locale: this.#deps.runtime.config.locale,
           notifyOwner: async (text, category) => {
             signal.throwIfAborted();
-            await this.#deps.notifyOwner(adapter, text, category);
+            await this.#deps.notifyOwner(text, category);
           },
           redact: (text) =>
             this.#deps.toolDetails.redactor()(

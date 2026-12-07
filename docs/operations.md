@@ -159,13 +159,32 @@ corepack pnpm exec tsugimori doctor [dir] [--json]
 
 `doctor` checks Node.js, the database path, Git, configured listener conflicts, ingress, enabled plugin capabilities, and each enabled platform and agent. Each line shows the status, target, title, and detail, followed by a fix command or hint when one applies. It exits with status 1 when any check fails. When the gateway is running in the workspace, `doctor` runs the checks inside the gateway so the results match what it sees.
 
-At startup, the gateway logs each failed check as an `environment.check` event and disables the affected capabilities where it can. For example, without Git the gateway disables workspace version recording, and a plugin whose checks fail has its tools hidden. Startup failure notices go to an owner direct chat on a platform with free push messages. `/status` also lists failed checks, and `/status`, `doctor`, and the admin overview show ingress health.
+At startup, the gateway logs each failed check as an `environment.check` event and disables the affected capabilities where it can. For example, without Git the gateway disables workspace version recording, and a plugin whose checks fail has its tools hidden. Startup failure notices go to the owner like other [owner notices](#owner-notices). `/status` also lists failed checks, and `/status`, `doctor`, and the admin overview show ingress health.
+
+## Owner notices
+
+The first entry in `platforms` is the primary platform. Messages meant only for the owner go to the owner's direct chat on that platform:
+
+- startup notices, startup hold, environment check, and platform outage or recovery notices
+- update approval cards and update results that do not answer a card
+- notices from plugins, such as a browser egress notice
+- pairing codes from `/setup pair new` run by an operator, or from setup run outside the owner's direct chat
+
+When the primary platform cannot take the message, the gateway tries the next platforms in config order. A platform is passed over when it is not running or being removed, has no owner, has no recorded owner direct chat, or can only reply. A send that fails moves to the next platform, unless it may have been delivered, which stops the fallback so the owner does not get the message twice.
+
+Every fallback is logged:
+
+| Event                           | Fields                                                                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway.owner_route_skipped`   | `target` (the message kind), `adapterId`, and `reason`: `not_running`, `removing`, `no_owner`, `no_owner_dm`, or `no_push`.                                       |
+| `gateway.owner_delivery_failed` | `target`, then `adapterId`, `outcome` (`failed` or `delivery_unknown`), and the full `error`; or `reason: "no_owner_dm"` when no platform could take the message. |
+
+Approval cards for an action in a chat stay in that chat. A workspace edit card goes to the owner's direct chat on the platform the request came from, because only the owner's identity on that platform can approve it.
 
 ## Startup notices
 
-After each start, the gateway sends one startup notice to the owner's direct chat. Set `notifications.startup` to `false` to turn it off; the setting reloads while the gateway runs.
+After each start, the gateway sends one startup notice to the owner's direct chat on the primary platform, as described in [Owner notices](#owner-notices). Set `notifications.startup` to `false` to turn it off; the setting reloads while the gateway runs.
 
-- Startup notices prefer Telegram when the gateway has a recorded owner direct chat there, and skip platforms that can only reply.
 - A managed gateway includes the short revision.
 - The notice reports whether the previous run shut down normally or stopped unexpectedly, for example after a crash or a forced stop. The first start reports neither.
 - An undelivered notice can still be sent when a platform attaches or a configuration reload makes an owner direct chat reachable.

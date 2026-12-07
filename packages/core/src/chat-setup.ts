@@ -65,6 +65,8 @@ interface Dependencies {
   outbound: Outbound;
   redact(text: string): string;
   runtime: Runtime;
+  /** Sends a private setup code to the owner's DM on the primary platform, falling back in config order. */
+  sendOwnerSecret(text: string, target: string): Promise<boolean>;
   setup: GuidedSetup;
   store: Store;
   trace: Tracer;
@@ -663,28 +665,24 @@ export class ChatSetup {
           code,
           current === target ? link : undefined,
         );
+        // The owner's own DM gets the code in place; elsewhere it goes to the owner privately.
         const direct = !delegated && message.chatKind === 'dm';
-        const ownerDm =
-          delegated && initialOwner ? ownerAddress(initialOwner) : undefined;
-        const delivered = await outbound.sendSecret(
-          originAdapter,
-          direct
-            ? choiceReply(
+        const delivered = direct
+          ? await outbound.sendSecret(
+              originAdapter,
+              choiceReply(
                 originAdapter,
                 {
                   ...reply(message, ''),
                   ...chatSetupText(finishText(heading, instructions)),
                 },
                 replyChoice,
-              )
-            : {
-                chatId:
-                  ownerDm?.chatId ??
-                  (delegated ? initialOwner! : message.userId),
-                threadId: ownerDm?.threadId,
-                ...chatSetupText(instructions),
-              },
-        );
+              ),
+            )
+          : await this.#deps.sendOwnerSecret(
+              instructions,
+              'setup.pairing_code',
+            );
         if (!direct || !delivered)
           await show(
             finishText(

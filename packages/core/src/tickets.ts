@@ -373,7 +373,7 @@ export class Tickets {
     );
   }
 
-  /** The owner's direct chat on the first running platform that has one. */
+  /** The owner's direct chat on the first configured platform that has one. */
   #ownerDirectChat(): ChatRef | undefined {
     const target = this.ownerDirect();
     return (
@@ -386,7 +386,8 @@ export class Tickets {
 
   /**
    * The owner's DM for private material from a work chat: on the ticket's
-   * origin platform when it has one, otherwise on any running platform.
+   * origin platform when it has one, otherwise on the first configured
+   * platform that has one.
    */
   ownerDirect(chat?: ChatRef) {
     const { store, auth } = this.#deps;

@@ -292,6 +292,23 @@ const browserSiteAction = 'browser.site_add';
 type StartupNoticeOutcome =
   'delivery_unknown' | 'disabled' | 'failed' | 'no_owner_dm' | 'sent';
 
+/** The owner's DM on one platform, for private owner messages. */
+interface OwnerRoute {
+  adapter: PlatformAdapter;
+  address: { chatId: string; threadId?: string };
+  ownerId: string;
+}
+
+/** Why a configured platform cannot take a private owner message. */
+type OwnerRouteSkip =
+  'no_owner' | 'no_owner_dm' | 'no_push' | 'not_running' | 'removing';
+
+type OwnerDelivery<T> =
+  | { error: unknown; route: OwnerRoute; status: 'delivery_unknown' }
+  | { error: unknown; status: 'failed' }
+  | { route: OwnerRoute; status: 'sent'; value: T }
+  | { status: 'no_owner_dm' };
+
 type StartupState = Awaited<ReturnType<typeof readStartupState>> & {
   revision: string;
 };
@@ -547,7 +564,7 @@ export class Gateway {
       locale: () => this.#runtime.config.locale,
       log,
       outbound: this.#outbound,
-      route: () => this.#startupNoticeRoute(new Set()),
+      route: () => this.#ownerRoute(),
       store,
       trace: this.#trace,
     });
@@ -608,8 +625,9 @@ export class Gateway {
     this.#tickets = new Tickets({
       adapter: (id) =>
         id === workAdapterId ? undefined : this.#runtime.getAdapter(id),
+      // Config order, so owner DMs prefer the primary (first configured) platform.
       adapters: () =>
-        this.#runtime.adapterIds.flatMap((id) => {
+        this.#runtime.config.platforms.flatMap(({ id }) => {
           const adapter = this.#runtime.getAdapter(id);
           return adapter && id !== workAdapterId ? [adapter] : [];
         }),
@@ -644,6 +662,7 @@ export class Gateway {
       runtime: this.#runtime,
       outbound: this.#outbound,
       log,
+      sendOwnerSecret: (text, target) => this.#sendOwnerSecret(text, target),
       store,
       trace: this.#trace,
     });
@@ -886,17 +905,8 @@ export class Gateway {
       summarize: (job) => {
         if (!summary) this.#summaries.enqueue(job);
       },
-      notifyOwner: (adapter, text, category) => {
-        // Work chats reach the owner through a platform DM.
-        const target =
-          adapter.id === workAdapterId
-            ? this.#tickets.ownerDirect()?.adapter
-            : adapter;
-        const owner = target && this.#auth.owner(target.id);
-        return target && owner
-          ? this.#notifyOwner(target, owner, text, category ?? 'plugin.notice')
-          : Promise.resolve();
-      },
+      notifyOwner: (text, category) =>
+        this.#notifyOwner(text, category ?? 'plugin.notice'),
       ownerDirectMessage: (adapter, chat) => {
         if (chat.adapterId === workAdapterId)
           return this.#tickets.ownerDirect(chat);
@@ -1647,16 +1657,7 @@ export class Gateway {
         durationMs: holdMs,
       });
       this.#releaseStartupHold();
-      const route = this.#startupNoticeRoute(new Set());
-      if (!route)
-        return this.#deps.log({
-          level: 'warn',
-          event: 'gateway.startup_hold_notice_skipped',
-          reason: 'no_owner_dm',
-        });
       void this.#notifyOwner(
-        route.adapter,
-        route.address.chatId,
         systemMessages(this.#runtime.config.locale).startupHoldExpired(minutes),
         'gateway.startup_hold',
       );
@@ -1825,36 +1826,39 @@ export class Gateway {
       if (!automatic || existing.status === 'denied')
         return { status: 'skipped' };
     }
-    const route = this.#startupNoticeRoute(new Set());
-    if (!route && !automatic)
-      throw new Error(
-        'No owner direct message is available for the update approval',
-      );
-    const chat = route
-      ? { adapterId: route.adapter.id, chatId: conversationId(route.address) }
-      : { adapterId: '', chatId: '' };
-    const taskId = randomUUID();
     const now = Date.now();
     const expired = store.expirePendingApprovals(deploymentAction, now);
-    store.createTask({
-      ...chat,
-      id: taskId,
-      agentId: null,
-      createdAt: now,
-      startedAt: null,
-      finishedAt: now,
-      model: null,
-      status: 'completed',
-      sourceMessageId: '',
+    const record = (chat: ChatRef, requester: string) => {
+      const taskId = randomUUID();
+      store.createTask({
+        ...chat,
+        id: taskId,
+        agentId: null,
+        createdAt: now,
+        startedAt: null,
+        finishedAt: now,
+        model: null,
+        status: 'completed',
+        sourceMessageId: '',
+      });
+      return this.#auth.createApproval(
+        chat,
+        taskId,
+        requester,
+        { action: deploymentAction, resource: { type: 'global' } },
+        { continuation: { kind: 'deployment', proposal, automatic } },
+      );
+    };
+    const ownerChat = (route: OwnerRoute) => ({
+      adapterId: route.adapter.id,
+      chatId: conversationId(route.address),
     });
-    const approval = this.#auth.createApproval(
-      chat,
-      taskId,
-      automatic ? 'system' : this.#auth.owner(chat.adapterId)!,
-      { action: deploymentAction, resource: { type: 'global' } },
-      { continuation: { kind: 'deployment', proposal, automatic } },
-    );
     if (automatic) {
+      const route = this.#ownerRoute();
+      const approval = record(
+        route ? ownerChat(route) : { adapterId: '', chatId: '' },
+        'system',
+      );
       const decision = {
         status: 'approved',
         decidedBy: 'system',
@@ -1877,49 +1881,69 @@ export class Gateway {
       await this.#completeExpiredApprovals(expired);
       return { id: approval.id, status: 'approved', automatic };
     }
-    const { adapter, address } = route!;
+    await this.#completeExpiredApprovals(expired);
     const { locale } = this.#runtime.config;
     const { buttons } = approvalMessages(locale);
-    const useButtons = adapter.capabilities.inlineButtons === true;
-    const text = [
-      ...(boot ? [this.#startupText(this.#startup!), ''] : []),
-      updatePrompt(locale, proposal, useButtons),
-    ].join('\n');
-    try {
-      await this.#completeExpiredApprovals(expired);
-      await this.#outbound.send(
-        adapter,
-        {
-          chatId: address.chatId,
-          threadId: address.threadId,
-          text,
-          approval: true,
-          parseTextMentions: false,
-          buttons: useButtons
-            ? [
-                {
-                  id: approvalCallbackId(approval.id, 'approve'),
-                  label: buttons.approve,
-                },
-                {
-                  id: approvalCallbackId(approval.id, 'deny'),
-                  label: buttons.deny,
-                },
-              ]
-            : undefined,
-        },
-        {
-          onReceipt: ({ messageId }) =>
-            store.linkApproval(approval.id, messageId, {}),
-        },
+    const delivery = await this.#deliverToOwner(
+      'update.approval',
+      async (route) => {
+        const { adapter, address } = route;
+        const approval = record(ownerChat(route), route.ownerId);
+        const useButtons = adapter.capabilities.inlineButtons === true;
+        const text = [
+          ...(boot ? [this.#startupText(this.#startup!), ''] : []),
+          updatePrompt(locale, proposal, useButtons),
+        ].join('\n');
+        try {
+          await this.#outbound.send(
+            adapter,
+            {
+              chatId: address.chatId,
+              threadId: address.threadId,
+              text,
+              approval: true,
+              parseTextMentions: false,
+              buttons: useButtons
+                ? [
+                    {
+                      id: approvalCallbackId(approval.id, 'approve'),
+                      label: buttons.approve,
+                    },
+                    {
+                      id: approvalCallbackId(approval.id, 'deny'),
+                      label: buttons.deny,
+                    },
+                  ]
+                : undefined,
+            },
+            {
+              onReceipt: ({ messageId }) =>
+                store.linkApproval(approval.id, messageId, {}),
+            },
+          );
+        } catch (error) {
+          store.cancelApproval(approval.id, Date.now());
+          throw error;
+        }
+        return approval;
+      },
+    );
+    if (delivery.status === 'no_owner_dm')
+      throw new Error(
+        'No owner direct message is available for the update approval',
       );
-    } catch (error) {
-      store.cancelApproval(approval.id, Date.now());
-      if (boot && deliveryMayHaveSucceeded(error))
-        this.#logStartupNotice('delivery_unknown', adapter.id);
-      throw error;
+    if (delivery.status === 'delivery_unknown') {
+      if (boot)
+        this.#logStartupNotice(
+          'delivery_unknown',
+          delivery.route.adapter.id,
+          delivery.error,
+        );
+      throw delivery.error;
     }
-    if (boot) this.#logStartupNotice('sent', adapter.id);
+    if (delivery.status === 'failed') throw delivery.error;
+    const approval = delivery.value;
+    if (boot) this.#logStartupNotice('sent', delivery.route.adapter.id);
     return {
       id: approval.id,
       expiresAt: approval.expiresAt!,
@@ -1956,21 +1980,20 @@ export class Gateway {
       automatic ? continuation.proposal : undefined,
     );
     if (approvalId || !taskId) {
-      const route =
+      // A report answers its card; without one it goes to the owner like any notice.
+      const card =
         approval && !automatic
           ? this.#updateApprovalRoute(approval)
-          : this.#startupNoticeRoute(new Set());
-      if (route)
-        await this.#outbound.send(route.adapter, {
-          chatId: route.address.chatId,
-          threadId: route.address.threadId,
-          replyTo:
-            'replyTo' in route && typeof route.replyTo === 'string'
-              ? route.replyTo
-              : undefined,
+          : undefined;
+      if (card)
+        await this.#outbound.send(card.adapter, {
+          chatId: card.address.chatId,
+          threadId: card.address.threadId,
+          replyTo: card.replyTo,
           parseTextMentions: false,
           text,
         });
+      else await this.#notifyOwner(text, 'update.report');
       return;
     }
     const source = store.getTask(taskId);
@@ -2024,64 +2047,161 @@ export class Gateway {
   }
 
   async #deliverStartupNotice(startup: StartupState) {
-    const attempted = new Set<string>();
-    while (this.#state === 'running') {
-      const { notifications } = this.#runtime.config;
-      if (!notifications.startup) {
-        this.#logStartupNotice('disabled');
-        return;
-      }
-      const route = this.#startupNoticeRoute(attempted);
-      if (!route) {
-        this.#logStartupNotice(attempted.size ? 'failed' : 'no_owner_dm');
-        return;
-      }
-      const {
-        adapter,
-        address: { chatId, threadId },
-      } = route;
-      attempted.add(adapter.id);
-      try {
-        await this.#outbound.send(adapter, {
-          chatId,
-          threadId,
-          text: this.#startupText(startup),
-        });
-        this.#logStartupNotice('sent', adapter.id);
-        return;
-      } catch (error) {
-        if (deliveryMayHaveSucceeded(error)) {
-          this.#logStartupNotice('delivery_unknown', adapter.id, error);
-          return;
-        }
-        this.#deps.log({
-          level: 'warn',
-          event: 'gateway.startup_notice_send_failed',
-          adapterId: adapter.id,
-          error: this.#describe(error),
-        });
-      }
+    if (!this.#runtime.config.notifications.startup) {
+      this.#logStartupNotice('disabled');
+      return;
     }
+    const delivery = await this.#deliverToOwner(
+      'gateway.startup_notice',
+      ({ adapter, address }) =>
+        this.#outbound.send(adapter, {
+          chatId: address.chatId,
+          threadId: address.threadId,
+          parseTextMentions: false,
+          text: this.#startupText(startup),
+        }),
+    );
+    if (delivery.status === 'no_owner_dm')
+      this.#logStartupNotice('no_owner_dm');
+    else if (delivery.status === 'failed')
+      this.#logStartupNotice('failed', undefined, delivery.error);
+    else
+      this.#logStartupNotice(
+        delivery.status,
+        delivery.route.adapter.id,
+        delivery.status === 'delivery_unknown' ? delivery.error : undefined,
+      );
   }
 
-  #startupNoticeRoute(attempted: ReadonlySet<string>) {
-    const adapters = this.#runtime.adapterIds
-      .flatMap((id) => this.#runtime.getAdapter(id) ?? [])
-      .sort(
-        (a, b) => Number(b.kind === 'telegram') - Number(a.kind === 'telegram'),
-      );
-    for (const adapter of adapters) {
-      if (
-        attempted.has(adapter.id) ||
-        this.#removingPlatform(adapter.id) ||
-        adapter.capabilities.outboundPush === 'none'
-      )
+  /**
+   * The owner's DM on every configured platform, in config order, so the
+   * first configured platform is the primary channel. Platforms that cannot
+   * take a private owner message carry the reason instead of a route.
+   */
+  #ownerRoutes(): (
+    | { adapterId: string; reason: OwnerRouteSkip }
+    | { adapterId: string; route: OwnerRoute }
+  )[] {
+    return this.#runtime.config.platforms.map(({ id: adapterId }) => {
+      const adapter = this.#runtime.getAdapter(adapterId);
+      if (!adapter) return { adapterId, reason: 'not_running' };
+      if (this.#removingPlatform(adapterId))
+        return { adapterId, reason: 'removing' };
+      if (adapter.capabilities.outboundPush === 'none')
+        return { adapterId, reason: 'no_push' };
+      const ownerId = this.#auth.owner(adapterId);
+      if (!ownerId) return { adapterId, reason: 'no_owner' };
+      const address = ownerDirectMessage(this.#deps.store, adapterId, ownerId);
+      if (!address) return { adapterId, reason: 'no_owner_dm' };
+      return {
+        adapterId,
+        route: {
+          adapter,
+          ownerId,
+          address: { chatId: address.chatId, threadId: address.threadId },
+        },
+      };
+    });
+  }
+
+  /** The owner's DM on the first configured platform that has one. */
+  #ownerRoute() {
+    for (const entry of this.#ownerRoutes())
+      if ('route' in entry) return entry.route;
+  }
+
+  /**
+   * Delivers a private owner message through the primary platform and falls
+   * back to the next configured platforms. Every platform passed over and
+   * every failed send is logged in full. A send that may have arrived stops
+   * the fallback, so the owner does not get the message twice.
+   */
+  async #deliverToOwner<T>(
+    target: string,
+    send: (route: OwnerRoute) => Promise<T>,
+  ): Promise<OwnerDelivery<T>> {
+    const passed: { adapterId: string; reason: OwnerRouteSkip }[] = [];
+    let failure: { error: unknown } | undefined;
+    const logPassed = () => {
+      for (const { adapterId, reason } of passed.splice(0))
+        this.#deps.log({
+          level: 'warn',
+          event: 'gateway.owner_route_skipped',
+          target,
+          adapterId,
+          reason,
+        });
+    };
+    for (const entry of this.#ownerRoutes()) {
+      if (!('route' in entry)) {
+        passed.push(entry);
         continue;
-      const owner = this.#auth.owner(adapter.id);
-      if (!owner) continue;
-      const address = ownerDirectMessage(this.#deps.store, adapter.id, owner);
-      if (address) return { adapter, address };
+      }
+      logPassed();
+      const { route } = entry;
+      const job = send(route);
+      const settled = job.then(
+        () => {},
+        () => {},
+      );
+      this.#ownerDeliveries.set(settled, route.adapter.id);
+      void settled.finally(() => this.#ownerDeliveries.delete(settled));
+      try {
+        return { status: 'sent', route, value: await job };
+      } catch (error) {
+        const unknown = deliveryMayHaveSucceeded(error);
+        this.#deps.log({
+          level: 'warn',
+          event: 'gateway.owner_delivery_failed',
+          target,
+          adapterId: route.adapter.id,
+          outcome: unknown ? 'delivery_unknown' : 'failed',
+          error: this.#describe(error),
+        });
+        if (unknown) return { status: 'delivery_unknown', route, error };
+        failure = { error };
+      }
     }
+    logPassed();
+    if (failure) return { status: 'failed', error: failure.error };
+    this.#deps.log({
+      level: 'warn',
+      event: 'gateway.owner_delivery_failed',
+      target,
+      reason: 'no_owner_dm',
+    });
+    return { status: 'no_owner_dm' };
+  }
+
+  /** Sends a private notice to the owner; failures are logged, not thrown. */
+  async #notifyOwner(text: string, target: string) {
+    await this.#deliverToOwner(target, ({ adapter, address }) =>
+      this.#outbound.send(adapter, {
+        chatId: address.chatId,
+        threadId: address.threadId,
+        parseTextMentions: false,
+        text,
+      }),
+    );
+  }
+
+  /** Sends a private setup code to the owner without recording it in history. */
+  async #sendOwnerSecret(text: string, target: string) {
+    const delivery = await this.#deliverToOwner(
+      target,
+      async ({ adapter, address }) => {
+        const sent = await this.#outbound.sendSecret(adapter, {
+          chatId: address.chatId,
+          threadId: address.threadId,
+          ...chatSetupText(text),
+        });
+        if (!sent)
+          throw new Error(
+            `The private message to the owner on ${adapter.id} failed`,
+          );
+      },
+    );
+    return delivery.status === 'sent';
   }
 
   #logStartupNotice(
@@ -2124,62 +2244,32 @@ export class Gateway {
     const failures = failureText(this.#runtime.environmentReports, locale, {
       withCause: true,
     });
-    if (!failures) return;
-    for (const id of this.#runtime.adapterIds) {
-      const owner = this.#auth.owner(id);
-      const adapter = this.#runtime.getAdapter(id);
-      if (
-        !owner ||
-        !adapter ||
-        (adapter.capabilities.outboundPush ?? 'free') !== 'free'
-      )
-        continue;
-      this.#environmentNotification = this.#notifyOwner(
-        adapter,
-        owner,
-        `${systemMessages(locale).environment}\n${failures}`,
-      );
-      return this.#environmentNotification;
-    }
+    // Without an owner DM the report waits until one becomes available.
+    if (!failures || !this.#ownerRoute()) return;
+    this.#environmentNotification = this.#notifyOwner(
+      `${systemMessages(locale).environment}\n${failures}`,
+      'environment',
+    );
+    return this.#environmentNotification;
   }
 
   #reportPlatformNotices() {
     if (this.#isStopping() || this.#applyingConfig || this.#updatesBlocked())
       return;
-    const active = this.#runtime.adapterIds;
+    // Notices wait until the owner has a DM on some platform.
+    if (!this.#ownerRoute()) return;
     for (const id of this.#runtime.pendingPlatformNotices) {
       if (this.#platformNotifications.has(id)) continue;
-      for (const route of [id, ...active.filter((item) => item !== id)]) {
-        const adapter = this.#runtime.getAdapter(route);
-        if (
-          !adapter ||
-          (adapter.capabilities.outboundPush ?? 'free') !== 'free'
-        )
-          continue;
-        const owner = this.#auth.owner(route);
-        if (!owner) continue;
-        const batch = this.#runtime.takePlatformNotices(id);
-        const job = this.#sendPlatformNotices(
-          adapter,
-          owner,
-          id,
-          batch,
-        ).finally(() => {
-          this.#platformNotifications.delete(id);
-          this.#reportPlatformNotices();
-        });
-        this.#platformNotifications.set(id, job);
-        break;
-      }
+      const batch = this.#runtime.takePlatformNotices(id);
+      const job = this.#sendPlatformNotices(id, batch).finally(() => {
+        this.#platformNotifications.delete(id);
+        this.#reportPlatformNotices();
+      });
+      this.#platformNotifications.set(id, job);
     }
   }
 
-  #sendPlatformNotices(
-    adapter: PlatformAdapter,
-    owner: string,
-    id: string,
-    notices: PlatformNotice[],
-  ) {
+  #sendPlatformNotices(id: string, notices: PlatformNotice[]) {
     const { locale } = this.#runtime.config;
     const m = systemMessages(locale);
     const text = notices
@@ -2191,32 +2281,7 @@ export class Gateway {
           : m.platformRecovered(id);
       })
       .join('\n');
-    return this.#notifyOwner(adapter, owner, text, `platform/${id}`);
-  }
-
-  #notifyOwner(
-    adapter: PlatformAdapter,
-    owner: string,
-    text: string,
-    target?: string,
-  ) {
-    if (this.#removingPlatform(adapter.id)) return Promise.resolve();
-    const job = this.#outbound
-      .send(adapter, { chatId: owner, text })
-      .then(
-        () => {},
-        (error: unknown) =>
-          this.#deps.log({
-            level: 'warn',
-            event: 'environment.owner_notification_failed',
-            adapterId: adapter.id,
-            target,
-            error: this.#describe(error),
-          }),
-      )
-      .finally(() => this.#ownerDeliveries.delete(job));
-    this.#ownerDeliveries.set(job, adapter.id);
-    return job;
+    return this.#notifyOwner(text, `platform/${id}`);
   }
 
   async idle() {
@@ -4441,12 +4506,7 @@ export class Gateway {
       await send(pairing.owned(id));
       return;
     }
-    const ownerId = this.#auth.owner(adapter.id);
-    const ownerDm =
-      operator && ownerId
-        ? ownerDirectMessage(this.#deps.store, adapter.id, ownerId)
-        : undefined;
-    if (operator && !ownerDm) {
+    if (operator && !this.#ownerRoute()) {
       await send(pairing.ownerUnavailable);
       return;
     }
@@ -4456,19 +4516,20 @@ export class Gateway {
       code,
       this.#runtime.getAdapter(id) === target ? link : undefined,
     );
-    const sent = await this.#outbound.sendSecret(
-      adapter,
-      ownerDm
-        ? {
-            chatId: ownerDm.chatId,
-            threadId: ownerDm.threadId,
-            ...chatSetupText(text),
-          }
-        : { ...reply(message, ''), ...chatSetupText(text) },
-    );
-    if (!sent)
-      await send(ownerDm ? pairing.ownerUnavailable : pairing.sendFailed(id));
-    else if (ownerDm) await send(pairing.sentToOwner(id));
+    // The owner's own request is answered in place; an operator's goes to the owner privately.
+    if (operator) {
+      await send(
+        (await this.#sendOwnerSecret(text, 'pairing.code'))
+          ? pairing.sentToOwner(id)
+          : pairing.ownerUnavailable,
+      );
+      return;
+    }
+    const sent = await this.#outbound.sendSecret(adapter, {
+      ...reply(message, ''),
+      ...chatSetupText(text),
+    });
+    if (!sent) await send(pairing.sendFailed(id));
   }
 
   #resetConversation(

@@ -78,13 +78,15 @@ async function fixture(
       return { messageId: `sent-${sent.length}` };
     },
   });
+  // The fake platform is configured first, so it is the primary channel.
+  const primary = adapter(fallback, 'fake');
   const preferred = adapter(telegram, 'telegram');
   const registry = new PluginRegistry([
     ...plugins,
     {
       name: 'test',
       adapters: {
-        fake: () => adapter(fallback, 'fake'),
+        fake: () => primary,
         telegram: () => preferred,
       },
     },
@@ -164,6 +166,7 @@ async function fixture(
       assert.ok(auth.claimPairing(fallback, owner, code));
     },
     preferred,
+    primary,
     record(
       adapterId: string,
       chatId: string,
@@ -248,7 +251,7 @@ async function fixture(
   };
 }
 
-test('sends once per start, preferring the owner Telegram DM and reporting the previous stop', async (t) => {
+test('sends once per start to the owner DM on the first configured platform and reports the previous stop', async (t) => {
   const f = await fixture(t, '123456789abcdef');
   f.pairFallback();
   f.record(fallback, 'fallback-dm');
@@ -266,19 +269,49 @@ test('sends once per start, preferring the owner Telegram DM and reporting the p
   await f.start();
 
   assert.deepEqual(f.sent, [
-    { adapterId: telegram, chatId: owner, text: '已啟動（版本 1234567）。' },
     {
-      adapterId: telegram,
-      chatId: owner,
+      adapterId: fallback,
+      chatId: 'fallback-dm',
+      text: '已啟動（版本 1234567）。',
+    },
+    {
+      adapterId: fallback,
+      chatId: 'fallback-dm',
       text: '已啟動（版本 1234567）。上次是正常關閉。',
     },
     {
-      adapterId: telegram,
-      chatId: owner,
+      adapterId: fallback,
+      chatId: 'fallback-dm',
       text: '已啟動（版本 1234567）。上次沒有正常關閉（可能是當機或被強制結束）。',
     },
   ]);
   assert.deepEqual(f.outcomes(), ['sent', 'sent', 'sent']);
+  assert.ok(
+    !f.logs.some(({ event }) => event.startsWith('gateway.owner_')),
+    'a delivery through the primary platform logs no fallback',
+  );
+});
+
+test('falls back past a primary platform without a paired owner and logs why', async (t) => {
+  const f = await fixture(t);
+  f.record(telegram, owner);
+  await f.configure();
+  await f.start();
+  assert.deepEqual(f.sent, [
+    { adapterId: telegram, chatId: owner, text: 'Gateway started.' },
+  ]);
+  assert.deepEqual(
+    f.logs.filter(({ event }) => event === 'gateway.owner_route_skipped'),
+    [
+      {
+        level: 'warn',
+        event: 'gateway.owner_route_skipped',
+        target: 'gateway.startup_notice',
+        adapterId: fallback,
+        reason: 'no_owner',
+      },
+    ],
+  );
 });
 
 test(
@@ -333,12 +366,12 @@ test(
   },
 );
 
-test('falls back to a paired owner’s DM when Telegram definitively rejects delivery', async (t) => {
+test('falls back in config order when the primary platform definitively rejects delivery, logging the error in full', async (t) => {
   const f = await fixture(t);
   f.record(telegram, owner);
   f.pairFallback();
   f.record(fallback, 'fallback-dm');
-  f.preferred.send = async () => {
+  f.primary.send = async () => {
     throw new SendFailure(
       { deliveryUnknown: false, parts: [] },
       new Error('Chat unavailable'),
@@ -347,9 +380,86 @@ test('falls back to a paired owner’s DM when Telegram definitively rejects del
   await f.configure();
   await f.start();
   assert.deepEqual(f.sent, [
-    { adapterId: fallback, chatId: 'fallback-dm', text: 'Gateway started.' },
+    { adapterId: telegram, chatId: owner, text: 'Gateway started.' },
   ]);
   assert.deepEqual(f.outcomes(), ['sent']);
+  const failures = f.logs.filter(
+    ({ event }) => event === 'gateway.owner_delivery_failed',
+  );
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0]?.adapterId, fallback);
+  assert.equal(failures[0]?.target, 'gateway.startup_notice');
+  assert.equal(failures[0]?.outcome, 'failed');
+  assert.match(failures[0]?.error ?? '', /Chat unavailable/);
+});
+
+test('stops the fallback when the primary platform may have delivered', async (t) => {
+  const f = await fixture(t);
+  f.record(telegram, owner);
+  f.pairFallback();
+  f.record(fallback, 'fallback-dm');
+  f.primary.send = async () => {
+    throw new SendFailure(
+      { deliveryUnknown: true, parts: [] },
+      new Error('Connection reset'),
+    );
+  };
+  await f.configure();
+  await f.start();
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.outcomes(), ['delivery_unknown']);
+});
+
+test('sends the update card through the primary platform, falling back when it fails', async (t) => {
+  const from = 'a'.repeat(40);
+  const to = 'b'.repeat(40);
+  const f = await fixture(t, from);
+  f.record(telegram, owner);
+  f.pairFallback();
+  f.record(fallback, 'fallback-dm');
+  await f.configure({ startup: false });
+  await f.start();
+  const proposal = {
+    from,
+    to,
+    commitCount: 1,
+    commits: [{ sha: to, subject: 'fix: deploy' }],
+    migrations: false,
+  };
+  const pending = await f.ipc.request('propose', proposal);
+  assert.equal(pending.status, 'pending');
+  assert.equal(f.store.getApproval(pending.id)?.adapterId, fallback);
+  assert.equal(f.sent[0]?.adapterId, fallback);
+  assert.equal(f.sent[0]?.chatId, 'fallback-dm');
+
+  // A card the primary platform rejects is cancelled and sent on the next one.
+  f.primary.send = async () => {
+    throw new SendFailure(
+      { deliveryUnknown: false, parts: [] },
+      new Error('Push quota exhausted'),
+    );
+  };
+  const next = await f.ipc.request('propose', {
+    ...proposal,
+    to: 'c'.repeat(40),
+  });
+  assert.equal(next.status, 'pending');
+  const card = f.store.getApproval(next.id);
+  assert.equal(card?.adapterId, telegram);
+  assert.equal(card?.requester, owner);
+  assert.deepEqual(
+    f.sent.map(({ adapterId }) => adapterId),
+    [fallback, telegram],
+  );
+  assert.ok(
+    f.logs.some(
+      ({ event, adapterId, target, error }) =>
+        event === 'gateway.owner_delivery_failed' &&
+        adapterId === fallback &&
+        target === 'update.approval' &&
+        /Push quota exhausted/.test(error ?? ''),
+    ),
+  );
 });
 
 for (const locale of ['en', 'zh-TW'] as const) {

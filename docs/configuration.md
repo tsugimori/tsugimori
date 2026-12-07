@@ -83,9 +83,9 @@ Most deployments leave `owner` empty and claim ownership by pairing instead. See
 
 ## Notifications
 
-| Key                     | Default | Description                                                                                                                                   |
-| ----------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `notifications.startup` | `true`  | Send one startup notice to the owner's direct chat. Turning it on, or changing `owner`, while the gateway runs retries an undelivered notice. |
+| Key                     | Default | Description                                                                                                                                                           |
+| ----------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `notifications.startup` | `true`  | Send one startup notice to the owner's direct chat on the primary platform. Turning it on, or changing `owner`, while the gateway runs retries an undelivered notice. |
 
 The notice content is described in [Operations](operations.md).
 
@@ -109,6 +109,8 @@ See [`@tsugimori/storage-sqlite`](../packages/storage-sqlite/README.md).
 ## Platforms and agents
 
 `platforms` and `agents` are arrays of plugin instances. Guided setup adds and removes entries for you; see [Guided setup](guided-setup.md). Each plugin README lists the fields specific to its kind.
+
+The first entry in `platforms` is the primary platform. Everything the gateway sends to the owner privately goes to the owner's direct chat there: startup, environment, platform, update, and plugin notices, update approval cards, and pairing codes sent from setup. When that fails because the platform is not running, has no paired owner or recorded owner direct chat, can only reply, or rejects the send, the gateway tries the next entries in order. Reorder `platforms` to change the primary platform. See [Owner notices](operations.md#owner-notices).
 
 Fields common to every entry:
 

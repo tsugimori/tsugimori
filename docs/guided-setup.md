@@ -30,7 +30,7 @@ Once you own one platform, you can pair others from chat:
 
 - When an owner adds a platform from chat, the gateway sends its pairing code privately once the unowned platform attaches.
 - An owner can send `/setup pair new <id>` in a direct message to a bot they own to issue a replacement code. The reply includes a link to the new bot when the platform provides one.
-- An operator with the `setup` system grant can run `/setup pair new <id>` in any chat. The code goes to the owner's direct message, never to the operator.
+- An operator with the `setup` system grant can run `/setup pair new <id>` in any chat. The code goes to the owner's direct message on the [primary platform](operations.md#owner-notices), never to the operator.
 
 ## Add an instance
 

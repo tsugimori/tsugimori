@@ -161,6 +161,8 @@ async function fixture(
   registry: PluginRegistry,
   extra: object = {},
   privateRuntime = false,
+  /** Records the owner's DM first, so private owner messages can reach it. */
+  ownerDm = false,
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-guided-'));
   const workspace = privateRuntime ? join(directory, 'ws') : directory;
@@ -174,6 +176,23 @@ async function fixture(
     }),
   );
   const store = new SqliteStore(join(workspace, 'state.db'));
+  if (ownerDm) {
+    const dm = { adapterId, chatId: ownerId };
+    store.recordInbound(
+      { ...dm, kind: 'dm', title: null },
+      { adapterId, userId: ownerId, display: null },
+      {
+        ...dm,
+        direction: 'inbound',
+        messageId: 'prior-dm',
+        raw: null,
+        replyTo: null,
+        text: 'Earlier message',
+        threadId: null,
+        userId: ownerId,
+      },
+    );
+  }
   const trace = new Tracer(store, { ringSize: 256 });
   const logs: Parameters<Logger>[0][] = [];
   const gateway = new Gateway({
@@ -315,6 +334,9 @@ for (const fail of [false, true]) {
     const { logs, trace } = await fixture(
       t,
       new PluginRegistry([origin.plugin, target.plugin]),
+      { notifications: { startup: false } },
+      false,
+      true,
     );
     await origin.receive(
       'add',
@@ -1320,20 +1342,27 @@ test('runtime isolates agent and execution failures and keeps owner-visible chat
       ],
     },
   ]);
-  const f = await fixture(t, registry, {
-    agents: [
-      { id: 'bad', kind: 'agent' },
-      {
-        id: 'good',
-        kind: 'agent',
-        options: { codexHome: 'custom-codex', claudeHome: 'custom-claude' },
-      },
-    ],
-    defaultAgent: 'bad',
-    locale: 'zh-TW',
-    exec: { kind: ['local-sandbox'] },
-    context: { summary: { enabled: false } },
-  });
+  const f = await fixture(
+    t,
+    registry,
+    {
+      agents: [
+        { id: 'bad', kind: 'agent' },
+        {
+          id: 'good',
+          kind: 'agent',
+          options: { codexHome: 'custom-codex', claudeHome: 'custom-claude' },
+        },
+      ],
+      defaultAgent: 'bad',
+      locale: 'zh-TW',
+      exec: { kind: ['local-sandbox'] },
+      context: { summary: { enabled: false } },
+      notifications: { startup: false },
+    },
+    false,
+    true,
+  );
   assert.deepEqual(platform.sent[0]?.text.split('\n'), [
     '環境檢查有問題：',
     'core · Git：請執行 tsugimori setup 查看安裝指令。',

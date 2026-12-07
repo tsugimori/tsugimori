@@ -118,7 +118,7 @@ A send that receives a migration response is retried once at the new chat ID. Co
 
 `tsugimori doctor` calls `getMe` to check the bot token and Telegram connectivity.
 
-The gateway retries temporary startup failures with exponential backoff and honors Telegram's retry delays. An invalid token stops startup retries for that configuration. After five minutes of continuous retry, the gateway queues an outage notice and later sends a recovery notice. Notices go to an available owner DM on a free-push adapter.
+The gateway retries temporary startup failures with exponential backoff and honors Telegram's retry delays. An invalid token stops startup retries for that configuration. After five minutes of continuous retry, the gateway queues an outage notice and later sends a recovery notice. Notices go to the owner's DM on the primary platform, falling back in config order; see [Owner notices](../../docs/operations.md#owner-notices).
 
 In `/status`, **System** shows each Telegram instance's rich message setting and its running, retry, or failure state. **This chat** reports the current conversation or forum topic.
 

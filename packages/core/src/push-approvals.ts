@@ -33,7 +33,7 @@ interface PushApprovalDependencies {
   route():
     | {
         adapter: PlatformAdapter;
-        address: NonNullable<ReturnType<Store['deliveryAddress']>>;
+        address: { chatId: string; threadId?: string };
       }
     | undefined;
   store: Store;
