@@ -8,35 +8,50 @@ const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const skillFieldPattern =
   /^([\w.-]+)[ \t]*:[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s"'[\]{}>|].*?))[ \t]*$/u;
 
-export function skillDescription(text: string, name: string) {
+const toolNamePattern = /^[A-Za-z0-9_][\w.-]*$/u;
+
+/**
+ * Validates SKILL.md frontmatter for a folder name. Returns the description
+ * and the tools the skill declares in an optional comma-separated `tools`
+ * line, such as `tools: web.fetch, WebSearch`.
+ */
+export function skillFrontmatter(text: string, name: string) {
   if (!skillNamePattern.test(name)) return;
   const frontmatter =
     /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*\r?$/mu.exec(text);
   if (frontmatter?.index !== 0) return;
 
-  const fields: { description?: string; name?: string } = {};
+  const fields: { description?: string; name?: string; tools?: string } = {};
   for (const line of frontmatter[1]!.split(/\r?\n/u)) {
     if (!line.trim()) continue;
     const field = skillFieldPattern.exec(line);
     if (!field) return;
     const [, key, doubleQuoted, singleQuoted, unquoted] = field;
-    if (key !== 'name' && key !== 'description') continue;
+    if (key !== 'name' && key !== 'description' && key !== 'tools') continue;
     if (fields[key] !== undefined) return;
     fields[key] = doubleQuoted ?? singleQuoted ?? unquoted;
   }
 
   const { name: declared, description } = fields;
+  const tools =
+    fields.tools === undefined
+      ? []
+      : fields.tools.split(',').map((tool) => tool.trim());
   if (
-    declared === name &&
-    description &&
-    !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(description)
+    declared !== name ||
+    !description ||
+    /[\p{Cc}\p{Zl}\p{Zp}]/u.test(description) ||
+    !description.trim() ||
+    !tools.every((tool) => toolNamePattern.test(tool))
   )
-    return description.trim() || undefined;
+    return;
+  return { description: description.trim(), tools: [...new Set(tools)] };
 }
 
 interface Skill {
   description: string;
   name: string;
+  tools: readonly string[];
   version: string;
 }
 
@@ -108,15 +123,13 @@ export class SkillCatalog {
         )
           return { version: 'unavailable' };
         const content = await file.readFile();
-        const description = skillDescription(content.toString('utf8'), name);
-        const skill =
-          description === undefined
-            ? undefined
-            : {
-                name,
-                description: Array.from(description).slice(0, 200).join(''),
-                version: createHash('sha256').update(content).digest('hex'),
-              };
+        const parsed = skillFrontmatter(content.toString('utf8'), name);
+        const skill = parsed && {
+          name,
+          description: Array.from(parsed.description).slice(0, 200).join(''),
+          tools: parsed.tools,
+          version: createHash('sha256').update(content).digest('hex'),
+        };
         return { version, skill };
       } finally {
         await file.close();

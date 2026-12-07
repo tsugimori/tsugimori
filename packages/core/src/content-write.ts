@@ -5,7 +5,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { ApprovalContinuation } from '@tsugimori/storage';
 
-import { skillDescription } from '@tsugimori/context';
+import { skillFrontmatter } from '@tsugimori/context';
 import { pathId, withWorkspaceChanges } from '@tsugimori/plugin-sdk';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
 import { spawnSync } from 'node:child_process';
@@ -24,6 +24,7 @@ import {
 import type { ParallelWrites } from './parallel-writes.ts';
 
 import { permissionsFilename } from './operators.ts';
+import { ruleWriteChecks } from './rule-checks.ts';
 import { chatSettingsFilename, recordWorkspace } from './workspace-files.ts';
 
 export const contentWriteAction = 'workspace.write';
@@ -171,12 +172,12 @@ function writeTarget(
 
 function skillFrontmatterError() {
   return new ToolFailure(
-    'Use skills/<name>/SKILL.md with YAML frontmatter containing the lowercase-hyphenated folder name and a one-line description',
+    'Use skills/<name>/SKILL.md with YAML frontmatter containing the lowercase-hyphenated folder name, a one-line description and optionally a tools line of comma-separated tool names',
   );
 }
 
 export function checkSkillFrontmatter(text: string, name: string) {
-  if (!skillDescription(text, name)) throw skillFrontmatterError();
+  if (!skillFrontmatter(text, name)) throw skillFrontmatterError();
 }
 
 export function contentWriteApproval(
@@ -394,7 +395,8 @@ function writeTool(
   return {
     name: action,
     description: rules
-      ? 'Create or replace a Markdown file in this chat’s rules/ or skills/ with a chat-relative path and at most 1 MB of UTF-8 text. In skills/<name>/SKILL.md, start text with YAML frontmatter (--- delimiters, name matching the lowercase-hyphenated folder, and a one-line description of when to use it), then write the procedure. Use path and delete: true to remove a file. Changes may require approval. New rules and skills apply on the next turn.'
+      ? 'Create or replace a Markdown file in this chat’s rules/ or skills/ with a chat-relative path and at most 1 MB of UTF-8 text. In skills/<name>/SKILL.md, start text with YAML frontmatter (--- delimiters, name matching the lowercase-hyphenated folder, and a one-line description of when to use it), then write the procedure. Use path and delete: true to remove a file. Changes may require approval. New rules and skills apply on the next turn. ' +
+        ruleWriteChecks
       : 'Request approval to write a UTF-8 content file in this chat workspace. Its parent directory must already exist. Use rules.write for chat rules and skills.',
     schema: {
       type: 'object',

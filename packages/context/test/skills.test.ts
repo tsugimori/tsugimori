@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { skillDescription } from '../src/skills.ts';
+import { skillFrontmatter } from '../src/skills.ts';
+
+const skillDescription = (text: string, name: string) =>
+  skillFrontmatter(text, name)?.description;
 
 test('reads single- and double-quoted skill frontmatter', () => {
   assert.equal(
@@ -55,4 +58,30 @@ test('rejects malformed skill frontmatter lines', () => {
     const text = `---\nname: research\n${line}\n---`;
     assert.equal(skillDescription(text, 'research'), undefined, line);
   }
+});
+
+test('reads the tools a skill declares', () => {
+  assert.deepEqual(
+    skillFrontmatter(
+      '---\nname: research\ndescription: Find sources.\ntools: web.fetch, WebSearch,web.fetch\n---',
+      'research',
+    ),
+    { description: 'Find sources.', tools: ['web.fetch', 'WebSearch'] },
+  );
+  assert.deepEqual(
+    skillFrontmatter(
+      '---\nname: research\ndescription: Find sources.\n---',
+      'research',
+    )?.tools,
+    [],
+  );
+  for (const tools of ['web.fetch,', 'web fetch', '"web.fetch, , job.start"'])
+    assert.equal(
+      skillFrontmatter(
+        `---\nname: research\ndescription: Find sources.\ntools: ${tools}\n---`,
+        'research',
+      ),
+      undefined,
+      tools,
+    );
 });

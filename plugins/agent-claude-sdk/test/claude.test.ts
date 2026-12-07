@@ -1457,6 +1457,63 @@ test('Claude permits gateway tools through canUseTool without setting allowedToo
   );
 });
 
+test('Claude shows declared skills with built-in tool results only', async (t) => {
+  const workdir = await mkdtemp(join(tmpdir(), 'tsugimori-claude-skills-'));
+  t.after(() => rm(workdir, { recursive: true, force: true }));
+  const asked: string[] = [];
+  const agent = turnAgent(
+    {
+      async *query({ options }) {
+        const hook = options?.hooks?.PostToolUse?.[0]?.hooks[0];
+        assert.ok(hook);
+        const run = (tool_name: string) =>
+          hook(
+            {
+              hook_event_name: 'PostToolUse',
+              session_id: 'claude-native',
+              transcript_path: '',
+              cwd: workdir,
+              tool_name,
+              tool_input: {},
+              tool_response: 'ok',
+              tool_use_id: 'call',
+            },
+            'call',
+            { signal: t.signal },
+          );
+        assert.deepEqual(await run('WebSearch'), {
+          hookSpecificOutput: {
+            hookEventName: 'PostToolUse',
+            additionalContext: 'Skill text',
+          },
+        });
+        assert.deepEqual(await run('Read'), {});
+        assert.deepEqual(await run('mcp__tsugimori__web_fetch'), {});
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  await collect(
+    agent.run(
+      {
+        ...request(workdir),
+        tools: [agentWebFetchFixture],
+        web: { search: true, fetch: true },
+      },
+      {
+        ...io,
+        async toolSkills(tool) {
+          asked.push(tool);
+          return tool === 'WebSearch' ? 'Skill text' : undefined;
+        },
+      },
+    ),
+  );
+  assert.deepEqual(asked, ['WebSearch', 'Read']);
+});
+
 function* claudeWebSearchFrames() {
   const { callId, durationMs, query, url } = agentWebSearchSample;
   yield frame({

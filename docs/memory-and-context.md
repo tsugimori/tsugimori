@@ -74,6 +74,27 @@ How the gateway handles skills:
 - `guide.read` reads `SKILL.md` and other files in the same skill folder. Reads are limited to the workspace skills and the current chat's skills, and files over 64 KiB are truncated.
 - Folders whose names start with `.` are ignored.
 
+### Skills bound to tools
+
+A skill can name the tools it covers in a `tools` line of its frontmatter, separated by commas:
+
+```markdown
+---
+name: research
+description: Check primary sources before answering factual questions.
+tools: web.fetch, WebSearch
+---
+```
+
+The first time in a turn that the agent successfully calls one of those tools, the gateway adds the skill's text to that call's result, unless the turn already read the skill with `guide.read` or got it with another tool's result. Later calls in the same turn come back unchanged, and tools no skill declares are never changed. The next turn starts over. Skills resolve as in `guide.read`: a chat skill replaces the workspace skill of the same name, so a chat copy without a `tools` line turns the binding off in that chat. The log records each attachment as `skills.attached`, and the record of a gateway tool call keeps the result as the agent saw it.
+
+| Tool                                                       | Claude                                              | Codex         |
+| ---------------------------------------------------------- | --------------------------------------------------- | ------------- |
+| Gateway tools, such as `web.fetch` or `job.start`          | Yes, as a `skills` list next to the original result | Yes, the same |
+| Built-in tools, such as Claude `WebSearch`, `Read`, `Bash` | Yes, as context added after the tool result         | No            |
+
+Gateway tool results carry the skills as `{ "result": …, "skills": [{ "path", "content" }] }`. Claude's built-in tools get the text through the SDK's `PostToolUse` hook, so a tool name in the `tools` line must match Claude's own name, such as `WebSearch`. The Codex app-server reports its built-in tools, such as web search, commands and file changes, only after they ran and takes no changed result for them, so Codex built-in tools are not supported. A failed call attaches nothing and does not count as the first call.
+
 ### Upgrade note: writing guides
 
 Deployments that kept chat, document, and code writing guides in a table in `AGENTS.md` should move them into skills: `skills/writing-chat/SKILL.md`, `skills/writing-document/SKILL.md`, and `skills/writing-code/SKILL.md`. Add frontmatter to each and remove the old guide table from `AGENTS.md`.

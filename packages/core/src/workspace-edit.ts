@@ -24,6 +24,7 @@ import {
   stageContent,
   withLinuxContentDirectories,
 } from './content-write.ts';
+import { ruleWriteChecks } from './rule-checks.ts';
 import { recordWorkspaceEdit } from './workspace-files.ts';
 
 export const workspaceEditAction = 'workspace.edit';
@@ -593,7 +594,8 @@ export function workspaceEditTool(
   return {
     name: workspaceEditAction,
     description:
-      'Request owner approval to change 1–20 workspace guideline files in one batch. Owner only. Use a one-line summary and one text replacement, list of exact edits, or deletion per workspace-relative path. Allowed paths are AGENTS.md, SOUL.md, WORDING.md, skills/<name>/**, platform-guides/*.md and references/**. Changes apply on the next turn.',
+      'Request owner approval to change 1–20 workspace guideline files in one batch. Owner only. Use a one-line summary and one text replacement, list of exact edits, or deletion per workspace-relative path. Allowed paths are AGENTS.md, SOUL.md, WORDING.md, skills/<name>/**, platform-guides/*.md and references/**. Changes apply on the next turn. ' +
+      ruleWriteChecks,
     schema: {
       type: 'object',
       additionalProperties: false,

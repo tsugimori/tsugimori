@@ -161,10 +161,20 @@ The review runs as its own task with the chat's current agent and model. It read
 
 - the cause: rule not applied, missing rule, rule conflict, misleading tool description, missing context, or other. Rule not applied means a loaded rule or listed skill already covered the case but the reply did not follow it; missing rule means nothing loaded covers it;
 - the evidence from the record, including the existing rules and skills that already cover the case, each with its path;
-- the smallest concrete proposed diff. It changes the existing passage first, or for rule not applied the rule or skill description that should have triggered it, and adds a new rule only when no existing passage can carry the fix;
-- brief checks: the fix names nothing specific to this case and covers two or three other situations, it does not make a reply that is correct today worse, such as a clear request now getting a needless question, and which other fixes it considered and why it did not choose them.
+- the smallest concrete proposed diff. For rule not applied it changes the rule or skill description that should have triggered it;
+- brief answers to the [checks before writing a rule](#checks-before-writing-a-rule), including why the fix does not make a reply that is correct today worse, such as a clear request now getting a needless question, and which other fixes it considered and why it did not choose them.
 
 The fix targets the chat's own rules or skills by default and is submitted with `rules.write`, so the [usual rules](#chat-rules-and-skills-ruleswrite) apply: the owner and operators with `rules` apply it directly, and other members' fixes wait for approval. Workspace-wide files such as `AGENTS.md`, `SOUL.md`, platform guides and workspace skills change only when the owner explicitly asks for it in the `/review`, and then only through a `workspace.edit` approval card. Otherwise the review only describes the global change and does not copy it into a chat rule instead.
+
+#### Checks before writing a rule
+
+The `/review` instructions and the `rules.write` and `workspace.edit` tool descriptions carry the same checks, from one shared text in the gateway:
+
+1. Find the existing passage that covers this kind of case and change it instead of adding a new file when it can carry the change.
+2. State which kind of situation the rule governs, then confirm the case falls inside it.
+3. Use none of the case's names or terms, not even in a negation or contrast.
+4. Make it readable to someone who has not seen the conversation.
+5. Name other situations it also covers and replies it could make worse.
 
 A review does not read another person's personal memory. When you review a task someone else triggered, that person's and other people's personal memory entries, and memory tool calls about them, are withheld from the record, and memory tools in the review return only chat-level notes, global notes and your own entries. The review's own task, with its full input, tool calls, trace and any error, appears in the admin console like any other task.
 
