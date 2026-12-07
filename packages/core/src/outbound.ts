@@ -278,8 +278,16 @@ export class Outbound {
       log({ level: 'warn', event: 'outbound.secret_failed', ...chat });
       return false;
     }
-    mark(receipt.parts?.length ? receipt.parts : [receipt]);
-    return true;
+    const parts: readonly Pick<SendPart, 'chatId' | 'messageId'>[] = receipt
+      .parts?.length
+      ? receipt.parts
+      : [receipt];
+    mark(parts);
+    // The sent message IDs, so a reply to the prompt can be recognized.
+    return parts.map(({ chatId, messageId }) => ({
+      chatId: chatId ?? chat.chatId,
+      messageId,
+    }));
   }
 
   #address<T extends MediaDestination>(

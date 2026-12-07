@@ -140,7 +140,7 @@ import {
   redactPairingCodes,
   resolveReplyTarget,
 } from './inbound-message.ts';
-import { JobProgress } from './job-progress.ts';
+import { JobProgress, RunnerJobProgress } from './job-progress.ts';
 import { jobDuration, Jobs, shortJobId } from './jobs.ts';
 import { Memory } from './memory.ts';
 import { operatorCommand } from './operator-command.ts';
@@ -160,6 +160,8 @@ import { pushApprovalAction, PushApprovals } from './push-approvals.ts';
 import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
+import { RunnerRelay } from './runner-relay.ts';
+import { RunnerHub, runnerLimits } from './runners.ts';
 import { Runtime } from './runtime.ts';
 import { SandboxPackages } from './sandbox-packages.ts';
 import { GuidedSetup } from './setup.ts';
@@ -352,6 +354,10 @@ export class Gateway {
   readonly #previews: Previews;
   readonly #execution: Executions;
   readonly #jobs: Jobs;
+  readonly #runners: RunnerHub;
+  readonly #runnerJobProgress: RunnerJobProgress;
+  #runnerRelay!: RunnerRelay;
+  readonly #runnerRoutes = new AbortController();
   readonly #tickets: Tickets;
   readonly #projects: Projects;
   readonly #memory: Memory;
@@ -650,6 +656,92 @@ export class Gateway {
       trace: this.#trace,
       wake: (job, text, messageId) => this.#wakeJob(job, text, messageId),
     });
+    this.#runners = new RunnerHub({
+      jobs: this.#jobs,
+      locale: () => this.#runtime.config.locale,
+      log,
+      notices: {
+        connected: (runner, capabilities) =>
+          void this.#postRunnerNotice(
+            runner.setupChat,
+            systemMessages(this.#runtime.config.locale).runners.connected(
+              runner.id,
+              capabilities.backend,
+              capabilities.agents
+                .map(({ kind, login }) => `${kind} ${login}`)
+                .join(', ') || '—',
+              capabilities.maxJobs,
+              capabilities.sshPublicKey,
+            ),
+          ),
+        offline: (runnerId, jobs) => {
+          const m = systemMessages(this.#runtime.config.locale).runners;
+          const chats = new Map<string, JobRecord[]>();
+          for (const job of jobs) {
+            const key = JSON.stringify([
+              job.adapterId,
+              job.chatId,
+              job.threadId,
+            ]);
+            chats.set(key, [...(chats.get(key) ?? []), job]);
+          }
+          for (const group of chats.values()) {
+            const target = this.#jobAddress(group[0]!);
+            if (target)
+              void this.#outbound
+                .send(target.adapter, {
+                  ...target.address,
+                  parseTextMentions: false,
+                  text: m.offlineJobs(
+                    runnerId,
+                    group.length,
+                    runnerLimits.reconnectGraceMs / 60_000,
+                  ),
+                })
+                .catch((error: unknown) =>
+                  log({
+                    level: 'warn',
+                    event: 'runner.offline_notice_failed',
+                    runnerId,
+                    error: this.#describe(error),
+                  }),
+                );
+          }
+        },
+        loginPrompt: (runner, prompt, answer) =>
+          void this.#runnerLoginPrompt(runner, prompt, answer),
+        loginResult: (runner, result) => {
+          const m = systemMessages(this.#runtime.config.locale).runners;
+          void this.#notifyOwner(
+            result.ok
+              ? m.loginDone(runner.id, result.account ?? '—')
+              : m.loginFailed(
+                  runner.id,
+                  result.error?.detail ?? result.error?.message ?? '—',
+                ),
+            `runner/${runner.id}`,
+          );
+        },
+        updateFailed: (runner, report) =>
+          void this.#notifyOwner(
+            systemMessages(this.#runtime.config.locale).runners.updateFailed(
+              runner.id,
+              report.error ?? '—',
+            ),
+            `runner/${runner.id}`,
+          ),
+      },
+      now,
+      progress: (job, text) => this.#runnerProgress(job, text),
+      redact: (text) => toolDetails.redactor()(text),
+      revision: () => this.#deps.updates?.connection.hello.sha ?? '',
+      store,
+      trace: this.#trace,
+    });
+    this.#jobs.attachRunners({
+      cancel: (job, options) => this.#runners.cancel(job, options),
+      summaries: () => this.#runners.summaries(),
+    });
     this.#projects = new Projects({
       cacheDirectory: join(workspace, 'data', 'projects'),
       git,
@@ -699,6 +791,20 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#runtime.registerBuiltinAdapter(this.#tickets.workAdapter);
+    this.#runnerRelay = new RunnerRelay({
+      choices: this.#chatChoices,
+      hub: this.#runners,
+      isOwner: (adapterId, userId) => this.#auth.isOwner({ adapterId, userId }),
+      jobs: this.#jobs,
+      locale: () => this.#runtime.config.locale,
+      log,
+      now,
+      outbound: this.#outbound,
+      redact: (text) => toolDetails.redactor()(text),
+      sendOwnerSecret: (text, target) => this.#sendOwnerSecretIds(text, target),
+      store,
+      trace: this.#trace,
+    });
     this.#chatSetup = new ChatSetup({
       activateLogin: (target, signal) => this.activateLogin(target, signal),
       auth: this.#auth,
@@ -778,9 +884,10 @@ export class Gateway {
         locale: this.#runtime.config.locale,
       }),
     });
-    const jobProgress = new JobProgress({
-      adapterSignal: (adapter) => this.#runtime.adapterSignal(adapter),
-      keep: (job) =>
+    const progressDeps = {
+      adapterSignal: (adapter: PlatformAdapter) =>
+        this.#runtime.adapterSignal(adapter),
+      keep: (job: JobRecord) =>
         this.#tasks.progressKeep({
           adapterId: job.adapterId,
           chatId: job.chatId,
@@ -788,20 +895,25 @@ export class Gateway {
       locale: () => this.#runtime.config.locale,
       log,
       outbound: this.#outbound,
-      redact: (text) => toolDetails.redactor()(text),
-      target: (job) => {
-        const target = this.#jobAddress(job);
-        // Like the task's own progress message, reply to its source message.
-        const replyTo =
-          target && job.taskId
-            ? this.#tasks.sourceReplyTo(job.taskId, target.address)
-            : undefined;
-        return (
-          target && {
-            ...target,
-            address: { ...target.address, ...(replyTo && { replyTo }) },
-          }
-        );
+      redact: (text: string) => toolDetails.redactor()(text),
+      target: (job: JobRecord) => this.#jobProgressTarget(job),
+    };
+    const jobProgress = new JobProgress(progressDeps);
+    this.#runnerJobProgress = new RunnerJobProgress({
+      ...progressDeps,
+      connected: (job) => this.#runners.connected(job.runnerId ?? ''),
+      get: (id) => store.getJob(id),
+      remember: (jobId, messageId) => {
+        const job = store.getJob(jobId);
+        if (!job?.display) return;
+        const ids = job.display.progressMessageIds;
+        if (messageId !== null && ids.includes(messageId)) return;
+        this.#jobs.update(jobId, {
+          display: {
+            ...job.display,
+            progressMessageIds: messageId === null ? [] : [...ids, messageId],
+          },
+        });
       },
     });
     this.#execution = new Executions({
@@ -1339,6 +1451,7 @@ export class Gateway {
     if (this.#isStopping()) return;
     store.interruptTasks(Date.now());
     this.#jobs.interrupt();
+    this.#runners.start();
     const cleanupWarning = (error?: unknown) =>
       log({
         level: 'warn',
@@ -1408,6 +1521,10 @@ export class Gateway {
     );
     this.#backgroundMemory.start();
     this.#webhooks.start();
+    // Failures are logged by the hub and retried on the next pairing.
+    void this.#runners
+      .attach(this.#webhooks, this.#runnerRoutes.signal)
+      .catch(() => {});
     this.#previews.start();
     log({ level: 'info', event: 'gateway.started' });
     const started = this.#hooks
@@ -2491,6 +2608,9 @@ export class Gateway {
     this.#scheduler.stop();
     // Jobs still running stay recorded as running; the next start interrupts them.
     this.#jobs.close();
+    this.#runnerRoutes.abort();
+    this.#runners.close();
+    void this.#runnerJobProgress.close();
     try {
       await this.#closeWatch?.();
       await this.#initialApply;
@@ -2819,6 +2939,16 @@ export class Gateway {
         event,
         parsed === 'other-bot' ? parsed : parsed?.name,
       ))
+    ) {
+      store.recordUser(user);
+      recordDecision('command', true);
+      return;
+    }
+    // Owner replies to runner login prompts and escalated job questions.
+    if (
+      inbound.type !== 'chat-migrated' &&
+      !command &&
+      (await this.#runnerRelay.receive(adapter, chat, event))
     ) {
       store.recordUser(user);
       recordDecision('command', true);
@@ -3457,6 +3587,88 @@ export class Gateway {
     return ticketId === undefined
       ? this.#runtime.getAdapter(chat.adapterId)
       : this.#tickets.workAdapter.forTicket(ticketId);
+  }
+
+  /** Posts a runner notice in the chat where its setup ran. */
+  async #postRunnerNotice(
+    target: { adapterId: string; chatId: string; threadId?: string } | null,
+    text: string,
+  ) {
+    const adapter = target && this.#runtime.getAdapter(target.adapterId);
+    if (!target || !adapter) {
+      await this.#notifyOwner(text, 'runner');
+      return;
+    }
+    await this.#outbound
+      .send(adapter, {
+        chatId: target.chatId,
+        threadId: target.threadId,
+        parseTextMentions: false,
+        text,
+      })
+      .catch((error: unknown) =>
+        this.#deps.log({
+          level: 'warn',
+          event: 'runner.notice_failed',
+          error: this.#describe(error),
+        }),
+      );
+  }
+
+  /** Shows a runner job's state and progress in its chat. */
+  #runnerProgress(job: JobRecord, text?: string) {
+    this.#runnerJobProgress.update(job, text);
+  }
+
+  /**
+   * Where a job's progress appears: its chat (a ticket work chat forwards to
+   * the ticket's origin), replying to the task's source message like the
+   * task's own progress.
+   */
+  #jobProgressTarget(job: JobRecord) {
+    const target = this.#jobAddress(job);
+    const replyTo =
+      target && job.taskId
+        ? this.#tasks.sourceReplyTo(job.taskId, target.address)
+        : undefined;
+    return (
+      target && {
+        ...target,
+        address: { ...target.address, ...(replyTo && { replyTo }) },
+      }
+    );
+  }
+
+  /** Relays a runner's login prompt to the owner's DM. */
+  async #runnerLoginPrompt(...args: Parameters<RunnerRelay['loginPrompt']>) {
+    await this.#runnerRelay.loginPrompt(...args).catch((error: unknown) =>
+      this.#deps.log({
+        level: 'error',
+        event: 'runner.login_prompt_failed',
+        runnerId: args[0].id,
+        error: this.#describe(error),
+      }),
+    );
+  }
+
+  /** Like `#sendOwnerSecret`, returning the sent message IDs. */
+  async #sendOwnerSecretIds(text: string, target: string) {
+    const delivery = await this.#deliverToOwner(
+      target,
+      async ({ adapter, address }) => {
+        const sent = await this.#outbound.sendSecret(adapter, {
+          chatId: address.chatId,
+          threadId: address.threadId,
+          ...chatSetupText(text),
+        });
+        if (!sent)
+          throw new Error(
+            `The private message to the owner on ${adapter.id} failed`,
+          );
+        return sent.map((part) => ({ ...part, adapterId: adapter.id }));
+      },
+    );
+    return delivery.status === 'sent' ? delivery.value : undefined;
   }
 
   /** The adapter and platform address of a job's chat. */

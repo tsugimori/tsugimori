@@ -5,10 +5,13 @@ import type {
   PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
 
+import { isFinalJobStatus } from '@tsugimori/plugin-sdk';
+
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
 
-import { jobDuration } from './jobs.ts';
+import { describeError } from './errors.ts';
+import { jobDuration, shortJobId } from './jobs.ts';
 import { canShowProgress } from './send-tools.ts';
 import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
@@ -74,5 +77,163 @@ export class JobProgress {
       stopped.abort();
       await progress.close();
     };
+  }
+}
+
+interface RunnerDependencies extends Dependencies {
+  /** Whether the job's runner is connected. */
+  connected(job: JobRecord): boolean;
+  /** The current row, so the header shows the latest state. */
+  get(id: string): JobRecord | undefined;
+  /**
+   * Adds a progress message ID to the job's `display`, or clears them with
+   * `null`, so a later process can clean up the message.
+   */
+  remember(jobId: string, messageId: null | string): void;
+}
+
+interface Shown {
+  progress: TaskProgress;
+  stopped: AbortController;
+  /** The latest progress line, shown under the header in `delete` mode. */
+  text?: string;
+  timer: NodeJS.Timeout;
+}
+
+/**
+ * The progress message of a runner job: a header with the state, its reason
+ * and the elapsed time, plus the job's progress lines. In `delete` mode the
+ * header and the latest line are overwritten and the message is deleted at
+ * the end; in `keep` mode lines and state changes are appended and the final
+ * state stays. The elapsed time refreshes at most once a minute.
+ */
+export class RunnerJobProgress {
+  readonly #deps: RunnerDependencies;
+  readonly #shown = new Map<string, Shown>();
+
+  constructor(deps: RunnerDependencies) {
+    this.#deps = deps;
+  }
+
+  #header(job: JobRecord) {
+    const m = systemMessages(this.#deps.locale()).jobs;
+    const runner = job.runnerId ?? '—';
+    let state = m.status[job.status];
+    if (job.status === 'queued' && job.stateReason)
+      state = `${state} (${
+        m.reason[job.stateReason.code]?.(
+          runner,
+          job.stateReason.detail ?? '',
+        ) ?? job.stateReason.code
+      })`;
+    if (job.status === 'waiting_quota' && job.stateReason?.detail) {
+      const at = Number(job.stateReason.detail);
+      if (Number.isFinite(at))
+        state = `${state} (${m.quotaUntil(
+          new Date(at).toLocaleTimeString(this.#deps.locale(), {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+        )})`;
+    }
+    if (!isFinalJobStatus(job.status) && !this.#deps.connected(job))
+      state = `${state} · ${m.offline}`;
+    return m.progressHeader(
+      shortJobId(job.id),
+      runner,
+      state,
+      jobDuration(job),
+    );
+  }
+
+  /** Shows the job's current state, with a new progress line when given. */
+  update(job: JobRecord, text?: string) {
+    const current = this.#deps.get(job.id) ?? job;
+    const shown = this.#shown.get(job.id) ?? this.#open(current);
+    if (!shown) return;
+    if (text !== undefined) shown.text = this.#deps.redact(text);
+    const header = this.#header(current);
+    const keep = this.#deps.keep(current);
+    const line =
+      keep && text !== undefined
+        ? shown.text!
+        : [header, ...(!keep && shown.text ? [shown.text] : [])].join('\n');
+    void shown.progress.update(line, shown.stopped.signal).catch(() => {});
+    if (isFinalJobStatus(current.status)) void this.#close(job.id);
+  }
+
+  #open(job: JobRecord): Shown | undefined {
+    if (isFinalJobStatus(job.status)) {
+      this.#cleanup(job);
+      return;
+    }
+    const target = this.#deps.target(job);
+    if (!target || !canShowProgress(target.adapter)) return;
+    this.#cleanup(job);
+    const { adapter, address } = target;
+    const stopped = new AbortController();
+    const progress = new TaskProgress(
+      this.#deps,
+      adapter,
+      address,
+      `job:${job.id}`,
+      stopped.signal,
+      this.#deps.adapterSignal(adapter) ?? AbortSignal.abort(),
+      (_text, messageId) => this.#deps.remember(job.id, messageId),
+      this.#deps.keep(job),
+    );
+    const shown: Shown = {
+      progress,
+      stopped,
+      // The elapsed time in the header; `keep` mode appends nothing for it.
+      timer: setInterval(() => {
+        const current = this.#deps.get(job.id);
+        if (!current || isFinalJobStatus(current.status))
+          return void this.#close(job.id);
+        if (!this.#deps.keep(current)) this.update(current);
+      }, jobProgressIntervalMs).unref(),
+    };
+    this.#shown.set(job.id, shown);
+    return shown;
+  }
+
+  /**
+   * A message left by an earlier gateway process cannot be edited from here:
+   * in `delete` mode it is deleted before a new one starts.
+   */
+  #cleanup(job: JobRecord) {
+    const ids = job.display?.progressMessageIds ?? [];
+    if (!ids.length || this.#deps.keep(job)) return;
+    const target = this.#deps.target(job);
+    const remove = target?.adapter.deleteMessage?.bind(target.adapter);
+    if (!target || !remove) return;
+    const { adapter, address } = target;
+    this.#deps.remember(job.id, null);
+    for (const messageId of ids)
+      void remove(
+        { chatId: address.chatId, messageId, threadId: address.threadId },
+        AbortSignal.timeout(10_000),
+      ).catch((error: unknown) =>
+        this.#deps.log({
+          level: 'warn',
+          event: 'outbound.progress_delete_failed',
+          jobId: job.id,
+          adapterId: adapter.id,
+          error: describeError(error, this.#deps.redact),
+        }),
+      );
+  }
+
+  async #close(id: string) {
+    const shown = this.#shown.get(id);
+    if (!shown) return;
+    this.#shown.delete(id);
+    clearInterval(shown.timer);
+    shown.stopped.abort();
+    await shown.progress.close();
+  }
+
+  async close() {
+    await Promise.all([...this.#shown.keys()].map((id) => this.#close(id)));
   }
 }

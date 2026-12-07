@@ -274,6 +274,124 @@ const messages = {
       notFound: (id: string) => `No background job ${c(id)} in this chat.`,
       notRunning: (id: string) => `Background job ${c(id)} is not running.`,
       usage: `Usage: ${c('/jobs')} [cancel <id>]`,
+      reason: {
+        runner_offline: (id: string) => `runner ${id} offline`,
+        runner_busy: (id: string, detail: string) =>
+          `runner ${id} full (${detail})`,
+        resources: (_id: string, detail: string) =>
+          `waiting for resources: ${detail}`,
+        agent_login: (id: string) => `waiting for Claude login on ${id}`,
+        updating: (id: string) => `runner ${id} updating`,
+      } as Record<string, (id: string, detail: string) => string>,
+      quotaUntil: (time: string) => `resumes at ${time}`,
+      offline: 'runner offline',
+      progressHeader: (
+        id: string,
+        runner: string,
+        state: string,
+        elapsed: string,
+      ) => `job ${c(id)} · ${runner} · ${state} · ${elapsed}`,
+      runnerLine: (
+        id: string,
+        status: string,
+        duration: string,
+        runner: string,
+        ticket: string,
+        label: string,
+      ) =>
+        `${c(id)} · ${status} · ${duration} · ${runner}${ticket ? ` · ${ticket}` : ''} · ${label}`,
+      question: (
+        id: string,
+        ticket: string,
+        question: string,
+        proposal: string,
+      ) =>
+        `Job ${c(id)}${ticket ? ` (${ticket})` : ''} asks:\n${question}\nProposal: ${proposal}\nReply to this message to answer.`,
+      answered: (answer: string) => `Answered: ${answer}`,
+      ownerOnly: 'Runner jobs can only be started and managed by the owner.',
+      noRunner: `No runner is registered. Add one with ${c('/setup add runner')}.`,
+      pickRunner: (list: string) =>
+        `Several runners are registered: ${list}. Pass runner.`,
+      unknownRunner: (id: string, list: string) =>
+        `There is no runner ${c(id)}. Registered runners: ${list}.`,
+      runnerLimit: (limit: number) =>
+        `The gateway already has ${limit} unfinished runner jobs. Wait for some to finish first.`,
+      runnerTimeout: (max: number) => `timeoutMinutes can be at most ${max}.`,
+      needsRepo: 'repo is required unless continue names an earlier job.',
+      continueMissing: (id: string) =>
+        `There is no runner job ${c(id)} in this chat to continue.`,
+      ticketDiscussing: (ticket: number) =>
+        `Ticket #${ticket} is still being discussed. Decide the requirements first, or split the decided parts into a child ticket.`,
+      notWaiting: (id: string, status: string) =>
+        `Job ${c(id)} has no open question (status ${status}).`,
+      notRunnerJob: (id: string) => `Job ${c(id)} is not a runner job.`,
+      runnerOffline: (id: string) =>
+        `Runner ${c(id)} is not connected, so this cannot reach it now.`,
+      shaMismatch: (sha: string, head: string) =>
+        `The reviewed SHA ${c(sha)} is not the job's head ${c(head)}. Review the latest result first.`,
+      noResult: (id: string) => `Job ${c(id)} has no result yet.`,
+      escalated:
+        'The question was sent to the owner. Their reply goes straight to the job.',
+      noEscalationTarget:
+        'The question could not be posted: this chat cannot receive messages now.',
+      ownerAdds: (text: string) => `Owner adds: ${text}`,
+      replyFailed: (detail: string) =>
+        `The reply could not be delivered to the job: ${detail}`,
+    },
+    runners: {
+      plan: 'Steps: 1. name 2. where it runs 3. pairing code to your DM 4. run the command on the machine',
+      name: (suggested: string) =>
+        `Runner ID? Reply with a name, or use ${c(suggested)}.`,
+      where: `Where will this runner run? ${c('this host')} / ${c('another machine')}`,
+      thisHost: 'this host',
+      anotherMachine: 'another machine',
+      code: (url: string, code: string) =>
+        `Run this on the machine within 24 hours:\n${c(`tsugimori runner connect ${url} ${code}`)}`,
+      codeSent: (id: string) =>
+        `The pairing code for runner ${c(id)} is in your DM.`,
+      localStarted: (id: string) =>
+        `Setting up runner ${c(id)} on this host. I will post here when it connects.`,
+      localFailed: (id: string, detail: string) =>
+        `Runner ${c(id)} could not be set up on this host:\n${detail}`,
+      connected: (
+        id: string,
+        backend: string,
+        agents: string,
+        max: number,
+        key: string,
+      ) =>
+        `Runner ${c(id)} connected: ${backend}, ${agents}, up to ${max} jobs. SSH key to add as a deploy key with write access:\n${c(key)}`,
+      needsIngress: `A remote runner needs the public webhook endpoint. Set up ingress with ${c('/setup add ingress')} first.`,
+      loginPrompt: (id: string, url: string, code: string) =>
+        `Runner ${c(id)} needs a Claude login. Open ${url}${code ? ` and enter ${c(code)}` : ''}, then reply to this message with the code.`,
+      loginSecretPrompt: (id: string, method: string) =>
+        `Runner ${c(id)} needs a Claude ${method}. Reply to this message with it; the reply is not kept in history.`,
+      loginDone: (id: string, account: string) =>
+        `Runner ${c(id)} is logged in to Claude as ${account}.`,
+      loginFailed: (id: string, detail: string) =>
+        `Runner ${c(id)} could not log in to Claude: ${detail}`,
+      loginUsage: `Usage: ${c('/setup login <runner>')} [login|token|api-key]`,
+      loginStarted: (id: string) =>
+        `Asked runner ${c(id)} to start a Claude login. The link comes to your DM.`,
+      removed: (id: string, n: number, cleanup: string) =>
+        `Runner ${c(id)} removed; ${n} jobs cancelled. On the machine, run:\n${cleanup}`,
+      offlineJobs: (id: string, n: number, minutes: number) =>
+        `Runner ${c(id)} is offline; ${n} jobs paused. They are interrupted if it does not return within ${minutes} minutes.`,
+      backendFailed: (id: string, errors: string) =>
+        `No isolation backend works on runner ${c(id)}:\n${errors}`,
+      updateFailed: (id: string, detail: string) =>
+        `Runner ${c(id)} could not update itself:\n${detail}`,
+      notFound: (id: string) => `There is no runner ${c(id)}.`,
+      status: {
+        connected: 'connected',
+        offline: (since: string) => `offline since ${since}`,
+        neverConnected: 'not connected yet',
+        jobs: (used: number, max: number) => `${used}/${max} jobs`,
+        rev: (sha: string) => `rev ${sha}`,
+        claude: (login: string) => `Claude ${login}`,
+        journalMissing: (error: string) => `journal unavailable: ${error}`,
+      },
+      line: (id: string, parts: string) => `Runner ${c(id)}: ${parts}`,
     },
     parallel: {
       current: (limit: number, running: number) =>
@@ -822,6 +940,117 @@ const messages = {
       notFound: (id: string) => `這個聊天室沒有背景工作 ${c(id)}。`,
       notRunning: (id: string) => `背景工作 ${c(id)} 不在執行中。`,
       usage: `用法：${c('/jobs')} [cancel <id>]`,
+      reason: {
+        runner_offline: (id: string) => `執行器 ${id} 離線`,
+        runner_busy: (id: string, detail: string) =>
+          `執行器 ${id} 已滿（${detail}）`,
+        resources: (_id: string, detail: string) => `等待資源：${detail}`,
+        agent_login: (id: string) => `等待 ${id} 的 Claude 登入`,
+        updating: (id: string) => `執行器 ${id} 更新中`,
+      } as Record<string, (id: string, detail: string) => string>,
+      quotaUntil: (time: string) => `${time} 繼續`,
+      offline: '執行器離線',
+      progressHeader: (
+        id: string,
+        runner: string,
+        state: string,
+        elapsed: string,
+      ) => `工作 ${c(id)} · ${runner} · ${state} · ${elapsed}`,
+      runnerLine: (
+        id: string,
+        status: string,
+        duration: string,
+        runner: string,
+        ticket: string,
+        label: string,
+      ) =>
+        `${c(id)} · ${status} · ${duration} · ${runner}${ticket ? ` · ${ticket}` : ''} · ${label}`,
+      question: (
+        id: string,
+        ticket: string,
+        question: string,
+        proposal: string,
+      ) =>
+        `工作 ${c(id)}${ticket ? `（${ticket}）` : ''}提問：\n${question}\n建議：${proposal}\n回覆這則訊息即可回答。`,
+      answered: (answer: string) => `已回答：${answer}`,
+      ownerOnly: '只有擁有者能啟動與管理執行器工作。',
+      noRunner: `尚未註冊執行器。請用 ${c('/setup add runner')} 新增。`,
+      pickRunner: (list: string) => `有多個執行器：${list}。請指定 runner。`,
+      unknownRunner: (id: string, list: string) =>
+        `沒有執行器 ${c(id)}。已註冊的執行器：${list}。`,
+      runnerLimit: (limit: number) =>
+        `閘道已有 ${limit} 個未完成的執行器工作。請先等部分工作完成。`,
+      runnerTimeout: (max: number) => `timeoutMinutes 最多為 ${max}。`,
+      needsRepo: '除非 continue 指定先前的工作，否則必須提供 repo。',
+      continueMissing: (id: string) =>
+        `這個聊天室沒有可接續的執行器工作 ${c(id)}。`,
+      ticketDiscussing: (ticket: number) =>
+        `工單 #${ticket} 還在討論中。請先決定需求，或把已決定的部分拆成子工單。`,
+      notWaiting: (id: string, status: string) =>
+        `工作 ${c(id)} 沒有待回答的問題（狀態 ${status}）。`,
+      notRunnerJob: (id: string) => `工作 ${c(id)} 不是執行器工作。`,
+      runnerOffline: (id: string) => `執行器 ${c(id)} 未連線，目前無法送達。`,
+      shaMismatch: (sha: string, head: string) =>
+        `審查的 SHA ${c(sha)} 不是工作目前的 head ${c(head)}。請先審查最新結果。`,
+      noResult: (id: string) => `工作 ${c(id)} 還沒有結果。`,
+      escalated: '問題已送給擁有者，對方的回覆會直接轉給工作。',
+      noEscalationTarget: '無法發出問題：這個聊天室目前無法接收訊息。',
+      ownerAdds: (text: string) => `擁有者補充：${text}`,
+      replyFailed: (detail: string) => `回覆無法送達工作：${detail}`,
+    },
+    runners: {
+      plan: '步驟：1. 命名 2. 執行位置 3. 配對碼私訊給你 4. 在該機器執行指令',
+      name: (suggested: string) =>
+        `執行器 ID？請回覆名稱，或使用 ${c(suggested)}。`,
+      where: `執行器要在哪裡執行？${c('本機')} / ${c('其他機器')}`,
+      thisHost: '本機',
+      anotherMachine: '其他機器',
+      code: (url: string, code: string) =>
+        `請在 24 小時內於該機器執行：\n${c(`tsugimori runner connect ${url} ${code}`)}`,
+      codeSent: (id: string) => `執行器 ${c(id)} 的配對碼已私訊給你。`,
+      localStarted: (id: string) =>
+        `正在本機設定執行器 ${c(id)}，連線後會在這裡通知。`,
+      localFailed: (id: string, detail: string) =>
+        `無法在本機設定執行器 ${c(id)}：\n${detail}`,
+      connected: (
+        id: string,
+        backend: string,
+        agents: string,
+        max: number,
+        key: string,
+      ) =>
+        `執行器 ${c(id)} 已連線：${backend}、${agents}、最多 ${max} 個工作。請把這把 SSH 金鑰加為有寫入權限的 deploy key：\n${c(key)}`,
+      needsIngress: `遠端執行器需要公開的 webhook 端點，請先用 ${c('/setup add ingress')} 設定 ingress。`,
+      loginPrompt: (id: string, url: string, code: string) =>
+        `執行器 ${c(id)} 需要登入 Claude。請開啟 ${url}${code ? ` 並輸入 ${c(code)}` : ''}，再回覆這則訊息貼上授權碼。`,
+      loginSecretPrompt: (id: string, method: string) =>
+        `執行器 ${c(id)} 需要 Claude ${method}。請回覆這則訊息貼上，回覆不會留在紀錄中。`,
+      loginDone: (id: string, account: string) =>
+        `執行器 ${c(id)} 已以 ${account} 登入 Claude。`,
+      loginFailed: (id: string, detail: string) =>
+        `執行器 ${c(id)} 無法登入 Claude：${detail}`,
+      loginUsage: `用法：${c('/setup login <runner>')} [login|token|api-key]`,
+      loginStarted: (id: string) =>
+        `已請執行器 ${c(id)} 開始 Claude 登入，連結會私訊給你。`,
+      removed: (id: string, n: number, cleanup: string) =>
+        `已移除執行器 ${c(id)}，取消 ${n} 個工作。請在該機器執行：\n${cleanup}`,
+      offlineJobs: (id: string, n: number, minutes: number) =>
+        `執行器 ${c(id)} 離線，${n} 個工作暫停；若 ${minutes} 分鐘內未恢復將中斷。`,
+      backendFailed: (id: string, errors: string) =>
+        `執行器 ${c(id)} 沒有可用的隔離環境：\n${errors}`,
+      updateFailed: (id: string, detail: string) =>
+        `執行器 ${c(id)} 無法自我更新：\n${detail}`,
+      notFound: (id: string) => `沒有執行器 ${c(id)}。`,
+      status: {
+        connected: '已連線',
+        offline: (since: string) => `自 ${since} 離線`,
+        neverConnected: '尚未連線',
+        jobs: (used: number, max: number) => `${used}/${max} 個工作`,
+        rev: (sha: string) => `版本 ${sha}`,
+        claude: (login: string) => `Claude ${login}`,
+        journalMissing: (error: string) => `journal 無法使用：${error}`,
+      },
+      line: (id: string, parts: string) => `執行器 ${c(id)}：${parts}`,
     },
     parallel: {
       current: (limit: number, running: number) =>

@@ -1,0 +1,639 @@
+import type { JobRecord } from '@tsugimori/plugin-sdk';
+
+import { SqliteStore } from '@tsugimori/storage-sqlite';
+import { Tracer } from '@tsugimori/trace';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import { test, type TestContext } from 'node:test';
+import { WebSocket } from 'ws';
+
+import type {
+  GatewayMessage,
+  RunnerCapabilities,
+  RunnerMessage,
+} from '../src/runner-protocol.ts';
+import type { RunnerLimits } from '../src/runners.ts';
+
+import { Jobs } from '../src/jobs.ts';
+import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
+import { hashRunnerSecret, RunnerHub } from '../src/runners.ts';
+import { WebhookListener } from '../src/webhook-listener.ts';
+
+const chat = { adapterId: 'fake-main', chatId: 'room' };
+
+async function freePort() {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+export const capabilities: RunnerCapabilities = {
+  os: 'linux',
+  arch: 'x64',
+  hostname: 'box',
+  backend: 'podman',
+  backendErrors: [],
+  agents: [{ kind: 'claude', login: 'ok', version: '2.0.0' }],
+  maxJobs: 2,
+  git: { name: 'Runner', email: 'runner@example.com' },
+  sshPublicKey: 'ssh-ed25519 AAAA tsugimori-runner-box',
+  proxy: { https: false },
+};
+
+export async function hubFixture(
+  t: TestContext,
+  {
+    limits,
+    revision = 'sha-1',
+  }: { limits?: Partial<RunnerLimits>; revision?: string } = {},
+) {
+  const store = new SqliteStore(':memory:');
+  const trace = new Tracer(store, { ringSize: 1000 });
+  const woken: { job: JobRecord; messageId: string; text: string }[] = [];
+  const notices: { kind: string; value: unknown }[] = [];
+  const progress: { job: JobRecord; text?: string }[] = [];
+  const jobs = new Jobs({
+    locale: () => 'en',
+    log: () => {},
+    redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
+    store,
+    trace,
+    wake: async (job, text, messageId) => {
+      woken.push({ job, messageId, text });
+      return 'dispatched';
+    },
+  });
+  const hub = new RunnerHub({
+    jobs,
+    limits,
+    locale: () => 'en',
+    log: () => {},
+    notices: {
+      connected: (runner) =>
+        notices.push({ kind: 'connected', value: runner.id }),
+      offline: (runnerId, list) =>
+        notices.push({ kind: 'offline', value: [runnerId, list.length] }),
+      loginPrompt: (_runner, value) =>
+        notices.push({ kind: 'loginPrompt', value }),
+      loginResult: (_runner, value) =>
+        notices.push({ kind: 'loginResult', value }),
+      updateFailed: (_runner, value) =>
+        notices.push({ kind: 'updateFailed', value }),
+    },
+    progress: (job, text) =>
+      progress.push({ job, ...(text !== undefined && { text }) }),
+    redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
+    revision: () => revision,
+    store,
+    trace,
+  });
+  jobs.attachRunners({
+    cancel: (job, options) => hub.cancel(job, options),
+    summaries: () => hub.summaries(),
+  });
+  const port = await freePort();
+  const listener = new WebhookListener();
+  await listener.configure(`127.0.0.1:${port}`);
+  const routes = new AbortController();
+  await hub.attach(listener, routes.signal);
+  hub.start();
+  const base = `http://127.0.0.1:${port}`;
+  const clients: WebSocket[] = [];
+  t.after(async () => {
+    for (const client of clients) client.terminate();
+    routes.abort();
+    hub.close();
+    jobs.close();
+    await listener.stop();
+    await trace.flush();
+    store.close();
+  });
+  const pair = async (code: string, headers: Record<string, string> = {}) => {
+    const response = await fetch(`${base}/runner/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ code, hostname: 'box', protocol: runnerProtocol }),
+    });
+    return {
+      status: response.status,
+      body: (await response.json().catch(() => ({}))) as {
+        error?: string;
+        local?: boolean;
+        runnerId?: string;
+        token?: string;
+      },
+    };
+  };
+  const register = async (id = 'box', local = false) => {
+    const code = hub.createPairing(id, {
+      actor: { adapterId: chat.adapterId, userId: 'owner' },
+      local,
+      setupChat: chat,
+    });
+    await hub.syncRoutes();
+    const { body } = await pair(code);
+    return body.token!;
+  };
+  const connect = async (
+    token: string,
+    hello: Partial<Extract<RunnerMessage, { type: 'hello' }>> = {},
+  ) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/runner`, {
+      headers: { authorization: `Bearer ${token}` },
+      perMessageDeflate: true,
+    });
+    clients.push(socket);
+    const received: GatewayMessage[] = [];
+    const waiters: { check(): boolean; resolve(): void }[] = [];
+    const closed = Promise.withResolvers<{ code: number }>();
+    socket.on('message', (data) => {
+      received.push(JSON.parse(String(data)) as GatewayMessage);
+      for (const waiter of [...waiters])
+        if (waiter.check()) {
+          waiters.splice(waiters.indexOf(waiter), 1);
+          waiter.resolve();
+        }
+    });
+    socket.on('close', (code) => closed.resolve({ code }));
+    const opened = Promise.withResolvers<void>();
+    socket.once('open', opened.resolve);
+    socket.once('unexpected-response', (_req, res) =>
+      opened.reject(new Error(`status ${res.statusCode}`)),
+    );
+    socket.once('error', opened.reject);
+    await opened.promise;
+    const send = (message: RunnerMessage) =>
+      socket.send(JSON.stringify(message));
+    const next = async <T extends GatewayMessage['type']>(
+      type: T,
+      after = 0,
+    ) => {
+      const find = () =>
+        received.slice(after).find((message) => message.type === type);
+      if (!find()) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        waiters.push({ check: () => Boolean(find()), resolve });
+        await promise;
+      }
+      return find() as Extract<GatewayMessage, { type: T }>;
+    };
+    send({
+      type: 'hello',
+      protocol: runnerProtocol,
+      sha: 'sha-1',
+      version: '0.0.0',
+      capabilities,
+      jobs: [],
+      ...hello,
+    });
+    const welcome = await next('welcome');
+    return { closed: closed.promise, next, received, send, socket, welcome };
+  };
+  const startJob = (overrides: Partial<JobRecord> = {}) =>
+    hub.startJob(
+      { chat, userId: 'owner' },
+      {
+        runnerId: 'box',
+        label: 'fix it',
+        then: 'Review, then merge.',
+        timeoutMs: 60_000,
+        ticketId: null,
+        display: null,
+        threadId: null,
+        request: {
+          agent: 'claude',
+          base: 'main',
+          branch: 'tsugimori/x',
+          continue: null,
+          isolated: false,
+          model: null,
+          prompt: 'Do it',
+          repo: 'git@example.com:o/r.git',
+        },
+        ...overrides,
+      },
+    );
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 1000 && !check(); i++)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(check(), 'condition not reached');
+  };
+  return {
+    base,
+    connect,
+    hub,
+    jobs,
+    notices,
+    pair,
+    progress,
+    register,
+    startJob,
+    store,
+    trace,
+    until,
+    woken,
+  };
+}
+
+test('pairing swaps a one-use code for a token stored only as a hash', async (t) => {
+  const f = await hubFixture(t);
+  const code = f.hub.createPairing('box', {
+    actor: { adapterId: chat.adapterId, userId: 'owner' },
+    local: true,
+    setupChat: chat,
+  });
+  await f.hub.syncRoutes();
+  // A newer code replaces the pending one.
+  const newer = f.hub.createPairing('box', {
+    actor: { adapterId: chat.adapterId, userId: 'owner' },
+    local: true,
+    setupChat: chat,
+  });
+  assert.equal((await f.pair(code)).status, 401);
+  const paired = await f.pair(newer);
+  assert.equal(paired.status, 200);
+  assert.equal(paired.body.runnerId, 'box');
+  // Loopback without proxy headers keeps the local flag.
+  assert.equal(paired.body.local, true);
+  const runner = f.store.getRunner('box')!;
+  assert.equal(runner.tokenHash, hashRunnerSecret(paired.body.token!));
+  assert.equal(runner.pairingDigest, null);
+  assert.ok(!JSON.stringify(runner).includes(paired.body.token!));
+  // The code is spent.
+  assert.equal((await f.pair(newer)).status, 401);
+  assert.equal((await f.pair('wrong-code-value')).status, 401);
+  const rejected = f.trace.recent.filter(
+    ({ name }) => name === 'runner.pair_rejected',
+  );
+  assert.equal(rejected.length, 3);
+  // Re-pairing replaces the token.
+  const again = f.hub.createPairing('box', {
+    actor: { adapterId: chat.adapterId, userId: 'owner' },
+    local: true,
+    setupChat: chat,
+  });
+  const repaired = await f.pair(again, { 'cf-connecting-ip': '203.0.113.9' });
+  assert.equal(repaired.status, 200);
+  assert.notEqual(repaired.body.token, paired.body.token);
+  // Through the tunnel it is not the gateway host.
+  assert.equal(repaired.body.local, false);
+  assert.equal(f.store.getRunner('box')?.local, false);
+});
+
+test('an expired code is refused and failed attempts are rate limited', async (t) => {
+  let now = 1_000_000;
+  const f = await hubFixture(t, { limits: { failedAttemptsPerMinute: 3 } });
+  const code = f.hub.createPairing('box', {
+    actor: { adapterId: chat.adapterId, userId: 'owner' },
+    local: false,
+    setupChat: chat,
+  });
+  const runner = f.store.getRunner('box')!;
+  f.store.saveRunner({ ...runner, pairingExpiresAt: Date.now() - 1 });
+  await f.hub.syncRoutes();
+  assert.equal((await f.pair(code)).status, 401);
+  assert.ok(
+    f.trace.recent.some(
+      ({ attrs, name }) =>
+        name === 'runner.pair_rejected' && attrs.reason === 'expired_code',
+    ),
+  );
+  now += 1;
+  await f.pair('nope-nope-nope-1');
+  await f.pair('nope-nope-nope-2');
+  assert.equal((await f.pair('nope-nope-nope-3')).status, 429);
+  assert.ok(now);
+});
+
+test('unknown tokens get 401 before the upgrade; a second connection replaces the first; removal closes with 4401', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  await assert.rejects(f.connect('not-a-token'), /status 401/);
+  assert.ok(
+    f.trace.recent.some(
+      ({ attrs, name }) =>
+        name === 'runner.auth_rejected' && attrs.reason === 'unknown_token',
+    ),
+  );
+  const first = await f.connect(token);
+  assert.equal(first.welcome.protocol, runnerProtocol);
+  assert.equal(f.notices.filter(({ kind }) => kind === 'connected').length, 1);
+  const second = await f.connect(token);
+  assert.equal((await first.closed).code, runnerCloseCodes.replaced);
+  // Only the first connect is announced.
+  assert.equal(f.notices.filter(({ kind }) => kind === 'connected').length, 1);
+  assert.equal(f.hub.connected('box'), true);
+  // Another runner keeps the routes published.
+  await f.register('other');
+  const removed = await f.hub.remove('box');
+  assert.equal(removed.cancelled, 0);
+  assert.equal((await second.closed).code, runnerCloseCodes.revoked);
+  await assert.rejects(f.connect(token), /status 401/);
+  // Without runners the routes are gone.
+  await f.hub.remove('other');
+  await assert.rejects(f.connect(token), /ECONNREFUSED/);
+});
+
+test('an incompatible protocol is told to update and closed with 4426; a different SHA updates when idle', async (t) => {
+  const f = await hubFixture(t, { revision: 'sha-2' });
+  const token = await f.register();
+  const old = await f.connect(token, { protocol: runnerProtocol + 1 });
+  assert.deepEqual(old.welcome.update, { sha: 'sha-2', required: true });
+  assert.equal((await old.closed).code, runnerCloseCodes.updateRequired);
+  const current = await f.connect(token);
+  assert.deepEqual(current.welcome.update, { sha: 'sha-2', required: false });
+  // While the update is pending, new jobs wait as updating.
+  current.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  await f.until(() => f.store.getJob(job.id)?.stateReason?.code === 'updating');
+});
+
+test('dispatch waits for free slots and runner-side queue reasons; events are stored once and acknowledged', async (t) => {
+  const f = await hubFixture(t);
+  const offline = f.startJob();
+  assert.equal(f.store.getJob(offline.id)?.stateReason?.code, 'runner_offline');
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 1,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const dispatch = await runner.next('job.dispatch');
+  assert.equal(dispatch.jobId, offline.id);
+  assert.equal(dispatch.prompt, 'Do it');
+  assert.equal(dispatch.repo, 'git@example.com:o/r.git');
+  // The only slot is taken: the next job waits as busy.
+  const busy = f.startJob();
+  assert.deepEqual(f.store.getJob(busy.id)?.stateReason, {
+    code: 'runner_busy',
+    detail: '2/2',
+  });
+  runner.send({ type: 'job.accepted', jobId: offline.id, seq: 1 });
+  runner.send({
+    type: 'job.queued',
+    jobId: offline.id,
+    seq: 2,
+    reason: { code: 'resources', detail: 'disk 1.2 GiB free < 2 GiB' },
+  });
+  await f.until(
+    () => f.store.getJob(offline.id)?.stateReason?.code === 'resources',
+  );
+  runner.send({
+    type: 'job.started',
+    jobId: offline.id,
+    seq: 3,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 'session-1',
+  });
+  await f.until(() => f.store.getJob(offline.id)?.status === 'running');
+  assert.equal(f.store.getJob(offline.id)?.sessionId, 'session-1');
+  // Resent and out-of-order events are stored once.
+  runner.send({
+    type: 'job.progress',
+    jobId: offline.id,
+    seq: 5,
+    text: 'b',
+    at: 1,
+  });
+  runner.send({
+    type: 'job.progress',
+    jobId: offline.id,
+    seq: 4,
+    text: 'a hunter2',
+    at: 1,
+  });
+  runner.send({
+    type: 'job.progress',
+    jobId: offline.id,
+    seq: 4,
+    text: 'a again',
+    at: 1,
+  });
+  await f.until(
+    () =>
+      runner.received.filter(
+        (message) => message.type === 'ack' && message.seq === 4,
+      ).length === 2,
+  );
+  assert.deepEqual(
+    f.store
+      .jobEvents(offline.id, { kinds: ['progress'] })
+      .map(({ text }) => text)
+      .sort(),
+    ['a [REDACTED]', 'b'],
+  );
+  assert.equal(f.store.getJob(offline.id)?.lastSeq, 5);
+  // A job of another runner is refused.
+  const other = await f.register('other');
+  const intruder = await f.connect(other);
+  intruder.send({
+    type: 'job.progress',
+    jobId: offline.id,
+    seq: 9,
+    text: 'x',
+    at: 1,
+  });
+  await f.until(() =>
+    f.trace.recent.some(({ name }) => name === 'runner.foreign_event'),
+  );
+  assert.equal(
+    intruder.received.some((message) => message.type === 'ack'),
+    false,
+  );
+});
+
+test('questions wake the lead, replies reach the runner, and a result ends the job', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  runner.send({
+    type: 'job.question',
+    jobId: job.id,
+    seq: 2,
+    questionId: 'q1',
+    text: 'Which API?',
+    options: ['v1', 'v2'],
+  });
+  await f.until(() => f.woken.length === 1);
+  assert.equal(f.woken[0]!.messageId, `job:${job.id}:2`);
+  assert.equal(f.store.getJob(job.id)?.status, 'waiting_input');
+  const reply = f.hub.reply(f.store.getJob(job.id)!, {
+    by: 'lead',
+    questionId: 'q1',
+    text: 'v2',
+  });
+  const sent = await runner.next('job.reply');
+  assert.equal(sent.text, 'v2');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  await reply;
+  runner.send({ type: 'job.resumed', jobId: job.id, seq: 3, cause: 'reply' });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  runner.send({
+    type: 'job.result',
+    jobId: job.id,
+    seq: 4,
+    status: 'done',
+    summary: 'All done',
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    headSha: 'head',
+    pushed: true,
+    commits: [{ sha: 'head', subject: 'fix: it' }],
+    diffstat: {
+      files: 1,
+      insertions: 2,
+      deletions: 0,
+      perFile: [{ path: 'a', insertions: 2, deletions: 0 }],
+    },
+    testTail: 'ok',
+  });
+  await f.until(() => f.woken.length === 2);
+  const done = f.store.getJob(job.id)!;
+  assert.equal(done.status, 'done');
+  assert.equal(done.headSha, 'head');
+  assert.match(f.woken[1]!.text, /^\[Runner job finished\]/);
+  assert.match(f.woken[1]!.text, /Planned next step: Review, then merge\./);
+});
+
+test('reconnect reconciles keep, cancel and missing-on-runner; grace expiry interrupts and wakes', async (t) => {
+  const f = await hubFixture(t, {
+    limits: { reconnectGraceMs: 200, offlineNoticeMs: 50 },
+  });
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const kept = f.startJob();
+  const missing = f.startJob();
+  for (const [index, job] of [kept, missing].entries())
+    runner.send({
+      type: 'job.started',
+      jobId: job.id,
+      seq: 1,
+      branch: `b${index}`,
+      baseSha: 'base',
+      sessionId: 's',
+    });
+  await f.until(() => f.store.getJob(missing.id)?.status === 'running');
+  const cancelledMeanwhile = f.startJob();
+  await f.jobs.cancel(cancelledMeanwhile.id);
+  runner.socket.terminate();
+  await f.until(() => !f.hub.connected('box'));
+  const again = await f.connect(token, {
+    jobs: [
+      { jobId: kept.id, state: 'running', seq: 1 },
+      { jobId: cancelledMeanwhile.id, state: 'running', seq: 0 },
+    ],
+  });
+  assert.deepEqual(again.welcome.reconcile.keep, [kept.id]);
+  assert.deepEqual(
+    again.welcome.reconcile.cancel.map(({ jobId }) => jobId),
+    [cancelledMeanwhile.id],
+  );
+  assert.equal(f.store.getJob(missing.id)?.status, 'interrupted');
+  assert.deepEqual(f.store.getJob(missing.id)?.stateReason, {
+    code: 'missing_on_runner',
+  });
+  // A long disconnect interrupts the rest and wakes the chat.
+  again.socket.terminate();
+  await f.until(() => f.store.getJob(kept.id)?.status === 'interrupted');
+  assert.ok(f.notices.some(({ kind }) => kind === 'offline'));
+  assert.ok(
+    f.woken.some(
+      ({ job, text }) =>
+        job.id === kept.id && /Reason: runner_offline/.test(text),
+    ),
+  );
+  // Its late result is stored and wakes once more without changing the state.
+  const late = await f.connect(token, {
+    jobs: [{ jobId: kept.id, state: 'done', seq: 1 }],
+  });
+  assert.deepEqual(late.welcome.reconcile.keep, [kept.id]);
+  const before = f.woken.length;
+  late.send({
+    type: 'job.result',
+    jobId: kept.id,
+    seq: 2,
+    status: 'done',
+    summary: 'Finished anyway',
+    branch: 'b0',
+    baseSha: 'base',
+    headSha: 'late-head',
+    pushed: true,
+    commits: [],
+    diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+    testTail: '',
+  });
+  await f.until(() => f.woken.length === before + 1);
+  const job = f.store.getJob(kept.id)!;
+  assert.equal(job.status, 'interrupted');
+  assert.equal(job.headSha, 'late-head');
+  assert.equal(job.result?.late, true);
+  assert.match(f.woken.at(-1)!.text, /arrived after interruption/);
+});
+
+test('active time pauses while waiting and the timeout counts only active time', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob({ timeoutMs: 60_000 });
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'b',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  runner.send({
+    type: 'job.question',
+    jobId: job.id,
+    seq: 2,
+    questionId: 'q',
+    text: '?',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'waiting_input');
+  const paused = f.store.getJob(job.id)!.activeMs;
+  assert.ok(paused >= 25, `active ${paused}`);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  // No clock while waiting.
+  assert.equal(f.hub.activeMs(f.store.getJob(job.id)!), paused);
+});
