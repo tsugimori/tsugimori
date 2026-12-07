@@ -1072,6 +1072,9 @@ export class Gateway {
             ]
           : []),
         ...historyTools({
+          isOwner: (principal) => this.#auth.isOwner(principal),
+          ownerOnly: () =>
+            systemMessages(this.#runtime.config.locale).otherChatsOwnerOnly,
           sourcePrefix: (taskId) => this.#tasks.historySource(taskId),
           store,
           timezone: () => this.#runtime.config.timezone,

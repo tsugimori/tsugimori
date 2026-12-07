@@ -4665,6 +4665,12 @@ export class SqliteStore implements Store {
         ? and(
             gte(messages.seq, options.fromSeq),
             lte(messages.seq, options.throughSeq),
+            options.fromTime === undefined
+              ? undefined
+              : gte(messages.recordedAt, options.fromTime),
+            options.toTime === undefined
+              ? undefined
+              : lte(messages.recordedAt, options.toTime),
           )
         : 'seqs' in options
           ? inArray(messages.seq, options.seqs)

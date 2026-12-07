@@ -248,7 +248,13 @@ export type HistoryQuery = {
   /** Keep only work chat mirrors with this prefix, and messages that are not mirrors. */
   sourcePrefix?: string;
 } & (
-  | { fromSeq: number; throughSeq: number }
+  | {
+      fromSeq: number;
+      /** Inclusive Unix milliseconds bounds within the sequence range. */
+      fromTime?: number;
+      throughSeq: number;
+      toTime?: number;
+    }
   | { seqs: number[] }
   | {
       beforeSeq?: number;

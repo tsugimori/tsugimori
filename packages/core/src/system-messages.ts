@@ -16,6 +16,8 @@ import type { PreviousStop } from './startup-state.ts';
 const messages = {
   en: {
     environment: 'Environment checks failed:',
+    otherChatsOwnerOnly:
+      'Only the owner can have the agent read other chats. Tell the sender politely that reading another chat needs a quick request from the owner. This chat’s own history stays available through history.search and history.read.',
     workspaceLayout: {
       startOnce: `This workspace uses an earlier layout. Run ${c('tsugimori start')} once to convert it, then run this command again.`,
       earlierGateway:
@@ -572,6 +574,8 @@ const messages = {
   },
   'zh-TW': {
     environment: '環境檢查有問題：',
+    otherChatsOwnerOnly:
+      '只有擁有者能讓代理程式讀取其他聊天室。請禮貌地告訴發送者，讀取其他聊天室需要擁有者提出。這個聊天室自己的紀錄仍可透過 history.search 和 history.read 查詢。',
     workspaceLayout: {
       startOnce: `這個工作區使用舊版的目錄配置。請先執行一次 ${c('tsugimori start')} 轉換工作區，再重新執行這個指令。`,
       earlierGateway:

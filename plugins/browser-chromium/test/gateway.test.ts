@@ -233,8 +233,11 @@ test('gateway read-only and web reader metadata matches the previous tool lists'
     [
       'attachment.get',
       'guide.read',
+      'history.chats',
       'history.read',
+      'history.read_chat',
       'history.search',
+      'history.search_chats',
       'memory.view',
       'schedule.list',
       'send.progress',
