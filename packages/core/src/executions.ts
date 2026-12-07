@@ -93,7 +93,7 @@ function execJobResult(value: unknown): JobResult {
     .join('\n');
   const exitCode = typeof result.exitCode === 'number' ? result.exitCode : null;
   return {
-    status: exitCode === 0 ? 'succeeded' : 'failed',
+    status: exitCode === 0 ? 'done' : 'failed',
     exitCode,
     output: outputTail(output),
   };

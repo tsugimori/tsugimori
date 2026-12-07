@@ -107,6 +107,7 @@ export type {
   WebhookIngress,
   WebhookRoute,
   WebhookStatus,
+  WebhookUpgrade,
 } from './webhooks.ts';
 import type { MentionSyntax } from './mentions.ts';
 export type { MentionLink, MentionSyntax } from './mentions.ts';
@@ -1623,36 +1624,158 @@ export interface TaskToolContext extends PluginRuntimeContext, ServiceContext {
 }
 
 export type JobStatus =
+  | 'queued'
   | 'running'
-  | 'succeeded'
+  | 'waiting_input'
+  | 'waiting_quota'
+  | 'interrupted'
+  | 'done'
   | 'failed'
   | 'cancelled'
-  | 'interrupted'
   | 'timed_out';
 
+/** States a job leaves only by ending. */
+export const activeJobStatuses = [
+  'queued',
+  'running',
+  'waiting_input',
+  'waiting_quota',
+] as const satisfies readonly JobStatus[];
+
+export const finalJobStatuses = [
+  'interrupted',
+  'done',
+  'failed',
+  'cancelled',
+  'timed_out',
+] as const satisfies readonly JobStatus[];
+
+export function isFinalJobStatus(status: JobStatus) {
+  return (finalJobStatuses as readonly JobStatus[]).includes(status);
+}
+
+/** Why a job is queued or paused, such as `{code: 'runner_busy'}`. */
+export interface JobStateReason {
+  code: string;
+  detail?: string;
+}
+
+/** What a runner job was asked to do; kept to (re)dispatch it. */
+export interface RunnerJobRequest {
+  agent: 'claude';
+  base: string;
+  branch: string;
+  /** The earlier job whose branch and session this job continues. */
+  continue: null | { branch: string; jobId: string; sessionId: null | string };
+  isolated: boolean;
+  model: null | string;
+  prompt: string;
+  repo: string;
+}
+
+export interface RunnerJobResult {
+  commits: { sha: string; subject: string }[];
+  diffstat: {
+    deletions: number;
+    files: number;
+    insertions: number;
+    perFile: { deletions: number; insertions: number; path: string }[];
+  };
+  error?: { code: string; detail?: string; message: string };
+  /** The result arrived after the job had already ended. */
+  late?: boolean;
+  pushed: boolean;
+  summary: string;
+  testTail: string;
+}
+
+/** Where a runner job's progress message and escalated questions appear. */
+export interface JobDisplay {
+  adapterId: string;
+  chatId: string;
+  progressMessageIds: string[];
+  replyTo: null | string;
+  threadId: null | string;
+}
+
+export interface JobMergeCheck {
+  at: number;
+  code?: string;
+  ok: boolean;
+  /** Full check output, redacted. */
+  output: string;
+}
+
 export interface JobRecord extends ChatRef {
+  /** Accumulated running time; the timeout counts only this. */
+  activeMs: number;
+  baseSha: string | null;
+  branch: string | null;
+  display: JobDisplay | null;
   endedAt: number | null;
   exitCode: number | null;
+  headSha: string | null;
   id: string;
   label: string;
+  /** The highest acknowledged runner event sequence number. */
+  lastSeq: number;
+  mergeCheck: JobMergeCheck | null;
+  mergeCheckedSha: string | null;
   notifiedAt: number | null;
   /** Output tail, capped at 16 KiB and redacted. */
   output: string;
   provider: string;
+  request: RunnerJobRequest | null;
+  result: RunnerJobResult | null;
+  runnerId: string | null;
+  sessionId: string | null;
   startedAt: number;
+  stateReason: JobStateReason | null;
   status: JobStatus;
   taskId: string | null;
+  /** The lead's planned next step, echoed in every wake. */
+  then: string | null;
   threadId: string | null;
   /** The ticket whose work chat started the job. */
   ticketId: number | null;
+  /** Limit on `activeMs`. */
+  timeoutMs: number;
   /** The actor who caused the job. The wake-up turn runs as this user. */
   userId: string;
+}
+
+export type JobEventKind =
+  | 'progress'
+  | 'question'
+  | 'reply'
+  | 'escalated'
+  | 'quota'
+  | 'resumed'
+  | 'state'
+  | 'result'
+  | 'error'
+  | 'merge';
+
+/**
+ * One step of a job. Runner events use the runner's sequence number; gateway
+ * events use negative numbers so the two never collide.
+ */
+export interface JobEvent {
+  at: number;
+  data: null | Record<string, unknown>;
+  jobId: string;
+  kind: JobEventKind;
+  seq: number;
+  text: string;
 }
 
 export interface JobResult {
   exitCode?: number | null;
   output: string;
-  status: Exclude<JobStatus, 'running' | 'interrupted'>;
+  status: Exclude<
+    JobStatus,
+    (typeof activeJobStatuses)[number] | 'interrupted'
+  >;
 }
 
 export interface JobStart {

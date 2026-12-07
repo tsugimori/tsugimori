@@ -28,7 +28,7 @@ import type {
 } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { isFinalJobStatus, ToolFailure } from '@tsugimori/plugin-sdk';
 import { workAdapterId } from '@tsugimori/storage';
 
 import type {
@@ -1224,7 +1224,7 @@ export class Tickets {
   recordJob(job: JobRecord) {
     const ticket = job.ticketId === null ? undefined : this.get(job.ticketId);
     if (!ticket) return;
-    if (job.status === 'running') {
+    if (!isFinalJobStatus(job.status)) {
       this.#review(
         this.#reviewInput(ticket, {
           kind: 'job',

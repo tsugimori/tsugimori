@@ -1,0 +1,281 @@
+/**
+ * Messages between the gateway's runner hub and `tsugimori runner connect`.
+ * The runner imports this file through `@tsugimori/core/runner-protocol`
+ * without loading the rest of core, so it must stay free of imports.
+ */
+
+/** Bumped whenever a message changes incompatibly. */
+export const runnerProtocol = 1;
+/** The oldest runner protocol the gateway still accepts. */
+export const minRunnerProtocol = 1;
+
+export const runnerPaths = {
+  pair: '/runner/pair',
+  socket: '/runner',
+} as const;
+
+export const runnerCloseCodes = {
+  /** The gateway is stopping; reconnect with backoff. */
+  goingAway: 1001,
+  /** The runner was removed or its token revoked; exit and do not restart. */
+  revoked: 4401,
+  /** A newer connection from the same runner replaced this one. */
+  replaced: 4409,
+  /** The runner's protocol is outside the accepted range; update first. */
+  updateRequired: 4426,
+} as const;
+
+/** Exit status that tells systemd to restart the runner from the new revision. */
+export const runnerUpdateExitCode = 75;
+
+export const runnerFrameBytes = 1024 * 1024;
+export const runnerDiffChunkBytes = 256 * 1024;
+
+export type RunnerBackendKind = 'podman' | 'docker' | 'host';
+
+export interface RunnerError {
+  code: string;
+  /** Full detail: message, cause chain, stack or stderr, already redacted. */
+  detail?: string;
+  message: string;
+}
+
+export interface RunnerCapabilities {
+  agents: {
+    account?: string;
+    kind: 'claude';
+    login: 'expired' | 'missing' | 'ok' | 'shared';
+    version?: string;
+  }[];
+  arch: string;
+  backend: RunnerBackendKind;
+  backendErrors: { backend: RunnerBackendKind; error: string; fix: string }[];
+  gatewayHost?: {
+    claudeHome: boolean;
+    data: boolean;
+    journal: { available: boolean; error?: string };
+  };
+  git: { email: string; name: string };
+  hostname: string;
+  maxJobs: number;
+  os: string;
+  /** Whether a proxy is in use and the `NO_PROXY` value; never the proxy URL. */
+  proxy: { https: boolean; noProxy?: string };
+  sshPublicKey: string;
+}
+
+export type RunnerJobState =
+  | 'queued'
+  | 'running'
+  | 'waiting_input'
+  | 'waiting_quota'
+  | 'done'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out';
+
+export interface RunnerQueuedReason {
+  code: 'agent_login' | 'resources' | 'updating';
+  detail?: string;
+}
+
+export interface RunnerJobResultMessage {
+  baseSha: null | string;
+  branch: string;
+  commits: { sha: string; subject: string }[];
+  diffstat: {
+    deletions: number;
+    files: number;
+    insertions: number;
+    perFile: { deletions: number; insertions: number; path: string }[];
+  };
+  error?: RunnerError;
+  headSha: null | string;
+  pushed: boolean;
+  status: 'cancelled' | 'done' | 'failed' | 'timed_out';
+  summary: string;
+  testTail: string;
+}
+
+/** Job events: stored in the runner's outbox until the gateway acknowledges them. */
+export type RunnerJobEvent = { jobId: string; seq: number } & (
+  | { type: 'job.accepted' }
+  | { reason: RunnerQueuedReason; type: 'job.queued' }
+  | {
+      baseSha: null | string;
+      branch: string;
+      sessionId: null | string;
+      type: 'job.started';
+    }
+  | { at: number; text: string; type: 'job.progress' }
+  | {
+      options?: string[];
+      questionId: string;
+      text: string;
+      type: 'job.question';
+    }
+  | { detail: string; resetAt: number; type: 'job.quota' }
+  | { cause: 'quota' | 'reconnect' | 'reply'; type: 'job.resumed' }
+  | ({ type: 'job.result' } & RunnerJobResultMessage)
+  | ({ type: 'job.error' } & RunnerError)
+  | { sessionId: string; type: 'job.session' }
+);
+
+export type RunnerMessage =
+  | RunnerJobEvent
+  | {
+      capabilities: RunnerCapabilities;
+      jobs: {
+        branch?: string;
+        jobId: string;
+        /** Why a job the runner holds is still queued. */
+        reason?: RunnerQueuedReason;
+        seq: number;
+        sessionId?: string;
+        state: RunnerJobState;
+      }[];
+      protocol: number;
+      sha: string;
+      type: 'hello';
+      version: string;
+    }
+  | {
+      blocked?: { code: 'resources'; detail: string };
+      free: number;
+      maxJobs: number;
+      resources: {
+        cpus: number;
+        diskFreeBytes: number;
+        memAvailableBytes: number;
+      };
+      type: 'capacity';
+    }
+  | { requestId: string; type: 'done' }
+  | ({ requestId: string; type: 'error' } & RunnerError)
+  | {
+      nextOffset?: number;
+      requestId: string;
+      text: string;
+      type: 'diff.chunk';
+    }
+  | {
+      code?: string;
+      ok: boolean;
+      output: string;
+      requestId: string;
+      type: 'merge.result';
+    }
+  | {
+      expiresAt: number;
+      loginId: string;
+      needsCode: boolean;
+      tool: 'claude';
+      type: 'login.prompt';
+      url: string;
+      userCode?: string;
+    }
+  | {
+      account?: string;
+      error?: RunnerError;
+      loginId: string;
+      ok: boolean;
+      type: 'login.result';
+    }
+  | {
+      detail?: string;
+      event: string;
+      fields?: Record<string, boolean | null | number | string>;
+      level: 'error' | 'info' | 'warn';
+      type: 'log';
+    }
+  | {
+      error?: string;
+      fromSha: string;
+      ok: boolean;
+      toSha: string;
+      type: 'runner.update';
+    };
+
+export interface RunnerDispatch {
+  activeMs: number;
+  agent: { kind: 'claude'; model?: string };
+  base: string;
+  branch: string;
+  continue?: { branch: string; sessionId: null | string };
+  isolated: boolean;
+  jobId: string;
+  label: string;
+  prompt: string;
+  repo: string;
+  requestId: string;
+  timeoutMs: number;
+  type: 'job.dispatch';
+}
+
+export type GatewayMessage =
+  | RunnerDispatch
+  | {
+      gatewaySha: string;
+      heartbeatSec: number;
+      locale: 'en' | 'zh-TW';
+      minProtocol: number;
+      protocol: number;
+      reconcile: {
+        cancel: { jobId: string; reason: string }[];
+        keep: string[];
+      };
+      type: 'welcome';
+      update?: { required: boolean; sha: string };
+    }
+  | { jobId: string; seq: number; type: 'ack' }
+  | {
+      by: 'lead' | 'owner';
+      jobId: string;
+      questionId: string;
+      requestId: string;
+      text: string;
+      type: 'job.reply';
+    }
+  | {
+      jobId: string;
+      reason: 'runner_removed' | 'superseded' | 'timeout' | 'user';
+      requestId: string;
+      type: 'job.cancel';
+    }
+  | {
+      jobId: string;
+      offset?: number;
+      path?: string;
+      requestId: string;
+      type: 'job.diff';
+    }
+  | {
+      base: string;
+      jobId: string;
+      requestId: string;
+      sha: string;
+      type: 'job.merge';
+    }
+  | {
+      method: 'api-key' | 'login' | 'token';
+      requestId: string;
+      tool: 'claude';
+      type: 'login.start';
+    }
+  | { code: string; loginId: string; requestId: string; type: 'login.answer' };
+
+/** Parses one frame; returns undefined for anything that is not a typed object. */
+export function parseFrame<T extends { type: string }>(
+  data: string,
+): T | undefined {
+  try {
+    const value: unknown = JSON.parse(data);
+    return value !== null &&
+      typeof value === 'object' &&
+      typeof (value as { type?: unknown }).type === 'string'
+      ? (value as T)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}

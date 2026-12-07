@@ -448,6 +448,7 @@ export class EnvironmentChecks {
                     status: () => status,
                     onStatus: ingress.onStatus.bind(ingress),
                     register: ingress.register.bind(ingress),
+                    registerUpgrade: ingress.registerUpgrade.bind(ingress),
                     url: ingress.url.bind(ingress),
                   },
                 }),

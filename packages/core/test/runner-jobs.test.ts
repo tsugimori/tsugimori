@@ -1,0 +1,212 @@
+import type { JobRecord } from '@tsugimori/plugin-sdk';
+
+import { SqliteStore } from '@tsugimori/storage-sqlite';
+import { Tracer } from '@tsugimori/trace';
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+
+import {
+  Jobs,
+  jobWakeText,
+  newJobRecord,
+  runnerJobProvider,
+} from '../src/jobs.ts';
+
+const chat = { adapterId: 'fake-main', chatId: 'room' };
+
+function setup(t: TestContext) {
+  const store = new SqliteStore(':memory:');
+  const trace = new Tracer(store, { ringSize: 500 });
+  const woken: { job: JobRecord; messageId: string; text: string }[] = [];
+  const jobs = new Jobs({
+    locale: () => 'en',
+    log: () => {},
+    redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
+    store,
+    trace,
+    wake: async (job, text, messageId) => {
+      woken.push({ job, messageId, text });
+      return 'dispatched';
+    },
+  });
+  t.after(async () => {
+    jobs.close();
+    await trace.flush();
+    store.close();
+  });
+  const create = () =>
+    jobs.create(
+      newJobRecord({
+        ...chat,
+        label: 'fix #7',
+        provider: runnerJobProvider,
+        runnerId: 'box',
+        startedAt: 1_000,
+        status: 'queued',
+        stateReason: { code: 'runner_offline' },
+        then: 'Review, then merge.',
+        userId: 'owner',
+        ticketId: 7,
+        request: {
+          agent: 'claude',
+          base: 'main',
+          branch: 'tsugimori/7-abc',
+          continue: null,
+          isolated: false,
+          model: null,
+          prompt: 'Do it',
+          repo: 'git@example.com:o/r.git',
+        },
+      }),
+      50,
+      (limit) => `limit ${limit}`,
+    );
+  return { create, jobs, store, trace, woken };
+}
+
+test('a runner job wakes once per question and once at the end, each with its own message ID', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  assert.equal(job.status, 'queued');
+  assert.equal(f.jobs.busy, false);
+  await f.jobs.transition(job.id, 'running', {
+    from: ['queued'],
+    reason: null,
+  });
+  f.jobs.event(
+    job.id,
+    'question',
+    'Which hunter2 API?',
+    {
+      questionId: 'q1',
+      options: ['v1', 'v2'],
+    },
+    3,
+  );
+  // A resent event is stored once.
+  assert.equal(f.jobs.event(job.id, 'question', 'dup', null, 3), false);
+  await f.jobs.transition(job.id, 'waiting_input', { from: ['running'] });
+  assert.equal(f.woken.length, 1);
+  const question = f.woken[0]!;
+  assert.equal(question.messageId, `job:${job.id}:3`);
+  assert.match(
+    question.text,
+    /^\[Runner job question\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=waiting_input question=1\nPlanned next step: Review, then merge\.\nAnswer with job\.reply, or job\.escalate to ask the owner\.\n.*\nJOB_QUESTION_([0-9a-f]+)\nWhich \[REDACTED\] API\?\nOptions:\n- v1\n- v2\nJOB_QUESTION_\1$/su,
+  );
+  // Delivered: it is not woken again.
+  await f.jobs.deliverPending();
+  assert.equal(f.woken.length, 1);
+  await f.jobs.transition(job.id, 'running', { from: ['waiting_input'] });
+  await f.jobs.transition(job.id, 'done', {
+    patch: {
+      activeMs: 3_723_000,
+      branch: 'tsugimori/7-abc',
+      baseSha: '9f8e7d6aaaa',
+      headSha: '1a2b3c4bbbb',
+      result: {
+        summary: 'Changed things',
+        commits: [{ sha: '1a2b3c4bbbb', subject: 'fix: x' }],
+        diffstat: {
+          files: 1,
+          insertions: 3,
+          deletions: 1,
+          perFile: [{ path: 'a.ts', insertions: 3, deletions: 1 }],
+        },
+        testTail: 'all green',
+        pushed: true,
+      },
+    },
+  });
+  assert.equal(f.woken.length, 2);
+  const end = f.woken[1]!;
+  assert.notEqual(end.messageId, question.messageId);
+  assert.match(end.messageId, new RegExp(`^job:${job.id}:-\\d+$`));
+  assert.match(
+    end.text,
+    /^\[Runner job finished\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=done duration=\S+ active=1:02:03\nBranch tsugimori\/7-abc at 1a2b3c4 \(base main 9f8e7d6\), pushed, 1 commits, 1 files \+3 −1\nPlanned next step: Review, then merge\.\nUse job\.diff/u,
+  );
+  assert.match(
+    end.text,
+    /\nJOB_OUTPUT_([0-9a-f]+)\nChanged things\na\.ts \+3 −1\nTests:\nall green\nJOB_OUTPUT_\1$/u,
+  );
+  const states = f.store
+    .jobEvents(job.id, { kinds: ['state'] })
+    .map(({ data }) => data?.to);
+  assert.deepEqual(states, [
+    'queued',
+    'running',
+    'waiting_input',
+    'running',
+    'done',
+  ]);
+  // A final job does not move again.
+  assert.equal(await f.jobs.transition(job.id, 'failed'), undefined);
+});
+
+test('interrupted wake names the reason and the salvage ref; a late result wakes once more', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'interrupted', {
+    reason: { code: 'runner_offline', detail: 'offline for 10 minutes' },
+  });
+  assert.match(
+    f.woken[0]!.text,
+    /Reason: runner_offline \(offline for 10 minutes\)\nUnfinished changes.*refs\/tsugimori\/salvage\//u,
+  );
+  f.jobs.event(job.id, 'result', 'late', null, 9);
+  f.jobs.update(job.id, {
+    result: {
+      summary: 'finished anyway',
+      commits: [],
+      diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+      testTail: '',
+      pushed: true,
+      late: true,
+    },
+  });
+  await f.jobs.wakeAgain(job.id);
+  assert.equal(f.woken.length, 2);
+  assert.equal(f.woken[1]!.messageId, `job:${job.id}:9`);
+  assert.match(
+    f.woken[1]!.text,
+    /^\[Runner job result arrived after interruption\][\s\S]*finished anyway/u,
+  );
+  assert.equal(f.store.getJob(job.id)?.status, 'interrupted');
+});
+
+test('an agent-cancelled runner job ends without a wake; the runner provider is reserved', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'cancelled', {
+    reason: { code: 'user' },
+    silent: true,
+  });
+  assert.equal(f.woken.length, 0);
+  assert.ok(f.store.getJob(job.id)?.notifiedAt);
+  assert.throws(
+    () =>
+      f.jobs.start(
+        { chat, userId: 'owner' },
+        { provider: runnerJobProvider, label: 'x' },
+      ),
+    /reserved/,
+  );
+});
+
+test('exec wake text is unchanged by the runner fields', () => {
+  const job = newJobRecord({
+    ...chat,
+    label: 'make',
+    provider: 'exec',
+    startedAt: 0,
+    status: 'done',
+    userId: 'u',
+    endedAt: 3_600_000 + 61_000,
+    exitCode: 0,
+    output: 'ok',
+  });
+  assert.match(
+    jobWakeText(job, { fence: Buffer.alloc(6) }),
+    /^\[Background job finished\] make \(job [0-9a-f]{8}\) status=done exit=0 duration=1:01:01\n/,
+  );
+});

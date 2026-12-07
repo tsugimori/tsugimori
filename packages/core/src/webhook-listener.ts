@@ -1,4 +1,4 @@
-import type { WebhookRoute } from '@tsugimori/plugin-sdk';
+import type { WebhookRoute, WebhookUpgrade } from '@tsugimori/plugin-sdk';
 import type { Server } from 'node:http';
 
 import {
@@ -19,6 +19,7 @@ export function normalizedWebhookPath(path: string) {
 
 export class WebhookListener {
   readonly #routes = new Map<string, { prefix: boolean; run: WebhookRoute }>();
+  readonly #upgrades = new Map<string, WebhookUpgrade>();
   readonly #pending = new Map<string, { consumed: boolean; expires: number }>();
   readonly #now: () => number;
   #address = defaultWebhookListen;
@@ -80,6 +81,36 @@ export class WebhookListener {
     }
   }
 
+  /** Routes WebSocket upgrade requests for an exact path. */
+  async registerUpgrade(
+    path: string,
+    upgrade: WebhookUpgrade,
+    signal: AbortSignal,
+  ) {
+    const key = normalizedWebhookPath(path);
+    if (!/^\/(?!\/)[^?#\s\\]*$/.test(path) || key.startsWith(probePath))
+      throw new Error('Invalid webhook path');
+    signal.throwIfAborted();
+    if (this.#stopped) throw new Error('Webhook listener has stopped');
+    if (this.#upgrades.has(key))
+      throw new Error('Webhook upgrade path is already registered');
+    this.#upgrades.set(key, upgrade);
+    let closing: Promise<void> | undefined;
+    const release = () => {
+      if (closing) return closing;
+      this.#upgrades.delete(key);
+      return (closing = this.#sync());
+    };
+    try {
+      await this.#sync();
+      signal.throwIfAborted();
+      return release;
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
+
   #route(path: string) {
     const exact = this.#routes.get(normalizedWebhookPath(path));
     if (exact) return exact.run;
@@ -95,11 +126,14 @@ export class WebhookListener {
   }
 
   has(path: string) {
-    return this.#routes.has(normalizedWebhookPath(path));
+    const key = normalizedWebhookPath(path);
+    return this.#routes.has(key) || this.#upgrades.has(key);
   }
 
   paths() {
-    return this.isListening() ? [...this.#routes.keys()] : [];
+    return this.isListening()
+      ? [...new Set([...this.#routes.keys(), ...this.#upgrades.keys()])]
+      : [];
   }
 
   isListening() {
@@ -158,7 +192,10 @@ export class WebhookListener {
       const address = this.#address;
       const needed =
         !this.#stopped &&
-        (this.#keepListening || this.#routes.size > 0 || this.#probes > 0);
+        (this.#keepListening ||
+          this.#routes.size > 0 ||
+          this.#upgrades.size > 0 ||
+          this.#probes > 0);
       if (this.#server && (!needed || this.#server.address !== address)) {
         const { server } = this.#server;
         this.#server = undefined;
@@ -202,6 +239,15 @@ export class WebhookListener {
         }
         response.writeHead(404).end();
       });
+      server.on('upgrade', (request, socket, head) => {
+        const path = request.url?.split('?', 1)[0] ?? '';
+        const upgrade = this.#upgrades.get(normalizedWebhookPath(path));
+        if (upgrade) {
+          upgrade(request, socket, head);
+          return;
+        }
+        socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      });
       const ready = Promise.withResolvers<void>();
       server.once('error', ready.reject);
       try {
@@ -220,6 +266,7 @@ export class WebhookListener {
     this.#stopped = true;
     this.#pending.clear();
     this.#routes.clear();
+    this.#upgrades.clear();
     return this.#sync();
   }
 }

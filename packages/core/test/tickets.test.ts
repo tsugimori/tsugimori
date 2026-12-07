@@ -14,6 +14,7 @@ import { test, type TestContext } from 'node:test';
 
 import type { GitRunner } from '../src/projects.ts';
 
+import { newJobRecord } from '../src/jobs.ts';
 import { repositoryName, ticketTrailers } from '../src/projects.ts';
 import { ticketMessages } from '../src/ticket-messages.ts';
 import { isAck, isBlanketAnswer, startOfLocalDay } from '../src/tickets.ts';
@@ -1746,7 +1747,7 @@ test('only the owner starts background jobs from a ticket thread', async (t) => 
                 schema: { type: 'object' },
                 run: () =>
                   Promise.resolve(
-                    ctx.jobs.start({ provider: 'runner', label: 'check' }),
+                    ctx.jobs.start({ provider: 'remote', label: 'check' }),
                   ),
               },
             ],
@@ -1779,7 +1780,7 @@ test('only the owner starts background jobs from a ticket thread', async (t) => 
     [job.id],
   );
   const turns = f.turns.length;
-  await jobs!.complete(job.id, { status: 'succeeded', output: 'all good' });
+  await jobs!.complete(job.id, { status: 'done', output: 'all good' });
   await until(t, () => f.turns.length > turns);
   await f.settled();
   const wake = f.turns.at(-1)!;
@@ -2326,13 +2327,22 @@ test('review3 #8: merging moves running jobs, children and relations to the targ
   });
   f.store.createJob(
     {
+      ...newJobRecord({
+        adapterId: workAdapterId,
+        chatId: '2',
+        label: '',
+        provider: 'remote',
+        startedAt: 0,
+        status: 'running',
+        userId: 'owner',
+      }),
       adapterId: workAdapterId,
       chatId: '2',
       id: 'job-2',
       threadId: null,
       userId: 'owner',
       taskId: null,
-      provider: 'runner',
+      provider: 'remote',
       label: 'check',
       status: 'running',
       exitCode: null,

@@ -59,6 +59,7 @@ export type Logger = (entry: {
   reasonCode?: string;
   retryAfterMs?: number;
   route?: string;
+  runnerId?: string;
   scheduleId?: string;
   scope?: string;
   site?: string;

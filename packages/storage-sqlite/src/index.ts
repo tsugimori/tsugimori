@@ -5,6 +5,7 @@ import type {
   AdminTaskSummary,
   ChatRef,
   ContextBlock,
+  JobEvent,
   JobRecord,
   PreviewCloseReason,
   PrincipalRef,
@@ -36,6 +37,7 @@ import type {
   PromptSessionRecord,
   RemovalRows,
   RemovalTarget,
+  RunnerRecord,
   ScheduleAddress,
   ScheduleRecord,
   ScheduleRun,
@@ -63,7 +65,11 @@ import type {
   WorkspaceSettings,
 } from '@tsugimori/storage';
 
-import { errorDetail } from '@tsugimori/plugin-sdk';
+import {
+  activeJobStatuses,
+  errorDetail,
+  finalJobStatuses,
+} from '@tsugimori/plugin-sdk';
 import { taskTraceLimit, workAdapterId } from '@tsugimori/storage';
 import {
   and,
@@ -118,6 +124,7 @@ import {
   dataMigrations,
   grants,
   indexedStickers,
+  jobEvents,
   jobs,
   messageEdits,
   messages,
@@ -125,6 +132,7 @@ import {
   pairingCodes,
   previews,
   projects,
+  runners,
   runtimeSettings,
   scheduleRuns,
   schedules,
@@ -317,6 +325,16 @@ function refsMatch(
   return sql`exists (select 1 from json_each(${JSON.stringify(refs)})
     where json_extract(value, '$.adapterId') = ${table.adapterId}
       and json_extract(value, '$.chatId') = ${table.chatId})`;
+}
+
+function platformJobEvents(
+  db: Pick<ReturnType<typeof createDatabase>['db'], 'select'>,
+  id: string,
+) {
+  return inArray(
+    jobEvents.jobId,
+    db.select({ id: jobs.id }).from(jobs).where(eq(jobs.adapterId, id)),
+  );
 }
 
 function platformDependents(
@@ -843,6 +861,7 @@ export class SqliteStore implements Store {
         setup_runs: setupCount,
         trace_spans: db.$count(traceSpans, spans).sync(),
         tool_calls: db.$count(toolCalls, calls).sync(),
+        job_events: db.$count(jobEvents, platformJobEvents(db, id)).sync(),
       },
       routes: [],
       schedules: db
@@ -973,6 +992,9 @@ export class SqliteStore implements Store {
           setup_runs: setupCount,
           trace_spans: changed(tx.delete(traceSpans).where(spans).run()),
           tool_calls: changed(tx.delete(toolCalls).where(calls).run()),
+          job_events: changed(
+            tx.delete(jobEvents).where(platformJobEvents(tx, id)).run(),
+          ),
         };
         return {
           ...deleted,
@@ -2663,16 +2685,28 @@ export class SqliteStore implements Store {
   createJob(job: JobRecord, limits: { chat: number; total: number }) {
     return this.#db.transaction(
       (tx) => {
-        const running = (scope?: ChatRef) =>
+        const runner = job.provider === 'runner';
+        const counted = (scope?: ChatRef) =>
           tx
             .select({ value: count() })
             .from(jobs)
             .where(
-              and(eq(jobs.status, 'running'), scope && chatScope(jobs, scope)),
+              and(
+                runner
+                  ? and(
+                      eq(jobs.provider, 'runner'),
+                      inArray(jobs.status, activeJobStatuses),
+                    )
+                  : and(
+                      eq(jobs.status, 'running'),
+                      ne(jobs.provider, 'runner'),
+                    ),
+                scope && chatScope(jobs, scope),
+              ),
             )
             .get()?.value ?? 0;
-        if (running() >= limits.total) return 'total' as const;
-        if (running(job) >= limits.chat) return 'chat' as const;
+        if (counted() >= limits.total) return 'total' as const;
+        if (counted(job) >= limits.chat) return 'chat' as const;
         tx.insert(jobs).values(job).run();
         return 'created' as const;
       },
@@ -2684,12 +2718,121 @@ export class SqliteStore implements Store {
     id: string,
     result: Pick<JobRecord, 'endedAt' | 'exitCode' | 'output' | 'status'>,
   ) {
+    return (
+      this.#db
+        .update(jobs)
+        // A question may have been woken already; the end wakes again.
+        .set({ ...result, notifiedAt: null })
+        .where(and(eq(jobs.id, id), inArray(jobs.status, activeJobStatuses)))
+        .returning()
+        .get()
+    );
+  }
+
+  updateJob(
+    id: string,
+    patch: Partial<Omit<JobRecord, 'id'>>,
+    from?: readonly JobRecord['status'][],
+  ) {
     return this.#db
       .update(jobs)
-      .set(result)
-      .where(and(eq(jobs.id, id), eq(jobs.status, 'running')))
+      .set(patch)
+      .where(and(eq(jobs.id, id), from && inArray(jobs.status, from)))
       .returning()
       .get();
+  }
+
+  activeRunnerJobs(runnerId?: string) {
+    return this.#db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.provider, 'runner'),
+          inArray(jobs.status, activeJobStatuses),
+          runnerId === undefined ? undefined : eq(jobs.runnerId, runnerId),
+        ),
+      )
+      .orderBy(asc(jobs.startedAt), asc(jobs.id))
+      .all();
+  }
+
+  addJobEvent(event: JobEvent) {
+    return (
+      this.#db.insert(jobEvents).values(event).onConflictDoNothing().run()
+        .changes > 0
+    );
+  }
+
+  jobEvents(
+    jobId: string,
+    {
+      kinds,
+      limit = 1000,
+    }: { kinds?: readonly JobEvent['kind'][]; limit?: number } = {},
+  ) {
+    return (
+      this.#db
+        .select()
+        .from(jobEvents)
+        .where(
+          and(
+            eq(jobEvents.jobId, jobId),
+            kinds && inArray(jobEvents.kind, kinds),
+          ),
+        )
+        // Insertion order: gateway events count down, runner events up.
+        .orderBy(desc(sql`${jobEvents}.rowid`))
+        .limit(limit)
+        .all()
+        .reverse()
+    );
+  }
+
+  nextGatewayJobSeq(jobId: string) {
+    const lowest =
+      this.#db
+        .select({ value: min(jobEvents.seq) })
+        .from(jobEvents)
+        .where(eq(jobEvents.jobId, jobId))
+        .get()?.value ?? 0;
+    return Math.min(lowest, 0) - 1;
+  }
+
+  saveRunner(runner: RunnerRecord) {
+    this.#db
+      .insert(runners)
+      .values(runner)
+      .onConflictDoUpdate({ target: runners.id, set: runner })
+      .run();
+  }
+
+  getRunner(id: string) {
+    return this.#db.select().from(runners).where(eq(runners.id, id)).get();
+  }
+
+  listRunners() {
+    return this.#db.select().from(runners).orderBy(asc(runners.id)).all();
+  }
+
+  runnerByTokenHash(tokenHash: string) {
+    return this.#db
+      .select()
+      .from(runners)
+      .where(eq(runners.tokenHash, tokenHash))
+      .get();
+  }
+
+  runnerByPairingDigest(digest: string) {
+    return this.#db
+      .select()
+      .from(runners)
+      .where(eq(runners.pairingDigest, digest))
+      .get();
+  }
+
+  deleteRunner(id: string) {
+    return this.#db.delete(runners).where(eq(runners.id, id)).run().changes > 0;
   }
 
   getJob(id: string) {
@@ -2710,7 +2853,7 @@ export class SqliteStore implements Store {
     return this.#db
       .update(jobs)
       .set({ status: 'interrupted', endedAt: now, output })
-      .where(eq(jobs.status, 'running'))
+      .where(and(eq(jobs.status, 'running'), ne(jobs.provider, 'runner')))
       .returning()
       .all();
   }
@@ -2729,7 +2872,12 @@ export class SqliteStore implements Store {
     return this.#db
       .select()
       .from(jobs)
-      .where(and(ne(jobs.status, 'running'), isNull(jobs.notifiedAt)))
+      .where(
+        and(
+          inArray(jobs.status, [...finalJobStatuses, 'waiting_input']),
+          isNull(jobs.notifiedAt),
+        ),
+      )
       .orderBy(asc(jobs.endedAt), asc(jobs.id))
       .all();
   }
@@ -2744,8 +2892,8 @@ export class SqliteStore implements Store {
           running === undefined
             ? undefined
             : running
-              ? eq(jobs.status, 'running')
-              : ne(jobs.status, 'running'),
+              ? inArray(jobs.status, activeJobStatuses)
+              : inArray(jobs.status, finalJobStatuses),
         ),
       )
       .orderBy(desc(jobs.startedAt), desc(jobs.id))
@@ -4031,7 +4179,9 @@ export class SqliteStore implements Store {
     return this.#db
       .select()
       .from(jobs)
-      .where(and(isNotNull(jobs.ticketId), eq(jobs.status, 'running')))
+      .where(
+        and(isNotNull(jobs.ticketId), inArray(jobs.status, activeJobStatuses)),
+      )
       .orderBy(asc(jobs.startedAt), asc(jobs.id))
       .all();
   }

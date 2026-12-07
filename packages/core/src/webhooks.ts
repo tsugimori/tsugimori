@@ -98,6 +98,20 @@ export class Webhooks implements WebhookIngress {
     return this.#listener.register(...args);
   }
 
+  registerUpgrade(
+    ...args: Parameters<NonNullable<WebhookIngress['registerUpgrade']>>
+  ) {
+    return this.#listener.registerUpgrade(...args);
+  }
+
+  /** The loopback base URL of the listener, such as `http://127.0.0.1:8789`. */
+  localUrl(path: string) {
+    const binding = parseWebhookListen(this.#listener.listen);
+    if (!binding) return;
+    const host = binding.host === '::1' ? '[::1]' : binding.host;
+    return `http://${host}:${binding.port}${path}`;
+  }
+
   paths() {
     return this.#listener.paths();
   }

@@ -10,6 +10,10 @@
     ".": {
       "production": "./dist/index.js",
       "default": "./src/index.ts"
+    },
+    "./runner-protocol": {
+      "production": "./dist/runner-protocol.js",
+      "default": "./src/runner-protocol.ts"
     }
   },
   "dependencies": {
@@ -18,13 +22,14 @@
     "@tsugimori/config": "workspace:*",
     "@tsugimori/context": "workspace:*",
     "@tsugimori/egress": "workspace:*",
+    "@tsugimori/ingress": "workspace:*",
     "@tsugimori/launcher": "workspace:*",
     "@tsugimori/plugin-sdk": "workspace:*",
     "@tsugimori/scheduler": "workspace:*",
     "@tsugimori/storage": "workspace:*",
     "@tsugimori/trace": "workspace:*",
     "ajv": "8.20.0",
-    "@tsugimori/ingress": "workspace:*"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@tsugimori/storage-sqlite": "workspace:*"

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
 
 export const defaultWebhookListen = '127.0.0.1:8789';
 export const webhookListenPattern =
@@ -25,6 +26,13 @@ export interface WebhookStatus {
 
 export type WebhookRoute = (req: IncomingMessage, res: ServerResponse) => void;
 
+/** Handles an HTTP upgrade (WebSocket) request; it owns the socket. */
+export type WebhookUpgrade = (
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+) => void;
+
 export interface WebhookIngress {
   /** Calls the listener after each status change until the signal aborts. */
   onStatus(listener: () => void, signal: AbortSignal): void;
@@ -33,6 +41,12 @@ export interface WebhookIngress {
     route: WebhookRoute,
     signal: AbortSignal,
     options?: { prefix?: boolean },
+  ): Promise<() => Promise<void>>;
+  /** Routes WebSocket upgrades for an exact path until the release runs. */
+  registerUpgrade?(
+    path: string,
+    upgrade: WebhookUpgrade,
+    signal: AbortSignal,
   ): Promise<() => Promise<void>>;
   status(): WebhookStatus;
   url(path: string): string | undefined;

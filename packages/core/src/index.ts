@@ -648,7 +648,7 @@ export class Gateway {
       recordTicketEvent: (job) => this.#tickets.recordJob(job),
       store,
       trace: this.#trace,
-      wake: (job, text) => this.#wakeJob(job, text),
+      wake: (job, text, messageId) => this.#wakeJob(job, text, messageId),
     });
     this.#projects = new Projects({
       cacheDirectory: join(workspace, 'data', 'projects'),
@@ -3474,7 +3474,11 @@ export class Gateway {
     };
   }
 
-  async #wakeJob(job: JobRecord, text: string): Promise<JobWake> {
+  async #wakeJob(
+    job: JobRecord,
+    text: string,
+    messageId: string,
+  ): Promise<JobWake> {
     const { store } = this.#deps;
     const { adapterId, userId: actor } = job;
     const chat = store.resolveChat({ adapterId, chatId: job.chatId });
@@ -3503,7 +3507,7 @@ export class Gateway {
       ...(threadId !== undefined && { threadId }),
       chatKind: origin.kind,
       userId: actor,
-      messageId: `job:${job.id}`,
+      messageId,
       text,
     };
     const stored = this.#trace.span('inbound.job', attrs, () =>

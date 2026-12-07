@@ -861,7 +861,7 @@ test('update drain reports busy while a background job runs', async (t) => {
               description: 'Start a remote job',
               schema: { type: 'object' },
               run: async () =>
-                ctx.jobs.start({ provider: 'runner', label: 'remote' }),
+                ctx.jobs.start({ provider: 'remote', label: 'remote' }),
             },
           ],
         };
@@ -898,7 +898,7 @@ test('update drain reports busy while a background job runs', async (t) => {
     busy: true,
   });
   assert.equal(
-    await jobs!.complete(jobId, { status: 'succeeded', output: 'ok' }),
+    await jobs!.complete(jobId, { status: 'done', output: 'ok' }),
     true,
   );
   while (!f.store.getJob(jobId)?.notifiedAt)

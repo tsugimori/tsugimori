@@ -13,7 +13,8 @@ export function recordUsage(db: NodeSQLiteDatabase) {
       + coalesce((SELECT sum(length(cast(data AS blob))) FROM task_events), 0)
       + coalesce((SELECT sum(length(cast(content AS blob))) FROM context_blobs), 0)
       + coalesce((SELECT sum(coalesce(length(raw_z), length(cast(raw AS blob)))) FROM messages), 0)
-      + coalesce((SELECT sum(length(cast(text AS blob))) FROM chat_summary_versions), 0) AS bytes,
+      + coalesce((SELECT sum(length(cast(text AS blob))) FROM chat_summary_versions), 0)
+      + coalesce((SELECT sum(length(cast(text AS blob)) + coalesce(length(cast(data AS blob)), 0)) FROM job_events), 0) AS bytes,
       (SELECT min(created_at) FROM task_records WHERE pruned = 0) AS oldestFullTaskAt
   `)!;
 }
@@ -31,6 +32,25 @@ export function pruneRecords(
       let tasks = 0;
       if (initial <= maxBytes) return { bytes: 0, tasks };
       const activeIds = JSON.stringify(active.map(({ taskId }) => taskId));
+      // Progress lines of finished jobs go first: the result and questions stay.
+      while (bytes > target) {
+        const batch = tx.all<{ bytes: number; jobId: string; seq: number }>(sql`
+        SELECT e.job_id AS jobId, e.seq,
+          length(cast(e.text AS blob)) + coalesce(length(cast(e.data AS blob)), 0) AS bytes
+        FROM job_events e JOIN jobs j ON j.id = e.job_id
+        WHERE e.kind = 'progress'
+          AND j.status IN ('interrupted', 'done', 'failed', 'cancelled', 'timed_out')
+        ORDER BY e.at, e.job_id, e.seq LIMIT 500
+      `);
+        if (!batch.length) break;
+        for (const row of batch) {
+          tx.run(
+            sql`DELETE FROM job_events WHERE job_id = ${row.jobId} AND seq = ${row.seq}`,
+          );
+          bytes -= row.bytes;
+          if (bytes <= target) break;
+        }
+      }
       while (bytes > target) {
         const batch = tx.all<{ bytes: number; id: string }>(sql`
         SELECT t.id,

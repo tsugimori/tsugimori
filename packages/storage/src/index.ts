@@ -10,6 +10,7 @@ import type {
   Grant,
   InboundMessage,
   IngressConfig,
+  JobEvent,
   JobRecord,
   OutboundMessage,
   PluginInstanceConfig,
@@ -179,6 +180,28 @@ export type TicketEventKind =
   | 'delivery'
   | 'home'
   | 'review';
+
+/** A registered runner. Connection state lives in memory. */
+export interface RunnerRecord {
+  /** The last capabilities the runner advertised in `hello`. */
+  capabilities: null | Record<string, unknown>;
+  createdAt: number;
+  createdByAdapterId: string;
+  createdByUserId: string;
+  id: string;
+  lastConnectedAt: null | number;
+  lastSeenAt: null | number;
+  /** Set by the wizard's "this host" choice; allows the gateway-host mounts. */
+  local: boolean;
+  pairedAt: null | number;
+  pairingDigest: null | string;
+  pairingExpiresAt: null | number;
+  protocol: null | number;
+  /** Where `/setup add runner` ran; the first connect is announced there. */
+  setupChat: null | { adapterId: string; chatId: string; threadId?: string };
+  sha: null | string;
+  tokenHash: null | string;
+}
 
 /** A project whose repository holds ticket work, referenced by `TicketRecord.project`. */
 export interface ProjectRecord {
@@ -707,6 +730,10 @@ export interface StickerSetStatus {
 }
 
 export interface Store {
+  /** Unfinished runner jobs, oldest first, optionally of one runner. */
+  activeRunnerJobs(runnerId?: string): JobRecord[];
+  /** Inserts the event unless `(jobId, seq)` is already stored. */
+  addJobEvent(event: JobEvent): boolean;
   /** Returns false when the name is taken. */
   addProject(project: ProjectRecord): boolean;
   addTicketArtifact(
@@ -812,6 +839,7 @@ export interface Store {
     ref: ChatRef,
     name: string,
   ): Pick<ToolCallRecord, 'args' | 'result'>[];
+
   claimPairing(principal: PrincipalRef, digest: string, now: number): boolean;
   claimScheduleRun(
     schedule: ScheduleRecord,
@@ -819,7 +847,6 @@ export interface Store {
     nextDueAt: number | null,
     failureReason?: string,
   ): boolean;
-
   claimSetupRun(
     run: SetupRun,
     now: number,
@@ -862,7 +889,11 @@ export interface Store {
   countPendingApprovals(now: number): number;
   countStickerDescriptions(): number;
   createApproval(approval: ApprovalRecord): void;
-  /** Inserts a running job unless the chat or gateway limit of running jobs is reached. */
+  /**
+   * Inserts a job unless a limit is reached. Exec jobs count running jobs of
+   * the chat and the gateway; runner jobs count unfinished runner jobs of the
+   * gateway against `total`.
+   */
   createJob(
     job: JobRecord,
     limits: { chat: number; total: number },
@@ -896,6 +927,7 @@ export interface Store {
     now: number,
   ): Record<string, number>;
   deletePairingCode(adapterId: string): void;
+  deleteRunner(id: string): boolean;
   /** Removes a question that was never delivered. */
   deleteTicketQuestion(ticketId: number, n: number): void;
   /** The recent task in this chat that delivered the message, if any. */
@@ -928,7 +960,7 @@ export interface Store {
     action: string,
     revision: string,
   ): ApprovalRecord | undefined;
-  /** Records a final status for a running job. Returns the job only when it was running. */
+  /** Records a final status for an unfinished job. Returns the job only when it was unfinished. */
   finishJob(
     id: string,
     result: Pick<JobRecord, 'endedAt' | 'exitCode' | 'output' | 'status'>,
@@ -982,6 +1014,7 @@ export interface Store {
   ): MessageRecord | undefined;
   getOwner(adapterId: string): string | undefined;
   getProject(name: string): ProjectRecord | undefined;
+  getRunner(id: string): RunnerRecord | undefined;
   getSchedule(id: string): ScheduleRecord | undefined;
   /** Look up the active session, optionally restricted to its original model. */
   getSession(
@@ -1019,7 +1052,7 @@ export interface Store {
     fileRoutes: readonly ChatRef[],
   ): RemovalRows;
   instanceSetupRuns(target: RemovalTarget): SetupRun[];
-  /** Marks every running job interrupted and returns them. */
+  /** Marks every running in-process job interrupted and returns them. Runner jobs keep running elsewhere. */
   interruptJobs(now: number, output: string): JobRecord[];
   interruptScheduleRuns(now: number): void;
   interruptTasks(now: number): void;
@@ -1029,6 +1062,11 @@ export interface Store {
     migratedFromChatId?: string,
   ): boolean;
   isStickerSetBlocked(name: string): boolean;
+  /** The latest events of one job, oldest first. */
+  jobEvents(
+    jobId: string,
+    options?: { kinds?: readonly JobEvent['kind'][]; limit?: number },
+  ): JobEvent[];
   latestSessionSpan(
     scope: string,
     metric: SessionMetric,
@@ -1060,6 +1098,7 @@ export interface Store {
     runs: PromptRunRecord[];
     sessions: PromptSessionRecord[];
   };
+  listRunners(): RunnerRecord[];
   listSchedules(ref: ChatRef): ScheduleRecord[];
   /**
    * Answered turns whose triggering message arrived at or after `since`,
@@ -1117,6 +1156,8 @@ export interface Store {
   migrateChat(ref: ChatRef, newChatId: string, title?: string): boolean;
   /** Moves a stored message row to another conversation of the same adapter. */
   moveMessage(seq: number, chatId: string): boolean;
+  /** The lowest gateway event number of a job minus one (gateway events are negative). */
+  nextGatewayJobSeq(jobId: string): number;
   openPreview(preview: StoredPreview): void;
   pruneRecords(
     maxBytes: number,
@@ -1191,11 +1232,14 @@ export interface Store {
    * summary that covers `seq`, so the next turn loads them from history.
    */
   rewindChat(ref: ChatRef, seq: number): void;
+  runnerByPairingDigest(digest: string): RunnerRecord | undefined;
+  runnerByTokenHash(tokenHash: string): RunnerRecord | undefined;
   /** Running background jobs started from tickets. */
   runningTicketJobs(): JobRecord[];
   saveContextBlob(sha256: string, content: string): void;
   saveCursor(adapterId: string, stream: string, cursor: AdapterCursor): void;
   savePairingCode(adapterId: string, digest: string, expiresAt: number): void;
+  saveRunner(runner: RunnerRecord): void;
   saveSetupRun(run: SetupRun, lease: string): boolean;
   saveStickerDescription(sticker: StickerDescription): void;
   saveStickerSet(
@@ -1289,10 +1333,19 @@ export interface Store {
   triggersForMessages(
     seqs: readonly number[],
   ): ReadonlyMap<number, TriggerDecision>;
-  /** Final jobs whose wake-up has not been dispatched, oldest first. */
+  /** Final or `waiting_input` jobs whose wake-up has not been dispatched, oldest first. */
   unnotifiedJobs(): JobRecord[];
   /** Distinct `tickets.project` values that name no registered project. */
   unregisteredTicketProjects(): { ids: number[]; project: string }[];
+  /**
+   * Updates a job when its status is one of `from` (any status when omitted)
+   * and returns the updated job.
+   */
+  updateJob(
+    id: string,
+    patch: Partial<Omit<JobRecord, 'id'>>,
+    from?: readonly JobRecord['status'][],
+  ): JobRecord | undefined;
   updateSchedule(
     schedule: ScheduleRecord,
     expected: ScheduleRecord,

@@ -5,7 +5,7 @@ import type {
   UpdateProposal,
   UpdateReport,
 } from '@tsugimori/launcher/protocol';
-import type { SandboxCapabilities } from '@tsugimori/plugin-sdk';
+import type { JobStatus, SandboxCapabilities } from '@tsugimori/plugin-sdk';
 
 import { pairingCodeHours } from '@tsugimori/auth';
 import { updateCommitLimit } from '@tsugimori/launcher/protocol';
@@ -250,13 +250,16 @@ const messages = {
       empty: 'No background jobs in this chat.',
       title: 'Background jobs in this chat:',
       status: {
+        queued: 'queued',
         running: 'running',
-        succeeded: 'succeeded',
+        waiting_input: 'waiting for answer',
+        waiting_quota: 'paused for usage limit',
+        interrupted: 'interrupted',
+        done: 'done',
         failed: 'failed',
         cancelled: 'cancelled',
-        interrupted: 'interrupted',
         timed_out: 'timed out',
-      },
+      } satisfies Record<JobStatus, string>,
       line: (
         id: string,
         status: string,
@@ -795,12 +798,15 @@ const messages = {
       empty: '這個聊天室沒有背景工作。',
       title: '這個聊天室的背景工作：',
       status: {
+        queued: '排隊中',
         running: '執行中',
-        succeeded: '成功',
+        waiting_input: '等待回覆',
+        waiting_quota: '用量上限暫停',
+        interrupted: '已中斷',
+        done: '已完成',
         failed: '失敗',
         cancelled: '已取消',
-        interrupted: '已中斷',
-        timed_out: '已逾時',
+        timed_out: '逾時',
       },
       line: (
         id: string,

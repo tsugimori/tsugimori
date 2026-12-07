@@ -1,4 +1,7 @@
 import type {
+  JobEvent,
+  JobEventKind,
+  JobRecord,
   JobStatus,
   ResourceRef,
   TaskEvent,
@@ -9,6 +12,7 @@ import type {
   ChatRecord,
   IndexedSticker,
   MessageRecord,
+  RunnerRecord,
   ScheduleAddress,
   ScheduleRecord,
   ScheduleRun,
@@ -684,6 +688,25 @@ export const jobs = sqliteTable(
     endedAt: integer('ended_at'),
     notifiedAt: integer('notified_at'),
     ticketId: integer('ticket_id'),
+    runnerId: text('runner_id'),
+    stateReason: text('state_reason', { mode: 'json' }).$type<
+      JobRecord['stateReason']
+    >(),
+    then: text('then'),
+    request: text('request', { mode: 'json' }).$type<JobRecord['request']>(),
+    sessionId: text('session_id'),
+    branch: text('branch'),
+    baseSha: text('base_sha'),
+    headSha: text('head_sha'),
+    result: text('result', { mode: 'json' }).$type<JobRecord['result']>(),
+    activeMs: integer('active_ms').notNull().default(0),
+    timeoutMs: integer('timeout_ms').notNull().default(3_600_000),
+    display: text('display', { mode: 'json' }).$type<JobRecord['display']>(),
+    lastSeq: integer('last_seq').notNull().default(0),
+    mergeCheckedSha: text('merge_checked_sha'),
+    mergeCheck: text('merge_check', { mode: 'json' }).$type<
+      JobRecord['mergeCheck']
+    >(),
   },
   (table) => [
     index('jobs_chat_started').on(
@@ -695,8 +718,50 @@ export const jobs = sqliteTable(
     index('jobs_ticket')
       .on(table.ticketId, table.status)
       .where(sql`${table.ticketId} is not null`),
+    index('jobs_runner_status')
+      .on(table.runnerId, table.status)
+      .where(sql`${table.runnerId} is not null`),
   ],
 );
+
+export const jobEvents = sqliteTable(
+  'job_events',
+  {
+    jobId: text('job_id').notNull(),
+    seq: integer('seq').notNull(),
+    kind: text('kind').$type<JobEventKind>().notNull(),
+    text: text('text').notNull(),
+    data: text('data', { mode: 'json' }).$type<JobEvent['data']>(),
+    at: integer('at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.jobId, table.seq] }),
+    index('job_events_at').on(table.at),
+  ],
+);
+
+export const runners = sqliteTable('runners', {
+  id: text('id').primaryKey().notNull(),
+  tokenHash: text('token_hash'),
+  pairingDigest: text('pairing_digest'),
+  pairingExpiresAt: integer('pairing_expires_at'),
+  local: integer('local', { mode: 'boolean' }).notNull().default(false),
+  createdByAdapterId: text('created_by_adapter_id').notNull(),
+  createdByUserId: text('created_by_user_id').notNull(),
+  /** Where `/setup add runner` ran; the first connect is announced there. */
+  setupChat: text('setup_chat', { mode: 'json' }).$type<
+    RunnerRecord['setupChat']
+  >(),
+  createdAt: integer('created_at').notNull(),
+  pairedAt: integer('paired_at'),
+  lastConnectedAt: integer('last_connected_at'),
+  lastSeenAt: integer('last_seen_at'),
+  sha: text('sha'),
+  protocol: integer('protocol'),
+  capabilities: text('capabilities', { mode: 'json' }).$type<
+    RunnerRecord['capabilities']
+  >(),
+});
 
 export const tickets = sqliteTable(
   'tickets',
