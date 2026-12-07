@@ -168,6 +168,18 @@ function rateLimitReset(line: Record<string, unknown>) {
  * container or on the host, so runner restarts and updates do not kill it.
  * The runner follows `agent.jsonl` and `mcp.jsonl` from stored offsets.
  */
+/**
+ * The branch a lead reported, as a short name: leads also report it as
+ * `refs/heads/<branch>` or `origin/<branch>`, and the remote check looks for
+ * `origin/<branch>`.
+ */
+function branchName(ref: string | undefined) {
+  return (
+    ref?.replace(/^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/u, '') ||
+    null
+  );
+}
+
 export class ClaudeJob {
   readonly id: string;
   meta: JobMeta;
@@ -762,7 +774,7 @@ export class ClaudeJob {
           ? null
           : {
               mode: dispatch.delivery,
-              ref: report?.ref ?? null,
+              ref: branchName(report?.ref),
               sha: report?.sha ?? null,
               ...(report?.url && { url: report.url }),
               ...(report?.compareUrl && { compareUrl: report.compareUrl }),

@@ -114,7 +114,8 @@ function deliver() {
   }
   git('push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
   report({
-    ref: branch,
+    // Some leads report the full ref name instead of the branch.
+    ref: prompt.includes('FULLREF') ? `refs/heads/${branch}` : branch,
     sha: git('rev-parse', 'HEAD'),
     base,
     ...(mode === 'pr' && { url: 'https://github.com/owner/app/pull/7' }),

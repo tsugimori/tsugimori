@@ -214,6 +214,22 @@ test('a finished job without a delivery report says nothing is known to be pushe
   assert.match(result.delivery?.error ?? '', /did not report a delivery/);
 });
 
+test('a delivery reported as refs/heads/<branch> is found on the remote', async () => {
+  const { events, job } = await started(
+    'Add the feature FULLREF',
+    'job-fullref',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.pushed, true);
+  assert.equal(result.delivery?.ref, job.meta.dispatch.branch);
+  assert.equal(result.delivery?.error, undefined);
+});
+
 test('a reported push the remote does not have is flagged', async () => {
   const { events, job } = await started('Add it NODELIVERY', 'job-false');
   await appendFile(
