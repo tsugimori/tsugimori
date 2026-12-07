@@ -93,7 +93,7 @@ import type {
 import type { Command } from './chat-commands.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Logger } from './hooks.ts';
-import type { JobWake } from './jobs.ts';
+import type { JobWake, RunningJobWake } from './jobs.ts';
 import type { GitRunner } from './projects.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
@@ -367,6 +367,8 @@ export class Gateway {
   readonly #previews: Previews;
   readonly #execution: Executions;
   readonly #jobs: Jobs;
+  /** The latest job wake-up task of each chat and thread while it has not ended. */
+  readonly #jobWakes = new Map<string, RunningJobWake>();
   readonly #runners: RunnerHub;
   readonly #runnerJobProgress: RunnerJobProgress;
   #runnerRelay!: RunnerRelay;
@@ -667,6 +669,7 @@ export class Gateway {
       redact: (text) => toolDetails.redactor()(text),
       recordTicketEvent: (job) => this.#tickets.recordJob(job),
       store,
+      runningWake: (job) => this.#jobWakes.get(this.#jobWakeKey(job)),
       taskEnded: (taskId) => this.#tasks.ended(taskId),
       trace: this.#trace,
       wake: (job, text, messageId) => this.#wakeJob(job, text, messageId),
@@ -3872,7 +3875,8 @@ export class Gateway {
       return { skipped: 'duplicate' };
     }
     // Queues behind running tasks of the chat like any other inbound message.
-    void this.#tasks
+    const wakeTask: { id?: string } = {};
+    const done = this.#tasks
       .dispatch(
         adapter,
         chat,
@@ -3888,7 +3892,8 @@ export class Gateway {
             allowTextMentions: false,
           },
         },
-        (taskId) =>
+        (taskId) => {
+          wakeTask.id = taskId;
           this.#recordTrigger(
             {
               ...chat,
@@ -3899,7 +3904,8 @@ export class Gateway {
               taskId,
             },
             stored.seq,
-          ),
+          );
+        },
       )
       ?.catch((error: unknown) =>
         this.#deps.log({
@@ -3909,7 +3915,28 @@ export class Gateway {
           error: this.#describe(error),
         }),
       );
+    // The chat's next wake waits for this task. The entry is dropped before
+    // `ended` resolves, so a wake released by it is never held on it again.
+    if (wakeTask.id !== undefined) {
+      const key = this.#jobWakeKey(job);
+      const running: RunningJobWake = {
+        ended: Promise.resolve(done).then(() => {
+          if (this.#jobWakes.get(key) === running) this.#jobWakes.delete(key);
+        }),
+        taskId: wakeTask.id,
+      };
+      this.#jobWakes.set(key, running);
+    }
     return 'dispatched';
+  }
+
+  /** Job wakes of one adapter, chat and thread run one after another. */
+  #jobWakeKey(job: JobRecord) {
+    const { adapterId, chatId } = this.#deps.store.resolveChat({
+      adapterId: job.adapterId,
+      chatId: job.chatId,
+    });
+    return JSON.stringify([adapterId, chatId, job.threadId]);
   }
 
   async #fireSchedule(

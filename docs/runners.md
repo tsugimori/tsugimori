@@ -77,8 +77,15 @@ offline. The key's comment is `tsugimori-runner-<random id>`, so keys from diffe
 
 A question or end that arrives while the turn that started the job is still running wakes the agent only after that
 turn has ended and sent its reply, so its reply comes first in the chat. The held wake-up is recorded as a `job.wake`
-trace with `outcome: held` and the starting task's ID. When the gateway restarts in the meantime, the wake-up is sent
-after the restart.
+trace with `outcome: held`, `waitingFor: starting-task` and the starting task's ID. When the gateway restarts in the
+meantime, the wake-up is sent after the restart.
+
+Wake-ups of one chat and thread run one after another, also where the chat allows parallel tasks. A question or end
+that arrives while an earlier wake-up turn of the same chat and thread is still queued or running waits until that
+turn has ended and sent its reply, whether it replied, failed or was stopped, so two wake-up turns never act on the
+same ticket state at once. Held wake-ups are sent in the order the jobs ended, and each is recorded as a `job.wake`
+trace with `outcome: held`, `waitingFor: job-wake` and the ID of the wake-up task it waits for. Ordinary messages and
+other tasks in the chat do not wait, and wake-ups of other chats and threads are not held.
 
 A **query job** (`query: true`) answers a read-only request such as a question about the code, production logs or the
 production database. It has no branch, pushes nothing, may name no repository at all, and is not held back by the

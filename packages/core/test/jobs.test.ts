@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
 import type { Logger } from '../src/hooks.ts';
-import type { JobWake } from '../src/jobs.ts';
+import type { JobWake, RunningJobWake } from '../src/jobs.ts';
 
 import {
   interruptedJobOutput,
@@ -26,6 +26,7 @@ function setup(
     'dispatched',
   taskEnded?: (taskId: string) => Promise<void> | undefined,
   shared?: SqliteStore,
+  runningWake?: (job: JobRecord) => RunningJobWake | undefined,
 ) {
   const store = shared ?? new SqliteStore(':memory:');
   const trace = new Tracer(store, { ringSize: 200 });
@@ -36,6 +37,7 @@ function setup(
     log: (entry) => logs.push(entry),
     redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
     store,
+    ...(runningWake && { runningWake }),
     ...(taskEnded && { taskEnded }),
     trace,
     wake: async (job, text) => {
@@ -503,6 +505,146 @@ test('a wake held when the gateway stops is delivered after the restart', async 
   assert.deepEqual(
     after.woken.map(({ job }) => job.id),
     [job.id],
+  );
+});
+
+/** Wake-up tasks per chat that stay running until the test ends them, like the gateway's. */
+function wakeTasks() {
+  const running = new Map<string, RunningJobWake>();
+  const ends: ((error?: Error) => void)[] = [];
+  return {
+    ends,
+    runningWake: (job: JobRecord) => running.get(job.chatId),
+    wake: async (job: JobRecord): Promise<JobWake> => {
+      const task = Promise.withResolvers<void>();
+      const entry: RunningJobWake = {
+        ended: task.promise.finally(() => {
+          if (running.get(job.chatId) === entry) running.delete(job.chatId);
+        }),
+        taskId: `wake-${ends.length + 1}`,
+      };
+      entry.ended.catch(() => undefined);
+      running.set(job.chatId, entry);
+      ends.push((error) => (error ? task.reject(error) : task.resolve()));
+      return 'dispatched';
+    },
+  };
+}
+
+const heldTraces = (f: ReturnType<typeof setup>) =>
+  f.trace.recent
+    .filter(
+      ({ name, attrs }) => name === 'job.wake' && attrs.outcome === 'held',
+    )
+    .map(({ attrs }) => [attrs.jobId, attrs.waitingFor, attrs.taskId]);
+
+test('wakes of one chat are sent one after another in the order the jobs ended', async (t) => {
+  const tasks = wakeTasks();
+  const f = setup(t, tasks.wake, undefined, undefined, tasks.runningWake);
+  const ids = ['a', 'b', 'c'].map(
+    (label) => f.jobs.forTask(owner).start({ provider: 'remote', label }).id,
+  );
+  await Promise.all(
+    ids.map((id) => f.jobs.complete(id, { status: 'done', output: '' })),
+  );
+  await f.jobs.deliverPending();
+  await tick();
+  assert.deepEqual(
+    f.woken.map(({ job }) => job.id),
+    [ids[0]],
+  );
+  assert.equal(f.store.getJob(ids[1]!)?.notifiedAt, null);
+  assert.deepEqual(heldTraces(f), [
+    [ids[1], 'job-wake', 'wake-1'],
+    [ids[2], 'job-wake', 'wake-1'],
+  ]);
+  // A failed wake-up task still releases the next wake.
+  tasks.ends[0]!(new Error('wake task failed'));
+  await settled(f, 2);
+  await tick();
+  assert.deepEqual(
+    f.woken.map(({ job }) => job.id),
+    [ids[0], ids[1]],
+  );
+  assert.deepEqual(heldTraces(f).at(-1), [ids[2], 'job-wake', 'wake-2']);
+  tasks.ends[1]!();
+  await settled(f, 3);
+  tasks.ends[2]!();
+  await tick();
+  assert.deepEqual(
+    f.woken.map(({ job }) => job.id),
+    ids,
+  );
+  for (const id of ids) assert.ok(f.store.getJob(id)?.notifiedAt !== null);
+});
+
+test('wakes of different chats are not held for each other', async (t) => {
+  const tasks = wakeTasks();
+  const f = setup(t, tasks.wake, undefined, undefined, tasks.runningWake);
+  const here = f.jobs.forTask(owner).start({ provider: 'remote', label: 'a' });
+  const there = f.jobs
+    .forTask({ ...owner, chat: { ...chat, chatId: 'other-room' } })
+    .start({ provider: 'remote', label: 'b' });
+  await f.jobs.complete(here.id, { status: 'done', output: '' });
+  await f.jobs.complete(there.id, { status: 'done', output: '' });
+  assert.deepEqual(
+    f.woken.map(({ job }) => job.id),
+    [here.id, there.id],
+  );
+  assert.deepEqual(heldTraces(f), []);
+});
+
+test('a wake held for its starting turn and then for another wake is sent once', async (t) => {
+  const turns = starterTurns();
+  const tasks = wakeTasks();
+  const f = setup(t, tasks.wake, turns.taskEnded, undefined, tasks.runningWake);
+  const earlier = f.jobs
+    .forTask({ ...owner, taskId: 'task-0' })
+    .start({ provider: 'remote', label: 'a' });
+  await f.jobs.complete(earlier.id, { status: 'done', output: '' });
+  turns.begin('task-1');
+  const job = f.jobs.forTask(owner).start({ provider: 'remote', label: 'b' });
+  await f.jobs.complete(job.id, { status: 'done', output: '' });
+  turns.end('task-1');
+  await tick();
+  assert.equal(f.woken.length, 1);
+  assert.deepEqual(heldTraces(f), [
+    [job.id, 'starting-task', 'task-1'],
+    [job.id, 'job-wake', 'wake-1'],
+  ]);
+  tasks.ends[0]!();
+  await settled(f, 2);
+  tasks.ends[1]!();
+  await f.jobs.deliverPending();
+  await tick();
+  assert.deepEqual(
+    f.woken.map(({ job }) => job.id),
+    [earlier.id, job.id],
+  );
+  assert.equal(heldTraces(f).length, 2);
+});
+
+test('a wake held for another wake when the gateway stops is delivered after the restart', async (t) => {
+  const tasks = wakeTasks();
+  const store = new SqliteStore(':memory:');
+  const before = setup(t, tasks.wake, undefined, store, tasks.runningWake);
+  const ids = ['a', 'b'].map(
+    (label) =>
+      before.jobs.forTask(owner).start({ provider: 'remote', label }).id,
+  );
+  for (const id of ids)
+    await before.jobs.complete(id, { status: 'done', output: '' });
+  before.jobs.close();
+  tasks.ends[0]!();
+  await tick();
+  assert.equal(before.woken.length, 1);
+  assert.equal(store.getJob(ids[1]!)?.notifiedAt, null);
+  const after = setup(t, undefined, undefined, store);
+  t.after(() => store.close());
+  await after.jobs.deliverPending();
+  assert.deepEqual(
+    after.woken.map(({ job }) => job.id),
+    [ids[1]],
   );
 });
 

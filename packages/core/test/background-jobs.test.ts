@@ -30,7 +30,7 @@ async function jobsFixture(
   const wakes: { memory: unknown; prompt: string; request: AgentRequest }[] =
     [];
   let taskJobs: TaskJobs | undefined;
-  let onWake: (() => void) | undefined;
+  let onWake: ((prompt: string) => Promise<void> | void) | undefined;
   const release = (name: string) => {
     let entry = releases.get(name);
     if (!entry) releases.set(name, (entry = Promise.withResolvers()));
@@ -69,7 +69,7 @@ async function jobsFixture(
           .find(({ name }) => name === 'memory.save')!
           .run({ scope: 'chat', text: 'From a job' })
           .catch((error: Error) => ({ error: error.message }));
-        onWake?.();
+        await onWake?.(prompt);
         wakes.push({ memory, prompt, request });
         yield { type: 'text.final', text: 'Woken' };
         return;
@@ -186,7 +186,7 @@ async function jobsFixture(
       return taskJobs;
     },
     /** Runs `hook` as each wake-up turn starts. */
-    beforeWake(hook: () => void) {
+    beforeWake(hook: (prompt: string) => Promise<void> | void) {
       onWake = hook;
     },
     wakeFor,
@@ -314,6 +314,164 @@ for (const ending of ['reply', 'failure', 'stop'] as const)
         1,
       );
   });
+
+/** Starts a remote job in a turn that ends, and returns how to finish it. */
+async function remoteJob(
+  t: TestContext,
+  f: Awaited<ReturnType<typeof jobsFixture>>,
+  messageId: string,
+  overrides = {},
+) {
+  const started = await f.startJob(messageId, {}, 'runner.start', overrides);
+  const { id } = started as unknown as JobRecord;
+  const jobs = f.taskJobs!;
+  await f.gateway.idle();
+  return {
+    id,
+    end: () => jobs.complete(id, { status: 'done', output: '' }),
+    woken: (prompt: string) => prompt.includes(`(job ${id.slice(0, 8)})`),
+  };
+}
+
+const heldForWake = (
+  f: Awaited<ReturnType<typeof jobsFixture>>,
+  jobId: string,
+) =>
+  f.trace.recent
+    .filter(
+      ({ name, attrs }) =>
+        name === 'job.wake' &&
+        attrs.outcome === 'held' &&
+        attrs.waitingFor === 'job-wake' &&
+        attrs.jobId === jobId,
+    )
+    .map(({ attrs }) => attrs.taskId as string);
+
+for (const ending of ['reply', 'failure'] as const)
+  test(`jobs of one chat that end together wake it one turn after another, also after a wake turn's ${ending}`, async (t) => {
+    const f = await jobsFixture(t);
+    const jobs = [
+      await remoteJob(t, f, 'a'),
+      await remoteJob(t, f, 'b'),
+      await remoteJob(t, f, 'c'),
+    ];
+    const ids = jobs.map(({ id }) => id);
+    const first = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const earlierAtWake: (string | undefined)[] = [];
+    const sentAtWake: number[] = [];
+    f.beforeWake(async (prompt) => {
+      const { id } = jobs.find(({ woken }) => woken(prompt))!;
+      started.push(id);
+      if (id === ids[0]) return first.promise;
+      // The wake-up turn this wake last waited for has ended and replied.
+      earlierAtWake.push(f.store.getTask(heldForWake(f, id).at(-1)!)?.status);
+      sentAtWake.push(f.platform.sent.length);
+    });
+    await Promise.all(jobs.map(({ end }) => end()));
+    await until(t, () => started.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(started, [ids[0]]);
+    assert.ok(f.job(ids[0]!)?.notifiedAt);
+    const [running] = heldForWake(f, ids[1]!);
+    assert.equal(f.store.getTask(running!)?.status, 'running');
+    for (const id of ids.slice(1)) {
+      assert.equal(f.job(id)?.notifiedAt, null);
+      assert.deepEqual(heldForWake(f, id), [running]);
+    }
+    const sent = f.platform.sent.length;
+    if (ending === 'reply') first.resolve();
+    else first.reject(new Error('wake broke'));
+    await until(t, () => started.length === 3);
+    await f.gateway.idle();
+    // The wakes run in the order the jobs ended, each exactly once.
+    assert.deepEqual(started, ids);
+    assert.deepEqual(earlierAtWake, [
+      ending === 'reply' ? 'sent' : 'failed',
+      'sent',
+    ]);
+    const firstReply = f.platform.sent[sent]!;
+    if (ending === 'reply') assert.equal(firstReply.text, 'Woken');
+    else assert.match(firstReply.text ?? '', /wake broke/u);
+    assert.ok(sentAtWake[0]! > sent);
+    assert.ok(sentAtWake[1]! > sentAtWake[0]!);
+    // The third wake waited for the first wake-up turn and then the second.
+    assert.equal(heldForWake(f, ids[2]!).length, 2);
+    for (const id of ids) assert.ok(f.job(id)?.notifiedAt);
+    assert.equal(
+      f.platform.sent.filter(({ text }) => text === 'Woken').length,
+      ending === 'reply' ? 3 : 2,
+    );
+  });
+
+test('job wakes of other chats and threads, and ordinary messages, do not wait for a wake-up turn', async (t) => {
+  const f = await jobsFixture(t);
+  const jobs = [
+    await remoteJob(t, f, 'a'),
+    await remoteJob(t, f, 'b', { threadId: 'thread-1' }),
+    await remoteJob(t, f, 'c', { chatId: 'other-room' }),
+  ];
+  const gate = Promise.withResolvers<void>();
+  const started: string[] = [];
+  f.beforeWake((prompt) => {
+    started.push(jobs.find(({ woken }) => woken(prompt))!.id);
+    return gate.promise;
+  });
+  await Promise.all(jobs.map(({ end }) => end()));
+  // All three wake-up turns run while none of them has ended.
+  await until(t, () => started.length === 3);
+  for (const { id } of jobs) assert.deepEqual(heldForWake(f, id), []);
+  await f.ask('plain', 'hello');
+  await until(t, () => f.lastText() === 'Done');
+  gate.resolve();
+  await f.gateway.idle();
+  assert.equal(
+    f.platform.sent.filter(({ text }) => text === 'Woken').length,
+    3,
+  );
+});
+
+test('a wake held for its starting turn and then for another wake-up turn is sent once', async (t) => {
+  const f = await jobsFixture(t);
+  const earlier = await remoteJob(t, f, 'a');
+  const before = f.results.length;
+  await f.ask('start', 'hold turn call runner.start {}');
+  await until(t, () => f.results.length > before);
+  const { id, taskId: starter } = f.results.at(-1) as JobRecord;
+  const jobs = f.taskJobs!;
+  const gate = Promise.withResolvers<void>();
+  const started: string[] = [];
+  f.beforeWake((prompt) => {
+    started.push(earlier.woken(prompt) ? earlier.id : id);
+    if (earlier.woken(prompt)) return gate.promise;
+  });
+  await earlier.end();
+  await until(t, () => started.length === 1);
+  await jobs.complete(id, { status: 'done', output: '' });
+  // The starting turn ends while the earlier wake-up turn still runs.
+  f.release('turn').resolve({ exitCode: 0, stdout: '', stderr: '' });
+  await until(t, () => heldForWake(f, id).length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(started, [earlier.id]);
+  assert.equal(f.job(id)?.notifiedAt, null);
+  gate.resolve();
+  await until(t, () => started.length === 2);
+  await f.gateway.idle();
+  assert.deepEqual(started, [earlier.id, id]);
+  assert.deepEqual(
+    f.trace.recent
+      .filter(
+        ({ name, attrs }) =>
+          name === 'job.wake' && attrs.outcome === 'held' && attrs.jobId === id,
+      )
+      .map(({ attrs }) => [attrs.waitingFor, attrs.taskId]),
+    [
+      ['starting-task', starter],
+      ['job-wake', heldForWake(f, id)[0]],
+    ],
+  );
+  assert.equal(f.wakes.length, 2);
+});
 
 test('background exec validation, timeouts and failures', async (t) => {
   const f = await jobsFixture(t);

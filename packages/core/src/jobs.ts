@@ -70,6 +70,12 @@ export interface RunnerJobControl {
   summaries(): RunnerSummary[];
 }
 
+/** A dispatched wake-up task that has not ended yet. */
+export interface RunningJobWake {
+  ended: Promise<void>;
+  taskId: string;
+}
+
 interface Dependencies {
   locale(): Config['locale'];
   log: Logger;
@@ -77,6 +83,12 @@ interface Dependencies {
   /** Records job starts and results on the job's ticket. */
   recordTicketEvent?(job: JobRecord): void;
   redact(text: string): string;
+  /**
+   * The wake-up task of the job's chat and thread that is still queued or
+   * running, or undefined when there is none. `ended` resolves once that task
+   * has ended and sent its reply, however it ended.
+   */
+  runningWake?(job: JobRecord): RunningJobWake | undefined;
   store: Store;
   /**
    * Settles when the task that started a job has ended and sent its reply,
@@ -345,7 +357,7 @@ export class Jobs {
   readonly #deps: Dependencies;
   readonly #running = new Map<string, Running>();
   readonly #delivering = new Set<string>();
-  /** Jobs whose wake waits for the turn that started them to end. */
+  /** Jobs whose wake waits for their starting turn or an earlier wake-up turn to end. */
   readonly #holding = new Set<string>();
   #runners?: RunnerJobControl;
   #closed = false;
@@ -771,8 +783,8 @@ export class Jobs {
     };
   }
 
-  /** `held` marks a wake whose starting turn has ended, so it is not held again. */
-  async #notify(job: JobRecord, held = false) {
+  /** `starterEnded` marks a wake whose starting turn has ended, so it is not held for it again. */
+  async #notify(job: JobRecord, starterEnded = false) {
     if (
       this.#closed ||
       this.#delivering.has(job.id) ||
@@ -787,8 +799,17 @@ export class Jobs {
     // older one. The wake waits for that turn's reply instead.
     const { taskId } = job;
     const starter =
-      held || taskId === null ? undefined : this.#deps.taskEnded?.(taskId);
-    if (starter) {
+      starterEnded || taskId === null
+        ? undefined
+        : this.#deps.taskEnded?.(taskId);
+    // Two wake-up turns running side by side in one chat would act on the
+    // same state twice, so a wake also waits for the chat's earlier wake-up
+    // turn. Wakes held on one turn continue in the order they were held.
+    const earlier = starter ? undefined : this.#deps.runningWake?.(job);
+    const hold = starter
+      ? { ended: starter, taskId, waitingFor: 'starting-task' }
+      : earlier && { ...earlier, waitingFor: 'job-wake' };
+    if (hold) {
       this.#holding.add(job.id);
       this.#deps.trace.record('job.wake', {
         adapterId: job.adapterId,
@@ -796,9 +817,10 @@ export class Jobs {
         jobId: job.id,
         messageId: wake.key,
         outcome: 'held',
-        taskId,
+        taskId: hold.taskId,
+        waitingFor: hold.waitingFor,
       });
-      void starter
+      void hold.ended
         .catch(() => undefined)
         .then(() => {
           this.#holding.delete(job.id);
