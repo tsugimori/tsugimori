@@ -55,10 +55,44 @@ function platformGuidanceRefs(tx: Database, now: number) {
   }
 }
 
+// Earlier releases stored a chat's agent defaults at the top level of its
+// settings, with the agent as `agentId`. They now sit under `agent`, with the
+// agent as `id`, like the chat's `.config/settings.json`.
+function nestedChatSettings(tx: Database) {
+  for (const row of tx.all<{
+    adapterId: string;
+    chatId: string;
+    settings: string;
+  }>(
+    sql`SELECT adapter_id AS adapterId, chat_id AS chatId, settings FROM chat_workspace_settings`,
+  )) {
+    const flat = JSON.parse(row.settings) as Record<string, unknown>;
+    if ('agent' in flat || 'tasks' in flat) continue;
+    const agent = Object.fromEntries([
+      ...(
+        [
+          ['agentId', 'id'],
+          ['model', 'model'],
+          ['thinking', 'thinking'],
+        ] as const
+      ).flatMap(([from, to]) =>
+        typeof flat[from] === 'string' ? [[to, flat[from]]] : [],
+      ),
+      ...(typeof flat.fast === 'boolean' ? [['fast', flat.fast]] : []),
+    ]);
+    const settings = JSON.stringify(Object.keys(agent).length ? { agent } : {});
+    tx.run(sql`UPDATE chat_workspace_settings SET settings = ${settings}
+      WHERE adapter_id = ${row.adapterId} AND chat_id = ${row.chatId}`);
+  }
+}
+
 const migrations: readonly [
   name: string,
   run: (tx: Database, now: number) => void,
-][] = [['platform-guidance-refs', platformGuidanceRefs]];
+][] = [
+  ['platform-guidance-refs', platformGuidanceRefs],
+  ['nested-chat-settings', nestedChatSettings],
+];
 
 /** Run each data conversion once, recording it in data_migrations. */
 export function runDataMigrations(tx: Database, now = Date.now()) {

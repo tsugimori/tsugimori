@@ -124,6 +124,32 @@ test('defaults to hourly update checks and validates the minimum interval', () =
     assert.throws(() => interval(value), /\/update\/checkMinutes/);
 });
 
+test('validates task classifier and progress settings', () => {
+  const tasks = (settings: unknown) =>
+    parseConfig(JSON.stringify({ tasks: settings })).tasks;
+  assert.equal(parseConfig('{}').tasks, undefined);
+  const settings = {
+    classifier: { model: 'haiku' },
+    progress: { keep: 'keep' },
+  };
+  assert.deepEqual(tasks(settings), settings);
+  assert.deepEqual(tasks({ progress: { keep: 'delete' } }), {
+    progress: { keep: 'delete' },
+  });
+  assert.deepEqual(tasks({ classifier: { enabled: false } }), {
+    classifier: { enabled: false },
+  });
+  for (const invalid of [
+    { classifier: { model: '' } },
+    { classifier: { enabled: 'off' } },
+    { classifier: { timeoutMs: 1_000 } },
+    { progress: { keep: 'edit' } },
+    { progress: { keep: true } },
+    { other: true },
+  ])
+    assert.throws(() => tasks(invalid), /\/tasks/);
+});
+
 test('validates approval reviewer settings', () => {
   const review = (settings: unknown) =>
     parseConfig(JSON.stringify({ approvals: { review: settings } })).approvals

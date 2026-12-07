@@ -261,6 +261,8 @@ const messages = {
         label: string,
       ) =>
         `${c(id)} · ${status} · ${duration}${exit === null ? '' : ` · exit ${exit}`} · ${label}`,
+      progress: (label: string, elapsed: string) =>
+        `⏳ Background job running · ${elapsed} · ${label}`,
       cancelled: (id: string) => `Cancelled background job ${c(id)}.`,
       notFound: (id: string) => `No background job ${c(id)} in this chat.`,
       notRunning: (id: string) => `Background job ${c(id)} is not running.`,
@@ -797,6 +799,8 @@ const messages = {
         label: string,
       ) =>
         `${c(id)} · ${status} · ${duration}${exit === null ? '' : ` · 結束碼 ${exit}`} · ${label}`,
+      progress: (label: string, elapsed: string) =>
+        `⏳ 背景工作執行中 · ${elapsed} · ${label}`,
       cancelled: (id: string) => `已取消背景工作 ${c(id)}。`,
       notFound: (id: string) => `這個聊天室沒有背景工作 ${c(id)}。`,
       notRunning: (id: string) => `背景工作 ${c(id)} 不在執行中。`,

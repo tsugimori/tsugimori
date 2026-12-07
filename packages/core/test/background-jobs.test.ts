@@ -529,3 +529,49 @@ test('startup interrupts running jobs and delivers pending wake-ups', async (t) 
   assert.deepEqual(f.store.unnotifiedJobs(), []);
   assert.ok(f.trace.recent.some(({ name }) => name === 'job.interrupted'));
 });
+
+for (const keep of ['delete', 'keep'] as const)
+  test(`a background exec job shows its label and elapsed time and ends by the ${keep} setting`, async (t) => {
+    const f = await jobsFixture(t, { tasks: { progress: { keep } } });
+    const deleted: string[] = [];
+    const edits: string[] = [];
+    f.platform.platform.editMessage = async (_target, text) => {
+      edits.push(text);
+    };
+    f.platform.platform.deleteMessage = async ({ messageId }) => {
+      deleted.push(messageId);
+    };
+    const started = await f.startJob('start', {
+      cmd: ['wait', 'build'],
+      background: true,
+    });
+    await until(t, () =>
+      f.platform.sent.some(({ text }) => text?.startsWith('⏳')),
+    );
+    const progress = f.platform.sent.find(({ text }) =>
+      text?.startsWith('⏳'),
+    )!;
+    assert.equal(
+      progress.text,
+      '⏳ Background job running · 0:00 · wait build',
+    );
+    // Like the task's own progress, it replies to the task's source message.
+    assert.equal(progress.replyTo, 'start');
+    f.release('build').resolve({
+      exitCode: 0,
+      stdout: 'secret output',
+      stderr: '',
+    });
+    await f.wakeFor(started.jobId);
+    await f.gateway.idle();
+    await until(
+      t,
+      () => keep === 'keep' || deleted.includes(progress.messageId),
+    );
+    assert.equal(deleted.includes(progress.messageId), keep === 'delete');
+    assert.ok(
+      ![...edits, ...f.platform.sent.map(({ text }) => text ?? '')].some(
+        (text) => text.startsWith('⏳') && text.includes('secret output'),
+      ),
+    );
+  });

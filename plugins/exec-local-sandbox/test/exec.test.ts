@@ -196,7 +196,7 @@ test('sandbox binds the config directory read-only before files exist and across
     assert.ok(
       !args.some(
         (arg) =>
-          arg.endsWith('/permissions.json') || arg.endsWith('/agents.json'),
+          arg.endsWith('/permissions.json') || arg.endsWith('/settings.json'),
       ),
     );
     for (const name of ['rules', 'skills']) {
@@ -301,7 +301,7 @@ test(
     t.after(() => rm(workdir, { force: true, recursive: true }));
     const config = join(workdir, '.config');
     await mkdir(config);
-    const path = join(config, 'agents.json');
+    const path = join(config, 'settings.json');
     await writeFile(path, 'original');
     const sandbox = new LocalSandbox();
     const env = await sandbox.prepare(
@@ -319,7 +319,7 @@ test(
         '-c',
         `
     set -eu
-    file=.config/agents.json
+    file=.config/settings.json
     test "$(cat "$file")" = original
     touch ready
     while [ "$(cat "$file")" = original ]; do sleep 0.05; done

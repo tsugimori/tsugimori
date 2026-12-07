@@ -3,6 +3,7 @@ import type { EgressProxy } from '@tsugimori/egress';
 import type {
   AgentInstanceConfig,
   ChatRef,
+  JobRecord,
   JobResult,
   RunResult,
   SandboxBackend,
@@ -41,6 +42,7 @@ import type { Logger } from './hooks.ts';
 import type { Jobs } from './jobs.ts';
 import type { Manager, SandboxPackages } from './sandbox-packages.ts';
 
+import { describeError } from './errors.ts';
 import { jobLimits, outputTail } from './jobs.ts';
 import { permissionsFilename } from './operators.ts';
 import { SandboxEgress, sandboxEgressFilename } from './sandbox-egress.ts';
@@ -147,6 +149,40 @@ function object(properties: Record<string, unknown>, required: string[]) {
   return { type: 'object', additionalProperties: false, properties, required };
 }
 
+/** A setting the caller may also set to null to clear it. */
+function clearable(schema: Record<string, unknown>) {
+  return { anyOf: [schema, { type: 'null' }] };
+}
+
+/**
+ * Applies a partial settings update: a sent value replaces the current one,
+ * null removes it, an omitted field keeps it, and objects merge by key.
+ * Objects left empty are removed.
+ */
+export function mergeSettings(
+  current: Record<string, unknown>,
+  update: unknown,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...current };
+  for (const [key, value] of Object.entries(
+    update as Record<string, unknown>,
+  )) {
+    if (value === null) delete next[key];
+    else if (typeof value === 'object' && !Array.isArray(value)) {
+      const previous = next[key];
+      const merged = mergeSettings(
+        previous && typeof previous === 'object' && !Array.isArray(previous)
+          ? (previous as Record<string, unknown>)
+          : {},
+        value,
+      );
+      if (Object.keys(merged).length) next[key] = merged;
+      else delete next[key];
+    } else next[key] = value;
+  }
+  return next;
+}
+
 export function sandboxSpec(
   workspace: string,
   workdir: string,
@@ -209,6 +245,13 @@ interface Dependencies {
   packages: SandboxPackages;
   recordWorkspace(): boolean;
   scope(workdir: string): SandboxSpec;
+  /**
+   * The chat's effective agent and the settings it fixes for a whole
+   * session; a change needs a fresh session.
+   */
+  sessionSettings(chat: ChatRef): string;
+  /** Shows a background job's progress in its chat; returns the function that ends it. */
+  showJobProgress?(job: JobRecord): () => Promise<void>;
   store: Store;
   workdir(chat: ChatRef): Promise<string>;
   workspace: string;
@@ -560,6 +603,7 @@ export class Executions {
   ) {
     // Backends stop processes by owner; a job owner keeps /stop and task cleanup away from it.
     const owner = `job:${randomUUID()}`;
+    const started = Promise.withResolvers<() => Promise<void>>();
     const job = this.#deps.jobs.start(
       {
         chat: task.chat,
@@ -570,9 +614,27 @@ export class Executions {
         provider: execJobProvider,
         label: cmd.join(' '),
         timeoutMs,
-        run: async (signal) => execJobResult(await execute(signal, owner)),
+        run: async (signal) => {
+          try {
+            return execJobResult(await execute(signal, owner));
+          } finally {
+            // The wake-up does not wait for the progress message to close.
+            void (await started.promise)();
+          }
+        },
       },
     );
+    try {
+      started.resolve(this.#deps.showJobProgress?.(job) ?? (async () => {}));
+    } catch (error) {
+      started.resolve(async () => {});
+      this.#deps.log({
+        level: 'warn',
+        event: 'job.progress_failed',
+        jobId: job.id,
+        error: describeError(error),
+      });
+    }
     return {
       jobId: job.id,
       status: job.status,
@@ -585,9 +647,28 @@ export class Executions {
       {
         name: 'workspace.configure',
         description:
-          'Set this chat’s default agent, model or thinking after linked owner approval; omit fields to clear previous defaults.',
+          'Change this chat’s settings after linked owner approval: agent holds the chat’s default agent id, model, thinking and fast mode; tasks.progress.keep is "keep" to leave progress lines in the chat after a task or "delete" to remove them. Only the fields you send change; send null to clear a field. Changing the agent defaults starts a fresh session.',
         schema: object(
-          { agentId: setting, model: setting, thinking: setting },
+          {
+            agent: object(
+              {
+                id: clearable(setting),
+                model: clearable(setting),
+                thinking: clearable(setting),
+                fast: clearable({ type: 'boolean' }),
+              },
+              [],
+            ),
+            tasks: object(
+              {
+                progress: object(
+                  { keep: clearable({ enum: ['delete', 'keep'] }) },
+                  [],
+                ),
+              },
+              [],
+            ),
+          },
           [],
         ),
         permission: {
@@ -603,8 +684,13 @@ export class Executions {
         },
         run: async (args, task) => {
           task.signal.throwIfAborted();
-          const settings = args as WorkspaceSettings;
           const workdir = await this.#deps.workdir(task.chat);
+          const before = this.#deps.sessionSettings(task.chat);
+          const previous = this.#deps.store.getWorkspaceSettings(task.chat);
+          const settings: WorkspaceSettings = mergeSettings(
+            { ...previous },
+            args,
+          );
           await writeWorkspaceSettings(
             workdir,
             JSON.stringify(settings, null, 2) + '\n',
@@ -612,8 +698,12 @@ export class Executions {
             this.#deps.recordWorkspace(),
           );
           this.#deps.store.setWorkspaceSettings(task.chat, settings);
-          this.#deps.store.clearSession(task.chat);
-          this.#deps.invalidateSession(task.chat);
+          // Like /model, /thinking and /fast, keep the session unless the
+          // effective agent or a setting fixed for its session changed.
+          if (this.#deps.sessionSettings(task.chat) !== before) {
+            this.#deps.store.clearSession(task.chat);
+            this.#deps.invalidateSession(task.chat);
+          }
           return settings;
         },
       },

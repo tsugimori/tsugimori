@@ -39,7 +39,7 @@ import type { MessageChunk } from './message-text.ts';
 import type { LinePostback } from './updates.ts';
 
 import { LineApi, LineApiError, nonempty, record } from './api.ts';
-import { mergeTextParts, messageParts } from './message-text.ts';
+import { maxText, mergeTextParts, messageParts } from './message-text.ts';
 import {
   LinePostbacks,
   maxQuickReplies,
@@ -170,6 +170,7 @@ export class LineAdapter implements PlatformAdapter {
     deleteEvents: false,
     inlineButtons: true,
     maxInlineButtons: maxQuickReplies,
+    maxTextLength: maxText,
     outboundPush: 'metered' as const,
     maxReplyParts: messagesPerRequest,
     poll: false,

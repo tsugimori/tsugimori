@@ -20,7 +20,7 @@ import {
 } from './removal-files.ts';
 import { removalMessages } from './removal-messages.ts';
 import {
-  chatAgentSettingsPath,
+  chatSettingsPath,
   recordWorkspace,
   writeWorkspaceSettings,
 } from './workspace-files.ts';
@@ -341,7 +341,7 @@ export class Removal {
               await recordWorkspace(
                 workdir,
                 options.actor ?? 'local-owner',
-                chatAgentSettingsPath,
+                chatSettingsPath,
               );
           });
         }

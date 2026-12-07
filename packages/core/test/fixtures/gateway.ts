@@ -119,6 +119,11 @@ export function createPlatform(
   };
 }
 
+/** A classifier answer that starts every message as its own task. */
+export async function* parallelClassifier(): ReturnType<AgentConnector['run']> {
+  yield { type: 'text.final', text: '{"decision":"parallel","task":null}' };
+}
+
 export async function fixture(
   t: TestContext,
   run: AgentConnector['run'],
@@ -130,6 +135,8 @@ export async function fixture(
     agentSettings?(id: string): AgentConnector['settings'];
     approvals?: Config['approvals'];
     beforeStart?(store: SqliteStore): void;
+    /** Answers task classifier requests; by default every message runs in parallel. */
+    classifier?: AgentConnector['run'];
     compact?: AgentConnector['compact'];
     context?: Config['context'];
     credentials?: Record<string, string>;
@@ -138,6 +145,7 @@ export async function fixture(
     describeSession?: AgentConnector['describeSession'];
     downloadAttachment?: PlatformAdapter['downloadAttachment'];
     durable?: boolean;
+    economyModel?: AgentConnector['economyModel'];
     exec?: Config['exec'];
     imageLimits?: ImageLimits;
     ingress?: Config['ingress'];
@@ -172,6 +180,7 @@ export async function fixture(
     setup?: SetupDependencies;
     stickers?: Config['stickers'];
     supportsSessionFork?: boolean;
+    tasks?: Config['tasks'];
     thinkingLevels?: AgentConnector['thinkingLevels'];
     web?: Config['web'];
     webImageNetwork?: WebImageNetwork;
@@ -223,9 +232,13 @@ export async function fixture(
           describeDefaults: options.describeDefaults,
           describeQuota: options.describeQuota,
           describeSession: options.describeSession,
+          economyModel: options.economyModel,
           listModels: options.listModels,
           reviewerModel: options.reviewerModel,
-          run,
+          run: (request, io) =>
+            request.purpose === 'task-classifier'
+              ? (options.classifier ?? parallelClassifier)(request, io)
+              : run(request, io),
           supportsSessionFork: options.supportsSessionFork,
           settings: options.agentSettings?.(id),
           thinkingLevels: options.thinkingLevels,
@@ -290,6 +303,7 @@ export async function fixture(
     web: fixtureWeb,
     agentOptions,
     stickers: stickerSettings,
+    tasks: taskSettings,
   } = options;
   const exec =
     options.exec ??
@@ -347,6 +361,7 @@ export async function fixture(
         plugins: options.plugins ?? pluginOptions,
         web: fixtureWeb,
         stickers: stickerSettings,
+        tasks: taskSettings,
       }),
     );
   }

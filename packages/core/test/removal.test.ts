@@ -465,7 +465,10 @@ test('agent removal clears only its routes, sessions and agent schedules', async
     false,
   );
   store.setChatRoute(kept, { agentId: 'main', serviceTier: 'standard' }, false);
-  store.setWorkspaceSettings(bound, { agentId: 'worker', thinking: 'high' });
+  store.setWorkspaceSettings(bound, {
+    agent: { id: 'worker', thinking: 'high' },
+    tasks: { progress: { keep: 'keep' } },
+  });
   seedSchedule(store, bound, 'cancel-me');
   seedSchedule(store, bound, 'fixed', 'message');
   seedSchedule(store, kept, 'keep-me');
@@ -475,7 +478,7 @@ test('agent removal clears only its routes, sessions and agent schedules', async
     'fake-console',
     'bound',
     '.config',
-    'agents.json',
+    'settings.json',
   );
   await mkdir(join(workspace, 'chats', 'fake-console', 'bound', '.config'), {
     recursive: true,
@@ -483,11 +486,8 @@ test('agent removal clears only its routes, sessions and agent schedules', async
   await writeFile(
     file,
     JSON.stringify({
-      agentId: 'worker',
-      model: 'custom',
-      thinking: 'high',
-      fast: true,
-      futureKey: true,
+      agent: { id: 'worker', model: 'custom', thinking: 'high' },
+      tasks: { progress: { keep: 'keep' } },
     }),
   );
   await mkdir(join(workspace, 'agents', 'custom-home'), { recursive: true });
@@ -513,7 +513,7 @@ test('agent removal clears only its routes, sessions and agent schedules', async
       '工作區預設代理：否',
       '清除對話的代理、模型、推理與快速模式覆寫 (1) · fake-console/bound',
       '清除資料庫中的對話代理預設 (1) · fake-console/bound',
-      '清除 .config/agents.json 內的代理預設 (1) · chats/fake-console/bound/.config/agents.json',
+      '清除 .config/settings.json 內的代理預設 (1) · chats/fake-console/bound/.config/settings.json',
       '資料庫筆數 · agent_sessions=1, setup_runs=0, chat_session_pointers=1, pending_approvals=0, tool_calls=1',
       '取消進行中的任務 (0) · —',
       '取消排程 (1) · cancel-me',
@@ -531,9 +531,11 @@ test('agent removal clears only its routes, sessions and agent schedules', async
   assert.equal(store.getChat(bound)?.thinking, null);
   assert.equal(store.getChat(bound)?.serviceTier, null);
   assert.equal(store.getChat(kept)?.serviceTier, 'standard');
-  assert.deepEqual(store.getWorkspaceSettings(bound), {});
+  assert.deepEqual(store.getWorkspaceSettings(bound), {
+    tasks: { progress: { keep: 'keep' } },
+  });
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
-    futureKey: true,
+    tasks: { progress: { keep: 'keep' } },
   });
   assert.equal(store.getSchedule('cancel-me')?.status, 'cancelled');
   assert.equal(store.getSchedule('fixed')?.status, 'active');

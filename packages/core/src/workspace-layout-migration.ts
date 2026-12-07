@@ -50,6 +50,10 @@ import {
 
 import type { Logger } from './hooks.ts';
 
+import {
+  chatSettingsFileMigration,
+  migrateChatSettingsFiles,
+} from './chat-settings-migration.ts';
 import { describeError } from './errors.ts';
 import { logToStderr } from './hooks.ts';
 import { grantIdentity, permissionsFilename, userKey } from './operators.ts';
@@ -388,6 +392,10 @@ export function migratedAgentId(id: string) {
  * before the migration converges even when the files are already converted.
  * `tsugimori.json` is rewritten last.
  *
+ * Afterwards, and recorded separately as `chat-settings-file`, each chat's
+ * `.config/agents.json` becomes `.config/settings.json`; see
+ * `migrateChatSettingsFiles`.
+ *
  * The caller must hold the workspace gateway socket, so no current gateway
  * runs. A gateway of an earlier release listens on `data/.remove/`; the
  * migration refuses to run while it answers.
@@ -411,11 +419,18 @@ export async function migrateWorkspaceLayout(
     await mkdir(dirname(database), { recursive: true });
     const store = openStore(database);
     try {
-      if (store.dataMigrationApplied(workspaceLayoutMigration)) return;
-      await migrate(workspace, config, database, store, log);
-      store.recordDataMigration(workspaceLayoutMigration, now());
-      recorded = true;
-      log({ level: 'info', event: 'workspace.layout_migrated' });
+      if (!store.dataMigrationApplied(workspaceLayoutMigration)) {
+        await migrate(workspace, config, database, store, log);
+        store.recordDataMigration(workspaceLayoutMigration, now());
+        recorded = true;
+        log({ level: 'info', event: 'workspace.layout_migrated' });
+      }
+      // After the layout migration, which rewrites the earlier file in place.
+      if (!store.dataMigrationApplied(chatSettingsFileMigration)) {
+        await migrateChatSettingsFiles(workspace, log);
+        store.recordDataMigration(chatSettingsFileMigration, now());
+        log({ level: 'info', event: 'workspace.chat_settings_migrated' });
+      }
     } finally {
       store.close();
     }

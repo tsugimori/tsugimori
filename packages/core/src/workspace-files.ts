@@ -20,7 +20,8 @@ import { dirname, join, posix } from 'node:path';
 import { promisify } from 'node:util';
 
 const git = promisify(execFile);
-export const chatAgentSettingsPath = `${chatConfigDirectory}/agents.json`;
+export const chatSettingsFilename = 'settings.json';
+export const chatSettingsPath = `${chatConfigDirectory}/${chatSettingsFilename}`;
 const environment = {
   PATH: process.env.PATH,
   LANG: 'C.UTF-8',
@@ -95,12 +96,13 @@ export async function prepareWorkspace(workdir: string, record: boolean) {
 export async function recordWorkspace(
   workdir: string,
   userId: string,
-  file: string,
+  path: string | readonly string[],
   memory?: { chat: ChatRef; messageId: string; source: ChatRef },
 ) {
   const gitdir = await repository(workdir);
   if (!gitdir) return;
-  const settings = file === chatAgentSettingsPath;
+  const files = typeof path === 'string' ? [path] : path;
+  const settings = files.includes(chatSettingsPath);
   const run = (...args: string[]) =>
     git(
       'git',
@@ -116,11 +118,18 @@ export async function recordWorkspace(
     '--untracked-files=all',
     ...(settings ? [] : ['--ignored=matching']),
     '--',
-    file,
+    ...files,
   );
   if (!pending.stdout) return;
-  await run('add', '--all', ...(settings ? [] : ['--force']), '--', file);
-  const staged = await run('diff', '--cached', '--name-only', '-z', '--', file);
+  await run('add', '--all', ...(settings ? [] : ['--force']), '--', ...files);
+  const staged = await run(
+    'diff',
+    '--cached',
+    '--name-only',
+    '-z',
+    '--',
+    ...files,
+  );
   if (staged.stdout)
     await run(
       'commit',
@@ -130,7 +139,7 @@ export async function recordWorkspace(
       memory
         ? 'Update chat memory'
         : settings
-          ? 'Update chat agent settings'
+          ? 'Update chat settings'
           : 'Update chat rules and skills',
       ...(memory
         ? [
@@ -148,7 +157,7 @@ export async function recordWorkspace(
           ]
         : []),
       '--',
-      file,
+      ...files,
     );
 }
 
@@ -271,10 +280,10 @@ export async function writeWorkspaceSettings(
   record: boolean,
 ) {
   await ensureChatConfigDirectory(workdir);
-  writeProtectedWorkspaceFile(join(workdir, chatAgentSettingsPath), contents);
+  writeProtectedWorkspaceFile(join(workdir, chatSettingsPath), contents);
   if (record)
     await withWorkspaceChanges(workdir, () =>
-      recordWorkspace(workdir, userId, chatAgentSettingsPath),
+      recordWorkspace(workdir, userId, chatSettingsPath),
     );
 }
 

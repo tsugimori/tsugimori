@@ -569,12 +569,16 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
     ),
     '- Ticket fact (2026-12-04, msg telegram-main/-100/1)\n',
   );
+  // The settings file step runs after the layout step.
   assert.deepEqual(
     JSON.parse(
-      await readFile(join(telegramChat, '.config', 'agents.json'), 'utf8'),
+      await readFile(join(telegramChat, '.config', 'settings.json'), 'utf8'),
     ),
-    { agentId: agent.id, model: 'opus' },
+    { agent: { id: agent.id, model: 'opus' } },
   );
+  await assert.rejects(readFile(join(telegramChat, '.config', 'agents.json')), {
+    code: 'ENOENT',
+  });
   assert.deepEqual(
     JSON.parse(await readFile(join(workspace, 'permissions.json'), 'utf8')),
     { grants: [{ user: 'telegram-main:7', items: ['/model'] }] },
@@ -589,6 +593,7 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
   const store = new SqliteStore(join(data, 'tsugimori.db'));
   try {
     assert.ok(store.dataMigrationApplied(workspaceLayoutMigration));
+    assert.ok(store.dataMigrationApplied('chat-settings-file'));
     const chat = { adapterId: telegram.id, chatId: '-100' };
     assert.equal(store.getChat(chat)?.allowlisted, true);
     assert.equal(

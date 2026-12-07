@@ -338,9 +338,9 @@ test('owner updates replace config files atomically within the same directory', 
   const config = join(directory, '.config');
   await mkdir(config, { recursive: true });
   const permissions = join(config, 'permissions.json');
-  const settings = join(config, 'agents.json');
+  const settings = join(config, 'settings.json');
   await writeFile(permissions, '{"grants":[]}');
-  await writeFile(settings, '{"model":"previous"}');
+  await writeFile(settings, '{"agent":{"model":"previous"}}');
   const before = await Promise.all([
     stat(permissions),
     stat(settings),
@@ -367,7 +367,7 @@ test('owner updates replace config files atomically within the same directory', 
       cwd: directory,
       encoding: 'utf8',
     }),
-    '.config/agents.json\n',
+    '.config/settings.json\n',
   );
 });
 
@@ -397,7 +397,7 @@ test('plain content paths exclude private files and resolve symlinks inside the 
     '.env',
     '.config/extra.txt',
     'config-alias/extra.txt',
-    'agents.json',
+    'settings.json',
     'permissions.json',
     'MEMORY.md',
     'memory/chat.md',

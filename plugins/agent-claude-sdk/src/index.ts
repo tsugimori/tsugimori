@@ -33,6 +33,7 @@ import {
   ensureChatConfigDirectory,
   finalAgentText,
   imageLimits,
+  isOneShotPurpose,
   isStableInstruction,
   nativeCompactionLimit,
   renderStableInstructions,
@@ -612,8 +613,7 @@ export class ClaudeAgent implements AgentConnector {
         ...(registered && { mcpServers: registered.mcpServers }),
         abortController,
         cwd: workdir,
-        maxTurns:
-          command || request.purpose === 'approval-review' ? 1 : undefined,
+        maxTurns: command || isOneShotPurpose(request.purpose) ? 1 : undefined,
         persistSession:
           request.ephemeral || request.purpose ? false : undefined,
         resume: request.resumeSessionId,
@@ -1036,10 +1036,9 @@ export class ClaudeAgent implements AgentConnector {
       inputTokens: contextTokens(result.usage, false),
       outputTokens: result.usage.output_tokens ?? undefined,
     };
-    const text =
-      request.purpose === 'approval-review'
-        ? result.result
-        : turn.final(result.result);
+    const text = isOneShotPurpose(request.purpose)
+      ? result.result
+      : turn.final(result.result);
     if (text) yield { type: 'text.final', text };
   }
 }

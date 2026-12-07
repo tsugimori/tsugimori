@@ -3974,8 +3974,7 @@ test(
       },
     );
     store.setWorkspaceSettings(chat, {
-      model: 'workspace-model',
-      thinking: 'high',
+      agent: { model: 'workspace-model', thinking: 'high' },
     });
     const status = async (id: string) => {
       await platform.emit(inbound(id, '/status'));
@@ -3994,6 +3993,10 @@ test(
     await platform.emit(inbound('run', 'start work'));
     await entered.promise;
     await platform.emit(inbound('queue', 'follow up'));
+    // A mention during a running task is classified before it is queued.
+    await until(t, () =>
+      trace.recent.some(({ name }) => name === 'task.classified'),
+    );
     const live = await status('live');
     assert.match(live, /^Model: workspace-model · Effort: high · Fast: on$/m);
     assert.match(live, /^Context: 32k \/ 250k \(13%\)$/m);
@@ -4058,7 +4061,7 @@ test('status caches agent defaults and refreshes them on hot reload', async (t) 
     await status('route'),
     /^Model: first · Effort: low · Fast: on$/m,
   );
-  f.store.setWorkspaceSettings(chat, { model: 'default' });
+  f.store.setWorkspaceSettings(chat, { agent: { model: 'default' } });
   defaults = { model: 'new-model', effort: 'high', serviceTier: 'default' };
   assert.match(
     await status('cached'),
@@ -4278,8 +4281,7 @@ test(
     assert.doesNotMatch((await say('/help')) ?? '', /^`\/agent`/m);
 
     store.setWorkspaceSettings(chat, {
-      agentId: 'test',
-      model: 'workspace-model',
+      agent: { id: 'test', model: 'workspace-model' },
     });
     await say('/model compatible default');
     assert.match(
@@ -14507,7 +14509,7 @@ test('send.image maps sandbox paths and enforces chat workspace file checks', as
       await writeFile(join(request.workdir, 'relative.png'), webPng);
       await writeFile(join(request.workdir, '.env'), 'test fixture');
       await mkdir(join(request.workdir, '.config'), { recursive: true });
-      await writeFile(join(request.workdir, '.config', 'agents.json'), '{}');
+      await writeFile(join(request.workdir, '.config', 'settings.json'), '{}');
       await writeFile(join(request.workdir, 'large.png'), Buffer.alloc(17));
       await symlink('a.png', join(request.workdir, 'link.png'));
 
@@ -14517,7 +14519,7 @@ test('send.image maps sandbox paths and enforces chat workspace file checks', as
         '/workspace',
         '/workspace/../etc/passwd',
         '/workspace/.env',
-        '/workspace/.config/agents.json',
+        '/workspace/.config/settings.json',
         '/workspace/link.png',
         '/workspace-other/a.png',
         '/references/a.png',
@@ -17113,7 +17115,7 @@ test('rules approval buttons require both items and revocation cancels the reque
     if (path === 'settings') {
       await request.tools
         .find(({ name }) => name === 'workspace.configure')!
-        .run({ model: 'new' });
+        .run({ agent: { model: 'new' } });
     } else {
       ruleResults.push(
         await request.tools

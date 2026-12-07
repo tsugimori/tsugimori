@@ -239,6 +239,14 @@ export interface TaskRefs {
   };
 }
 
+/** Sandbox files that this task and a parallel task of the chat both changed. */
+export interface FileOverlap {
+  /** Number of files both tasks changed; `paths` lists the first ones. */
+  count: number;
+  otherTaskId: string;
+  paths: string[];
+}
+
 export interface TaskOutcome {
   delivery?: {
     adapterId: string;
@@ -251,6 +259,8 @@ export interface TaskOutcome {
     message: string;
     stage: 'queue' | 'context' | 'agent' | 'delivery' | 'record' | 'other';
   };
+  /** Files a parallel task that ended earlier also changed while both ran. */
+  fileOverlaps?: FileOverlap[];
   kind: 'delivered' | 'silent' | 'failed' | 'cancelled' | 'no-agent';
   silentReason?: string;
 }
@@ -307,7 +317,10 @@ export type TaskEvent = { at: number; seq: number } & (
       };
       kind: 'retry';
     }
-  | { data: { attempt: number; reason: 'source_edited' }; kind: 'rerun' }
+  | {
+      data: { attempt: number; reason: 'message_changed' | 'source_edited' };
+      kind: 'rerun';
+    }
   | {
       data: {
         status?: string;

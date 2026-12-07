@@ -597,10 +597,10 @@ test('converts recorded platform guidance names into hash references once', asyn
   try {
     assert.deepEqual(
       check
-        .prepare('SELECT name FROM data_migrations')
+        .prepare('SELECT name FROM data_migrations ORDER BY name')
         .all()
         .map((row) => ({ ...row })),
-      [{ name: 'platform-guidance-refs' }],
+      [{ name: 'nested-chat-settings' }, { name: 'platform-guidance-refs' }],
     );
     // Each distinct guidance text is stored once, however many records use it.
     assert.deepEqual(
@@ -1014,6 +1014,50 @@ test('task sort cursors preserve ties and the unfinished partition', (t) => {
       store.adminTasks({ limit: 1, sort, cursor }, platforms),
       [],
     );
+  }
+});
+
+test('chat settings move their agent defaults under agent once', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-settings-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'store.db');
+  new SqliteStore(path).close();
+  const legacy = new DatabaseSync(path);
+  try {
+    const insert = legacy.prepare(
+      'INSERT INTO chat_workspace_settings (adapter_id, chat_id, settings) VALUES (?, ?, ?)',
+    );
+    insert.run(
+      'a',
+      'flat',
+      JSON.stringify({ agentId: 'codex', model: 'm', fast: true }),
+    );
+    insert.run('a', 'empty', '{}');
+    legacy
+      .prepare(
+        "DELETE FROM data_migrations WHERE name = 'nested-chat-settings'",
+      )
+      .run();
+  } finally {
+    legacy.close();
+  }
+  const progress = { tasks: { progress: { keep: 'keep' as const } } };
+  for (const empty of [{}, progress]) {
+    const store = new SqliteStore(path);
+    try {
+      assert.deepEqual(
+        store.getWorkspaceSettings({ adapterId: 'a', chatId: 'flat' }),
+        { agent: { id: 'codex', model: 'm', fast: true } },
+      );
+      // The second open keeps the settings written after the migration.
+      assert.deepEqual(
+        store.getWorkspaceSettings({ adapterId: 'a', chatId: 'empty' }),
+        empty,
+      );
+      store.setWorkspaceSettings({ adapterId: 'a', chatId: 'empty' }, progress);
+    } finally {
+      store.close();
+    }
   }
 });
 

@@ -802,7 +802,7 @@ test(
       recordGroup(id, 'group');
       store.setAllowlisted(ref(id), true);
       store.setChatRoute(ref(id), route);
-      store.setWorkspaceSettings(ref(id), { thinking: 'high' });
+      store.setWorkspaceSettings(ref(id), { agent: { thinking: 'high' } });
     }
     const existingDestination = ref(supergroup(updateFromSource));
     recordGroup(supergroup(updateFromSource), 'supergroup');
@@ -930,7 +930,7 @@ test(
       assert.equal(chat.serviceTier, route.serviceTier);
       assert.equal(chat.thinking, route.thinking);
       assert.deepEqual(store.getWorkspaceSettings(destination), {
-        thinking: 'high',
+        agent: { thinking: 'high' },
       });
     };
 

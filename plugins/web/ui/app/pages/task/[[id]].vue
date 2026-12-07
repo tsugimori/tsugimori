@@ -25,6 +25,7 @@ import {
   chatTitle,
   statusStyle,
   taskDuration,
+  taskHref,
   tokenPair,
 } from '../../lib/display.ts';
 import {
@@ -521,7 +522,12 @@ useHead({
                 <strong
                   >{{ t('Rerun', '重新執行') }} {{ event.data.attempt }}</strong
                 >
-                · {{ t('Source question edited', '原始問題已編輯') }}
+                ·
+                {{
+                  event.data.reason === 'message_changed'
+                    ? t('Request changed by a new message', '新訊息變更了請求')
+                    : t('Source question edited', '原始問題已編輯')
+                }}
               </p>
               <template v-else-if="event.kind === 'retry'">
                 <p>
@@ -885,6 +891,20 @@ useHead({
                 · {{ firstLine(part.error) }}
                 <ErrorDetail :detail="part.error" />
               </template>
+            </li>
+          </ul>
+          <ul v-if="data?.outcome?.fileOverlaps?.length">
+            <li
+              v-for="overlap in data.outcome.fileOverlaps"
+              :key="overlap.otherTaskId"
+            >
+              {{
+                t('Files also changed by parallel task', '平行任務也修改了檔案')
+              }}
+              <NuxtLink :to="taskHref(overlap.otherTaskId)">{{
+                overlap.otherTaskId
+              }}</NuxtLink>
+              ({{ overlap.count }}): {{ overlap.paths.join(', ') }}
             </li>
           </ul>
         </div>

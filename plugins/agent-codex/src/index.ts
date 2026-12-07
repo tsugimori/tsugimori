@@ -21,6 +21,7 @@ import {
   defaultCompactAt,
   definePlugin,
   imageLimits,
+  isOneShotPurpose,
   renderTurnContext,
   splitToolResult,
   SupplementGate,
@@ -662,10 +663,9 @@ export class CodexAgent implements AgentConnector {
     const summarize = request.purpose !== undefined;
     const scope = request.sandbox;
     const { support, windows } = await this.#inspection!;
-    const window =
-      request.purpose === 'approval-review'
-        ? undefined
-        : await this.#window(server, windows, model, workdir, baseThreadId);
+    const window = isOneShotPurpose(request.purpose)
+      ? undefined
+      : await this.#window(server, windows, model, workdir, baseThreadId);
     signal.throwIfAborted();
     const compaction = codexCompactionConfig(
       support,
@@ -935,7 +935,7 @@ export class CodexAgent implements AgentConnector {
     const frames = new TurnFrames();
     const output = new TurnOutput(
       new Set(tools.map(({ name }) => toolWireName(name))),
-      request.purpose === 'approval-review',
+      isOneShotPurpose(request.purpose),
     );
     const compactions = new TurnCompactions(
       this.#threadContexts.get(server)?.get(threadId)?.tokens,

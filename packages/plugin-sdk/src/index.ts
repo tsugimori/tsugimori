@@ -189,6 +189,8 @@ export interface PlatformCapabilities {
   maxInlineButtons?: number;
   /** Maximum native text and media parts that can use one inbound reply token. */
   maxReplyParts?: number;
+  /** Maximum length of one text message in UTF-16 code units. A progress message that keeps its lines continues in a new message before it would pass this length. */
+  maxTextLength?: number;
   /** Defaults to `free`. `metered` uses quota for sends outside a current inbound reply. `none` supports only replies to a current inbound. */
   outboundPush?: 'free' | 'metered' | 'none';
   /** Minimum time between task calls in a chat, and between edits of a progress message. Core defaults to 1 s and 3 s respectively. */
@@ -1111,6 +1113,14 @@ export function agentWebPolicy({
   return web ?? { fetch: true, search: true };
 }
 
+/**
+ * Purposes that ask for one reply without tools and read it verbatim: the
+ * approval reviewer and the classifier for messages that arrive during a task.
+ */
+export function isOneShotPurpose(purpose: AgentRequest['purpose']) {
+  return purpose === 'approval-review' || purpose === 'task-classifier';
+}
+
 export interface AgentRequest {
   context: ContextBlock[];
   /** Run without retaining a session for later use. */
@@ -1119,7 +1129,12 @@ export interface AgentRequest {
   forkSessionId?: string;
   images?: readonly AgentImage[];
   model: string;
-  purpose?: 'approval-review' | 'memory' | 'summary' | 'sticker-index';
+  purpose?:
+    | 'approval-review'
+    | 'memory'
+    | 'summary'
+    | 'sticker-index'
+    | 'task-classifier';
   resumeSessionId?: string;
   sandbox?: SandboxSpec;
   serviceTier?: string;
@@ -1710,6 +1725,7 @@ export type {
   AdminTrace,
   AdminWorkspace,
   BrowserEgressAudit,
+  FileOverlap,
   TaskAgent,
   TaskContextRef,
   TaskEvent,

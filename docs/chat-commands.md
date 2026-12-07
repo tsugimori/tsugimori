@@ -366,7 +366,7 @@ The owner and operators with `rules` make these changes directly; a `--global` u
 
 An operator with `approvals` can press buttons for plain content writes in the same chat. Approving another member's rule or skill write needs both `rules` and `approvals`.
 
-At approval and write time, the gateway checks the requested and resolved paths. Delegated writes exclude dot-prefixed path segments such as `.config/`, files named `agents.json`, `permissions.json`, `AGENTS.md`, `memory.md` or `tsugimori.json`, the chat's `memory/` directory, and paths outside the chat workdir.
+At approval and write time, the gateway checks the requested and resolved paths. Delegated writes exclude dot-prefixed path segments such as `.config/`, files named `settings.json`, `permissions.json`, `AGENTS.md`, `memory.md` or `tsugimori.json`, the chat's `memory/` directory, and paths outside the chat workdir.
 
 ### Workspace guidelines (`workspace.edit`)
 

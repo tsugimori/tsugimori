@@ -21,8 +21,10 @@ import {
   sep,
 } from 'node:path';
 
+import type { ParallelWrites } from './parallel-writes.ts';
+
 import { permissionsFilename } from './operators.ts';
-import { recordWorkspace } from './workspace-files.ts';
+import { chatSettingsFilename, recordWorkspace } from './workspace-files.ts';
 
 export const contentWriteAction = 'workspace.write';
 export const rulesWriteAction = 'rules.write';
@@ -33,7 +35,7 @@ export function chatDirectory(workspace: string, chat: ChatRef) {
 
 const ruleDirectories = ['rules', 'skills'];
 const protectedNames = [
-  'agents.json',
+  chatSettingsFilename,
   permissionsFilename,
   'agents.md',
   'memory.md',
@@ -376,6 +378,7 @@ function writeTool(
   workspace: string,
   action: WriteAction,
   record?: () => boolean,
+  parallelWrites?: Pick<ParallelWrites, 'check' | 'saw'>,
 ): ToolDefinition {
   const rules = action === rulesWriteAction;
   const resolveTarget = (chat: ChatRef, args: unknown) => {
@@ -436,6 +439,7 @@ function writeTool(
           throw new Error('Content write is no longer authorized');
         if (text === undefined && !lstatSync(target, { throwIfNoEntry: false }))
           return;
+        await parallelWrites?.check(task.taskId, target);
         const createParents = rules && text !== undefined;
         if (process.platform === 'linux') {
           withLinuxContentDirectories(workdir, current, (anchorDirectory) => {
@@ -476,6 +480,7 @@ function writeTool(
           if (result.status !== 0)
             throw new Error('Content write is no longer authorized');
         }
+        await parallelWrites?.saw(task.taskId, target);
         if (record?.())
           await recordWorkspace(
             workdir,
@@ -494,6 +499,10 @@ export function contentWriteTool(workspace: string) {
   return writeTool(workspace, contentWriteAction);
 }
 
-export function rulesWriteTool(workspace: string, record: () => boolean) {
-  return writeTool(workspace, rulesWriteAction, record);
+export function rulesWriteTool(
+  workspace: string,
+  record: () => boolean,
+  parallelWrites?: Pick<ParallelWrites, 'check' | 'saw'>,
+) {
+  return writeTool(workspace, rulesWriteAction, record, parallelWrites);
 }

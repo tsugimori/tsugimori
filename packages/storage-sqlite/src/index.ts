@@ -706,7 +706,7 @@ export class SqliteStore implements Store {
 
   #agentRemoval(id: string, fileRoutes: readonly ChatRef[]) {
     const byAgent = eq(chats.agentId, id);
-    const workspaceRoute = sql`json_extract(${workspaceSettings.settings}, '$.agentId') = ${id}`;
+    const workspaceRoute = sql`json_extract(${workspaceSettings.settings}, '$.agent.id') = ${id}`;
     const settings = this.#db
       .select({
         adapterId: workspaceSettings.adapterId,
@@ -924,7 +924,7 @@ export class SqliteStore implements Store {
               tx
                 .update(workspaceSettings)
                 .set({
-                  settings: sql`json_remove(${workspaceSettings.settings}, '$.agentId', '$.model', '$.thinking', '$.serviceTier', '$.fast')`,
+                  settings: sql`json_remove(${workspaceSettings.settings}, '$.agent')`,
                 })
                 .where(workspaceRoute)
                 .run(),

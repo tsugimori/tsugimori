@@ -15,7 +15,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { PluginRegistry } from './registry.ts';
 
 import { permissionsFilename } from './operators.ts';
-import { chatAgentSettingsPath } from './workspace-files.ts';
+import { chatSettingsPath } from './workspace-files.ts';
 
 type Agent = Config['agents'][number];
 
@@ -80,19 +80,18 @@ export async function findChatDefaults(workspace: string, agentId: string) {
       if (!(await secureDirectory(workdir))) continue;
       if (!(await secureDirectory(join(workdir, chatConfigDirectory))))
         continue;
-      const path = join(workdir, chatAgentSettingsPath);
+      const path = join(workdir, chatSettingsPath);
       if (!(await statIfPresent(path))?.isFile()) continue;
       const original = await readFile(path, 'utf8');
-      let contents: Record<string, unknown> | null;
+      let contents: { agent?: { id?: unknown } } | null;
       try {
         contents = JSON.parse(original);
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
         continue;
       }
-      if (contents?.agentId !== agentId) continue;
-      for (const key of ['agentId', 'model', 'thinking', 'serviceTier', 'fast'])
-        delete contents[key];
+      if (contents?.agent?.id !== agentId) continue;
+      delete contents.agent;
       result.push({
         chat: {
           adapterId: decodePathId(adapter.name),

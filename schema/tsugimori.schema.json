@@ -297,6 +297,39 @@
         }
       }
     },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Behavior of chat tasks.",
+      "properties": {
+        "classifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Defaults to true. false turns the classifier off: a new mention that arrives while a task runs in the same chat starts a parallel task."
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S",
+              "description": "Model of the default agent that classifies a new mention that arrives while a task runs in the same chat. Defaults to the agent's economy model, then its configured model."
+            }
+          }
+        },
+        "progress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keep": {
+              "enum": ["delete", "keep"],
+              "description": "delete removes the progress message when the task ends. keep appends each new progress line and leaves the message in the chat. A chat's .config/settings.json can override it."
+            }
+          }
+        }
+      }
+    },
     "defaultAgent": {
       "$ref": "#/definitions/agentId"
     },

@@ -2,7 +2,7 @@ import type { OutboundMessage, OutboundPart } from '@tsugimori/plugin-sdk';
 
 import { renderMarkdown } from '@tsugimori/plugin-sdk';
 
-const maxText = 5000;
+export const maxText = 5000;
 
 export type MessageChunk = OutboundPart & { continuesText?: boolean };
 

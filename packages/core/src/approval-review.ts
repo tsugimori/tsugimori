@@ -81,7 +81,8 @@ export function parseApprovalReview(text: string): ApprovalReview | undefined {
     return { verdict: value.verdict, reason: value.reason };
 }
 
-async function reviewText(
+/** Runs a one-shot request without tools and returns the model's text. */
+export async function oneShotText(
   agent: AgentConnector,
   request: AgentRequest,
   onCloseFailed: (error: unknown) => void,
@@ -101,7 +102,7 @@ async function reviewText(
       const { value } = event;
       if (value.type === 'error') throw value.error;
       if (value.type === 'tool.started' || value.type === 'approval.requested')
-        throw new Error('Unexpected tool activity during approval review');
+        throw new Error(`Unexpected tool activity during ${request.purpose}`);
       if (value.type === 'text.delta') deltas += value.text;
       if (value.type === 'text.final')
         final = final === undefined ? value.text : final + '\n' + value.text;
@@ -157,7 +158,7 @@ export async function reviewApproval(
       );
       if (!model) return escalate(messages.unavailable);
       signal.throwIfAborted();
-      const text = await reviewText(
+      const text = await oneShotText(
         reviewer,
         {
           context: approvalReviewPrompt(input, locale),

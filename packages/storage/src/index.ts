@@ -544,10 +544,14 @@ export interface ScheduleRun {
     | 'skipped';
 }
 
+/**
+ * A chat's settings, saved in `.config/settings.json` and mirrored here. The
+ * shape follows `tsugimori.json`: `agent` holds the chat's agent defaults and
+ * `tasks` overrides the workspace `tasks` settings.
+ */
 export interface WorkspaceSettings {
-  agentId?: string;
-  model?: string;
-  thinking?: string;
+  agent?: { fast?: boolean; id?: string; model?: string; thinking?: string };
+  tasks?: { progress?: { keep?: 'delete' | 'keep' } };
 }
 
 export interface RemovalTarget {

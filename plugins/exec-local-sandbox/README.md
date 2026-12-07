@@ -62,6 +62,7 @@ Commands run with a minimal environment and an isolated network. Persistent writ
 
 `background: true` starts the command as a background job after the usual approval and returns its `jobId` at once, so the agent can end its turn. When the job finishes, the gateway wakes the agent in the same chat and thread as the user who started it, with the status, exit code, duration, and the last 16 KiB of output marked as data. The wake-up waits behind running tasks in the chat.
 
+- On platforms that show progress messages, a running job has its own progress message with its label and elapsed time, updated at most once a minute and never showing output. [`tasks.progress.keep`](../../docs/configuration.md#tasks) decides whether it stays after the job ends.
 - Background runs default to a one-hour timeout and allow up to six hours.
 - Each chat can run 4 jobs at once, and the gateway 16.
 - Ending a task or `/stop` leaves background jobs running. Cancel them with `/jobs cancel <id>`, `job.cancel`, or `exec.stop`.
@@ -72,7 +73,7 @@ Commands run with a minimal environment and an isolated network. Persistent writ
 
 ### Shared files and chat configuration
 
-The backend creates `.config/` in the chat workdir and mounts it read-only at `/workspace/.config`. It holds the chat's `agents.json` and `permissions.json` when configured. Files replaced by an editor on the host remain read-only in running sandboxes. The writable mount covers only the chat workdir.
+The backend creates `.config/` in the chat workdir and mounts it read-only at `/workspace/.config`. It holds the chat's `settings.json` and `permissions.json` when configured. Files replaced by an editor on the host remain read-only in running sandboxes. The writable mount covers only the chat workdir.
 
 Place shared reference files in `references/` next to the workspace's `AGENTS.md` and list them there. Every chat can read them at `/references` with `exec.run`. The mount is read-only and subject to `denyRead`.
 

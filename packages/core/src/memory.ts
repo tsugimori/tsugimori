@@ -2,6 +2,7 @@ import type {
   ChatRef,
   ContextBlock,
   PrincipalRef,
+  ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
@@ -25,6 +26,7 @@ import {
 import { join } from 'node:path';
 
 import type { Logger } from './hooks.ts';
+import type { ParallelWrites } from './parallel-writes.ts';
 
 import { describeError } from './errors.ts';
 import { recordWorkspace } from './workspace-files.ts';
@@ -196,6 +198,8 @@ interface Dependencies {
   invalidate(chat: ChatRef): void;
   isOwner(principal: PrincipalRef): boolean;
   log: Logger;
+  /** Detects chat memory that another running task changed before a write. */
+  parallelWrites?: Pick<ParallelWrites, 'check' | 'saw'>;
   /** Removes configured secrets from logged errors. */
   redact(text: string): string;
   store: Store;
@@ -372,8 +376,7 @@ export class Memory {
             ? ' Supply sourceSeq for the message stating the fact. A person entry must be sourced from the person themselves.'
             : ' Only the owner may specify another chat.'),
         schema: schema(writeFields, [...required, 'text']),
-        run: (args, task) =>
-          this.#mutate(turn, 'save', args as Mutation, task.signal),
+        run: (args, task) => this.#mutate(turn, 'save', args as Mutation, task),
       },
       {
         name: 'memory.edit',
@@ -385,8 +388,7 @@ export class Memory {
           'match',
           'text',
         ]),
-        run: (args, task) =>
-          this.#mutate(turn, 'edit', args as Mutation, task.signal),
+        run: (args, task) => this.#mutate(turn, 'edit', args as Mutation, task),
       },
       {
         name: 'memory.delete',
@@ -396,7 +398,7 @@ export class Memory {
           required,
         ),
         run: (args, task) =>
-          this.#mutate(turn, 'delete', args as Mutation, task.signal),
+          this.#mutate(turn, 'delete', args as Mutation, task),
       },
       {
         name: 'memory.view',
@@ -410,11 +412,7 @@ export class Memory {
           list: { type: 'boolean' },
         }),
         run: (args, task) =>
-          this.#view(
-            turn,
-            args as TargetArgs & { list?: boolean },
-            task.signal,
-          ),
+          this.#view(turn, args as TargetArgs & { list?: boolean }, task),
       },
     ];
   }
@@ -455,7 +453,7 @@ export class Memory {
   async #view(
     turn: Turn | Background | undefined,
     args: TargetArgs & { list?: boolean },
-    signal: AbortSignal,
+    { signal, taskId }: Pick<ToolContext, 'signal' | 'taskId'>,
   ) {
     if (args.scope === 'global') {
       signal.throwIfAborted();
@@ -507,6 +505,16 @@ export class Memory {
     validate();
     const workdir = await this.#chatDirectory(record);
     if (!args.list) {
+      // A later edit compares against the version read here.
+      if (workdir)
+        await this.#deps.parallelWrites?.saw(
+          taskId,
+          join(
+            workdir,
+            chatMemoryDirectory,
+            userId === undefined ? 'chat.md' : personFile(userId),
+          ),
+        );
       const entries = workdir
         ? await this.#entries(
             workdir,
@@ -533,7 +541,7 @@ export class Memory {
     turn: Turn | Background | undefined,
     operation: 'save' | 'edit' | 'delete',
     args: Mutation,
-    signal: AbortSignal,
+    { signal, taskId }: Pick<ToolContext, 'signal' | 'taskId'>,
   ) {
     const { record, crossChat } = this.#target(turn, args);
     const background = turn && 'sources' in turn ? turn : undefined;
@@ -624,6 +632,14 @@ export class Memory {
           ? 'chat.md'
           : personFile(userId);
       const relative = join(chatMemoryDirectory, filename);
+      const path = join(workdir, relative);
+      // A plain save appends under the lock and loses no change of another
+      // task, so only other tasks keep the version before it.
+      await this.#deps.parallelWrites?.check(
+        taskId,
+        path,
+        operation !== 'save' || Boolean(args.drop?.length),
+      );
       const file = await this.#entries(
         workdir,
         filename,
@@ -680,7 +696,6 @@ export class Memory {
         ? file !== undefined
         : entries.length !== previous.length ||
           entries.some((entry, index) => entry !== previous[index]);
-      const path = join(workdir, relative);
       if (data && changed) await this.#notesDirectory(workdir, filename, true);
       validate();
       if (data && changed)
@@ -689,6 +704,7 @@ export class Memory {
         await unlink(path).catch((error: unknown) => {
           if (!missing(error)) throw error;
         });
+      if (changed) await this.#deps.parallelWrites?.saw(taskId, path);
       if (
         operation === 'delete' ||
         (changed && (operation === 'edit' || removed.size))

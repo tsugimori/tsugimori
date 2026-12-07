@@ -18,7 +18,7 @@ Agents use this when the latest message needs no reply, when a send tool already
 
 On platforms that support it, text the agent writes before tool calls appears as a temporary status, not as a chat message. Status display needs a platform with free push messages that can edit and delete messages, such as Telegram.
 
-On those platforms the agent also has `send.progress`, which shows or updates one short status line of up to 160 characters during long work. After the agent calls `send.progress`, only its own updates are shown. The status is reused across retries and removed when the task ends.
+On those platforms the agent also has `send.progress`, which shows or updates one short status line of up to 160 characters during long work. After the agent calls `send.progress`, only its own updates are shown. The status is reused across retries and removed when the task ends. With [`tasks.progress.keep`](configuration.md#tasks) set to `"keep"`, each new status is appended as a line and the message stays in the chat.
 
 ### Send extra messages
 

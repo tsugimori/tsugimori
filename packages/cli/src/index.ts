@@ -15,6 +15,7 @@ import {
   updateSettings,
 } from '@tsugimori/config';
 import {
+  chatSettingsFileMigration,
   connectToLauncher,
   describeError,
   EnvironmentChecks,
@@ -537,9 +538,10 @@ async function initialize(
     workspace,
     await loadSettings(workspace, registry),
   );
-  // A new workspace starts in the current layout.
-  if (!store.dataMigrationApplied(workspaceLayoutMigration))
-    store.recordDataMigration(workspaceLayoutMigration, Date.now());
+  // A new workspace starts in the current layout and chat settings files.
+  for (const name of [workspaceLayoutMigration, chatSettingsFileMigration])
+    if (!store.dataMigrationApplied(name))
+      store.recordDataMigration(name, Date.now());
   store.close();
 }
 

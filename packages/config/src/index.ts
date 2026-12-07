@@ -57,6 +57,15 @@ export interface ApprovalReviewConfig {
   timeoutMs?: number;
 }
 
+/** `keep` leaves a task's progress lines in the chat; `delete` removes the message when the task ends. */
+export type ProgressKeep = 'delete' | 'keep';
+
+export interface TasksConfig {
+  /** `enabled: false` turns classification off, so every such mention starts a parallel task. */
+  classifier?: { enabled?: boolean; model?: string };
+  progress?: { keep?: ProgressKeep };
+}
+
 export interface Config {
   $schema?: string;
   agents: AgentInstanceConfig[];
@@ -103,6 +112,7 @@ export interface Config {
   };
   stickers?: { model?: string };
   storage: { kind: 'sqlite'; path: string };
+  tasks?: TasksConfig;
   timezone: string;
   update?: { checkMinutes: number };
   web?: {

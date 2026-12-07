@@ -138,6 +138,7 @@ import {
   redactPairingCodes,
   resolveReplyTarget,
 } from './inbound-message.ts';
+import { JobProgress } from './job-progress.ts';
 import { jobDuration, Jobs, shortJobId } from './jobs.ts';
 import { Memory } from './memory.ts';
 import { operatorCommand } from './operator-command.ts';
@@ -149,6 +150,7 @@ import {
   ownerDirectMessage,
 } from './outbound.ts';
 import { pairingContact } from './pairing.ts';
+import { ParallelWrites } from './parallel-writes.ts';
 import { Previews } from './previews.ts';
 import { buildPromptReport, platformPromptSizes } from './prompt-report.ts';
 import { pushApprovalAction, PushApprovals } from './push-approvals.ts';
@@ -261,6 +263,13 @@ function commandChoices(values: Iterable<string>): PromptChoice[] {
   return [...new Set(values)].map((value) => ({ value, label: value }));
 }
 
+/** Thread conversations are stored per thread; the platform addresses the parent chat. */
+function platformChatId(chat: ChatRef, threadId: string | undefined) {
+  return threadId !== undefined && chat.chatId.endsWith(`_${threadId}`)
+    ? chat.chatId.slice(0, -(threadId.length + 1))
+    : chat.chatId;
+}
+
 function webhookStatusLine(status: WebhookStatus, locale: Config['locale']) {
   const m = systemMessages(locale).ingress;
   const age = status.checkedAt
@@ -337,6 +346,7 @@ export class Gateway {
   readonly #jobs: Jobs;
   readonly #tickets: Tickets;
   readonly #memory: Memory;
+  readonly #parallelWrites: ParallelWrites;
   readonly #backgroundMemory: BackgroundMemory;
   readonly #chatSetup: ChatSetup;
   readonly #chatRemoval: ChatRemoval;
@@ -396,8 +406,15 @@ export class Gateway {
     this.#updateStartupHold = Boolean(updates?.connection.connected);
     this.#routes = new RouteTunnels(log);
     this.#now = now;
+    const parallelWrites = (this.#parallelWrites = new ParallelWrites({
+      log,
+      now,
+      redact: (text) => this.#runtime.redactSecrets(text),
+      trace: { record: (...args) => this.#trace.record(...args) },
+    }));
     this.#memory = new Memory({
       log,
+      parallelWrites,
       redact: (text) => this.#runtime.redactSecrets(text),
       store,
       workspace,
@@ -719,8 +736,35 @@ export class Gateway {
         locale: this.#runtime.config.locale,
       }),
     });
+    const jobProgress = new JobProgress({
+      adapterSignal: (adapter) => this.#runtime.adapterSignal(adapter),
+      keep: (job) =>
+        this.#tasks.progressKeep({
+          adapterId: job.adapterId,
+          chatId: job.chatId,
+        }) === 'keep',
+      locale: () => this.#runtime.config.locale,
+      log,
+      outbound: this.#outbound,
+      redact: (text) => toolDetails.redactor()(text),
+      target: (job) => {
+        const target = this.#jobAddress(job);
+        // Like the task's own progress message, reply to its source message.
+        const replyTo =
+          target && job.taskId
+            ? this.#tasks.sourceReplyTo(job.taskId, target.address)
+            : undefined;
+        return (
+          target && {
+            ...target,
+            address: { ...target.address, ...(replyTo && { replyTo }) },
+          }
+        );
+      },
+    });
     this.#execution = new Executions({
       backend,
+      showJobProgress: (job) => jobProgress.start(job),
       packages: sandboxPackages,
       locale: () => this.#runtime.config.locale,
       log,
@@ -730,6 +774,17 @@ export class Gateway {
       scope,
       store,
       invalidateSession: (chat) => this.#tasks.invalidateSession(chat),
+      sessionSettings: (chat) => {
+        const route = this.#tasks.route(chat);
+        // Settings the agent applies per turn do not need a fresh session.
+        const perTurn = route.selected?.agent.settings?.perTurn ?? [];
+        return JSON.stringify([
+          route.agentId,
+          ...(['model', 'thinking', 'serviceTier'] as const).map((field) =>
+            perTurn.includes(field) ? null : (route[field].value ?? null),
+          ),
+        ]);
+      },
       recordWorkspace: () => !this.#runtime.disabled('workspace.record'),
       workdir: (chat) => context.workdir(chat),
       workspace,
@@ -846,8 +901,8 @@ export class Gateway {
       mentionSyntax: (id) => this.#runtime.mentionSyntax(id),
       model: (chat) => {
         const current = store.getChat(chat);
-        const settings = store.getWorkspaceSettings(chat);
-        const agentId = current?.agentId ?? settings?.agentId;
+        const settings = store.getWorkspaceSettings(chat)?.agent;
+        const agentId = current?.agentId ?? settings?.id;
         const selected =
           (agentId && this.#runtime.getAgent(agentId)) ||
           this.#runtime.defaultAgent();
@@ -890,6 +945,7 @@ export class Gateway {
       hooks: this.#hooks,
       context,
       memory: this.#memory,
+      parallelWrites,
       backend,
       canCompact: (chat, userId) =>
         this.#operators.has(chat, userId, '/compact'),
@@ -1163,6 +1219,7 @@ export class Gateway {
         rulesWriteTool(
           workspace,
           () => !this.#runtime.disabled('workspace.record'),
+          this.#parallelWrites,
         ),
         workspaceEditTool(
           workspace,
@@ -3128,6 +3185,7 @@ export class Gateway {
     {
       at,
       incognitoThreadId,
+      owner,
       reason,
       recordDecision,
       triggered,
@@ -3174,6 +3232,15 @@ export class Gateway {
             incognitoThreadId,
             receivedAt: at,
             triggerMode,
+            // A new mention, not a reply, may belong to a task already running.
+            ...((reason === 'mention' || reason === 'dm-owner') &&
+              !message.replyTo &&
+              incognitoThreadId === undefined && {
+                classify: {
+                  canStopAny:
+                    owner || this.#operators.has(chat, message.userId, '/stop'),
+                },
+              }),
           },
           (taskId) => recordDecision(reason, triggered, stored.seq, taskId),
         ),
@@ -3288,6 +3355,21 @@ export class Gateway {
       : this.#tickets.workAdapter.forTicket(ticketId);
   }
 
+  /** The adapter and platform address of a job's chat. */
+  #jobAddress(job: JobRecord) {
+    const chat = this.#deps.store.resolveChat({
+      adapterId: job.adapterId,
+      chatId: job.chatId,
+    });
+    const adapter = this.#chatAdapter(chat);
+    if (!adapter) return;
+    const threadId = job.threadId ?? undefined;
+    return {
+      adapter,
+      address: { chatId: platformChatId(chat, threadId), threadId },
+    };
+  }
+
   async #wakeJob(job: JobRecord, text: string): Promise<JobWake> {
     const { store } = this.#deps;
     const { adapterId, userId: actor } = job;
@@ -3310,14 +3392,10 @@ export class Gateway {
     if (this.#removingAgentRoute(chat)) return { skipped: 'agent-removing' };
     if (!authorized()) return { skipped: 'not-allowlisted' };
     const threadId = job.threadId ?? undefined;
-    // Thread conversations are stored per thread; the platform addresses the parent chat.
-    const platformChatId =
-      threadId !== undefined && chat.chatId.endsWith(`_${threadId}`)
-        ? chat.chatId.slice(0, -(threadId.length + 1))
-        : chat.chatId;
+    const parentChatId = platformChatId(chat, threadId);
     const message: InboundMessage = {
       type: 'message',
-      chatId: platformChatId,
+      chatId: parentChatId,
       ...(threadId !== undefined && { threadId }),
       chatKind: origin.kind,
       userId: actor,
@@ -3362,7 +3440,7 @@ export class Gateway {
           scheduled: {
             authorized,
             memory: false,
-            target: { chatId: platformChatId, threadId },
+            target: { chatId: parentChatId, threadId },
             delayNote: '',
             allowTextMentions: false,
           },
@@ -4380,7 +4458,11 @@ export class Gateway {
       const route = this.#tasks.route(chat, current);
       const update: ChatRoute = { model };
       // An explicit provider default takes precedence over a workspace model.
-      if (target && model === null && store.getWorkspaceSettings(chat)?.model)
+      if (
+        target &&
+        model === null &&
+        store.getWorkspaceSettings(chat)?.agent?.model
+      )
         update.model = target.config.model ?? 'default';
       if (
         provider === null ||
@@ -5967,6 +6049,7 @@ export class Gateway {
 }
 
 export { GuidedSetup, SetupCancelled } from './setup.ts';
+export { chatSettingsFileMigration } from './chat-settings-migration.ts';
 export {
   execKindListMigration,
   migrateExecKindList,

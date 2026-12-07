@@ -13,6 +13,13 @@ export type SessionCommand =
   | { mode: 'review'; prompt: string; taskId: string };
 
 export interface TaskInput {
+  /**
+   * Set on a new mention that does not reply to anything. When a task is
+   * running in the chat, the classifier decides whether it supplements that
+   * task, runs in parallel, or changes its question. `canStopAny` lets the
+   * sender replace a task that someone else started.
+   */
+  classify?: { canStopAny: boolean };
   commandAuthorized?(): boolean;
   compact?: boolean;
   /**
@@ -51,6 +58,7 @@ export class Supplements {
   readonly #contextSeqs = new Set<number>();
   readonly #collected: TaskInput[] = [];
   readonly #replies: TaskInput[] = [];
+  readonly #revisions = new Set<number>();
   readonly #queue: TaskInput[] = [];
   readonly contextDeadline?: number;
   readonly delivered = new Set<number>();
@@ -140,6 +148,21 @@ export class Supplements {
     this.#contextSeqs.add(input.seq);
     this.#wakeContext();
     return true;
+  }
+
+  /**
+   * Keeps a message that changed the task's request for the task's rerun,
+   * which reads it with the original question. It bypasses the context
+   * window and budget because the rerun must answer it.
+   */
+  pushRevision(input: TaskInput) {
+    this.#revisions.add(input.seq);
+    this.#contextSeqs.add(input.seq);
+    this.#collected.push(input);
+  }
+
+  isRevision(seq: number) {
+    return this.#revisions.has(seq);
   }
 
   pushSourceEdit(input: TaskInput) {
