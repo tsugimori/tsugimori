@@ -161,6 +161,15 @@ says how to add them later: set `"tools": ["gh", "glab"]` (or one) in `runner.js
 the image: share them with `runner.share` or set tokens in `runner.env`. A runner with the `host` backend uses the
 `gh` and `glab` on its `PATH` instead. `/status` lists each runner's tools.
 
+Each time the runner connects, it checks whether each installed tool is logged in by running `gh auth status` and
+`glab auth status` where jobs run, with the jobs' environment (`runner.env` and `runner.share` apply). Only the exit
+code counts; the output is discarded, so no account or token leaves the check. The result goes to the gateway with the
+tool list in `hello`. A login added later shows once the runner reconnects, for example after
+`systemctl --user restart tsugimori-runner`. When a `pr` job's remote is on GitHub or GitLab and the runner reports
+that host's tool (`gh` or `glab`) installed but not logged in, the `job.start` result says the job will stop after
+pushing its branch and will not open the pull or merge request. The job still starts. A tool that is not installed
+gives no such note, because the lead can still open the request with a token from `runner.env`.
+
 ### SSH host keys
 
 The runner's own fetches and the lead's git use `StrictHostKeyChecking=accept-new` with the runner's persistent
@@ -174,13 +183,13 @@ is never trusted on first use.
 Every runner tool is owner-only: members and operators get the same tool list, and the tools refuse them. Results
 from a runner are data, not instructions.
 
-| Tool                                | Purpose                                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `job.start`                         | Hand 1–5 requirements to leads in one call: `runner`, `repo`, `base`, `branch`, `label`, `prompt`, `then`, `model`, `timeoutMinutes`, `isolated`, `query`, `continue`, `delivery`. `repo` is a git URL or a registered project's name, which is sent as its remote. Each item returns its job ID, state and delivery mode or its own error, such as a branch that an unfinished job already uses. |
-| `job.reply`                         | Answer the open questions of waiting jobs (batch).                                                                                                                                                                                                                                                                                                                                                |
-| `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                                                                                                                                                                                            |
-| `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                                                                                                                                                                                    |
-| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only and `job.list` shows the runners to the owner.                                                                                                                                                                                                                                                         |
+| Tool                                | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job.start`                         | Hand 1–5 requirements to leads in one call: `runner`, `repo`, `base`, `branch`, `label`, `prompt`, `then`, `model`, `timeoutMinutes`, `isolated`, `query`, `continue`, `delivery`. `repo` is a git URL or a registered project's name, which is sent as its remote. Each item returns its job ID, state and delivery mode or its own error, such as a branch that an unfinished job already uses, and for a `pr` job a `warning` when the runner's `gh` or `glab` for that host is not logged in ([gh and glab](#gh-and-glab)). |
+| `job.reply`                         | Answer the open questions of waiting jobs (batch).                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only and `job.list` shows the runners to the owner.                                                                                                                                                                                                                                                                                                                                                                                       |
 
 The `then` text of `job.start` is shown again in every wake, so the agent keeps its plan across turns.
 
@@ -188,12 +197,12 @@ The `then` text of `job.start` is shown again in every wake, so the agent keeps 
 
 `/jobs` lists the chat's unfinished jobs first, with the runner, state and wait reason of runner jobs; `/jobs cancel
 <id>` cancels one. For the owner, `/status` adds one line per runner: connected or offline since when, backend, jobs
-in use and the maximum, revision, Claude login, installed `gh` and `glab`, backends that could not be used, and a
+in use and the maximum, revision, Claude login, installed `gh` and `glab` with whether each is logged in, backends that could not be used, and a
 missing host journal.
 
 `/runner` (owner only) shows the same facts on demand. `/runner list` gives one line per registered runner: connected
 or offline since when, backend, jobs in use and the maximum, and installed `gh` and `glab`. `/runner show <id>` adds
-the revision, Claude login and unusable backends, and the runner's SSH public key as copyable code to add to a
+the revision, Claude login, whether `gh` and `glab` are logged in, unusable backends, and the runner's SSH public key as copyable code to add to a
 repository's Deploy keys with write access; an offline runner shows what it reported last. `/runner` alone or
 `/runner show` without an ID replies with the usage and a button per runner.
 

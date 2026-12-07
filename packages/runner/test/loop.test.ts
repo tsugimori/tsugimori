@@ -87,7 +87,8 @@ async function loopFixture(url: string, extra: Partial<LoopDeps> = {}) {
     redactor,
     sha: 'abc123',
     sshPublicKey: 'ssh-ed25519 AAAA test',
-    tools: [],
+    tools: ['gh', 'glab'],
+    loggedInTools: async () => ['gh'],
     version: '0.0.0',
     ...extra,
   });
@@ -109,6 +110,8 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
     assert.deepEqual(hello.capabilities.agents, [
       { kind: 'claude', login: 'ok', version: '9.9.9' },
     ]);
+    assert.deepEqual(hello.capabilities.tools, ['gh', 'glab']);
+    assert.deepEqual(hello.capabilities.loggedInTools, ['gh']);
     assert.deepEqual(hello.jobs, []);
     gw.send({
       type: 'welcome',

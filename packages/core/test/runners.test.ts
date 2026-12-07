@@ -20,6 +20,7 @@ import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
 import { runnerTools } from '../src/runner-tools.ts';
 import { hashRunnerSecret, RunnerHub } from '../src/runners.ts';
+import { systemMessages } from '../src/system-messages.ts';
 import { WebhookListener } from '../src/webhook-listener.ts';
 
 const chat = { adapterId: 'fake-main', chatId: 'room' };
@@ -44,6 +45,7 @@ export const capabilities: RunnerCapabilities = {
   sshPublicKey: 'ssh-ed25519 AAAA tsugimori-runner-box',
   proxy: { https: false },
   tools: ['gh'],
+  loggedInTools: ['gh'],
 };
 
 export async function hubFixture(
@@ -729,13 +731,16 @@ test('active time pauses while waiting and the timeout counts only active time',
   assert.equal(f.hub.activeMs(f.store.getJob(job.id)!), paused);
 });
 
-function toolsFixture(f: Awaited<ReturnType<typeof hubFixture>>) {
+function toolsFixture(
+  f: Awaited<ReturnType<typeof hubFixture>>,
+  locale: 'en' | 'zh-TW' = 'en',
+) {
   const escalated: { proposal: string; ticketQuestion?: number }[] = [];
   const tools = runnerTools({
     hub: f.hub,
     isOwner: ({ userId }) => userId === 'owner',
     jobs: f.jobs,
-    locale: () => 'en',
+    locale: () => locale,
     redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
     relay: {
       escalate: async (_job, proposal, _target, ticketQuestion) => {
@@ -967,6 +972,98 @@ test('job.start resolves the delivery mode: override, continued job, project def
     description,
     /set it only when the owner named a mode for this requirement/u,
   );
+});
+
+test('job.start warns that a pr job stops at the push when the forge CLI is not logged in', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  const token = await f.register();
+  await f.connect(token, {
+    capabilities: {
+      ...capabilities,
+      tools: ['gh', 'glab'],
+      loggedInTools: ['glab'],
+    },
+  });
+  f.store.addProject({
+    name: 'app',
+    remoteUrl: 'git@github.com:o/app.git',
+    defaultBranch: 'main',
+    delivery: 'pr',
+    lastHead: null,
+    createdAt: 0,
+  });
+  f.store.addProject({
+    name: 'site',
+    remoteUrl: 'git@github.com:o/site.git',
+    defaultBranch: 'main',
+    delivery: 'branch',
+    lastHead: null,
+    createdAt: 0,
+  });
+  const start = async (...items: Record<string, unknown>[]) =>
+    (
+      (await call('job.start', {
+        jobs: items.map((item) => ({ label: 'x', prompt: 'y', ...item })),
+      })) as { jobs: (Started & { warning?: string })[] }
+    ).jobs;
+  const warning = systemMessages('en').jobs.prNotLoggedIn('gh', 'box');
+  assert.match(
+    warning,
+    /gh\W+is not logged in on runner\W+box\W+so this job will stop after pushing its branch and will not open a pull request\./u,
+  );
+  const [explicit, byDefault, fromProject, branch, query, gitlab, other] =
+    await start(
+      { repo: 'git@github.com:o/r.git', delivery: 'pr' },
+      { repo: 'https://github.com/o/r2' },
+      { repo: 'app' },
+      { repo: 'site' },
+      { repo: 'git@github.com:o/r.git', query: true },
+      { repo: 'git@gitlab.com:o/r.git' },
+      { repo: 'git@example.com:o/r.git' },
+    );
+  for (const started of [explicit, byDefault, fromProject]) {
+    assert.equal(started!.error, undefined);
+    assert.equal(started!.status, 'queued');
+    assert.equal(started!.warning, warning);
+  }
+  // Another mode, a query, a logged-in CLI or an unknown forge: no warning.
+  for (const started of [branch, query, gitlab, other]) {
+    assert.equal(started!.error, undefined);
+    assert.equal(started!.warning, undefined);
+  }
+  // glab missing its login warns about the merge request, in zh-TW too.
+  await f.connect(token, {
+    capabilities: {
+      ...capabilities,
+      tools: ['gh', 'glab'],
+      loggedInTools: ['gh'],
+    },
+  });
+  const zh = toolsFixture(f, 'zh-TW');
+  const [merge] = (
+    (await zh.call('job.start', {
+      jobs: [{ label: 'x', prompt: 'y', repo: 'git@gitlab.com:o/z.git' }],
+    })) as { jobs: (Started & { warning?: string })[] }
+  ).jobs;
+  assert.equal(
+    merge!.warning,
+    systemMessages('zh-TW').jobs.prNotLoggedIn('glab', 'box'),
+  );
+  assert.match(
+    merge!.warning ?? '',
+    /執行器\W+box\W+上的\W+glab\W+未登入，這個工作會停在推送分支，不會開 merge request。/u,
+  );
+  // A logged-in CLI: no warning.
+  const [github] = await start({ repo: 'git@github.com:o/y.git' });
+  assert.equal(github!.warning, undefined);
+  // A CLI that is not installed: no warning, since the lead may still open
+  // the pull request with a token.
+  await f.connect(token, {
+    capabilities: { ...capabilities, tools: ['glab'], loggedInTools: [] },
+  });
+  const [noCli] = await start({ repo: 'git@github.com:o/w.git' });
+  assert.equal(noCli!.warning, undefined);
 });
 
 test('the delivery mode falls back from the request to the project to pr', () => {

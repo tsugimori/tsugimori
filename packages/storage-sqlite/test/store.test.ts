@@ -600,7 +600,11 @@ test('converts recorded platform guidance names into hash references once', asyn
         .prepare('SELECT name FROM data_migrations ORDER BY name')
         .all()
         .map((row) => ({ ...row })),
-      [{ name: 'nested-chat-settings' }, { name: 'platform-guidance-refs' }],
+      [
+        { name: 'nested-chat-settings' },
+        { name: 'platform-guidance-refs' },
+        { name: 'runner-logged-in-tools' },
+      ],
     );
     // Each distinct guidance text is stored once, however many records use it.
     assert.deepEqual(
@@ -1058,6 +1062,38 @@ test('chat settings move their agent defaults under agent once', async (t) => {
     } finally {
       store.close();
     }
+  }
+});
+
+test('stored runner capabilities get an empty loggedInTools once', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-runners-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'store.db');
+  new SqliteStore(path).close();
+  const legacy = new DatabaseSync(path);
+  try {
+    const insert = legacy.prepare(
+      'INSERT INTO runners (id, created_by_adapter_id, created_by_user_id, created_at, capabilities) VALUES (?, ?, ?, ?, ?)',
+    );
+    insert.run('old', 'a', 'u', 1, JSON.stringify({ tools: ['gh'] }));
+    insert.run('never', 'a', 'u', 1, null);
+    legacy
+      .prepare(
+        "DELETE FROM data_migrations WHERE name = 'runner-logged-in-tools'",
+      )
+      .run();
+  } finally {
+    legacy.close();
+  }
+  const store = new SqliteStore(path);
+  try {
+    assert.deepEqual(store.getRunner('old')?.capabilities, {
+      tools: ['gh'],
+      loggedInTools: [],
+    });
+    assert.equal(store.getRunner('never')?.capabilities, null);
+  } finally {
+    store.close();
   }
 });
 

@@ -575,6 +575,26 @@ export async function installedTools(
   return runnerTools.filter((_tool, index) => found[index]);
 }
 
+/**
+ * The tools in `tools` that are logged in, by the exit code of
+ * `<tool> auth status` run where jobs run with the jobs' environment. Its
+ * output is discarded, so no account or token detail leaves the check.
+ */
+export async function loggedInTools(
+  tools: readonly RunnerTool[],
+  check: (script: string) => Promise<{ code: null | number }>,
+): Promise<RunnerTool[]> {
+  const ok = await Promise.all(
+    tools.map((tool) =>
+      check(`${tool} auth status >/dev/null 2>&1`).then(
+        (result) => result.code === 0,
+        () => false,
+      ),
+    ),
+  );
+  return tools.filter((_tool, index) => ok[index]);
+}
+
 async function runLoop(
   paths: RunnerPaths,
   sha: string,
@@ -680,23 +700,30 @@ async function runLoop(
     production ? 'connect-proxy.js' : 'connect-proxy.ts',
   );
   const proxied = Boolean(proxy.https ?? proxy.http);
+  const jobEnv = async () => {
+    const secrets = claudeSecretEnv(await readClaudeSecrets(paths));
+    redactor.add(...Object.values(secrets));
+    return {
+      ...env,
+      ...secrets,
+      GIT_AUTHOR_NAME: config.git.name,
+      GIT_AUTHOR_EMAIL: config.git.email,
+      GIT_COMMITTER_NAME: config.git.name,
+      GIT_COMMITTER_EMAIL: config.git.email,
+    };
+  };
   const loop: RunnerLoop = new RunnerLoop({
     backend,
     backendErrors: chosen.failures,
     agentStatus,
     onUpdate: (update) => updater.update(update),
     onWelcome: () => updater.welcomed(),
-    jobEnv: async () => {
-      const secrets = claudeSecretEnv(await readClaudeSecrets(paths));
-      redactor.add(...Object.values(secrets));
-      return {
-        ...env,
-        ...secrets,
-        GIT_AUTHOR_NAME: config.git.name,
-        GIT_AUTHOR_EMAIL: config.git.email,
-        GIT_COMMITTER_NAME: config.git.name,
-        GIT_COMMITTER_EMAIL: config.git.email,
-      };
+    jobEnv,
+    loggedInTools: async () => {
+      const values = await jobEnv();
+      return loggedInTools(tools, (script) =>
+        backend.exec(script, { env: values, timeoutMs: 30_000 }),
+      );
     },
     // The lead fetches and pushes itself with the work key; in a container
     // the key and the proxy helper are mounted at these paths.

@@ -26,7 +26,11 @@ import type { RunnerHub } from './runners.ts';
 
 import { jobQuestion, runnerJobProvider, shortJobId } from './jobs.ts';
 import { projectForRemote, resolveDelivery, sameRemote } from './projects.ts';
-import { runnerDiffChunkBytes } from './runner-protocol.ts';
+import {
+  forgeOf,
+  forgeTools,
+  runnerDiffChunkBytes,
+} from './runner-protocol.ts';
 import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
 import { ticketOfWorkChat } from './work-adapter.ts';
@@ -166,6 +170,24 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
   });
   const jobId = string(64);
 
+  /**
+   * Says that a `pr` job will stop after pushing its branch when the runner
+   * reports the CLI for the repository's forge (`gh`, `glab`) installed but
+   * not logged in.
+   */
+  const prLoginWarning = (runnerId: string, repo: null | string) => {
+    const forge = forgeOf(repo);
+    const capabilities = deps.hub.capabilities(runnerId);
+    if (!forge || !capabilities) return;
+    const tool = forgeTools[forge];
+    if (
+      !capabilities.tools.includes(tool) ||
+      capabilities.loggedInTools.includes(tool)
+    )
+      return;
+    return m().prNotLoggedIn(tool, runnerId);
+  };
+
   const startOne = (task: ToolContext, item: StartItem) => {
     const { store } = deps;
     const chat = store.resolveChat(task.chat);
@@ -284,12 +306,15 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
         },
       },
     );
+    const warning =
+      delivery === 'pr' ? prLoginWarning(runnerId, repo) : undefined;
     return {
       jobId: job.id,
       status: job.status,
       ...(branch !== null && { branch }),
       ...(delivery !== null && { delivery }),
       ...(job.stateReason && { reason: job.stateReason }),
+      ...(warning && { warning }),
     };
   };
 

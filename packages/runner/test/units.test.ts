@@ -1,4 +1,5 @@
 import {
+  forgeOf,
   formatRunnerTools,
   parseRunnerTools,
 } from '@tsugimori/core/runner-protocol';
@@ -45,6 +46,7 @@ import { containerfile, toolReleases } from '../src/image.ts';
 import {
   chooseTools,
   installedTools,
+  loggedInTools,
   pairUrl,
   runnerMain,
 } from '../src/index.ts';
@@ -59,7 +61,7 @@ import {
   proxyFor,
 } from '../src/proxy.ts';
 import { errorDetail, Redactor } from '../src/redact.ts';
-import { forgeOf, leadRules } from '../src/rules.ts';
+import { leadRules } from '../src/rules.ts';
 import { runnerFixture } from './helpers.ts';
 
 const fix = { podman: 'fix podman', docker: 'fix docker', host: 'fix host' };
@@ -565,6 +567,29 @@ test('gh and glab: the choice is parsed, asked on a terminal and stored', async 
     await installedTools('host', ['glab'], async (tool) => tool === 'gh'),
     ['gh'],
   );
+});
+
+test('a tool counts as logged in by the exit code of its auth status, output discarded', async () => {
+  const scripts: string[] = [];
+  assert.deepEqual(
+    await loggedInTools(['gh', 'glab'], async (script) => {
+      scripts.push(script);
+      if (script.startsWith('glab')) throw new Error('exec failed');
+      return { code: 0 };
+    }),
+    ['gh'],
+  );
+  assert.deepEqual(scripts, [
+    'gh auth status >/dev/null 2>&1',
+    'glab auth status >/dev/null 2>&1',
+  ]);
+  assert.deepEqual(
+    await loggedInTools(['gh', 'glab'], async (script) => ({
+      code: script.startsWith('gh') ? 1 : 0,
+    })),
+    ['glab'],
+  );
+  assert.deepEqual(await loggedInTools([], async () => ({ code: 0 })), []);
 });
 
 test('the image installs the chosen tools at pinned, checksum-verified versions', () => {

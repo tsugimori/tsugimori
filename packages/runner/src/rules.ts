@@ -1,16 +1,6 @@
 import type { RunnerDeliveryMode } from '@tsugimori/core/runner-protocol';
 
-/** The host kind of a git remote, for opening a pull or merge request. */
-export function forgeOf(repo: null | string): 'github' | 'gitlab' | undefined {
-  if (!repo) return;
-  const host = (
-    /^[\w.-]+@([\w.-]+):/u.exec(repo)?.[1] ??
-    /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)/iu.exec(repo)?.[1] ??
-    ''
-  ).toLowerCase();
-  if (host.includes('github')) return 'github';
-  if (host.includes('gitlab')) return 'gitlab';
-}
+import { forgeOf } from '@tsugimori/core/runner-protocol';
 
 function requestStep(repo: null | string, base: string, branch: string) {
   switch (forgeOf(repo)) {

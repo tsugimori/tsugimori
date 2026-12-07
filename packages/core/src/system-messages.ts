@@ -344,6 +344,8 @@ const messages = {
       notRunnerJob: (id: string) => `Job ${c(id)} is not a runner job.`,
       runnerOffline: (id: string) =>
         `Runner ${c(id)} is not connected, so this cannot reach it now.`,
+      prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
+        `${c(tool)} is not logged in on runner ${c(runner)}, so this job will stop after pushing its branch and will not open a ${tool === 'gh' ? 'pull request' : 'merge request'}.`,
       escalated:
         'The question was sent to the owner. Their reply goes straight to the job.',
       noEscalationTarget:
@@ -426,6 +428,8 @@ const messages = {
         claude: (login: string) => `Claude ${login}`,
         journalMissing: (error: string) => `journal unavailable: ${error}`,
         tools: (names: string) => `tools ${names}`,
+        toolLogin: (name: string, loggedIn: boolean) =>
+          `${name} ${loggedIn ? 'logged in' : 'not logged in'}`,
         noTools: 'none',
         backendsMissing: (names: string) => `not usable: ${names}`,
       },
@@ -1049,6 +1053,8 @@ const messages = {
         `工作 ${c(id)} 沒有待回答的問題（狀態 ${status}）。`,
       notRunnerJob: (id: string) => `工作 ${c(id)} 不是執行器工作。`,
       runnerOffline: (id: string) => `執行器 ${c(id)} 未連線，目前無法送達。`,
+      prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
+        `執行器 ${c(runner)} 上的 ${c(tool)} 未登入，這個工作會停在推送分支，不會開 ${tool === 'gh' ? 'pull request' : 'merge request'}。`,
       escalated: '問題已送給擁有者，對方的回覆會直接轉給工作。',
       noEscalationTarget: '無法發出問題：這個聊天室目前無法接收訊息。',
       ownerAdds: (text: string) => `擁有者補充：${text}`,
@@ -1127,6 +1133,8 @@ const messages = {
         claude: (login: string) => `Claude ${login}`,
         journalMissing: (error: string) => `journal 無法使用：${error}`,
         tools: (names: string) => `工具 ${names}`,
+        toolLogin: (name: string, loggedIn: boolean) =>
+          `${name} ${loggedIn ? '已登入' : '未登入'}`,
         noTools: '無',
         backendsMissing: (names: string) => `無法使用：${names}`,
       },

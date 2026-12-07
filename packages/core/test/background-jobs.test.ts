@@ -946,7 +946,8 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
       os: 'linux',
       proxy: { https: false },
       sshPublicKey: key,
-      tools: ['gh'],
+      tools: ['gh', 'glab'],
+      loggedInTools: ['gh'],
     }),
   );
   f.store.saveRunner(record('fresh', null));
@@ -955,7 +956,7 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
   const [box, fresh] = plain().split('\n');
   assert.match(
     box!,
-    /^Runner `box`: offline since .+ · podman · 0\/3 jobs · tools gh$/u,
+    /^Runner `box`: offline since .+ · podman · 0\/3 jobs · tools gh, glab$/u,
   );
   assert.match(fresh!, /^Runner `fresh`: offline since [^·]+$/u);
 
@@ -964,8 +965,30 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
   assert.ok(f.lastText()!.includes(`\n\`${key}\`\n`));
   assert.match(
     plain(),
-    /rev 0123456 · Claude ok · tools gh · not usable: docker/u,
+    /rev 0123456 · Claude ok · tools gh logged in, glab not logged in · not usable: docker/u,
   );
+  await f.ask('runner-status', '/status');
+  assert.match(plain(), /tools gh logged in, glab not logged in/u);
+  // A runner without tools keeps the existing wording.
+  f.store.saveRunner(
+    record('bare', {
+      agents: [{ kind: 'claude', login: 'ok' }],
+      arch: 'x64',
+      backend: 'host',
+      backendErrors: [],
+      git: { email: 'bot@example.com', name: 'Bot' },
+      hostname: 'bare',
+      maxJobs: 1,
+      os: 'linux',
+      proxy: { https: false },
+      sshPublicKey: key,
+      tools: [],
+      loggedInTools: [],
+    }),
+  );
+  await f.ask('runner-show-bare-tools', '/runner show bare');
+  assert.match(plain(), /Claude ok · tools none/u);
+  f.store.deleteRunner('bare');
   assert.match(plain(), /Deploy keys with write access/u);
 
   await f.ask('runner-no-key', '/runner show fresh');

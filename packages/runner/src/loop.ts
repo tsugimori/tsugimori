@@ -63,6 +63,8 @@ export interface LoopDeps {
   jobEnv(): Promise<Record<string, string>>;
   /** The lead's git environment for a job's repository (`gitEnv`). */
   leadGitEnv(remote: GitRemote | null): Record<string, string>;
+  /** The tools that are logged in, checked for each `hello`. */
+  loggedInTools(): Promise<RunnerCapabilities['loggedInTools']>;
   /** Handles `login.start` and `login.answer` (§11.2). */
   login?: {
     answer(loginId: string, code: string): Promise<void>;
@@ -269,7 +271,10 @@ export class RunnerLoop {
   async capabilities(): Promise<RunnerCapabilities> {
     const { config } = this.#deps;
     const proxy = proxySettings();
-    const agent = await this.#deps.agentStatus();
+    const [agent, loggedInTools] = await Promise.all([
+      this.#deps.agentStatus(),
+      this.#deps.loggedInTools(),
+    ]);
     return {
       os: platform(),
       arch: arch(),
@@ -281,6 +286,7 @@ export class RunnerLoop {
       git: config.git,
       sshPublicKey: this.#deps.sshPublicKey,
       tools: this.#deps.tools,
+      loggedInTools,
       proxy: {
         https: Boolean(proxy.https),
         ...(proxy.noProxy && { noProxy: proxy.noProxy }),
