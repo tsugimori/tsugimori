@@ -30,6 +30,7 @@ async function jobsFixture(
   const wakes: { memory: unknown; prompt: string; request: AgentRequest }[] =
     [];
   let taskJobs: TaskJobs | undefined;
+  let onWake: (() => void) | undefined;
   const release = (name: string) => {
     let entry = releases.get(name);
     if (!entry) releases.set(name, (entry = Promise.withResolvers()));
@@ -42,7 +43,8 @@ async function jobsFixture(
         ({ source }) => source === 'message',
       )?.content;
       if (typeof prompt !== 'string') return;
-      // `hold <gate> call …` keeps the turn running after the tool call until the gate opens.
+      // `hold <gate> call …` keeps the turn running after the tool call until
+      // the gate opens, fails when it is rejected, and ends on /stop.
       const call = /^(?:hold (\S+) )?call (\S+) ([\s\S]+)$/u.exec(prompt);
       if (call) {
         const tool = request.tools.find(({ name }) => name === call[2])!;
@@ -52,7 +54,12 @@ async function jobsFixture(
           results.push({ error: (error as Error).message });
         }
         if (call[1]) {
-          await release(call[1]).promise;
+          const stopped = Promise.withResolvers<void>();
+          request.signal.addEventListener('abort', () => stopped.resolve(), {
+            once: true,
+          });
+          await Promise.race([release(call[1]).promise, stopped.promise]);
+          request.signal.throwIfAborted();
           yield { type: 'text.final', text: 'Started' };
           return;
         }
@@ -62,6 +69,7 @@ async function jobsFixture(
           .find(({ name }) => name === 'memory.save')!
           .run({ scope: 'chat', text: 'From a job' })
           .catch((error: Error) => ({ error: error.message }));
+        onWake?.();
         wakes.push({ memory, prompt, request });
         yield { type: 'text.final', text: 'Woken' };
         return;
@@ -177,6 +185,10 @@ async function jobsFixture(
     get taskJobs() {
       return taskJobs;
     },
+    /** Runs `hook` as each wake-up turn starts. */
+    beforeWake(hook: () => void) {
+      onWake = hook;
+    },
     wakeFor,
     wakes,
   };
@@ -237,41 +249,71 @@ test('a background exec run outlives its task and /stop, then wakes the same cha
   assert.ok(f.trace.recent.some(({ name }) => name === 'job.wake'));
 });
 
-test('jobs that end during the turn that started them wake the chat after its reply', async (t) => {
-  const f = await jobsFixture(t);
-  const before = f.results.length;
-  await f.ask(
-    'start',
-    `hold turn call exec.run ${JSON.stringify({ cmd: ['echo', 'hi'], background: true })}`,
-  );
-  await until(t, () => f.results.length > before);
-  const exec = f.results.at(-1) as { jobId: string };
-  await until(t, () => f.job(exec.jobId)?.status === 'done');
-  // A second job of the same turn, from a provider that reports elsewhere.
-  const remote = f.taskJobs!.start({ provider: 'remote', label: 'remote' });
-  assert.equal(remote.taskId, f.job(exec.jobId)?.taskId);
-  await f.taskJobs!.complete(remote.id, { status: 'done', output: '' });
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(f.wakes.length, 0);
-  for (const id of [exec.jobId, remote.id]) {
-    assert.equal(f.job(id)?.notifiedAt, null);
-    assert.ok(
-      f.trace.recent.some(
-        ({ name, attrs }) =>
-          name === 'job.wake' && attrs.outcome === 'held' && attrs.jobId === id,
-      ),
+for (const ending of ['reply', 'failure', 'stop'] as const)
+  test(`jobs that end during the turn that started them wake the chat after its ${ending}`, async (t) => {
+    const f = await jobsFixture(t);
+    const before = f.results.length;
+    await f.ask(
+      'start',
+      `hold turn call exec.run ${JSON.stringify({ cmd: ['echo', 'hi'], background: true })}`,
     );
-  }
-  f.release('turn').resolve({ exitCode: 0, stdout: '', stderr: '' });
-  await f.wakeFor(exec.jobId);
-  await f.wakeFor(remote.id);
-  await f.gateway.idle();
-  const texts = f.platform.sent.map(({ text }) => text);
-  const started = texts.indexOf('Started');
-  assert.ok(started >= 0);
-  assert.ok(texts.every((text, i) => text !== 'Woken' || i > started));
-  assert.equal(texts.filter((text) => text === 'Woken').length, 2);
-});
+    await until(t, () => f.results.length > before);
+    const exec = f.results.at(-1) as { jobId: string };
+    await until(t, () => f.job(exec.jobId)?.status === 'done');
+    const starter = f.job(exec.jobId)!.taskId!;
+    // A second job of the same turn, from a provider that reports elsewhere.
+    const remote = f.taskJobs!.start({ provider: 'remote', label: 'remote' });
+    assert.equal(remote.taskId, starter);
+    await f.taskJobs!.complete(remote.id, { status: 'done', output: '' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(f.wakes.length, 0);
+    for (const id of [exec.jobId, remote.id])
+      assert.equal(f.job(id)?.notifiedAt, null);
+    // Each wake starts only after the starting turn has ended and sent everything.
+    const starterAtWake: (string | undefined)[] = [];
+    const sentAtWake: number[] = [];
+    f.beforeWake(() => {
+      starterAtWake.push(f.store.getTask(starter)?.status);
+      sentAtWake.push(f.platform.sent.length);
+    });
+    if (ending === 'reply')
+      f.release('turn').resolve({ exitCode: 0, stdout: '', stderr: '' });
+    else if (ending === 'failure')
+      f.release('turn').reject(new Error('agent broke'));
+    else await f.ask('stop', '/stop');
+    await f.wakeFor(exec.jobId);
+    await f.wakeFor(remote.id);
+    await f.gateway.idle();
+    const expected = { reply: 'sent', failure: 'failed', stop: 'cancelled' };
+    assert.deepEqual(starterAtWake, [expected[ending], expected[ending]]);
+    const starterSent = f.platform.sent.flatMap(({ replyTo }, i) =>
+      replyTo === 'start' ? [i] : [],
+    );
+    if (ending === 'reply')
+      assert.deepEqual(
+        starterSent.map((i) => f.platform.sent[i]!.text),
+        ['Started'],
+      );
+    if (ending === 'failure')
+      assert.match(f.platform.sent[starterSent[0]!]!.text, /agent broke/u);
+    if (ending !== 'stop') assert.ok(starterSent.length > 0);
+    for (const count of sentAtWake)
+      assert.ok(starterSent.every((i) => i < count));
+    const texts = f.platform.sent.map(({ text }) => text);
+    assert.equal(texts.filter((text) => text === 'Woken').length, 2);
+    // A held wake is recorded once per job, not again after the turn ends.
+    for (const id of [exec.jobId, remote.id])
+      assert.equal(
+        f.trace.recent.filter(
+          ({ name, attrs }) =>
+            name === 'job.wake' &&
+            attrs.outcome === 'held' &&
+            attrs.jobId === id &&
+            attrs.taskId === starter,
+        ).length,
+        1,
+      );
+  });
 
 test('background exec validation, timeouts and failures', async (t) => {
   const f = await jobsFixture(t);

@@ -766,7 +766,8 @@ export class Jobs {
     };
   }
 
-  async #notify(job: JobRecord) {
+  /** `held` marks a wake whose starting turn has ended, so it is not held again. */
+  async #notify(job: JobRecord, held = false) {
     if (
       this.#closed ||
       this.#delivering.has(job.id) ||
@@ -781,7 +782,7 @@ export class Jobs {
     // older one. The wake waits for that turn's reply instead.
     const { taskId } = job;
     const starter =
-      taskId === null ? undefined : this.#deps.taskEnded?.(taskId);
+      held || taskId === null ? undefined : this.#deps.taskEnded?.(taskId);
     if (starter) {
       this.#holding.add(job.id);
       this.#deps.trace.record('job.wake', {
@@ -797,7 +798,7 @@ export class Jobs {
         .then(() => {
           this.#holding.delete(job.id);
           const current = this.#deps.store.getJob(job.id);
-          if (current) return this.#notify(current);
+          if (current) return this.#notify(current, true);
         });
       return;
     }
