@@ -1,11 +1,11 @@
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import { ToolFailure } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { gatewayTools } from '../src/tools.ts';
 
-test('Claude SDK MCP bridge lists framework schemas and dispatches trusted tool wrappers', async (t) => {
-  let handoffAvailable = false;
+test('Claude SDK MCP bridge lists every framework tool for the whole session and dispatches trusted tool wrappers', async (t) => {
   const schema = {
     type: 'object',
     properties: { id: { type: 'string' } },
@@ -20,16 +20,18 @@ test('Claude SDK MCP bridge lists framework schemas and dispatches trusted tool 
         schema,
         async run(args) {
           assert.deepEqual(args, { id: 'preview-1' });
-          handoffAvailable = true;
           return { closed: 'preview-1' };
         },
       },
       {
-        available: () => handoffAvailable,
         name: 'web.handoff',
         description: 'Request a browser handoff',
         schema,
-        async run() {},
+        async run() {
+          throw new ToolFailure(
+            'Open a persistent browser tab with web.browse first',
+          );
+        },
       },
     ],
     () => true,
@@ -53,16 +55,44 @@ test('Claude SDK MCP bridge lists framework schemas and dispatches trusted tool 
   };
   await instance.connect(transport);
   t.after(() => instance.close());
+  const listed = {
+    tools: [
+      {
+        name: 'preview_close',
+        description: 'Close a preview',
+        inputSchema: schema,
+      },
+      {
+        name: 'web_handoff',
+        description: 'Request a browser handoff',
+        inputSchema: schema,
+      },
+    ],
+  };
+  // A tool whose prerequisites are not met yet is still listed, so the model
+  // can see it from the first turn and the prompt prefix never changes.
   transport.onmessage?.({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.deepEqual(await result.promise, {
     jsonrpc: '2.0',
     id: 1,
+    result: listed,
+  });
+  result = Promise.withResolvers<Message>();
+  transport.onmessage?.({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'web_handoff', arguments: { id: 'tab' } },
+  });
+  assert.deepEqual(await result.promise, {
+    jsonrpc: '2.0',
+    id: 4,
     result: {
-      tools: [
+      isError: true,
+      content: [
         {
-          name: 'preview_close',
-          description: 'Close a preview',
-          inputSchema: schema,
+          type: 'text',
+          text: 'Open a persistent browser tab with web.browse first',
         },
       ],
     },
@@ -81,29 +111,14 @@ test('Claude SDK MCP bridge lists framework schemas and dispatches trusted tool 
       content: [{ type: 'text', text: '{"closed":"preview-1"}' }],
     },
   });
-  assert.deepEqual(notifications, [
-    { jsonrpc: '2.0', method: 'notifications/tools/list_changed' },
-  ]);
   result = Promise.withResolvers<Message>();
   transport.onmessage?.({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   assert.deepEqual(await result.promise, {
     jsonrpc: '2.0',
     id: 3,
-    result: {
-      tools: [
-        {
-          name: 'preview_close',
-          description: 'Close a preview',
-          inputSchema: schema,
-        },
-        {
-          name: 'web_handoff',
-          description: 'Request a browser handoff',
-          inputSchema: schema,
-        },
-      ],
-    },
+    result: listed,
   });
+  assert.deepEqual(notifications, []);
 });
 
 test('Claude SDK allows the longest declared framework tool timeout plus a margin', () => {

@@ -661,7 +661,6 @@ export function protectTools(
     names.add(tool.name);
     const validate = validator.compile(tool.schema);
     return {
-      ...(tool.available && { available: tool.available }),
       name: tool.name,
       description: tool.description,
       ...(tool.details && { details: tool.details }),

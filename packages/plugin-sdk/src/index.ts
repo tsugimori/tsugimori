@@ -874,8 +874,6 @@ export interface ToolMetadata {
 }
 
 export interface ToolDefinition<A = unknown> extends ToolMetadata {
-  /** Whether a tool with task-specific prerequisites can currently be used. */
-  available?(): boolean;
   description: string;
   name: string;
   permission?: {
@@ -1010,12 +1008,7 @@ export interface SandboxBackend {
 export type AgentTool = ToolMetadata &
   Pick<
     ToolDefinition,
-    | 'available'
-    | 'description'
-    | 'name'
-    | 'returnsImages'
-    | 'schema'
-    | 'timeoutMs'
+    'description' | 'name' | 'returnsImages' | 'schema' | 'timeoutMs'
   > & {
     run(
       args: unknown,

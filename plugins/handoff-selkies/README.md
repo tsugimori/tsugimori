@@ -76,12 +76,13 @@ While the lock exists, Chromium pauses agent actions and accepts downloads, so t
 
 ## Handoff
 
-`web.handoff` is available to a task with an open persistent tab when the control endpoint is usable. The agent passes a reason; the tool brings the tab to the front and sends the reason and the control link to the task's chat. With `exposure: "during-handoff"`, the gateway publishes the control endpoint (and the viewer, when configured) for this handoff only. The handoff ends when the owner disconnects or after 15 minutes.
+`web.handoff` is offered to every task that can reply in its chat when the Chromium plugin has a display and sites and both plugins use the same `display`. A call fails with a clear error until the task has an open persistent tab and the control endpoint is usable. The agent passes a reason; the tool brings the tab to the front and sends the reason and the control link to the task's chat. With `exposure: "during-handoff"`, the gateway publishes the control endpoint (and the viewer, when configured) for this handoff only. The handoff ends when the owner disconnects or after 15 minutes.
 
 ## Troubleshooting
 
-| Symptom                                          | Fix                                                                                                                                           |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/status` reports a failed Xvfb or Selkies check | Run `corepack pnpm exec tsugimori setup <workspace> --yes` as the gateway service user.                                                       |
-| The agent has no `web.handoff` tool              | Configure `ingress.endpoints["handoff.control"]`, set the same `display` in both plugins, and check that the task has an open persistent tab. |
-| `/viewer/port must differ from controlPort`      | Choose a different viewer port.                                                                                                               |
+| Symptom                                           | Fix                                                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `/status` reports a failed Xvfb or Selkies check  | Run `corepack pnpm exec tsugimori setup <workspace> --yes` as the gateway service user.     |
+| The agent has no `web.handoff` tool               | Set the same `display` in both plugins and configure at least one Chromium site.            |
+| `web.handoff` reports that handoff is unavailable | Configure `ingress.endpoints["handoff.control"]` and check the Selkies status in `/status`. |
+| `/viewer/port must differ from controlPort`       | Choose a different viewer port.                                                             |

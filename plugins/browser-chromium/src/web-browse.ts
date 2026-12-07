@@ -848,7 +848,7 @@ export async function browseWebPage(
 export function webBrowseTool(
   workdir: ScreenshotWorkdir,
   task?: BrowseTask,
-  handoff?: Pick<ToolDefinition, 'available' | 'name'>,
+  handoff?: { name: string; usable(): boolean },
   routes?: Pick<WebRoutesService, 'has' | 'names' | 'route'>,
 ): ToolDefinition {
   const routeNames = routes?.names() ?? [];
@@ -913,7 +913,7 @@ export function webBrowseTool(
         listing,
       );
       return withBrowserScreenshot(
-        result.identity !== 'anonymous' && handoff?.available?.()
+        result.identity !== 'anonymous' && handoff?.usable()
           ? { ...result, handoffTool: handoff.name }
           : result,
         capture,

@@ -71,7 +71,7 @@ import {
 } from '../src/persistent-browser.ts';
 import { consequentialBrowserControl, webActTool } from '../src/web-act.ts';
 import { browseWebPage, webBrowseTool } from '../src/web-browse.ts';
-import { webHandoffTool } from '../src/web-handoff.ts';
+import { webHandoffTool, webHandoffUsable } from '../src/web-handoff.ts';
 import { fakeHandoff } from './fixtures/handoff.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
@@ -1083,9 +1083,7 @@ test('persistent controls are redacted, renewed, and act on their original eleme
   const act = webActTool(browseTask.persistent, async () =>
     assert.fail('The action did not request a screenshot'),
   );
-  assert.equal(act.available?.(), false);
   await browseWebPage(url, signal, 0, browseTask);
-  assert.equal(act.available?.(), true);
   const tab = f.tabs[0]!;
   let clicks = 0;
   tab.controls = {
@@ -3080,26 +3078,34 @@ test('web.handoff enforces its prerequisites and reason length', async (t) => {
     },
     redact: (text: string) => text,
   };
-  assert.equal(
-    webHandoffTool({
-      ...options,
-      available: () => false,
-      begin: async () => undefined,
-    }),
-    undefined,
-  );
-  const tool = webHandoffTool({
-    ...options,
-    available: () => true,
-    begin: async () => ({ url: 'https://browser.example.com', async end() {} }),
-  });
-  assert.ok(tool);
   const context = {
     chat: { adapterId: 'fake', chatId: 'room' },
     principal: { adapterId: 'fake', userId: 'owner' },
     signal: task,
     taskId: 'test',
   };
+  const stopped = webHandoffTool({
+    ...options,
+    available: () => false,
+    begin: async () => undefined,
+  });
+  assert.throws(
+    () => stopped.run({ reason: 'CAPTCHA' }, context),
+    /Browser owner handoff is unavailable/,
+  );
+  assert.equal(
+    webHandoffUsable(() => false, options.persistent),
+    false,
+  );
+  const tool = webHandoffTool({
+    ...options,
+    available: () => true,
+    begin: async () => ({ url: 'https://browser.example.com', async end() {} }),
+  });
+  assert.equal(
+    webHandoffUsable(() => true, options.persistent),
+    false,
+  );
   assert.throws(
     () => tool.run({ reason: 'CAPTCHA' }, context),
     /Open a persistent browser tab/,

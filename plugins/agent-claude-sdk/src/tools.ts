@@ -16,7 +16,6 @@ export function gatewayTools(
   const names = new Map(tools.map((tool) => [toolWireName(tool.name), tool]));
   if (names.size !== tools.length)
     throw new Error('Conflicting Claude tool names');
-  const listChanged = tools.some(({ available }) => available);
   const timeoutMs = Math.max(0, ...tools.map((tool) => tool.timeoutMs ?? 0));
   const config = createServer({
     name: 'tsugimori',
@@ -25,16 +24,19 @@ export function gatewayTools(
   });
   // The SDK owns the MCP handshake. Forward JSON Schema directly for Tsugimori tools.
   const instance = config.instance;
-  instance.server.registerCapabilities({
-    tools: listChanged ? { listChanged } : {},
-  });
+  instance.server.registerCapabilities({ tools: {} });
+  // The list is fixed for the session so the prompt prefix stays cacheable.
+  const listed = {
+    tools: [...names].map(([name, tool]) => ({
+      name,
+      description: tool.description,
+      inputSchema: tool.schema,
+    })),
+  };
   const connect = instance.connect.bind(instance);
   instance.connect = async (transport) => {
     await connect(transport);
     const onmessage = transport.onmessage;
-    const visibleTools = () =>
-      [...names].filter(([, tool]) => tool.available?.() !== false);
-    let lastTools = '';
     transport.onmessage = (message, extra) => {
       if (
         !('id' in message) ||
@@ -45,17 +47,7 @@ export function gatewayTools(
         return;
       }
       const wire = async () => {
-        if (message.method === 'tools/list') {
-          const visible = visibleTools();
-          lastTools = visible.map(([name]) => name).join(' ');
-          return {
-            tools: visible.map(([name, tool]) => ({
-              name,
-              description: tool.description,
-              inputSchema: tool.schema,
-            })),
-          };
-        }
+        if (message.method === 'tools/list') return listed;
         const params = message.params;
         const tool =
           typeof params?.name === 'string' ? names.get(params.name) : undefined;
@@ -97,18 +89,9 @@ export function gatewayTools(
         }
       };
       void wire()
-        .then(async (result) => {
-          if (listChanged && message.method === 'tools/call') {
-            const current = visibleTools()
-              .map(([name]) => name)
-              .join(' ');
-            if (current !== lastTools) {
-              lastTools = current;
-              await instance.server.sendToolListChanged().catch(() => {});
-            }
-          }
-          await transport.send({ jsonrpc: '2.0', id: message.id, result });
-        })
+        .then((result) =>
+          transport.send({ jsonrpc: '2.0', id: message.id, result }),
+        )
         .catch((error: unknown) =>
           transport.onerror?.(
             error instanceof Error ? error : new Error('Tool response failed'),

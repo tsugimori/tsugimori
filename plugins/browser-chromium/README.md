@@ -129,7 +129,7 @@ Each control has a short `ref`, an accessible name or fallback, and relevant sta
 
 ## Act on pages
 
-`web.act` operates the current configured HTTPS page with a control `ref` from the latest `web.browse` or `web.act` result. The next read or action replaces the refs.
+`web.act` operates the current configured HTTPS page with a control `ref` from the latest `web.browse` or `web.act` result. The next read or action replaces the refs. Agents get `web.act` and `web.handoff` from the start of every task, so the tool list stays the same for the whole session. Until `web.browse` opens a persistent tab in the task, a call fails and asks for `web.browse` first.
 
 | Action             | `value`                                                                        |
 | ------------------ | ------------------------------------------------------------------------------ |

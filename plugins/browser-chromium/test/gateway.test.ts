@@ -186,6 +186,71 @@ http.get({ hostname: proxy.hostname, port: proxy.port, path: args.at(-1),
   assert.ok((await fake.records()).includes('connect 05010001010101010050'));
 });
 
+test('a fresh task offers web.act and web.handoff to every sender before a tab or the handoff display is ready', async (t) => {
+  // Regression: the tools were hidden until a tab existed. Claude never saw
+  // them appear after web.browse, so no Claude task could act or hand off.
+  t.mock.method(
+    PersistentBrowser.prototype,
+    'start',
+    () => new Promise(() => {}),
+  );
+  const display = fakeHandoff();
+  display.service.available = () => false;
+  const seen = new Map<unknown, string[]>();
+  let failure: unknown;
+  const f = await browserFixture(
+    t,
+    async function* (request) {
+      seen.set(
+        request.context.at(-1)?.content,
+        request.tools.map(({ name }) => name),
+      );
+      try {
+        await request.tools
+          .find(({ name }) => name === 'web.handoff')!
+          .run({ reason: 'CAPTCHA' });
+      } catch (error) {
+        failure = error;
+      }
+      yield { type: 'text.final', text: 'Checked tools.' };
+    },
+    true,
+    {
+      browser: {
+        display: ':99',
+        sites: [{ match: 'example.test', profile: 'main' }],
+      },
+      plugins: [
+        {
+          name: 'fixture-handoff',
+          workspaceServices: { 'display.handoff': () => display.service },
+        },
+      ],
+    },
+  );
+  const group = { chatKind: 'group' } as const;
+  await f.platform.emit(inbound('allow', '/allowlist add', group));
+  await f.platform.emit(
+    inbound('owner-task', 'Owner asks', { ...group, mentionsBot: true }),
+  );
+  await f.gateway.idle();
+  await f.platform.emit(
+    inbound('bot-task', 'Bot member asks', {
+      ...group,
+      botMessage: true,
+      mentionsBot: true,
+      userId: 'helper-bot',
+    }),
+  );
+  await f.gateway.idle();
+  const owner = seen.get('Owner asks');
+  const member = seen.get('Bot member asks');
+  assert.ok(owner?.includes('web.act'));
+  assert.ok(owner?.includes('web.handoff'));
+  assert.deepEqual(member, owner);
+  assert.match(String(failure), /Browser owner handoff is unavailable/);
+});
+
 test('gateway read-only and web reader metadata matches the previous tool lists', async (t) => {
   let agentTools: readonly Pick<
     ToolDefinition,
@@ -223,7 +288,7 @@ test('gateway read-only and web reader metadata matches the previous tool lists'
       notify: async () => {},
       persistent,
       redact: (text) => text,
-    })!,
+    }),
   ];
   assert.deepEqual(
     tools
@@ -830,7 +895,6 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
         false,
       );
       if (turn++ === 0) {
-        assert.equal(act.available?.(), false);
         await request.tools
           .find(({ name }) => name === 'fixture.redact')!
           .run({});
@@ -851,16 +915,13 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
         await request.tools
           .find(({ name }) => name === 'send.image')!
           .run({ path: browsePath });
-        assert.equal(act.available?.(), true);
         yield {
           type: 'text.final',
           text: 'What recovery note should I enter?',
         };
       } else if (turn === 2) {
-        assert.equal(act.available?.(), false);
         yield { type: 'text.final', text: 'This is another topic.' };
       } else {
-        assert.equal(act.available?.(), true);
         const frame = uncheckedFrame(page, 'https://ads.test/frame');
         await until(t, () => frame.removed);
         const { images, result } = splitToolResult(
@@ -1042,7 +1103,6 @@ test(
             const handoff = request.tools.find(
               ({ name }) => name === 'web.handoff',
             );
-            assert.equal(handoff?.available?.(), false);
             assert.equal(handoff?.timeoutMs, 15 * 60_000);
             const result = await request.tools
               .find(({ name }) => name === 'web.browse')!
@@ -1051,7 +1111,6 @@ test(
               (result as { handoffTool?: string }).handoffTool,
               'web.handoff',
             );
-            assert.equal(handoff?.available?.(), true);
             assert.deepEqual(
               await handoff!.run({
                 reason: '  CAPTCHA token=fixture-secret  ',

@@ -102,7 +102,6 @@ A `ToolDefinition` has `name`, `description`, a JSON `schema`, and `run(args, ct
 | `details.result`           | `'browserSnapshot'`, `'browserScreenshot'`, or `'omit'` controls how results are recorded.                                                           |
 | `timeoutMs`                | How long the tool may run. Connectors that enforce a call timeout allow at least this value plus a margin.                                           |
 | `returnsImages: true`      | The tool may attach images with `toolResultWithImages`.                                                                                              |
-| `available()`              | Whether a tool with task-specific prerequisites can be used now.                                                                                     |
 | `permission`               | Declares an approval: `action`, `resource(args, ctx)`, and optional `describe`, `authorize`, `preflight`, `targets`, `pendingSummary`, `reuseGrant`. |
 
 Inside `run`, a tool can ask for approval itself with `ctx.requestApproval(request)`. An `ApprovalRequest` names the `action` and `resource`. Set `liveAction: true` when a saved grant must not authorize the action; the gateway then cancels a pending approval when the action ends or times out. Return `pendingApprovalResult` when a request stays pending so the agent does not write its own approval message.
@@ -110,6 +109,8 @@ Inside `run`, a tool can ask for approval itself with `ctx.requestApproval(reque
 Set `image` to show an image with the card, as `{ data, mime, path }` with JPEG or PNG bytes and the workspace-relative file that holds them. The approval record keeps `path`, not the bytes. When the image cannot be prepared, set `image: { failed: reason }` instead; the gateway logs the reason and sends the text card. An image never blocks the approval: if the platform cannot show it or the upload fails, the gateway sends the text card.
 
 For an owner-only tool without an approval card, offer the tool to everyone so the tool list stays the same for every sender, say "Owner only" in its description, and refuse other principals at the start of `run`. A workspace tool factory receives `isOwner(principal)` for this, as does a task tool factory; check `ctx.principal`, which is the sender of the message, the creator (or last editor) of a scheduled task, or the user whose task started a job. Declaring `permission` always asks for approval, so it does not fit this case. The IMAP mail plugin follows this pattern.
+
+Offer a tool whose use depends on runtime state, such as an open browser tab or a running helper, from the start of the task as well, and refuse a call made too early with a `ToolFailure` that says what is missing. Decide whether to offer it from configuration only, so the tool list does not change during a session. Connectors list every tool they receive.
 
 When a provider asks an agent connector to approve a native operation, such as a command, file change, or native web fetch, the connector must await `AgentIO.requestApproval` before the operation runs.
 

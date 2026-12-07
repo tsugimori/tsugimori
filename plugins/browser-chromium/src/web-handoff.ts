@@ -10,7 +10,19 @@ import {
   webHandoffTimeoutMs,
 } from './persistent-browser.ts';
 
-const webHandoffToolName = 'web.handoff';
+export const webHandoffToolName = 'web.handoff';
+
+/** Whether a handoff of the task's current tab can start now. */
+export function webHandoffUsable(
+  available: () => boolean,
+  persistent: NonNullable<BrowseTask['persistent']>,
+) {
+  return Boolean(
+    available() &&
+    persistent.sites().length &&
+    persistent.browser()?.hasTab(persistent.task),
+  );
+}
 
 export function webHandoffTool({
   available,
@@ -28,15 +40,8 @@ export function webHandoffTool({
   notify(text: string, signal: AbortSignal): Promise<void>;
   persistent: NonNullable<BrowseTask['persistent']>;
   redact(reason: string): string;
-}): ToolDefinition | undefined {
-  if (!available()) return;
+}): ToolDefinition {
   return {
-    available: () =>
-      Boolean(
-        available() &&
-        persistent.sites().length &&
-        persistent.browser()?.hasTab(persistent.task),
-      ),
     name: webHandoffToolName,
     webReader: true,
     details: { input: 'reason', result: 'omit' },

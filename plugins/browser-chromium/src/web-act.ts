@@ -394,11 +394,6 @@ export function webActTool(
   workdir: ScreenshotWorkdir,
 ): ToolDefinition {
   return {
-    available: () =>
-      Boolean(
-        persistent.sites().length &&
-        persistent.browser()?.hasTab(persistent.task),
-      ),
     name: webActToolName,
     webReader: true,
     details: { input: 'browserAction', result: 'browserScreenshot' },

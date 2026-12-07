@@ -29,7 +29,7 @@ import { browserMessages } from './messages.ts';
 import { PersistentBrowser } from './persistent-browser.ts';
 import { webActTool } from './web-act.ts';
 import { browserRedactor, webBrowseTool } from './web-browse.ts';
-import { webHandoffTool } from './web-handoff.ts';
+import { webHandoffTool, webHandoffUsable } from './web-handoff.ts';
 import { browserMediaExtractor } from './web-media-browser.ts';
 import { exportMediaCookies } from './web-media-cookies.ts';
 import { webRemoveSiteTool, webRequestSiteTool } from './web-request-site.ts';
@@ -232,14 +232,23 @@ export default function browserChromium() {
       redact: ctx.redact,
       sites,
     };
+    // Offer web.act and web.handoff from configuration alone. Whether the
+    // browser, a tab, or the handoff display is ready is checked per call, so
+    // the tool list stays the same for the whole session.
+    const persistentConfigured = Boolean(
+      settings.display && settings.sites.length,
+    );
     const displayHandoff = ctx.getService('display.handoff');
+    const handoffAvailable = () =>
+      displayHandoff !== undefined &&
+      displayHandoff.display === settings.display &&
+      displayHandoff.available();
     const handoff =
+      persistentConfigured &&
       ctx.sendAllowed &&
+      displayHandoff?.display === settings.display &&
       webHandoffTool({
-        available: () =>
-          displayHandoff !== undefined &&
-          displayHandoff.display === settings.display &&
-          displayHandoff.available(),
+        available: handoffAvailable,
         begin: async (signal) =>
           displayHandoff && displayHandoff.display === settings.display
             ? displayHandoff.begin(signal)
@@ -269,9 +278,23 @@ export default function browserChromium() {
       );
     return {
       tools: [
-        noted(webBrowseTool(ctx.workdir, task, handoff || undefined, routes)),
+        noted(
+          webBrowseTool(
+            ctx.workdir,
+            task,
+            handoff
+              ? {
+                  name: handoff.name,
+                  usable: () => webHandoffUsable(handoffAvailable, persistent),
+                }
+              : undefined,
+            routes,
+          ),
+        ),
         ...siteTools,
-        ...(browser ? [noted(webActTool(persistent, ctx.workdir))] : []),
+        ...(persistentConfigured
+          ? [noted(webActTool(persistent, ctx.workdir))]
+          : []),
         ...(handoff ? [noted(handoff)] : []),
       ],
       async dispose() {
