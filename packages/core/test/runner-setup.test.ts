@@ -12,6 +12,7 @@ import type { RunnerHub } from '../src/runners.ts';
 import { redactPairingCodes } from '../src/inbound-message.ts';
 import { newJobRecord } from '../src/jobs.ts';
 import { RunnerSetup, suggestedRunnerId } from '../src/runner-setup.ts';
+import { systemMessages } from '../src/system-messages.ts';
 
 const chat = { adapterId: 'fake-main', chatId: 'room' };
 
@@ -299,4 +300,20 @@ test('install.sh pairs the gateway-host runner without a chat', async (t) => {
     off.setup.pairHere(installer),
     /webhook listener does not run on this host/u,
   );
+});
+
+test('an escalated job question leads with the proposal for the owner', () => {
+  for (const locale of ['en', 'zh-TW'] as const) {
+    const text = systemMessages(locale).jobs.question(
+      'e8fb063f',
+      '#12',
+      'The lead asks: A or B?',
+      'Pick A or B; I suggest A.',
+    );
+    assert.ok(
+      text.indexOf('Pick A or B; I suggest A.') <
+        text.indexOf('The lead asks: A or B?'),
+    );
+    assert.match(text, /#12/u);
+  }
 });

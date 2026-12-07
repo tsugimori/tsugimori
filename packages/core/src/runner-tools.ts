@@ -420,7 +420,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.escalate',
       description:
-        'Forward a runner job’s open question to the owner (owner only) when the decision log and earlier decisions do not settle it: it is posted in this chat, or in a ticket’s home chat when the owner set one, as a separate message with your proposal, and the owner’s reply goes straight to the job. In a ticket chat the question is also listed among the ticket’s open questions.',
+        'Forward a runner job’s open question to the owner (owner only) when the decision log and earlier decisions do not settle it: it is posted in this chat, or in a ticket’s home chat when the owner set one, as a separate message that leads with your proposal, followed by the lead’s question, and the owner’s reply goes straight to the job. Write proposal for the owner in the workspace language: the decision needed in a sentence or two, the options, and the one you recommend. In a ticket chat the question is also listed among the ticket’s open questions.',
       schema: {
         type: 'object',
         additionalProperties: false,

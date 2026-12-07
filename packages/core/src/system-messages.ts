@@ -310,7 +310,7 @@ const messages = {
         question: string,
         proposal: string,
       ) =>
-        `Job ${c(id)}${ticket ? ` (${ticket})` : ''} asks:\n${question}\nProposal: ${proposal}\nReply to this message to answer.`,
+        `Job ${c(id)}${ticket ? ` (${ticket})` : ''} needs your decision:\n${proposal}\nReply to this message to answer.\n\nThe lead's question:\n${question}`,
       answered: (answer: string) => `Answered: ${answer}`,
       ownerOnly: 'Runner jobs can only be started and managed by the owner.',
       noRunner: `No runner is registered. Add one with ${c('/setup add runner')}.`,
@@ -1018,7 +1018,7 @@ const messages = {
         question: string,
         proposal: string,
       ) =>
-        `工作 ${c(id)}${ticket ? `（${ticket}）` : ''}提問：\n${question}\n建議：${proposal}\n回覆這則訊息即可回答。`,
+        `工作 ${c(id)}${ticket ? `（${ticket}）` : ''}需要你決定：\n${proposal}\n回覆這則訊息即可回答。\n\n主 agent 的原始提問：\n${question}`,
       answered: (answer: string) => `已回答：${answer}`,
       ownerOnly: '只有擁有者能啟動與管理執行器工作。',
       noRunner: `尚未註冊執行器。請用 ${c('/setup add runner')} 新增。`,

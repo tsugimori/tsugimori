@@ -61,8 +61,9 @@ offline. The key's comment is `tsugimori-runner-<random id>`, so keys from diffe
    chat that is edited in place.
 4. When the lead needs a decision it asks. The job waits (`waiting_input`) and the gateway agent is woken in the
    chat. It answers with `job.reply` when the ticket's decision log or earlier owner decisions settle the question,
-   otherwise it forwards the question with `job.escalate`: the question is posted in the chat as its own message
-   with the agent's proposal (with buttons for the options where the platform has them), and the owner's reply goes
+   otherwise it forwards the question with `job.escalate`: its own message in the chat leads with the agent's
+   proposal for the owner (the decision needed, the options and its recommendation), followed by the lead's question
+   (with buttons for the options where the platform has them), and the owner's reply goes
    straight to the job. In a ticket chat the question goes to the ticket's [home chat](tickets.md#home-chat), else
    its origin chat, like the job's progress and wake-ups, and also becomes one of the ticket's open questions and is
    marked answered with the reply.
