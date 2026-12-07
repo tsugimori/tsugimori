@@ -163,7 +163,6 @@ async function fixture(
   privateRuntime = false,
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-guided-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
   const workspace = privateRuntime ? join(directory, 'ws') : directory;
   if (privateRuntime) await mkdir(workspace);
   await writeFile(
@@ -190,9 +189,12 @@ async function fixture(
     trace,
     log: (entry) => logs.push(entry),
   });
+  // A single hook keeps the order: node runs after hooks in registration order
+  // and skips the remaining ones once a hook throws.
   t.after(async () => {
     await gateway.stop();
     store.close();
+    await rm(directory, { recursive: true, force: true });
   });
   await gateway.start();
   return { workspace, store, gateway, trace, logs };
