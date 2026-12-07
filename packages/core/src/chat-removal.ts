@@ -29,6 +29,18 @@ const confirmChoices = [
   { value: 'no', label: 'Cancel', localized: { 'zh-TW': '取消' } },
 ] as const;
 
+/** A removal ready for confirmation: its plan text and how to carry it out. */
+export interface PreparedRemoval {
+  execute(actor: string, originAdapter: string): Promise<string>;
+  locale: Config['locale'];
+  /** `category/id`, for logs. */
+  target: string;
+  text: string;
+}
+
+export type ChatRemovalTarget =
+  RemovalTarget | { category: 'runner'; id: string };
+
 interface Dependencies {
   /** The owner or an operator with the `setup` system grant. */
   canRemove(chat: ChatRef, userId: string): boolean;
@@ -41,12 +53,14 @@ interface Dependencies {
   log: Logger;
   outbound: Outbound;
   removal: Removal;
+  /** Plans the removal of a runner; throws a SetupError when it is unknown. */
+  runnerRemoval(id: string, locale: Config['locale']): PreparedRemoval;
 }
 
 interface Pending extends ChatRef {
   finish?: Finish;
   messageIds: ReadonlySet<string>;
-  plan: RemovalPlan;
+  plan: PreparedRemoval;
   timer: NodeJS.Timeout;
   userId: string;
 }
@@ -64,11 +78,11 @@ export class ChatRemoval {
     adapter: PlatformAdapter,
     chat: ChatRef,
     message: InboundMessage,
-    target: RemovalTarget,
+    target: ChatRemovalTarget,
     locale: Config['locale'],
     replace?: ChoiceReplacement,
   ) {
-    const { outbound, removal } = this.#deps;
+    const { outbound } = this.#deps;
     const m = removalMessages(locale);
     const send = async (text: string) => {
       if (adapter.updateChoices) await replace?.fallback();
@@ -87,12 +101,9 @@ export class ChatRemoval {
     }
     this.#sending = true;
     try {
-      const plan = await removal.plan(target, {
-        adapterId: adapter.id,
-        locale,
-      });
+      const plan = await this.#prepare(target, adapter.id, locale);
       const inline = supportsChoices(adapter);
-      const text = `${formatRemovalPlan(plan)}\n\n${inline ? m.promptButtons : m.prompt}`;
+      const text = `${plan.text}\n\n${inline ? m.promptButtons : m.prompt}`;
       let finish: Finish | undefined;
       let receipt;
       if (inline) {
@@ -137,7 +148,7 @@ export class ChatRemoval {
         this.#deps.log({
           level: 'info',
           event: 'remove.prompt_expired',
-          target: `${plan.category}/${plan.id}`,
+          target: plan.target,
         });
       }, 10 * 60_000).unref();
       this.#pending = {
@@ -153,6 +164,23 @@ export class ChatRemoval {
     } finally {
       this.#sending = false;
     }
+  }
+
+  async #prepare(
+    target: ChatRemovalTarget,
+    adapterId: string,
+    locale: Config['locale'],
+  ): Promise<PreparedRemoval> {
+    if (target.category === 'runner')
+      return this.#deps.runnerRemoval(target.id, locale);
+    const plan = await this.#deps.removal.plan(target, { adapterId, locale });
+    return {
+      locale: plan.locale,
+      target: `${plan.category}/${plan.id}`,
+      text: formatRemovalPlan(plan),
+      execute: (actor, originAdapter) =>
+        this.#deps.execute(plan, actor, originAdapter),
+    };
   }
 
   async receive(
@@ -206,8 +234,8 @@ export class ChatRemoval {
         : undefined;
     const text = !confirmed
       ? m.cancelled
-      : await this.#deps
-          .execute(pending.plan, message.userId, adapter.id)
+      : await pending.plan
+          .execute(message.userId, adapter.id)
           .catch((error: unknown) =>
             error instanceof SetupError ? error.message : m.unavailable,
           );

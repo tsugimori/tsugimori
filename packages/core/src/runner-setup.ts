@@ -1,0 +1,252 @@
+import type { Config } from '@tsugimori/config';
+import type { PromptChoice } from '@tsugimori/plugin-sdk';
+import type { Store } from '@tsugimori/storage';
+import type { Tracer } from '@tsugimori/trace';
+
+import { isInstanceId, SetupError } from '@tsugimori/plugin-sdk';
+
+import type { PreparedRemoval } from './chat-removal.ts';
+import type { Logger } from './hooks.ts';
+import type { RunnerHub } from './runners.ts';
+
+import { describeError } from './errors.ts';
+import { runnerCleanupCommands, runnerPaths } from './runner-protocol.ts';
+import { systemMessages } from './system-messages.ts';
+
+/** Where `/setup add runner` was run and by whom. */
+export interface RunnerSetupContext {
+  actor: { adapterId: string; userId: string };
+  chat: { adapterId: string; chatId: string; threadId?: string };
+  /** Posts a follow-up in the chat where setup ran. */
+  post(text: string): Promise<void>;
+  reply(text: string, choices?: PromptChoice[]): Promise<void>;
+}
+
+interface Dependencies {
+  hub: RunnerHub;
+  locale(): Config['locale'];
+  /** The loopback base of the webhook listener, such as `ws://127.0.0.1:8787`. */
+  localUrl(): string | undefined;
+  log: Logger;
+  /** Whether the public webhook endpoint is published and healthy. */
+  publicReady(): boolean;
+  /** The public URL of a path on the webhook endpoint, when it is published. */
+  publicUrl(path: string): string | undefined;
+  /**
+   * Runs `tsugimori runner connect …` on this host as the gateway's user and
+   * resolves with its exit status and output.
+   */
+  runConnect(args: string[]): Promise<{ code: number; output: string }>;
+  /** Sends a private message to the owner's DM; false when no DM took it. */
+  sendOwnerSecret(text: string, target: string): Promise<boolean>;
+  store: Store;
+  trace: Tracer;
+  workspace: string;
+}
+
+/** The first free ID of `runner`, `runner-2`, `runner-3`, … */
+export function suggestedRunnerId(taken: ReadonlySet<string>) {
+  if (!taken.has('runner')) return 'runner';
+  for (let n = 2; ; n++) if (!taken.has(`runner-${n}`)) return `runner-${n}`;
+}
+
+/**
+ * `/setup add runner`, `/setup login <runner>` and `/setup remove runner`:
+ * registration by a one-use pairing code (the owner running setup is the
+ * approval), a Claude login relayed through the owner's DM, and removal.
+ */
+export class RunnerSetup {
+  readonly #deps: Dependencies;
+
+  constructor(deps: Dependencies) {
+    this.#deps = deps;
+  }
+
+  #m() {
+    return systemMessages(this.#deps.locale()).runners;
+  }
+
+  /**
+   * `args` is what follows `/setup add runner`: `[here|remote] [--id <id>]`.
+   * Without a place it states the steps and offers both as buttons.
+   */
+  async add(args: string, context: RunnerSetupContext) {
+    const m = this.#m();
+    const tokens = args.split(/\s+/u).filter(Boolean);
+    const idAt = tokens.indexOf('--id');
+    const id =
+      idAt >= 0
+        ? tokens[idAt + 1]
+        : suggestedRunnerId(
+            new Set(this.#deps.store.listRunners().map((runner) => runner.id)),
+          );
+    const rest = tokens.filter((_token, index) =>
+      idAt < 0 ? true : index !== idAt && index !== idAt + 1,
+    );
+    const where = rest[0];
+    if (!id || !isInstanceId(id) || rest.length > 1) {
+      await context.reply(m.usage);
+      return;
+    }
+    if (where === undefined) {
+      await context.reply(`${m.plan}\n${m.name(id)}\n${m.where}`, [
+        { value: `runner here --id ${id}`, label: m.thisHost },
+        { value: `runner remote --id ${id}`, label: m.anotherMachine },
+      ]);
+      return;
+    }
+    if (where !== 'here' && where !== 'remote') {
+      await context.reply(m.usage);
+      return;
+    }
+    if (where === 'remote') {
+      if (!this.#deps.publicReady()) {
+        await context.reply(m.needsIngress);
+        return;
+      }
+      const code = this.#pairing(id, false, context);
+      await this.#deps.hub.syncRoutes();
+      const url = this.#deps.publicUrl(runnerPaths.socket);
+      if (!url) {
+        await context.reply(m.needsIngress);
+        return;
+      }
+      const sent = await this.#deps.sendOwnerSecret(
+        m.code(url, code),
+        `runner/${id}`,
+      );
+      await context.reply(sent ? m.codeSent(id) : m.codeNotSent(id));
+      return;
+    }
+    const base = this.#deps.localUrl();
+    if (!base) {
+      await context.reply(m.localFailed(id, m.noListener));
+      return;
+    }
+    const code = this.#pairing(id, true, context);
+    await this.#deps.hub.syncRoutes();
+    await context.reply(m.localStarted(id));
+    void this.#connectHere(id, `${base}${runnerPaths.socket}`, code, context);
+  }
+
+  #pairing(id: string, local: boolean, context: RunnerSetupContext) {
+    return this.#deps.hub.createPairing(id, {
+      actor: context.actor,
+      local,
+      setupChat: context.chat,
+    });
+  }
+
+  /** The gateway runs the pairing step on its own host (§10.1, "this host"). */
+  async #connectHere(
+    id: string,
+    url: string,
+    code: string,
+    context: RunnerSetupContext,
+  ) {
+    const m = this.#m();
+    let result: { code: number; output: string };
+    try {
+      result = await this.#deps.runConnect([
+        'runner',
+        'connect',
+        url,
+        code,
+        '--local',
+        this.#deps.workspace,
+      ]);
+    } catch (error) {
+      result = { code: -1, output: describeError(error) };
+    }
+    this.#deps.trace.record(
+      'runner.local_setup',
+      { runnerId: id, exitCode: result.code },
+      0,
+      result.code === 0 ? 'ok' : 'error',
+    );
+    if (result.code === 0) return;
+    this.#deps.log({
+      level: 'error',
+      event: 'runner.local_setup_failed',
+      runnerId: id,
+      error: `exit ${result.code}\n${result.output}`,
+    });
+    await context
+      .post(m.localFailed(id, result.output.trim().slice(-3000) || '—'))
+      .catch(() => {});
+  }
+
+  /** `/setup login <runner> [login|token|api-key]`. */
+  async login(
+    id: string,
+    method: string,
+    reply: (text: string) => Promise<void>,
+  ) {
+    const m = this.#m();
+    if (
+      method &&
+      method !== 'login' &&
+      method !== 'token' &&
+      method !== 'api-key'
+    ) {
+      await reply(m.loginUsage);
+      return;
+    }
+    try {
+      await this.#deps.hub.startLogin(
+        id,
+        (method || 'login') as 'api-key' | 'login' | 'token',
+      );
+      await reply(m.loginStarted(id));
+    } catch (error) {
+      this.#deps.log({
+        level: 'warn',
+        event: 'runner.login_start_failed',
+        runnerId: id,
+        error: describeError(error),
+      });
+      await reply(
+        m.loginFailed(
+          id,
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
+    }
+  }
+
+  /** The confirmation plan of `/setup remove runner <id>`. */
+  removal(id: string, locale: Config['locale']): PreparedRemoval {
+    const m = systemMessages(locale).runners;
+    const runner = this.#deps.store.getRunner(id);
+    if (!runner)
+      throw new SetupError(
+        m.unknown(
+          id,
+          this.#deps.store
+            .listRunners()
+            .map((entry) => entry.id)
+            .join(', ') || '—',
+        ),
+      );
+    const jobs = this.#deps.store.activeRunnerJobs(id);
+    const backend = this.#deps.hub.capabilities(id)?.backend ?? null;
+    return {
+      locale,
+      target: `runner/${id}`,
+      text: m.removalPlan(
+        id,
+        jobs.map((job) => `${job.id.slice(0, 8)} ${job.label}`),
+      ),
+      execute: async () => {
+        const { cancelled } = await this.#deps.hub.remove(id);
+        return m.removed(
+          id,
+          cancelled,
+          runnerCleanupCommands(id, backend)
+            .map((line) => `\`${line}\``)
+            .join('\n'),
+        );
+      },
+    };
+  }
+}

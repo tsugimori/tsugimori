@@ -167,8 +167,8 @@ const messages = {
       occupied:
         'The webhook listener is already in use. Run /ingress check in the running gateway.',
     },
-    addUsage: `Usage: ${c('/setup add')} <agent|platform> <kind> [--id <id>] or ${c('/setup add ingress')} [provider]. Omit --id to choose a name during setup.`,
-    loginUsage: `Usage: ${c('/setup login')} <id|ingress>`,
+    addUsage: `Usage: ${c('/setup add')} <agent|platform> <kind> [--id <id>], ${c('/setup add ingress')} [provider] or ${c('/setup add runner')} [here|remote] [--id <id>]. Omit --id to choose a name during setup.`,
+    loginUsage: `Usage: ${c('/setup login')} <id|ingress|runner>`,
     setupUsage: `Usage: ${c('/setup add')}, ${c('/setup login')}, ${c('/setup remove')} or ${c('/setup pair new')}`,
     allowlisted: 'Chat allowlisted.',
     removedFromAllowlist: 'Chat removed from the allowlist.',
@@ -347,8 +347,24 @@ const messages = {
     runners: {
       plan: 'Steps: 1. name 2. where it runs 3. pairing code to your DM 4. run the command on the machine',
       name: (suggested: string) =>
-        `Runner ID? Reply with a name, or use ${c(suggested)}.`,
-      where: `Where will this runner run? ${c('this host')} / ${c('another machine')}`,
+        `Runner ID: ${c(suggested)}. For another ID, use ${c('/setup add runner --id <id>')}.`,
+      usage: `Usage: ${c('/setup add runner')} [here|remote] [--id <id>]`,
+      codeNotSent: (id: string) =>
+        `I couldn’t deliver the pairing code for runner ${c(id)} privately. Send me a direct message, then run ${c(`/setup add runner remote --id ${id}`)} again.`,
+      noListener: 'The webhook listener does not run on this host.',
+      unknown: (id: string, list: string) =>
+        `There is no runner ${c(id)}. Registered runners: ${list}.`,
+      removalPlan: (id: string, jobs: string[]) =>
+        [
+          `Remove runner ${c(id)}:`,
+          '- revoke its token and close its connection',
+          jobs.length
+            ? `- cancel ${jobs.length} unfinished jobs, each waking its chat: ${jobs.join(', ')}`
+            : '- no unfinished jobs to cancel',
+          '- keep the job history',
+        ].join('\n'),
+      removeUsage: `Usage: ${c('/setup remove runner <id>')}`,
+      where: `Where will this runner run? This host (${c('here')}) or another machine (${c('remote')}).`,
       thisHost: 'this host',
       anotherMachine: 'another machine',
       code: (url: string, code: string) =>
@@ -848,8 +864,8 @@ const messages = {
       occupied:
         'Webhook 監聽位址已使用。請在執行中的閘道器使用 /ingress check。',
     },
-    addUsage: `用法：${c('/setup add')} <agent|platform> <kind> [--id <id>] 或 ${c('/setup add ingress')} [provider]。省略 --id 可在設定時選擇名稱。`,
-    loginUsage: `用法：${c('/setup login')} <id|ingress>`,
+    addUsage: `用法：${c('/setup add')} <agent|platform> <kind> [--id <id>]、${c('/setup add ingress')} [provider] 或 ${c('/setup add runner')} [here|remote] [--id <id>]。省略 --id 可在設定時選擇名稱。`,
+    loginUsage: `用法：${c('/setup login')} <id|ingress|runner>`,
     setupUsage: `用法：${c('/setup add')}、${c('/setup login')}、${c('/setup remove')} 或 ${c('/setup pair new')}`,
     allowlisted: '已將此聊天室加入允許清單。',
     removedFromAllowlist: '已將此聊天室移出允許清單。',
@@ -1013,8 +1029,24 @@ const messages = {
     runners: {
       plan: '步驟：1. 命名 2. 執行位置 3. 配對碼私訊給你 4. 在該機器執行指令',
       name: (suggested: string) =>
-        `執行器 ID？請回覆名稱，或使用 ${c(suggested)}。`,
-      where: `執行器要在哪裡執行？${c('本機')} / ${c('其他機器')}`,
+        `執行器 ID：${c(suggested)}。若要其他 ID，請用 ${c('/setup add runner --id <id>')}。`,
+      usage: `用法：${c('/setup add runner')} [here|remote] [--id <id>]`,
+      codeNotSent: (id: string) =>
+        `執行器 ${c(id)} 的配對碼無法透過私訊送達。請先私訊我，再執行一次 ${c(`/setup add runner remote --id ${id}`)}。`,
+      noListener: '這台主機上的 webhook 監聽沒有在執行。',
+      unknown: (id: string, list: string) =>
+        `沒有執行器 ${c(id)}。已註冊的執行器：${list}。`,
+      removalPlan: (id: string, jobs: string[]) =>
+        [
+          `移除執行器 ${c(id)}：`,
+          '- 撤銷它的 token 並關閉連線',
+          jobs.length
+            ? `- 取消 ${jobs.length} 個未完成的工作，並各自喚醒其聊天室：${jobs.join('、')}`
+            : '- 沒有需要取消的未完成工作',
+          '- 保留工作紀錄',
+        ].join('\n'),
+      removeUsage: `用法：${c('/setup remove runner <id>')}`,
+      where: `執行器要在哪裡執行？本機（${c('here')}）或其他機器（${c('remote')}）。`,
       thisHost: '本機',
       anotherMachine: '其他機器',
       code: (url: string, code: string) =>

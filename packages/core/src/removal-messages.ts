@@ -63,7 +63,7 @@ export function removalMessages(locale: Config['locale']) {
       unavailable: '無法產生或完成移除作業。請查看工作區與服務狀態。',
       unknown: (category: string, id: string, ids: string[]) =>
         `找不到${category === 'agent' ? '代理' : '平台'} ${id}。已設定（${ids.length}）：${list(ids)}。`,
-      usage: `用法：${c('/setup remove')} <platform|agent> <id>`,
+      usage: `用法：${c('/setup remove')} <platform|agent|runner> <id>`,
     };
   }
   return {
@@ -121,7 +121,7 @@ export function removalMessages(locale: Config['locale']) {
       'Unable to plan or complete removal. Check the workspace and gateway status.',
     unknown: (category: string, id: string, ids: string[]) =>
       `Unknown ${category} ${id}. Configured IDs (${ids.length}) · ${list(ids)}.`,
-    usage: `Usage: ${c('/setup remove')} <platform|agent> <id>`,
+    usage: `Usage: ${c('/setup remove')} <platform|agent|runner> <id>`,
   };
 }
 

@@ -16516,7 +16516,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
       ['/stop unknown', ['/stop'], []],
       ['/btw', ['/btw'], [`/btw <${message}>`]],
       ['/ask', ['/ask'], [`/ask <${message}>`]],
-      ['/setup login', ['/setup login'], ['/setup login <id|ingress>']],
+      ['/setup login', ['/setup login'], ['/setup login <id|ingress|runner>']],
       ['/preview unknown', ['/preview close'], ['/preview close <id>']],
       [
         '/ingress unknown',
@@ -16531,13 +16531,13 @@ for (const locale of ['en', 'zh-TW'] as const) {
       ],
       [
         '/setup add unknown',
-        ['/setup add', '/setup add ingress'],
+        ['/setup add', '/setup add ingress', '/setup add runner'],
         ['/setup add <agent|platform> <kind> [--id <id>]'],
       ],
       [
         '/setup remove unknown',
         ['/setup remove'],
-        ['/setup remove <platform|agent> <id>'],
+        ['/setup remove <platform|agent|runner> <id>'],
       ],
     ] as const;
     const render = (command: string) => {

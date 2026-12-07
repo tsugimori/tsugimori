@@ -184,7 +184,13 @@ interface Prompt {
   close(): void;
 }
 
+/**
+ * Asks on the terminal. Without one (the gateway sets up its own host
+ * runner), every question takes its default.
+ */
 function terminalPrompt(): Prompt {
+  if (!process.stdin.isTTY)
+    return { ask: () => Promise.resolve(''), close: () => {} };
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   return { ask: (question) => rl.question(question), close: () => rl.close() };
 }

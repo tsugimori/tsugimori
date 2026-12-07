@@ -52,6 +52,7 @@ import {
   minUpdateCheckMinutes,
   updateSettings,
   watch,
+  webhookListen,
 } from '@tsugimori/config';
 import { ContextAssembler } from '@tsugimori/context';
 import { RouteTunnels, siteForHostname } from '@tsugimori/egress';
@@ -60,6 +61,7 @@ import {
   chatSetupText,
   defaultCompactAt,
   isFinalJobStatus,
+  parseWebhookListen,
   plainSetupText,
   SendFailure,
   setupCode,
@@ -75,8 +77,11 @@ import {
 } from '@tsugimori/scheduler';
 import { workAdapterId } from '@tsugimori/storage';
 import { Tracer } from '@tsugimori/trace';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 import type {
@@ -166,6 +171,7 @@ import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
 import { RunnerRelay } from './runner-relay.ts';
+import { RunnerSetup } from './runner-setup.ts';
 import { runnerTools } from './runner-tools.ts';
 import { RunnerHub, runnerLimits } from './runners.ts';
 import { Runtime } from './runtime.ts';
@@ -371,6 +377,7 @@ export class Gateway {
   readonly #backgroundMemory: BackgroundMemory;
   readonly #chatSetup: ChatSetup;
   readonly #chatRemoval: ChatRemoval;
+  readonly #runnerSetup: RunnerSetup;
   readonly removal: Removal;
   readonly #chatChoices: ChatChoices;
   readonly #commandMenus: CommandMenus;
@@ -844,7 +851,27 @@ export class Gateway {
       registry,
       trace: this.#trace,
     });
+    this.#runnerSetup = new RunnerSetup({
+      hub: this.#runners,
+      localUrl: () => {
+        const address = parseWebhookListen(webhookListen(this.#runtime.config));
+        return (
+          address &&
+          `ws://${address.host === '::1' ? '[::1]' : address.host}:${address.port}`
+        );
+      },
+      locale: () => this.#runtime.config.locale,
+      log,
+      publicReady: () => this.#webhooks.status().state === 'ok',
+      publicUrl: (path) => this.#webhooks.url(path),
+      runConnect: (args) => runCli(args),
+      sendOwnerSecret: (text, target) => this.#sendOwnerSecret(text, target),
+      store,
+      trace: this.#trace,
+      workspace,
+    });
     this.#chatRemoval = new ChatRemoval({
+      runnerRemoval: (id, locale) => this.#runnerSetup.removal(id, locale),
       choices: this.#chatChoices,
       execute: (plan, actor, adapterId) =>
         this.removeInstance(plan, actor, adapterId),
@@ -5522,6 +5549,34 @@ export class Gateway {
         break;
       }
       case 'add': {
+        const runnerRequest = /^runner(?:\s+([\s\S]*))?$/u.exec(args);
+        if (runnerRequest) {
+          if (!owner) await send(m.setup.ownerStep);
+          else
+            await this.#runnerSetup.add(runnerRequest[1] ?? '', {
+              actor: { adapterId: adapter.id, userId: message.userId },
+              chat: {
+                adapterId: adapter.id,
+                chatId: message.chatId,
+                ...(message.threadId !== undefined && {
+                  threadId: message.threadId,
+                }),
+              },
+              reply: (text, choices) => send(text, choices),
+              post: (text) =>
+                this.#postRunnerNotice(
+                  {
+                    adapterId: adapter.id,
+                    chatId: message.chatId,
+                    ...(message.threadId !== undefined && {
+                      threadId: message.threadId,
+                    }),
+                  },
+                  text,
+                ),
+            });
+          break;
+        }
         const ingressRequest = /^ingress(?:\s+(\S+))?$/.exec(args);
         if (ingressRequest) {
           if (!owner) {
@@ -5581,6 +5636,11 @@ export class Gateway {
                     value: name,
                     label: workspaceSetup.label,
                   })),
+                  {
+                    value: 'runner',
+                    label: 'Runner',
+                    localized: { 'zh-TW': '執行器' },
+                  },
                 ]
               : []),
           ]);
@@ -5637,7 +5697,16 @@ export class Gateway {
       }
       case 'login': {
         const ingressProvider = this.#runtime.config.ingress?.provider;
-        if (args === 'ingress') {
+        const [loginId = '', loginMethod = '', ...extra] = args.split(/\s+/u);
+        const runnerLogin =
+          store.getRunner(loginId) &&
+          !this.#runtime.config.agents.some(({ id }) => id === loginId);
+        if (runnerLogin) {
+          if (!owner) await send(m.setup.ownerStep);
+          else if (extra.length)
+            await send(systemMessages(locale).runners.loginUsage);
+          else await this.#runnerSetup.login(loginId, loginMethod, send);
+        } else if (args === 'ingress') {
           if (!owner) await send(m.setup.ownerStep);
           else if (
             !ingressProvider ||
@@ -5658,6 +5727,7 @@ export class Gateway {
             commandChoices([
               ...this.#runtime.config.agents.map(({ id }) => id),
               ...(owner && ingressProvider ? ['ingress'] : []),
+              ...(owner ? store.listRunners().map(({ id }) => id) : []),
             ]),
           );
         else
@@ -5717,6 +5787,33 @@ export class Gateway {
           }
           if (!choices.length) lines.push(removal.noRemovable);
           await send(lines.join('\n'), choices, removal.removeHint(args));
+          break;
+        }
+        const runnerRemoval = /^runner(?:\s+(\S+))?$/u.exec(args);
+        if (runnerRemoval) {
+          const runners = store.listRunners().map(({ id }) => id);
+          if (!owner) await send(m.setup.ownerStep);
+          else if (!runnerRemoval[1])
+            await send(
+              systemMessages(locale).runners.removeUsage,
+              runners.map((id) => ({ value: `runner ${id}`, label: id })),
+            );
+          else {
+            const replace =
+              finish && address
+                ? { address, fallback: () => finish(selectedCommand) }
+                : undefined;
+            if (!replace && adapter.updateChoices)
+              await finish?.(selectedCommand);
+            await this.#chatRemoval.start(
+              adapter,
+              chat,
+              message,
+              { category: 'runner', id: runnerRemoval[1] },
+              locale,
+              replace,
+            );
+          }
           break;
         }
         const match =
@@ -6509,6 +6606,36 @@ export type { RemovalTarget } from '@tsugimori/storage';
 export type { SetupIO, SetupRequest } from './setup.ts';
 
 export { systemInstallPlan } from './system-setup.ts';
+
+/** The CLI entry of this build, for commands the gateway runs itself. */
+const cliEntry = fileURLToPath(
+  new URL(
+    import.meta.url.endsWith('.js')
+      ? '../../cli/dist/index.js'
+      : '../../cli/src/cli.ts',
+    import.meta.url,
+  ),
+);
+
+/** Runs `tsugimori <args>` without a terminal and keeps the output tail. */
+function runCli(args: string[]) {
+  return new Promise<{ code: number; output: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [cliEntry, ...args], {
+      cwd: homedir(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    const keep = (chunk: Buffer) => {
+      output = (output + chunk.toString('utf8')).slice(-64 * 1024);
+    };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    child.once('error', reject);
+    child.once('close', (code, signal) =>
+      resolve({ code: code ?? (signal ? 128 : 1), output }),
+    );
+  });
+}
 
 export { plainSetupText, SetupError } from '@tsugimori/plugin-sdk';
 export type { SetupDependencies } from '@tsugimori/plugin-sdk';

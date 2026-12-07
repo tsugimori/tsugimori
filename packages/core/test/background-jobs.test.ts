@@ -660,4 +660,8 @@ test('/jobs lists runner jobs with their reasons first and /status shows runners
   });
   await f.ask('status-runner', '/status');
   assert.match(plain(), /Runner\W+box\W+not connected yet/u);
+  await f.ask('add-runner', '/setup add runner');
+  assert.match(plain(), /Runner ID\W+runner\W/u);
+  await f.ask('remove-runner', '/setup remove runner nope');
+  assert.match(plain(), /There is no runner\W+nope/u);
 });

@@ -1,0 +1,239 @@
+import type { PromptChoice } from '@tsugimori/plugin-sdk';
+import type { RunnerRecord } from '@tsugimori/storage';
+
+import { plainSetupText } from '@tsugimori/plugin-sdk';
+import { SqliteStore } from '@tsugimori/storage-sqlite';
+import { Tracer } from '@tsugimori/trace';
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+
+import type { RunnerHub } from '../src/runners.ts';
+
+import { redactPairingCodes } from '../src/inbound-message.ts';
+import { newJobRecord } from '../src/jobs.ts';
+import { RunnerSetup, suggestedRunnerId } from '../src/runner-setup.ts';
+
+const chat = { adapterId: 'fake-main', chatId: 'room' };
+
+function runner(id: string): RunnerRecord {
+  return {
+    id,
+    tokenHash: 'hash',
+    pairingDigest: null,
+    pairingExpiresAt: null,
+    local: false,
+    createdByAdapterId: chat.adapterId,
+    createdByUserId: 'owner',
+    setupChat: chat,
+    createdAt: 0,
+    pairedAt: 0,
+    lastConnectedAt: null,
+    lastSeenAt: null,
+    sha: null,
+    protocol: null,
+    capabilities: null,
+  };
+}
+
+function setupFixture(
+  t: TestContext,
+  {
+    connect = { code: 0, output: '' },
+    ready = true,
+    dm = true,
+  }: {
+    connect?: { code: number; output: string };
+    dm?: boolean;
+    ready?: boolean;
+  } = {},
+) {
+  const store = new SqliteStore(':memory:');
+  const trace = new Tracer(store, { ringSize: 100 });
+  t.after(async () => {
+    await trace.flush();
+    store.close();
+  });
+  const calls: { args: unknown[]; name: string }[] = [];
+  const hub = {
+    createPairing: (...args: unknown[]) => {
+      calls.push({ name: 'createPairing', args });
+      return 'abcdefghijklmnop';
+    },
+    syncRoutes: async () => {},
+    capabilities: () => ({ backend: 'docker' }),
+    remove: async (id: string) => {
+      calls.push({ name: 'remove', args: [id] });
+      return { cancelled: 1, runner: undefined };
+    },
+    startLogin: async (id: string, method: string) => {
+      calls.push({ name: 'startLogin', args: [id, method] });
+      if (id === 'gone') throw new Error('Runner gone is not connected');
+    },
+  } as unknown as RunnerHub;
+  const secrets: string[] = [];
+  const replies: { choices?: PromptChoice[]; text: string }[] = [];
+  const posts: string[] = [];
+  const connects: string[][] = [];
+  const setup = new RunnerSetup({
+    hub,
+    localUrl: () => 'ws://127.0.0.1:8789',
+    locale: () => 'en',
+    log: () => {},
+    publicReady: () => ready,
+    publicUrl: (path) => `https://hooks.example.com${path}`,
+    runConnect: async (args) => {
+      connects.push(args);
+      return connect;
+    },
+    sendOwnerSecret: async (text) => {
+      secrets.push(plainSetupText(text));
+      return dm;
+    },
+    store,
+    trace,
+    workspace: '/srv/tsugimori/ws',
+  });
+  const context = {
+    actor: { adapterId: chat.adapterId, userId: 'owner' },
+    chat,
+    post: async (text: string) => {
+      posts.push(plainSetupText(text));
+    },
+    reply: async (text: string, choices?: PromptChoice[]) => {
+      replies.push({ text: plainSetupText(text), ...(choices && { choices }) });
+    },
+  };
+  return { calls, connects, context, posts, replies, secrets, setup, store };
+}
+
+test('runner IDs are suggested in order', () => {
+  assert.equal(suggestedRunnerId(new Set()), 'runner');
+  assert.equal(suggestedRunnerId(new Set(['runner', 'runner-2'])), 'runner-3');
+});
+
+test('/setup add runner states the steps and offers both places', async (t) => {
+  const f = setupFixture(t);
+  f.store.saveRunner(runner('runner'));
+  await f.setup.add('', f.context);
+  const [first] = f.replies;
+  assert.match(first!.text, /^Steps: 1\. name 2\. where it runs/u);
+  assert.match(first!.text, /Runner ID: runner-2/u);
+  assert.deepEqual(
+    first!.choices?.map(({ value }) => value),
+    ['runner here --id runner-2', 'runner remote --id runner-2'],
+  );
+  await f.setup.add('elsewhere', f.context);
+  assert.match(f.replies.at(-1)!.text, /^Usage:/u);
+  await f.setup.add('remote --id bad/id', f.context);
+  assert.match(f.replies.at(-1)!.text, /^Usage:/u);
+});
+
+test('a remote runner needs ingress and gets its code in the owner DM', async (t) => {
+  const offline = setupFixture(t, { ready: false });
+  await offline.setup.add('remote', offline.context);
+  assert.match(offline.replies[0]!.text, /public webhook endpoint/u);
+  assert.equal(offline.calls.length, 0);
+  const f = setupFixture(t);
+  await f.setup.add('remote --id box', f.context);
+  assert.deepEqual(f.calls[0]!.args[1], {
+    actor: f.context.actor,
+    local: false,
+    setupChat: chat,
+  });
+  assert.match(
+    f.secrets[0]!,
+    /tsugimori runner connect https:\/\/hooks\.example\.com\/runner abcdefghijklmnop/u,
+  );
+  assert.match(
+    f.replies[0]!.text,
+    /pairing code for runner box is in your DM/u,
+  );
+  const blocked = setupFixture(t, { dm: false });
+  await blocked.setup.add('remote --id box', blocked.context);
+  assert.match(blocked.replies[0]!.text, /couldn’t deliver/u);
+});
+
+test('"this host" runs the connect step on the gateway host and reports a failure', async (t) => {
+  const f = setupFixture(t, {
+    connect: { code: 1, output: 'Git identity is missing' },
+  });
+  await f.setup.add('here --id local', f.context);
+  assert.deepEqual(f.calls[0]!.args[1], {
+    actor: f.context.actor,
+    local: true,
+    setupChat: chat,
+  });
+  assert.match(f.replies[0]!.text, /Setting up runner local on this host/u);
+  for (let i = 0; i < 50 && !f.posts.length; i++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(f.connects[0], [
+    'runner',
+    'connect',
+    'ws://127.0.0.1:8789/runner',
+    'abcdefghijklmnop',
+    '--local',
+    '/srv/tsugimori/ws',
+  ]);
+  assert.match(
+    f.posts[0]!,
+    /could not be set up on this host:\nGit identity is missing/u,
+  );
+});
+
+test('/setup login relays the method and reports a refusal', async (t) => {
+  const f = setupFixture(t);
+  const said: string[] = [];
+  const reply = async (text: string) => {
+    said.push(plainSetupText(text));
+  };
+  await f.setup.login('box', 'token', reply);
+  assert.deepEqual(f.calls.at(-1), {
+    name: 'startLogin',
+    args: ['box', 'token'],
+  });
+  assert.match(said.at(-1)!, /Asked runner box to start a Claude login/u);
+  await f.setup.login('box', 'password', reply);
+  assert.match(said.at(-1)!, /^Usage:/u);
+  await f.setup.login('gone', '', reply);
+  assert.match(
+    said.at(-1)!,
+    /could not log in to Claude: Runner gone is not connected/u,
+  );
+});
+
+test('removal lists unfinished jobs, then revokes and prints the cleanup', async (t) => {
+  const f = setupFixture(t);
+  assert.throws(
+    () => f.setup.removal('box', 'en'),
+    (error: Error) =>
+      /There is no runner box/u.test(plainSetupText(error.message)),
+  );
+  f.store.saveRunner(runner('box'));
+  const job = newJobRecord({
+    ...chat,
+    label: 'fix it',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: 0,
+    status: 'running',
+    userId: 'owner',
+  });
+  f.store.createJob(job, { chat: 10, total: 10 });
+  const plan = f.setup.removal('box', 'zh-TW');
+  plan.text = plainSetupText(plan.text);
+  assert.match(plan.text, /取消 1 個未完成的工作/u);
+  assert.match(plan.text, new RegExp(job.id.slice(0, 8), 'u'));
+  const done = plainSetupText(await plan.execute('owner', chat.adapterId));
+  assert.deepEqual(f.calls.at(-1), { name: 'remove', args: ['box'] });
+  assert.match(done, /docker rm -f tsugimori-runner-box/u);
+  assert.match(done, /systemctl --user disable --now tsugimori-runner/u);
+});
+
+test('pairing codes in runner connect lines are redacted', () => {
+  assert.equal(
+    redactPairingCodes(
+      'run tsugimori runner connect wss://hooks.example.com/runner abcdefghijklmnop now',
+    ),
+    'run tsugimori runner connect wss://hooks.example.com/runner [redacted] now',
+  );
+});

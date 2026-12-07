@@ -242,7 +242,7 @@ test(
 
     await f.say('/setup add');
     const categories = await f.prompt('Usage: /setup add');
-    const [agent] = buttons(categories, ['Agent', 'Platform']);
+    const [agent] = buttons(categories, ['Agent', 'Platform', 'Runner']);
     await f.press(categories.id, agent!);
     const kinds = await f.edit(categories.id);
     assert.match(kinds.text, /Choose a plugin for \/setup add agent/);
