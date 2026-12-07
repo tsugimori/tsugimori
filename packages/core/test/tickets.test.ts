@@ -7,6 +7,7 @@ import type {
 import { workAdapterId } from '@tsugimori/storage';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -1187,6 +1188,23 @@ test('private cards from a ticket thread go to the owner’s DM, never the group
     !f.platform.sent.some(
       ({ chatId, text }) => chatId === 'group' && text.includes('secret diff'),
     ),
+  );
+  // The owner approves in the DM, and the requester is checked on the
+  // platform of the ticket thread, not of the DM.
+  await f.platform.emit({
+    type: 'callback',
+    chatId: card!.chatId,
+    messageId: card!.messageId,
+    callbackId: card!.buttons!.find(({ id }) => id.startsWith('approval:once'))!
+      .id,
+    queryId: 'approve-edit',
+    userId: 'owner',
+  });
+  await f.settled();
+  await until(t, () => existsSync(join(dirname(f.path), 'AGENTS.md')));
+  assert.equal(
+    readFileSync(join(dirname(f.path), 'AGENTS.md'), 'utf8'),
+    'secret diff\n',
   );
 });
 

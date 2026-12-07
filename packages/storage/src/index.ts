@@ -11,9 +11,11 @@ import type {
   InboundMessage,
   IngressConfig,
   JobRecord,
+  OutboundMessage,
   PluginInstanceConfig,
   PreviewCloseReason,
   PrincipalRef,
+  PushWithheldReason,
   ReplyTarget,
   ResourceRef,
   SandboxCapabilities,
@@ -422,6 +424,19 @@ export type ApprovalContinuation =
         packageApproval: boolean;
       };
       workspaceEdit?: WorkspaceEditReview;
+    }
+  | {
+      kind: 'push';
+      /** The held delivery's address; its content is in `parts`. */
+      message: Omit<OutboundMessage, 'approval' | 'buttons' | 'text'>;
+      /**
+       * The withheld content in order. Queued media exist only in the
+       * adapter's memory, so a media part keeps only its handle ID.
+       */
+      parts: ({ mediaId: string } | { text: string })[];
+      reason: PushWithheldReason;
+      /** The task whose delivery was held, if any. */
+      taskId: string | null;
     };
 
 export interface WorkspaceEditReview {

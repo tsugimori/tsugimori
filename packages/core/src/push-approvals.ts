@@ -2,6 +2,7 @@ import type { Auth } from '@tsugimori/auth';
 import type { Config } from '@tsugimori/config';
 import type {
   ChatRef,
+  OutboundPart,
   PlatformAdapter,
   QueuedMedia,
 } from '@tsugimori/plugin-sdk';
@@ -22,6 +23,11 @@ export const pushApprovalAction = 'platform.push';
 
 const previewLength = 300;
 
+type PushContinuation = Extract<
+  NonNullable<ApprovalRecord['continuation']>,
+  { kind: 'push' }
+>;
+
 interface PushApprovalDependencies {
   auth: Auth;
   describe(error: unknown): string;
@@ -29,11 +35,12 @@ interface PushApprovalDependencies {
   locale(): Config['locale'];
   log: Logger;
   outbound: Outbound;
-  /** The owner's direct message that receives the card. */
-  route():
+  /** The owner's DM that receives the card for a push held on `origin`. */
+  route(origin: string):
     | {
         adapter: PlatformAdapter;
         address: { chatId: string; threadId?: string };
+        ownerId: string;
       }
     | undefined;
   store: Store;
@@ -43,7 +50,9 @@ interface PushApprovalDependencies {
 /**
  * Asks the owner before pushing a delivery that an adapter held back with its
  * `ask` push setting. Each approval covers only that one delivery. The held
- * delivery stays in memory, so a restart drops it.
+ * delivery is stored with the approval, so a pending card survives a restart.
+ * Queued media exist only in the adapter's memory: after a restart or an
+ * adapter reload the text is pushed and the lost media are recorded.
  */
 export class PushApprovals {
   readonly #deps: PushApprovalDependencies;
@@ -57,9 +66,8 @@ export class PushApprovals {
     const { auth, log, outbound, store, trace } = this.#deps;
     const { adapter, error, message } = withheld;
     const target = { adapterId: adapter.id, chatId: conversationId(message) };
-    const route = this.#deps.route();
-    const owner = route && auth.owner(route.adapter.id);
-    if (!route || !owner) {
+    const route = this.#deps.route(adapter.id);
+    if (!route) {
       log({
         level: 'error',
         event: 'outbound.push_approval_failed',
@@ -87,11 +95,32 @@ export class PushApprovals {
       status: 'completed',
       sourceMessageId: '',
     });
-    const approval = auth.createApproval(chat, taskId, owner, {
-      action: pushApprovalAction,
-      resource: { type: 'chat', ...target },
-      reuseGrant: false,
-    });
+    const address: PushContinuation['message'] = Object.fromEntries(
+      Object.entries(message).filter(
+        ([key]) => key !== 'approval' && key !== 'buttons' && key !== 'text',
+      ),
+    ) as PushContinuation['message'];
+    const approval = auth.createApproval(
+      chat,
+      taskId,
+      route.ownerId,
+      {
+        action: pushApprovalAction,
+        resource: { type: 'chat', ...target },
+        reuseGrant: false,
+      },
+      {
+        continuation: {
+          kind: 'push',
+          message: address,
+          parts: error.remaining.map((part) =>
+            'text' in part ? { text: part.text } : { mediaId: part.media.id },
+          ),
+          reason: error.reason,
+          taskId: withheld.taskId ?? null,
+        },
+      },
+    );
     this.#pending.set(approval.id, withheld);
     const useButtons = route.adapter.capabilities.inlineButtons === true;
     const { buttons } = approvalMessages(this.#deps.locale());
@@ -118,8 +147,6 @@ export class PushApprovals {
             : undefined,
         },
         {
-          // The card is the approval mechanism, so it may push itself.
-          approvedPush: true,
           onReceipt: ({ messageId }) =>
             store.linkApproval(approval.id, messageId, {}),
         },
@@ -127,6 +154,7 @@ export class PushApprovals {
       trace.record('outbound.push_approval_requested', {
         ...target,
         approvalId: approval.id,
+        cardAdapterId: chat.adapterId,
         taskId: withheld.taskId ?? null,
       });
     } catch (sendError) {
@@ -137,6 +165,7 @@ export class PushApprovals {
         event: 'outbound.push_approval_failed',
         ...target,
         approvalId: approval.id,
+        cardAdapterId: chat.adapterId,
         taskId: withheld.taskId,
         textLength: error.textLength,
         error: this.#deps.describe(sendError),
@@ -168,48 +197,93 @@ export class PushApprovals {
     const { getAdapter, log, outbound, store } = this.#deps;
     const withheld = this.#pending.get(record.id);
     this.#pending.delete(record.id);
+    const held =
+      record.continuation?.kind === 'push' ? record.continuation : undefined;
     const target =
       record.resource.type === 'chat'
         ? {
             adapterId: record.resource.adapterId,
             chatId: record.resource.chatId,
           }
-        : {};
+        : undefined;
+    const textLength = held && textLengthOf(held);
     if (!approved) {
       log({
         level: 'info',
         event: 'outbound.push_denied',
         ...target,
         approvalId: record.id,
-        textLength: withheld?.error.textLength,
+        textLength,
       });
       return;
     }
     const m = approvalMessages(this.#deps.locale()).push;
+    const adapter = target && getAdapter(target.adapterId);
+    // The held media handles belong to the adapter instance that queued them.
+    const live =
+      withheld && adapter === withheld.adapter ? withheld : undefined;
+    const parts: OutboundPart[] = live
+      ? [...live.error.remaining]
+      : (held?.parts.flatMap((part) => ('text' in part ? [part] : [])) ?? []);
+    const lostMedia = live
+      ? []
+      : (held?.parts.flatMap((part) =>
+          'mediaId' in part ? [part.mediaId] : [],
+        ) ?? []);
     let notice: string | undefined;
-    if (!withheld || getAdapter(withheld.adapter.id) !== withheld.adapter) {
+    if (!adapter || !held || (!live && !parts.length)) {
       log({
-        level: 'warn',
+        level: 'error',
         event: 'outbound.push_approval_unavailable',
         ...target,
         approvalId: record.id,
+        reason: !adapter
+          ? 'platform_not_running'
+          : !held
+            ? 'no_held_message'
+            : 'media_lost',
+        textLength,
+        mediaIds: lostMedia,
       });
       notice = m.unavailable;
     } else {
-      const { adapter, error, message } = withheld;
-      try {
-        await outbound.send(adapter, message, {
-          approvedPush: true,
-          media: mediaOf(error.remaining),
-          parts: error.remaining,
+      if (lostMedia.length)
+        log({
+          level: 'error',
+          event: 'outbound.push_media_lost',
+          ...target,
+          approvalId: record.id,
+          taskId: held.taskId ?? undefined,
+          reason: withheld ? 'adapter_reloaded' : 'not_in_memory',
+          mediaIds: lostMedia,
+          textLength,
         });
+      try {
+        await outbound.send(
+          adapter,
+          live
+            ? live.message
+            : {
+                ...held.message,
+                text: parts
+                  .flatMap((part) => ('text' in part ? [part.text] : []))
+                  .join('\n\n'),
+              },
+          {
+            approvedPush: true,
+            media: mediaOf(parts),
+            parts,
+          },
+        );
         log({
           level: 'info',
           event: 'outbound.push_approved',
           ...target,
           approvalId: record.id,
-          textLength: error.textLength,
+          textLength,
+          mediaCount: lostMedia.length,
         });
+        if (lostMedia.length) notice = m.mediaLost(lostMedia.length);
       } catch (sendError) {
         const detail = this.#deps.describe(sendError);
         log({
@@ -217,7 +291,7 @@ export class PushApprovals {
           event: 'outbound.push_approved_failed',
           ...target,
           approvalId: record.id,
-          textLength: error.textLength,
+          textLength,
           error: detail,
         });
         notice = m.failed(
@@ -225,7 +299,7 @@ export class PushApprovals {
         );
       }
     }
-    // The card already shows the decision; only a failure needs a notice.
+    // The card already shows the decision; only a failure or loss needs a notice.
     const card = getAdapter(record.adapterId);
     const address = store.deliveryAddress(record);
     if (!notice || !card || !address) return;
@@ -251,23 +325,33 @@ export class PushApprovals {
       );
   }
 
-  /** Drops held pushes whose approvals expired or were withdrawn. */
-  discard(id: string) {
-    const withheld = this.#pending.get(id);
-    if (!withheld) return;
-    this.#pending.delete(id);
+  /** Drops a held push whose approval expired or was withdrawn. */
+  discard(record: ApprovalRecord) {
+    if (record.action !== pushApprovalAction) return;
+    this.#pending.delete(record.id);
+    const held =
+      record.continuation?.kind === 'push' ? record.continuation : undefined;
     this.#deps.log({
       level: 'warn',
       event: 'outbound.push_dropped',
-      adapterId: withheld.adapter.id,
-      chatId: conversationId(withheld.message),
-      approvalId: id,
+      ...(record.resource.type === 'chat' && {
+        adapterId: record.resource.adapterId,
+        chatId: record.resource.chatId,
+      }),
+      approvalId: record.id,
       reason: 'approval_ended',
-      textLength: withheld.error.textLength,
+      textLength: held && textLengthOf(held),
     });
   }
 }
 
-function mediaOf(parts: WithheldPush['error']['remaining']): QueuedMedia[] {
+function mediaOf(parts: readonly OutboundPart[]): QueuedMedia[] {
   return parts.flatMap((part) => ('media' in part ? [part.media] : []));
+}
+
+function textLengthOf({ parts }: PushContinuation) {
+  return parts.reduce(
+    (total, part) => total + ('text' in part ? part.text.length : 0),
+    0,
+  );
 }

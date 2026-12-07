@@ -97,7 +97,14 @@ export interface Config {
   ingress?: IngressConfig;
   locale: 'en' | 'zh-TW';
   name?: string;
-  notifications: { startup: boolean };
+  notifications: {
+    /**
+     * Where a card or prompt that a chat request sends to the owner's DM goes:
+     * the primary platform, or the platform of the request.
+     */
+    privatePlatform: 'origin' | 'primary';
+    startup: boolean;
+  };
   owner: Record<string, string>;
   platforms: PlatformInstanceConfig[];
   plugins?: Record<string, Record<string, unknown>>;

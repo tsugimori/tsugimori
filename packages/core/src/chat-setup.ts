@@ -35,12 +35,17 @@ import { systemMessages } from './system-messages.ts';
 import { reply } from './tasks.ts';
 
 interface Pending {
+  /** The platform and chat that show the prompt and take the answer. */
   adapterId: string;
   chatId: string;
   messageId?: string;
+  /** The chat where /setup runs, which can be on another platform than the prompt. */
   origin: string;
+  originAdapterId: string;
+  originUserId: string;
   respond(text: string): void;
   secret: boolean;
+  /** Who answers the prompt, on the prompt's platform. */
   userId: string;
 }
 
@@ -52,7 +57,8 @@ interface Running {
   delegated: boolean;
   done: Promise<SetupCancelled | undefined>;
   finished?: boolean;
-  secretChatId?: string;
+  /** The chat of the last secret prompt and who answers it there. */
+  secretChat?: ChatRef & { userId: string };
   userId: string;
 }
 
@@ -63,10 +69,26 @@ interface Dependencies {
   choices: ChatChoices;
   log: Logger;
   outbound: Outbound;
+  /**
+   * The owner's DM for a private prompt raised by a request on `origin`: on
+   * the primary platform, or on `origin` when `notifications.privatePlatform`
+   * is `origin`, falling back in config order.
+   */
+  ownerRoute(origin: string):
+    | {
+        adapter: PlatformAdapter;
+        address: { chatId: string; threadId?: string };
+        ownerId: string;
+      }
+    | undefined;
   redact(text: string): string;
   runtime: Runtime;
-  /** Sends a private setup code to the owner's DM on the primary platform, falling back in config order. */
-  sendOwnerSecret(text: string, target: string): Promise<boolean>;
+  /** Sends a private setup code to the owner's DM, routed like {@link ownerRoute}. */
+  sendOwnerSecret(
+    text: string,
+    target: string,
+    origin: string,
+  ): Promise<boolean>;
   setup: GuidedSetup;
   store: Store;
   trace: Tracer;
@@ -109,6 +131,12 @@ export class ChatSetup {
         );
       return true;
     }
+    // The prompt can be on another platform than the chat where /setup runs.
+    const atPrompt =
+      prompt?.adapterId === chat.adapterId && prompt.userId === message.userId;
+    const atOrigin =
+      prompt?.originAdapterId === chat.adapterId &&
+      prompt.originUserId === message.userId;
     const eligible =
       command !== 'stop' &&
       prompt &&
@@ -116,10 +144,10 @@ export class ChatSetup {
       command !== 'other-bot' &&
       command !== 'setup' &&
       this.#running?.current() &&
-      prompt.adapterId === chat.adapterId &&
-      prompt.userId === message.userId;
+      (atPrompt || atOrigin);
     const linked =
       eligible &&
+      atPrompt &&
       prompt.chatId === chat.chatId &&
       message.replyTo &&
       message.replyTo.id === prompt.messageId;
@@ -138,7 +166,8 @@ export class ChatSetup {
       Boolean(
         eligible &&
         prompt.secret &&
-        (prompt.chatId === chat.chatId || prompt.origin === chat.chatId) &&
+        ((atPrompt && prompt.chatId === chat.chatId) ||
+          (atOrigin && prompt.origin === chat.chatId)) &&
         command !== 'sandbox' &&
         command !== 'status' &&
         command !== 'ingress',
@@ -204,34 +233,38 @@ export class ChatSetup {
     const m = systemMessages(runtime.config.locale).setup;
     const run = this.#running;
     const pending = this.#pending;
+    const inRun =
+      run?.adapterId === adapter.id &&
+      (run.userId === message.userId || (owner && run.delegated)) &&
+      chat.chatId === run.chatId;
+    // A secret prompt's DM, which can be on the primary platform, cancels too.
+    const inSecretPrompt =
+      pending?.secret &&
+      pending.adapterId === adapter.id &&
+      pending.chatId === chat.chatId &&
+      pending.userId === message.userId &&
+      message.chatKind === 'dm';
     if (
       !run ||
       run.finished ||
       run.cancel.signal.aborted ||
-      run.adapterId !== adapter.id ||
-      (run.userId !== message.userId && !(owner && run.delegated)) ||
-      (chat.chatId !== run.chatId &&
-        !(
-          pending?.secret &&
-          pending.chatId === chat.chatId &&
-          message.chatKind === 'dm'
-        ))
+      !(inRun || inSecretPrompt)
     ) {
       await adapter.send(reply(message, m.idle));
       return;
     }
     if (pending?.messageId)
       store.markSetupSecret(
-        { adapterId: adapter.id, chatId: pending.chatId },
+        { adapterId: pending.adapterId, chatId: pending.chatId },
         pending.messageId,
       );
-    if (run.secretChatId) {
+    if (run.secretChat) {
       const now = Date.now();
       for (const [key, expires] of this.#cancelledSecretChats)
         if (expires <= now) this.#cancelledSecretChats.delete(key);
-      for (const chatId of [run.chatId, run.secretChatId])
+      for (const { adapterId, chatId, userId } of [run, run.secretChat])
         this.#cancelledSecretChats.set(
-          JSON.stringify([adapter.id, chatId, run.userId]),
+          JSON.stringify([adapterId, chatId, userId]),
           now + 10 * 60_000,
         );
     }
@@ -444,15 +477,30 @@ export class ChatSetup {
             const closed = Promise.withResolvers<void>();
             promptClosed = closed.promise;
             const privatePrompt = secret && message.chatKind !== 'dm';
+            // The owner's private prompt goes to the owner's DM like other
+            // private owner cards; an operator's goes to their own DM here.
+            const ownerPrompt =
+              privatePrompt && !delegated && auth.isOwner(actor)
+                ? this.#deps.ownerRoute(adapterId)
+                : undefined;
             const dm =
               privatePrompt &&
+              !ownerPrompt &&
               request.mode === 'add' &&
               request.category === 'plugin'
                 ? ownerAddress(message.userId)
                 : undefined;
-            const address: Omit<OutboundMessage, 'text'> = privatePrompt
-              ? { chatId: dm?.chatId ?? message.userId, threadId: dm?.threadId }
-              : reply(message, '');
+            const address: Omit<OutboundMessage, 'text'> = ownerPrompt
+              ? {
+                  chatId: ownerPrompt.address.chatId,
+                  threadId: ownerPrompt.address.threadId,
+                }
+              : privatePrompt
+                ? {
+                    chatId: dm?.chatId ?? message.userId,
+                    threadId: dm?.threadId,
+                  }
+                : reply(message, '');
             const messages = systemMessages(locale).choices;
             const options = secret ? [] : (choices ?? []);
             const response = Promise.withResolvers<string>();
@@ -487,16 +535,22 @@ export class ChatSetup {
               response.resolve(answer);
             };
             const pending: Pending = {
-              adapterId,
+              adapterId: ownerPrompt?.adapter.id ?? adapterId,
               chatId: privatePrompt ? conversationId(address) : origin,
               origin,
+              originAdapterId: adapterId,
+              originUserId: message.userId,
               secret,
-              userId: message.userId,
+              userId: ownerPrompt?.ownerId ?? message.userId,
               respond,
             };
             this.#pending = pending;
             if (secret && this.#running?.cancel === cancel)
-              this.#running.secretChatId = pending.chatId;
+              this.#running.secretChat = {
+                adapterId: pending.adapterId,
+                chatId: pending.chatId,
+                userId: pending.userId,
+              };
             try {
               // One notice per step, not one per secret question.
               if (privatePrompt && privateNotice !== progress) {
@@ -507,7 +561,8 @@ export class ChatSetup {
                 );
               }
               signal.throwIfAborted();
-              const current = platform();
+              const originAdapter = platform();
+              const current = ownerPrompt?.adapter ?? originAdapter;
               const inline =
                 options.length > 0 &&
                 options.length <=
@@ -534,7 +589,7 @@ export class ChatSetup {
                         ].join('\n'),
                   ),
                 },
-                replyChoice,
+                current === originAdapter ? replyChoice : undefined,
               );
               if (inline)
                 buttons = await this.#deps.choices.send(
@@ -564,7 +619,7 @@ export class ChatSetup {
               // A cancellation can arrive before the platform returns the prompt ID.
               if (secret || cancel.signal.aborted)
                 store.markSetupSecret(
-                  { adapterId, chatId: pending.chatId },
+                  { adapterId: pending.adapterId, chatId: pending.chatId },
                   receipt.messageId,
                 );
               pending.messageId = receipt.messageId;
@@ -682,6 +737,7 @@ export class ChatSetup {
           : await this.#deps.sendOwnerSecret(
               instructions,
               'setup.pairing_code',
+              adapterId,
             );
         if (!direct || !delivered)
           await show(

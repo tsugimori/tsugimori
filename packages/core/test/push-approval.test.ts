@@ -2,11 +2,20 @@ import type { PlatformAdapter } from '@tsugimori/plugin-sdk';
 
 import { approvalCallbackId } from '@tsugimori/auth';
 import { PushWithheld } from '@tsugimori/plugin-sdk';
+import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { Gateway, type Logger, PluginRegistry } from '../src/index.ts';
 import { pushApprovalAction } from '../src/push-approvals.ts';
-import { chat, fixture, inbound, until } from './fixtures/gateway.ts';
+import {
+  chat,
+  createPlatform,
+  fixture,
+  inbound,
+  until,
+} from './fixtures/gateway.ts';
 
 type SendOptions = Parameters<PlatformAdapter['send']>[1];
 
@@ -182,4 +191,101 @@ test('push never drops the message without a card and logs it in full', async (t
         name === 'outbound.push_withheld' && attrs.textLength === 11,
     ),
   );
+});
+
+test('a pending push ask survives a restart: the text is pushed and lost media are recorded', async (t) => {
+  const f = await fixture(
+    t,
+    async function* () {
+      yield { type: 'text.final', text: 'Late answer' };
+    },
+    true,
+    { durable: true, outboundPush: 'metered' },
+  );
+  await f.platform.emit(inbound('owner-dm', 'Register', { chatId: 'owner' }));
+  await f.gateway.idle();
+  const send = f.platform.platform.send.bind(f.platform.platform);
+  f.platform.platform.send = (message, options) => {
+    if (message.chatId === chat.chatId && !options?.approvedPush)
+      return Promise.reject(
+        new PushWithheld({
+          mode: 'ask',
+          parts: [],
+          reason: 'no-reply-token',
+          remaining: [
+            ...(options?.parts ?? [{ text: message.text }]),
+            { media: { id: 'sticker-1', queued: true } },
+          ],
+        }),
+      );
+    return send(message, options);
+  };
+  await f.platform.emit(inbound('late', 'question'));
+  await f.gateway.idle();
+  await until(t, () => f.platform.sent.some(({ approval }) => approval));
+  const card = f.platform.sent.find(({ approval }) => approval)!;
+  const approval = f.store
+    .listApprovals()
+    .find(({ action }) => action === pushApprovalAction)!;
+  assert.equal(approval.continuation?.kind, 'push');
+  assert.deepEqual(
+    approval.continuation.kind === 'push' && approval.continuation.parts,
+    [{ text: 'Late answer' }, { mediaId: 'sticker-1' }],
+  );
+
+  // A restart loses the held media handles but not the stored text.
+  await f.gateway.stop();
+  await f.configure(false);
+  const store = new SqliteStore(f.dbPath);
+  const platform = createPlatform('restarted', undefined, 'metered');
+  const logs: Parameters<Logger>[0][] = [];
+  const gateway = new Gateway({
+    log: (entry) => logs.push(entry),
+    registry: new PluginRegistry([
+      { name: 'test', adapters: { fake: () => platform.platform } },
+    ]),
+    store,
+    workspace: join(f.path, '..'),
+  });
+  t.after(async () => {
+    await gateway.stop();
+    store.close();
+  });
+  await gateway.start();
+  const calls: SendOptions[] = [];
+  const restartedSend = platform.platform.send.bind(platform.platform);
+  platform.platform.send = (message, options) => {
+    calls.push(options);
+    return restartedSend(message, options);
+  };
+  assert.equal(store.getApproval(approval.id)?.status, 'pending');
+  await platform.emit({
+    type: 'callback',
+    callbackId: approvalCallbackId(approval.id, 'approve'),
+    chatId: 'owner',
+    messageId: card.messageId,
+    queryId: 'query-1',
+    userId: 'owner',
+  });
+  await gateway.idle();
+  await until(t, () =>
+    platform.sent.some(({ text }) => text.includes('1 media were lost')),
+  );
+  assert.deepEqual(
+    platform.sent
+      .filter(({ chatId }) => chatId === chat.chatId)
+      .map(({ text }) => text),
+    ['Late answer'],
+  );
+  assert.deepEqual(
+    calls.find((options) => options?.approvedPush && options.parts)?.parts,
+    [{ text: 'Late answer' }],
+  );
+  const lost = logs.find(({ event }) => event === 'outbound.push_media_lost');
+  assert.equal(lost?.level, 'error');
+  assert.deepEqual(lost?.mediaIds, ['sticker-1']);
+  const notice = platform.sent.find(({ text }) =>
+    text.includes('1 media were lost'),
+  );
+  assert.equal(notice?.chatId, 'owner');
 });

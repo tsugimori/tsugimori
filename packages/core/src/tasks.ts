@@ -188,11 +188,12 @@ interface TaskDependencies {
   now(): number;
   operatorGrants(chat: ChatRef, userId: string): readonly string[];
   outbound: Outbound;
-  /** The owner's direct chat for private cards from this chat, possibly on another adapter. */
-  ownerDirectMessage(
-    adapter: PlatformAdapter,
-    chat: ChatRef,
-  ):
+  /**
+   * The owner's direct chat for private cards raised in this chat: on the
+   * primary platform, or on the chat's own platform when
+   * `notifications.privatePlatform` is `origin`.
+   */
+  ownerDirectMessage(chat: ChatRef):
     | {
         adapter: PlatformAdapter;
         address: { chatId: string; threadId?: string };
@@ -4539,7 +4540,7 @@ export class Tasks {
       // Private cards go to the owner's DM, which for a ticket work chat is on a platform.
       const ownerTarget =
         workspaceEdit && owner
-          ? this.#deps.ownerDirectMessage(adapter, chat)
+          ? this.#deps.ownerDirectMessage(chat)
           : undefined;
       // A private card from a ticket thread is never posted in that thread.
       if (workspaceEdit && chat.adapterId === workAdapterId && !ownerTarget)

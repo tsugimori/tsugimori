@@ -1682,6 +1682,23 @@ for (const mode of ['ask', 'never'] as const) {
     assert.equal(receipt.parts?.[0]?.mediaId, media.id);
   });
 
+  test(`push ${mode} still pushes approval cards`, async (t) => {
+    const api = fakeApi();
+    const f = await fixture(t, api, { push: mode });
+    const receipt = await f.adapter.send({
+      chatId: userId,
+      text: 'Approve this?',
+      approval: true,
+    });
+    assert.equal(receipt.parts?.[0]?.metered, true);
+    assert.deepEqual(
+      api.calls
+        .filter(({ path }) => path.includes('/message/'))
+        .map(({ path }) => path.split('/').at(-1)),
+      ['push'],
+    );
+  });
+
   test(`push ${mode} drops approval feedback that cannot use a reply token`, async (t) => {
     const f = await fixture(t, fakeApi(), { push: mode });
     await f.adapter.respondToApproval({

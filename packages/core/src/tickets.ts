@@ -37,7 +37,7 @@ import type { Projects, TicketCommit } from './projects.ts';
 import type { OriginRef } from './work-adapter.ts';
 
 import { describeError } from './errors.ts';
-import { conversationId, ownerDirectMessage } from './outbound.ts';
+import { conversationId } from './outbound.ts';
 import { ticketMessages } from './ticket-messages.ts';
 import {
   mirrorAttachment,
@@ -135,6 +135,17 @@ export interface TicketDependencies {
   log: Logger;
   now?(): number;
   outbound: Outbound;
+  /**
+   * The owner's DM for a private card raised by a request on `origin`: on the
+   * primary platform, or on `origin` when `notifications.privatePlatform` is
+   * `origin`, falling back in config order.
+   */
+  ownerRoute(origin?: string):
+    | {
+        adapter: PlatformAdapter;
+        address: { chatId: string; threadId?: string };
+      }
+    | undefined;
   projects: Projects;
   store: Store;
   trace: Tracer;
@@ -410,7 +421,7 @@ export class Tickets {
     );
   }
 
-  /** The owner's direct chat on the first configured platform that has one. */
+  /** The owner's direct chat on the primary platform, or the next configured one that has one. */
   #ownerDirectChat(): ChatRef | undefined {
     const target = this.ownerDirect();
     return (
@@ -422,25 +433,14 @@ export class Tickets {
   }
 
   /**
-   * The owner's DM for private material from a work chat: on the ticket's
-   * origin platform when it has one, otherwise on the first configured
-   * platform that has one.
+   * The owner's DM for private material from a work chat. The ticket's origin
+   * platform is the request's platform for `notifications.privatePlatform`.
    */
   ownerDirect(chat?: ChatRef) {
-    const { store, auth } = this.#deps;
-    const origin = chat && this.originChat(chat)?.adapterId;
-    const adapters = [...this.#deps.adapters()].sort(
-      (a, b) => Number(b.id === origin) - Number(a.id === origin),
+    const route = this.#deps.ownerRoute(
+      chat && this.originChat(chat)?.adapterId,
     );
-    for (const adapter of adapters) {
-      const owner = auth.owner(adapter.id);
-      const address = owner && ownerDirectMessage(store, adapter.id, owner);
-      if (address)
-        return {
-          adapter,
-          address: { chatId: address.chatId, threadId: address.threadId },
-        };
-    }
+    return route && { adapter: route.adapter, address: route.address };
   }
 
   /**

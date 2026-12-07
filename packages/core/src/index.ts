@@ -591,7 +591,7 @@ export class Gateway {
       locale: () => this.#runtime.config.locale,
       log,
       outbound: this.#outbound,
-      route: () => this.#ownerRoute(),
+      route: (origin) => this.#ownerRoute(origin),
       store,
       trace: this.#trace,
     });
@@ -660,7 +660,6 @@ export class Gateway {
     this.#tickets = new Tickets({
       adapter: (id) =>
         id === workAdapterId ? undefined : this.#runtime.getAdapter(id),
-      // Config order, so owner DMs prefer the primary (first configured) platform.
       adapters: () =>
         this.#runtime.config.platforms.flatMap(({ id }) => {
           const adapter = this.#runtime.getAdapter(id);
@@ -673,6 +672,7 @@ export class Gateway {
       log,
       now,
       outbound: this.#outbound,
+      ownerRoute: (origin) => this.#ownerRoute(origin),
       projects: this.#projects,
       store,
       trace: this.#trace,
@@ -698,7 +698,9 @@ export class Gateway {
       runtime: this.#runtime,
       outbound: this.#outbound,
       log,
-      sendOwnerSecret: (text, target) => this.#sendOwnerSecret(text, target),
+      ownerRoute: (origin) => this.#ownerRoute(origin),
+      sendOwnerSecret: (text, target, origin) =>
+        this.#sendOwnerSecret(text, target, origin),
       store,
       trace: this.#trace,
     });
@@ -983,20 +985,10 @@ export class Gateway {
       },
       notifyOwner: (text, category) =>
         this.#notifyOwner(text, category ?? 'plugin.notice'),
-      ownerDirectMessage: (adapter, chat) => {
-        if (chat.adapterId === workAdapterId)
-          return this.#tickets.ownerDirect(chat);
-        const owner = this.#auth.owner(adapter.id);
-        const address = owner
-          ? ownerDirectMessage(this.#deps.store, adapter.id, owner)
-          : undefined;
-        return (
-          address && {
-            adapter,
-            address: { chatId: address.chatId, threadId: address.threadId },
-          }
-        );
-      },
+      ownerDirectMessage: (chat) =>
+        chat.adapterId === workAdapterId
+          ? this.#tickets.ownerDirect(chat)
+          : this.#ownerRoute(chat.adapterId),
       outbound: this.#outbound,
       pluginsReady: async () => {
         await this.#startupHooksDone.promise;
@@ -2209,14 +2201,25 @@ export class Gateway {
 
   /**
    * The owner's DM on every configured platform, in config order, so the
-   * first configured platform is the primary channel. Platforms that cannot
-   * take a private owner message carry the reason instead of a route.
+   * first configured platform is the primary channel. A message raised by a
+   * request in a chat on `origin` tries that platform first when
+   * `notifications.privatePlatform` is `origin`. Platforms that cannot take a
+   * private owner message carry the reason instead of a route.
    */
-  #ownerRoutes(): (
+  #ownerRoutes(
+    origin?: string,
+  ): (
     | { adapterId: string; reason: OwnerRouteSkip }
     | { adapterId: string; route: OwnerRoute }
   )[] {
-    return this.#runtime.config.platforms.map(({ id: adapterId }) => {
+    const { notifications, platforms } = this.#runtime.config;
+    const ordered =
+      origin !== undefined && notifications.privatePlatform === 'origin'
+        ? [...platforms].sort(
+            (a, b) => Number(b.id === origin) - Number(a.id === origin),
+          )
+        : platforms;
+    return ordered.map(({ id: adapterId }) => {
       const adapter = this.#runtime.getAdapter(adapterId);
       if (!adapter) return { adapterId, reason: 'not_running' };
       if (this.#removingPlatform(adapterId))
@@ -2238,9 +2241,9 @@ export class Gateway {
     });
   }
 
-  /** The owner's DM on the first configured platform that has one. */
-  #ownerRoute() {
-    for (const entry of this.#ownerRoutes())
+  /** The owner's DM on the first platform, in {@link #ownerRoutes} order, that has one. */
+  #ownerRoute(origin?: string) {
+    for (const entry of this.#ownerRoutes(origin))
       if ('route' in entry) return entry.route;
   }
 
@@ -2253,6 +2256,7 @@ export class Gateway {
   async #deliverToOwner<T>(
     target: string,
     send: (route: OwnerRoute) => Promise<T>,
+    origin?: string,
   ): Promise<OwnerDelivery<T>> {
     const passed: { adapterId: string; reason: OwnerRouteSkip }[] = [];
     let failure: { error: unknown } | undefined;
@@ -2266,7 +2270,7 @@ export class Gateway {
           reason,
         });
     };
-    for (const entry of this.#ownerRoutes()) {
+    for (const entry of this.#ownerRoutes(origin)) {
       if (!('route' in entry)) {
         passed.push(entry);
         continue;
@@ -2320,7 +2324,7 @@ export class Gateway {
   }
 
   /** Sends a private setup code to the owner without recording it in history. */
-  async #sendOwnerSecret(text: string, target: string) {
+  async #sendOwnerSecret(text: string, target: string, origin: string) {
     const delivery = await this.#deliverToOwner(
       target,
       async ({ adapter, address }) => {
@@ -2334,6 +2338,7 @@ export class Gateway {
             `The private message to the owner on ${adapter.id} failed`,
           );
       },
+      origin,
     );
     return delivery.status === 'sent';
   }
@@ -3949,12 +3954,14 @@ export class Gateway {
               : this.#auth.isOwner(input),
           )
         : undefined;
+    const sourceAdapter = source && this.#runtime.getAdapter(source.adapterId);
     const reaction =
       source &&
+      sourceAdapter &&
       record.action !== deploymentAction &&
       record.action !== pushApprovalAction
         ? this.#outbound.reactToApproval(
-            adapter,
+            sourceAdapter,
             source,
             result.approved && sandboxGrant !== 'failed'
               ? 'approved'
@@ -3981,10 +3988,14 @@ export class Gateway {
   }
 
   #canApplyWorkspaceEdit(record: ApprovalRecord) {
+    // The requester belongs to the platform of the requesting chat, which can
+    // differ from the platform whose owner DM shows the card.
+    const source = this.#deps.store.getTask(record.taskId);
     return (
       isWorkspaceEditApproval(record) &&
+      source !== undefined &&
       this.#auth.isOwner({
-        adapterId: record.adapterId,
+        adapterId: source.adapterId,
         userId: record.requester,
       })
     );
@@ -4076,7 +4087,7 @@ export class Gateway {
                 threadId: address.threadId,
               },
             );
-          this.#pushApprovals.discard(id);
+          this.#pushApprovals.discard(record);
           const source = store.getTask(taskId);
           if (
             !source ||
@@ -4084,7 +4095,14 @@ export class Gateway {
             record.action === pushApprovalAction
           )
             return;
-          await this.#outbound.reactToApproval(adapter, source, 'expired');
+          // The card can be in the owner's DM on another platform than the request.
+          const sourceAdapter = this.#runtime.getAdapter(source.adapterId);
+          if (!sourceAdapter) return;
+          await this.#outbound.reactToApproval(
+            sourceAdapter,
+            source,
+            'expired',
+          );
           if (record.action === sandboxRequestAction) return;
           const m = approvalMessages(this.#runtime.config.locale).outcomes;
           const continuation = record.continuation;
@@ -4092,7 +4110,7 @@ export class Gateway {
             continuation?.kind === 'schedule'
               ? m.scheduleExpired(continuation.change.schedule.id.slice(0, 6))
               : m.expired;
-          await this.#notifyApproval(adapter, source, text);
+          await this.#notifyApproval(sourceAdapter, source, text);
         },
       );
     }
@@ -4105,7 +4123,7 @@ export class Gateway {
     const record = store.getApproval(id);
     if (record?.status !== 'cancelled') return;
     this.#tasks.resolveApproval(id);
-    this.#pushApprovals.discard(id);
+    this.#pushApprovals.discard(record);
     if (!record.promptMessageId) return;
     const { adapterId, chatId, promptMessageId, promptFormat } = record;
     const chat = { adapterId, chatId };
@@ -4662,7 +4680,7 @@ export class Gateway {
       await send(pairing.owned(id));
       return;
     }
-    if (operator && !this.#ownerRoute()) {
+    if (operator && !this.#ownerRoute(adapter.id)) {
       await send(pairing.ownerUnavailable);
       return;
     }
@@ -4675,7 +4693,7 @@ export class Gateway {
     // The owner's own request is answered in place; an operator's goes to the owner privately.
     if (operator) {
       await send(
-        (await this.#sendOwnerSecret(text, 'pairing.code'))
+        (await this.#sendOwnerSecret(text, 'pairing.code', adapter.id))
           ? pairing.sentToOwner(id)
           : pairing.ownerUnavailable,
       );

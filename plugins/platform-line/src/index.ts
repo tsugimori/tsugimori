@@ -762,7 +762,9 @@ export class LineAdapter implements PlatformAdapter {
         text: string;
       }[] = [];
       const mode = this.#options.push ?? 'auto';
-      const push = options?.approvedPush || mode === 'auto';
+      // Approval cards always push, so no card waits behind a push approval.
+      const push =
+        options?.approvedPush || message.approval === true || mode === 'auto';
       // Hand undelivered items back so the gateway can push them after approval.
       const withhold = (from: number, reason: PushWithheldReason) => {
         const remaining = items

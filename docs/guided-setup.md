@@ -63,7 +63,7 @@ Guided setup offers buttons for preset answers on supported platforms and shows 
 
 ### Secret prompts
 
-Secret prompts go to the person running setup in a direct message and name the conversation where setup started. Reply to the prompt in that direct message. The gateway excludes secret replies from message history and attempts to delete them where the platform supports it. Messages that look like a bot token or Claude setup token are treated the same way in any chat. If the person running setup pastes a secret outside the direct message, the gateway deletes it where possible and asks for it in the direct message. In an interactive terminal, secret input is hidden.
+Secret prompts go to the person running setup in a direct message and name the conversation where setup started. When the owner runs setup in a group, the prompt goes to the owner's direct message on the [primary platform](operations.md#owner-notices), or on the group's platform with `notifications.privatePlatform` set to `"origin"`; the answer is saved for the platform or plugin being set up. An operator's prompts go to the operator's direct message on the group's platform. Reply to the prompt in that direct message. The gateway excludes secret replies from message history and attempts to delete them where the platform supports it. Messages that look like a bot token or Claude setup token are treated the same way in any chat. If the person running setup pastes a secret outside the direct message, the gateway deletes it where possible and asks for it in the direct message. In an interactive terminal, secret input is hidden.
 
 ### Resume or cancel
 

@@ -83,17 +83,19 @@ The instance looks up `secretEnv` and `tokenEnv` in its private credential store
 
 Delivery always tries a reply first. When a reply is not possible, `push` decides what happens to the content the reply could not carry:
 
-| `push`           | Behavior                                                                                                                                                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auto` (default) | Push.                                                                                                                                                                                                                           |
-| `ask`            | Send the owner an approval card with the target chat, the reason, the length, and the start of the message. **Approve** pushes only that one delivery; **Deny** or expiry drops it. A gateway restart drops a pending delivery. |
-| `never`          | Do not push. Drop the content.                                                                                                                                                                                                  |
+| `push`           | Behavior                                                                                                                                                                                                                          |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auto` (default) | Push.                                                                                                                                                                                                                             |
+| `ask`            | Send the owner an approval card with the target chat, the reason, the length, and the start of the message. **Approve** pushes only that one delivery; **Deny** or expiry drops it. A pending card survives a restart; see below. |
+| `never`          | Do not push. Drop the content.                                                                                                                                                                                                    |
 
 A reply is not possible when there is no reply token (for example scheduled messages or sends without a source message), when the token is older than `replyTokenTtlMs`, when LINE rejects the token, or for content beyond the five objects of one reply. Parts that fit in the reply are still delivered.
 
 The gateway log records every withheld push as `outbound.push_withheld` with the mode, the reason (`no-reply-token`, `reply-token-expired`, `reply-failed`, or `reply-limit`), the withheld text length, the media count, and the parts already delivered. The trace records the same as an error span, and the task shows the failed delivery. With `ask`, `outbound.push_approved`, `outbound.push_denied`, and `outbound.push_dropped` record the outcome.
 
-The approval card goes to the owner's direct message, preferring Telegram, and may itself use a push. Decision feedback on approval cards is not worth a card of its own: with `ask` or `never`, feedback that cannot use a reply token is dropped and logged as `line.push_withheld`.
+The push approval card goes to the owner's direct message on the [primary platform](../../docs/operations.md#owner-notices), like other private owner cards. For example, with Telegram as the primary platform, the card asking to push to LINE arrives in the owner's Telegram chat. The held message is stored with the card, so a pending card survives a gateway restart. Queued media, such as stickers and images, live only in memory: after a restart, or after the LINE platform reloads, **Approve** pushes the text, tells the owner how many media were lost, and logs their IDs as `outbound.push_media_lost`.
+
+Approval cards always push, in every mode, so no approval card waits behind a push approval. Decision feedback on approval cards is not worth a card of its own: with `ask` or `never`, feedback that cannot use a reply token is dropped and logged as `line.push_withheld`.
 
 - LINE shows no temporary progress messages. The gateway uses them only on free-push platforms that can edit and delete messages.
 

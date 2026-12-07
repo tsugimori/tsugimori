@@ -45,6 +45,10 @@
       "additionalProperties": false,
       "default": {},
       "properties": {
+        "privatePlatform": {
+          "enum": ["primary", "origin"],
+          "default": "primary"
+        },
         "startup": {
           "type": "boolean",
           "default": true

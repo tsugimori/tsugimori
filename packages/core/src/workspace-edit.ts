@@ -639,18 +639,23 @@ export function workspaceEditTool(
     run: async (args, task) => {
       ensureOwner(task.principal);
       const approval = task.approval?.id && store.getApproval(task.approval.id);
+      // The card can be in the owner's DM on another platform than the
+      // request: the requester is checked on the requesting chat's platform
+      // and the approver on the card's platform.
+      const decider = approval && {
+        adapterId: approval.adapterId,
+        userId: approval.decidedBy ?? '',
+      };
       if (
         !approval ||
+        !decider ||
         approval.status !== 'approved' ||
         !isWorkspaceEditApproval(approval) ||
         approval.continuation?.kind !== 'tool' ||
         approval.requester !== task.principal.userId ||
-        approval.adapterId !== task.principal.adapterId ||
-        (approval.decidedBy !== approval.requester &&
-          !isWorkspaceOperator({
-            adapterId: approval.adapterId,
-            userId: approval.decidedBy ?? '',
-          })) ||
+        store.getTask(approval.taskId)?.adapterId !==
+          task.principal.adapterId ||
+        !(isOwner(decider) || isWorkspaceOperator(decider)) ||
         !task.approvalCurrent
       )
         throw new ToolFailure(

@@ -169,6 +169,9 @@ The first entry in `platforms` is the primary platform. Messages meant only for 
 - update approval cards and update results that do not answer a card
 - notices from plugins, such as a browser egress notice
 - pairing codes from `/setup pair new` run by an operator, or from setup run outside the owner's direct chat
+- private cards and prompts raised by a request in a chat: `workspace.edit` cards, secret prompts from `/setup` run by the owner in a group, private ticket cards, and push approval cards from a LINE platform with `push: "ask"`
+
+With `notifications.privatePlatform` set to `"origin"`, the last group goes to the owner's direct chat on the platform of the request instead, such as the owner's LINE chat for a `workspace.edit` request in a LINE group. The other messages always start at the primary platform.
 
 When the primary platform cannot take the message, the gateway tries the next platforms in config order. A platform is passed over when it is not running or being removed, has no owner, has no recorded owner direct chat, or can only reply. A send that fails moves to the next platform, unless it may have been delivered, which stops the fallback so the owner does not get the message twice.
 
@@ -179,7 +182,9 @@ Every fallback is logged:
 | `gateway.owner_route_skipped`   | `target` (the message kind), `adapterId`, and `reason`: `not_running`, `removing`, `no_owner`, `no_owner_dm`, or `no_push`.                                       |
 | `gateway.owner_delivery_failed` | `target`, then `adapterId`, `outcome` (`failed` or `delivery_unknown`), and the full `error`; or `reason: "no_owner_dm"` when no platform could take the message. |
 
-Approval cards for an action in a chat stay in that chat. A workspace edit card goes to the owner's direct chat on the platform the request came from, because only the owner's identity on that platform can approve it.
+Approval cards and prompts for an action in a chat stay in that chat. Only cards that go to the owner's direct chat use the route above.
+
+Only the owner approves a card in the owner's direct chat. When the card is on another platform than the request, the gateway checks the person who answers against the owner configured or paired for the platform where the card is answered, and checks the requester on the platform of the request. A secret answered in the owner's direct chat on the primary platform is saved for the platform or plugin whose setup asked for it.
 
 ## Startup notices
 

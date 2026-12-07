@@ -379,7 +379,7 @@ Only the verified platform owner can request `workspace.edit`. A request has a o
 | `skills/<name>/**`, `references/**`  | No symlinks or dot-prefixed segments. `skills/<name>/SKILL.md` needs valid YAML frontmatter. |
 | `platform-guides/*.md`               | Markdown files directly under `platform-guides/`.                                            |
 
-Each batch needs one approval card, sent to the owner's direct message when the gateway knows it, with the summary and unified diffs. Long diffs are shortened on the card; with tool details enabled, the admin task page shows the full diff. The owner or a system operator with `workspace` approves. If any target changed while approval was pending, the whole request is stale. Approved edits apply together and take effect on the next turn. In a Git workspace, the gateway records the changed paths in a local `docs(workspace): <summary>` commit under the requester's native ID; it never pushes.
+Each batch needs one approval card, sent to the owner's direct message on the [primary platform](operations.md#owner-notices) when the gateway knows one, with the summary and unified diffs. Long diffs are shortened on the card; with tool details enabled, the admin task page shows the full diff. The owner or a system operator with `workspace` approves. If any target changed while approval was pending, the whole request is stale. Approved edits apply together and take effect on the next turn. In a Git workspace, the gateway records the changed paths in a local `docs(workspace): <summary>` commit under the requester's native ID; it never pushes.
 
 ### Schedule approvals
 

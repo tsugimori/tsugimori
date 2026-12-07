@@ -24,6 +24,8 @@ export type Logger = (entry: {
   approverId?: string;
   attempt?: number;
   bytes?: number;
+  /** The platform of an approval card when it differs from `adapterId`. */
+  cardAdapterId?: string;
   category?: string;
   chatId?: string;
   check?: string;
@@ -40,6 +42,8 @@ export type Logger = (entry: {
   level: 'debug' | 'error' | 'info' | 'warn';
   match?: string;
   mediaCount?: number;
+  /** Queued media handles, such as media that could not be sent. */
+  mediaIds?: readonly string[];
   method?: string;
   migratedToChatId?: string;
   mode?: SandboxNetworkMode;

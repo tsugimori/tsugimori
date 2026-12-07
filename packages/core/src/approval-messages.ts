@@ -49,7 +49,9 @@ const catalogs = {
       preview: 'Message:',
       failed: (detail: string) => `The push failed: ${detail}`,
       unavailable:
-        'The message is no longer available, for example after a restart, so nothing was pushed.',
+        'The message or its platform is no longer available, so nothing was pushed.',
+      mediaLost: (count: number) =>
+        `Pushed the text. ${count} media were lost while waiting for approval, for example in a restart, and were not sent.`,
     },
     buttons: {
       approve: 'Approve',
@@ -169,7 +171,9 @@ const catalogs = {
         `長度：${characters} 字元${media ? `，${media} 個媒體` : ''}`,
       preview: '訊息內容：',
       failed: (detail: string) => `推播失敗：${detail}`,
-      unavailable: '這則訊息已無法取得（例如服務重新啟動過），所以沒有推播。',
+      unavailable: '這則訊息或它的平台已無法使用，所以沒有推播。',
+      mediaLost: (count: number) =>
+        `已推播文字。有 ${count} 個媒體在等待確認時遺失（例如服務重新啟動），沒有送出。`,
     },
     buttons: {
       approve: '同意',

@@ -910,6 +910,129 @@ for (const editable of [false, true])
       assert.equal(publicData.includes(value.trim()), false);
   });
 
+for (const privatePlatform of ['primary', 'origin'] as const)
+  test(`a group setup's secret prompts go to the owner DM on the ${privatePlatform} platform and save the plugin's credentials`, async (t) => {
+    const primary = fixturePlatform({ kind: 'primary' });
+    const platform = fixturePlatform();
+    const registry = new PluginRegistry([
+      primary.plugin,
+      platform.plugin,
+      { ...bitwarden, install: async () => '2026.11.0' },
+    ]);
+    const options = { server: 'https://vault.example.com' };
+    const primaryOwner = '7';
+    const f = await fixture(
+      t,
+      registry,
+      {
+        notifications: { privatePlatform },
+        owner: { 'primary-main': primaryOwner, [adapterId]: ownerId },
+        platforms: [
+          { id: 'primary-main', kind: 'primary' },
+          { id: adapterId, kind: 'chat' },
+        ],
+        plugins: { bitwarden: options },
+      },
+      true,
+    );
+    await primary.receive('dm', '/status', {
+      chatId: 'primary-dm',
+      userId: primaryOwner,
+    });
+    await platform.receive('dm', '/status', { chatId: 'owner-dm' });
+    // /setup runs in a group on the second platform.
+    await platform.receive('add', '/setup add bitwarden', group);
+    const [answerOn, dm, owner] =
+      privatePlatform === 'primary'
+        ? [primary, 'primary-dm', primaryOwner]
+        : [platform, 'owner-dm', ownerId];
+    const values = {
+      client_id: 'example-client-id',
+      client_secret: 'example-client-secret',
+      password: 'example-master-password',
+    };
+    for (const [name, value] of Object.entries(values)) {
+      const question = await until(() =>
+        answerOn.sent.find(
+          ({ text, messageId }) =>
+            text.includes(' · Question ') &&
+            text.includes(`${Object.keys(values).indexOf(name) + 1} of 3`) &&
+            !answerOn.removed.includes(messageId),
+        ),
+      );
+      assert.equal(question.chatId, dm);
+      await answerOn.receive(name, value, {
+        chatId: dm,
+        userId: owner,
+        replyTo: { id: question.messageId },
+        raw: { value },
+      });
+    }
+    await until(() =>
+      platform.sent.find(({ text }) => text === 'Bitwarden credentials saved.'),
+    );
+    const other = privatePlatform === 'primary' ? platform : primary;
+    assert.ok(!other.sent.some(({ text }) => text.includes(' · Question ')));
+    // The answers are deleted where they were typed and saved for the plugin that asked.
+    assert.deepEqual(
+      answerOn.removed.filter((id) => id in values),
+      Object.keys(values),
+    );
+    assert.deepEqual(
+      await namedCredentialStore(f.workspace, 'plugin', 'bitwarden').read(),
+      values,
+    );
+    for (const name of Object.keys(values))
+      assert.equal(
+        f.store.getMessage(
+          {
+            adapterId:
+              privatePlatform === 'primary' ? 'primary-main' : adapterId,
+            chatId: dm,
+          },
+          name,
+        ),
+        undefined,
+      );
+  });
+
+test('/cancel in the primary platform DM cancels a secret setup prompt from a group', async (t) => {
+  const primary = fixturePlatform({ kind: 'primary' });
+  const platform = fixturePlatform();
+  const registry = new PluginRegistry([
+    primary.plugin,
+    platform.plugin,
+    { ...bitwarden, install: async () => '2026.11.0' },
+  ]);
+  await fixture(
+    t,
+    registry,
+    {
+      owner: { 'primary-main': '7', [adapterId]: ownerId },
+      platforms: [
+        { id: 'primary-main', kind: 'primary' },
+        { id: adapterId, kind: 'chat' },
+      ],
+      plugins: { bitwarden: { server: 'https://vault.example.com' } },
+    },
+    true,
+  );
+  await primary.receive('dm', '/status', { chatId: 'primary-dm', userId: '7' });
+  await platform.receive('add', '/setup add bitwarden', group);
+  await until(() =>
+    primary.sent.find(({ text }) => text.includes(' · Question ')),
+  );
+  await primary.receive('cancel', '/cancel', {
+    chatId: 'primary-dm',
+    userId: '7',
+  });
+  const reply = await until(() =>
+    primary.sent.find(({ replyTo }) => replyTo === 'cancel'),
+  );
+  assert.equal(reply.chatId, 'primary-dm');
+  assert.match(reply.text, /^Setup cancelled\./);
+});
+
 test('guided setup names a webhook platform by its declared label when ingress is missing', async (t) => {
   const platform = fixturePlatform();
   const hooky: PlatformFactory = ({ id }) => ({

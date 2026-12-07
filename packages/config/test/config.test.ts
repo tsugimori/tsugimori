@@ -114,6 +114,19 @@ test('validates the startup notice setting', () => {
   );
 });
 
+test('defaults private owner cards to the primary platform', () => {
+  assert.equal(parseConfig('{}').notifications.privatePlatform, 'primary');
+  assert.equal(
+    parseConfig('{"notifications":{"privatePlatform":"origin"}}').notifications
+      .privatePlatform,
+    'origin',
+  );
+  assert.throws(
+    () => parseConfig('{"notifications":{"privatePlatform":"telegram"}}'),
+    /\/notifications\/privatePlatform/,
+  );
+});
+
 test('defaults to hourly update checks and validates the minimum interval', () => {
   const interval = (value: unknown) =>
     parseConfig(JSON.stringify({ update: { checkMinutes: value } })).update
