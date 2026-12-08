@@ -165,6 +165,8 @@ export async function fixture(
     now?: () => number;
     onScopedTool?: (args: unknown, userId: string) => void;
     outboundPush?: PlatformCapabilities['outboundPush'];
+    /** The configured owner of the fake platform kind, `owner` by default. */
+    owner?: string | string[];
     /** Static declarations on the fake platform factory, such as serviceUserIds. */
     platformDeclarations?: Partial<
       Pick<
@@ -311,7 +313,7 @@ export async function fixture(
     webImageNetwork: options.webImageNetwork,
     log: (entry) => logs.push(entry),
   });
-  const { context: contextSettings } = options;
+  const { context: contextSettings, owner = 'owner' } = options;
   const {
     approvals,
     locale,
@@ -336,7 +338,7 @@ export async function fixture(
       context?: Config['context'];
       exec?: Config['exec'];
       model?: string;
-      owner?: string;
+      owner?: string | string[];
       platform?: boolean;
       plugins?: Config['plugins'];
     } = {},
@@ -344,7 +346,7 @@ export async function fixture(
     return writeFile(
       path,
       JSON.stringify({
-        owner: { [platformKind]: options.owner ?? 'owner' },
+        owner: { [platformKind]: options.owner ?? owner },
         platforms:
           options.platform === false
             ? []

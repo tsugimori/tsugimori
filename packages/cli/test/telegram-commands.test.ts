@@ -524,7 +524,10 @@ test(
       nextDueAt: scheduledAt,
       trigger: { kind: 'once', at: scheduledAt },
     };
-    const auth = new Auth({ store, configuredOwner: () => principal.userId });
+    const auth = new Auth({
+      store,
+      configuredOwners: () => [principal.userId],
+    });
     const approval = auth.createApproval(
       old,
       'request-task',

@@ -453,13 +453,14 @@ export class Tickets {
     return event;
   }
 
-  /** Whether the conversation is a direct chat with the owner on a platform. */
+  /** Whether the conversation is a direct chat with the primary owner on a platform. */
   #ownerChat(chat: ChatRef) {
     if (chat.adapterId === workAdapterId) return false;
     const { store, auth } = this.#deps;
     const address = store.deliveryAddress(chat);
     return (
-      address?.kind === 'dm' && address.userId === auth.owner(chat.adapterId)
+      address?.kind === 'dm' &&
+      address.userId === auth.primaryOwner(chat.adapterId)
     );
   }
 
@@ -1303,7 +1304,7 @@ export class Tickets {
   }
 
   /**
-   * The owner's own recent messages in the platform chats where a ticket is
+   * The owners' own recent messages in the platform chats where a ticket is
    * discussed, its origin chat and home chat, as a decision review reads
    * them: from shortly before the ticket was opened until now, without those
    * in `listed`, which the review already has. Oldest first, each clipped to
@@ -1326,19 +1327,18 @@ export class Tickets {
     }
     let olderOmitted = false;
     const found: MessageRecord[] = [];
-    for (const chat of chats.values()) {
-      const owner = auth.owner(chat.adapterId);
-      if (!owner) continue;
-      const recent = store
-        .senderMessages(chat, owner, reviewOwnerMessages)
-        .filter((message) => messageTime(message) >= since);
-      // Every looked-at message is in range, so older ones may be too.
-      if (recent.length === reviewOwnerMessages) olderOmitted = true;
-      for (const message of recent) {
-        const id = mirrorId(message);
-        if (!listed.has(id)) found.push({ ...message, messageId: id });
+    for (const chat of chats.values())
+      for (const owner of auth.owners(chat.adapterId)) {
+        const recent = store
+          .senderMessages(chat, owner, reviewOwnerMessages)
+          .filter((message) => messageTime(message) >= since);
+        // Every looked-at message is in range, so older ones may be too.
+        if (recent.length === reviewOwnerMessages) olderOmitted = true;
+        for (const message of recent) {
+          const id = mirrorId(message);
+          if (!listed.has(id)) found.push({ ...message, messageId: id });
+        }
       }
-    }
     found.sort((a, b) => messageTime(b) - messageTime(a));
     const kept: MessageRecord[] = [];
     let total = 0;

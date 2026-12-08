@@ -39,6 +39,7 @@ interface Dependencies {
   log: Logger;
   now?(): number;
   outbound: Outbound;
+  primaryOwner(adapterId: string): string | undefined;
   redact(text: string): string;
   /**
    * Sends a private message to the owner's DM and returns the sent message
@@ -135,7 +136,8 @@ export class RunnerRelay {
     );
     const { adapter, address } = target;
     const message = { ...address, text, parseTextMentions: false };
-    const owner = this.#deps.store.getOwner(adapter.id);
+    // Buttons are sent for the primary owner; any listed owner may answer.
+    const owner = this.#deps.primaryOwner(adapter.id);
     const options = question.options ?? [];
     let ids: string[];
     if (options.length && owner && supportsChoices(adapter)) {
@@ -152,6 +154,7 @@ export class RunnerRelay {
           });
           await finish(m.answered(choice.label));
         },
+        { owners: true },
       );
       ids = [sent.address.messageId];
     } else {

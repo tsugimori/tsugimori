@@ -20,7 +20,8 @@ const approvalTtlMs = 24 * 60 * 60_000;
 const scheduleGrantAction = 'schedule.delivery';
 
 interface AuthDependencies {
-  configuredOwner?(adapterId: string): string | undefined;
+  /** The configured owner IDs of an adapter, primary owner first. */
+  configuredOwners?(adapterId: string): readonly string[] | undefined;
   now?: () => number;
   /**
    * Maps a principal or chat that stands in for another one, such as a ticket
@@ -121,30 +122,44 @@ function matchesResource(scope: StoredGrant['scope'], resource: ResourceRef) {
 
 export class Auth {
   readonly #store: Store;
-  readonly #configuredOwner: NonNullable<AuthDependencies['configuredOwner']>;
+  readonly #configuredOwners: NonNullable<AuthDependencies['configuredOwners']>;
   readonly #now: () => number;
   readonly #origin: AuthDependencies['origin'];
 
   constructor({
     store,
-    configuredOwner = () => undefined,
+    configuredOwners = () => undefined,
     now = Date.now,
     origin,
   }: AuthDependencies) {
     this.#origin = origin;
     this.#store = store;
-    this.#configuredOwner = configuredOwner;
+    this.#configuredOwners = configuredOwners;
     this.#now = now;
   }
 
-  owner(adapterId: string) {
-    return this.#configuredOwner(adapterId) ?? this.#store.getOwner(adapterId);
+  /**
+   * Every owner ID of an adapter, primary owner first: the configured list,
+   * or else the owner a pairing stored. Use {@link isOwner} to check a sender
+   * and {@link primaryOwner} to pick a recipient.
+   */
+  owners(adapterId: string): readonly string[] {
+    const configured = this.#configuredOwners(adapterId);
+    if (configured) return configured;
+    const paired = this.#store.getOwner(adapterId);
+    return paired === undefined ? [] : [paired];
   }
 
+  /** The owner who receives notifications, approval cards and DMs. */
+  primaryOwner(adapterId: string): string | undefined {
+    return this.owners(adapterId)[0];
+  }
+
+  /** Whether the sender's platform user ID is one of the adapter's owners. */
   isOwner(principal: PrincipalRef) {
     const { adapterId, userId } =
       this.#origin?.principal(principal) ?? principal;
-    return this.owner(adapterId) === userId;
+    return this.owners(adapterId).includes(userId);
   }
 
   isAllowlisted(chat: ChatRef) {
@@ -153,7 +168,7 @@ export class Auth {
   }
 
   createPairingCode(adapterId: string) {
-    if (this.owner(adapterId))
+    if (this.owners(adapterId).length)
       throw new Error('This adapter already has an owner');
     const code = randomBytes(12).toString('base64url');
     this.#store.savePairingCode(
@@ -165,7 +180,8 @@ export class Auth {
   }
 
   claimPairing(adapterId: string, userId: string, code: string) {
-    if (this.owner(adapterId) || !/^[\w-]{16}$/.test(code)) return false;
+    if (this.owners(adapterId).length || !/^[\w-]{16}$/.test(code))
+      return false;
     return this.#store.claimPairing(
       { adapterId, userId },
       digest(code),
@@ -349,9 +365,8 @@ export class Auth {
     chat: ChatRef,
     requester: string,
     request: ApprovalRequest,
-    grantedBy = this.owner(chat.adapterId),
+    grantedBy: string,
   ) {
-    if (grantedBy === undefined) return false;
     return this.#store.consumeGrant(
       {
         ...chat,

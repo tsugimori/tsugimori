@@ -3748,7 +3748,8 @@ export class Tasks {
           locale: runtime.config.locale,
           platformGuidance: platformAdapter.agentGuidance,
           ...(platform?.chat && { rulesChat: platform.chat }),
-          ownerId: auth.owner(chat.adapterId),
+          isOwner: (userId) =>
+            auth.isOwner({ adapterId: chat.adapterId, userId }),
           operatorGrants: input.scheduled
             ? undefined
             : this.#deps.operatorGrants(chat, task.principal.userId),
@@ -4813,7 +4814,7 @@ export class Tasks {
         (newDomains.length > 0 || standingDomains()) &&
         (newPackages || standingPackages());
       sandboxPackageApproval = newPackages;
-      const owner = auth.owner(work.chat.adapterId);
+      const owners = auth.owners(work.chat.adapterId);
       const { locale, approvals } = runtime.config;
       const config = approvals?.review;
       if (mode === 'auto-approve' && !ownerOnly) {
@@ -4848,7 +4849,7 @@ export class Tasks {
         this.#checkTaskAuthority(work);
         signal.throwIfAborted();
         const reviewCurrent = () =>
-          auth.owner(work.chat.adapterId) === owner &&
+          isDeepStrictEqual(auth.owners(work.chat.adapterId), owners) &&
           isDeepStrictEqual(runtime.config.approvals?.review, config) &&
           current() &&
           (newPackages || standingPackages()) &&
@@ -5046,7 +5047,8 @@ export class Tasks {
     const { adapter, chat, input, id } = work;
     return trace.span('approval.request', { ...chat, taskId: id }, async () => {
       signal.throwIfAborted();
-      const owner = auth.owner(chat.adapterId);
+      // The card goes to the primary owner; any listed owner may decide it.
+      const owner = auth.primaryOwner(chat.adapterId);
       if (!owner && !schedule?.approverId) return;
       const workspaceEdit = request.action === workspaceEditAction;
       const sandbox = request.action === sandboxRequestAction;
@@ -5084,7 +5086,10 @@ export class Tasks {
             !isContentWrite(request.action));
       if (reuseGrant) {
         const requester = input.message.userId;
-        for (const approver of new Set([schedule?.approverId, owner])) {
+        for (const approver of new Set([
+          schedule?.approverId,
+          ...auth.owners(chat.adapterId),
+        ])) {
           if (
             approver &&
             auth.hasGrant(approvalChat, requester, request, approver)

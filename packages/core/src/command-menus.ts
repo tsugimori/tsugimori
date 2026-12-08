@@ -21,7 +21,8 @@ interface Dependencies {
     chatId: string,
     newChatId: string,
   ): void;
-  owner(adapterId: string): string | undefined;
+  /** Every owner of the adapter; each gets the owner menu. */
+  owners(adapterId: string): readonly string[];
   runtime: Runtime;
   store: Store;
   trace: Tracer;
@@ -89,11 +90,12 @@ export class CommandMenus {
       return;
     const state = this.#menu(adapter);
     this.#queue(adapter.id, state, async () => {
-      const { owner, runtime, store } = this.#deps;
-      const userId = owner(adapter.id);
+      const { owners, runtime, store } = this.#deps;
+      const ownerIds = owners(adapter.id);
+      const owned = ownerIds.length > 0;
       const commands = chatCommands(runtime.config.locale);
       for (const [key, scope] of state.scoped) {
-        if (scope.userId === userId) continue;
+        if (ownerIds.includes(scope.userId)) continue;
         if (await this.#set(adapter, state, scope, [])) {
           state.scoped.delete(key);
           state.applied.delete(key);
@@ -105,19 +107,19 @@ export class CommandMenus {
         adapter,
         state,
         { type: 'private-chats' },
-        userId ? [] : commands.pair,
+        owned ? [] : commands.pair,
       );
       const allowed = new Set(
         store.listChats().flatMap((chat) => {
           if (
-            !userId ||
+            !owned ||
             chat.adapterId !== adapter.id ||
             !chat.allowlisted ||
             chat.migratedToChatId
           )
             return [];
           const chatId = store.deliveryAddress(chat)?.chatId ?? chat.chatId;
-          return chatId === userId ? [] : [chatId];
+          return ownerIds.includes(chatId) ? [] : [chatId];
         }),
       );
       for (const chatId of new Set([...state.members, ...allowed])) {
@@ -130,20 +132,21 @@ export class CommandMenus {
           else state.members.delete(chatId);
         }
       }
-      if (!userId) return;
-      await this.#set(
-        adapter,
-        state,
-        { type: 'private-chat', userId },
-        commands.owner,
-      );
-      for (const chatId of state.groups)
+      for (const userId of ownerIds) {
         await this.#set(
           adapter,
           state,
-          { chatId, type: 'chat-member', userId },
+          { type: 'private-chat', userId },
           commands.owner,
         );
+        for (const chatId of state.groups)
+          await this.#set(
+            adapter,
+            state,
+            { chatId, type: 'chat-member', userId },
+            commands.owner,
+          );
+      }
     });
   }
 

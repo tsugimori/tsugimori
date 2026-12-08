@@ -1,6 +1,7 @@
 import type {
   ChatRef,
   MentionSyntax,
+  PrincipalRef,
   ScheduleApproval,
   ScheduleApprovalReason,
   ScheduleApprovalRequest,
@@ -85,6 +86,7 @@ interface SchedulerDependencies {
     delayed: boolean,
   ): Promise<ScheduleRun['status']>;
   expireApprovals?(now: number, adapterIds: readonly string[]): void;
+  isOwner(principal: PrincipalRef): boolean;
   /** Logs a failure with the full error; the gateway redacts it. */
   logError(event: string, scheduleId: string | undefined, error: unknown): void;
   /** Mention link syntax of the adapter's platform, or undefined when it has none. */
@@ -96,7 +98,8 @@ interface SchedulerDependencies {
     userId: string,
     grantId?: string,
   ): string | undefined;
-  owner(adapterId: string): string | undefined;
+  /** The owner who receives the adapter's owner approval cards. */
+  primaryOwner(adapterId: string): string | undefined;
   pushFailure?(
     chat: ChatRef,
     trace: { dueAt: number; scheduleId: string } | { taskId: string },
@@ -433,7 +436,7 @@ export class Scheduler {
 
   #operatorGrant(task: ToolContext, chat: ChatRef) {
     const { userId } = task.principal;
-    return userId !== this.#deps.owner(chat.adapterId)
+    return !this.#deps.isOwner({ adapterId: chat.adapterId, userId })
       ? this.#deps.operatorGrant?.(chat, userId)
       : undefined;
   }
@@ -459,7 +462,13 @@ export class Scheduler {
       schedule.chatId !== chat.chatId
     )
       return false;
-    if (principal.userId === this.#deps.owner(chat.adapterId)) return true;
+    if (
+      this.#deps.isOwner({
+        adapterId: chat.adapterId,
+        userId: principal.userId,
+      })
+    )
+      return true;
     const grant = this.#operatorGrant(task, chat);
     if (grant && operation)
       this.#deps.traceOperator?.(task, schedule.id, operation);
@@ -515,7 +524,7 @@ export class Scheduler {
         {
           chat: task.chat,
           mentionSyntax: this.#deps.mentionSyntax(schedule.adapterId),
-          ownerId: this.#deps.owner(task.chat.adapterId),
+          ownerId: this.#deps.primaryOwner(task.chat.adapterId),
           hideDestination:
             pending?.ownerReviewDestination ||
             this.#hideDestination(task, schedule),
@@ -598,8 +607,10 @@ export class Scheduler {
 
   #hideDestination(task: ToolContext, schedule: ScheduleRecord) {
     return (
-      task.principal.userId !== this.#deps.owner(schedule.adapterId) &&
-      this.#crossChat(schedule)
+      !this.#deps.isOwner({
+        adapterId: schedule.adapterId,
+        userId: task.principal.userId,
+      }) && this.#crossChat(schedule)
     );
   }
 
@@ -621,7 +632,7 @@ export class Scheduler {
       {
         chat: task.chat,
         mentionSyntax: this.#deps.mentionSyntax(schedule.adapterId),
-        ownerId: this.#deps.owner(task.chat.adapterId),
+        ownerId: this.#deps.primaryOwner(task.chat.adapterId),
         hideDestination:
           pending?.ownerReviewDestination ||
           this.#hideDestination(task, schedule),
@@ -650,7 +661,12 @@ export class Scheduler {
     new Intl.DateTimeFormat('en', { timeZone: timezone });
     signal.throwIfAborted();
     const userId = principal.userId;
-    const ownerId = this.#deps.owner(chat.adapterId);
+    // Owner cards go to the primary owner; any listed owner acts as the owner.
+    const ownerId = this.#deps.primaryOwner(chat.adapterId);
+    const isOwner = (id: null | string | undefined) =>
+      id != null &&
+      this.#deps.isOwner({ adapterId: chat.adapterId, userId: id });
+    const requesterIsOwner = isOwner(userId);
     const grant = this.#operatorGrant(task, chat);
     const requestedChatId = input.targetChatId ?? chat.chatId;
     const foreignRequest = requestedChatId !== chat.chatId;
@@ -659,7 +675,7 @@ export class Scheduler {
       throw unavailable();
     // Keep the owner approval flow identical for known and unknown IDs.
     const ownerReviewDestination =
-      foreignRequest && userId !== ownerId && Boolean(previous || grant);
+      foreignRequest && !requesterIsOwner && Boolean(previous || grant);
     const address = store.deliveryAddress(chat);
     const targetScope = foreignRequest
       ? store.resolveChat({ ...chat, chatId: requestedChatId })
@@ -824,7 +840,7 @@ export class Scheduler {
     // A delivery approval does not change the principal that supplied the action.
     // An explicit owner approval can adopt a delegated edit independently of its grant.
     const editor = schedule.operatorMutation?.editedBy;
-    if (this.#revokedAuthority(schedule).edit && userId !== ownerId)
+    if (this.#revokedAuthority(schedule).edit && !requesterIsOwner)
       throw new Error('Schedule edit is no longer authorized');
     const limit = settings.maxActivePerUser ?? 20;
     const save = (approvedBy: string | null, deliveryGrant?: string) => {
@@ -882,7 +898,7 @@ export class Scheduler {
           (destination !== undefined && action.kind === 'message')) &&
         (previousMutation?.editedBy === editor ||
           (previousMutation?.editApprovedByOwner === true &&
-            priorApprover === ownerId)) &&
+            isOwner(priorApprover))) &&
         ((previous.action.kind === 'message' && action.kind === 'message') ||
           isDeepStrictEqual(previous.action, schedule.action)) &&
         sameAddress(previous.address, schedule.address) &&
@@ -899,7 +915,7 @@ export class Scheduler {
             targetScope.chatId === chat.chatId &&
             this.#deps.operatorGrant?.(chat, priorApprover, deliveryGrant) ===
               deliveryGrant
-          : priorApprover === deliveryApprover || priorApprover === ownerId)
+          : priorApprover === deliveryApprover || isOwner(priorApprover))
       ) {
         signal.throwIfAborted();
         if (ownerReviewDestination) checkPush();
@@ -908,12 +924,12 @@ export class Scheduler {
       // A requester who could approve this card applies it directly, unless
       // the agent asked for a review. Records match a card they approved.
       if (!input.needsApproval) {
-        if (userId === ownerId) {
+        if (requesterIsOwner) {
           signal.throwIfAborted();
           schedule.operatorMutation = editor
             ? { editedBy: editor, editApprovedByOwner: true }
             : undefined;
-          return save(ownerId);
+          return save(userId);
         }
         if (
           grant &&
@@ -991,7 +1007,7 @@ export class Scheduler {
       return save(approval.approvedBy);
     }
     signal.throwIfAborted();
-    if (revoked && userId === ownerId)
+    if (revoked && requesterIsOwner)
       schedule.operatorMutation = editor
         ? { editedBy: editor, editApprovedByOwner: true }
         : undefined;

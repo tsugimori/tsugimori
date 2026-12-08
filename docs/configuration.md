@@ -48,7 +48,7 @@ To check a file, run `corepack pnpm exec tsugimori doctor <workspace>`. It loads
 | --------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `$schema`       | none                                                | Schema path for editors. Ignored by the gateway.                                                                                              | [Editor support](#editor-support)                                                                                                         |
 | `name`          | none                                                | Workspace display name (1–100 characters), shown in the admin console header.                                                                 | [Identity, time zone, and locale](#identity-time-zone-and-locale)                                                                         |
-| `owner`         | `{}`                                                | Owner native user IDs keyed by adapter ID or platform kind.                                                                                   | [Owner](#owner)                                                                                                                           |
+| `owner`         | `{}`                                                | Owner native user ID, or a list of IDs with the primary owner first, keyed by adapter ID or platform kind.                                    | [Owner](#owner)                                                                                                                           |
 | `notifications` | `{ "startup": true, "privatePlatform": "primary" }` | Startup notice to the owner's direct chat, and which platform takes private owner cards raised in a chat.                                     | [Notifications](#notifications)                                                                                                           |
 | `timezone`      | `"Asia/Taipei"`                                     | Time zone for displayed times and new schedules.                                                                                              | [Identity, time zone, and locale](#identity-time-zone-and-locale)                                                                         |
 | `locale`        | `"en"`                                              | Gateway language and default reply language: `en` or `zh-TW`.                                                                                 | [Identity, time zone, and locale](#identity-time-zone-and-locale), [Messages and media](messages-and-media.md)                            |
@@ -75,11 +75,18 @@ Unknown top-level keys are rejected.
 
 ## Owner
 
-`owner` maps an adapter ID (such as `telegram-main`) or a platform kind (such as `telegram`) to the owner's native user ID on that platform. An adapter ID entry takes precedence over a kind entry. A configured owner takes precedence over an owner recorded by pairing.
+`owner` maps an adapter ID (such as `telegram-main`) or a platform kind (such as `telegram`) to the owner's native user ID on that platform, or to a list of IDs. An adapter ID entry takes precedence over a kind entry. A configured owner takes precedence over an owner recorded by pairing.
 
 ```json
-{ "owner": { "telegram-main": "123456789" } }
+{
+  "owner": {
+    "telegram-main": "123456789",
+    "line": ["U0123456789abcdef", "Ufedcba9876543210"]
+  }
+}
 ```
+
+Every ID in a list is an owner: their messages carry owner trust, and each can use owner-only commands and tools, decide approval cards, answer ticket and runner questions, and write global memory. The first ID is the primary owner, who alone receives owner notices, private approval cards, and other direct messages. A card posted where other owners can see it, such as a group, counts whichever listed owner decides it. A repeated ID counts once at its first position; an empty list or an empty ID is a configuration error. When the gateway rewrites `tsugimori.json`, a list with one ID is written as that ID. Owners change only in this file; there is no chat command to add or remove one.
 
 Most deployments leave `owner` empty and claim ownership by pairing instead. See [Guided setup](guided-setup.md).
 
@@ -113,7 +120,7 @@ See [`@tsugimori/storage-sqlite`](../packages/storage-sqlite/README.md).
 
 `platforms` and `agents` are arrays of plugin instances. Guided setup adds and removes entries for you; see [Guided setup](guided-setup.md). Each plugin README lists the fields specific to its kind.
 
-The first entry in `platforms` is the primary platform. Everything the gateway sends to the owner privately goes to the owner's direct chat there: startup, environment, platform, update, and plugin notices, update approval cards, pairing codes sent from setup, and private cards and prompts raised by a request in a chat, such as `workspace.edit` cards, secret prompts from `/setup` in a group, private ticket cards, and LINE push approval cards. Set `notifications.privatePlatform` to `"origin"` to send the cards and prompts raised by a request on the platform of that request instead. When that fails because the platform is not running, has no paired owner or recorded owner direct chat, can only reply, or rejects the send, the gateway tries the next entries in order. Reorder `platforms` to change the primary platform. See [Owner notices](operations.md#owner-notices).
+The first entry in `platforms` is the primary platform. Everything the gateway sends to the owner privately goes to the primary owner's direct chat there: startup, environment, platform, update, and plugin notices, update approval cards, pairing codes sent from setup, and private cards and prompts raised by a request in a chat, such as `workspace.edit` cards, secret prompts from `/setup` in a group, private ticket cards, and LINE push approval cards. Set `notifications.privatePlatform` to `"origin"` to send the cards and prompts raised by a request on the platform of that request instead. When that fails because the platform is not running, has no paired owner or recorded owner direct chat, can only reply, or rejects the send, the gateway tries the next entries in order. Reorder `platforms` to change the primary platform. See [Owner notices](operations.md#owner-notices).
 
 Fields common to every entry:
 
