@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readFile,
   readlink,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -116,7 +117,13 @@ async function fixture(t: TestContext) {
     current,
     events,
     switchPath,
-    flag: (name: string, value = '') => writeFile(join(root, name), value),
+    // The fake gateway polls for flags and reads them as soon as they exist,
+    // so a flag appears only with its whole value.
+    async flag(name: string, value = '') {
+      const path = join(root, name);
+      await writeFile(path + '.tmp', value);
+      await rename(path + '.tmp', path);
+    },
     clear: (name: string) => rm(join(root, name), { force: true }),
     launch(remote = 'origin', checkMinute = timing.checkMinute) {
       const controller = new AbortController();
