@@ -30,6 +30,13 @@ import {
   until,
 } from './fixtures/gateway.ts';
 
+/** The opening section fields that every requirements version needs. */
+const opening = {
+  pain: 'Owners wait for exports (msg 7)',
+  outcome: 'The export arrives at once',
+  adds: [],
+};
+
 const work = (id: number) => ({ adapterId: workAdapterId, chatId: String(id) });
 const ref = (messageId: string) => mirrorId({ ...chat, messageId });
 
@@ -1367,6 +1374,177 @@ test('the owner can override the agent’s own decision, which stays in the reco
   );
 });
 
+test('requirements need the opening section, which leads the body the owner, the reviewer and the lead read', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  let n = 0;
+  const write = (args: Record<string, unknown>) =>
+    f.call(`w${++n}`, 'ticket.artifact', {
+      ticket: 1,
+      kind: 'requirements',
+      title: 'Export',
+      body: '## Requirements\n\n1. Export now.',
+      ...args,
+    });
+  // Each missing field is refused with both ways out.
+  for (const [args, missing] of [
+    [{ outcome: 'O', adds: [] }, 'pain'],
+    [{ pain: 'P', adds: [] }, 'outcome'],
+    [{ pain: 'P', outcome: 'O' }, 'adds'],
+    [{ pain: ' ', outcome: 'O', adds: [] }, 'pain'],
+  ] as const) {
+    const refused = await write(args);
+    assert.match(
+      String(refused.error),
+      new RegExp(
+        `missing: ${missing}\\. Fill it in from the owner’s words[\\s\\S]*ask the owner with ticket\\.ask, category missing_info`,
+        'u',
+      ),
+    );
+  }
+  // Something added needs the answer to “can what exists do it?”.
+  const unanswered = await write({
+    pain: 'P',
+    outcome: 'O',
+    adds: ['A setting'],
+  });
+  assert.match(String(unanswered.error), /whyNotExisting is required/u);
+  assert.deepEqual(f.store.ticketArtifacts(1), []);
+  // Adding nothing needs no answer, and “not doing” is optional.
+  await write({
+    pain: 'Owners wait for exports (msg 7)',
+    outcome: 'The\nexport arrives at once',
+    adds: [],
+  });
+  await write({
+    pain: 'Owners wait for exports (msg 7)',
+    outcome: 'The export arrives at once',
+    adds: ['A /export command', 'One model call per export'],
+    notDoing: 'No scheduled exports',
+    whyNotExisting: 'Nothing exports today.',
+  });
+  const [first, second] = f.store
+    .ticketArtifacts(1)
+    .map(({ body }) => body ?? '');
+  assert.equal(
+    first,
+    [
+      '**Pain point:** Owners wait for exports (msg 7)',
+      // One line per item.
+      '**After this ships:** The export arrives at once',
+      '**Adds:** Adds nothing',
+      '',
+      '## Requirements',
+      '',
+      '1. Export now.',
+    ].join('\n'),
+  );
+  assert.equal(
+    second,
+    [
+      '**Pain point:** Owners wait for exports (msg 7)',
+      '**After this ships:** The export arrives at once',
+      '**Adds:** A /export command; One model call per export',
+      '**Not doing:** No scheduled exports',
+      '',
+      '## Can what exists do it?',
+      '',
+      'Nothing exports today.',
+      '',
+      '## Requirements',
+      '',
+      '1. Export now.',
+    ].join('\n'),
+  );
+  const got = await f.call('m2', 'ticket.get', { ticket: 1 });
+  assert.equal((got.artifacts as { body: string }[])[0]!.body, second);
+  // Other artifacts have no opening section and take none of its fields.
+  await f.call('m3', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'note',
+    title: 'Notes',
+    body: 'Plain.',
+  });
+  assert.equal(
+    f.store.ticketArtifacts(1, true).find(({ kind }) => kind === 'note')?.body,
+    'Plain.',
+  );
+  const refused = await f.call('m4', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'design',
+    title: 'Design',
+    body: 'Plain.',
+    pain: 'P',
+  });
+  assert.match(String(refused.error), /pain belong to requirements only/u);
+});
+
+test('the opening section follows the workspace language', async (t) => {
+  const f = await ticketsFixture(t, { locale: 'zh-TW' });
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: '匯出' });
+  await f.call('m2', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    title: '匯出',
+    body: '本文',
+    pain: '等很久（msg 7）',
+    outcome: '馬上拿到',
+    adds: ['一個指令'],
+    notDoing: '排程',
+    whyNotExisting: '現在沒有匯出。',
+  });
+  assert.equal(
+    f.store.ticketArtifacts(1)[0]!.body,
+    '**痛點**：等很久（msg 7）\n**做完之後**：馬上拿到\n**會新增**：一個指令\n**不做**：排程\n\n## 用現有的東西能不能做到\n\n現在沒有匯出。\n\n本文',
+  );
+  await f.call('m3', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    title: '匯出',
+    body: '本文',
+    pain: '等很久（msg 7）',
+    outcome: '馬上拿到',
+    adds: [],
+  });
+  assert.match(
+    f.store.ticketArtifacts(1)[1]!.body!,
+    /\*\*會新增\*\*：不新增\n/u,
+  );
+});
+
+test('the agent’s guidance says how to write the opening section and the fixed headings, and to lead the first reply with it', async (t) => {
+  const f = await ticketsFixture(t);
+  const rules = [
+    'Requirements open with a fixed section of at most four lines, one line each, which ticket.artifact writes from its fields: the pain point (one situation that happened, with the owner’s words and message ID, not your inference; one pain point per ticket',
+    'after this ships (what the same situation shows when it is run again, which is also the test after release)',
+    'adds (what users see, fill in or learn, such as settings, commands, tool fields and messages, and every mechanism that costs time or tokens on each turn',
+    'quote the owner when they said how big this should be, otherwise the list is the limit you set for them',
+    'not doing (only what someone would expect that is deliberately not done; leave it out otherwise)',
+    'Detail that does not fit a line, such as several situations with their quotes, goes under headings right after the opening section and counts as part of it.',
+    'Constraints the owner set on the solution are no pain point: put them in a constraints section after the opening section.',
+    'When the owner’s words do not give you the pain point, ask the owner (missing_info) and write no requirements and start no jobs until the answer arrives',
+    'Every later requirement, including what you decided yourself, must trace back to the opening section',
+    'The body also has these fixed headings, in the workspace language: “Can what exists do it?” or “用現有的東西能不能做到”, which ticket.artifact writes from whyNotExisting when adds lists something; “Behavior that must not change” or “不能被動到的行為” when the requirements change an existing flow',
+    '“Premises for the lead to check” or “給 lead 先查的前提”, one entry per premise you did not check against the code, each saying which requirements change if it does not hold.',
+    'your first reply after opening a ticket starts with the ticket number and the four lines of the opening section, and the work goes on without waiting for the owner.',
+  ];
+  const guided = () => rules.every((rule) => hasBlock(f.turns.at(-1)!, rule));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  assert.ok(guided());
+  await f.send('m2', 'continue', {
+    replyTo: { id: f.sent('m1').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.equal(header(f.turns.at(-1)!)?.id, 1);
+  assert.ok(guided());
+  await f.dev();
+  await f.send('m3', 'hello');
+  await f.settled();
+  assert.ok(guided());
+});
+
 test('ticket tools accept batch forms', async (t) => {
   const f = await ticketsFixture(t);
   for (const name of ['tsugimori', 'openclaw'])
@@ -1409,8 +1587,13 @@ test('ticket tools accept batch forms', async (t) => {
   const artifacts = await f.call('m3', 'ticket.artifact', {
     ticket: 1,
     items: [
-      { kind: 'requirements', title: 'Scope', body: '- one' },
-      { kind: 'requirements', title: 'Scope', body: '- one\n- two' },
+      { kind: 'requirements', ...opening, title: 'Scope', body: '- one' },
+      {
+        kind: 'requirements',
+        ...opening,
+        title: 'Scope',
+        body: '- one\n- two',
+      },
       { kind: 'note', title: 'Context', body: 'notes' },
     ],
   });
@@ -2949,6 +3132,7 @@ test('a member’s ticket thread turn gets only the ticket number, title, status
     {
       ticket: 2,
       kind: 'requirements',
+      ...opening,
       title: 'Requirements',
       body: 'Group requirements text',
     },
@@ -4324,6 +4508,7 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   await f.call('m7', 'ticket.artifact', {
     ticket: 1,
     kind: 'requirements',
+    ...opening,
     title: 'Login v1',
     body: 'Sign in with Google.',
   });
@@ -4332,6 +4517,7 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   await f.call('m8', 'ticket.artifact', {
     ticket: 1,
     kind: 'requirements',
+    ...opening,
     title: 'Login v2',
     body: 'Sign in with Google and GitHub.',
   });
@@ -4339,9 +4525,12 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   await f.settled();
   const second = reviewed(f.reviews[2]!);
   assert.equal(second.action.kind, 'requirements');
-  assert.equal(second.action.body, 'Sign in with Google and GitHub.');
+  assert.match(
+    String(second.action.body),
+    /^\*\*Pain point:\*\* [\s\S]*\n\nSign in with Google and GitHub\.$/u,
+  );
   assert.equal(second.requirements?.version, 1);
-  assert.equal(second.requirements?.body, 'Sign in with Google.');
+  assert.match(second.requirements?.body ?? '', /\n\nSign in with Google\.$/u);
   assert.equal(second.decisionLog.decisions[0]?.text, 'Use GitHub sign-in');
   assert.ok(
     !f.platform.sent.slice(sent).some(({ text }) => /review/iu.test(text)),
@@ -4391,6 +4580,7 @@ test('the decision review reads the owner’s messages of the ticket, not member
     {
       ticket: 1,
       kind: 'requirements',
+      ...opening,
       title: 'Items v1',
       body: 'Three development items: login, logout, profile.',
     },
@@ -4438,7 +4628,13 @@ test('the decision review reads the owner’s messages of the ticket, not member
   await f.call(
     'm5',
     'ticket.artifact',
-    { ticket: 1, kind: 'requirements', title: 'Items v2', body: 'More.' },
+    {
+      ticket: 1,
+      kind: 'requirements',
+      ...opening,
+      title: 'Items v2',
+      body: 'More.',
+    },
     owner({ mentionsBot: true }),
   );
   await until(t, () => reviewSpans(f).length === 2);
@@ -4921,7 +5117,13 @@ test('a job voided by new requirements ends without waking the chat', async (t) 
   await f.call(
     'm2',
     'ticket.artifact',
-    { ticket: 1, kind: 'requirements', title: 'Scope', body: '- one' },
+    {
+      ticket: 1,
+      kind: 'requirements',
+      ...opening,
+      title: 'Scope',
+      body: '- one',
+    },
     inTicket,
   );
   const result = (await f.call(
@@ -4934,7 +5136,13 @@ test('a job voided by new requirements ends without waking the chat', async (t) 
   const voided = (await f.call(
     'm4',
     'ticket.artifact',
-    { ticket: 1, kind: 'requirements', title: 'Scope', body: '- two' },
+    {
+      ticket: 1,
+      kind: 'requirements',
+      ...opening,
+      title: 'Scope',
+      body: '- two',
+    },
     inTicket,
   )) as { voidedJobs?: string[] };
   assert.deepEqual(voided.voidedJobs, [jobId]);
@@ -5015,7 +5223,9 @@ test('job.start in an ordinary chat names the ticket a job belongs to', async (t
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
   await f.call('m2', 'ticket.artifact', {
     ticket: 1,
-    items: [{ kind: 'requirements', title: 'Scope', body: '- ship it' }],
+    items: [
+      { kind: 'requirements', ...opening, title: 'Scope', body: '- ship it' },
+    ],
   });
   await f.settled();
   // Decision reviews run in the background, after the turn: count from the
@@ -5044,7 +5254,11 @@ test('job.start in an ordinary chat names the ticket a job belongs to', async (t
   assert.equal(job.ticketId, 1);
   assert.deepEqual([job.adapterId, job.chatId], [chat.adapterId, chat.chatId]);
   assert.match(job.request!.prompt, /^Check it\n\n# Ticket #1: Deploy\n/u);
-  assert.match(job.request!.prompt, /## Requirements v1: Scope\n\n- ship it/u);
+  // The lead gets the requirements with their opening section first.
+  assert.match(
+    job.request!.prompt,
+    /## Requirements v1: Scope\n\n\*\*Pain point:\*\* Owners wait for exports \(msg 7\)\n\*\*After this ships:\*\* The export arrives at once\n\*\*Adds:\*\* Adds nothing\n\n- ship it/u,
+  );
   await until(t, () => f.reviews.length > reviews);
   assert.equal(f.reviews.length, reviews + 1);
   assert.deepEqual(reviewed(f.reviews.at(-1)!).action, {

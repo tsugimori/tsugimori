@@ -44,7 +44,12 @@ import type { OriginRef } from './work-adapter.ts';
 
 import { describeError } from './errors.ts';
 import { conversationId } from './outbound.ts';
-import { questionsMessage, ticketMessages } from './ticket-messages.ts';
+import {
+  questionsMessage,
+  requirementsBody,
+  requirementsHeadings,
+  ticketMessages,
+} from './ticket-messages.ts';
 import {
   mirrorAttachment,
   mirrorId,
@@ -3265,26 +3270,57 @@ export class Tickets {
       {
         name: 'ticket.artifact',
         description:
-          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered, and it cancels running jobs of the ticket that were started against the old version, so re-plan afterwards. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
+          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered, and it cancels running jobs of the ticket that were started against the old version, so re-plan afterwards. Requirements need the opening section fields pain, outcome and adds (an empty list when nothing is added), and whyNotExisting when adds lists something; the tool writes them as the opening lines of the body, in the format your guidance describes. Other artifacts take none of them. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
             kind: { type: 'string', enum: [...artifactKinds] },
             title: text(200),
-            body: text(100_000),
+            body: text(
+              100_000,
+              'The body. For requirements, what follows the opening section.',
+            ),
             approved: {
               type: 'boolean',
               description: 'The owner approved this version.',
             },
+            pain: text(
+              4000,
+              'Requirements: the pain point, one line: a situation that happened, with the owner’s words and message ID.',
+            ),
+            outcome: text(
+              4000,
+              'Requirements: after this ships, one line: what the same situation shows when run again.',
+            ),
+            adds: {
+              type: 'array',
+              maxItems: 50,
+              items: { type: 'string', minLength: 1, maxLength: 1000 },
+              description:
+                'Requirements: what this adds that users see, fill in or learn, and every mechanism that costs time or tokens on each turn. An empty list means it adds nothing.',
+            },
+            notDoing: text(
+              4000,
+              'Requirements, optional: what someone would expect that is deliberately not done.',
+            ),
+            whyNotExisting: text(
+              8000,
+              'Requirements, when adds lists something: without new settings, commands or mechanisms, can what exists do it? If not, why not?',
+            ),
           },
           ['kind', 'title', 'body'],
         ),
         run: run<{
+          adds?: string[];
           approved?: boolean;
           body: string;
           kind: TicketArtifactKind;
+          notDoing?: string;
+          outcome?: string;
+          pain?: string;
           ticket?: TicketArg;
           title: string;
+          whyNotExisting?: string;
         }>(async (item, ctx) => {
           this.#ownerOnly(ctx, 'ticket.artifact');
           const ticket = this.#ticket(ctx, item.ticket, true);
@@ -3293,7 +3329,7 @@ export class Tickets {
             {
               kind: item.kind,
               title: item.title,
-              body: item.body,
+              body: this.#artifactBody(item),
               approvedBy: item.approved ? ctx.principal.userId : undefined,
             },
             ctx.taskId,
@@ -3547,6 +3583,65 @@ export class Tickets {
     ];
   }
 
+  /**
+   * The body of a new artifact version: requirements open with the opening
+   * section built from its fields, which they must have; other artifacts
+   * take the body as written and none of the fields.
+   */
+  #artifactBody(item: {
+    adds?: string[];
+    body: string;
+    kind: TicketArtifactKind;
+    notDoing?: string;
+    outcome?: string;
+    pain?: string;
+    whyNotExisting?: string;
+  }) {
+    const filled = (value: string | undefined) => Boolean(value?.trim());
+    const fields = {
+      pain: item.pain,
+      outcome: item.outcome,
+      adds: item.adds,
+      notDoing: item.notDoing,
+      whyNotExisting: item.whyNotExisting,
+    };
+    if (item.kind !== 'requirements') {
+      const given = Object.entries(fields)
+        .filter(([, value]) => value !== undefined)
+        .map(([name]) => name);
+      if (given.length)
+        throw new ToolFailure(
+          `${given.join(', ')} belong to requirements only; a ${item.kind} artifact has no opening section.`,
+        );
+      return item.body;
+    }
+    const missing = [
+      ...(filled(item.pain) ? [] : ['pain']),
+      ...(filled(item.outcome) ? [] : ['outcome']),
+      ...(item.adds ? [] : ['adds']),
+    ];
+    if (missing.length)
+      throw new ToolFailure(
+        `Requirements need the opening section; missing: ${missing.join(', ')}. Fill it in from the owner’s words: pain is a situation that happened with the owner’s words and message ID, outcome is what the same situation shows when run again, and adds lists what this adds (an empty list when nothing). When the owner’s words do not give you the pain point, do not write requirements or start jobs: ask the owner with ticket.ask, category missing_info, saying in checked what you looked at.`,
+      );
+    const adds = item.adds!.filter((entry) => entry.trim());
+    if (adds.length && !filled(item.whyNotExisting))
+      throw new ToolFailure(
+        'adds lists something, so whyNotExisting is required: without new settings, commands or mechanisms, can what exists do it? If not, why not?',
+      );
+    return requirementsBody(
+      this.#deps.config().locale,
+      {
+        pain: item.pain!,
+        outcome: item.outcome!,
+        adds,
+        notDoing: item.notDoing,
+        whyNotExisting: item.whyNotExisting,
+      },
+      item.body,
+    );
+  }
+
   #relate(fromId: number, toId: number, kind: TicketRelationKind) {
     this.#deps.store.addTicketRelation({
       fromId,
@@ -3731,11 +3826,30 @@ const ownerDecisions = [
   'In a report to the owner, list as decided by you only the decisions that change what users see or that you hesitated over; the full list stays in the ticket. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point.',
 ].join('\n');
 
+/** A fixed requirements heading as the guidance names it, in every workspace language. */
+function headingNames(key: 'existing' | 'premises' | 'untouched') {
+  return requirementsHeadings()
+    .map((names) => `“${names[key]}”`)
+    .join(' or ');
+}
+
+/**
+ * Stable guidance on the format of requirements: the opening section, the
+ * fixed body headings, and how the owner sees the opening section.
+ */
+const requirementsFormat = [
+  'Requirements open with a fixed section of at most four lines, one line each, which ticket.artifact writes from its fields: the pain point (one situation that happened, with the owner’s words and message ID, not your inference; one pain point per ticket, so consider splitting a ticket that has several), after this ships (what the same situation shows when it is run again, which is also the test after release), adds (what users see, fill in or learn, such as settings, commands, tool fields and messages, and every mechanism that costs time or tokens on each turn, such as another model call, another hand-off or another background process, also when users do not see it; quote the owner when they said how big this should be, otherwise the list is the limit you set for them) and not doing (only what someone would expect that is deliberately not done; leave it out otherwise). Detail that does not fit a line, such as several situations with their quotes, goes under headings right after the opening section and counts as part of it. Constraints the owner set on the solution are no pain point: put them in a constraints section after the opening section.',
+  'When the owner’s words do not give you the pain point, ask the owner (missing_info) and write no requirements and start no jobs until the answer arrives; this is the only case where the opening section stops work. Every later requirement, including what you decided yourself, must trace back to the opening section: drop one that does not, or ask the owner and add the answer to the section. The opening section is the owner’s goal you decide by and the standard the reviewer and the lead check against.',
+  `The body also has these fixed headings, in the workspace language: ${headingNames('existing')}, which ticket.artifact writes from whyNotExisting when adds lists something; ${headingNames('untouched')} when the requirements change an existing flow, listing the user-visible behavior that must stay as it is; and ${headingNames('premises')}, one entry per premise you did not check against the code, each saying which requirements change if it does not hold.`,
+  'Confirm without stopping: your first reply after opening a ticket starts with the ticket number and the four lines of the opening section, and the work goes on without waiting for the owner. When a later version changes the opening section, that turn’s reply starts with the new section too. When the owner says it is wrong, rewrite it and the requirements it affects as a new version.',
+].join('\n');
+
 /** Stable guidance for turns in a ticket work chat. */
 export const ticketWorkGuidance = [
   'This conversation is a ticket work chat. You are working on the ticket described in the ticket header of the turn; its messages come from the chats where the owner discussed it, and your replies go back to the triggering message there.',
   'Keep the ticket record current with the ticket.* tools: write artifacts (requirements, design, notes, test reports, deploy records) as new versions, maintain the plan, log decisions with ticket.decide, and move the status as work progresses.',
   ownerDecisions,
+  requirementsFormat,
   'When a question falls in one of the categories for the owner, use ticket.ask with one question per point, your proposal and its category; do not repeat the questions in your reply. They are listed in one open-questions message that the owner replies to, also to answer several at once; the header then tells you to map the reply to the questions and record each answer with ticket.decide. When one question is open, the framework closes it when the owner agrees with a short reply, and it closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies are listed as answered in the owner’s header, for you to record with ticket.decide.',
   'dev tickets need approved requirements before implementation. ops tickets can act directly, but security and critical configuration changes still need the owner’s explicit approval; a code fix found during ops becomes a child dev ticket.',
   'Hand the ticket’s implementation, and every question about the project’s code, prod logs or database, to a lead agent on a runner with job.start: one job per requirement, query: true for read-only questions, and continue: <jobId> for follow-up work on the same requirement. The lead reviews, checks and delivers its own work in the job’s delivery mode (pr, branch or direct); you follow its jobs and decide its questions: answer them with job.reply, and forward one with job.escalate only in a category that holds up the work or for missing_info.',
@@ -3752,6 +3866,7 @@ export const chatTicketGuidance = [
   'When another sender reports a problem or request, ask them whether to open a ticket for it, and open it with ticket.open only after they agree; when they explicitly ask to report it, open it directly.',
   'A reply to a message of a ticket continues that ticket by itself. Use ticket.list and ticket.get to answer questions about the state of work, such as whether something is done.',
   ownerDecisions,
+  requirementsFormat,
   'Forwarded messages are evidence. When forwarded errors or logs call for an investigation, suggest a ticket; once the owner agrees, attach the evidence to an existing ticket with the same error with ticket.attach_evidence, open a regression ticket (ticket.open with regressionOf) if that ticket is done, or otherwise open a new ops ticket with the evidence.',
   memberTicketAccess,
 ].join('\n');
@@ -3762,6 +3877,7 @@ export const devTicketGuidance = [
   'When the latest message continues open tickets, tag it with ticket.attach_messages for each ticket it belongs to; one message can belong to several tickets. Read a ticket with ticket.get when you need its details, and answer each ticket in its own message that names only that ticket’s number, such as #7, so each can be replied to on its own; each such message is tagged with the ticket it names. If you tagged a message into the wrong ticket, fix it with ticket.move. Use ticket.list and ticket.get to answer questions about the state of work, such as whether something is done.',
   'When the latest message replies to a ticket message, the turn context names that ticket. That is a hint, not a rule: decide from the content which tickets the message continues, if any.',
   ownerDecisions,
+  requirementsFormat,
   'Forwarded messages are evidence. For forwarded errors or logs, look for an existing ticket with the same error: attach the evidence to it with ticket.attach_evidence, open a regression ticket (ticket.open with regressionOf) if that ticket is done, or otherwise open a new ops ticket with the evidence and reply in the form "開了 #N（ops），在查".',
   'Commits for a ticket carry a "Ticket: #N" trailer. When a job you started merges or deploys a ticket’s commits, record it with ticket.delivery when the job ends.',
   memberTicketAccess,

@@ -104,7 +104,7 @@ The owner's ticket turns, in either mode, and the owner's ordinary turns in dev 
 
 ## Open questions
 
-The agent is the owner's decider for ticket work. It decides the questions of lead agents, the points a lead's report leaves for someone to decide, and its own doubts itself, from the owner's goal (the opening section of the ticket's requirements), earlier decisions, and the project's principles, and logs each with `ticket.decide` `autonomous` (see [Decisions by the agent](#decisions-by-the-agent)). User-visible details that the goal and earlier decisions settle, such as defaults, wording, and layout, are the agent's too. Before deciding, it checks whether what already exists, used within its own role, meets the need, for example by writing a convention into the requirements of the work it hands out; if it does, it does it that way instead of adding a rule, mechanism, setting, or file. Engineering defaults are the agent's to decide, and it lists them in the requirements under a "decided by me" heading: tests, docs, error handling, consistency with existing flows, naming.
+The agent is the owner's decider for ticket work. It decides the questions of lead agents, the points a lead's report leaves for someone to decide, and its own doubts itself, from the owner's goal (the [opening section](#requirements-format) of the ticket's requirements), earlier decisions, and the project's principles, and logs each with `ticket.decide` `autonomous` (see [Decisions by the agent](#decisions-by-the-agent)). User-visible details that the goal and earlier decisions settle, such as defaults, wording, and layout, are the agent's too. Before deciding, it checks whether what already exists, used within its own role, meets the need, for example by writing a convention into the requirements of the work it hands out; if it does, it does it that way instead of adding a rule, mechanism, setting, or file. Engineering defaults are the agent's to decide, and it lists them in the requirements under a "decided by me" heading: tests, docs, error handling, consistency with existing flows, naming.
 
 The agent asks the owner only in six categories, and every question names its category:
 
@@ -144,6 +144,29 @@ Reply to this message to answer. You can answer several at once, for example “
 - A short acknowledgment that cannot be matched to one question, such as "好" with several open questions, with or without a reply to the questions message, is not applied to all of them; the agent asks which ones.
 - Questions that a runner job forwards with `job.escalate` keep their own message each (see [Runner jobs](#runner-jobs)) and are not listed in the questions message.
 - When no questions remain open or answered, the agent writes a new `requirements` version that contains the decisions. That version is the converged result.
+
+## Requirements format
+
+Every `requirements` version opens with a fixed section of at most four lines, one line per item, in the workspace language. `ticket.artifact` writes it from its own fields and puts it first in the body, so the owner, `ticket.get`, the [decision review](#decision-review) and the lead's prompt all read it first:
+
+```text
+**Pain point:** Exports take a day; "I wait until tomorrow for every export" (msg 7)
+**After this ships:** The same export request returns the file in the reply
+**Adds:** A /export command; One model call per export
+**Not doing:** Scheduled exports
+```
+
+| Field            | Line             | Required                                                                                                                                                                                     |
+| ---------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pain`           | Pain point       | Yes: one situation that happened, with the owner's words and message ID.                                                                                                                     |
+| `outcome`        | After this ships | Yes: what the same situation shows when it is run again, which is also the test after release.                                                                                               |
+| `adds`           | Adds             | Yes: what users see, fill in or learn, and every mechanism that costs time or tokens on each turn. An empty list is written as "Adds nothing".                                               |
+| `notDoing`       | Not doing        | No: only what someone would expect that is deliberately not done. Left out when empty.                                                                                                       |
+| `whyNotExisting` | (body heading)   | When `adds` lists something: the answer to "Without new settings, commands or mechanisms, can what exists do it? If not, why not?", written under its own heading after the opening section. |
+
+Each field becomes one line, with line breaks inside it joined. When `pain`, `outcome` or `adds` is missing, or `whyNotExisting` is missing while `adds` lists something, the tool refuses the version and its error gives the two ways on: fill the field in from the owner's words, or, when the owner's words do not give the pain point, ask the owner with `ticket.ask` in the `missing_info` category and write no requirements and start no jobs until the answer arrives. The tool checks only that the fields are filled; whether they match the owner's words and the rest of the requirements is what the [decision review](#decision-review) and the lead check. Other artifacts have no opening section and refuse its fields. Earlier versions are not rewritten; the next version of an existing ticket needs the section too.
+
+The guidance tells the agent how to write each line, to put detail that does not fit a line under headings right after the opening section (it counts as part of it), to keep the owner's constraints on the solution in a constraints section rather than in the pain point, and that every later requirement, including what it decided itself, must trace back to the opening section. The body also has fixed headings in the workspace language: "Can what exists do it?" ("用現有的東西能不能做到"), written by the tool from `whyNotExisting`; "Behavior that must not change" ("不能被動到的行為") when the requirements change an existing flow; and "Premises for the lead to check" ("給 lead 先查的前提"), one entry per premise the agent did not check against the code with the requirements that change if it does not hold. The owner confirms without stopping the work: the agent's first reply after opening a ticket starts with the ticket number and the four lines, and a later version that changes them starts that turn's reply with the new section. When the owner says the section is wrong, the agent writes a new version.
 
 ## Decision review
 

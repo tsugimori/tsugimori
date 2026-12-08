@@ -142,6 +142,18 @@ const messages = {
       replaced: (id: number) =>
         `#${id}: the open questions are in a newer message below.`,
     },
+    requirements: {
+      pain: 'Pain point',
+      outcome: 'After this ships',
+      adds: 'Adds',
+      addsNothing: 'Adds nothing',
+      notDoing: 'Not doing',
+      existing: 'Can what exists do it?',
+      untouched: 'Behavior that must not change',
+      premises: 'Premises for the lead to check',
+      line: (label: string, text: string) => `**${label}:** ${text}`,
+      separator: '; ',
+    },
     remaining: 'Open tickets',
     waiting: 'Waiting on you',
     today: 'Changed today',
@@ -310,6 +322,18 @@ const messages = {
       allAnswered: '所有問題都已回答。',
       replaced: (id: number) => `#${id}：待回答的問題已移到下方較新的訊息。`,
     },
+    requirements: {
+      pain: '痛點',
+      outcome: '做完之後',
+      adds: '會新增',
+      addsNothing: '不新增',
+      notDoing: '不做',
+      existing: '用現有的東西能不能做到',
+      untouched: '不能被動到的行為',
+      premises: '給 lead 先查的前提',
+      line: (label: string, text: string) => `**${label}**：${text}`,
+      separator: '；',
+    },
     remaining: '未完成的工單',
     waiting: '等你處理',
     today: '今天的變更',
@@ -385,6 +409,58 @@ const messages = {
 };
 
 type Messages = (typeof messages)['en'];
+
+/** The fields of a requirements version's opening section and fixed parts. */
+export interface RequirementsOpening {
+  /** Empty when the version adds nothing. */
+  adds: readonly string[];
+  notDoing?: string;
+  outcome: string;
+  pain: string;
+  /** Why what exists is not enough; only when `adds` lists something. */
+  whyNotExisting?: string;
+}
+
+/** The fixed body headings of requirements in every workspace language. */
+export function requirementsHeadings() {
+  return Object.values(messages).map(({ requirements: r }) => ({
+    existing: r.existing,
+    premises: r.premises,
+    untouched: r.untouched,
+  }));
+}
+
+/**
+ * A requirements body with its opening section first, one line per item in
+ * the workspace language (pain point, after this ships, adds, not doing),
+ * then the answer to "can what exists do it?" when it adds something, then
+ * the agent's body.
+ */
+export function requirementsBody(
+  locale: Config['locale'],
+  opening: RequirementsOpening,
+  body: string,
+) {
+  const r = messages[locale].requirements;
+  const line = (text: string) => text.replace(/\s+/gu, ' ').trim();
+  const adds = opening.adds.map(line).filter(Boolean);
+  return [
+    [
+      r.line(r.pain, line(opening.pain)),
+      r.line(r.outcome, line(opening.outcome)),
+      r.line(r.adds, adds.length ? adds.join(r.separator) : r.addsNothing),
+      ...(opening.notDoing?.trim()
+        ? [r.line(r.notDoing, line(opening.notDoing))]
+        : []),
+    ].join('\n'),
+    ...(adds.length && opening.whyNotExisting?.trim()
+      ? [`## ${r.existing}\n\n${opening.whyNotExisting.trim()}`]
+      : []),
+    body.trim(),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
 
 const number = (value: unknown) =>
   typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
