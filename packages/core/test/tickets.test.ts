@@ -1140,6 +1140,7 @@ test('ticket tools accept batch forms', async (t) => {
       remoteUrl: `https://example.com/${name}.git`,
       defaultBranch: 'main',
       delivery: 'pr',
+      commitIdentity: null,
       lastHead: null,
       createdAt: 0,
     });
@@ -3505,10 +3506,22 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
     remote: '/srv/app.git',
     branch: 'main',
     delivery: 'pr',
+    commitIdentity: 'framework+host (default)',
   });
   assert.deepEqual(
-    await add({ name: 'ops', remote: '/srv/ops.git', delivery: 'direct' }),
-    { name: 'ops', remote: '/srv/ops.git', branch: 'main', delivery: 'direct' },
+    await add({
+      name: 'ops',
+      remote: '/srv/ops.git',
+      delivery: 'direct',
+      commitIdentity: 'framework',
+    }),
+    {
+      name: 'ops',
+      remote: '/srv/ops.git',
+      branch: 'main',
+      delivery: 'direct',
+      commitIdentity: 'framework',
+    },
   );
   assert.match(
     error(await add({ name: 'app', remote: '/srv/other.git' })),
@@ -3564,9 +3577,22 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
         remote: '/srv/app.git',
         branch: 'main',
         delivery: 'branch',
+        commitIdentity: 'framework+host (default)',
       },
     },
   );
+  // The commit identity: set, listed, and back to the default.
+  assert.equal(
+    (
+      (await f.call('p-up3', 'project.update', {
+        name: 'app',
+        commitIdentity: 'host+framework',
+      })) as { updated: { commitIdentity: string } }
+    ).updated.commitIdentity,
+    'host+framework',
+  );
+  assert.equal(f.store.getProject('app')?.commitIdentity, 'host+framework');
+  assert.equal(f.store.getProject('app')?.delivery, 'branch');
   assert.deepEqual(await f.call('p-list', 'project.list', {}), {
     projects: [
       {
@@ -3574,15 +3600,22 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
         remote: '/srv/app.git',
         branch: 'main',
         delivery: 'branch',
+        commitIdentity: 'host+framework',
       },
       {
         name: 'ops',
         remote: '/srv/ops.git',
         branch: 'main',
         delivery: 'direct',
+        commitIdentity: 'framework',
       },
     ],
   });
+  await f.call('p-up4', 'project.update', {
+    name: 'app',
+    commitIdentity: 'default',
+  });
+  assert.equal(f.store.getProject('app')?.commitIdentity, null);
   assert.match(
     error(await f.call('p-rm', 'project.remove', { name: 'app' })),
     new RegExp(`used by #${String(ticket.id)}`, 'u'),
@@ -4371,7 +4404,12 @@ test('the decision review reads the owner’s recent messages in the ticket’s 
     'Last week went well.',
     owner({ at: Date.now() - 20 * 60_000 }),
   );
-  await quiet('o1', 'Make the export button blue.', owner());
+  // The review orders messages by time; messages written one after another
+  // can share a millisecond, so each gets its own explicit time, inside the
+  // review's range and in the order they are sent.
+  let clock = Date.now() - 5 * 60_000;
+  const next = () => ({ at: (clock += 1_000) });
+  await quiet('o1', 'Make the export button blue.', owner(next()));
   await f.call(
     'm1',
     'ticket.open',
@@ -4380,11 +4418,20 @@ test('the decision review reads the owner’s recent messages in the ticket’s 
   );
   await f.settled();
   // Decided in the ordinary chat, not in the ticket; a member speaks too.
-  await quiet('c1', 'And use CSV, not JSON.', owner());
-  await quiet('x1', 'Please add dark mode.', group({ mentionsBot: false }));
-  await quiet('c2', `Long ${'y'.repeat(3_000)}`, owner());
+  await quiet('c1', 'And use CSV, not JSON.', owner(next()));
+  await quiet(
+    'x1',
+    'Please add dark mode.',
+    group({ mentionsBot: false, ...next() }),
+  );
+  await quiet('c2', `Long ${'y'.repeat(3_000)}`, owner(next()));
   // The action is taken from the owner's DM, outside both chats.
-  await f.call('d1', 'ticket.decide', { ticket: 1, text: 'Blue CSV export' });
+  await f.call(
+    'd1',
+    'ticket.decide',
+    { ticket: 1, text: 'Blue CSV export' },
+    next(),
+  );
   await until(t, () => reviewSpans(f).length === 1);
   await f.settled();
   const first = reviewed(f.reviews[0]!);
@@ -4425,8 +4472,13 @@ test('the decision review reads the owner’s recent messages in the ticket’s 
   // one the action responds to; the newest are kept within the total.
   await f.command('/tickets home 1');
   for (let i = 0; i < 5; i++)
-    await quiet(`l${i}`, `L${i} ${'x'.repeat(3_000)}`, owner());
-  await f.call('d2', 'ticket.decide', { ticket: 1, text: 'Ship the export' });
+    await quiet(`l${i}`, `L${i} ${'x'.repeat(3_000)}`, owner(next()));
+  await f.call(
+    'd2',
+    'ticket.decide',
+    { ticket: 1, text: 'Ship the export' },
+    next(),
+  );
   await until(t, () => reviewSpans(f).length === 2);
   await f.settled();
   const second = reviewed(f.reviews[1]!);

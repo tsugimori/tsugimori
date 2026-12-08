@@ -7,6 +7,7 @@ import type {
   AdminToolCall,
   ApprovalFeedback,
   ChatRef,
+  CommitIdentity,
   DeliveryMode,
   Grant,
   InboundMessage,
@@ -206,6 +207,8 @@ export interface RunnerRecord {
 
 /** A project whose repository holds ticket work, referenced by `TicketRecord.project`. */
 export interface ProjectRecord {
+  /** Whose git identity runner jobs commit with; null: the default. */
+  commitIdentity: CommitIdentity | null;
   createdAt: number;
   defaultBranch: string;
   /** How runner jobs deliver work unless a job names its own mode. */
@@ -1300,8 +1303,6 @@ export interface Store {
   setMessageDeleted(seq: number, deleted: boolean): void;
   setMessageTicket(seq: number, ticketId: number | null): void;
   setParallelLimit(ref: ChatRef, limit: number | null): void;
-  /** Sets a project's default delivery mode; false when it is not registered. */
-  setProjectDelivery(name: string, delivery: DeliveryMode): boolean;
   setProjectHead(name: string, head: string): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;
@@ -1368,6 +1369,12 @@ export interface Store {
     patch: Partial<Omit<JobRecord, 'id'>>,
     from?: readonly JobRecord['status'][],
   ): JobRecord | undefined;
+  /** Sets a project's default delivery mode; false when it is not registered. */
+  /** Changes the given settings; false when the project does not exist. */
+  updateProject(
+    name: string,
+    changes: Partial<Pick<ProjectRecord, 'commitIdentity' | 'delivery'>>,
+  ): boolean;
   updateSchedule(
     schedule: ScheduleRecord,
     expected: ScheduleRecord,

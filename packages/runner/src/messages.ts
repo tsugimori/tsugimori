@@ -8,7 +8,7 @@ const numbered = (steps: string[]) =>
 const messages = {
   en: {
     usage:
-      'Usage: tsugimori runner connect [<gateway URL> <code>] [--dir <dir>] [--local <workspace>] [--tools none|gh|glab|gh,glab]',
+      'Usage: tsugimori runner connect [<gateway URL> <code>] [--dir <dir>] [--local <workspace>] [--tools none|gh|glab|gh,glab] [--git-name <name>] [--git-email <email>]',
     steps: (local: boolean) =>
       `Steps: ${numbered(['check isolation backends', 'exchange the pairing code', 'SSH key', 'git identity', 'gh and glab', ...(local ? ['gateway-host mounts'] : []), 'image and container', 'Claude login check', 'service'])}. Press Ctrl+C to cancel.`,
     probing: 'Checking isolation backends…',
@@ -65,7 +65,7 @@ const messages = {
   },
   'zh-TW': {
     usage:
-      '用法：tsugimori runner connect [<閘道 URL> <配對碼>] [--dir <目錄>] [--local <工作區>] [--tools none|gh|glab|gh,glab]',
+      '用法：tsugimori runner connect [<閘道 URL> <配對碼>] [--dir <目錄>] [--local <工作區>] [--tools none|gh|glab|gh,glab] [--git-name <名稱>] [--git-email <email>]',
     steps: (local: boolean) =>
       `步驟：${numbered(['檢查隔離環境', '交換配對碼', 'SSH 金鑰', 'git 身分', 'gh 與 glab', ...(local ? ['閘道主機掛載'] : []), '映像與容器', '檢查 Claude 登入', '服務'])}。按 Ctrl+C 可取消。`,
     probing: '正在檢查隔離環境…',

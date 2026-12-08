@@ -28,9 +28,11 @@ dry_run=${TSUGIMORI_DRY_RUN:-}
 no_service=${TSUGIMORI_NO_SERVICE:-}
 no_runner=${TSUGIMORI_NO_RUNNER:-}
 runner_tools=${TSUGIMORI_RUNNER_TOOLS:-}
+runner_git_name=${TSUGIMORI_RUNNER_GIT_NAME:-}
+runner_git_email=${TSUGIMORI_RUNNER_GIT_EMAIL:-}
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --dir|--repo|--version|--sandbox|--runner-tools)
+    --dir|--repo|--version|--sandbox|--runner-tools|--runner-git-name|--runner-git-email)
       case "${2:-}" in ''|-*) fail "A value is required for $1." ;; esac
       case "$1" in
         --dir) root=$2 ;;
@@ -38,6 +40,8 @@ while [ "$#" -gt 0 ]; do
         --version) ref=$2 ;;
         --sandbox) sandbox=$2; sandbox_flag=yes ;;
         --runner-tools) runner_tools=$2 ;;
+        --runner-git-name) runner_git_name=$2 ;;
+        --runner-git-email) runner_git_email=$2 ;;
       esac
       shift 2 ;;
     --runner)
@@ -464,8 +468,13 @@ if [ "$runner" = yes ]; then
   # Pairs with the gateway and installs tsugimori-runner.service, which runs
   # from app/current; the runner updates its own slots (docs/runners.md).
   cli=$app/current/packages/cli/dist/index.js
+  # The runner's git identity: the flags, else asked on a terminal with the
+  # machine's global git identity as the default.
   connect() {
-    "$node_path" --conditions=production "$cli" runner connect "$runner_url" "$runner_code" --dir "$root/runner" $tools_flag
+    set -- runner connect "$runner_url" "$runner_code" --dir "$root/runner" $tools_flag
+    if [ -n "$runner_git_name" ]; then set -- "$@" --git-name "$runner_git_name"; fi
+    if [ -n "$runner_git_email" ]; then set -- "$@" --git-email "$runner_git_email"; fi
+    "$node_path" --conditions=production "$cli" "$@"
   }
   if [ "$tty" = yes ]; then
     connect </dev/tty >/dev/tty 2>/dev/tty || connect_failed=yes

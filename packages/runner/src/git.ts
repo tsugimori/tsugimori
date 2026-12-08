@@ -149,7 +149,10 @@ export function gitEnv(
     node = process.execPath,
     proxied,
     remote,
+    config = [],
   }: {
+    /** More command-line configuration, such as a job's `core.hooksPath`. */
+    config?: [string, string][];
     connectHelper: string;
     node?: string;
     proxied: boolean;
@@ -170,7 +173,7 @@ export function gitEnv(
       ? ['-o', shellQuote(`ProxyCommand=${node} ${connectHelper} %h %p`)]
       : []),
   ].join(' ');
-  const rules = sshRewrites(remote, proxied);
+  const rules = [...sshRewrites(remote, proxied), ...config];
   return {
     GIT_SSH_COMMAND: ssh,
     GIT_TERMINAL_PROMPT: '0',
@@ -296,6 +299,20 @@ async function refExists(ctx: GitContext, cwd: string, ref: string) {
   return result.code === 0 ? result.stdout.trim() : undefined;
 }
 
+/**
+ * Where a job's own commits start: `from` (the base the lead reported) when
+ * that commit exists, else `origin/<base>`.
+ */
+async function rangeStart(
+  ctx: GitContext,
+  tree: string,
+  base: string,
+  from: string | undefined,
+) {
+  const reported = from ? await refExists(ctx, tree, from) : undefined;
+  return reported ?? `refs/remotes/origin/${base}`;
+}
+
 export function salvageRef(jobId: string) {
   return `refs/tsugimori/salvage/${jobId}`;
 }
@@ -373,9 +390,7 @@ export async function collectResult(
   ctx: GitContext,
   { base, from, tree }: { base: string; from?: string; tree: string },
 ): Promise<Pick<RunnerJobResultMessage, 'commits' | 'diffstat' | 'headSha'>> {
-  const start =
-    (from && (await refExists(ctx, tree, from))) ??
-    `refs/remotes/origin/${base}`;
+  const start = await rangeStart(ctx, tree, base, from);
   const range = `${start}..HEAD`;
   const head = (await git(ctx, tree, ['rev-parse', 'HEAD'])).stdout.trim();
   const log = await git(ctx, tree, [
@@ -414,6 +429,73 @@ export async function collectResult(
       perFile: perFile.slice(0, maxFiles),
     },
   };
+}
+
+/**
+ * The job's own commits from `from` (else `origin/<base>`) to `head` whose
+ * `Co-authored-by` trailers do not name `email` (compared without case), and
+ * whether each is already on `origin/<base>`, where rewriting it would need
+ * a force push. A commit is the job's own when the job's identity committed
+ * it (`committer`, compared without case) at or after `since` (Unix
+ * seconds): every commit, amend, rebase or cherry-pick in the job sets both.
+ * So commits that a stale `from` lets in from a newer base, such as a
+ * platform's merge commit or someone else's push, are left out.
+ */
+export async function commitsWithoutCoAuthor(
+  ctx: GitContext,
+  {
+    base,
+    committer,
+    email,
+    from,
+    head,
+    since,
+    tree,
+  }: {
+    base: string;
+    committer: string;
+    email: string;
+    from?: string;
+    head: string;
+    since: number;
+    tree: string;
+  },
+) {
+  const start = await rangeStart(ctx, tree, base, from);
+  const log = await git(ctx, tree, [
+    'log',
+    '--format=%H%x09%ce%x09%ct%x09%(trailers:key=Co-authored-by,valueonly,separator=%x20)%x09%s',
+    head,
+    '--not',
+    start,
+    '--',
+  ]);
+  const wanted = `<${email.trim().toLowerCase()}>`;
+  const own = committer.trim().toLowerCase();
+  const missing = log.stdout
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [sha = '', by = '', time = '', trailers = '', ...subject] =
+        line.split('\t');
+      return { by, sha, subject: subject.join('\t'), time, trailers };
+    })
+    .filter(
+      (commit) =>
+        commit.by.toLowerCase() === own &&
+        Number(commit.time) >= since &&
+        !commit.trailers.toLowerCase().includes(wanted),
+    );
+  return Promise.all(
+    missing.map(async ({ sha, subject }) => {
+      const onBase = await run(
+        'git',
+        ['merge-base', '--is-ancestor', sha, `refs/remotes/origin/${base}`],
+        { cwd: tree, env: ctx.env(null) },
+      );
+      return { sha, subject, onBase: onBase.code === 0 };
+    }),
+  );
 }
 
 /**

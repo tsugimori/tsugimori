@@ -278,15 +278,14 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     const prompt = ticket
       ? `${item.prompt}\n\n${ticketJobContext(store, ticket)}`
       : item.prompt;
+    const project =
+      repo === null ? undefined : projectForRemote(store.listProjects(), repo);
     const delivery = query
       ? null
       : resolveDelivery({
           requested: item.delivery,
           continued: earlier?.request?.delivery,
-          project:
-            repo === null
-              ? undefined
-              : projectForRemote(store.listProjects(), repo),
+          project,
         });
     const request: RunnerJobRequest = {
       agent: 'claude',
@@ -300,6 +299,11 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
           }
         : null,
       delivery,
+      // The runner resolves the identity; a query commits nothing it delivers.
+      ...(!query &&
+        project?.commitIdentity && {
+          commitIdentity: project.commitIdentity,
+        }),
       isolated: item.isolated ?? false,
       model: item.model ?? null,
       prompt,

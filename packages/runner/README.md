@@ -6,13 +6,14 @@ The gateway never loads this package; the CLI loads it only for `tsugimori runne
 
 ## Commands
 
-| Command                                                                                               | Purpose                                                                                                                                                                       |
-| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsugimori runner connect <gateway URL> <code> [--dir <dir>] [--local <workspace>] [--tools <tools>]` | Pair with a code from `/setup add runner`, run first-time setup, then install and start `tsugimori-runner.service` (or run in the foreground without a systemd user manager). |
-| `tsugimori runner connect [--dir <dir>]`                                                              | Run the runner loop with the saved state. The service uses this form.                                                                                                         |
+| Command                                                                                                                                         | Purpose                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsugimori runner connect <gateway URL> <code> [--dir <dir>] [--local <workspace>] [--tools <tools>] [--git-name <name>] [--git-email <email>]` | Pair with a code from `/setup add runner`, run first-time setup, then install and start `tsugimori-runner.service` (or run in the foreground without a systemd user manager). |
+| `tsugimori runner connect [--dir <dir>]`                                                                                                        | Run the runner loop with the saved state. The service uses this form.                                                                                                         |
 
 `--dir` defaults to `~/tsugimori-runner`. `--tools` is `none`, `gh`, `glab` or `gh,glab`: the tools to install in the
-image, asked on the terminal when it is missing (none without a terminal). `--local` is set by the gateway's "this
+image, asked on the terminal when it is missing (none without a terminal). `--git-name` and `--git-email` set the
+runner's own git identity, which `/setup add runner` passes when the owner typed one. `--local` is set by the gateway's "this
 host" setup path. The gateway marks
 a runner local only when it paired over loopback. `install.sh` runs `runner connect --local <workspace>` without a
 code: a runner that is not paired yet then gets a code from that workspace's running gateway through its control
@@ -27,7 +28,8 @@ Pairing steps, printed before they start (Ctrl+C cancels at any step):
    key is kept. When the key is missing later, `runner connect` generates a new one the same way, logs
    `runner.work_key_created` and connects; `/runner show <id>` then shows the new key to add.
    Seed `hosts/known_hosts` with GitHub's published host keys.
-4. Ask for the git author name and email (defaults from `git config --global`).
+4. Take `--git-name` and `--git-email`, or ask for the runner's own git author name and email, with the machine's
+   global git identity (`git config --global`) as the default, also without a terminal.
 5. Take `--tools` or ask which of `gh` and `glab` to install in the image. Without an answer none is installed, and
    the step prints how to add them later.
 6. Gateway host only: find the Claude home of the gateway's `claude-sdk` agent and the host journal.
@@ -42,7 +44,9 @@ Pairing steps, printed before they start (Ctrl+C cancels at any step):
 curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/install.sh | sh -s -- --runner <gateway URL> <code> --runner-tools <tools>
 ```
 
-`--runner-tools` passes the `gh` and `glab` choice made in chat to `runner connect --tools`.
+`--runner-tools` passes the `gh` and `glab` choice made in chat to `runner connect --tools`, and
+`--runner-git-name` and `--runner-git-email`, when the owner typed an identity in chat, pass it to `--git-name` and
+`--git-email`.
 
 `install.sh --runner` installs the private Node.js runtime, rootless Podman with its packages and subordinate IDs,
 and the app slots (`app/repo.git`, `app/slots/a|b`, `app/current`) under `~/tsugimori-runner` (`--dir` changes it),
@@ -143,6 +147,50 @@ job (`continue`) resumes the same session on the same branch.
 - Job events wait in `outbox/<jobId>.jsonl` until the gateway acknowledges them, so none are lost across
   disconnects and restarts.
 
+### Commit identity
+
+The gateway sends each change job its project's [commit identity](../../docs/runners.md#commit-identity) (`null` when
+the project sets none). When the job starts, the runner reads the machine's global git identity
+(`git config --global user.name` and `user.email`, as the runner's user, since a job's container cannot see it),
+resolves the author and the co-author, and keeps them in `jobs/<jobId>/meta.json`. The lead gets the author as
+`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`. Query jobs always use the
+runner's own identity.
+
+When the job has a co-author, the runner writes `jobs/<jobId>/hooks/`, one script per git hook name, and the lead's git
+environment adds `core.hooksPath=<that directory>` to the command-line configuration (`GIT_CONFIG_COUNT`, after the
+`insteadOf` rules), with `TSUGIMORI_CO_AUTHOR` (`Name <email>`) and `TSUGIMORI_BASE_REF`
+(`refs/remotes/origin/<base>`). Command-line configuration beats a repository's own `core.hooksPath`, such as the
+`.githooks` that a `prepare` script sets, so this works for every repository without changing it, and nothing is
+written into the mirror, which can be deleted and fetched again. Git uses only one hooks directory, so every script
+first does its own part and then runs the repository's hook of the same name from where git would find it without the
+job's setting: the last `core.hooksPath` outside the command line, else `<common dir>/hooks`. A repository hook that
+fails still fails the commit or push.
+
+- `prepare-commit-msg`, which `--no-verify` does not skip, removes `Co-authored-by` lines with the co-author's email
+  and adds the trailer once with `git interpret-trailers`. Commit, amend, merge, `merge --squash`, cherry-pick, revert
+  and the default rebase backend (including squash and fixup) all run it, so a rewritten commit keeps exactly one
+  trailer; other co-authors stay.
+- `pre-push` refuses a push when a pushed commit that is not on `TSUGIMORI_BASE_REF` lacks the trailer, and names
+  those commits and the `git rebase --exec 'git commit --amend --no-edit' <base>` that adds it.
+- Commits made without the hook (`git commit-tree`, `git rebase --apply`, or a push with `--no-verify`) are caught at
+  the end of the job: the runner lists the job's own commits, from the base the lead reported (else `origin/<base>`)
+  to the delivered commit (else `HEAD`), that lack the trailer in the delivery error, in two groups: those only on the
+  job branch, which the lead can still rewrite, and those already on `origin/<base>`, where rewriting needs a force
+  push. Neither these lists nor the `pre-push` message names the co-author, because the job result is stored on the
+  gateway, which never keeps the machine's identity. A commit is the job's own when the job's author identity
+  committed it at or after the job started (every commit, amend, rebase and cherry-pick in the job sets both), so a
+  newer base's commits, such as a platform's merge commits or someone else's pushes, are not listed even when the
+  reported base is older than the one the lead rebased onto. Commits that the same identity committed elsewhere while
+  the job ran cannot be told apart, and commits from an earlier job that this one continues are not checked again.
+- Without a co-author (`framework`, `host`, or both identities with the same email) no hooks are written and nothing
+  is checked.
+- A project that needs the host identity on a machine without one fails the job at the start with the code
+  `commit_identity`; with no project setting the job falls back to the runner's own identity without a trailer and
+  says so in the result's `notes`.
+
+The gateway's `runner.git` message (from `/runner git`) changes `git` in `runner.json` and the identity of jobs that
+start afterwards.
+
 ## Claude login
 
 On the gateway host the runner shares the gateway's own Claude login. Elsewhere a job needs a stored setup token, API
@@ -159,17 +207,17 @@ failed attempt.
 
 ## Configuration (`runner.json`)
 
-| Key           | Default                                      | Meaning                                                                                  |
-| ------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `gateway`     | from pairing                                 | `url`, `runnerId`, `token`                                                               |
-| `git`         | from pairing                                 | Author `name` and `email` for job commits                                                |
-| `isolation`   | `["podman", "docker"]`                       | Ordered backends; add `"host"` explicitly                                                |
-| `maxJobs`     | `10`                                         | Concurrent jobs (1–50)                                                                   |
-| `resources`   | `{"minDiskMiB": 2048, "minMemoryMiB": 1024}` | Jobs wait (`resources`) below these                                                      |
-| `share`       | `[]`                                         | `[{path, target?}]` read-only mounts of non-rotating logins                              |
-| `env`         | `{}`                                         | `{NAME: "value"}` or `{NAME: {fromEnv: "HOST_NAME"}}` for every job; values are redacted |
-| `agent.model` | `null`                                       | Default Claude model; a job's model overrides it                                         |
-| `tools`       | from pairing                                 | `gh` and `glab` to install in the image; a change rebuilds it at the next start          |
+| Key           | Default                                      | Meaning                                                                                      |
+| ------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `gateway`     | from pairing                                 | `url`, `runnerId`, `token`                                                                   |
+| `git`         | from pairing                                 | The runner's own (framework) git `name` and `email`; see [Commit identity](#commit-identity) |
+| `isolation`   | `["podman", "docker"]`                       | Ordered backends; add `"host"` explicitly                                                    |
+| `maxJobs`     | `10`                                         | Concurrent jobs (1–50)                                                                       |
+| `resources`   | `{"minDiskMiB": 2048, "minMemoryMiB": 1024}` | Jobs wait (`resources`) below these                                                          |
+| `share`       | `[]`                                         | `[{path, target?}]` read-only mounts of non-rotating logins                                  |
+| `env`         | `{}`                                         | `{NAME: "value"}` or `{NAME: {fromEnv: "HOST_NAME"}}` for every job; values are redacted     |
+| `agent.model` | `null`                                       | Default Claude model; a job's model overrides it                                             |
+| `tools`       | from pairing                                 | `gh` and `glab` to install in the image; a change rebuilds it at the next start              |
 
 ## Proxy
 

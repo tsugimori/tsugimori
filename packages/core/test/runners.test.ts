@@ -443,6 +443,37 @@ test('an incompatible protocol is told to update and closed with 4426; a differe
   await f.until(() => f.store.getJob(during.id)?.status === 'running');
 });
 
+test('a new git identity reaches the runner and the stored capabilities', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const runner = await f.connect(token);
+  const identity = { name: 'Example Bot', email: 'bot@example.com' };
+  const changed = f.hub.setGitIdentity('box', identity);
+  const message = await runner.next('runner.git');
+  assert.deepEqual(message.git, identity);
+  runner.send({ type: 'done', requestId: message.requestId });
+  await changed;
+  assert.deepEqual(f.hub.capabilities('box')?.git, identity);
+  assert.deepEqual(
+    (f.store.getRunner('box')?.capabilities as { git?: unknown }).git,
+    identity,
+  );
+  // A refusal from the runner reaches the caller.
+  const refused = f.hub.setGitIdentity('box', { name: 'X', email: 'x@y' });
+  const second = await runner.next(
+    'runner.git',
+    runner.received.indexOf(message) + 1,
+  );
+  runner.send({
+    type: 'error',
+    requestId: second.requestId,
+    code: 'bad_git_identity',
+    message: 'A git identity needs a name and an email',
+  });
+  await assert.rejects(refused, /needs a name and an email/u);
+  assert.deepEqual(f.hub.capabilities('box')?.git, identity);
+});
+
 test('a runner without a Claude login is asked to log in once until it succeeds', async (t) => {
   const f = await hubFixture(t);
   const token = await f.register();
@@ -528,6 +559,8 @@ test('dispatch waits for free slots and runner-side queue reasons; events are st
   assert.equal(dispatch.prompt, 'Do it');
   assert.equal(dispatch.repo, 'git@example.com:o/r.git');
   assert.equal(dispatch.delivery, 'pr');
+  // No project setting: the runner uses its default.
+  assert.equal(dispatch.commitIdentity, null);
   // The only slot is taken: the next job waits as busy.
   const busy = f.startJob();
   assert.deepEqual(f.store.getJob(busy.id)?.stateReason, {
@@ -676,9 +709,13 @@ test('questions wake the lead, replies reach the runner, and a result ends the j
       perFile: [{ path: 'a', insertions: 2, deletions: 0 }],
     },
     testTail: 'ok',
+    notes: ['Committed without a co-author; token hunter2 is not set'],
   });
   await f.until(() => f.woken.length === 2);
   const done = f.store.getJob(job.id)!;
+  assert.deepEqual(done.result?.notes, [
+    'Committed without a co-author; token [REDACTED] is not set',
+  ]);
   assert.equal(done.status, 'done');
   assert.equal(done.headSha, 'head');
   assert.deepEqual(done.result?.delivery, {
@@ -1168,6 +1205,7 @@ test('job.start resolves the delivery mode: override, continued job, project def
       remoteUrl,
       defaultBranch: 'main',
       delivery,
+      commitIdentity: null,
       lastHead: null,
       createdAt: 0,
     });
@@ -1254,6 +1292,52 @@ test('job.start resolves the delivery mode: override, continued job, project def
   );
 });
 
+test('job.start passes the project’s commit identity to change jobs only', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  const token = await f.register();
+  f.store.addProject({
+    name: 'app',
+    remoteUrl: 'git@example.com:o/app.git',
+    defaultBranch: 'main',
+    delivery: 'pr',
+    commitIdentity: 'host',
+    lastHead: null,
+    createdAt: 0,
+  });
+  const start = async (item: Record<string, unknown>) => {
+    const result = (await call('job.start', {
+      jobs: [{ label: 'x', prompt: 'y', ...item }],
+    })) as { jobs: Started[] };
+    assert.equal(result.jobs[0]!.error, undefined);
+    return f.store.getJob(result.jobs[0]!.jobId!)!;
+  };
+  const app = await start({ repo: 'https://example.com/o/app' });
+  assert.equal(app.request?.commitIdentity, 'host');
+  // Unregistered repositories and queries carry none.
+  const other = await start({ repo: 'git@example.com:o/other.git' });
+  assert.equal(other.request?.commitIdentity, undefined);
+  const query = await start({ repo: 'app', query: true });
+  assert.equal(query.request?.commitIdentity, undefined);
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 3,
+    maxJobs: 3,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const sent = new Map<string, null | string>();
+  let after = 0;
+  for (let i = 0; i < 3; i++) {
+    const dispatch = await runner.next('job.dispatch', after);
+    after = runner.received.indexOf(dispatch) + 1;
+    sent.set(dispatch.jobId, dispatch.commitIdentity);
+  }
+  assert.equal(sent.get(app.id), 'host');
+  assert.equal(sent.get(other.id), null);
+  assert.equal(sent.get(query.id), null);
+});
+
 test('job.start warns that a pr job stops at the push when the forge CLI is not logged in', async (t) => {
   const f = await hubFixture(t);
   const { call } = toolsFixture(f);
@@ -1270,6 +1354,7 @@ test('job.start warns that a pr job stops at the push when the forge CLI is not 
     remoteUrl: 'git@github.com:o/app.git',
     defaultBranch: 'main',
     delivery: 'pr',
+    commitIdentity: null,
     lastHead: null,
     createdAt: 0,
   });
@@ -1278,6 +1363,7 @@ test('job.start warns that a pr job stops at the push when the forge CLI is not 
     remoteUrl: 'git@github.com:o/site.git',
     defaultBranch: 'main',
     delivery: 'branch',
+    commitIdentity: null,
     lastHead: null,
     createdAt: 0,
   });
@@ -1389,6 +1475,7 @@ test('the delivery mode falls back from the request to the project to pr', () =>
       remoteUrl: 'https://example.com/o/app.git',
       defaultBranch: 'main',
       delivery: 'direct' as const,
+      commitIdentity: null,
       lastHead: null,
       createdAt: 0,
     },

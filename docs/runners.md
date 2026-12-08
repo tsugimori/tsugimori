@@ -23,11 +23,18 @@ installer keeps a runner that is already paired. `--runner-tools gh,glab` (or `g
 [tools](#gh-and-glab) for its image; without it the installer asks on a terminal and installs none otherwise. When no isolation backend works, the installer prints each
 backend's error and fix and finishes the gateway install; add the runner later in chat.
 
-The owner runs `/setup add runner`. The reply states the steps (name, where it runs, `gh` and `glab`, pairing, deploy
-key), suggests the ID `runner`, `runner-2`, … and offers two buttons for where it runs. The next reply asks which of
-[`gh` and `glab`](#gh-and-glab) to install in the runner's image, with the buttons none, `gh`, `glab` and `gh + glab`:
+The owner runs `/setup add runner`. The reply states the steps (name, where it runs, `gh` and `glab`, git identity,
+pairing, deploy key), suggests the ID `runner`, `runner-2`, … and offers two buttons for where it runs. The next reply
+asks which of [`gh` and `glab`](#gh-and-glab) to install in the runner's image, with the buttons none, `gh`, `glab`
+and `gh + glab`. The reply after that asks for the runner's own git identity, its
+[framework identity](#commit-identity), before anything is paired. Its button keeps the default of
+`tsugimori runner connect`: the machine's global git identity (`git config --global user.name` and `user.email`). For
+this host the reply shows that identity and labels the button with it, and without one it offers no button. Any other
+identity is typed as `--git <name> <email>`, such as
+`/setup add runner here --id runner --tools gh --git Example Bot <bot@example.com>`:
 
-- **This host**: the gateway runs `tsugimori runner connect` itself over loopback with `--local`, which installs
+- **This host**: the gateway runs `tsugimori runner connect` itself over loopback with `--local` (and a typed identity
+  as `--git-name` and `--git-email`), which installs
   `tsugimori-runner.service` for the gateway's user. Jobs share the gateway's Claude login and can read the
   workspace `data/` (credential homes, ingress secrets, backups and the control socket hidden) and the host journal.
   A failure is posted in the setup chat with the command's output.
@@ -35,11 +42,13 @@ key), suggests the ID `runner`, `runner-2`, … and offers two buttons for where
   (valid 24 hours) goes to the owner's DM with the install command
   `curl -fsSL …/install.sh | sh -s -- --runner <url> <code> --runner-tools <tools>`, and
   `tsugimori runner connect <url> <code> --tools <tools>` for a machine that already has Tsugimori, both carrying
-  the chosen tools. See [Install on another machine](../packages/runner/README.md#install-on-another-machine).
+  the chosen tools and a typed identity (`--runner-git-name` and `--runner-git-email` for the installer,
+  `--git-name` and `--git-email` for `runner connect`). See [Install on another machine](../packages/runner/README.md#install-on-another-machine).
 
-Typed forms: `/setup add runner here --id <id> --tools <tools>` and
-`/setup add runner remote --id <id> --tools <tools>`, where `<tools>` is `none`, `gh`, `glab` or `gh,glab`; without
-`--tools` the reply asks with the buttons. When the runner connects
+Typed forms: `/setup add runner here --id <id> --tools <tools> --git <identity>` and
+`/setup add runner remote --id <id> --tools <tools> --git <identity>`, where `<tools>` is `none`, `gh`, `glab` or
+`gh,glab` and `<identity>` is `machine` (the machine's global git identity) or `<name> <email>`; without `--tools` or
+`--git` the reply asks with the buttons. When the runner connects
 for the first time, the owner gets its backend, agent, job limit and the SSH public key to add to the repository as a
 deploy key with write access. Leads push with this key; see [Credentials](#credentials) for what each delivery mode
 needs. Later connections post nothing; `/runner show <id>` shows the key again at any time, also while the runner is
@@ -133,12 +142,47 @@ parallel. The delivery mode only decides how the lead hands the finished branch 
 In every mode, the commits and the pull or merge request description carry no Claude attribution: the runner turns off
 Claude Code's `attribution` setting for the lead and its subagents. See [Jobs](../packages/runner/README.md#jobs).
 
+### Commit identity
+
+Each registered project has a commit identity that decides who a change job's commits are from. It uses two
+identities:
+
+- The **framework identity**: the runner's own git identity in `runner.json` (`git`), chosen when it is paired and
+  changed with [`/runner git`](#jobs-and-status).
+- The **host identity**: the global `user.name` and `user.email` of the machine the runner runs on, read by the runner
+  process when each job starts. It is never sent to the gateway or written into a repository.
+
+| Value                      | Author and committer | `Co-authored-by` trailer |
+| -------------------------- | -------------------- | ------------------------ |
+| `framework`                | framework identity   | none                     |
+| `host`                     | host identity        | none                     |
+| `framework+host` (default) | framework identity   | host identity            |
+| `host+framework`           | host identity        | framework identity       |
+
+No trailer is added when both identities have the same email, compared without case. The owner sets the value with
+`project.add` or `project.update` (`commitIdentity`; `default` in `project.update` removes the project's own value),
+and `project.list` shows it, with `(default)` after `framework+host` when the project sets none. A repository that is
+not a registered project uses the default. Query jobs commit nothing they deliver and ignore it.
+
+The runner adds the trailer itself, so neither the lead nor the requirement has to mention it. How the hooks work, and
+how commits that went around them are caught, is described in [Jobs](../packages/runner/README.md#commit-identity). A
+push whose commits lack the trailer is refused, and the job result names those commits in the delivery error, without
+naming the co-author. The gateway agent has the lead rewrite commits that are only on the job branch (`job.start`
+`continue`) without asking the owner, and reports commits already on the base branch to the owner instead of
+rewriting them, since that would need a force push of the base branch.
+
+When the runner's machine has no global git identity, a project that names `host`, `framework+host` or
+`host+framework` fails at the start, and the error names the missing setting and the `git config --global` command
+that sets it. A project that sets none commits with the framework identity and no trailer, and the job result says
+so in a note that the gateway agent includes in its report.
+
 The mode of a job is, in order:
 
 1. `delivery` of the `job.start` item. The gateway agent sets it only when the owner named a mode for this
    requirement, such as 「緊急，直接推 main」 for `direct`.
 2. The mode of the job it continues (`continue`).
-3. The default of the registered [project](tickets.md#projects-and-merge-tracking) whose remote is the job's `repo`. Only the host
+3. The default of the registered [project](tickets.md#projects-and-merge-tracking) whose remote is the job's `repo`
+   (the same match decides the job's [commit identity](#commit-identity)). Only the host
    and path are compared, so `https://host/path`, `ssh://user@host/path`, `ssh://user@host:port/path` and
    `user@host:path` name the same project; credentials, a trailing `/` or `.git` are ignored, the host is
    case-insensitive and the path is not. Local paths are compared as they are. The runner still gets `repo` as written. The owner sets it with `project.add` (`delivery`) or changes it with
@@ -216,9 +260,15 @@ missing host journal.
 or offline since when, backend, jobs in use and the maximum, installed `gh` and `glab`, and the runner's revision as a
 7-character SHA (`last reported` before it when the runner is offline, `version unknown` when it never reported one),
 followed by `Claude not logged in` when a connected runner reports no Claude login. `/runner show <id>` adds
-the revision, Claude login, whether `gh` and `glab` are logged in, unusable backends, and the runner's SSH public key as copyable code to add to a
+the revision, Claude login, whether `gh` and `glab` are logged in, unusable backends, the runner's framework git
+identity (`commits as …`), and the runner's SSH public key as copyable code to add to a
 repository's Deploy keys with write access; an offline runner shows what it reported last. `/runner` alone or
 `/runner show` without an ID replies with the usage and a button per runner.
+
+`/runner git <id>` shows the runner's framework identity, and `/runner git <id> <name> <email>`, such as
+`/runner git runner Example Bot <bot@example.com>`, changes it on a connected runner: the runner writes it to
+`runner.json`, jobs that start afterwards commit with it, and running jobs keep the identity they started with. An
+offline runner is reported as offline and keeps its identity.
 
 ## Claude login
 

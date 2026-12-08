@@ -14,7 +14,17 @@ import {
 } from '@tsugimori/launcher/protocol';
 import { setupCode as c } from '@tsugimori/plugin-sdk';
 
+import type { GitIdentity } from './runner-protocol.ts';
 import type { PreviousStop } from './startup-state.ts';
+
+/** Shell-quotes a value for a command the owner copies. */
+const shellWord = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+/** ` --<prefix>-name '…' --<prefix>-email '…'` for a chosen git identity. */
+const gitFlags = (git: GitIdentity | undefined, prefix: string) =>
+  git
+    ? ` --${prefix}-name ${shellWord(git.name)} --${prefix}-email ${shellWord(git.email)}`
+    : '';
 
 const messages = {
   en: {
@@ -363,10 +373,20 @@ const messages = {
         `The reply could not be delivered to the job: ${detail}`,
     },
     runners: {
-      plan: 'Steps: 1. name 2. where it runs 3. gh and glab in its image 4. pairing code to your DM 5. run the command on the machine',
+      plan: 'Steps: 1. name 2. where it runs 3. gh and glab in its image 4. git identity for its commits 5. pairing code to your DM 6. run the command on the machine',
       name: (suggested: string) =>
         `Runner ID: ${c(suggested)}. For another ID, use ${c('/setup add runner --id <id>')}.`,
-      usage: `Usage: ${c('/setup add runner')} [here|remote] [--id <id>] [--tools none|gh|glab|gh,glab]`,
+      usage: `Usage: ${c('/setup add runner')} [here|remote] [--id <id>] [--tools none|gh|glab|gh,glab] [--git machine|<name> <email>]`,
+      gitStep:
+        'Which git identity should the runner commit with? It is the runner’s own identity; each project’s commit identity decides whether the machine’s global git identity is added as a co-author or used instead.',
+      gitHere: (identity: string) =>
+        `This host’s global git identity is ${c(identity)}.`,
+      gitHereMissing:
+        'This host has no global git identity, so type the one to use.',
+      gitRemote:
+        'The button uses the machine’s global git identity, which the install command reads there.',
+      gitMachineLabel: 'the machine’s git identity',
+      gitTyped: (command: string) => `For another identity: ${c(command)}`,
       codeNotSent: (id: string) =>
         `I couldn’t deliver the pairing code for runner ${c(id)} privately. Send me a direct message, then run ${c(`/setup add runner remote --id ${id}`)} again.`,
       noListener: 'The webhook listener does not run on this host.',
@@ -390,8 +410,8 @@ const messages = {
       tools: `Install the GitHub CLI (${c('gh')}) and GitLab CLI (${c('glab')}) in the runner's image? Leads use them to open pull or merge requests; their logins go in ${c('runner.share')} or ${c('runner.env')}.`,
       noTools: 'none',
       bothTools: 'gh + glab',
-      code: (url: string, code: string, tools: string) =>
-        `Run this on the machine within 24 hours:\n${c(`${installCommand} -s -- --runner ${url} ${code} --runner-tools ${tools}`)}\nWhere Tsugimori is already installed:\n${c(`tsugimori runner connect ${url} ${code} --tools ${tools}`)}`,
+      code: (url: string, code: string, tools: string, git?: GitIdentity) =>
+        `Run this on the machine within 24 hours:\n${c(`${installCommand} -s -- --runner ${url} ${code} --runner-tools ${tools}${gitFlags(git, 'runner-git')}`)}\nWhere Tsugimori is already installed:\n${c(`tsugimori runner connect ${url} ${code} --tools ${tools}${gitFlags(git, 'git')}`)}`,
       codeSent: (id: string) =>
         `The pairing code for runner ${c(id)} is in your DM.`,
       localStarted: (id: string) =>
@@ -444,11 +464,23 @@ const messages = {
           `${name} ${loggedIn ? 'logged in' : 'not logged in'}`,
         noTools: 'none',
         backendsMissing: (names: string) => `not usable: ${names}`,
+        git: (identity: string) => `commits as ${c(identity)}`,
       },
       line: (id: string, parts: string) => `Runner ${c(id)}: ${parts}`,
       command: {
-        usage: `Usage: ${c('/runner list')} or ${c('/runner show <id>')}`,
+        usage: `Usage: ${c('/runner list')}, ${c('/runner show <id>')} or ${c('/runner git <id> <name> <email>')}`,
         ownerOnly: 'Only the owner can view runners.',
+        gitUsage: `Usage: ${c('/runner git <id> <name> <email>')}, for example ${c('/runner git runner Example Bot <bot@example.com>')}. Without a name and email it shows the current identity.`,
+        gitCurrent: (id: string, identity: string) =>
+          `Runner ${c(id)} commits as ${c(identity)}. To change it: ${c(`/runner git ${id} <name> <email>`)}`,
+        gitUnknown: (id: string) =>
+          `Runner ${c(id)} has not reported its git identity yet; it reports it when it connects.`,
+        gitChanged: (id: string, identity: string) =>
+          `Runner ${c(id)} now commits as ${c(identity)}. Jobs that start from now on use it; running jobs keep their identity.`,
+        gitOffline: (id: string) =>
+          `Runner ${c(id)} is offline. Its git identity can be changed once it is connected.`,
+        gitFailed: (id: string, detail: string) =>
+          `Runner ${c(id)} could not change its git identity:\n${detail}`,
         none: `No runners are registered. Add one with ${c('/setup add runner')}.`,
         key: 'SSH public key:',
         keyHint: 'Add it to a repository’s Deploy keys with write access.',
@@ -1081,10 +1113,18 @@ const messages = {
       replyFailed: (detail: string) => `回覆無法送達工作：${detail}`,
     },
     runners: {
-      plan: '步驟：1. 命名 2. 執行位置 3. 映像中的 gh 與 glab 4. 配對碼私訊給你 5. 在該機器執行指令',
+      plan: '步驟：1. 命名 2. 執行位置 3. 映像中的 gh 與 glab 4. 提交用的 git 身分 5. 配對碼私訊給你 6. 在該機器執行指令',
       name: (suggested: string) =>
         `執行器 ID：${c(suggested)}。若要其他 ID，請用 ${c('/setup add runner --id <id>')}。`,
-      usage: `用法：${c('/setup add runner')} [here|remote] [--id <id>] [--tools none|gh|glab|gh,glab]`,
+      usage: `用法：${c('/setup add runner')} [here|remote] [--id <id>] [--tools none|gh|glab|gh,glab] [--git machine|<名稱> <email>]`,
+      gitStep:
+        '執行器要用哪個 git 身分提交？這是執行器自己的身分；每個專案的提交身分設定決定要不要把機器的全域 git 身分加為共同作者，或改用它。',
+      gitHere: (identity: string) =>
+        `這台主機的全域 git 身分是 ${c(identity)}。`,
+      gitHereMissing: '這台主機沒有設定全域 git 身分，請輸入要用的身分。',
+      gitRemote: '按鈕會用該機器的全域 git 身分，由安裝指令在那台機器上讀取。',
+      gitMachineLabel: '該機器的 git 身分',
+      gitTyped: (command: string) => `要用其他身分：${c(command)}`,
       codeNotSent: (id: string) =>
         `執行器 ${c(id)} 的配對碼無法透過私訊送達。請先私訊我，再執行一次 ${c(`/setup add runner remote --id ${id}`)}。`,
       noListener: '這台主機上的 webhook 監聽沒有在執行。',
@@ -1108,8 +1148,8 @@ const messages = {
       tools: `要在執行器映像安裝 GitHub CLI（${c('gh')}）與 GitLab CLI（${c('glab')}）嗎？主導代理用它們開 pull request 或 merge request；登入資訊放在 ${c('runner.share')} 或 ${c('runner.env')}。`,
       noTools: '都不裝',
       bothTools: 'gh + glab',
-      code: (url: string, code: string, tools: string) =>
-        `請在 24 小時內於該機器執行：\n${c(`${installCommand} -s -- --runner ${url} ${code} --runner-tools ${tools}`)}\n已安裝 Tsugimori 的機器則執行：\n${c(`tsugimori runner connect ${url} ${code} --tools ${tools}`)}`,
+      code: (url: string, code: string, tools: string, git?: GitIdentity) =>
+        `請在 24 小時內於該機器執行：\n${c(`${installCommand} -s -- --runner ${url} ${code} --runner-tools ${tools}${gitFlags(git, 'runner-git')}`)}\n已安裝 Tsugimori 的機器則執行：\n${c(`tsugimori runner connect ${url} ${code} --tools ${tools}${gitFlags(git, 'git')}`)}`,
       codeSent: (id: string) => `執行器 ${c(id)} 的配對碼已私訊給你。`,
       localStarted: (id: string) =>
         `正在本機設定執行器 ${c(id)}，連線後會在這裡通知。`,
@@ -1161,11 +1201,23 @@ const messages = {
           `${name} ${loggedIn ? '已登入' : '未登入'}`,
         noTools: '無',
         backendsMissing: (names: string) => `無法使用：${names}`,
+        git: (identity: string) => `提交身分 ${c(identity)}`,
       },
       line: (id: string, parts: string) => `執行器 ${c(id)}：${parts}`,
       command: {
-        usage: `用法：${c('/runner list')} 或 ${c('/runner show <id>')}`,
+        usage: `用法：${c('/runner list')}、${c('/runner show <id>')} 或 ${c('/runner git <id> <名稱> <email>')}`,
         ownerOnly: '只有擁有者能查看執行器。',
+        gitUsage: `用法：${c('/runner git <id> <名稱> <email>')}，例如 ${c('/runner git runner Example Bot <bot@example.com>')}。不帶名稱和 email 時顯示目前的身分。`,
+        gitCurrent: (id: string, identity: string) =>
+          `執行器 ${c(id)} 以 ${c(identity)} 提交。要更改：${c(`/runner git ${id} <名稱> <email>`)}`,
+        gitUnknown: (id: string) =>
+          `執行器 ${c(id)} 尚未回報 git 身分；連線時會回報。`,
+        gitChanged: (id: string, identity: string) =>
+          `執行器 ${c(id)} 之後以 ${c(identity)} 提交。之後開始的工作會用這個身分；執行中的工作維持原本的身分。`,
+        gitOffline: (id: string) =>
+          `執行器 ${c(id)} 離線中，連線後才能更改 git 身分。`,
+        gitFailed: (id: string, detail: string) =>
+          `執行器 ${c(id)} 無法更改 git 身分：\n${detail}`,
         none: `尚未註冊任何執行器。請用 ${c('/setup add runner')} 新增。`,
         key: 'SSH 公鑰：',
         keyHint: '請把它加到儲存庫的 Deploy keys，並允許寫入。',

@@ -755,6 +755,41 @@ test('an HTTPS remote that needed SSH is fetched and pushed over SSH', () => {
   });
 });
 
+test('a job’s own git configuration follows the rewrite rules with consecutive indices', () => {
+  const config = (repo: null | string, proxied: boolean) =>
+    Object.fromEntries(
+      Object.entries(
+        gitEnv(runnerPaths('/runner'), {
+          connectHelper: '/c.js',
+          proxied,
+          remote: repo === null ? null : { fetchUrl: 'given', repo },
+          config: [
+            ['core.hooksPath', '/jobs/job-1/hooks'],
+            ['other.key', 'value'],
+          ],
+        }),
+      ).filter(([key]) => key.startsWith('GIT_CONFIG_')),
+    );
+  assert.deepEqual(config(github, true), {
+    GIT_CONFIG_COUNT: '4',
+    GIT_CONFIG_KEY_0: `${githubOverProxy}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'git@github.com:',
+    GIT_CONFIG_KEY_1: `${githubOverProxy}.pushInsteadOf`,
+    GIT_CONFIG_VALUE_1: 'https://github.com/',
+    GIT_CONFIG_KEY_2: 'core.hooksPath',
+    GIT_CONFIG_VALUE_2: '/jobs/job-1/hooks',
+    GIT_CONFIG_KEY_3: 'other.key',
+    GIT_CONFIG_VALUE_3: 'value',
+  });
+  assert.deepEqual(config(null, false), {
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: 'core.hooksPath',
+    GIT_CONFIG_VALUE_0: '/jobs/job-1/hooks',
+    GIT_CONFIG_KEY_1: 'other.key',
+    GIT_CONFIG_VALUE_1: 'value',
+  });
+});
+
 test('SSH remotes, no remote and HTTPS URLs with a port or user get no rewrite', () => {
   for (const fetchUrl of ['given', 'ssh'] as const) {
     for (const repo of [

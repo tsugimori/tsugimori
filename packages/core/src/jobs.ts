@@ -24,6 +24,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Logger } from './hooks.ts';
 
 import { describeError, describeErrorForModel } from './errors.ts';
+import { coAuthorMissing } from './runner-protocol.ts';
 import { systemMessages } from './system-messages.ts';
 import { ticketMember, ticketOfWorkChat } from './work-adapter.ts';
 
@@ -274,9 +275,28 @@ export function jobWakeText(
         ? `The lead on the runner answered this query. Report the answer briefly: lead with the answer and what the owner has to do or decide, if anything. ${shortReport(false)}`
         : `The lead on the runner reviewed and checked this work and delivered it as listed above. Report it briefly: lead with the outcome and what the owner has to do or decide, if anything, then give the delivery facts in a few lines: mode, pushed branch, commit and the pull/merge request link, or, when none was opened, say so and give the page where the owner can open one. ${shortReport(true)} Further work on this requirement continues the same lead with job.start continue.`,
     );
-  if (result?.delivery?.error)
+  if (result?.notes?.length)
+    lines.push(
+      `The runner notes, which the report must mention: ${result.notes.join(' ')}`,
+    );
+  const deliveryError = result?.delivery?.error;
+  const trailerOnBranch = deliveryError?.includes(coAuthorMissing.branch);
+  const trailerOnBase = deliveryError?.includes(coAuthorMissing.base);
+  if (trailerOnBranch)
+    lines.push(
+      `The delivery error lists, under "${coAuthorMissing.branch}", commits that only the job branch has: have the lead rewrite and push them now with job.start continue, without asking the owner, and report the delivery once that is done.`,
+    );
+  if (trailerOnBase)
+    lines.push(
+      `The delivery error lists, under "${coAuthorMissing.base}", commits that are already on the base branch: do not have them rewritten, because that needs a force push of the base branch; tell the owner which commits they are.`,
+    );
+  if (deliveryError && !trailerOnBranch && !trailerOnBase)
     lines.push(
       `Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode (job.start continue with delivery). ${shortReport(true)}`,
+    );
+  else if (deliveryError)
+    lines.push(
+      `Anything else the delivery error names is a failed or incomplete delivery: tell the owner that part in full and what the owner has to decide. ${shortReport(true)}`,
     );
   const body = result
     ? [

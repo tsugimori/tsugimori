@@ -7,6 +7,7 @@ import type { DriverDeps } from '../src/driver-claude.ts';
 
 import { createBackend } from '../src/backends.ts';
 import { runnerPaths } from '../src/config.ts';
+import { gitEnv } from '../src/git.ts';
 
 const fixture = resolve(import.meta.dirname, '..', 'fixtures', 'claude.mjs');
 
@@ -16,6 +17,15 @@ export const identity = {
   GIT_COMMITTER_NAME: 'Runner Test',
   GIT_COMMITTER_EMAIL: 'runner@example.com',
 };
+
+/** The runner's own git identity in tests (`runner.json` `git`). */
+export const frameworkIdentity = {
+  name: 'Runner Test',
+  email: 'runner@example.com',
+};
+
+/** A fictional global git identity of the runner's machine. */
+export const hostIdentity = { name: 'Host Person', email: 'host@example.com' };
 
 /** A bare `origin` with one commit on `main`, a fake `claude` on PATH and runner paths. */
 export async function runnerFixture() {
@@ -59,9 +69,19 @@ export function driverDeps(
       binDir: '',
     }),
     env: identity,
+    frameworkIdentity: () => frameworkIdentity,
     git: fixture.git,
+    hostIdentity: async () => hostIdentity,
     jobsDir: fixture.paths.jobs,
-    leadGitEnv: () => ({}),
+    // The real environment: a file:// remote gets no URL rewrites, so only
+    // the job's own configuration (core.hooksPath) is set.
+    leadGitEnv: (remote, config) =>
+      gitEnv(fixture.paths, {
+        connectHelper: '/nonexistent/connect.js',
+        proxied: false,
+        remote,
+        ...(config && { config }),
+      }),
     mcpHelper: '/nonexistent/job-mcp.ts',
     model: null,
     log: () => {},

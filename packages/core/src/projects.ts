@@ -1,4 +1,5 @@
 import type {
+  CommitIdentity,
   DeliveryMode,
   ToolContext,
   ToolDefinition,
@@ -6,7 +7,11 @@ import type {
 import type { ProjectRecord, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { deliveryModes, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  commitIdentities,
+  deliveryModes,
+  ToolFailure,
+} from '@tsugimori/plugin-sdk';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdir, rm, stat } from 'node:fs/promises';
@@ -16,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import type { Logger } from './hooks.ts';
 
 import { describeError } from './errors.ts';
+import { defaultCommitIdentity } from './runner-protocol.ts';
 
 /** Runs git with arguments and returns its standard output. */
 export type GitRunner = (
@@ -303,6 +309,7 @@ export class Projects {
   /** Registers a project after checking that the remote branch exists. */
   async add(input: {
     branch?: string;
+    commitIdentity?: CommitIdentity;
     delivery?: DeliveryMode;
     name: string;
     remote: string;
@@ -352,6 +359,7 @@ export class Projects {
       remoteUrl: remote,
       defaultBranch: branch,
       delivery: input.delivery ?? defaultDelivery,
+      commitIdentity: input.commitIdentity ?? null,
       lastHead: null,
       createdAt: this.#deps.now(),
     };
@@ -361,15 +369,23 @@ export class Projects {
     return project;
   }
 
-  /** Changes a project's default delivery mode. */
-  setDelivery(name: string, delivery: DeliveryMode) {
+  /**
+   * Changes a project's default delivery mode or commit identity (null: back
+   * to the default).
+   */
+  update(
+    name: string,
+    changes: Partial<Pick<ProjectRecord, 'commitIdentity' | 'delivery'>>,
+  ) {
     const project = this.require(name);
-    this.#deps.store.setProjectDelivery(project.name, delivery);
+    if (!Object.keys(changes).length)
+      throw new ToolFailure('Name delivery or commitIdentity to change.');
+    this.#deps.store.updateProject(project.name, changes);
     this.#deps.trace.record('project.updated', {
       project: project.name,
-      delivery,
+      ...changes,
     });
-    return { ...project, delivery };
+    return { ...project, ...changes };
   }
 
   /** Removes a project that no ticket references, with its fetched copy. */
@@ -530,6 +546,7 @@ export class Projects {
           store.addProject({
             ...own,
             delivery: defaultDelivery,
+            commitIdentity: null,
             lastHead: null,
             createdAt: now(),
           });
@@ -577,6 +594,8 @@ export class Projects {
       remote: project.remoteUrl,
       branch: project.defaultBranch,
       delivery: project.delivery,
+      commitIdentity:
+        project.commitIdentity ?? `${defaultCommitIdentity} (default)`,
     });
     const items = <T>(args: unknown) => {
       const value = args as { items?: T[] } & T;
@@ -608,12 +627,18 @@ export class Projects {
         description:
           'How runner jobs deliver work in this project unless a job names its own mode: pr (push the job branch and open a pull/merge request, the default), branch (push the job branch only) or direct (rebase onto the default branch and push it).',
       },
+      commitIdentity: {
+        type: 'string',
+        enum: commitIdentities,
+        description:
+          'Whose git identity runner jobs commit with in this project, set only when the owner asks: framework (the runner’s own identity), host (the global git identity of the runner’s machine), framework+host (the default: the runner’s identity, with the machine’s added as a Co-authored-by trailer) or host+framework (the reverse). No trailer is added when both share an email.',
+      },
     };
     return [
       {
         name: 'project.add',
         description:
-          'Register a project (owner only): a name, its repository remote, default branch and default delivery mode (pr when omitted). A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
+          'Register a project (owner only): a name, its repository remote, default branch, default delivery mode (pr when omitted) and commit identity (framework+host when omitted). A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
         schema: {
           type: 'object',
           additionalProperties: false,
@@ -637,6 +662,7 @@ export class Projects {
           ownerOnly(ctx);
           const list = items<{
             branch?: string;
+            commitIdentity?: CommitIdentity;
             delivery?: DeliveryMode;
             name: string;
             remote: string;
@@ -658,24 +684,39 @@ export class Projects {
       {
         name: 'project.update',
         description:
-          'Change a registered project’s default delivery mode (owner only), when the owner asks for it for the project as a whole.',
+          'Change a registered project’s default delivery mode or commit identity (owner only), when the owner asks for it for the project as a whole.',
         schema: {
           type: 'object',
           additionalProperties: false,
           properties: {
             name: projectFields.name,
             delivery: projectFields.delivery,
+            commitIdentity: {
+              type: 'string',
+              enum: [...commitIdentities, 'default'],
+              description: `${projectFields.commitIdentity.description} default removes the project’s own setting.`,
+            },
           },
-          required: ['name', 'delivery'],
+          required: ['name'],
+          anyOf: [{ required: ['delivery'] }, { required: ['commitIdentity'] }],
         },
         run: (args, ctx) => {
           ownerOnly(ctx);
-          const { delivery, name } = args as {
-            delivery: DeliveryMode;
+          const { commitIdentity, delivery, name } = args as {
+            commitIdentity?: 'default' | CommitIdentity;
+            delivery?: DeliveryMode;
             name: string;
           };
           return Promise.resolve({
-            updated: summary(this.setDelivery(name, delivery)),
+            updated: summary(
+              this.update(name, {
+                ...(delivery && { delivery }),
+                ...(commitIdentity && {
+                  commitIdentity:
+                    commitIdentity === 'default' ? null : commitIdentity,
+                }),
+              }),
+            ),
           });
         },
       },

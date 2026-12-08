@@ -4,6 +4,7 @@ import type {
 } from '@tsugimori/core/runner-protocol';
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
@@ -12,9 +13,10 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { RunnerConfig } from '../src/config.ts';
 
 import { createBackend } from '../src/backends.ts';
+import { readRunnerConfig, writeRunnerConfig } from '../src/config.ts';
 import { type LoopDeps, loopLimits, RunnerLoop } from '../src/loop.ts';
 import { Redactor } from '../src/redact.ts';
-import { identity, runnerFixture, until } from './helpers.ts';
+import { hostIdentity, identity, runnerFixture, until } from './helpers.ts';
 
 async function gateway(onUpgrade?: 'reject') {
   const server = createServer();
@@ -79,6 +81,7 @@ async function loopFixture(url: string, extra: Partial<LoopDeps> = {}) {
     ],
     agentStatus: async () => ({ login: 'ok', version: '9.9.9' }),
     jobEnv: async () => ({ ...identity, SECRET_VALUE: 'env-value-to-hide' }),
+    hostIdentity: async () => hostIdentity,
     leadGitEnv: () => ({}),
     config,
     git: fixture.git,
@@ -92,7 +95,7 @@ async function loopFixture(url: string, extra: Partial<LoopDeps> = {}) {
     version: '0.0.0',
     ...extra,
   });
-  return { fixture, loop };
+  return { config, fixture, loop };
 }
 
 test('the runner says hello, takes a dispatch, streams events and drops acked ones', async () => {
@@ -140,6 +143,7 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
       isolated: false,
       query: false,
       delivery: 'branch',
+      commitIdentity: 'framework',
     });
     await until(() =>
       gw.received.some((message) => message.type === 'job.result'),
@@ -184,6 +188,7 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
       isolated: false,
       query: false,
       delivery: 'branch',
+      commitIdentity: 'framework',
     });
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(
@@ -360,6 +365,7 @@ const dispatch = (
   isolated: false,
   query: false,
   delivery: 'branch',
+  commitIdentity: 'framework',
 });
 
 const jobEvent = (received: RunnerMessage[], jobId: string, type: string) =>
@@ -490,6 +496,73 @@ test('a required update holds new jobs even while others run', async () => {
     await until(() => jobEvent(gw.received, 'long', 'job.result'));
   } finally {
     held.release();
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('runner.git changes runner.json and the identity of the next job', async () => {
+  const gw = await gateway();
+  const { config, fixture, loop } = await loopFixture(gw.url);
+  await writeRunnerConfig(fixture.paths, config);
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send({
+      type: 'runner.git',
+      requestId: 'git-1',
+      git: { name: ' Renamed Runner ', email: 'renamed@example.com ' },
+    });
+    await until(() =>
+      gw.received.some((m) => m.type === 'done' && m.requestId === 'git-1'),
+    );
+    const stored = await readRunnerConfig(fixture.paths);
+    assert.deepEqual(stored.git, {
+      name: 'Renamed Runner',
+      email: 'renamed@example.com',
+    });
+    // The rest of runner.json is kept.
+    assert.deepEqual({ ...stored, git: config.git }, config);
+    for (const [requestId, git] of [
+      ['git-2', { name: '', email: 'x@example.com' }],
+      ['git-3', { name: 'Name', email: '  ' }],
+      ['git-4', { name: 'Bad <Name>', email: 'x@example.com' }],
+      ['git-5', { name: 'Name', email: 'x@example.com\nmore' }],
+    ] as const) {
+      gw.send({ type: 'runner.git', requestId, git });
+      const answered = () =>
+        gw.received.find((m) => 'requestId' in m && m.requestId === requestId);
+      await until(() => answered() !== undefined);
+      const answer = answered();
+      assert.equal(
+        answer?.type === 'error' && answer.code,
+        'bad_git_identity',
+        requestId,
+      );
+    }
+    assert.equal(
+      (await readRunnerConfig(fixture.paths)).git.name,
+      'Renamed Runner',
+    );
+    gw.send(dispatch(fixture.repo, 'renamed', 'Add the feature'));
+    await until(() => jobEvent(gw.received, 'renamed', 'job.result'));
+    assert.equal(
+      execFileSync(
+        'git',
+        [
+          'log',
+          '-1',
+          '--format=%an <%ae>|%cn <%ce>',
+          'refs/heads/tsugimori/renamed',
+        ],
+        { cwd: fixture.origin, encoding: 'utf8' },
+      ).trim(),
+      'Renamed Runner <renamed@example.com>|Renamed Runner <renamed@example.com>',
+    );
+  } finally {
     loop.stop();
     await exit;
     gw.close();
