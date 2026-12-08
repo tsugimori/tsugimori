@@ -579,10 +579,17 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
           jobId: string;
           proposal: string;
         };
-        const { category, checked } = questionCategory(rest, 'The question');
+        const job = runnerJob(task, id);
+        // A question that is the agent's to decide goes back to the lead.
+        const { category, checked } = questionCategory(
+          rest,
+          'The question',
+          job.ticketId === null
+            ? 'decide it yourself, without asking the owner, and answer the lead with job.reply; the job belongs to no ticket, so there is no decision log to record it in'
+            : `decide it yourself, without asking the owner, answer the lead with job.reply, and log the decision in the decision log of #${job.ticketId} with ticket.decide with autonomous: true`,
+        );
         if (category === 'no_direction')
           throw new ToolFailure(m().escalateNoDirection);
-        const job = runnerJob(task, id);
         const question =
           job.status === 'waiting_input'
             ? jobQuestion(deps.store, job.id)

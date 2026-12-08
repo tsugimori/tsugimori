@@ -1757,6 +1757,64 @@ test('job.reply carries requirements written since the lead got its version, onc
   assert.equal(await reply('Yes.'), 'Yes.');
 });
 
+test('job.escalate sends a question the agent decides back to the lead, logged on the job’s ticket', async (t) => {
+  const f = await hubFixture(t);
+  const { call, escalated } = toolsFixture(f);
+  const runner = await f.connect(await f.register());
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const ticket = f.store.createTicket({
+    kind: 'dev',
+    title: 'Export',
+    status: 'todo',
+    parentId: null,
+    project: null,
+    originAdapterId: null,
+    originChatId: null,
+    originMessageId: null,
+    visibility: 'owner',
+    mixed: false,
+    homeAdapterId: null,
+    homeChatId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    closedAt: null,
+  });
+  const job = f.startJob({ ticketId: ticket.id });
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  runner.send({
+    type: 'job.question',
+    jobId: job.id,
+    seq: 2,
+    questionId: 'q1',
+    text: 'Which API?',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'waiting_input');
+  const decide = new RegExp(
+    `decide it yourself, without asking the owner, answer the lead with job\\.reply, and log the decision in the decision log of #${ticket.id} with ticket\\.decide with autonomous: true\\.`,
+    'u',
+  );
+  for (const args of [{}, { category: 'naming' }, { category: 'missing_info' }])
+    await assert.rejects(
+      call('job.escalate', { jobId: job.id, proposal: 'v2', ...args }),
+      decide,
+    );
+  assert.deepEqual(escalated, []);
+});
+
 test('job.reply answers only open questions; job.escalate and job.diff reach the runner', async (t) => {
   const f = await hubFixture(t);
   const { call, escalated } = toolsFixture(f);
@@ -1790,14 +1848,16 @@ test('job.reply answers only open questions; job.escalate and job.diff reach the
     text: 'Which API?',
   });
   await f.until(() => f.store.getJob(job.id)?.status === 'waiting_input');
-  // A question outside the categories for the owner is the agent's own call.
+  // A question outside the categories for the owner is the agent's own call;
+  // this job belongs to no ticket, so there is no decision log to name.
+  const noTicket =
+    /decide it yourself, without asking the owner, and answer the lead with job\.reply; the job belongs to no ticket, so there is no decision log to record it in\./u;
   for (const [args, pattern] of [
-    [{}, /needs category[\s\S]*decide it yourself[\s\S]*ticket\.decide/u],
-    [
-      { category: 'naming' },
-      /"naming" is not one of them[\s\S]*decide it yourself/u,
-    ],
-    [{ category: 'missing_info' }, /needs checked[\s\S]*decide it yourself/u],
+    [{}, /needs category, one of /u],
+    [{}, noTicket],
+    [{ category: 'naming' }, /"naming" is not one of them/u],
+    [{ category: 'naming' }, noTicket],
+    [{ category: 'missing_info' }, /needs checked[\s\S]*answer the lead/u],
     [{ category: 'no_direction' }, /job\.reply[\s\S]*ticket\.ask/u],
   ] as const)
     await assert.rejects(

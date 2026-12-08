@@ -1,3 +1,5 @@
+import type { AgentConnector, SandboxSpec } from '@tsugimori/plugin-sdk';
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -8,11 +10,13 @@ import {
   decisionReviewPrompt,
   parseDecisionReview,
   reviewCitations,
+  reviewDecision,
+  waitedReviewTimeoutMs,
 } from '../src/decision-review.ts';
 
 const input = (
   action: DecisionReviewInput['action'],
-  principles: DecisionReviewInput['principles'] = { skipped: 'No project.' },
+  principles?: DecisionReviewInput['principles'],
 ): DecisionReviewInput => ({
   action,
   chatMessages: {
@@ -21,7 +25,7 @@ const input = (
   },
   decisionLog: { decisions: [], questions: [] },
   handledFindings: [],
-  principles,
+  ...(principles && { principles }),
   relatedTickets: [{ id: 9, status: 'done', title: 'Theme' }],
   requirements: null,
   ticket: { id: 3, kind: 'dev', status: 'discussing', title: 'T' },
@@ -40,11 +44,14 @@ const requirements = (selfDecided: string[]) =>
   }) as const;
 
 test('decision review answers are parsed strictly', () => {
-  assert.deepEqual(parseDecisionReview('{"findings":[]}'), []);
+  assert.deepEqual(parseDecisionReview('{"findings":[]}'), {
+    findings: [],
+    uncitedObjections: 0,
+  });
   assert.deepEqual(
     parseDecisionReview(
       '```json\n{"findings":[{"type":"dropped","problem":" A ","fix":"B","cites":[" #3 "]}]}\n```',
-    ),
+    )?.findings,
     [{ type: 'dropped', problem: 'A', fix: 'B', cites: ['#3'] }],
   );
   // At most ten findings are kept, in the reviewer's order.
@@ -57,7 +64,7 @@ test('decision review answers are parsed strictly', () => {
           fix: 'F',
         })),
       }),
-    )?.map(({ problem }) => problem),
+    )?.findings.map(({ problem }) => problem),
     Array.from({ length: 10 }, (_, n) => `P${n}`),
   );
   for (const answer of [
@@ -84,7 +91,7 @@ test('an objection counts only with a citation from the record, once; a principl
     ...(list && { cites: list }),
   });
   const parse = (...findings: unknown[]) =>
-    parseDecisionReview(JSON.stringify({ findings }), { cited })?.map(
+    parseDecisionReview(JSON.stringify({ findings }), { cited })?.findings.map(
       ({ problem }) => problem,
     );
   // No citation, the reviewed ticket itself, or one that is not in the
@@ -114,7 +121,7 @@ test('an objection counts only with a citation from the record, once; a principl
       JSON.stringify({ findings: [finding('objection', ['#9'])] }),
       { cited, objection: false },
     ),
-    [],
+    { findings: [], uncitedObjections: 0 },
   );
 });
 
@@ -167,7 +174,7 @@ test('a requirements review checks the opening section and the principles every 
   const principle =
     /- principle: the action breaks a principle the project wrote down in principles\.files\. Check every principle line by line and report every violation; cite the principle line word for word and the section of the action it breaks\./u;
   const objection =
-    /- objection: the strongest single objection that a person using this feature would raise against the decisions in action\.selfDecided, grounded in a real case from the record\. Cite the message IDs or ticket numbers \(such as #7\) of that case from the record\. Report at most one objection, and none when no case in the record supports one: do not invent one\./u;
+    /- objection: the strongest single objection that a person using this feature would raise against the decisions in action\.selfDecided, grounded in a real case from the record\. Cite that case from the record by its message ID exactly as an id field shows it, or by its ticket number such as #7; an objection without such a citation is discarded\. Report at most one objection, and none when no case in the record supports one: do not invent one\./u;
   const files = { files: [{ path: 'AGENTS.md', text: '- Put speed first.' }] };
   const listed = prompt(requirements(['Blue']), files);
   for (const sentence of [...opening, principle, objection])
@@ -189,4 +196,153 @@ test('a requirements review checks the opening section and the principles every 
     /- off_opening: the job’s instructions go beyond the requirements or do something that does not trace back to the opening section;/u,
   );
   assert.doesNotMatch(job, /unsupported_opening|objection/u);
+});
+
+test('a citation counts only by a whole ID of the record, in the forms the reviewer is told to use or common ones', () => {
+  const record = reviewCitations({
+    ...input(requirements(['Blue'])),
+    chatMessages: {
+      messages: [
+        { id: 'tg/-100_5/42', from: 'member', text: 'Too slow.' },
+        { id: '1785', from: 'owner', text: 'Decide it.' },
+      ],
+      olderOmitted: false,
+    },
+  });
+  const cited = (cite: string) => cites(record, cite);
+  for (const cite of [
+    'tg/-100_5/42',
+    'msg tg/-100_5/42',
+    '1785',
+    'msg 1785',
+    'msg1785',
+    'msg #1785',
+    '#1785',
+    'message 1785.',
+    '訊息 1785',
+    'as the owner said in msg 1785 (Decide it)',
+    '#9',
+    'ticket #9',
+    '9',
+    'work/3/1',
+  ])
+    assert.ok(cited(cite), cite);
+  // An ID with more digits, or one that merely contains a recorded ID, is
+  // no citation; neither is the reviewed ticket itself.
+  for (const cite of [
+    'tg/-100_5/421',
+    'msg 17850',
+    '17851',
+    '#90',
+    'ticket #99',
+    'xwork/3/1',
+    'work/3/12',
+    '#3',
+  ])
+    assert.ok(!cited(cite), cite);
+});
+
+test('objections dropped for want of a citation are counted, other dropped ones are not', () => {
+  const record = reviewCitations(input(requirements(['Blue'])));
+  const cited = (cite: string) => cites(record, cite);
+  const objection = (cite: string) => ({
+    type: 'objection',
+    problem: cite,
+    fix: 'F',
+    cites: [cite],
+  });
+  const answer = (...findings: unknown[]) => JSON.stringify({ findings });
+  assert.deepEqual(
+    parseDecisionReview(answer(objection('msg 4'), objection('#77')), {
+      cited,
+    }),
+    { findings: [], uncitedObjections: 2 },
+  );
+  // A second objection after a valid one is dropped as a second, not counted.
+  const kept = parseDecisionReview(answer(objection('#9'), objection('#77')), {
+    cited,
+  });
+  assert.deepEqual(
+    [kept?.findings.map(({ problem }) => problem), kept?.uncitedObjections],
+    [['#9'], 0],
+  );
+  // Without decisions of the agent's own there is no objection to count.
+  assert.equal(
+    parseDecisionReview(answer(objection('#77')), { cited, objection: false })
+      ?.uncitedObjections,
+    0,
+  );
+});
+
+test('only a requirements review is told about the principles and how to cite', () => {
+  const files = { files: [{ path: 'AGENTS.md', text: '- Put speed first.' }] };
+  const [instructions, record] = decisionReviewPrompt(
+    input(requirements(['Blue']), files),
+    'en',
+  );
+  assert.match(
+    instructions!.content,
+    /Compare the proposed action and its content with the ticket record: its decision log, its messages, the chat messages, its requirements, related tickets and the project’s principles\./u,
+  );
+  assert.match(
+    instructions!.content,
+    /cites: what it rests on, each as its own entry: message IDs exactly as the id fields show them, ticket numbers such as #7, principle lines and requirement sections\./u,
+  );
+  assert.match(record!.content, /"principles":/u);
+  for (const action of [
+    { kind: 'decision', text: 'x', autonomous: true, questions: [] },
+    { kind: 'job', label: 'L', provider: 'runner', instructions: 'Do it' },
+  ] as const) {
+    const [text, data] = decisionReviewPrompt(input(action), 'en');
+    assert.match(
+      text!.content,
+      /Compare the proposed action and its content with the ticket record: its decision log, its messages, the chat messages, its requirements and related tickets\./u,
+    );
+    assert.doesNotMatch(text!.content, /principles\.files|- principle:/u);
+    assert.doesNotMatch(data!.content, /"principles"/u);
+  }
+});
+
+test('a review that the agent waits for gives up after 60 seconds on the clock', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const entered = Promise.withResolvers<void>();
+  const agent = {
+    run: () =>
+      (async function* () {
+        entered.resolve();
+        // The reviewer never answers.
+        await new Promise(() => {});
+        yield { type: 'text.final', text: '{"findings":[]}' };
+      })(),
+  } as unknown as AgentConnector;
+  const logs: Record<string, unknown>[] = [];
+  let done = false;
+  const review = reviewDecision(input(requirements(['Blue'])), {
+    locale: 'en',
+    log: (entry) => logs.push(entry as Record<string, unknown>),
+    redact: (text) => text,
+    reviewer: () => ({ agent, model: 'm' }),
+    sandbox: () => Promise.resolve({ workdir: '/tmp' } as SandboxSpec),
+    signal: new AbortController().signal,
+    timeoutMs: waitedReviewTimeoutMs,
+    trace: { record: () => {} },
+  }).finally(() => {
+    done = true;
+  });
+  await entered.promise;
+  t.mock.timers.tick(waitedReviewTimeoutMs - 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(done, false);
+  t.mock.timers.tick(1);
+  for (let turn = 0; turn < 10 && !done; turn += 1)
+    await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(done, true);
+  const result = await review;
+  assert.equal(waitedReviewTimeoutMs, 60_000);
+  assert.equal(result.status, 'failed');
+  assert.match(
+    result.status === 'failed' ? result.error : '',
+    /took longer than 60000 ms/u,
+  );
+  assert.equal(logs.at(-1)?.event, 'ticket.decision_review');
 });

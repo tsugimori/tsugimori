@@ -94,6 +94,9 @@ async function ticketsFixture(
     wakeCall: undefined as [string, unknown] | undefined,
     /** Holds every turn after its tool calls while set. */
     hold: undefined as Promise<void> | undefined,
+
+    /** The tools of the latest turn, to call while that turn is still running. */
+    tools: [] as AgentRequest['tools'],
   };
   state.gate.resolve();
   const f = await fixture(
@@ -108,6 +111,7 @@ async function ticketsFixture(
         return;
       }
       turns.push(request);
+      state.tools = request.tools;
       const prompt = lastMessage(request) ?? '';
       const call = /^call (\S+) ([\s\S]+)$/u.exec(prompt);
       // `calls [[tool, args], ...]` runs several tools in order in one turn.
@@ -1537,7 +1541,7 @@ test('the agent’s guidance says how to write the opening section and the fixed
     'adds (what users see, fill in or learn, such as settings, commands, tool fields and messages, and every mechanism that costs time or tokens on each turn',
     'quote the owner when they said how big this should be, otherwise the list is the limit you set for them',
     'not doing (only what someone would expect that is deliberately not done; leave it out otherwise)',
-    'Detail that does not fit a line, such as several situations with their quotes, goes under headings right after the opening section and counts as part of it.',
+    'Detail that does not fit a line, such as several situations with their quotes, goes under headings at the start of your body; ticket.artifact places your body after the opening section and the sections it writes from whyNotExisting and selfDecided, and those detail headings count as part of the opening section.',
     'Constraints the owner set on the solution are no pain point: put them in a constraints section after the opening section.',
     'When the owner’s words do not give you the pain point, ask the owner (missing_info) and write no requirements and start no jobs until the answer arrives',
     'Every later requirement, including what you decided yourself, must trace back to the opening section',
@@ -3666,6 +3670,8 @@ function fakeGit() {
     files: {} as Record<string, string>,
     /** A failure of reading files from the fetched copy. */
     readFail: undefined as string | undefined,
+    /** Whether the local copy holds the default branch, as after a fetch. */
+    copied: false,
   };
   /** `git log` output for `head` or `previous..head`. */
   const log = (range: string) => {
@@ -3704,6 +3710,14 @@ function fakeGit() {
         : Promise.reject(new Error('fatal: not a valid object'));
     }
     if (args.includes('log')) return Promise.resolve(log(args.at(-1)!));
+    if (args.includes('fetch')) {
+      state.copied = true;
+      return Promise.resolve('');
+    }
+    if (args.includes('rev-parse'))
+      return state.copied
+        ? Promise.resolve(`${state.head}\n`)
+        : Promise.reject(new Error('fatal: no copy'));
     if (args.includes('ls-tree') || args.includes('show')) {
       if (state.readFail) return Promise.reject(new Error(state.readFail));
       if (args.includes('show'))
@@ -4405,7 +4419,7 @@ function reviewed(request: AgentRequest) {
       questions: { answeredBy?: { text: string }; id: string }[];
     };
     handledFindings: { handledBy: string; id: string }[];
-    principles:
+    principles?:
       { files: { path: string; text: string }[] } | { skipped: string };
     relatedTickets: { id: number; opening?: string; title: string }[];
     requirements: { body: string; version: number } | null;
@@ -4815,7 +4829,6 @@ test('review findings reach the owner’s next ordinary turn in the ticket’s c
           cites: [],
         },
       ],
-      principlesSkipped: 'The ticket has no project.',
     },
   ]);
   const instructions = turn.context.filter(
@@ -5783,7 +5796,7 @@ test('a runner job started for a ticket is reviewed once, before it is dispatche
     ticketMessages('en').event(
       f.store.ticketEvents({ ticketId: 1, kind: 'review' })[0]!,
     ),
-    'Review of the job “deploy”: 1 finding (principles not checked: The ticket has no project.)',
+    'Review of the job “deploy”: 1 finding',
   );
   assert.ok(!f.platform.sent.some(({ text }) => /review/iu.test(text)));
   const job = f.store.getJob(started.jobId!)!;
@@ -6017,7 +6030,6 @@ test('/tickets home moves a ticket’s discussion to the chat where the owner ru
           cites: [],
         },
       ],
-      principlesSkipped: 'The ticket has no project.',
     },
   ]);
 
@@ -6542,3 +6554,399 @@ test(
     await f.settled();
   },
 );
+
+/** Whether `promise` settles within `ms`. */
+async function settlesWithin(promise: Promise<unknown>, ms: number) {
+  let settled = false;
+  void promise.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  const end = Date.now() + ms;
+  while (!settled && Date.now() < end)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  return settled;
+}
+
+/** A dev ticket of the registered project `app`, ready for change jobs. */
+async function projectTicket(t: TestContext) {
+  const fake = fakeGit();
+  fake.state.files = { 'AGENTS.md': '# Agent guide\n\n- Put speed first.' };
+  const f = await ticketsFixture(t, { git: fake.git });
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('p1', 'project.add', { name: 'app', remote: '/srv/app.git' });
+  await f.call('s1', 'ticket.open', {
+    kind: 'dev',
+    title: 'Export',
+    project: 'app',
+  });
+  await f.call('s2', 'ticket.status', { ticket: 1, status: 'todo' });
+  await until(t, () => f.store.getProject('app')?.lastHead === fake.state.head);
+  await f.settled();
+  return { ...fake, f };
+}
+
+/** The git commands that reach the remote or read the project's copy since `from`. */
+const projectGit = (calls: readonly string[][], from: number) =>
+  calls
+    .slice(from)
+    .filter((args) =>
+      ['ls-remote', 'fetch', 'rev-parse', 'ls-tree', 'show'].some((command) =>
+        args.includes(command),
+      ),
+    );
+
+test('decision and job reviews run in the background without the principles, and block nothing', async (t) => {
+  const { f, state } = await projectTicket(t);
+  const hold = Promise.withResolvers<void>();
+  f.state.reviewHold = hold.promise;
+  const calls = state.calls.length;
+  const reviews = f.reviews.length;
+  // Neither call waits for its review.
+  const deciding = f.call('d1', 'ticket.decide', {
+    ticket: 1,
+    text: 'CSV comes first.',
+    autonomous: true,
+  });
+  assert.equal(await settlesWithin(deciding, 5_000), true);
+  const decided = await deciding;
+  assert.ok(decided.decision, JSON.stringify(decided));
+  const starting = startJob(f, 'j1');
+  assert.equal(await settlesWithin(starting, 5_000), true);
+  const started = await starting;
+  assert.ok(started.jobs[0]!.jobId, JSON.stringify(started));
+  await until(t, () => f.reviews.length === reviews + 2);
+  assert.equal(reviewEvents(f, 1).length, 0);
+  hold.resolve();
+  f.state.reviewHold = undefined;
+  await until(t, () => reviewEvents(f, 1).length === 2);
+  // They read no principles and ask git nothing.
+  for (const request of f.reviews.slice(reviews)) {
+    assert.equal('principles' in reviewed(request), false);
+    assert.doesNotMatch(
+      request.context[0]!.content,
+      /principles\.files|- principle:/u,
+    );
+  }
+  assert.deepEqual(projectGit(state.calls, calls), []);
+  assert.deepEqual(
+    reviewEvents(f, 1).map(({ data }) => 'principlesSkipped' in data!),
+    [false, false],
+  );
+});
+
+test('a requirements review reads the principles from the local copy without asking the remote, and fetches only a missing copy once', async (t) => {
+  const { count, f, state } = await projectTicket(t);
+  assert.equal(state.copied, true);
+  const write = async (id: string) => {
+    const before = reviewEvents(f, 1).length;
+    await f.call(id, 'ticket.artifact', {
+      ticket: 1,
+      kind: 'requirements',
+      ...opening,
+      title: 'Export',
+      body: id,
+    });
+    await until(t, () => reviewEvents(f, 1).length === before + 1);
+    return reviewed(f.reviews.at(-1)!).principles;
+  };
+  const remote = count('ls-remote');
+  const fetches = count('fetch');
+  assert.deepEqual(await write('w1'), {
+    files: [{ path: 'AGENTS.md', text: '# Agent guide\n\n- Put speed first.' }],
+  });
+  assert.deepEqual([count('ls-remote'), count('fetch')], [remote, fetches]);
+  // Without a copy the branch is fetched once, still without ls-remote.
+  state.copied = false;
+  assert.ok(await write('w2'));
+  assert.deepEqual([count('ls-remote'), count('fetch')], [remote, fetches + 1]);
+  assert.ok(await write('w3'));
+  assert.deepEqual([count('ls-remote'), count('fetch')], [remote, fetches + 1]);
+});
+
+test('without the principles a requirements review skips them, says why, and change jobs still start', async (t) => {
+  const { f, state } = await projectTicket(t);
+  const write = (id: string) =>
+    f.call(id, 'ticket.artifact', {
+      ticket: 1,
+      kind: 'requirements',
+      ...opening,
+      selfDecided: ['Blue'],
+      title: 'Export',
+      body: id,
+    }) as Promise<{ review: { principlesSkipped?: string; status: string } }>;
+  const cases: [string, () => void, RegExp][] = [
+    [
+      'w1',
+      () => (state.files = {}),
+      /^The project has no agent guidance file \(AGENTS\.md, CLAUDE\.md\) on its default branch\.$/u,
+    ],
+    [
+      'w2',
+      () => (state.readFail = 'fatal: bad object'),
+      /^Reading the project’s agent guidance failed: fatal: bad object$/u,
+    ],
+    [
+      'w3',
+      () => {
+        state.readFail = undefined;
+        state.files = { 'AGENTS.md': '- Put speed first.' };
+        f.store.removeProject('app');
+      },
+      /^The ticket’s project "app" is not registered\.$/u,
+    ],
+  ];
+  for (const [id, arrange, reason] of cases) {
+    arrange();
+    const written = await write(id);
+    assert.equal(written.review.status, 'ok', id);
+    assert.match(written.review.principlesSkipped ?? '', reason, id);
+    const event = reviewEvents(f, 1).at(-1)!;
+    assert.match(String(event.data?.principlesSkipped), reason, id);
+    assert.match(
+      ticketMessages('en').event(event),
+      /^Review of the new requirements: 0 findings \(principles not checked: /u,
+    );
+    const started = await startJob(f, `j-${id}`);
+    assert.ok(started.jobs[0]!.jobId, `${id}: ${JSON.stringify(started)}`);
+  }
+});
+
+test('job.start waits for a waited review of its ticket in flight, not for reviews in the background', async (t) => {
+  const f = await ticketsFixture(t);
+  await readyTicket(f);
+  // A version without its own user-visible decisions is reviewed in the
+  // background: a change job does not wait for it.
+  const background = Promise.withResolvers<void>();
+  f.state.reviewHold = background.promise;
+  let reviews = f.reviews.length;
+  const written = await f.call('w1', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body: 'One.',
+  });
+  assert.equal(written.review, undefined);
+  await until(t, () => f.reviews.length === reviews + 1);
+  const free = startJob(f, 'j1');
+  assert.equal(await settlesWithin(free, 5_000), true);
+  assert.ok((await free).jobs[0]!.jobId);
+  background.resolve();
+  await until(t, () => reviewEvents(f, 1).length === 2);
+  // A version that lists them is waited for, and a change job of the ticket
+  // started meanwhile waits for its findings.
+  const waited = Promise.withResolvers<void>();
+  f.state.reviewHold = waited.promise;
+  f.state.review = finding('Blue is hard to read.');
+  reviews = f.reviews.length;
+  const writing = f.call('w2', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    selfDecided: ['Blue'],
+    title: 'Export',
+    body: 'Two.',
+  });
+  await until(t, () => f.reviews.length === reviews + 1);
+  const start = f.state.tools.find(({ name }) => name === 'job.start')!;
+  const held = start.run(
+    {
+      jobs: [
+        {
+          ticket: 1,
+          label: 'build',
+          prompt: 'Build it',
+          repo: 'https://example.com/app.git',
+        },
+      ],
+    },
+    undefined as never,
+  ) as Promise<{ jobs: { error?: string; jobId?: string }[] }>;
+  assert.equal(await settlesWithin(held, 300), false);
+  waited.resolve();
+  f.state.reviewHold = undefined;
+  assert.match(
+    (await held).jobs[0]!.error ?? '',
+    /Change jobs of ticket #1 wait until each finding[\s\S]*Blue is hard to read/u,
+  );
+  await writing;
+});
+
+test('a waited review gives up at 60 seconds on the clock and blocks nothing', async (t) => {
+  const f = await ticketsFixture(t);
+  await readyTicket(f);
+  // The reviewer never answers.
+  f.state.reviewHold = new Promise(() => {});
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  // Small steps that let pending work run keep the clock close to it.
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    for (let turn = 0; turn < 3; turn += 1)
+      await new Promise((resolve) => setImmediate(resolve));
+  };
+  const reviews = f.reviews.length;
+  const startedAt = Date.now();
+  const writing = f.call('w1', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    selfDecided: ['Blue'],
+    title: 'Export',
+    body: 'x',
+  }) as Promise<{ review: { error: string; note: string; status: string } }>;
+  while (f.reviews.length === reviews) await tick(1);
+  const entered = Date.now();
+  assert.ok(entered - startedAt < 5_000, String(entered - startedAt));
+  // The review started between the call and the reviewer getting it, so it
+  // gives up between 60 seconds after the one and after the other.
+  while (Date.now() < startedAt + 59_990) await tick(10);
+  assert.equal(reviewEvents(f, 1).length, 0);
+  while (!reviewEvents(f, 1).length && Date.now() <= entered + 60_100)
+    await tick(10);
+  assert.match(
+    String(reviewEvents(f, 1)[0]?.data?.error),
+    /^TimeoutError: The decision review took longer than \d+ ms/u,
+  );
+  t.mock.timers.reset();
+  const written = await writing;
+  assert.equal(written.review.status, 'failed');
+  assert.match(written.review.error, /took longer than \d+ ms/u);
+  assert.match(written.review.note, /blocks no change jobs/u);
+  assert.equal(
+    ticketMessages('en').event(reviewEvents(f, 1).at(-1)!),
+    'Review of the new requirements failed',
+  );
+  const started = await startJob(f, 'j1');
+  assert.ok(started.jobs[0]!.jobId, JSON.stringify(started));
+});
+
+test('a job review reads at most 8,000 characters of the job’s instructions', async (t) => {
+  const f = await ticketsFixture(t);
+  await readyTicket(f);
+  const reviews = f.reviews.length;
+  const prompt = `${'a'.repeat(7_990)}${'b'.repeat(1_010)}`;
+  const started = await startJob(f, 'j1', { prompt });
+  assert.ok(started.jobs[0]!.jobId, JSON.stringify(started));
+  await until(t, () => f.reviews.length === reviews + 1);
+  const { instructions } = reviewed(f.reviews.at(-1)!).action as {
+    instructions: string;
+  };
+  assert.equal(instructions.length, 8_000);
+  assert.ok(instructions.startsWith('a'.repeat(7_990)));
+  assert.ok(instructions.endsWith('…'));
+  // The lead still gets the whole prompt.
+  assert.ok(
+    f.store.getJob(started.jobs[0]!.jobId!)!.request!.prompt.startsWith(prompt),
+  );
+});
+
+test('an objection without a citation from the record is dropped and counted in the review event, for no turn', async (t) => {
+  const f = await ticketsFixture(t);
+  await readyTicket(f);
+  f.state.review = JSON.stringify({
+    findings: [
+      {
+        type: 'objection',
+        problem: 'Phones cannot reach it.',
+        fix: 'Move it.',
+        cites: ['msg 4242424242'],
+      },
+    ],
+  });
+  const written = (await f.call('w1', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    selfDecided: ['Blue'],
+    title: 'Export',
+    body: 'x',
+  })) as { review: { findings: unknown[] } };
+  assert.deepEqual(written.review.findings, []);
+  const event = reviewEvents(f, 1).at(-1)!;
+  assert.equal(event.data?.uncitedObjections, 1);
+  const got = await f.call('g1', 'ticket.get', { ticket: 1 });
+  assert.ok(
+    (got.events as { text: string }[]).some(
+      ({ text }) =>
+        text ===
+        'requirements: 0 findings; 1 objections without a citation from the record dropped',
+    ),
+    JSON.stringify(got.events),
+  );
+  // It blocks nothing and reaches no later turn.
+  const started = await startJob(f, 'j1');
+  assert.ok(started.jobs[0]!.jobId, JSON.stringify(started));
+  await f.send('m9', 'go on', {
+    replyTo: { id: f.sent('s1').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.equal(header(f.turns.at(-1)!)?.decisionReviews, undefined);
+  // An objection citing the record by a common form counts.
+  f.state.review = JSON.stringify({
+    findings: [
+      {
+        type: 'objection',
+        problem: 'Phones cannot reach it.',
+        fix: 'Move it.',
+        cites: [`msg ${ref('s1')}`],
+      },
+    ],
+  });
+  const cited = (await f.call('w2', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    selfDecided: ['Blue'],
+    title: 'Export',
+    body: 'y',
+  })) as { review: { findings: { type: string }[] } };
+  assert.deepEqual(
+    cited.review.findings.map(({ type }) => type),
+    ['objection'],
+  );
+  assert.equal(reviewEvents(f, 1).at(-1)!.data?.uncitedObjections, undefined);
+});
+
+test('the agent’s own decisions wait on nobody: not in /tickets waiting or the ticket header, but in the event lines', async (t) => {
+  const f = await ticketsFixture(t, { locale: 'zh-TW' });
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  await f.call('m2', 'ticket.decide', {
+    ticket: 1,
+    text: '先做 CSV',
+    autonomous: true,
+  });
+  await f.settled();
+  const text = await viewTickets(f);
+  assert.match(text, /等你處理\n沒有等你處理的項目。/u);
+  assert.match(text, /#1 agent 自己定的：先做 CSV/u);
+  // A turn on the ticket gets its header without the decision as something
+  // to confirm; the decision is in the record.
+  await f.send('m3', 'go on', {
+    replyTo: { id: f.sent('m1').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  const ticket = header(f.turns.at(-1)!);
+  assert.equal(ticket?.id, 1);
+  assert.ok(
+    !JSON.stringify(ticket).includes('先做 CSV'),
+    JSON.stringify(ticket),
+  );
+  const got = await f.call('m5', 'ticket.get', { ticket: 1 });
+  assert.deepEqual(
+    (got.decisions as { autonomous?: true; text: string }[]).map(
+      ({ autonomous, text }) => [text, autonomous],
+    ),
+    [['先做 CSV', true]],
+  );
+  // The ticket state of a dev mode turn has nothing waiting on the owner.
+  await f.dev();
+  await f.send('m4', 'status?');
+  await f.settled();
+  const state = data(f.turns.at(-1)!, 'Ticket state');
+  assert.ok(state);
+  assert.deepEqual(state.waitingOnOwner ?? [], []);
+});
