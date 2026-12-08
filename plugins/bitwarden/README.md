@@ -2,6 +2,8 @@
 
 The Bitwarden plugin lets the agent sign in to and create accounts on sites in the logged-in [Chromium browser](../browser-chromium/README.md). It adds `web.login` and `web.signup`, which use the Bitwarden CLI to read and create vault items for the current tab's HTTPS origin. It is meant for accounts dedicated to the agent.
 
+Only the owner's turn can use `web.login` and `web.signup`. In any other turn, such as a group member's message, the tool refuses before it reads the vault or touches the page, and the agent tells the user that the site is not signed in and that the owner needs to sign in. Operator grants do not count as the owner. Turns without a sender, such as a schedule run or a job wake-up, run as the person who created the schedule (or the operator who last changed it) or who started the job, so they can sign in only when that person is the owner.
+
 ## Requirements
 
 - [Chromium logged-in browsing](../browser-chromium/README.md#logged-in-browsing) with the sites the agent may sign in to.
@@ -82,5 +84,5 @@ You can also install the Bitwarden browser extension for your own use. Connect t
 ## Limits
 
 - `web.login` and `web.signup` each time out after 40 seconds.
-- Both work only on configured HTTPS sites in the task's current persistent tab.
+- Both work only in the owner's turn, on configured HTTPS sites in the task's current persistent tab.
 - The tools are missing when the Chromium plugin's logged-in browser is unavailable; the gateway logs a warning.
