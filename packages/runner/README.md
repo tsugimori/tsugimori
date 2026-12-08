@@ -168,7 +168,10 @@ not check again.
   opened (or, when it pushed but could not open one, `compareUrl`: the page where the owner can open it) and the full
   error of anything that failed with the `delivery` tool. The runner then fetches and checks that the remote
   branch contains the reported commit; the result carries the report, the check and the commits counted from the
-  reported base. When the branch is gone or no longer has the commit, such as after a pull request merge that deleted
+  reported base (else `origin/<base>`). When the reported base is older than where the branch leaves `origin/<base>`,
+  as when the lead rebased onto a newer base but reported the one it started from, they are counted from that fork
+  point instead, so the newer base's commits are left out; a branch that `origin/<base>` already contains, as after a
+  `direct` push, keeps the reported base. `job.diff` shows `origin/<base>...<branch>` from the mirror. When the branch is gone or no longer has the commit, such as after a pull request merge that deleted
   the branch, a commit of the job (one the base did not have when the job started) that the remote base branch has
   counts as delivered and the result marks it `merged`. Only this case adds git queries (two ancestry checks); it
   reuses the fetch the check already made.
