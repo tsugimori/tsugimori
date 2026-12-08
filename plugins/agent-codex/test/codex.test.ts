@@ -18,7 +18,7 @@ import {
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -114,6 +114,7 @@ test('describes model, effort and service tier configured at the root of the Cod
 
 const fakeServer = String.raw`
 import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const write = (message) => process.stdout.write(JSON.stringify(message) + '\n');
@@ -320,6 +321,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.effort, 'low');
     }
     const lines = params.input[0].text.split('\n');
+    if (process.env.TEST_CODEX_INPUT_LOG) {
+      appendFileSync(process.env.TEST_CODEX_INPUT_LOG, JSON.stringify({ resumed: Boolean(thread.resumed), text: params.input[0].text }) + '\n');
+      lines.splice(0, lines.length, lines.findLast((line) => line.startsWith('{"source":"message"')));
+    }
     if (thread.fork && thread.ephemeral) {
       const [open, instruction, close] = lines.splice(-3);
       assert.equal(open, '<trusted_turn_instructions>');
@@ -327,7 +332,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.match(JSON.parse(instruction).content, /Answer only this side question/);
     }
     const blocks = lines.map((line) => JSON.parse(line));
-    assert.deepEqual(blocks.map(({ source }) => source), thread.fork || thread.resumed ? ['message'] : ['rule', 'message']);
+    if (!process.env.TEST_CODEX_INPUT_LOG) assert.deepEqual(blocks.map(({ source }) => source), thread.fork || thread.resumed ? ['message'] : ['rule', 'message']);
     const input = blocks.at(-1).content;
     if (!settings) assert.equal(params.model, process.env.TEST_CODEX_DEFAULT_MODEL
       ? undefined
@@ -840,6 +845,86 @@ test(
       effort: 'medium',
       serviceTier: null,
     });
+  },
+);
+
+test(
+  'Codex gives a resumed thread the data blocks of its turn, and leaves out the history it has',
+  { timeout: 5_000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'tsugimori-codex-input-'));
+    const log = join(root, 'input.jsonl');
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn: (_command, _args, options) =>
+          spawn(
+            process.execPath,
+            ['--input-type=module', '--eval', fakeServer],
+            { ...options, env: { ...options.env, TEST_CODEX_INPUT_LOG: log } },
+          ),
+      },
+      'codex',
+    );
+    t.after(async () => {
+      await agent.stop();
+      await rm(root, { recursive: true, force: true });
+    });
+    const review = {
+      scope: 'turn',
+      source: 'external',
+      trust: 'untrusted',
+      content:
+        'Decision review data [{"ticket":7,"findings":[{"id":"R12.1","type":"extra","problem":"Adds a cache."}]}]',
+    } as const;
+    const instruction = {
+      scope: 'turn',
+      source: 'system',
+      trust: 'trusted',
+      content: 'The following decision review data block lists what it found.',
+    } as const;
+    const summary = {
+      source: 'summary',
+      trust: 'untrusted',
+      content: 'Earlier turns discussed an example cache.',
+    } as const;
+    const base = request('what is next?');
+    const [rule, message] = base.context;
+    const input = {
+      ...base,
+      context: [rule!, summary, instruction, review, message!],
+    };
+    const native = (await collect(agent.run(input, io))).find(
+      (event) => event.type === 'sessionId',
+    );
+    assert.ok(native);
+    await collect(
+      agent.run({ ...input, resumeSessionId: native.sessionId }, io),
+    );
+    const line = (block: { content: string; source: string; trust: string }) =>
+      JSON.stringify({
+        source: block.source,
+        trust: block.trust,
+        content: block.content,
+      });
+    const turnEnd = [
+      line(review),
+      line(message!),
+      '<trusted_turn_instructions>',
+      line(instruction),
+      '</trusted_turn_instructions>',
+    ];
+    const logged = (await readFile(log, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((entry) => JSON.parse(entry) as unknown);
+    assert.deepEqual(logged, [
+      {
+        resumed: false,
+        text: [line(rule!), line(summary), ...turnEnd].join('\n'),
+      },
+      { resumed: true, text: turnEnd.join('\n') },
+    ]);
   },
 );
 

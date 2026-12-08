@@ -641,7 +641,7 @@ export type MessageTarget = Pick<
 export interface ContextBlock {
   content: string;
   message?: ContextMessage;
-  /** Trusted instructions default to stable. Inline instructions stay next to their context. */
+  /** Trusted instructions default to stable. Inline instructions stay next to their context. Turn blocks reach every turn's input, resumed or not. */
   scope?: 'inline' | 'stable' | 'turn';
   source: 'system' | 'rule' | 'summary' | 'message' | 'tool' | 'external';
   trust: 'trusted' | 'owner' | 'member' | 'untrusted';
@@ -671,6 +671,12 @@ export function renderStableInstructions(blocks: readonly ContextBlock[]) {
   return blocks.filter(isStableInstruction).map(renderContextLine).join('\n');
 }
 
+/**
+ * Renders the input of one turn. Blocks scoped to the turn or inline always
+ * pass, whatever their trust, because the gateway builds them for this turn
+ * only; `include` decides the rest, such as history a resumed session has.
+ * Trusted turn instructions go last, in a delimited section.
+ */
 export function renderTurnContext(
   blocks: readonly ContextBlock[],
   include: (block: ContextBlock) => boolean,
@@ -679,7 +685,8 @@ export function renderTurnContext(
   const instructions: string[] = [];
   for (const block of blocks) {
     const turn = block.scope === 'turn' && isTrustedInstruction(block);
-    if (!turn && block.scope !== 'inline' && !include(block)) continue;
+    if (block.scope !== 'turn' && block.scope !== 'inline' && !include(block))
+      continue;
     // Keep literal delimiters in context data inside their JSON strings.
     const line = renderContextLine(block).replaceAll(
       /<(?=\/?trusted_turn_instructions>)/g,

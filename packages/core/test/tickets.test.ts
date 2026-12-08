@@ -5,6 +5,7 @@ import type {
   TaskJobs,
 } from '@tsugimori/plugin-sdk';
 
+import { isStableInstruction, renderTurnContext } from '@tsugimori/plugin-sdk';
 import { workAdapterId } from '@tsugimori/storage';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -4911,6 +4912,61 @@ test('review findings reach the owner’s next ordinary turn in the ticket’s c
   await f.send('m8', 'ok');
   await f.settled();
   assert.equal(data(f.turns.at(-1)!, 'Decision review'), undefined);
+});
+
+test('review findings reach the input of a resumed session once, as data, and nothing about them without findings', async (t) => {
+  const f = await groupFixture(t);
+  f.state.sessions = true;
+  // What the Claude adapter sends to a fresh session; Codex sends the stable
+  // instructions too, which hold no review findings.
+  const freshInput = (request: AgentRequest) => {
+    assert.equal(request.resumeSessionId, undefined);
+    return renderTurnContext(
+      request.context,
+      (block) => !isStableInstruction(block),
+    );
+  };
+  // What the Claude and Codex adapters send to a resumed session.
+  const resumedInput = (request: AgentRequest) => {
+    assert.ok(request.resumeSessionId);
+    return renderTurnContext(
+      request.context,
+      ({ source }) => source === 'message',
+    );
+  };
+  const noFindings = (input: string) => {
+    assert.doesNotMatch(input, /Decision review data/u);
+    assert.doesNotMatch(input, /A separate reviewer checked recent actions/u);
+  };
+  // A first turn in the owner's DM opens the session the next turns resume.
+  // Nothing waits, so a fresh session gets neither the instruction nor data.
+  await f.send('m2', 'hello');
+  await f.settled();
+  noFindings(freshInput(f.turns.at(-1)!));
+  f.state.review = finding('Adds a cache.');
+  await f.call('m3', 'ticket.decide', { ticket: 1, text: 'Cache results' });
+  await until(t, () => reviewEvents(f, 1).length === 1);
+  await f.settled();
+  f.state.review = '{"findings":[]}';
+  await f.send('m4', 'what is next?');
+  await f.settled();
+  const input = resumedInput(f.turns.at(-1)!);
+  const [findings] = input
+    .split('\n')
+    .filter((line) => line.includes('Decision review data'));
+  assert.ok(findings);
+  assert.equal(JSON.parse(findings).trust, 'untrusted');
+  assert.match(findings, /Adds a cache\./u);
+  // The data stays outside the trusted turn instructions.
+  assert.ok(
+    input.indexOf(findings) < input.indexOf('<trusted_turn_instructions>'),
+  );
+  assert.match(input, /A separate reviewer checked recent actions/u);
+  // The next resumed turn does not get the same findings again, and with
+  // nothing left to handle it gets neither the instruction nor data.
+  await f.send('m5', 'and then?');
+  await f.settled();
+  noFindings(resumedInput(f.turns.at(-1)!));
 });
 
 test('review findings reach a job wake-up turn in the ticket’s origin chat', async (t) => {

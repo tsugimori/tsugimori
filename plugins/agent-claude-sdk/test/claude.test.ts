@@ -717,6 +717,70 @@ test('Claude applies model, effort and fast mode to a resumed query', async () =
   ]);
 });
 
+test('Claude gives a resumed session the data blocks of its turn, and leaves out the history it has', async () => {
+  const prompts: { prompt: string; resume?: string }[] = [];
+  const agent = turnAgent(
+    {
+      async *query({ options, prompt }) {
+        prompts.push({ resume: options?.resume, prompt: String(prompt) });
+        yield frame({ type: 'system', subtype: 'init' });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  const review = {
+    scope: 'turn',
+    source: 'external',
+    trust: 'untrusted',
+    content:
+      'Decision review data [{"ticket":7,"findings":[{"id":"R12.1","type":"extra","problem":"Adds a cache."}]}]',
+  } as const;
+  const instruction = {
+    scope: 'turn',
+    source: 'system',
+    trust: 'trusted',
+    content: 'The following decision review data block lists what it found.',
+  } as const;
+  const base = request(tmpdir());
+  const input = {
+    ...base,
+    context: [
+      ...base.context.slice(0, -1),
+      instruction,
+      review,
+      base.context.at(-1)!,
+    ],
+  };
+  await collect(agent.run(input, io));
+  await collect(agent.run({ ...input, resumeSessionId: 'claude-native' }, io));
+  const line = (block: { content: string; source: string; trust: string }) =>
+    JSON.stringify({
+      source: block.source,
+      trust: block.trust,
+      content: block.content,
+    });
+  const turnEnd = [
+    line(review),
+    line({ source: 'message', trust: 'owner', content: 'reply pong' }),
+    '<trusted_turn_instructions>',
+    line(instruction),
+    '</trusted_turn_instructions>',
+  ];
+  assert.deepEqual(prompts, [
+    {
+      resume: undefined,
+      prompt: [
+        line({ source: 'rule', trust: 'member', content: 'member rule' }),
+        line({ source: 'summary', trust: 'member', content: 'stored context' }),
+        ...turnEnd,
+      ].join('\n'),
+    },
+    { resume: 'claude-native', prompt: turnEnd.join('\n') },
+  ]);
+});
+
 test('Claude reports a checkpoint after each turn and resumes a copy at one', async () => {
   const entry = (text: string, uuid: string, parent: string | null = null) =>
     frame({
