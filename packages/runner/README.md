@@ -111,6 +111,17 @@ reruns the project's checks, delivers the work in the job's [delivery mode](../.
 (`pr`, `branch` or `direct`), reports progress, asks only when a decision is missing, and ends with a report. A follow-up
 job (`continue`) resumes the same session on the same branch.
 
+Before a change job's lead changes any file, it checks new or changed requirements against the code and their
+opening section (see [Requirements format](../../docs/tickets.md#requirements-format)) in the same job: what cannot be
+done, what is extra, which premise does not hold, which requirement does not trace back to the opening section, what
+the work needs beyond the list of what it adds, whether something in the code already does what "can what exists do
+it?" says it cannot, and which behavior that must not change is not listed. It asks once with everything it found,
+except that it adds missing behavior that must not change itself without stopping; with nothing found it goes ahead
+and says so in the report. It writes one test per behavior that must not change, and its report starts with the
+opening section: whether each point of "after this ships" is done, how it was checked and what is not verified, and
+what was actually added compared with the list. Work that only continues the same requirements, and query jobs, do
+not check again.
+
 - A change job gets `work/trees/<jobId>` on its branch, created from a bare mirror under `work/repos/<host>/<path>.git`.
   A query job (read-only request) has no branch: a detached worktree at the base, or an empty directory when it names
   no repository. It commits and pushes nothing.

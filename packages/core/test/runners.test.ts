@@ -21,7 +21,7 @@ import type { RunnerLimits } from '../src/runners.ts';
 
 // The runner's own outbox numbers the events, as on a real runner.
 import { Outbox } from '../../runner/src/outbox.ts';
-import { Jobs, shortJobId } from '../src/jobs.ts';
+import { jobQuestion, Jobs, shortJobId } from '../src/jobs.ts';
 import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
 import { runnerTools } from '../src/runner-tools.ts';
@@ -1656,6 +1656,105 @@ test('the delivery mode falls back from the request to the project to pr', () =>
     projectForRemote(local, 'https://example.com/srv/git/app'),
     undefined,
   );
+});
+
+test('job.reply carries requirements written since the lead got its version, once', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  const runner = await f.connect(await f.register());
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const ticket = f.store.createTicket({
+    kind: 'dev',
+    title: 'Export',
+    status: 'todo',
+    parentId: null,
+    project: null,
+    originAdapterId: null,
+    originChatId: null,
+    originMessageId: null,
+    visibility: 'owner',
+    mixed: false,
+    homeAdapterId: null,
+    homeChatId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    closedAt: null,
+  });
+  const requirements = (body: string) =>
+    f.store.addTicketArtifact({
+      ticketId: ticket.id,
+      kind: 'requirements',
+      title: 'Export',
+      body,
+      blobSha256: null,
+      approvedAt: null,
+      approvedBy: null,
+      createdAt: 0,
+    })!;
+  requirements('First version.');
+  const job = f.startJob({
+    ticketId: ticket.id,
+    request: {
+      agent: 'claude',
+      base: 'main',
+      branch: 'tsugimori/x',
+      continue: null,
+      delivery: 'pr',
+      isolated: false,
+      model: null,
+      prompt: `Do it\n\n# Ticket #${ticket.id}: Export\n\n## Requirements v1: Export\n\nFirst version.`,
+      query: false,
+      repo: 'git@example.com:o/r.git',
+    },
+  });
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  let seq = 1;
+  const ask = async (questionId: string) => {
+    runner.send({
+      type: 'job.question',
+      jobId: job.id,
+      seq: ++seq,
+      questionId,
+      text: 'The cache exists already; drop item 2?',
+    });
+    await f.until(
+      () => jobQuestion(f.store, job.id)?.questionId === questionId,
+    );
+  };
+  const reply = async (text: string) => {
+    const after = runner.received.length;
+    const replying = call('job.reply', { replies: [{ jobId: job.id, text }] });
+    const sent = await runner.next('job.reply', after);
+    runner.send({ type: 'done', requestId: sent.requestId });
+    await replying;
+    return String(sent.text);
+  };
+  // Nothing newer: the answer goes as written.
+  await ask('q1');
+  assert.equal(await reply('Keep going.'), 'Keep going.');
+  // A version written for the lead's findings goes with the answer, once.
+  requirements('Second version without item 2.');
+  await ask('q2');
+  const answer = await reply('Item 2 is dropped; see v2.');
+  assert.match(
+    answer,
+    /^Item 2 is dropped; see v2\.\n\n# Ticket #\d+: Export\n[\s\S]*## Requirements v2: Export\n\nSecond version without item 2\./u,
+  );
+  await ask('q3');
+  assert.equal(await reply('Yes.'), 'Yes.');
 });
 
 test('job.reply answers only open questions; job.escalate and job.diff reach the runner', async (t) => {

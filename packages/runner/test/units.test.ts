@@ -451,6 +451,21 @@ test('the lead rules describe each delivery mode', () => {
     repo: null,
   });
   assert.doesNotMatch(query, /delivery/i);
+  // A change job's lead checks the requirements against the code first; a
+  // query's lead does not.
+  for (const delivery of ['branch', 'direct', 'pr'] as const)
+    for (const rule of [
+      'Before you change any file, check new or changed requirements yourself, in this job, against the code and their opening section',
+      'what cannot be done; what is extra because it already exists or is not needed; which premise does not hold; which requirement does not trace back to the opening section; what the work needs beyond the list of what it adds',
+      'when the requirements answer whether what exists can do it, whether something in the code already does; and which behavior of the flows you will change must not change but is not listed.',
+      'stop before you change any file and ask once with all of them, each with your recommendation; for something beyond the list of what it adds, the answer is to drop it into what it does not do or to add it to the list.',
+      'When only unlisted behavior that must not change is missing, do not stop: add it yourself. When you find nothing, go ahead and say in the report that you checked and found nothing.',
+      'Work that only continues the same requirements, such as coming back to merge, does not check again.',
+      'Write one test for each behavior that must not change, listed or added by you.',
+      "Start it by going through the requirements' opening section: for each point of what the same situation shows after this ships, whether it is done, how you checked it and what is not verified yet; then what you actually added, compared with the list of what it adds",
+    ])
+      assert.ok(rules(delivery).includes(rule), `${delivery}: ${rule}`);
+  assert.doesNotMatch(query, /opening section/u);
   assert.equal(forgeOf('git@github.com:o/a.git'), 'github');
   assert.equal(forgeOf('https://token@gitlab.com/o/a'), 'gitlab');
   assert.equal(forgeOf('file:///srv/a.git'), undefined);

@@ -74,12 +74,18 @@ key, which must replace the old deploy key.
    worktree; the error names that job's short ID and label and says to wait for it, answer it or cancel it.
 2. The gateway dispatches the job when the runner has a free slot. Jobs wait as `queued` with a reason:
    `runner_offline`, `runner_busy`, `resources`, `agent_login` or `updating`.
-3. The lead works in its own worktree and reports progress, which the gateway shows as one progress message in the
+3. Before it changes any file, a change job's lead checks new or changed requirements against the code and their
+   [opening section](tickets.md#requirements-format) and asks once with what it found (see the
+   [runner README](../packages/runner/README.md#jobs)). When its findings make the agent rewrite the requirements, the
+   agent writes the new version with `ticket.artifact` `continueJob` naming the waiting job, which keeps it instead of
+   cancelling it, and answers with `job.reply`; an answer to a job whose ticket has a newer requirements version than
+   the one its lead got carries the ticket's current requirements and decision log, once.
+4. The lead works in its own worktree and reports progress, which the gateway shows as one progress message in the
    chat that is edited in place; for a job started in a ticket work chat, it appears where the job's wake-up turn
    replies. Its header names the job: `job <id> · #13 <label> · <runner> · <state> · <elapsed>`, with the label
    clipped to 60 characters and the ticket number left out when the job has no ticket or the label already starts
    with it.
-4. When the lead needs a decision it asks. The job waits (`waiting_input`) and the gateway agent is woken in the
+5. When the lead needs a decision it asks. The job waits (`waiting_input`) and the gateway agent is woken in the
    chat. As the owner's decider it decides the question and answers with `job.reply`. It forwards the question with
    `job.escalate` only in a category that holds up the work (`irreversible`, `cost`, `security`, `deviation`) or for
    `missing_info` with what it checked; `no_direction` is refused, so the lead goes on with the agent's proposal
@@ -89,7 +95,7 @@ key, which must replace the old deploy key.
    straight to the job. In a ticket chat the question goes to the ticket's [home chat](tickets.md#home-chat), else
    its origin chat, like the job's progress and wake-ups, and also becomes one of the ticket's open questions and is
    marked answered with the reply.
-5. The lead delivers the work itself, reports it with its `delivery` tool and ends. The runner checks the reported
+6. The lead delivers the work itself, reports it with its `delivery` tool and ends. The runner checks the reported
    commit against the remote, and the gateway agent is woken with the result: the mode, the pushed branch and commit,
    the pull or merge request URL, and the full error of a push or request that failed. The wake tells it to keep its
    report to the owner short: lead with the outcome (or a query's answer) and what the owner has to do or decide,

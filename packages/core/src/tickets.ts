@@ -2511,6 +2511,12 @@ export class Tickets {
     input: {
       approvedBy?: string;
       body: string;
+      /**
+       * A runner job of the ticket that waits for an answer and that this
+       * requirements version answers: it goes on with the new version
+       * instead of being cancelled.
+       */
+      continueJob?: string;
       /** Review findings of this ticket that this requirements version handles. */
       handles?: readonly string[];
       kind: TicketArtifactKind;
@@ -2529,6 +2535,7 @@ export class Tickets {
       .find(({ kind }) => kind === input.kind);
     const handles = this.#handles(ticket, input.handles);
     const selfDecided = input.selfDecided ?? [];
+    const kept = this.#continuedJob(ticket, input.kind, input.continueJob);
     // The review reads the requirements as they were before this version.
     const review =
       input.kind === 'requirements'
@@ -2575,7 +2582,9 @@ export class Tickets {
     );
     let voided: string[] = [];
     if (input.kind === 'requirements' && previous) {
-      const running = store.listTicketJobs(ticket.id, true);
+      const running = store
+        .listTicketJobs(ticket.id, true)
+        .filter(({ id }) => id !== kept?.id);
       voided = running.map(({ id }) => id);
       await Promise.all(voided.map((id) => this.#deps.cancelJob(id)));
       if (voided.length)
@@ -2589,6 +2598,30 @@ export class Tickets {
     // Its own decisions that users will see wait for the review.
     const reviewed = selfDecided.length ? await reviewing : undefined;
     return { artifact, voided, reviewed };
+  }
+
+  /**
+   * The waiting runner job of `ticket` that a new requirements version
+   * answers, from `continueJob`, a full or short job ID; it is refused for
+   * anything else.
+   */
+  #continuedJob(
+    ticket: TicketRecord,
+    kind: TicketArtifactKind,
+    continueJob: string | undefined,
+  ) {
+    if (continueJob === undefined) return;
+    const job =
+      kind === 'requirements'
+        ? this.#deps.store
+            .listTicketJobs(ticket.id, true)
+            .find(({ id }) => id === continueJob || id.startsWith(continueJob))
+        : undefined;
+    if (job?.provider !== 'runner' || job.status !== 'waiting_input')
+      throw new ToolFailure(
+        `continueJob must name a runner job of #${ticket.id} that waits for your answer, for a requirements version that answers its lead; ${continueJob} is not one.`,
+      );
+    return job;
   }
 
   /** Every merge and deploy recorded on a ticket, oldest first. */
@@ -3604,6 +3637,13 @@ export class Tickets {
               8000,
               'Requirements, when adds lists something: without new settings, commands or mechanisms, can what exists do it? If not, why not?',
             ),
+            continueJob: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 64,
+              description:
+                'Requirements: the waiting runner job whose lead’s findings this version answers. It goes on with this version instead of being cancelled; send it the answer with job.reply.',
+            },
             selfDecided: {
               type: 'array',
               maxItems: 50,
@@ -3619,6 +3659,7 @@ export class Tickets {
           adds?: string[];
           approved?: boolean;
           body: string;
+          continueJob?: string;
           handles?: string[];
           kind: TicketArtifactKind;
           notDoing?: string;
@@ -3640,6 +3681,7 @@ export class Tickets {
               approvedBy: item.approved ? ctx.principal.userId : undefined,
               selfDecided: item.selfDecided,
               handles: item.handles,
+              continueJob: item.continueJob,
             },
             ctx.taskId,
           );
@@ -3911,6 +3953,7 @@ export class Tickets {
   #artifactBody(item: {
     adds?: string[];
     body: string;
+    continueJob?: string;
     handles?: string[];
     kind: TicketArtifactKind;
     notDoing?: string;
@@ -3928,6 +3971,7 @@ export class Tickets {
       whyNotExisting: item.whyNotExisting,
       selfDecided: item.selfDecided,
       handles: item.handles,
+      continueJob: item.continueJob,
     };
     if (item.kind !== 'requirements') {
       const given = Object.entries(fields)
@@ -4229,6 +4273,7 @@ const requirementsFormat = [
   'List in selfDecided every decision in a version that you made yourself and that changes what users see. Every version is reviewed against the owner’s messages, the opening section and the project’s principles; when selfDecided lists something, the review also raises the strongest objection from the users’ side, its findings come back in the ticket.artifact result, and change jobs of the ticket wait until each finding is handled. Findings of other versions reach you in a later turn and are handled the same way without holding up jobs.',
   'When the owner’s words do not give you the pain point, ask the owner (missing_info) and write no requirements and start no jobs until the answer arrives; this is the only case where the opening section stops work. Every later requirement, including what you decided yourself, must trace back to the opening section: drop one that does not, or ask the owner and add the answer to the section. The opening section is the owner’s goal you decide by and the standard the reviewer and the lead check against.',
   `The body also has these fixed headings, in the workspace language: ${headingNames('existing')}, which ticket.artifact writes from whyNotExisting when adds lists something; ${headingNames('untouched')} when the requirements change an existing flow, listing the user-visible behavior that must stay as it is; and ${headingNames('premises')}, one entry per premise you did not check against the code, each saying which requirements change if it does not hold.`,
+  'The lead of a change job checks new requirements against the code and their opening section before it changes anything, and asks once with what it found. Answer with job.reply. When its findings make you rewrite the requirements, write the new version with continueJob set to that job, so the same lead goes on with it instead of being cancelled, then answer with job.reply, which carries the new version. When the lead needs something beyond what the requirements add, answer one of two ways: drop it and move it to what the requirements do not do, or add it to adds, log it with ticket.decide and list it in your report to the owner.',
   'Confirm without stopping: your first reply after opening a ticket starts with the ticket number and the four lines of the opening section, and the work goes on without waiting for the owner. When a later version changes the opening section, that turn’s reply starts with the new section too. When the owner says it is wrong, rewrite it and the requirements it affects as a new version.',
 ].join('\n');
 

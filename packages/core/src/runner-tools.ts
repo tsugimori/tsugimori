@@ -146,6 +146,32 @@ export function ticketJobContext(store: Store, ticket: TicketRecord) {
 }
 
 /**
+ * The ticket context of a job whose ticket has a requirements version newer
+ * than the one its lead got, in its prompt or in an earlier answer.
+ */
+function newerRequirements(store: Store, job: JobRecord) {
+  const ticket =
+    job.ticketId === null ? undefined : store.getTicket(job.ticketId);
+  if (!ticket) return;
+  const current = store
+    .ticketArtifacts(ticket.id, true)
+    .find(({ kind }) => kind === 'requirements');
+  if (!current) return;
+  const given = Math.max(
+    0,
+    ...[
+      ...(job.request?.prompt ?? '').matchAll(/^## Requirements v(\d+):/gmu),
+    ].map(([, version]) => Number(version)),
+    ...store
+      .jobEvents(job.id, { kinds: ['reply'] })
+      .map(({ data }) => Number(data?.requirements ?? 0)),
+  );
+  return current.version > given
+    ? { version: current.version, context: ticketJobContext(store, ticket) }
+    : undefined;
+}
+
+/**
  * The agent tools that hand requirements to lead agents on runners and
  * follow them: `job.start`, `job.reply`, `job.escalate` and `job.diff`. They
  * are in every turn's tool list and refuse senders other than the owner.
@@ -463,11 +489,14 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
                 throw new ToolFailure(
                   m().notWaiting(shortJobId(job.id), job.status),
                 );
+              // Requirements rewritten since the lead got them go with the answer.
+              const update = newerRequirements(deps.store, job);
+              const answer = update ? `${text}\n\n${update.context}` : text;
               try {
                 await deps.hub.reply(job, {
                   by: 'lead',
                   questionId: question.questionId,
-                  text,
+                  text: answer,
                 });
               } catch (error) {
                 throw offline(error, job.runnerId ?? '—');
@@ -475,6 +504,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
               deps.jobs.event(job.id, 'reply', text, {
                 questionId: question.questionId,
                 by: 'lead',
+                ...(update && { requirements: update.version }),
               });
               deps.trace.record('job.reply', { jobId: job.id, by: 'lead' });
               return { jobId: job.id, replied: true };

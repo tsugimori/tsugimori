@@ -5225,6 +5225,68 @@ test('a job voided by new requirements ends without waking the chat', async (t) 
   );
 });
 
+test('requirements rewritten for a lead’s findings keep that lead’s job; other jobs are still voided', async (t) => {
+  const f = await ticketsFixture(t);
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
+  await f.settled();
+  await f.call('m2', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Scope',
+    body: '- one\n- two',
+  });
+  const job = (status: 'running' | 'waiting_input') => {
+    const record = newJobRecord({
+      ...chat,
+      label: status,
+      provider: 'runner',
+      runnerId: 'box',
+      startedAt: Date.now(),
+      status,
+      ticketId: 1,
+      userId: 'owner',
+    });
+    f.store.createJob(record, { chat: 10, total: 10 });
+    return record.id;
+  };
+  const lead = job('waiting_input');
+  const other = job('running');
+  // Only a waiting runner job of the ticket can go on.
+  const refused = await f.call('m3', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Scope',
+    body: '- one',
+    continueJob: other,
+  });
+  assert.match(
+    String(refused.error),
+    /continueJob must name a runner job of #1 that waits for your answer/u,
+  );
+  assert.equal(f.store.ticketArtifacts(1).length, 1);
+  const written = await f.call('m4', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Scope',
+    body: '- one',
+    continueJob: lead.slice(0, 8),
+  });
+  assert.deepEqual(written.voidedJobs, [other]);
+  await until(t, () => f.store.getJob(other)?.status === 'cancelled');
+  assert.equal(f.store.getJob(lead)?.status, 'waiting_input');
+  // The guidance gives the lead's findings these ways on.
+  assert.ok(
+    hasBlock(
+      f.turns.at(-1)!,
+      'When its findings make you rewrite the requirements, write the new version with continueJob set to that job, so the same lead goes on with it instead of being cancelled, then answer with job.reply, which carries the new version. When the lead needs something beyond what the requirements add, answer one of two ways: drop it and move it to what the requirements do not do, or add it to adds, log it with ticket.decide and list it in your report to the owner.',
+    ),
+  );
+});
+
 /** A dev ticket that is ready for change jobs, with a registered runner. */
 async function readyTicket(f: Awaited<ReturnType<typeof ticketsFixture>>) {
   f.store.saveRunner(savedRunner('box'));

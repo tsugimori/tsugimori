@@ -206,7 +206,7 @@ When the review fails, for example because no agent is available, the model erro
 
 ## Requirement changes
 
-A new `requirements` version cancels the ticket's running background jobs, because they were started against the old version. The ticket records a `jobs_voided` event with the cancelled job IDs, and the tool result tells the agent to re-plan. A voided job does not wake the chat, neither when it is cancelled nor when its result arrives later.
+A new `requirements` version cancels the ticket's running background jobs, because they were started against the old version. The ticket records a `jobs_voided` event with the cancelled job IDs, and the tool result tells the agent to re-plan. A voided job does not wake the chat, neither when it is cancelled nor when its result arrives later. The one exception is the job named in `continueJob`: a runner job of the ticket that waits for an answer and whose lead's findings the new version answers. It goes on with the new version instead of being cancelled, and the agent's next `job.reply` to it carries the new requirements. `continueJob` is refused for any other job.
 
 ## Runner jobs
 
