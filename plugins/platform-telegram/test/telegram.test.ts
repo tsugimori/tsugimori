@@ -832,7 +832,7 @@ test('edits and deletes a bot progress message using its native chat and message
   await adapter.start({ emit: () => Promise.resolve() });
   const target = { chatId: '-1001', threadId: '17', messageId: '50' };
   const signal = AbortSignal.timeout(1_000);
-  await adapter.editMessage(target, '**Working**', signal);
+  await adapter.editMessage(target, { text: '**Working**' }, signal);
   await adapter.deleteMessage(target, signal);
   assert.deepEqual(calls, [
     [
@@ -840,6 +840,34 @@ test('edits and deletes a bot progress message using its native chat and message
       { chat_id: '-1001', message_id: 50, text: '**Working**' },
     ],
     ['deleteMessage', { chat_id: '-1001', message_id: 50 }],
+  ]);
+});
+
+test('edits a Markdown message with entities instead of its syntax', async (t) => {
+  const calls: Record<string, unknown>[] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const method = String(input).split('/').at(-1);
+    if (method === 'getMe') return ok(me);
+    if (method === 'getUpdates') return longPoll(init);
+    assert.equal(method, 'editMessageText');
+    calls.push(JSON.parse(String(init?.body)));
+    return ok(true);
+  };
+  const adapter = new TelegramAdapter({ fetch: fakeFetch }, 'tg', '1:fake');
+  t.after(() => adapter.stop());
+  await adapter.start({ emit: () => Promise.resolve() });
+  await adapter.editMessage(
+    { chatId: '-1001', messageId: '50' },
+    { format: 'markdown', text: 'job `b9b707ac` · runner' },
+    AbortSignal.timeout(1_000),
+  );
+  assert.deepEqual(calls, [
+    {
+      chat_id: '-1001',
+      message_id: 50,
+      text: 'job b9b707ac · runner',
+      entities: [{ type: 'code', offset: 4, length: 8 }],
+    },
   ]);
 });
 
@@ -1834,7 +1862,7 @@ test('Telegram sends an album with a caption and retries rejected entities as pl
   const signal = AbortSignal.timeout(3_000);
   await adapter.editMessage(
     { chatId: '-1001', messageId: receipt.messageId },
-    'Updated caption',
+    { text: 'Updated caption' },
     signal,
   );
   await adapter.deleteMessage(

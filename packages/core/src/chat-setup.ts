@@ -353,7 +353,11 @@ export class ChatSetup {
       );
       if (statusMessage?.adapter === current)
         try {
-          await current.editMessage(statusMessage.target, body, signal);
+          await current.editMessage(
+            statusMessage.target,
+            { text: body },
+            signal,
+          );
           return;
         } catch (error) {
           signal.throwIfAborted();

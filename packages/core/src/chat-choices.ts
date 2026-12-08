@@ -9,7 +9,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Tracer } from '@tsugimori/trace';
 
-import { renderMarkdown } from '@tsugimori/plugin-sdk';
+import { renderCodeMarks, renderMarkdown } from '@tsugimori/plugin-sdk';
 import { randomBytes } from 'node:crypto';
 
 import type { Command } from './chat-commands.ts';
@@ -123,6 +123,7 @@ export class ChatChoices {
       replace,
     }: ChoiceOptions = {},
   ) {
+    message = renderCodeMarks(message);
     const now = this.#deps.now ?? Date.now;
     const deadline = expires ? now() + lifetime : Infinity;
     const current = () => now() < deadline && canChoose() && active();

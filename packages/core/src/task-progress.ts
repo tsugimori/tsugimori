@@ -180,7 +180,7 @@ export class TaskProgress {
           const count = slot.lines.length;
           slot.tried = text;
           if (text === slot.shown) return;
-          await this.#adapter.editMessage!(target, text, active);
+          await this.#deps.outbound.edit(this.#adapter, target, text, active);
           active.throwIfAborted();
           this.#shown(slot, text, count);
         },

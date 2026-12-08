@@ -342,8 +342,9 @@ export class RunnerRelay {
     // Shows "answered" on the question where the platform edits messages.
     const questionId = escalation.data.messageIds?.[0];
     if (questionId && adapter.editMessage)
-      await adapter
-        .editMessage(
+      await this.#deps.outbound
+        .edit(
+          adapter,
           {
             chatId: message.chatId,
             messageId: questionId,

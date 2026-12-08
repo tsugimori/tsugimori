@@ -1,3 +1,4 @@
+import { renderCodeMarks, setupCode } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -20,4 +21,12 @@ test('LINE does not turn other platforms’ mention links into mentions', () => 
     text: 'Hi [Ann](tg://user?id=42)',
   });
   assert.equal(JSON.stringify(parts).includes('"mention"'), false);
+});
+
+test('LINE shows a system message’s inline code as plain text', () => {
+  const message = renderCodeMarks({
+    chatId: 'U1',
+    text: `job ${setupCode('b9b707ac')} · runner`,
+  });
+  assert.deepEqual(messageParts(message), ['job b9b707ac · runner']);
 });

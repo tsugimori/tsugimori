@@ -395,11 +395,11 @@ export function createTeamsPersonalAdapter(
       const { session, signal } = operation(caller);
       await session.api.deleteOwn(message.chatId, message.messageId, signal);
     },
-    async editMessage(target, text, caller) {
+    async editMessage(target, { format, text }, caller) {
       const { session, signal } = operation(caller);
       await session.api.editOwn(
         target.messageId,
-        { ...target, text, parseTextMentions: false },
+        { ...target, format, text, parseTextMentions: false },
         signal,
         session.getUser,
       );

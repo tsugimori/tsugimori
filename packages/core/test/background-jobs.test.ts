@@ -811,7 +811,7 @@ for (const keep of ['delete', 'keep'] as const)
     const f = await jobsFixture(t, { tasks: { progress: { keep } } });
     const deleted: string[] = [];
     const edits: string[] = [];
-    f.platform.platform.editMessage = async (_target, text) => {
+    f.platform.platform.editMessage = async (_target, { text }) => {
       edits.push(text);
     };
     f.platform.platform.deleteMessage = async ({ messageId }) => {

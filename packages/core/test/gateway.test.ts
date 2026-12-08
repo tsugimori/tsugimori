@@ -7410,7 +7410,7 @@ test(
       calls.push({ kind: 'send', text: message.text, at: performance.now() });
       return send(message, options);
     };
-    platform.editMessage = async (target, text) => {
+    platform.editMessage = async (target, { text }) => {
       assert.deepEqual(target, {
         chatId: 'room',
         messageId: 'bot-1',
@@ -7488,7 +7488,7 @@ test(
       calls.push(['send', message.text]);
       return send(message, options);
     };
-    platform.editMessage = async (_target, text) => {
+    platform.editMessage = async (_target, { text }) => {
       calls.push(['edit', text]);
       edited.resolve();
     };
@@ -7545,7 +7545,7 @@ test(
       calls.push(['send', message.text]);
       return send(message, options);
     };
-    platform.editMessage = async (_target, text) => {
+    platform.editMessage = async (_target, { text }) => {
       calls.push(['edit', text]);
     };
     platform.deleteMessage = async ({ messageId }) => {

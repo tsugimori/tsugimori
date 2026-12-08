@@ -2,6 +2,7 @@ import type {
   ApprovalFeedback,
   AttachmentContent,
   ChatRef,
+  EditedText,
   ImageGroupUpload,
   ImageUpload,
   InboundAttachment,
@@ -527,13 +528,17 @@ export class WorkAdapter implements PlatformAdapter {
     target?.adapter.typing?.(target.address, signal);
   }
 
-  async editMessage(target: MessageTarget, text: string, signal: AbortSignal) {
+  async editMessage(
+    target: MessageTarget,
+    message: EditedText,
+    signal: AbortSignal,
+  ) {
     const origin = this.#origin(target);
     if (!origin?.adapter.editMessage)
       throw new Error('The origin message cannot be edited');
     await origin.adapter.editMessage(
       { ...origin.address, messageId: origin.origin.messageId },
-      text,
+      message,
       signal,
     );
   }

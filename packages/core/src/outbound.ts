@@ -18,6 +18,7 @@ import type { Tracer } from '@tsugimori/trace';
 
 import {
   PushWithheld,
+  renderCodeMarks,
   retryableSend,
   SendFailure,
   ToolFailure,
@@ -145,13 +146,27 @@ export class Outbound {
     return this.#rate.run(adapter, chatId, signal, run, options);
   }
 
+  /**
+   * Replaces the text of a sent message. Like a send, setupCode() marks in
+   * the text become inline code where the platform formats text.
+   */
+  edit(
+    adapter: PlatformAdapter,
+    target: MessageTarget,
+    text: string,
+    signal: AbortSignal,
+  ) {
+    if (!adapter.editMessage) throw new Error('The platform cannot edit');
+    return adapter.editMessage(target, renderCodeMarks({ text }), signal);
+  }
+
   async sendProgress(
     adapter: PlatformAdapter,
     message: OutboundMessage,
     signal: AbortSignal,
     taskId: string,
   ): Promise<MessageTarget[]> {
-    const address = this.#address(adapter, message);
+    const address = this.#address(adapter, renderCodeMarks(message));
     const { chatId, threadId } = address;
     const attrs = { adapterId: adapter.id, chatId, taskId };
     let parts: readonly Pick<SendPart, 'chatId' | 'messageId'>[];
@@ -784,7 +799,7 @@ export class Outbound {
       options.incognitoThreadId === undefined
         ? undefined
         : (options.threadReplyTo ?? message.replyTo);
-    message = this.#address(adapter, message);
+    message = this.#address(adapter, renderCodeMarks(message));
     const chat: ChatRef = {
       adapterId: adapter.id,
       chatId: conversationId(message),

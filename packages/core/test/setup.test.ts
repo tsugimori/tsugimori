@@ -2,6 +2,7 @@ import type {
   AdapterContext,
   AgentFactory,
   AgentRequest,
+  EditedText,
   InboundMessage,
   MessageTarget,
   OutboundMessage,
@@ -104,7 +105,10 @@ function fixturePlatform({
             removed.push(messageId);
           },
           ...(editable && {
-            async editMessage({ messageId }: MessageTarget, text: string) {
+            async editMessage(
+              { messageId }: MessageTarget,
+              { text }: EditedText,
+            ) {
               edited.push({ messageId, text });
             },
           }),

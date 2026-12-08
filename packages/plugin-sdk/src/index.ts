@@ -90,6 +90,7 @@ export {
   plainSetupText,
   platformHome,
   platformInstanceId,
+  renderCodeMarks,
   setupCode,
   SetupError,
   yesNoChoices,
@@ -536,10 +537,10 @@ export interface PlatformAdapter {
     signal: AbortSignal,
     maxBytes?: number,
   ): Promise<AttachmentContent>;
-  /** Replace an existing bot message with plain text. The method's presence declares support for editing own messages. */
+  /** Replace an existing bot message's text, rendering Markdown when `format` says so. The method's presence declares support for editing own messages. */
   editMessage?(
     target: MessageTarget,
-    text: string,
+    message: EditedText,
     signal: AbortSignal,
   ): Promise<void>;
   getStickerSet?(name: string, signal: AbortSignal): Promise<PlatformSticker[]>;
@@ -622,6 +623,9 @@ export interface PlatformAdapter {
   /** Replace the text and buttons on an existing bot message. Throw if it cannot be edited. */
   updateChoices?(update: ChoiceUpdate, signal?: AbortSignal): Promise<void>;
 }
+
+/** The new text of an edited message. */
+export type EditedText = Pick<OutboundMessage, 'format' | 'text'>;
 
 /** Native address of an existing message. */
 export type MessageTarget = Pick<

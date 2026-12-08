@@ -123,7 +123,7 @@ test(
       if (message.text === 'Finishing') rolled.resolve();
       return send(message, options);
     };
-    platform.editMessage = async (_target, text) => {
+    platform.editMessage = async (_target, { text }) => {
       calls.push(['edit', text]);
     };
     platform.deleteMessage = async ({ messageId }) => {

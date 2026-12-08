@@ -2,6 +2,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 
 import type {
   AgentInstanceConfig,
+  OutboundMessage,
   PlatformAdapter,
   PlatformInstanceConfig,
   PluginFactoryContext,
@@ -215,6 +216,22 @@ export function chatSetupText(text: string): {
     end = match.index + match[0].length;
   }
   return { format: 'markdown', text: output + escape(text.slice(end)) };
+}
+
+/**
+ * A chat message whose text may carry setupCode() marks, ready for any
+ * platform: plain text with marks becomes Markdown with inline code, so
+ * adapters render it or fall back to plain text. Markdown text and text with
+ * explicit entities keep their shape; only stray marks are removed.
+ */
+export function renderCodeMarks<
+  T extends Pick<OutboundMessage, 'entities' | 'format' | 'text'>,
+>(message: T): T {
+  if (!/[\uE000\uE001]/u.test(message.text)) return message;
+  if (message.format === undefined && !message.entities?.length)
+    return { ...message, ...chatSetupText(message.text) };
+  if (message.entities?.length) return message;
+  return { ...message, text: plainSetupText(message.text) };
 }
 
 export function agentHome(workspace: string, id: string, override?: string) {

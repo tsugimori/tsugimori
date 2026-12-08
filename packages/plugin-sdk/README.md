@@ -261,7 +261,7 @@ The gateway's built-in ticket adapter uses the ID `~work`, which no configured a
 
 ### Sending and progress
 
-Free-push adapters that implement both `editMessage` and `deleteMessage` support temporary task progress. Send short plain text as a single native message and return its ID so the gateway can update and delete it. A rate-limit error can expose `retryAfterMs`. Wrap the error in `SendFailure` if a send may have committed or returned partial receipts.
+Free-push adapters that implement both `editMessage` and `deleteMessage` support temporary task progress. Send short text as a single native message and return its ID so the gateway can update and delete it. `editMessage` receives the new `text` and its `format`; render `markdown` the same way `send` does, or as plain text where the platform has no formatting. A rate-limit error can expose `retryAfterMs`. Wrap the error in `SendFailure` if a send may have committed or returned partial receipts.
 
 `setStatusReaction(message, reaction, signal)` replaces the bot's own reaction on a source message with one emoji per `StatusReaction`: `queued` while the task waits in the chat's queue, `pending`, `approved` or `denied` for an approval, and `none` to clear it. Implement it only when the platform can set and remove that reaction; otherwise the gateway shows a queued task through its progress message.
 
@@ -336,7 +336,7 @@ An agent's `usage` event reports `inputTokens` as total processed input, includi
 
 ## Guided setup
 
-`setupSteps` is an ordered list of `SetupStep`s with `id`, `title`, `asks` (questions in plan order; an empty list marks an automatic step), `saves`, and `run(ctx)`. `SetupContext` adds `prompt`, `show`, `runCheck`, `testTurn`, `writeConfig`, `writeCredential`, `stageLogin`, and `recordCredential` to the check context. Use `setupCode(value)` to mark a value the user may copy. Throw `SetupError` for a message the user should see. Pass the underlying error as `{ cause }` to have the gateway log it as `setup.failed` and record it on the `setup.step` trace in full; a `SetupError` without a cause is treated as an expected answer problem and is not logged.
+`setupSteps` is an ordered list of `SetupStep`s with `id`, `title`, `asks` (questions in plan order; an empty list marks an automatic step), `saves`, and `run(ctx)`. `SetupContext` adds `prompt`, `show`, `runCheck`, `testTurn`, `writeConfig`, `writeCredential`, `stageLogin`, and `recordCredential` to the check context. Use `setupCode(value)` to mark a value the user may copy; the gateway's sends and edits turn the marks in plain text into Markdown inline code with `renderCodeMarks`. Throw `SetupError` for a message the user should see. Pass the underlying error as `{ cause }` to have the gateway log it as `setup.failed` and record it on the `setup.step` trace in full; a `SetupError` without a cause is treated as an expected answer problem and is not logged.
 
 Setup checkpoints contain configuration and step progress. Pass credentials through `ctx.writeCredential(name, value)` and keep them out of configuration, progress text, message storage, and trace data.
 
@@ -445,7 +445,7 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SetupStep`, `SetupContext`, `SetupCompletion`, `SetupPrompt`, `PromptChoice`, `SetupPatch`, `StagedLogin`, `StagedInstall`, `SetupDependencies` | Guided setup.                                                                                                                                            |
 | `CheckContext`, `CheckItem`, `CommandRunner`, `CommandOptions`                                                                                   | Checks and command execution.                                                                                                                            |
-| `SetupError`, `setupCode`, `plainSetupText`, `chatSetupText`, `yesNoChoices`                                                                     | Setup text and errors.                                                                                                                                   |
+| `SetupError`, `setupCode`, `plainSetupText`, `chatSetupText`, `renderCodeMarks`, `yesNoChoices`                                                  | Setup text and errors.                                                                                                                                   |
 | `credentialStore`, `credentialDirectory`, `namedCredentialStore`, `stageNativeLogin`, `credentialKey`                                            | Credential storage.                                                                                                                                      |
 | `agentHome`, `platformHome`, `adapterDirectory`, `adaptersDirectory`, `pluginHomes`, `ingressHomes`                                              | Credential home and per-instance paths. A platform instance keeps `home/`, `media/`, and `state/` in `data/adapters/<id>/`, which sandboxes cannot read. |
 

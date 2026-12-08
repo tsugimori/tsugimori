@@ -713,7 +713,7 @@ test('Teams Personal reacts with native keys and limits edits and deletes to the
     { ...destination, buttons: [], text: 'Updated' },
     signal,
   );
-  await adapter.editMessage!(destination, 'Updated', signal);
+  await adapter.editMessage!(destination, { text: 'Updated' }, signal);
   await adapter.deleteMessage!(destination);
   await assert.rejects(
     adapter.deleteMessage!({ ...destination, messageId: '124' }),

@@ -4083,8 +4083,9 @@ test('a runner job’s escalated question goes to the ticket’s home chat', asy
   );
   assert.equal(result.escalated, true);
   assert.equal(result.ticketQuestion, '#2-Q1');
+  // The question carries the job ID as inline code, so it is Markdown.
   const posted = f.platform.sent.filter(({ text }) =>
-    text?.includes('Which colour?'),
+    text?.includes('Which colour\\?'),
   );
   assert.deepEqual(
     posted.map(({ chatId }) => chatId),

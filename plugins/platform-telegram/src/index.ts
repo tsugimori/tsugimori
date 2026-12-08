@@ -2,6 +2,7 @@ import type {
   AdapterContext,
   ApprovalFeedback,
   ChoiceUpdate,
+  EditedText,
   ImageCaption,
   ImageGroupUpload,
   ImageUpload,
@@ -431,9 +432,14 @@ export class TelegramAdapter implements PlatformAdapter {
     );
   }
 
-  async editMessage(target: MessageTarget, text: string, signal: AbortSignal) {
+  async editMessage(
+    target: MessageTarget,
+    { format, text }: EditedText,
+    signal: AbortSignal,
+  ) {
     const parts = telegramMessageParts({
       ...target,
+      format,
       text,
       parseTextMentions: false,
     });
@@ -444,26 +450,43 @@ export class TelegramAdapter implements PlatformAdapter {
       message_id: Number(target.messageId),
     };
     const active = AbortSignal.any([this.#signal(), signal]);
-    const content = parts[0]!.text;
+    const { text: content, entities } = parts[0]!;
     try {
-      await this.#api
-        .call('editMessageText', { ...address, text: content }, active, 0)
-        .catch((error: unknown) => {
-          if (
-            !(error instanceof BotApiError) ||
-            error.code !== 400 ||
-            !/there is no text in the message to edit/iu.test(
-              error.description ?? '',
+      await this.#withEntitiesFallback(
+        (formatted) =>
+          this.#api
+            .call(
+              'editMessageText',
+              {
+                ...address,
+                text: content,
+                entities: formatted ? entities : undefined,
+              },
+              active,
+              0,
             )
-          )
-            throw error;
-          return this.#api.call(
-            'editMessageCaption',
-            { ...address, caption: content },
-            active,
-            0,
-          );
-        });
+            .catch((error: unknown) => {
+              if (
+                !(error instanceof BotApiError) ||
+                error.code !== 400 ||
+                !/there is no text in the message to edit/iu.test(
+                  error.description ?? '',
+                )
+              )
+                throw error;
+              return this.#api.call(
+                'editMessageCaption',
+                {
+                  ...address,
+                  caption: content,
+                  caption_entities: formatted ? entities : undefined,
+                },
+                active,
+                0,
+              );
+            }),
+        format === 'markdown' && !!entities?.length,
+      );
     } catch (error) {
       if (
         !(error instanceof BotApiError) ||
