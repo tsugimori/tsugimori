@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 
 import type { Logger } from '../../src/index.ts';
 import type { GitRunner } from '../../src/projects.ts';
@@ -420,6 +420,35 @@ export async function fixture(
     },
     get agentStops() {
       return agentStops;
+    },
+  };
+}
+
+/** A clock whose time moves only when the test advances it. */
+export function manualClock() {
+  let now = Date.now();
+  const timers = new Set<{ at: number; run(): void }>();
+  return {
+    now: () => now,
+    schedule(ms: number, run: () => void) {
+      const timer = { at: now + ms, run };
+      timers.add(timer);
+      return () => void timers.delete(timer);
+    },
+    async advance(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        const next = [...timers]
+          .filter(({ at }) => at <= end)
+          .sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        timers.delete(next);
+        now = next.at;
+        next.run();
+        await setImmediate();
+      }
+      now = end;
+      await setImmediate();
     },
   };
 }

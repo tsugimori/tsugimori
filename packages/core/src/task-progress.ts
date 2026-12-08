@@ -127,6 +127,10 @@ export class TaskProgress {
   // progress never delays the agent.
   async update(text: string, signal: AbortSignal) {
     signal.throwIfAborted();
+    // A message that failed while it showed only the note gives way to a new
+    // one; one that failed with the agent's own lines stops the updates.
+    if (this.#slots.length === 1 && this.#failedWithNoteOnly(this.#slots[0]!))
+      this.#slots.pop();
     const current = this.#slots.at(-1);
     if (this.#signal.aborted || current?.failed) return { skipped: true };
     this.#note = undefined;
@@ -147,6 +151,10 @@ export class TaskProgress {
     }
     this.#start(this.#signal, true);
     return { queued: true };
+  }
+
+  #failedWithNoteOnly(slot: Slot) {
+    return slot.failed === true && !slot.lines.length;
   }
 
   /**
@@ -239,8 +247,11 @@ export class TaskProgress {
         slot.tried = slot.shown;
         return;
       }
-      this.#markEditTime();
-      if (outboundRetryAfterMs(error) === undefined)
+      const retryAfter = outboundRetryAfterMs(error);
+      // After a rate limit the next edit waits out the platform's delay too,
+      // so the status does not run into the limit again.
+      this.#markEditTime(retryAfter);
+      if (retryAfter === undefined)
         this.#warn('outbound.progress_edit_failed', error);
       // A limited edit of the agent's own lines tries again after the
       // interval; one with the note waits for the note's next update.
@@ -248,9 +259,10 @@ export class TaskProgress {
     }
   }
 
-  #markEditTime() {
+  #markEditTime(retryAfterMs = 0) {
     this.#nextEdit =
       performance.now() +
+      retryAfterMs +
       (this.#adapter.capabilities.outboundRate?.editIntervalMs ??
         progressEditIntervalMs);
   }

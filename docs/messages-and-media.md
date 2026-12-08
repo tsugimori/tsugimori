@@ -32,7 +32,7 @@ Reading the current state of #25, then assigning the work… · 1:05
 - `Preparing <tool>…` shows from the moment the model starts writing a tool call until the tool finishes; `send.progress` itself is not shown. This needs an agent whose stream names the tool before its arguments are complete: the Claude agent does, the Codex agent does not and shows only `Thinking…`.
 - Once the agent writes a status, with `send.progress` or as text before a tool call, only its text shows. When it stays unchanged for 30 seconds, the elapsed time follows it, as in the third line, until the agent writes again.
 - When the task ends, a message that showed only the gateway's status is deleted, even with `"keep"`. A kept message keeps the agent's lines without the elapsed time.
-- A failed or rate-limited edit is skipped; the next update tries again, and the task is not affected.
+- A failed or rate-limited edit is skipped and the next update tries again; after a rate limit, the next edit also waits out the platform's retry delay. A status that fails to send before the agent writes anything does not stop the agent's own status, which then starts a new message. The task is not affected.
 - A turn the agent started only because the chat sends every message to it, without a mention or reply, gets no gateway status; the agent's own `send.progress` still shows.
 
 The trace records each progress send, edit, and deletion as `outbound.progress_send`, `outbound.progress_edit`, and `outbound.progress_delete` with the task and message ID. The task record keeps only the agent's lines.

@@ -20,6 +20,7 @@ import {
   chat,
   fixture,
   inbound,
+  manualClock,
   until,
 } from './fixtures/gateway.ts';
 
@@ -252,6 +253,37 @@ test('a background exec run outlives its task and /stop, then wakes the same cha
   assert.equal(reply?.threadId, 'thread-1');
   assert.ok(f.job(started.jobId)?.notifiedAt);
   assert.ok(f.trace.recent.some(({ name }) => name === 'job.wake'));
+});
+
+test('a job wake-up turn shows the gateway status after 10 seconds and deletes it', async (t) => {
+  const clock = manualClock();
+  const f = await jobsFixture(t, { now: clock.now, schedule: clock.schedule });
+  const { platform } = f.platform;
+  platform.capabilities.outboundRate = { minIntervalMs: 0, editIntervalMs: 0 };
+  platform.editMessage = async () => {};
+  const deleted: string[] = [];
+  platform.deleteMessage = async ({ messageId }) => {
+    deleted.push(messageId);
+  };
+  const started = await f.startJob('start', {
+    cmd: ['wait', 'build'],
+    background: true,
+  });
+  await f.gateway.idle();
+  const status = () =>
+    f.platform.sent.find(({ text }) => text === 'Thinking… 0:10');
+  f.beforeWake(async () => {
+    await clock.advance(10_000);
+    await until(t, () => status() !== undefined);
+  });
+  f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
+  await f.wakeFor(started.jobId);
+  await f.gateway.idle();
+  // The status goes to the chat the wake-up answers, without a reply target.
+  assert.equal(status()?.chatId, chat.chatId);
+  assert.equal(status()?.replyTo, undefined);
+  assert.ok(deleted.includes(status()!.messageId));
+  assert.ok(f.platform.sent.some(({ text }) => text === 'Woken'));
 });
 
 for (const ending of ['reply', 'failure', 'stop'] as const)

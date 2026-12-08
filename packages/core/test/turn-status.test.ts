@@ -4,39 +4,15 @@ import type { TestContext } from 'node:test';
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setImmediate as tick } from 'node:timers/promises';
 
 import { formatElapsed, TurnStatus } from '../src/turn-status.ts';
-import { chat, fixture, inbound, until } from './fixtures/gateway.ts';
-
-/** A clock whose time moves only when the test advances it. */
-function manualClock() {
-  let now = Date.now();
-  const timers = new Set<{ at: number; run(): void }>();
-  return {
-    now: () => now,
-    schedule(ms: number, run: () => void) {
-      const timer = { at: now + ms, run };
-      timers.add(timer);
-      return () => void timers.delete(timer);
-    },
-    async advance(ms: number) {
-      const end = now + ms;
-      for (;;) {
-        const next = [...timers]
-          .filter(({ at }) => at <= end)
-          .sort((a, b) => a.at - b.at)[0];
-        if (!next) break;
-        timers.delete(next);
-        now = next.at;
-        next.run();
-        await tick();
-      }
-      now = end;
-      await tick();
-    },
-  };
-}
+import {
+  chat,
+  fixture,
+  inbound,
+  manualClock,
+  until,
+} from './fixtures/gateway.ts';
 
 type Step =
   AgentEvent | { progress: string } | { wait: PromiseWithResolvers<void> };
@@ -56,14 +32,17 @@ async function statusFixture(
     ? { progress: { keep: 'keep' } }
     : undefined;
   const started = Promise.withResolvers<void>();
+  const progressResults: unknown[] = [];
   const run: AgentConnector['run'] = async function* (request) {
     started.resolve();
     for (const step of steps) {
       if ('wait' in step) await step.wait.promise;
       else if ('progress' in step)
-        await request.tools
-          .find(({ name }) => name === 'send.progress')!
-          .run({ text: step.progress });
+        progressResults.push(
+          await request.tools
+            .find(({ name }) => name === 'send.progress')!
+            .run({ text: step.progress }),
+        );
       else yield step;
     }
   };
@@ -91,7 +70,7 @@ async function statusFixture(
     await f.platform.emit(message);
     await started.promise;
   };
-  return { f, clock, calls, ask };
+  return { f, clock, calls, ask, progressResults };
 }
 
 const gate = () => ({ wait: Promise.withResolvers<void>() });
@@ -356,4 +335,129 @@ test('a turn the agent started for an unaddressed group message shows no status'
   pause.wait.resolve();
   await f.gateway.idle();
   assert.deepEqual(calls, []);
+});
+
+test('a status message that fails to send leaves the agent’s own status free to send', async (t) => {
+  const pause = gate();
+  const { f, clock, calls, ask, progressResults } = await statusFixture(
+    t,
+    [pause, { progress: 'Reading' }, { type: 'text.final', text: 'Answer' }],
+    { locale: 'en' },
+  );
+  const { platform } = f.platform;
+  const send = platform.send.bind(platform);
+  platform.send = (message, options) => {
+    if (message.text === 'Thinking… 0:10') {
+      calls.push('failed send');
+      return Promise.reject(new Error('Network down'));
+    }
+    return send(message, options);
+  };
+  await ask();
+  await clock.advance(10_000);
+  await until(t, () => calls.includes('failed send'));
+  // The failed status is not tried again.
+  await clock.advance(5_000);
+  pause.wait.resolve();
+  await f.gateway.idle();
+  assert.deepEqual(progressResults, [{ queued: true }]);
+  assert.deepEqual(calls, [
+    'failed send',
+    'send Reading',
+    'send Answer',
+    'delete bot-1',
+  ]);
+});
+
+test('after the agent’s own status fails to send, its later statuses are skipped', async (t) => {
+  const pause = gate();
+  const { f, calls, ask, progressResults } = await statusFixture(
+    t,
+    [
+      { progress: 'One' },
+      pause,
+      { progress: 'Two' },
+      { type: 'text.final', text: 'Answer' },
+    ],
+    { locale: 'en' },
+  );
+  const { platform } = f.platform;
+  const send = platform.send.bind(platform);
+  let failed = false;
+  platform.send = (message, options) => {
+    if (message.text === 'One') {
+      failed = true;
+      return Promise.reject(new Error('Network down'));
+    }
+    return send(message, options);
+  };
+  await ask();
+  await until(t, () => failed);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  pause.wait.resolve();
+  await f.gateway.idle();
+  assert.deepEqual(progressResults, [{ queued: true }, { skipped: true }]);
+  assert.deepEqual(calls, ['send Answer']);
+});
+
+test('after a rate limit the status waits out the retry delay and holds no edit ahead of the reply', async (t) => {
+  const retryAfterMs = 150;
+  const run = async (finish: boolean) => {
+    const pause = gate();
+    const { f, clock, calls, ask } = await statusFixture(
+      t,
+      [pause, { type: 'text.final', text: 'Answer' }],
+      { locale: 'en' },
+    );
+    const { platform } = f.platform;
+    platform.capabilities.outboundRate = {
+      minIntervalMs: 0,
+      editIntervalMs: 60,
+    };
+    const at: number[] = [];
+    let edits = 0;
+    platform.editMessage = async (target, { text }) => {
+      at.push(performance.now());
+      calls.push(`edit ${target.messageId} ${text}`);
+      if (++edits === 1)
+        throw Object.assign(new Error('Too Many Requests'), { retryAfterMs });
+    };
+    const send = platform.send.bind(platform);
+    platform.send = (message, options) => {
+      at.push(performance.now());
+      return send(message, options);
+    };
+    await ask();
+    await clock.advance(10_000);
+    await until(t, () => calls.length === 1);
+    await clock.advance(5_000);
+    await until(t, () => calls.length === 2);
+    // The next status is due at once on the clock, but waits for the platform.
+    await clock.advance(5_000);
+    if (finish) pause.wait.resolve();
+    else {
+      await until(t, () => calls.length === 3);
+      pause.wait.resolve();
+    }
+    await f.gateway.idle();
+    return { at, calls };
+  };
+
+  const waited = await run(false);
+  assert.deepEqual(waited.calls.slice(0, 3), [
+    'send Thinking… 0:10',
+    'edit bot-1 Thinking… 0:15',
+    'edit bot-1 Thinking… 0:20',
+  ]);
+  // The retry delay plus the platform's edit interval.
+  assert.ok(waited.at[2]! - waited.at[1]! >= retryAfterMs + 50);
+
+  // A reply that is ready meanwhile goes out without a status edit before it.
+  const replied = await run(true);
+  assert.deepEqual(replied.calls, [
+    'send Thinking… 0:10',
+    'edit bot-1 Thinking… 0:15',
+    'send Answer',
+    'delete bot-1',
+  ]);
 });
