@@ -103,7 +103,10 @@ key, which must replace the old deploy key.
    the pull or merge request URL, and the full error of a push or request that failed. The wake tells it to keep its
    report to the owner short: lead with the outcome (or a query's answer) and what the owner has to do or decide,
    give the delivery facts in a few lines, and leave out file-by-file detail, restated requirements and plans unless
-   the owner asks, because the full report stays in the job (`job.get`). `job.diff` reads the job
+   the owner asks, because the full report stays in the job (`job.get`). When the lead ended its turn and a
+   background task's notice or a round it scheduled started another, the report keeps every round's result, the
+   latest first, each under a `--- Round <n> ---` heading
+   ([details](../packages/runner/README.md#jobs)). `job.diff` reads the job
    branch's diff. Further work on the same requirement continues the same lead with `job.start` `continue: <jobId>`
    on the same runner, branch, session and delivery mode.
 

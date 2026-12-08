@@ -146,6 +146,14 @@ not check again.
   their first 200 characters. `activity` is not a job event and does not go through the outbox. See
   [Jobs without new output](../../docs/runners.md#jobs-without-new-output). The liveness check still counts every
   line, heartbeats included.
+- The job's report is the result of the lead's last round. When a background task's notice or a round the lead
+  scheduled itself starts another round in the same process, the earlier rounds' results stay in the report: the
+  latest round first under `--- Round <n> (latest) ---`, then the earlier ones, newest first, each under
+  `--- Round <n> ---`. A job with one round reports its result without a heading. The earlier results are kept in
+  `meta.json`, so they survive a runner restart, and a reply to a question or a resume after a usage limit starts a
+  new process whose report starts afresh. The report is cut to its first 16 KiB, so the oldest rounds go first. The
+  test tail comes from the `Tests` heading of the latest round's result only; success or failure and the error
+  message also follow the latest round.
 - A question pauses the job (`waiting_input`) until the reply resumes the session. A usage limit pauses it
   (`waiting_quota`) and resumes 60 s after the reset.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a

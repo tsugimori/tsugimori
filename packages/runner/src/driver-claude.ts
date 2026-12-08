@@ -80,6 +80,13 @@ export interface JobMeta {
   /** The lead's last `delivery` report. */
   delivery?: JobMcpDelivery;
   dispatch: Omit<RunnerDispatch, 'requestId' | 'type'>;
+  /**
+   * The results of this turn's earlier rounds, oldest first: a background
+   * task's notice or a scheduled wake-up starts another round in the same
+   * process, whose result becomes `turnResult`. A round is dropped once the
+   * newer ones alone fill the report (`driverLimits.summaryBytes`).
+   */
+  earlierRounds?: { round: number; text: string }[];
   /** What the runner's last successful fetch of the repository used. */
   fetchUrl?: GitRemote['fetchUrl'];
   finishedAt?: number;
@@ -219,6 +226,25 @@ function headBytes(text: string, bytes: number) {
   return buffer.length <= bytes
     ? text
     : buffer.subarray(0, bytes).toString('utf8').replace(/�+$/, '');
+}
+
+/**
+ * The job's report: the latest round's result alone, or after several rounds
+ * in the turn every round's result, the latest first, each under a heading.
+ */
+export function jobReport(
+  latest: string,
+  earlier: { round: number; text: string }[] = [],
+) {
+  if (!earlier.length) return latest;
+  const last = earlier.at(-1)!.round + 1;
+  return [
+    `--- Round ${last} (latest) ---`,
+    latest,
+    ...earlier
+      .toReversed()
+      .flatMap(({ round, text }) => ['', `--- Round ${round} ---`, text]),
+  ].join('\n');
 }
 
 /** The text under the last "Tests" heading of the final message, if any. */
@@ -526,6 +552,7 @@ export class ClaudeJob {
     this.meta.turn += 1;
     delete this.meta.question;
     delete this.meta.turnResult;
+    delete this.meta.earlierRounds;
     delete this.meta.rateLimitResetAt;
     const turn = this.meta.turn;
     const promptFile = join(this.#dir, `turn-${turn}.md`);
@@ -664,6 +691,7 @@ export class ClaudeJob {
         const reset = rateLimitReset(line);
         if (reset !== undefined) this.meta.rateLimitResetAt = reset;
       } else if (line.type === 'result') {
+        if (this.meta.turnResult) this.#keepRound(this.meta.turnResult.text);
         this.meta.turnResult = {
           isError: line.is_error === true || line.subtype !== 'success',
           text:
@@ -692,6 +720,17 @@ export class ClaudeJob {
         };
     }
     this.meta.mcpOffset = mcp.offset;
+  }
+
+  /** Keeps the result of the round a new result follows, for the report. */
+  #keepRound(text: string) {
+    const rounds = (this.meta.earlierRounds ??= []);
+    rounds.push({ round: (rounds.at(-1)?.round ?? 0) + 1, text });
+    let bytes = 0;
+    let keep = rounds.length;
+    while (keep > 0 && bytes < driverLimits.summaryBytes)
+      bytes += Buffer.byteLength(rounds[--keep]!.text);
+    rounds.splice(0, keep);
   }
 
   /**
@@ -1015,8 +1054,9 @@ export class ClaudeJob {
 
   async #finish(status: RunnerJobResultMessage['status'], error?: RunnerError) {
     const { dispatch, tree, baseSha } = this.meta;
+    const latest = this.meta.turnResult?.text ?? this.meta.lastText;
     const summary = headBytes(
-      this.meta.turnResult?.text ?? this.meta.lastText,
+      jobReport(latest, this.meta.earlierRounds),
       driverLimits.summaryBytes,
     );
     const report = this.meta.delivery;
@@ -1040,7 +1080,8 @@ export class ClaudeJob {
             },
       commits: [],
       diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
-      testTail: testTail(summary),
+      // Only the latest round's report: an earlier one's tests are stale.
+      testTail: testTail(headBytes(latest, driverLimits.summaryBytes)),
       ...(this.meta.identity?.note && { notes: [this.meta.identity.note] }),
       ...(error && { error }),
     };

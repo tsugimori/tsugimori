@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 // A fake `claude -p --output-format stream-json`: the prompt picks the behaviour.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -75,8 +80,40 @@ if (prompt.includes('ASK')) {
   );
   say('Commentary after progress', true);
   result('Finished.');
+} else if (prompt.includes('ROUNDS')) {
+  // Several rounds in one process, as when a background task's notice or a
+  // scheduled wake-up starts another: the full report comes in round 1 (or
+  // the last round with LATEFULL), then short ones. ROUNDS3 runs three,
+  // ROUNDSFAIL ends with an error, ROUNDSGATE waits for the gate file in the
+  // job directory before round 2.
+  say('Editing the files', true);
+  commitFeature();
+  deliver();
+  const full = 'PR merged, all done.\n\n## Tests\nall 3 tests passed';
+  result(prompt.includes('LATEFULL') ? 'Waiting for the checks.' : full);
+  if (prompt.includes('ROUNDSGATE'))
+    while (!existsSync(join(dir, 'gate'))) execFileSync('sleep', ['0.05']);
+  if (prompt.includes('ROUNDS3')) {
+    say('Checking the background task');
+    result('Still waiting on CI.\n\nTests: 1 test failed');
+  }
+  say('A background notice');
+  if (prompt.includes('ROUNDSFAIL')) result('The notice broke something', true);
+  else
+    result(
+      prompt.includes('LATEFULL')
+        ? 'Checks passed.\n\n## Tests\nall 5 tests passed'
+        : 'That notice is a leftover background wait.',
+    );
 } else {
   say('Editing the files', true);
+  commitFeature();
+  deliver();
+  result('Added the feature.\n\n## Tests\nall 3 tests passed');
+}
+
+// Commits feature.txt in the job's worktree.
+function commitFeature() {
   // A tool's cache, like jiti's under a lint run.
   writeFileSync(join(process.env.TMPDIR, 'cache.mjs'), 'export {};\n');
   writeFileSync('feature.txt', `answer: ${prompt.trim()}\n`);
@@ -89,8 +126,6 @@ if (prompt.includes('ASK')) {
   execFileSync('git', ['commit', '-q', '-m', 'feat: add the feature'], {
     env: bypass ? withoutCoAuthor : process.env,
   });
-  deliver();
-  result('Added the feature.\n\n## Tests\nall 3 tests passed');
 }
 
 // Delivers like a lead following rules.md: the mode decides what is pushed.

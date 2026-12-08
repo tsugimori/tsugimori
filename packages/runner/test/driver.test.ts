@@ -2,13 +2,19 @@ import type { RunnerDispatch } from '@tsugimori/core/runner-protocol';
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, appendFile, readFile } from 'node:fs/promises';
+import { access, appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 
 import type { DriverDeps } from '../src/driver-claude.ts';
 
-import { ClaudeJob, driverLimits, testTail } from '../src/driver-claude.ts';
+import {
+  ClaudeJob,
+  driverLimits,
+  isFinalState,
+  jobReport,
+  testTail,
+} from '../src/driver-claude.ts';
 import { mirrorPath, salvageRef } from '../src/git.ts';
 import { driverDeps, runnerFixture, until } from './helpers.ts';
 
@@ -393,6 +399,14 @@ test('ask waits for input and the reply resumes the session', async () => {
     });
   }
   assert.ok(types(events).includes('job.resumed'));
+  // The answered turn starts the report afresh, as before several rounds were kept.
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(
+    result.summary,
+    'Added the feature.\n\n## Tests\nall 3 tests passed',
+  );
+  assert.equal(result.testTail, 'all 3 tests passed');
 });
 
 test('a usage limit waits for the reset and resumes', async () => {
@@ -547,5 +561,140 @@ test('the test tail comes from the Tests heading', () => {
   assert.equal(
     testTail('Tests:\n' + 'x'.repeat(9000)).length,
     driverLimits.testTailBytes,
+  );
+});
+
+async function finished(prompt: string, jobId: string) {
+  const run = await started(prompt, jobId, 'pr');
+  await until(
+    () => isFinalState(run.job.meta.state),
+    () => run.job.poll(),
+  );
+  const result = run.events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  return { ...run, result };
+}
+
+const prDelivery = (job: ClaudeJob, sha: null | string) => ({
+  mode: 'pr',
+  ref: job.meta.dispatch.branch,
+  sha,
+  url: 'https://github.com/owner/app/pull/7',
+});
+
+test('a job with one round reports its result unchanged', async () => {
+  const { job, result } = await finished('Add the feature', 'job-one-round');
+  assert.equal(result.status, 'done');
+  assert.equal(
+    result.summary,
+    'Added the feature.\n\n## Tests\nall 3 tests passed',
+  );
+  assert.equal(result.testTail, 'all 3 tests passed');
+  assert.equal(result.pushed, true);
+  assert.deepEqual(result.delivery, prDelivery(job, result.headSha));
+  assert.equal(job.meta.earlierRounds, undefined);
+  // One round never gets a heading, however long its result.
+  const long = 'x'.repeat(driverLimits.summaryBytes * 2);
+  assert.equal(jobReport(long), long);
+  assert.equal(jobReport(long, []), long);
+});
+
+test('a later round keeps the full report of the round before it', async () => {
+  const { job, result } = await finished('ROUNDS two', 'job-two-rounds');
+  assert.equal(result.status, 'done');
+  assert.equal(
+    result.summary,
+    [
+      '--- Round 2 (latest) ---',
+      'That notice is a leftover background wait.',
+      '',
+      '--- Round 1 ---',
+      'PR merged, all done.',
+      '',
+      '## Tests',
+      'all 3 tests passed',
+    ].join('\n'),
+  );
+  // The tests come from the latest round only, which has none.
+  assert.equal(result.testTail, '');
+  assert.equal(result.pushed, true);
+  assert.deepEqual(result.delivery, prDelivery(job, result.headSha));
+});
+
+test('the tests of a job with several rounds come from the latest round', async () => {
+  const { result } = await finished('ROUNDS LATEFULL', 'job-late-full');
+  assert.match(result.summary, /^--- Round 2 \(latest\) ---\nChecks passed\./);
+  assert.match(result.summary, /--- Round 1 ---\nWaiting for the checks\.$/);
+  assert.equal(result.testTail, 'all 5 tests passed');
+});
+
+test('three rounds report all three, the latest first', async () => {
+  const { result } = await finished('ROUNDS3 now', 'job-three-rounds');
+  assert.equal(
+    result.summary,
+    [
+      '--- Round 3 (latest) ---',
+      'That notice is a leftover background wait.',
+      '',
+      '--- Round 2 ---',
+      'Still waiting on CI.',
+      '',
+      'Tests: 1 test failed',
+      '',
+      '--- Round 1 ---',
+      'PR merged, all done.',
+      '',
+      '## Tests',
+      'all 3 tests passed',
+    ].join('\n'),
+  );
+  assert.equal(result.testTail, '');
+});
+
+test('the report budget keeps the latest round and drops the oldest ones', async () => {
+  driverLimits.summaryBytes = 40;
+  const { job, result } = await finished('ROUNDS3 budget', 'job-round-budget');
+  assert.ok(result.summary.startsWith('--- Round 3 (latest) ---\nThat'));
+  assert.equal(Buffer.byteLength(result.summary) <= 40, true);
+  // Round 2 alone fills the budget, so round 1 is not kept.
+  assert.deepEqual(
+    job.meta.earlierRounds?.map(({ round }) => round),
+    [2],
+  );
+});
+
+test('a job whose latest round fails still fails with that round’s error', async () => {
+  const { result } = await finished('ROUNDSFAIL now', 'job-rounds-fail');
+  assert.equal(result.status, 'failed');
+  assert.equal(result.error?.code, 'agent_failed');
+  assert.equal(result.error?.message, 'The notice broke something');
+  assert.match(result.error?.detail ?? '', /^The notice broke something/);
+  assert.match(
+    result.summary,
+    /^--- Round 2 \(latest\) ---\nThe notice broke something\n/,
+  );
+  assert.match(result.summary, /--- Round 1 ---\nPR merged, all done\./);
+});
+
+test('a restarted runner keeps the rounds the lead finished before it', async () => {
+  const { fixture, job } = await started('ROUNDSGATE now', 'job-round-restart');
+  await until(
+    () => job.meta.turnResult !== undefined,
+    () => job.poll(),
+  );
+  await job.save();
+  const events: Event[] = [];
+  const loaded = await ClaudeJob.load(driverDeps(fixture, events), job.id);
+  assert.equal(loaded.meta.turnResult?.text.startsWith('PR merged'), true);
+  await writeFile(join(job.dir, 'gate'), '');
+  await until(
+    () => loaded.meta.state === 'done',
+    () => loaded.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.match(
+    result.summary,
+    /^--- Round 2 \(latest\) ---\nThat notice is a leftover background wait\.\n\n--- Round 1 ---\nPR merged, all done\./,
   );
 });
