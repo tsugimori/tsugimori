@@ -409,6 +409,99 @@ test('ask waits for input and the reply resumes the session', async () => {
   assert.equal(result.testTail, 'all 3 tests passed');
 });
 
+test('a poll while the answered turn starts neither repeats the question nor loses the next turn', async () => {
+  const fixture = await runnerFixture();
+  const events: Event[] = [];
+  const deps = driverDeps(fixture, events);
+  const job = new ClaudeJob(
+    deps,
+    ClaudeJob.newMeta(dispatch(fixture.repo, 'job-ask-race', 'ASK first'), 0),
+  );
+  // The loop's once-a-second poll lands while the answer's turn is still
+  // being prepared: inside the first await of #startTurn.
+  const restore = deps.backend.restoreOwnership.bind(deps.backend);
+  let pollDuringStart: Promise<void> | undefined;
+  deps.backend.restoreOwnership = async (paths) => {
+    if (job.meta.state === 'running' && job.meta.turn === 1 && !pollDuringStart)
+      await (pollDuringStart = job.poll());
+    return restore(paths);
+  };
+  await job.save();
+  await job.start();
+  await until(
+    () => job.meta.state === 'waiting_input',
+    () => job.poll(),
+  );
+  // The answered turn ended with status 0.
+  assert.equal((await readFile(join(job.dir, 'exit-1'), 'utf8')).trim(), '0');
+  const question = events.find((event) => event.type === 'job.question');
+  assert.ok(question?.type === 'job.question');
+  await job.reply(question.questionId, 'blue');
+  assert.ok(pollDuringStart, 'poll() ran while the turn started');
+  assert.equal(job.meta.state, 'running');
+  assert.equal(job.meta.turn, 2);
+  assert.equal(job.meta.question, undefined);
+  assert.equal(
+    types(events).filter((type) => type === 'job.question').length,
+    1,
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  assert.deepEqual(
+    types(events).filter((type) =>
+      ['job.question', 'job.resumed', 'job.result'].includes(type),
+    ),
+    ['job.question', 'job.resumed', 'job.result'],
+  );
+  const result = events.at(-1);
+  assert.equal(result?.type === 'job.result' && result.status, 'done');
+});
+
+test('a restarted runner takes the answer to a question asked before it', async () => {
+  const { fixture, job } = await started('ASK first', 'job-ask-restart');
+  await until(
+    () => job.meta.state === 'waiting_input',
+    () => job.poll(),
+  );
+  const events: Event[] = [];
+  const loaded = await ClaudeJob.load(driverDeps(fixture, events), job.id);
+  assert.equal(loaded.meta.state, 'waiting_input');
+  await loaded.poll();
+  assert.deepEqual(events, []);
+  await loaded.reply(job.meta.question!.questionId, 'blue');
+  await until(
+    () => loaded.meta.state === 'done',
+    () => loaded.poll(),
+  );
+  assert.deepEqual(
+    types(events).filter((type) => type !== 'job.progress'),
+    ['job.resumed', 'job.result'],
+  );
+});
+
+test('a reply to a job that is not waiting is refused', async () => {
+  const { events, job } = await started('SLEEP long', 'job-reply-running');
+  driverLimits.killGraceMs = 1_000;
+  await assert.rejects(job.reply('any', 'blue'), /not waiting/);
+  assert.equal(job.meta.state, 'running');
+  assert.ok(!types(events).includes('job.resumed'));
+  await job.cancel('user');
+});
+
+test('cancelling a job that waits for an answer finishes it as cancelled', async () => {
+  const { events, job } = await started('ASK first', 'job-ask-cancel');
+  await until(
+    () => job.meta.state === 'waiting_input',
+    () => job.poll(),
+  );
+  await job.cancel('user');
+  const result = events.at(-1);
+  assert.equal(result?.type === 'job.result' && result.status, 'cancelled');
+  await assert.rejects(job.reply('any', 'blue'), /not waiting/);
+});
+
 test('a usage limit waits for the reset and resumes', async () => {
   driverLimits.quotaResumeDelayMs = 0;
   const { events, job } = await started('QUOTA now', 'job-quota');

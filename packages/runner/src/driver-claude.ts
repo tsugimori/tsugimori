@@ -993,23 +993,33 @@ export class ClaudeJob {
     await this.#finish('failed', { code, message, detail });
   }
 
-  /** Answers the pending question by resuming the session. */
+  /**
+   * Answers the pending question by resuming the session. Holds `#busy` until
+   * the new turn has started, so `poll()` never sees `running` with the
+   * answered turn's exit file and question still in place.
+   */
   async reply(questionId: string, text: string) {
-    if (this.meta.state !== 'waiting_input')
-      throw Object.assign(new Error('The job is not waiting for an answer'), {
-        code: 'not_waiting',
+    while (this.#busy) await new Promise((resolve) => setTimeout(resolve, 100));
+    this.#busy = true;
+    try {
+      if (this.meta.state !== 'waiting_input')
+        throw Object.assign(new Error('The job is not waiting for an answer'), {
+          code: 'not_waiting',
+        });
+      if (this.meta.question && this.meta.question.questionId !== questionId)
+        throw Object.assign(new Error('The question was already answered'), {
+          code: 'stale_question',
+        });
+      this.meta.state = 'running';
+      await this.#deps.emit({
+        type: 'job.resumed',
+        jobId: this.id,
+        cause: 'reply',
       });
-    if (this.meta.question && this.meta.question.questionId !== questionId)
-      throw Object.assign(new Error('The question was already answered'), {
-        code: 'stale_question',
-      });
-    this.meta.state = 'running';
-    await this.#deps.emit({
-      type: 'job.resumed',
-      jobId: this.id,
-      cause: 'reply',
-    });
-    await this.#startTurn(text);
+      await this.#startTurn(text);
+    } finally {
+      this.#busy = false;
+    }
   }
 
   async #kill() {
