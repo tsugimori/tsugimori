@@ -376,10 +376,9 @@ export class WorkAdapter implements PlatformAdapter {
     return owner && { ...owner, messageId: undefined };
   }
 
-  #destination(message: MediaDestination): Destination {
+  /** Where a message to a work chat address goes, or why it cannot go anywhere. */
+  #route(message: MediaDestination): Destination | { reason: string } {
     const { store } = this.#deps;
-    const unavailable = (reason: string) =>
-      new SendFailure({ deliveryUnknown: false, parts: [] }, new Error(reason));
     const ticketId = ticketOfWorkChat({
       adapterId: workAdapterId,
       chatId: conversationId(message),
@@ -387,22 +386,52 @@ export class WorkAdapter implements PlatformAdapter {
     const ticket =
       ticketId === undefined ? undefined : store.getTicket(ticketId);
     if (!ticket || ticketId === undefined)
-      throw unavailable('The ticket does not exist');
+      return { reason: 'The ticket does not exist' };
     const replied = message.replyTo
       ? parseMirrorId(message.replyTo)
       : undefined;
     const origin = replied ?? this.#ticketOrigin(ticket);
-    if (!origin) throw unavailable('The ticket has no chat to deliver to');
+    if (!origin) return { reason: 'The ticket has no chat to deliver to' };
     const adapter = this.#deps.adapter(origin.adapterId);
     const address = store.deliveryAddress(origin);
     if (!adapter || !address)
-      throw unavailable('The ticket chat is unavailable');
+      return { reason: 'The ticket chat is unavailable' };
     return {
       adapter,
       address: { chatId: address.chatId, threadId: address.threadId },
       chatId: origin.chatId,
       replyTo: origin.messageId,
       ticketId,
+    };
+  }
+
+  #destination(message: MediaDestination): Destination {
+    const route = this.#route(message);
+    if ('reason' in route)
+      throw new SendFailure(
+        { deliveryUnknown: false, parts: [] },
+        new Error(route.reason),
+      );
+    return route;
+  }
+
+  /**
+   * The platform conversation a message to a work chat address is delivered
+   * to, the same one `send` picks, or why there is none. Progress messages go
+   * there directly, so they are neither relayed nor stored as ticket messages.
+   */
+  relayTarget(
+    message: MediaDestination,
+  ):
+    | { adapter: PlatformAdapter; address: MediaDestination; chat: ChatRef }
+    | { reason: string } {
+    const route = this.#route(message);
+    if ('reason' in route) return route;
+    const { adapter, address, chatId, replyTo } = route;
+    return {
+      adapter,
+      address: { ...address, replyTo },
+      chat: { adapterId: adapter.id, chatId },
     };
   }
 
