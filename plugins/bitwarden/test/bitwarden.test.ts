@@ -183,10 +183,14 @@ setTimeout(() => {
     async set(name: string) {
       await writeFile(join(data, name), '');
     },
-    tools(webAllowed = true, provider = true) {
+    tools(
+      webAllowed = true,
+      provider = true,
+      isOwner: (principal: ToolContext['principal']) => boolean = () => true,
+    ) {
       return bitwarden.createTools!({
         hasService: (name) => provider && name === 'browser.credentials',
-        isOwner: () => true,
+        isOwner,
         logError,
         options,
         runtimeDir,
@@ -635,4 +639,99 @@ test('web.login falls back to bw on PATH when the pinned binary is missing', asy
     ),
     { usernames: [selected.username, other.username] },
   );
+});
+
+async function memberTurn(t: TestContext) {
+  const f = await fixture(t);
+  await f.credentials.save(saved);
+  const owners = new Set(['owner']);
+  const tools = await f.tools(true, true, ({ adapterId, userId }) => {
+    assert.equal(adapterId, 'test');
+    return owners.has(userId);
+  });
+  // A working browser on a configured site, so only the refusal keeps the
+  // tools away from the vault and the page.
+  const browserCalls: string[] = [];
+  const browser: BrowserCredentialContext = {
+    async checkNewPassword() {
+      browserCalls.push('checkNewPassword');
+    },
+    async current() {
+      browserCalls.push('current');
+      return { origin, site: 'example.com' };
+    },
+    async fillCredentials() {
+      browserCalls.push('fillCredentials');
+      return { filled: ['password'], submitted: true, url: origin };
+    },
+    redact() {
+      browserCalls.push('redact');
+    },
+  };
+  const task: ToolContext = {
+    getService: browserService(browser),
+    chat: { adapterId: 'test', chatId: 'group' },
+    principal: { adapterId: 'test', userId: 'member' },
+    signal: AbortSignal.timeout(10_000),
+    taskId: 'task',
+  };
+  const tool = (name: string) => {
+    const found = tools.find((tool) => tool.name === name);
+    assert.ok(found);
+    return found;
+  };
+  // Nothing ran the CLI: it records every command it receives.
+  const untouched = async () => {
+    assert.deepEqual(browserCalls, []);
+    await assert.rejects(f.commands(), { code: 'ENOENT' });
+  };
+  return { ...f, task, tool, untouched };
+}
+
+const ownerTurnRefusal =
+  /owner’s turn\. Tell the user that this site is not signed in yet and that the owner needs to sign in\. Do not fill a username or password with web\.act instead\./u;
+
+test('web.login refuses a turn that is not the owner’s before reading the vault or the page', async (t) => {
+  const f = await memberTurn(t);
+  await assert.rejects(f.tool('web.login').run({}, f.task), (error) => {
+    assert.ok(error instanceof ToolFailure);
+    assert.match(error.message, ownerTurnRefusal);
+    return true;
+  });
+  await assert.rejects(
+    f.tool('web.login').run({ username: selected.username }, f.task),
+    ownerTurnRefusal,
+  );
+  await f.untouched();
+});
+
+test('web.signup refuses a turn that is not the owner’s without creating a vault item', async (t) => {
+  const f = await memberTurn(t);
+  await assert.rejects(
+    f.tool('web.signup').run({ username: newUsername }, f.task),
+    (error) => {
+      assert.ok(error instanceof ToolFailure);
+      assert.match(error.message, ownerTurnRefusal);
+      return true;
+    },
+  );
+  await f.untouched();
+  await assert.rejects(f.created(), { code: 'ENOENT' });
+});
+
+test('web.login and web.signup tell the model they only work in the owner’s turn', async (t) => {
+  const f = await fixture(t);
+  await f.credentials.save(saved);
+  for (const tool of await f.tools())
+    assert.match(tool.description, /^Only works in the owner’s turn;/u);
+});
+
+test('Bitwarden offers the same tool list whoever the owner is', async (t) => {
+  const f = await fixture(t);
+  await f.credentials.save(saved);
+  const list = async (isOwner: () => boolean) =>
+    (await f.tools(true, true, isOwner)).map(
+      ({ description, name, schema }) => ({ description, name, schema }),
+    );
+  assert.deepEqual(await list(() => false), await list(() => true));
 });

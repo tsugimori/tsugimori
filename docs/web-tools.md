@@ -13,7 +13,7 @@ This guide covers the web capabilities the gateway gives agents: native search, 
 | `web.browse`                                     | [Chromium browser](../plugins/browser-chromium/README.md)                                                      | Read a page in Chromium, anonymous or logged in          |
 | `web.act`, `web.request_site`, `web.remove_site` | [Chromium browser](../plugins/browser-chromium/README.md)                                                      | Operate the logged-in browser and manage its sites       |
 | `web.handoff`                                    | [Chromium browser](../plugins/browser-chromium/README.md) with [Selkies](../plugins/handoff-selkies/README.md) | Hand the current tab to the owner                        |
-| `web.login`, `web.signup`                        | [Bitwarden](../plugins/bitwarden/README.md)                                                                    | Sign in or create accounts with vault credentials        |
+| `web.login`, `web.signup`                        | [Bitwarden](../plugins/bitwarden/README.md)                                                                    | Sign in or sign up from the vault; owner's turn only     |
 
 ## Choosing a policy
 
