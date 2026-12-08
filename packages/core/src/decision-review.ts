@@ -251,7 +251,7 @@ export function decisionReviewPrompt(
   ];
 }
 
-/** Message IDs and ticket numbers in a review's record that a finding can cite. */
+/** Message IDs and related ticket numbers in a review's record that an objection can cite. */
 export function reviewCitations(input: DecisionReviewInput) {
   const ids = new Set<string>();
   for (const { id } of [
@@ -264,11 +264,8 @@ export function reviewCitations(input: DecisionReviewInput) {
       if (message) ids.add(message.id);
   for (const decision of input.decisionLog.decisions)
     if (decision.source) ids.add(decision.source.id);
-  for (const id of [
-    input.ticket.id,
-    ...input.relatedTickets.map((ticket) => ticket.id),
-  ])
-    ids.add(`#${id}`);
+  // The reviewed ticket itself is no case that grounds an objection.
+  for (const { id } of input.relatedTickets) ids.add(`#${id}`);
   return ids;
 }
 

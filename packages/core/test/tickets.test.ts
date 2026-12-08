@@ -88,6 +88,8 @@ async function ticketsFixture(
     sessions: false,
     /** The decision reviewer's answer, or an error it fails with. */
     review: '{"findings":[]}' as Error | string,
+    /** When set, the reviewer answers only after it resolves. */
+    reviewHold: undefined as Promise<void> | undefined,
     /** A tool and its arguments the next job wake-up turn runs. */
     wakeCall: undefined as [string, unknown] | undefined,
     /** Holds every turn after its tool calls while set. */
@@ -99,8 +101,10 @@ async function ticketsFixture(
     async function* (request, io) {
       if (request.purpose === 'decision-review') {
         reviews.push(request);
-        if (state.review instanceof Error) throw state.review;
-        yield { type: 'text.final', text: state.review };
+        const answer = state.review;
+        if (state.reviewHold) await state.reviewHold;
+        if (answer instanceof Error) throw answer;
+        yield { type: 'text.final', text: answer };
         return;
       }
       turns.push(request);
@@ -5424,6 +5428,115 @@ test('a version that lists the agent’s own user-visible decisions waits for it
   });
   await f.settled();
   assert.equal(header(f.turns.at(-1)!)?.decisionReviews, undefined);
+});
+
+test('waited reviews of one call run together, blank decisions wait for nothing, and a lead gets no version with open findings', async (t) => {
+  const f = await ticketsFixture(t);
+  await readyTicket(f);
+  // Both versions of one call are reviewed at the same time.
+  const hold = Promise.withResolvers<void>();
+  f.state.reviewHold = hold.promise;
+  const reviews = f.reviews.length;
+  const writing = f.call('w1', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    items: [
+      {
+        kind: 'requirements',
+        title: 'Export',
+        body: 'One.',
+        selfDecided: ['Blue'],
+      },
+      {
+        kind: 'requirements',
+        title: 'Export',
+        body: 'Two.',
+        selfDecided: ['Green'],
+      },
+    ],
+  });
+  await until(t, () => f.reviews.length === reviews + 2);
+  hold.resolve();
+  f.state.reviewHold = undefined;
+  const both = (await writing) as { results: { review: { status: string } }[] };
+  assert.deepEqual(
+    both.results.map(({ review }) => review.status),
+    ['ok', 'ok'],
+  );
+  // Blank entries are no decisions: the version does not wait.
+  const blank = await f.call('w2', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    selfDecided: ['  '],
+    title: 'Export',
+    body: 'Three.',
+  });
+  assert.equal(blank.review, undefined);
+  await until(t, () => f.reviews.length === reviews + 3);
+  // A waiting lead does not get a version whose findings are open.
+  const lead = newJobRecord({
+    ...chat,
+    label: 'build',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: Date.now(),
+    status: 'waiting_input',
+    ticketId: 1,
+    userId: 'owner',
+    request: {
+      agent: 'claude',
+      base: 'main',
+      branch: 'tsugimori/1-x',
+      continue: null,
+      delivery: 'pr',
+      isolated: false,
+      model: null,
+      prompt:
+        'Build it\n\n# Ticket #1: Export\n\n## Requirements v3: Export\n\nThree.',
+      query: false,
+      repo: 'https://example.com/app.git',
+    },
+  });
+  f.store.createJob(lead, { chat: 10, total: 10 });
+  f.store.addJobEvent({
+    jobId: lead.id,
+    seq: 1,
+    kind: 'question',
+    text: 'Item 2 exists already; drop it?',
+    data: { questionId: 'q1' },
+    at: Date.now(),
+  });
+  f.state.review = finding('Dropping item 2 removes a promise.');
+  const written = (await f.call('w3', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    selfDecided: ['Blue'],
+    title: 'Export',
+    body: 'Four.',
+    continueJob: lead.id,
+  })) as { review: { findings: { id: string }[] } };
+  f.state.review = '{"findings":[]}';
+  const reply = async (id: string) =>
+    (
+      (await f.call(id, 'job.reply', {
+        replies: [{ jobId: lead.id, text: 'Dropped; see v4.' }],
+      })) as { replies: { error?: string }[] }
+    ).replies[0]!.error ?? '';
+  assert.match(
+    await reply('r1'),
+    /Change jobs of ticket #1 wait until each finding[\s\S]*Dropping item 2/u,
+  );
+  await f.call('d1', 'ticket.decide', {
+    ticket: 1,
+    text: 'Item 2 exists already, so nothing promised is lost.',
+    handles: [written.review.findings[0]!.id],
+  });
+  // Handled: the answer goes on to the runner, which is not connected here.
+  assert.doesNotMatch(await reply('r2'), /finding/u);
 });
 
 test('a version without its own user-visible decisions is reviewed in the background, without an objection, and blocks no job', async (t) => {

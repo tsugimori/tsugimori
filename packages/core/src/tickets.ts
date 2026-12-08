@@ -452,7 +452,7 @@ export class Tickets {
   /** Decision reviews in flight, which `stop` cancels and waits for. */
   readonly #reviews = new Set<Promise<unknown>>();
   /** Reviews in flight that change jobs wait for. */
-  readonly #waitedReviews = new Set<Promise<unknown>>();
+  readonly #waitedReviews = new Map<number, Set<Promise<unknown>>>();
   /** The latest pending edit of each questions message, by message ID. */
   readonly #questionEdits = new Map<string, Promise<void>>();
   readonly #stopped = new AbortController();
@@ -1636,7 +1636,16 @@ export class Tickets {
       ),
     ]);
     ids.delete(ticket.id);
-    const visible = this.visibleIn(workChat(ticket.id));
+    // Only what every chat that sees the ticket may see.
+    const chats = [
+      [ticket.originAdapterId, ticket.originChatId],
+      [ticket.homeAdapterId, ticket.homeChatId],
+    ].flatMap(([adapterId, chatId]) =>
+      adapterId && chatId ? [this.visibleIn({ adapterId, chatId })] : [],
+    );
+    const checks = chats.length ? chats : [this.visibleIn(workChat(ticket.id))];
+    const visible = (related: TicketRecord) =>
+      checks.every((check) => check(related));
     return [...ids]
       .flatMap((id) => {
         const related = this.get(id);
@@ -1781,16 +1790,26 @@ export class Tickets {
       })
       .finally(() => {
         this.#reviews.delete(running);
-        this.#waitedReviews.delete(running);
+        const waiting = this.#waitedReviews.get(ticket.id);
+        waiting?.delete(running);
+        if (waiting?.size === 0) this.#waitedReviews.delete(ticket.id);
       });
     this.#reviews.add(running);
-    if (waited) this.#waitedReviews.add(running);
+    if (waited)
+      this.#waitedReviews.set(
+        ticket.id,
+        (this.#waitedReviews.get(ticket.id) ?? new Set()).add(running),
+      );
     return running;
   }
 
-  /** Waits for the reviews in flight that may block change jobs. */
-  async settleReviews() {
-    await Promise.allSettled([...this.#waitedReviews]);
+  /** Waits for the reviews of `ticketIds` in flight that may block change jobs. */
+  async settleReviews(ticketIds: Iterable<number>) {
+    await Promise.allSettled(
+      [...new Set(ticketIds)].flatMap((id) => [
+        ...(this.#waitedReviews.get(id) ?? []),
+      ]),
+    );
   }
 
   /**
@@ -2534,7 +2553,9 @@ export class Tickets {
       .ticketArtifacts(ticket.id, true)
       .find(({ kind }) => kind === input.kind);
     const handles = this.#handles(ticket, input.handles);
-    const selfDecided = input.selfDecided ?? [];
+    const selfDecided = (input.selfDecided ?? [])
+      .map((entry) => entry.trim())
+      .filter(Boolean);
     const kept = this.#continuedJob(ticket, input.kind, input.continueJob);
     // The review reads the requirements as they were before this version.
     const review =
@@ -2595,9 +2616,15 @@ export class Tickets {
           { jobs: voided, version: artifact.version },
         );
     }
-    // Its own decisions that users will see wait for the review.
-    const reviewed = selfDecided.length ? await reviewing : undefined;
-    return { artifact, voided, reviewed };
+    // Its own decisions that users will see wait for the review; the
+    // caller awaits it once every item of its call is written.
+    return {
+      artifact,
+      voided,
+      reviewed: selfDecided.length
+        ? (reviewing ?? Promise.resolve(undefined))
+        : undefined,
+    };
   }
 
   /**
@@ -3087,6 +3114,24 @@ export class Tickets {
         const items = batchItems<T>(args);
         const results = [];
         for (const item of items) results.push(await handle(item, ctx));
+        return items.length === 1 && !('items' in (args as object))
+          ? results[0]
+          : { results };
+      };
+    /**
+     * Like `run`, for items that write first and wait afterwards: each item
+     * returns what to wait for, and the waits of every item run together
+     * once all of them are written, so their reviews overlap.
+     */
+    const waitAfterAll =
+      <T>(
+        handle: (item: T, ctx: ToolContext) => Promise<() => Promise<unknown>>,
+      ) =>
+      async (args: unknown, ctx: ToolContext) => {
+        const items = batchItems<T>(args);
+        const pending = [];
+        for (const item of items) pending.push(await handle(item, ctx));
+        const results = await Promise.all(pending.map((wait) => wait()));
         return items.length === 1 && !('items' in (args as object))
           ? results[0]
           : { results };
@@ -3639,7 +3684,7 @@ export class Tickets {
             ),
             continueJob: {
               type: 'string',
-              minLength: 1,
+              minLength: 8,
               maxLength: 64,
               description:
                 'Requirements: the waiting runner job whose lead’s findings this version answers. It goes on with this version instead of being cancelled; send it the answer with job.reply.',
@@ -3655,7 +3700,7 @@ export class Tickets {
           },
           ['kind', 'title', 'body'],
         ),
-        run: run<{
+        run: waitAfterAll<{
           adds?: string[];
           approved?: boolean;
           body: string;
@@ -3685,17 +3730,21 @@ export class Tickets {
             },
             ctx.taskId,
           );
-          return {
+          const result = {
             ticket: ticket.id,
             kind: artifact.kind,
             version: artifact.version,
             ...(voided.length && { voidedJobs: voided }),
-            ...(item.kind === 'requirements' &&
-              item.selfDecided?.length && {
-                review: reviewed
-                  ? waitedReviewResult(reviewed)
-                  : { status: 'failed', note: changeJobsGoAhead },
-              }),
+          };
+          return async () => {
+            if (!reviewed) return result;
+            const outcome = await reviewed;
+            return {
+              ...result,
+              review: outcome
+                ? waitedReviewResult(outcome)
+                : { status: 'failed', note: changeJobsGoAhead },
+            };
           };
         }),
       },
@@ -3996,7 +4045,7 @@ export class Tickets {
     const adds = item.adds!.filter((entry) => entry.trim());
     if (adds.length && !filled(item.whyNotExisting))
       throw new ToolFailure(
-        'adds lists something, so whyNotExisting is required: without new settings, commands or mechanisms, can what exists do it? If not, why not?',
+        'adds lists something, so whyNotExisting is required: without new settings, commands or mechanisms, can what exists do it? If not, why not? Fill it in from what you know; when the answer needs information only the owner has, ask the owner with ticket.ask, category missing_info, saying in checked what you looked at.',
       );
     return requirementsBody(
       this.#deps.config().locale,

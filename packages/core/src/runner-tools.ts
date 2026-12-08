@@ -438,8 +438,21 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
       },
       run: async (args, task) => {
         ensureOwner(task);
-        await deps.reviews.settleReviews();
-        const results = (args as { jobs: StartItem[] }).jobs.map((item) => {
+        const items = (args as { jobs: StartItem[] }).jobs;
+        // Change jobs wait for reviews in flight on their tickets.
+        const chatTicket = ticketOfWorkChat(deps.store.resolveChat(task.chat));
+        await deps.reviews.settleReviews(
+          items.flatMap((item) => {
+            if (item.query) return [];
+            const earlier =
+              item.continue === undefined
+                ? undefined
+                : deps.jobs.find(task.chat, item.continue);
+            const id = earlier ? earlier.ticketId : (item.ticket ?? chatTicket);
+            return id === null || id === undefined ? [] : [id];
+          }),
+        );
+        const results = items.map((item) => {
           try {
             return startOne(task, item);
           } catch (error) {
@@ -489,8 +502,20 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
                 throw new ToolFailure(
                   m().notWaiting(shortJobId(job.id), job.status),
                 );
-              // Requirements rewritten since the lead got them go with the answer.
+              // Requirements rewritten since the lead got them go with the
+              // answer, once their review findings are handled.
               const update = newerRequirements(deps.store, job);
+              if (update && job.ticketId !== null && !job.request?.query) {
+                await deps.reviews.settleReviews([job.ticketId]);
+                const blocking = deps.reviews.blockingFindings(job.ticketId);
+                if (blocking.length)
+                  throw new ToolFailure(
+                    m().reviewFindingsOpen(
+                      job.ticketId,
+                      blocking.map(({ id, problem }) => `${id}: ${problem}`),
+                    ),
+                  );
+              }
               const answer = update ? `${text}\n\n${update.context}` : text;
               try {
                 await deps.hub.reply(job, {

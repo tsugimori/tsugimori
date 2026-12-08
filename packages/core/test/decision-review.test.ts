@@ -75,7 +75,8 @@ test('decision review answers are parsed strictly', () => {
 test('an objection counts only with a citation from the record, once; a principle finding needs a citation', () => {
   const record = reviewCitations(input(requirements(['Blue'])));
   const cited = (cite: string) => cites(record, cite);
-  assert.deepEqual([...record].sort(), ['#3', '#9', 'chat/g/7', 'work/3/1']);
+  // The reviewed ticket #3 itself is no case to cite.
+  assert.deepEqual([...record].sort(), ['#9', 'chat/g/7', 'work/3/1']);
   const finding = (type: string, list?: string[]) => ({
     type,
     problem: `${type} ${list?.join(' ') ?? ''}`,
@@ -86,7 +87,9 @@ test('an objection counts only with a citation from the record, once; a principl
     parseDecisionReview(JSON.stringify({ findings }), { cited })?.map(
       ({ problem }) => problem,
     );
-  // No citation, or one that is not in the record: not a finding.
+  // No citation, the reviewed ticket itself, or one that is not in the
+  // record: not a finding.
+  assert.deepEqual(parse(finding('objection', ['#3'])), []);
   assert.deepEqual(parse(finding('objection')), []);
   assert.deepEqual(parse(finding('objection', ['msg 99', '#4'])), []);
   // A message ID, also inside a longer citation, or a ticket number counts.
@@ -96,8 +99,8 @@ test('an objection counts only with a citation from the record, once; a principl
   assert.deepEqual(parse(finding('objection', ['9'])), ['objection 9']);
   // Only the first objection counts.
   assert.deepEqual(
-    parse(finding('objection', ['#3']), finding('objection', ['#9'])),
-    ['objection #3'],
+    parse(finding('objection', ['#9']), finding('objection', ['work/3/1'])),
+    ['objection #9'],
   );
   assert.deepEqual(
     parse(finding('principle'), finding('principle', ['Put speed first.'])),
@@ -108,7 +111,7 @@ test('an objection counts only with a citation from the record, once; a principl
   // Without decisions of the agent's own to object to, there is none.
   assert.deepEqual(
     parseDecisionReview(
-      JSON.stringify({ findings: [finding('objection', ['#3'])] }),
+      JSON.stringify({ findings: [finding('objection', ['#9'])] }),
       { cited, objection: false },
     ),
     [],
