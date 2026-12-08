@@ -367,6 +367,8 @@ const messages = {
         `Runner ${c(id)} is not connected, so this cannot reach it now.`,
       prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
         `${c(tool)} is not logged in on runner ${c(runner)}, so this job will stop after pushing its branch and will not open a ${tool === 'gh' ? 'pull request' : 'merge request'}.`,
+      reviewFindingsOpen: (ticket: number, findings: string[]) =>
+        `Change jobs of ticket #${ticket} wait until each finding of its requirements review is handled: write a requirements version that names it in handles, or log with ticket.decide one sentence on why you keep it, with handles. Read-only queries are not affected. Open findings:\n${findings.map((line) => `- ${line}`).join('\n')}`,
       escalateNoDirection:
         'no_direction is not forwarded with job.escalate, because the job would stop and wait. Answer with job.reply so the lead goes on with your proposal, then ask the owner with ticket.ask (category no_direction) and change course if the answer differs.',
       escalated:
@@ -1115,6 +1117,8 @@ const messages = {
       runnerOffline: (id: string) => `執行器 ${c(id)} 未連線，目前無法送達。`,
       prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
         `執行器 ${c(runner)} 上的 ${c(tool)} 未登入，這個工作會停在推送分支，不會開 ${tool === 'gh' ? 'pull request' : 'merge request'}。`,
+      reviewFindingsOpen: (ticket: number, findings: string[]) =>
+        `工單 #${ticket} 的需求審查有項目還沒處理，處理完之前不能派出會改程式的工作：寫一版需求並在 handles 列出處理的項目，或用 ticket.decide 記一句為什麼不改並帶 handles。唯讀查詢不受影響。還沒處理的項目：\n${findings.map((line) => `- ${line}`).join('\n')}`,
       escalateNoDirection:
         'no_direction 不用 job.escalate 轉送，因為工作會停下來等。先用 job.reply 請 lead 照你的建議做，再用 ticket.ask（類別 no_direction）問擁有者，答案不同再改。',
       escalated: '問題已送給擁有者，對方的回覆會直接轉給工作。',

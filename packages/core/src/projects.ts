@@ -232,6 +232,9 @@ export function resolveDelivery({
   return requested ?? continued ?? project?.delivery ?? defaultDelivery;
 }
 
+/** The agent guidance files of a project repository, in the order they are read. */
+export const agentGuidanceFiles = ['AGENTS.md', 'CLAUDE.md'] as const;
+
 export interface ProjectDependencies {
   /** Directory for fetched copies of project repositories. */
   cacheDirectory: string;
@@ -498,6 +501,43 @@ export class Projects {
       commits: commits.length,
     });
     return commits;
+  }
+
+  /**
+   * The project's agent guidance files on its default branch, such as
+   * AGENTS.md, read from its fetched copy after a `check` brought it up to
+   * date; `record` gets the commits that check found. Missing files are left
+   * out; a copy that cannot be read fails.
+   */
+  async agentGuidance(name: string, record: (commits: TicketCommit[]) => void) {
+    const project = this.get(name);
+    if (!project) throw new Error(`Project "${name}" is not registered`);
+    await this.check(project.name, record);
+    const directory = `--git-dir=${this.#cache(project.name)}`;
+    const ref = `refs/heads/${project.defaultBranch}`;
+    const present = new Set(
+      (
+        await this.#deps.git([
+          directory,
+          'ls-tree',
+          '--name-only',
+          ref,
+          '--',
+          ...agentGuidanceFiles,
+        ])
+      )
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+    const files: { path: string; text: string }[] = [];
+    for (const path of agentGuidanceFiles)
+      if (present.has(path))
+        files.push({
+          path,
+          text: await this.#deps.git([directory, 'show', `${ref}:${path}`]),
+        });
+    return files;
   }
 
   /** The gateway's own repository, named after its `origin` remote. */

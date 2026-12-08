@@ -1009,6 +1009,7 @@ function toolsFixture(
       adapter: {} as never,
       address: { chatId: chat.chatId },
     }),
+    reviews: { blockingFindings: () => [], settleReviews: async () => {} },
     ticketAvailable: (ticket) => ticket.title !== 'hidden',
     trace: f.trace,
   });

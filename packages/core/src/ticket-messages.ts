@@ -35,7 +35,7 @@ interface EventTemplates {
   plan(done: number, items: number): string;
   question(id: string, text: string, category?: string): string;
   relation(kind: string, id: number): string;
-  review(action: string, count: number): string;
+  review(action: string, count: number, skipped?: string): string;
   reviewFailed(action: string): string;
   splitChild(id: number, title: string): string;
   splitParent(id: number): string;
@@ -120,8 +120,8 @@ const messages = {
       question: (id, text, category) =>
         `Asked ${id}${category ? ` (${category})` : ''}: ${text}`,
       relation: (kind, id) => `${kind} #${id}`,
-      review: (action, count) =>
-        `Review of ${action}: ${count} ${count === 1 ? 'finding' : 'findings'}`,
+      review: (action, count, skipped) =>
+        `Review of ${action}: ${count} ${count === 1 ? 'finding' : 'findings'}${skipped ? ` (principles not checked: ${skipped})` : ''}`,
       reviewFailed: (action) => `Review of ${action} failed`,
       splitChild: (id, title) => `Split into #${id}: ${title}`,
       splitParent: (id) => `Split from #${id}`,
@@ -151,6 +151,7 @@ const messages = {
       existing: 'Can what exists do it?',
       untouched: 'Behavior that must not change',
       premises: 'Premises for the lead to check',
+      selfDecided: 'Decided by me, visible to users',
       line: (label: string, text: string) => `**${label}:** ${text}`,
       separator: '; ',
     },
@@ -304,7 +305,8 @@ const messages = {
       question: (id, text, category) =>
         `提問 ${id}${category ? `（${category}）` : ''}：${text}`,
       relation: (kind, id) => `${kind} #${id}`,
-      review: (action, count) => `審查${action}：${count} 個問題`,
+      review: (action, count, skipped) =>
+        `審查${action}：${count} 個問題${skipped ? `（沒有對照原則：${skipped}）` : ''}`,
       reviewFailed: (action) => `審查${action}失敗`,
       splitChild: (id, title) => `拆出 #${id}：${title}`,
       splitParent: (id) => `從 #${id} 拆出`,
@@ -331,6 +333,7 @@ const messages = {
       existing: '用現有的東西能不能做到',
       untouched: '不能被動到的行為',
       premises: '給 lead 先查的前提',
+      selfDecided: '自己定、會改變使用者看到什麼的項目',
       line: (label: string, text: string) => `**${label}**：${text}`,
       separator: '；',
     },
@@ -417,6 +420,8 @@ export interface RequirementsOpening {
   notDoing?: string;
   outcome: string;
   pain: string;
+  /** The agent's own decisions in this version that change what users see. */
+  selfDecided: readonly string[];
   /** Why what exists is not enough; only when `adds` lists something. */
   whyNotExisting?: string;
 }
@@ -455,6 +460,11 @@ export function requirementsBody(
     ].join('\n'),
     ...(adds.length && opening.whyNotExisting?.trim()
       ? [`## ${r.existing}\n\n${opening.whyNotExisting.trim()}`]
+      : []),
+    ...(opening.selfDecided.length
+      ? [
+          `## ${r.selfDecided}\n\n${opening.selfDecided.map((entry) => `- ${line(entry)}`).join('\n')}`,
+        ]
       : []),
     body.trim(),
   ]
@@ -567,6 +577,7 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
         : e.review(
             name,
             Array.isArray(data.findings) ? data.findings.length : 0,
+            string(data.principlesSkipped) || undefined,
           );
     }
   }

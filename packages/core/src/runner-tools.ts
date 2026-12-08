@@ -24,6 +24,7 @@ import type { Jobs } from './jobs.ts';
 import type { RunnerMessage } from './runner-protocol.ts';
 import type { RunnerRelay } from './runner-relay.ts';
 import type { RunnerHub } from './runners.ts';
+import type { Tickets } from './tickets.ts';
 
 import { describeErrorForModel } from './errors.ts';
 import { jobQuestion, runnerJobProvider, shortJobId } from './jobs.ts';
@@ -56,6 +57,11 @@ interface Dependencies {
   locale(): Config['locale'];
   redact(text: string): string;
   relay: RunnerRelay;
+  /**
+   * The review findings of a ticket that block change jobs and were not
+   * handled yet; `settleReviews` waits for reviews in flight first.
+   */
+  reviews: Pick<Tickets, 'blockingFindings' | 'settleReviews'>;
   store: Store;
   /**
    * Where a job's escalated question is posted: the job's chat without a reply
@@ -248,6 +254,16 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     // Implementation waits for decided requirements (tickets: dev gate).
     if (!query && ticket?.kind === 'dev' && ticket.status === 'discussing')
       throw new ToolFailure(m().ticketDiscussing(ticket.id));
+    // ... and for the findings of a review the agent waited for.
+    const blocking =
+      query || !ticket ? [] : deps.reviews.blockingFindings(ticket.id);
+    if (blocking.length)
+      throw new ToolFailure(
+        m().reviewFindingsOpen(
+          ticket!.id,
+          blocking.map(({ id, problem }) => `${id}: ${problem}`),
+        ),
+      );
     const minutes =
       item.timeoutMinutes ?? runnerLimits.defaultTimeoutMs / 60_000;
     if (minutes > runnerLimits.maxTimeoutMs / 60_000)
@@ -396,6 +412,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
       },
       run: async (args, task) => {
         ensureOwner(task);
+        await deps.reviews.settleReviews();
         const results = (args as { jobs: StartItem[] }).jobs.map((item) => {
           try {
             return startOne(task, item);

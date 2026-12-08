@@ -65,7 +65,9 @@ key, which must replace the old deploy key.
    and naming another one is refused. Both cases behave the same: the job records the ticket, the ticket's latest
    requirements and decision log are attached to the prompt, and the ticket records the job's start, end and
    delivery. The job still belongs to the chat that started it, which gets its progress, questions and wake-ups. A change job of a `dev` ticket that is
-   still `discussing` is refused until its requirements are approved. A job started for a ticket goes through the
+   still `discussing` is refused until its requirements are approved, and a change job of a ticket is refused while
+   findings of a requirements review the agent waited for are not handled; the error lists them (read-only queries
+   are not affected). A job started for a ticket goes through the
    ticket's [decision review](tickets.md#decision-review) when it is created, before it is dispatched. A change job
    is refused while another unfinished change job of the same runner works on the same repository (compared like
    project remotes) and branch, including one started earlier in the same call, because a branch can have only one
