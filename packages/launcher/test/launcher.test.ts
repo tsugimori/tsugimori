@@ -20,6 +20,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { UpdateProposal, UpdateReport } from '../src/protocol.ts';
 import type { SwitchState } from '../src/state.ts';
 
+import { Gateway } from '../src/gateway.ts';
 import { Launcher } from '../src/launcher.ts';
 import { backupDatabase } from '../src/releases.ts';
 
@@ -49,7 +50,55 @@ interface Event {
   slot?: string;
 }
 
+/**
+ * Stops the clock from a gateway's first status request until it answers one
+ * or exits. The health window then counts only time the gateway can reply in,
+ * so a slow gateway start on a busy host cannot use it up. With `stall` set, a
+ * gateway that has answered leaves later status requests unanswered.
+ */
+function watchStatus(t: TestContext) {
+  const now = Date.now;
+  let offset = 0;
+  let held: { at: number; child: object } | undefined;
+  const release = (child: object) => {
+    if (held?.child !== child) return;
+    offset = now() - held.at;
+    held = undefined;
+  };
+  const answered = new WeakSet<object>();
+  const status = { stall: false, unanswered: 0 };
+  t.mock.method(Date, 'now', () => held?.at ?? now() - offset);
+  const { request } = Gateway.prototype;
+  t.mock.method(
+    Gateway.prototype,
+    'request',
+    function (this: Gateway, ...args: Parameters<Gateway['request']>) {
+      const [type, , signal] = args;
+      const child = this.current;
+      if (type !== 'status' || !child) return request.apply(this, args);
+      if (answered.has(child)) {
+        if (!status.stall) return request.apply(this, args);
+        status.unanswered++;
+        return new Promise((_, reject) =>
+          signal?.addEventListener('abort', () => reject(signal.reason)),
+        );
+      }
+      if (!held) {
+        held = { at: now() - offset, child };
+        void child.exited.then(() => release(child));
+      }
+      return request.apply(this, args).then((body) => {
+        answered.add(child);
+        release(child);
+        return body;
+      });
+    },
+  );
+  return status;
+}
+
 async function fixture(t: TestContext) {
+  const status = watchStatus(t);
   const root = await mkdtemp(join(tmpdir(), 'tsugimori-launcher-'));
   const app = join(root, 'app');
   const workspace = join(root, 'ws');
@@ -116,6 +165,7 @@ async function fixture(t: TestContext) {
     backups,
     current,
     events,
+    status,
     switchPath,
     // The fake gateway polls for flags and reads them as soon as they exist,
     // so a flag appears only with its whole value.
@@ -727,6 +777,27 @@ test(
     assert.ok(!(await f.events()).some(({ event }) => event === 'stop'));
     assert.equal(await launcher.stop(), 0);
     await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
+  },
+);
+
+test(
+  'a status request cut off by the end of the health window keeps the last answer',
+  { timeout: 20_000 },
+  async (t) => {
+    const f = await fixture(t);
+    f.status.stall = true;
+    await f.switching('rolling_back');
+    await f.flag('unhealthy');
+    const launcher = f.launch();
+    const result = await f.until((events) =>
+      events.find(({ event }) => event === 'report'),
+    );
+    assert.deepEqual(result.body?.report, {
+      kind: 'rollback_unhealthy',
+      failure: { kind: 'schema_mismatch', logTail: 'fake gateway warning\n' },
+    });
+    assert.ok(f.status.unanswered >= 1);
+    assert.equal(await launcher.stop(), 0);
   },
 );
 

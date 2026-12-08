@@ -108,7 +108,7 @@ If the backup or the symlink change fails, the launcher removes the switch recor
 
 ## Health check and rollback
 
-The new launcher starts the gateway and gives it two minutes to report the new revision, the expected database schema, and every enabled platform and agent attached. After a healthy switch, the launcher logs `update.switched` with both revisions, clears the inactive slot's build files, and prunes update backups.
+The new launcher starts the gateway and gives it two minutes to report the new revision, the expected database schema, and every enabled platform and agent attached. The launcher asks for the gateway's status, waits up to five seconds for each answer, and asks again two seconds later. When the two minutes end without a healthy answer, the failure is the gateway's last answer or error; a request cut short by the end of the window does not replace it. After a healthy switch, the launcher logs `update.switched` with both revisions, clears the inactive slot's build files, and prunes update backups.
 
 A failed health check causes a rollback:
 
@@ -139,4 +139,4 @@ The launcher writes one JSON object per line to stdout. Events include `update.c
 
 ## Development
 
-Launcher tests use `fixtures/gateway.mjs` as a fake gateway and `fixtures/runner.mjs` as a stand-in for `git` and `corepack`. The bootloader runs the launcher from `dist/main.js`, so run `corepack pnpm build` before trying the bootloader by hand.
+Launcher tests use `fixtures/gateway.mjs` as a fake gateway and `fixtures/runner.mjs` as a stand-in for `git` and `corepack`. The test fixture holds `Date.now` from a gateway's first status request until the gateway answers or exits, so a slow gateway start on a busy host does not use up the short test health window. The bootloader runs the launcher from `dist/main.js`, so run `corepack pnpm build` before trying the bootloader by hand.
