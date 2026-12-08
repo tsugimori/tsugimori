@@ -113,7 +113,8 @@ async function ticketsFixture(
       turns.push(request);
       state.tools = request.tools;
       const prompt = lastMessage(request) ?? '';
-      const call = /^call (\S+) ([\s\S]+)$/u.exec(prompt);
+      // `read call ...` reads the tickets the call names with ticket.get first.
+      const call = /^(read )?call (\S+) ([\s\S]+)$/u.exec(prompt);
       // `calls [[tool, args], ...]` runs several tools in order in one turn.
       const calls = /^calls (\[[\s\S]+\])$/u.exec(prompt);
       if (state.wakeCall && prompt.includes('Background job finished')) {
@@ -133,10 +134,24 @@ async function ticketsFixture(
           results.push(await tool.run(args));
         }
       if (call) {
-        const tool = request.tools.find(({ name }) => name === call[1]);
-        assert.ok(tool, `tool ${call[1]}`);
+        const tool = request.tools.find(({ name }) => name === call[2]);
+        assert.ok(tool, `tool ${call[2]}`);
         try {
-          results.push(await tool.run(JSON.parse(call[2]!)));
+          const args = JSON.parse(call[3]!) as {
+            items?: { ticket?: unknown }[];
+            ticket?: unknown;
+          };
+          if (call[1]) {
+            const tickets = [
+              ...new Set(
+                (args.items ?? [{}]).map((item) => item.ticket ?? args.ticket),
+              ),
+            ].filter((ticket) => ticket !== undefined);
+            await request.tools
+              .find(({ name }) => name === 'ticket.get')!
+              .run(tickets.length ? { tickets } : {});
+          }
+          results.push(await tool.run(args));
         } catch (error) {
           results.push({ error: (error as Error).message });
         }
@@ -191,6 +206,24 @@ async function ticketsFixture(
     await until(t, () => results.length > before);
     return results.at(-1) as Record<string, unknown>;
   };
+  /**
+   * `ticket.artifact` in a turn that reads its tickets with ticket.get
+   * first, as a new version of existing requirements needs.
+   */
+  const rewrite = async (
+    id: string,
+    args: unknown,
+    overrides: Partial<InboundMessage> = {},
+  ) => {
+    const before = results.length;
+    await send(
+      id,
+      `read call ticket.artifact ${JSON.stringify(args)}`,
+      overrides,
+    );
+    await until(t, () => results.length > before);
+    return results.at(-1) as Record<string, unknown>;
+  };
   const sent = (replyTo: string) =>
     f.platform.sent.filter((message) => message.replyTo === replyTo);
   let commands = 0;
@@ -225,6 +258,7 @@ async function ticketsFixture(
     dev,
     results,
     reviews,
+    rewrite,
     send,
     sent,
     settled,
@@ -1197,6 +1231,10 @@ test('the agent decides for the owner, asks only in six categories with its prop
     /list the engineering defaults you decided yourself under a “decided by me” heading/u,
   );
   assert.match(
+    description('ticket.artifact'),
+    /Write a new requirements version from the latest one this turn has read, from ticket\.get, its own last write or a refused write: when this turn has not read the ticket’s requirements or another turn wrote a newer version since, the item is refused with written: false and its result gives the latest version; merge your changes into it and write again\./u,
+  );
+  assert.match(
     description('ticket.decide'),
     /Set autonomous for a decision you made yourself as the owner’s decider/u,
   );
@@ -1388,7 +1426,7 @@ test('requirements need the opening section, which leads the body the owner, the
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
   let n = 0;
   const write = (args: Record<string, unknown>) =>
-    f.call(`w${++n}`, 'ticket.artifact', {
+    f.rewrite(`w${++n}`, {
       ticket: 1,
       kind: 'requirements',
       title: 'Export',
@@ -1478,7 +1516,7 @@ test('requirements need the opening section, which leads the body the owner, the
   const got = await f.call('m2', 'ticket.get', { ticket: 1 });
   assert.equal((got.artifacts as { body: string }[])[0]!.body, second);
   // Other artifacts have no opening section and take none of its fields.
-  await f.call('m3', 'ticket.artifact', {
+  await f.rewrite('m3', {
     ticket: 1,
     kind: 'note',
     title: 'Notes',
@@ -1488,7 +1526,7 @@ test('requirements need the opening section, which leads the body the owner, the
     f.store.ticketArtifacts(1, true).find(({ kind }) => kind === 'note')?.body,
     'Plain.',
   );
-  const refused = await f.call('m4', 'ticket.artifact', {
+  const refused = await f.rewrite('m4', {
     ticket: 1,
     kind: 'design',
     title: 'Design',
@@ -1501,7 +1539,7 @@ test('requirements need the opening section, which leads the body the owner, the
 test('the opening section follows the workspace language', async (t) => {
   const f = await ticketsFixture(t, { locale: 'zh-TW' });
   await f.call('m1', 'ticket.open', { kind: 'dev', title: '匯出' });
-  await f.call('m2', 'ticket.artifact', {
+  await f.rewrite('m2', {
     ticket: 1,
     kind: 'requirements',
     title: '匯出',
@@ -1517,7 +1555,7 @@ test('the opening section follows the workspace language', async (t) => {
     f.store.ticketArtifacts(1)[0]!.body,
     '**痛點**：等很久（msg 7）\n**做完之後**：馬上拿到\n**會新增**：一個指令\n**不做**：排程\n\n## 用現有的東西能不能做到\n\n現在沒有匯出。\n\n## 自己定、會改變使用者看到什麼的項目\n\n- 按鈕放在右上角\n\n本文',
   );
-  await f.call('m3', 'ticket.artifact', {
+  await f.rewrite('m3', {
     ticket: 1,
     kind: 'requirements',
     title: '匯出',
@@ -4560,7 +4598,7 @@ test('decisions and requirements are reviewed without blocking, and findings rea
 
   // Requirements: the review reads the previous version; no findings post nothing.
   f.state.review = '{"findings":[]}';
-  await f.call('m7', 'ticket.artifact', {
+  await f.rewrite('m7', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -4569,7 +4607,7 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   });
   await until(t, () => reviewSpans(f).length === 2);
   const sent = f.platform.sent.length;
-  await f.call('m8', 'ticket.artifact', {
+  await f.rewrite('m8', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -4609,7 +4647,7 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   await f.settled();
   assert.equal(header(f.turns.at(-1)!)?.decisionReviews, undefined);
   // Other artifact kinds are not reviewed.
-  await f.call('m9', 'ticket.artifact', {
+  await f.rewrite('m9', {
     ticket: 1,
     kind: 'note',
     title: 'Note',
@@ -4646,9 +4684,8 @@ test('the decision review reads the ticket’s messages from every sender, the a
     owner({ mentionsBot: true }),
   );
   await f.settled();
-  await f.call(
+  await f.rewrite(
     'm3',
-    'ticket.artifact',
     {
       ticket: 1,
       kind: 'requirements',
@@ -4692,9 +4729,8 @@ test('the decision review reads the ticket’s messages from every sender, the a
     owner({ mentionsBot: true }),
   );
   await f.settled();
-  await f.call(
+  await f.rewrite(
     'm5',
-    'ticket.artifact',
     {
       ticket: 1,
       kind: 'requirements',
@@ -5202,9 +5238,8 @@ test('a job voided by new requirements ends without waking the chat', async (t) 
   await f.settled();
   const reply = f.sent('m1').at(-1)!;
   const inTicket = { replyTo: { id: reply.messageId }, repliesToBot: true };
-  await f.call(
+  await f.rewrite(
     'm2',
-    'ticket.artifact',
     {
       ticket: 1,
       kind: 'requirements',
@@ -5221,9 +5256,8 @@ test('a job voided by new requirements ends without waking the chat', async (t) 
     inTicket,
   )) as { jobs: { jobId?: string }[] };
   const jobId = result.jobs[0]!.jobId!;
-  const voided = (await f.call(
+  const voided = (await f.rewrite(
     'm4',
-    'ticket.artifact',
     {
       ticket: 1,
       kind: 'requirements',
@@ -5247,7 +5281,7 @@ test('requirements rewritten for a lead’s findings keep that lead’s job; oth
   f.store.saveRunner(savedRunner('box'));
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
   await f.settled();
-  await f.call('m2', 'ticket.artifact', {
+  await f.rewrite('m2', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -5271,7 +5305,7 @@ test('requirements rewritten for a lead’s findings keep that lead’s job; oth
   const lead = job('waiting_input');
   const other = job('running');
   // Only a waiting runner job of the ticket can go on.
-  const refused = await f.call('m3', 'ticket.artifact', {
+  const refused = await f.rewrite('m3', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -5284,7 +5318,7 @@ test('requirements rewritten for a lead’s findings keep that lead’s job; oth
     /continueJob must name a runner job of #1 that waits for your answer/u,
   );
   assert.equal(f.store.ticketArtifacts(1).length, 1);
-  const written = await f.call('m4', 'ticket.artifact', {
+  const written = await f.rewrite('m4', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -5302,6 +5336,285 @@ test('requirements rewritten for a lead’s findings keep that lead’s job; oth
       'When its findings make you rewrite the requirements, write the new version with continueJob set to that job, so the same lead goes on with it instead of being cancelled, then answer with job.reply, which carries the new version. When the lead needs something beyond what the requirements add, answer one of two ways: drop it and move it to what the requirements do not do, or add it to adds, log it with ticket.decide and list it in your report to the owner.',
     ),
   );
+});
+
+/** The body of the latest requirements version of #1. */
+const latestBody = (f: Awaited<ReturnType<typeof ticketsFixture>>) =>
+  f.store.ticketArtifacts(1, true).find(({ kind }) => kind === 'requirements')!
+    .body!;
+
+/** #1 with requirements v1 written by an earlier turn, and a running job of it. */
+async function requirementsTicket(t: TestContext) {
+  const f = await ticketsFixture(t);
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.call('m2', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body: 'One.',
+  });
+  await f.settled();
+  f.store.setAllowlisted(groupChat, true);
+  const record = newJobRecord({
+    ...chat,
+    label: 'running',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: Date.now(),
+    status: 'running',
+    ticketId: 1,
+    userId: 'owner',
+  });
+  f.store.createJob(record, { chat: 10, total: 10 });
+  /** Runs `calls` in one turn and returns their results. */
+  const turn = async (
+    id: string,
+    calls: [string, unknown][],
+    overrides: Partial<InboundMessage> = {},
+  ) => {
+    const before = f.results.length;
+    await f.send(id, `calls ${JSON.stringify(calls)}`, overrides);
+    await until(t, () => f.results.length === before + calls.length);
+    return f.results.slice(before) as Record<string, unknown>[];
+  };
+  /**
+   * Starts a turn in the DM that runs `calls` and keeps running until
+   * released; `run` calls a tool as that turn.
+   */
+  const held = async (id: string, calls: [string, unknown][]) => {
+    const hold = Promise.withResolvers<void>();
+    f.state.hold = hold.promise;
+    await turn(id, calls);
+    f.state.hold = undefined;
+    const tools = f.state.tools;
+    return {
+      run: (name: string, args: unknown) =>
+        tools
+          .find((tool) => tool.name === name)!
+          .run(args, undefined as never) as Promise<Record<string, unknown>>,
+      release: async () => {
+        hold.resolve();
+        await f.settled();
+      },
+    };
+  };
+  /** A turn of the owner in the group, next to a held DM turn. */
+  const inGroup = group({ userId: 'owner' });
+  const requirements = (body: string, extra: Record<string, unknown> = {}) => ({
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body,
+    ...extra,
+  });
+  const versions = () =>
+    f.store
+      .ticketArtifacts(1)
+      .filter(({ kind }) => kind === 'requirements')
+      .map(({ version }) => version);
+  return {
+    f,
+    held,
+    inGroup,
+    job: record.id,
+    requirements,
+    turn,
+    versions,
+  };
+}
+
+test('a turn whose read requirements another turn replaced is refused with the latest version, then writes from it', async (t) => {
+  const { f, held, inGroup, job, requirements, turn, versions } =
+    await requirementsTicket(t);
+  const a = await held('a1', [['ticket.get', { ticket: 1 }]]);
+  // Another turn reads v1 and writes v2.
+  const [, second] = await turn(
+    'b1',
+    [
+      ['ticket.get', { ticket: 1 }],
+      ['ticket.artifact', requirements('Two.')],
+    ],
+    inGroup,
+  );
+  assert.equal(second!.version, 2);
+  await until(t, () => f.store.getJob(job)?.status === 'cancelled');
+  const job2 = newJobRecord({
+    ...chat,
+    label: 'running',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: Date.now(),
+    status: 'running',
+    ticketId: 1,
+    userId: 'owner',
+  });
+  f.store.createJob(job2, { chat: 10, total: 10 });
+  await until(t, () => reviewEvents(f, 1).length === 2);
+  const reviews = f.reviews.length;
+  // The first turn still holds v1: its write is refused with v2.
+  const refused = await a.run(
+    'ticket.artifact',
+    requirements('One, changed.', { selfDecided: ['Blue'] }),
+  );
+  assert.deepEqual(refused, {
+    ticket: 1,
+    kind: 'requirements',
+    written: false,
+    reason:
+      'Not written: this turn read v1, and v2 was written since. Nothing was voided or reviewed. Merge this turn’s changes into v2 below and write again.',
+    latest: { version: 2, title: 'Export', body: latestBody(f) },
+  });
+  assert.match(latestBody(f), /Two\./u);
+  assert.deepEqual(versions(), [1, 2]);
+  assert.equal(f.store.getJob(job2.id)?.status, 'running');
+  assert.equal(
+    f.store.ticketEvents({ ticketId: 1, kind: 'jobs_voided' }).length,
+    1,
+  );
+  // The refused result counts as reading v2, so writing again succeeds.
+  const written = await a.run('ticket.artifact', requirements('Two, changed.'));
+  assert.equal(written.version, 3);
+  assert.deepEqual(written.voidedJobs, [job2.id]);
+  assert.deepEqual(versions(), [1, 2, 3]);
+  // Only the written version was reviewed.
+  await until(t, () => reviewEvents(f, 1).length === 3);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(f.reviews.length, reviews + 1);
+  assert.equal(reviewEvents(f, 1).length, 3);
+  await a.release();
+});
+
+test('a turn that has not read a ticket’s requirements cannot write a new version; reading them in the same turn lets it', async (t) => {
+  const { f, held, requirements, versions } = await requirementsTicket(t);
+  // The ticket list and the header give no requirements text.
+  const a = await held('a1', [['ticket.list', {}]]);
+  const refused = await a.run('ticket.artifact', requirements('Two.'));
+  assert.equal(refused.written, false);
+  assert.equal(
+    refused.reason,
+    'Not written: this turn has not read the requirements of this ticket. Nothing was voided or reviewed. Merge this turn’s changes into v1 below and write again.',
+  );
+  assert.deepEqual(refused.latest, {
+    version: 1,
+    title: 'Export',
+    body: latestBody(f),
+  });
+  assert.deepEqual(versions(), [1]);
+  await a.release();
+  // A new turn that reads first writes at once.
+  const [, written] = await (async () => {
+    const before = f.results.length;
+    await f.send(
+      'c1',
+      `calls ${JSON.stringify([
+        ['ticket.get', { tickets: [1] }],
+        ['ticket.artifact', requirements('Two.')],
+      ])}`,
+    );
+    await until(t, () => f.results.length === before + 2);
+    return f.results.slice(before) as Record<string, unknown>[];
+  })();
+  assert.equal(written!.version, 2);
+  assert.equal(written!.written, undefined);
+});
+
+test('the first requirements version of a ticket is written without reading', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  const written = await f.call('m2', 'ticket.artifact', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body: 'One.',
+  });
+  assert.equal(written.version, 1);
+  assert.equal(f.store.ticketArtifacts(1).length, 1);
+});
+
+test('a turn writes requirements twice in a row, and other artifacts without reading', async (t) => {
+  const { f, job, requirements, turn, versions } = await requirementsTicket(t);
+  const results = await turn('a1', [
+    ['ticket.get', { ticket: 1 }],
+    ['ticket.artifact', requirements('Two.')],
+    ['ticket.artifact', requirements('Three.')],
+  ]);
+  assert.deepEqual(
+    results.slice(1).map(({ version, written }) => [version, written]),
+    [
+      [2, undefined],
+      [3, undefined],
+    ],
+  );
+  assert.deepEqual(versions(), [1, 2, 3]);
+  // Writing still voids jobs started against the old version and is reviewed.
+  assert.deepEqual(results[1]!.voidedJobs, [job]);
+  await until(t, () => reviewEvents(f, 1).length === 3);
+  // Other artifacts are written without reading, also after requirements changed.
+  const [note] = await turn('a2', [
+    ['ticket.artifact', { ticket: 1, kind: 'note', title: 'N', body: 'B' }],
+  ]);
+  assert.equal(note!.version, 1);
+});
+
+test('another artifact written after a turn read the requirements does not refuse its requirements write', async (t) => {
+  const { held, inGroup, requirements, turn, versions } =
+    await requirementsTicket(t);
+  const a = await held('a1', [['ticket.get', { ticket: 1 }]]);
+  await turn(
+    'b1',
+    [['ticket.artifact', { ticket: 1, kind: 'design', title: 'D', body: 'B' }]],
+    inGroup,
+  );
+  const written = await a.run('ticket.artifact', requirements('Two.'));
+  assert.equal(written.version, 2);
+  assert.deepEqual(versions(), [1, 2]);
+  await a.release();
+});
+
+test('a batch judges each requirements item and marks the refused one', async (t) => {
+  const { f, requirements, turn } = await requirementsTicket(t);
+  await f.call('m3', 'ticket.open', {
+    kind: 'dev',
+    title: 'Import',
+    distinctFrom: [1],
+  });
+  await f.call('m4', 'ticket.artifact', {
+    ...requirements('Import one.'),
+    ticket: 2,
+  });
+  // The turn read #1 only: its #1 item is written, its #2 item refused.
+  const [, batch] = await turn('a1', [
+    ['ticket.get', { ticket: 1 }],
+    [
+      'ticket.artifact',
+      {
+        items: [
+          requirements('Two.'),
+          { ...requirements('Import two.'), ticket: 2 },
+          { ticket: 2, kind: 'note', title: 'N', body: 'B' },
+        ],
+      },
+    ],
+  ]);
+  const { results } = batch as { results: Record<string, unknown>[] };
+  assert.deepEqual(
+    results.map(({ ticket, kind, version, written }) => [
+      ticket,
+      kind,
+      version,
+      written,
+    ]),
+    [
+      [1, 'requirements', 2, undefined],
+      [2, 'requirements', undefined, false],
+      [2, 'note', 1, undefined],
+    ],
+  );
+  assert.equal((results[1]!.latest as { version: number }).version, 1);
 });
 
 /** A dev ticket that is ready for change jobs, with a registered runner. */
@@ -5349,7 +5662,7 @@ test('a version that lists the agent’s own user-visible decisions waits for it
     ],
   });
   const reviews = f.reviews.length;
-  const written = (await f.call('w1', 'ticket.artifact', {
+  const written = (await f.rewrite('w1', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -5406,7 +5719,7 @@ test('a version that lists the agent’s own user-visible decisions waits for it
   assert.doesNotMatch(still.jobs[0]!.error ?? '', /People export/u);
   assert.match(still.jobs[0]!.error ?? '', /Dark mode/u);
   f.state.review = '{"findings":[]}';
-  await f.call('w2', 'ticket.artifact', {
+  await f.rewrite('w2', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -5450,7 +5763,7 @@ test('waited reviews of one call run together, blank decisions wait for nothing,
   const hold = Promise.withResolvers<void>();
   f.state.reviewHold = hold.promise;
   const reviews = f.reviews.length;
-  const writing = f.call('w1', 'ticket.artifact', {
+  const writing = f.rewrite('w1', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -5479,7 +5792,7 @@ test('waited reviews of one call run together, blank decisions wait for nothing,
     ['ok', 'ok'],
   );
   // Blank entries are no decisions: the version does not wait.
-  const blank = await f.call('w2', 'ticket.artifact', {
+  const blank = await f.rewrite('w2', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -5523,7 +5836,7 @@ test('waited reviews of one call run together, blank decisions wait for nothing,
     at: Date.now(),
   });
   f.state.review = finding('Dropping item 2 removes a promise.');
-  const written = (await f.call('w3', 'ticket.artifact', {
+  const written = (await f.rewrite('w3', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -5620,7 +5933,7 @@ test('a waited review that fails, times out or has no principles blocks nothing 
   const f = await ticketsFixture(t, { locale: 'zh-TW' });
   await readyTicket(f);
   const write = (id: string) =>
-    f.call(id, 'ticket.artifact', {
+    f.rewrite(id, {
       ticket: 1,
       kind: 'requirements',
       ...opening,
@@ -5701,9 +6014,8 @@ test('the reviewer reads the opening section, the chats that see the ticket, rel
   const ticket = f.store
     .listTickets({ statuses: ['discussing'] })
     .find(({ title }) => title === 'Export')!;
-  await f.call(
+  await f.rewrite(
     'g11',
-    'ticket.artifact',
     {
       ticket: ticket.id,
       kind: 'requirements',
@@ -5737,9 +6049,8 @@ test('the reviewer reads the opening section, the chats that see the ticket, rel
   );
   // A copy that cannot be read skips the principles with the reason.
   state.readFail = 'fatal: bad object';
-  await f.call(
+  await f.rewrite(
     'g12',
-    'ticket.artifact',
     {
       ticket: ticket.id,
       kind: 'requirements',
@@ -6640,7 +6951,7 @@ test('a requirements review reads the principles from the local copy without ask
   assert.equal(state.copied, true);
   const write = async (id: string) => {
     const before = reviewEvents(f, 1).length;
-    await f.call(id, 'ticket.artifact', {
+    await f.rewrite(id, {
       ticket: 1,
       kind: 'requirements',
       ...opening,
@@ -6667,7 +6978,7 @@ test('a requirements review reads the principles from the local copy without ask
 test('without the principles a requirements review skips them, says why, and change jobs still start', async (t) => {
   const { f, state } = await projectTicket(t);
   const write = (id: string) =>
-    f.call(id, 'ticket.artifact', {
+    f.rewrite(id, {
       ticket: 1,
       kind: 'requirements',
       ...opening,
@@ -6720,7 +7031,7 @@ test('job.start waits for a waited review of its ticket in flight, not for revie
   const background = Promise.withResolvers<void>();
   f.state.reviewHold = background.promise;
   let reviews = f.reviews.length;
-  const written = await f.call('w1', 'ticket.artifact', {
+  const written = await f.rewrite('w1', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -6740,7 +7051,7 @@ test('job.start waits for a waited review of its ticket in flight, not for revie
   f.state.reviewHold = waited.promise;
   f.state.review = finding('Blue is hard to read.');
   reviews = f.reviews.length;
-  const writing = f.call('w2', 'ticket.artifact', {
+  const writing = f.rewrite('w2', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -6854,7 +7165,7 @@ test('an objection without a citation from the record is dropped and counted in 
       },
     ],
   });
-  const written = (await f.call('w1', 'ticket.artifact', {
+  const written = (await f.rewrite('w1', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
@@ -6894,7 +7205,7 @@ test('an objection without a citation from the record is dropped and counted in 
       },
     ],
   });
-  const cited = (await f.call('w2', 'ticket.artifact', {
+  const cited = (await f.rewrite('w2', {
     ticket: 1,
     kind: 'requirements',
     ...opening,
