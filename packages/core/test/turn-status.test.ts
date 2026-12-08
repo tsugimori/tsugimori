@@ -467,3 +467,97 @@ test('after a rate limit the status waits out the retry delay and holds no edit 
     'delete bot-1',
   ]);
 });
+
+test('turns in one chat share the status edits, and the agent’s text does not wait for them', async (t) => {
+  const clock = manualClock();
+  const start = clock.now();
+  const calls: { at: number; call: string }[] = [];
+  const gates = new Map([
+    ['a', gate()],
+    ['b', gate()],
+  ]);
+  const written = gate();
+  const started = new Set<string>();
+  const run: AgentConnector['run'] = async function* (request) {
+    const id = request.context.at(-1)!.content as 'a' | 'b';
+    started.add(id);
+    if (id === 'a') {
+      await written.wait.promise;
+      await request.tools
+        .find(({ name }) => name === 'send.progress')!
+        .run({ text: 'Reading' });
+    }
+    await gates.get(id)!.wait.promise;
+    yield { type: 'text.final', text: `Answer ${id}` };
+  };
+  const f = await fixture(t, run, true, {
+    locale: 'en',
+    now: clock.now,
+    schedule: clock.schedule,
+  });
+  const { platform } = f.platform;
+  platform.capabilities.outboundRate = { minIntervalMs: 0, editIntervalMs: 0 };
+  const send = platform.send.bind(platform);
+  platform.send = async (message, options) => {
+    const receipt = await send(message, options);
+    calls.push({
+      at: clock.now() - start,
+      call: `send ${receipt.messageId} ${message.text}`,
+    });
+    return receipt;
+  };
+  platform.editMessage = async (target, { text }) => {
+    calls.push({
+      at: clock.now() - start,
+      call: `edit ${target.messageId} ${text}`,
+    });
+  };
+  platform.deleteMessage = async () => {};
+  const edits = () => calls.filter(({ call }) => call.startsWith('edit '));
+  const status = () =>
+    edits().filter(({ call }) => / (Thinking…|·) /u.test(call));
+
+  await f.platform.emit(inbound('a', 'a'));
+  await f.platform.emit(inbound('b', 'b'));
+  await until(t, () => started.size === 2);
+  await clock.advance(10_000);
+  await until(t, () => calls.length === 2);
+  const a = calls.find(({ call }) => call.endsWith(' 0:10'))!.call;
+  const [aMessage] = a.split(' ').slice(1, 2);
+  // Both turns are due every 5 seconds; the chat allows 3 edits at once and
+  // one every 4 seconds after that, shared by the turns.
+  const total = [2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16];
+  for (const [tick, count] of total.entries()) {
+    await clock.advance(5_000);
+    await until(t, () => status().length >= count);
+    if (tick === 3) {
+      // Right when the chat has no status edit left, the agent's text shows.
+      written.wait.resolve();
+      await until(t, () =>
+        edits().some(({ call }) => call.endsWith(' Reading')),
+      );
+    }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const times = status().map(({ at }) => at);
+  assert.equal(times.length, 16);
+  for (const [i, from] of times.entries())
+    for (const [j, to] of times.entries())
+      if (j > i) assert.ok(j - i + 1 <= 3 + (to - from) / 4_000);
+  const reading = edits().find(({ call }) => call.endsWith(' Reading'))!;
+  assert.equal(reading.at, 30_000);
+  assert.equal(times.filter((at) => at === 30_000).length, 1);
+  // Neither turn is left without updates.
+  const shown = (from: number, to: number) =>
+    new Set(
+      status()
+        .filter(({ at }) => at >= from && at <= to)
+        .map(({ call }) => call.split(' ')[1] === aMessage),
+    );
+  assert.equal(shown(25_000, 30_000).size, 2);
+  assert.equal(shown(60_000, 70_000).size, 2);
+  for (const id of ['a', 'b']) gates.get(id)!.wait.resolve();
+  await f.gateway.idle();
+  for (const id of ['a', 'b'])
+    assert.ok(calls.some(({ call }) => call.endsWith(` Answer ${id}`)));
+});

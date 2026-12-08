@@ -165,7 +165,7 @@ import {
   ticketWorkGuidance,
 } from './tickets.ts';
 import { canTrigger } from './trigger.ts';
-import { statusIntervalMs, TurnStatus } from './turn-status.ts';
+import { StatusEdits, statusIntervalMs, TurnStatus } from './turn-status.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
 import {
@@ -506,6 +506,8 @@ export class Tasks {
   readonly #deps: TaskDependencies;
   readonly #chats = new Map<string, { queued: Work[]; running: Set<Work> }>();
   readonly #work = new Map<string, Work>();
+  /** The framework's status edits, limited per chat across its turns. */
+  readonly #statusEdits = new StatusEdits(() => this.#deps.now());
   readonly #typing = new WeakMap<
     PlatformAdapter,
     Map<string, { controller: AbortController; count: number }>
@@ -2677,6 +2679,7 @@ export class Tasks {
   #stopStatus(work: Work) {
     work.status?.stop();
     work.status = undefined;
+    this.#statusEdits.release(work);
   }
 
   #closeProgress(work: Work) {
@@ -2948,6 +2951,7 @@ export class Tasks {
       return Promise.resolve({ skipped: true, reason: progress.reason });
     const result = progress.update(text, signal);
     work.status?.agentUpdated();
+    this.#statusEdits.release(work);
     return result;
   }
 
@@ -3002,8 +3006,12 @@ export class Tasks {
       startedAt: work.runStartedAt ?? now(),
       show: (note) => {
         if (note === undefined && !work.progressMessage) return;
+        const { chatId } = work.input.scheduled?.target ?? reply(message, '');
         const progress = this.#progressMessage(work, adapter, message);
-        if (!('reason' in progress)) progress.note(note);
+        if (!('reason' in progress))
+          progress.note(note, () =>
+            this.#statusEdits.take(JSON.stringify([adapter.id, chatId]), work),
+          );
       },
       text: { preparing: text.taskPreparingTool, thinking: text.taskThinking },
     });

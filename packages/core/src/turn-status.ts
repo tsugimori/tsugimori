@@ -123,3 +123,76 @@ export class TurnStatus {
     });
   }
 }
+
+/**
+ * How often one chat's turns may edit the framework's status together, on
+ * average: one edit every 4 seconds, 15 a minute. Telegram's Bot FAQ allows
+ * a bot 20 messages a minute in a group and does not say whether edits
+ * count; Microsoft's Teams rate limits list no edit operation. 15 leaves
+ * room for replies, and is more than one turn's 12 updates a minute so a
+ * switch between thinking and a tool call still shows at once.
+ */
+export const chatStatusEditGapMs = 4_000;
+/** How many status edits a chat may make at once after a quiet spell. */
+export const chatStatusEditBurst = 3;
+
+interface ChatStatusEdits {
+  /** When `credit` was last brought up to date. */
+  at: number;
+  /** Saved-up edit time, up to `chatStatusEditBurst` edits' worth. */
+  credit: number;
+  /** The turns whose edit was skipped, with when their first skip was. */
+  skipped: Map<object, number>;
+}
+
+/**
+ * Decides whether a turn may edit the framework's status now, so that all
+ * turns in a chat stay within `chatStatusEditGapMs` per edit on average. A
+ * turn leaves one edit's worth for each turn in the chat whose edit was
+ * skipped before its own, so the turns take turns instead of one taking
+ * every edit. A skipped edit is not queued; the turn's next update shows
+ * the current status.
+ */
+export class StatusEdits {
+  readonly #chats = new Map<string, ChatStatusEdits>();
+  readonly #now: () => number;
+
+  constructor(now: () => number) {
+    this.#now = now;
+  }
+
+  take(chat: string, turn: object) {
+    const now = this.#now();
+    const full = chatStatusEditBurst * chatStatusEditGapMs;
+    const state = this.#chats.get(chat) ?? {
+      credit: full,
+      at: now,
+      skipped: new Map(),
+    };
+    this.#chats.set(chat, state);
+    state.credit = Math.min(full, state.credit + now - state.at);
+    state.at = now;
+    const since = state.skipped.get(turn) ?? now;
+    const ahead = [...state.skipped].filter(
+      ([other, at]) => other !== turn && at < since,
+    ).length;
+    if (state.credit < (ahead + 1) * chatStatusEditGapMs) {
+      state.skipped.set(turn, since);
+      return false;
+    }
+    state.credit -= chatStatusEditGapMs;
+    state.skipped.delete(turn);
+    return true;
+  }
+
+  /** The turn no longer edits the framework's status until it asks again. */
+  release(turn: object) {
+    const now = this.#now();
+    const full = chatStatusEditBurst * chatStatusEditGapMs;
+    for (const [chat, state] of this.#chats) {
+      state.skipped.delete(turn);
+      if (!state.skipped.size && state.credit + now - state.at >= full)
+        this.#chats.delete(chat);
+    }
+  }
+}

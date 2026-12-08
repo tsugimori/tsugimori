@@ -159,11 +159,13 @@ export class TaskProgress {
 
   /**
    * Sets or clears the framework's note. It shows alone until the first
-   * line, then after the last line. Returns at once like `update`.
+   * line, then after the last line. Returns at once like `update`. A change
+   * that edits a message is skipped when `mayEdit` says no.
    */
-  note(text: string | undefined) {
+  note(text: string | undefined, mayEdit: () => boolean = () => true) {
     const current = this.#slots.at(-1);
     if (this.#signal.aborted || current?.failed || text === this.#note) return;
+    if (current && !mayEdit()) return;
     this.#note = text;
     if (!current) {
       if (!text) return;
