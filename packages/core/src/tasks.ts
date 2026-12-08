@@ -2983,6 +2983,20 @@ export class Tasks {
   }
 
   /**
+   * The work chat of a running ticket turn whose progress message is
+   * `messageId` in the platform conversation `chatId`.
+   */
+  ticketProgressChat(adapterId: string, chatId: string, messageId: string) {
+    for (const work of this.#work.values())
+      if (
+        ticketOfWorkChat(work.chat) !== undefined &&
+        work.progressMessage?.adapterId === adapterId &&
+        work.progressMessage.hasMessage(chatId, messageId)
+      )
+        return work.chat;
+  }
+
+  /**
    * The source message a running task replies to, when it is a message in
    * `address`; a background job's progress message replies to it too.
    */

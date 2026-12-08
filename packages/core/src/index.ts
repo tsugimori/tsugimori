@@ -6558,21 +6558,43 @@ export class Gateway {
                 : target?.ticketId != null
                   ? [target.ticketId]
                   : [];
-            for (const ticketId of ticketIds) {
+            const workStops: [
+              ChatRef,
+              { chatId: string; messageId: string; seq?: number } | undefined,
+            ][] = ticketIds.map((ticketId) => {
               const work = workChat(ticketId);
               const mirror =
                 target && store.getMessage(work, mirrorId(target), '', false);
+              return [
+                work,
+                target && {
+                  chatId: work.chatId,
+                  messageId: mirrorId(target),
+                  seq: mirror?.seq,
+                },
+              ];
+            });
+            // A ticket turn's progress message is shown in this chat but not
+            // stored, so a reply to it finds the turn through its progress.
+            const progressTurn =
+              targetId !== undefined && target?.ticketId == null
+                ? this.#tasks.ticketProgressChat(
+                    adapter.id,
+                    migratedFrom || chat.chatId,
+                    targetId,
+                  )
+                : undefined;
+            if (progressTurn)
+              workStops.push([
+                progressTurn,
+                { chatId: migratedFrom || chat.chatId, messageId: targetId! },
+              ]);
+            for (const [work, workTarget] of workStops) {
               const stopped = this.#tasks.stop(
                 work,
                 workPrincipal,
                 canStopAny,
-                target
-                  ? {
-                      chatId: work.chatId,
-                      messageId: mirrorId(target),
-                      seq: mirror?.seq,
-                    }
-                  : undefined,
+                workTarget,
               );
               if (typeof stopped === 'object')
                 result = {

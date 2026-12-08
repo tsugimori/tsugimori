@@ -123,7 +123,14 @@ async function ticketsFixture(
           results.push({ error: (error as Error).message });
         }
       }
-      await state.hold;
+      // A stopped turn ends its hold.
+      if (state.hold)
+        await Promise.race([
+          state.hold,
+          new Promise((resolve) =>
+            request.signal.addEventListener('abort', resolve),
+          ),
+        ]);
       if (prompt.startsWith('wait') || prompt.startsWith('Error')) {
         const added = io.contextSupplements?.(request.signal);
         const reading = (async () => {
@@ -5218,5 +5225,43 @@ test(
     assert.equal(result.skipped, true);
     assert.match(String(result.reason), /cannot edit and delete messages/u);
     assert.ok(!f.platform.sent.some(({ text }) => text === 'Reading'));
+  },
+);
+
+test(
+  'a reply /stop to a ticket turn’s progress message stops that turn',
+  { timeout: 10_000 },
+  async (t) => {
+    // Released before the fixture stops the gateway, so a failure cannot hang.
+    const held = Promise.withResolvers<void>();
+    t.after(() => held.resolve());
+    const f = await ticketsFixture(t);
+    trackProgress(f);
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Stop me' });
+    await f.settled();
+    const opened = f.sent('m1').at(-1)!;
+    f.state.hold = held.promise;
+    const before = f.results.length;
+    await f.send('m2', progressCalls(['Dispatching the job']), {
+      replyTo: { id: opened.messageId },
+      repliesToBot: true,
+    });
+    await until(t, () => f.results.length > before);
+    assert.deepEqual(f.results.at(-1), { queued: true });
+    const progress = () =>
+      f.platform.sent.find(({ text }) => text === 'Dispatching the job');
+    await until(t, () => progress() !== undefined);
+    const [task] = f.store.listChatTasks(work(1));
+    assert.equal(task?.status, 'running');
+    await f.platform.emit(
+      inbound('stop', '/stop', { replyTo: { id: progress()!.messageId } }),
+    );
+    await until(t, () => f.sent('stop').length > 0);
+    assert.equal(
+      f.sent('stop').at(-1)!.text,
+      'Stopped 1 running task and cleared 0 queued tasks for the replied-to message only.',
+    );
+    await f.settled();
+    assert.equal(f.store.getTask(task!.id)?.status, 'cancelled');
   },
 );
