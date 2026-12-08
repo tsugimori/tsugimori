@@ -31,6 +31,7 @@ interface EventTemplates {
   mergedInto(id: number): string;
   moved(from: number | null, to: number | null): string;
   opened(title: string, kind: string): string;
+  override(text: string, reason: string): string;
   plan(done: number, items: number): string;
   question(id: string, text: string, category?: string): string;
   relation(kind: string, id: number): string;
@@ -101,6 +102,8 @@ const messages = {
         `${count} ${count === 1 ? 'message' : 'messages'} attached`,
       decision: (text, autonomous) =>
         `${autonomous ? 'Decided by the agent' : 'Decision'}: ${text}`,
+      override: (text, reason) =>
+        `You overrode the agent’s decision: ${text} (reason: ${reason})`,
       delivery: (stage, sha) =>
         `${stage === 'merged' ? 'Merged' : 'Deployed'} ${sha}`,
       home: (chat) => `Now discussed in ${chat}`,
@@ -271,6 +274,8 @@ const messages = {
       attached: (count) => `加入 ${count} 則訊息`,
       decision: (text, autonomous) =>
         `${autonomous ? 'agent 自己定的' : '決定'}：${text}`,
+      override: (text, reason) =>
+        `你推翻了 agent 的決定：${text}（原因：${reason}）`,
       delivery: (stage, sha) =>
         `${stage === 'merged' ? '已合併' : '已部署'} ${sha}`,
       home: (chat) => `改在 ${chat} 討論`,
@@ -404,7 +409,9 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
         string(data.note) || undefined,
       );
     case 'decision':
-      return e.decision(event.text, data.autonomous === true);
+      return typeof data.overrides === 'number'
+        ? e.override(event.text, string(data.reason))
+        : e.decision(event.text, data.autonomous === true);
     case 'artifact': {
       const kind = string(data.kind) as TicketArtifactKind;
       return e.artifact(

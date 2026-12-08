@@ -1475,9 +1475,8 @@ export class Tickets {
             ...(answeredBy && { answeredBy }),
           };
         }),
-        decisions: store
-          .ticketEvents({ ticketId: ticket.id, kind: 'decision' })
-          .map(({ at, data, text }) => {
+        decisions: decisionLog(store, ticket.id).map(
+          ({ autonomous, event: { at, data, text }, overriddenBy }) => {
             const source = this.#logMessage(
               ticket.id,
               typeof data?.source === 'string' ? data.source : null,
@@ -1485,13 +1484,17 @@ export class Tickets {
             return {
               at: new Date(at).toISOString(),
               text,
-              autonomous: data?.autonomous === true,
+              autonomous,
+              ...(overriddenBy && {
+                overriddenByOwner: { reason: overriddenBy.reason },
+              }),
               ...(Array.isArray(data?.questions) && {
                 questions: data.questions.map(String),
               }),
               ...(source && { source }),
             };
-          }),
+          },
+        ),
       },
       ownerMessages,
       ownerChatMessages: this.#ownerChatMessages(
@@ -2708,6 +2711,18 @@ export class Tickets {
           label: job.label,
           status: job.status,
         })),
+      decisions: decisionLog(store, ticket.id).map(
+        ({ autonomous, event, overriddenBy }) => ({
+          id: event.seq,
+          at: new Date(event.at).toISOString(),
+          text: event.text,
+          ...(autonomous && { autonomous }),
+          ...(typeof event.data?.overrides === 'number' && {
+            overrides: event.data.overrides,
+          }),
+          ...(overriddenBy && { overriddenBy }),
+        }),
+      ),
       events: store
         .ticketEvents({ ticketId: ticket.id, limit: 20 })
         .map((event) => this.#eventView(event)),
@@ -3388,12 +3403,19 @@ export class Tickets {
       {
         name: 'ticket.decide',
         description:
-          'Log a decision on a ticket. Set autonomous for a decision you made yourself as the owner’s decider, which tells it apart from the owner’s decisions; it counts without the owner confirming it. Use questions to record answers: accepted as proposed, changed with the owner’s answer (defaults to their recorded reply), deferred, or open to reopen a question whose reply was a follow-up rather than an answer. Record every question the header lists as answered. A short ack that fits several open questions is not an answer: ask which ones. The open-questions message is edited to show each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say; answersShown: false in the result means the chat could not show it, so confirm it in your reply. Batch form: items.',
+          'Log a decision on a ticket. Set autonomous for a decision you made yourself as the owner’s decider, which tells it apart from the owner’s decisions; it counts without the owner confirming it. When the owner overrides one of your own decisions, log the owner’s decision with overrides set to that decision’s id (ticket.get lists decisions) and the owner’s reason; the original stays in the record, marked overridden. Use questions to record answers: accepted as proposed, changed with the owner’s answer (defaults to their recorded reply), deferred, or open to reopen a question whose reply was a follow-up rather than an answer. Record every question the header lists as answered. A short ack that fits several open questions is not an answer: ask which ones. The open-questions message is edited to show each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say; answersShown: false in the result means the chat could not show it, so confirm it in your reply. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
             text: text(2000),
             autonomous: { type: 'boolean' },
+            overrides: {
+              type: 'integer',
+              minimum: 1,
+              description:
+                'The id of your own decision that the owner overrode with this one.',
+            },
+            reason: text(2000, 'Why the owner overrode it, with overrides.'),
             questions: {
               type: 'array',
               maxItems: 50,
@@ -3416,16 +3438,41 @@ export class Tickets {
         ),
         run: run<{
           autonomous?: boolean;
+          overrides?: number;
           questions?: {
             answer?: string;
             n: number;
             status: Exclude<TicketQuestionStatus, 'answered'>;
           }[];
+          reason?: string;
           text: string;
           ticket?: TicketArg;
         }>((item, ctx) => {
           this.#ownerOnly(ctx, 'ticket.decide');
           const ticket = this.#ticket(ctx, item.ticket, true);
+          const reason = item.reason?.trim();
+          if (item.overrides !== undefined) {
+            const entry = decisionLog(store, ticket.id).find(
+              ({ event }) => event.seq === item.overrides,
+            );
+            if (!entry?.autonomous)
+              throw new ToolFailure(
+                `Decision ${item.overrides} is not one of your own decisions on #${ticket.id}; ticket.get lists them with their ids.`,
+              );
+            if (entry.overriddenBy)
+              throw new ToolFailure(
+                `Decision ${item.overrides} was already overridden by decision ${entry.overriddenBy.by}.`,
+              );
+            if (item.autonomous)
+              throw new ToolFailure(
+                'An override records the owner’s decision, so it is not autonomous.',
+              );
+            if (!reason)
+              throw new ToolFailure(
+                'An override needs reason: why the owner overrode the decision.',
+              );
+          } else if (reason)
+            throw new ToolFailure('reason goes with overrides.');
           // The review reads the decision log as it was before this decision.
           const review = this.#reviewInput(
             ticket,
@@ -3482,6 +3529,10 @@ export class Tickets {
           const event = this.#event(ticket.id, 'decision', item.text, {
             ...(closed.length && { questions: closed }),
             ...(item.autonomous && { autonomous: true }),
+            ...(item.overrides !== undefined && {
+              overrides: item.overrides,
+              reason,
+            }),
             ...(source && { source }),
           });
           this.#review(review);
@@ -3594,6 +3645,30 @@ export function evidenceWithout(
   };
 }
 
+/**
+ * A ticket's decision log, oldest first: each decision with its ID (the
+ * event sequence number), whether the agent made it, and, for one of the
+ * agent's own that the owner overrode, the owner's decision and reason.
+ */
+export function decisionLog(
+  store: Pick<Store, 'ticketEvents'>,
+  ticketId: number,
+) {
+  const events = store.ticketEvents({ ticketId, kind: 'decision' });
+  const overrides = new Map<number, { by: number; reason: string }>();
+  for (const { data, seq } of events)
+    if (typeof data?.overrides === 'number')
+      overrides.set(data.overrides, {
+        by: seq,
+        reason: typeof data.reason === 'string' ? data.reason : '',
+      });
+  return events.map((event) => ({
+    event,
+    autonomous: event.data?.autonomous === true,
+    overriddenBy: overrides.get(event.seq),
+  }));
+}
+
 /** A reviewed action as a review event stores it, without long bodies. */
 function reviewedSummary(action: ReviewedAction) {
   return action.kind === 'requirements'
@@ -3651,6 +3726,7 @@ const memberTicketAccess =
 const ownerDecisions = [
   'You are the owner’s decider for this work. Decide the questions of lead agents, the points a lead’s report leaves for someone to decide, and your own doubts yourself, from the owner’s goal (the opening section of the ticket’s requirements), earlier decisions and the project’s principles. Log each such decision with ticket.decide with autonomous: true; it counts without the owner confirming it and does not hold up work. User-visible details that the goal and earlier decisions settle, such as defaults, wording and layout, are yours too. Before you decide anything, check whether what already exists, used within your own role, meets the need, for example writing a convention into the requirements of the work you hand out; if it does, do it that way instead of adding a rule, mechanism, setting or file.',
   'Ask the owner only in these categories, and give the category with each question: irreversible (an irreversible action), cost (it costs money), security (permissions and security, including privacy boundaries and new external dependencies) and deviation (going on needs deviating from a decision the owner made): for these the work waits for the answer. no_direction (a user-visible choice that the owner’s goal and earlier decisions do not settle): the work goes on with your proposal and changes if the answer differs. missing_info (information only the owner has, or an action only the owner can take; say in checked what you already looked at): the work that does not depend on it goes on. The tools refuse a question without one of these categories.',
+  'When the owner overrides one of your own decisions, log it with ticket.decide overrides; the original stays in the ticket. When the reason shows a principle, write it in the same turn as one general rule: a rule for anyone developing the project goes into the project repository’s own agent guidance file through the normal change flow, and a practice of this deployment only goes into the workspace guidance or a skill. When a rule on the same topic exists, rewrite that sentence instead of adding another. A preference for that one question stays in the ticket and becomes no rule. Never keep it in chat memory.',
   'In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable. Label the options (a), (b) and so on; when you recommend one, it is (a) and your proposal, so “a” or “ok” in reply to that question means your proposal.',
   'In a report to the owner, list as decided by you only the decisions that change what users see or that you hesitated over; the full list stays in the ticket. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point.',
 ].join('\n');

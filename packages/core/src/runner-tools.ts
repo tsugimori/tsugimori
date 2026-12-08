@@ -35,7 +35,11 @@ import {
 } from './runner-protocol.ts';
 import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
-import { questionCategory, questionCategorySchema } from './tickets.ts';
+import {
+  decisionLog,
+  questionCategory,
+  questionCategorySchema,
+} from './tickets.ts';
 import { ticketOfWorkChat } from './work-adapter.ts';
 
 /** An SSH (`git@host:path`) or URL-style git remote. */
@@ -110,10 +114,7 @@ export function ticketJobContext(store: Store, ticket: TicketRecord) {
   const requirements = store
     .ticketArtifacts(ticket.id, true)
     .find(({ kind }) => kind === 'requirements');
-  const decisions = store.ticketEvents({
-    ticketId: ticket.id,
-    kind: 'decision',
-  });
+  const decisions = decisionLog(store, ticket.id);
   const lines = [
     `# Ticket #${ticket.id}: ${ticket.title}`,
     `Kind ${ticket.kind}, status ${ticket.status}${ticket.project ? `, project ${ticket.project}` : ''}.`,
@@ -125,10 +126,14 @@ export function ticketJobContext(store: Store, ticket: TicketRecord) {
     '## Decision log',
     '',
     ...(decisions.length
-      ? decisions.map(
-          (event) =>
-            `- ${new Date(event.at).toISOString().slice(0, 16).replace('T', ' ')} ${event.text.replace(/\s+/gu, ' ')}`,
-        )
+      ? decisions.map(({ autonomous, event, overriddenBy }) => {
+          const by = autonomous
+            ? overriddenBy
+              ? `(by the agent, overridden by the owner: ${overriddenBy.reason.replace(/\s+/gu, ' ')}) `
+              : '(by the agent) '
+            : '';
+          return `- ${new Date(event.at).toISOString().slice(0, 16).replace('T', ' ')} ${by}${event.text.replace(/\s+/gu, ' ')}`;
+        })
       : ['None recorded.']),
   ];
   return headText(lines.join('\n'), ticketContextBytes);

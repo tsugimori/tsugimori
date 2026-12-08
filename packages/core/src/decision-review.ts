@@ -44,6 +44,8 @@ export interface DecisionReviewInput {
     decisions: readonly {
       at: string;
       autonomous: boolean;
+      /** One of the agent's own decisions that the owner overrode. */
+      overriddenByOwner?: { reason: string };
       questions?: readonly string[];
       source?: DecisionLogMessage;
       text: string;

@@ -17,6 +17,7 @@ import type { GitRunner } from '../src/projects.ts';
 
 import { newJobRecord } from '../src/jobs.ts';
 import { repositoryName, ticketTrailers } from '../src/projects.ts';
+import { ticketJobContext } from '../src/runner-tools.ts';
 import { questionsMessage, ticketMessages } from '../src/ticket-messages.ts';
 import { isAck, isBlanketAnswer, startOfLocalDay } from '../src/tickets.ts';
 import { mirrorId, parseMirrorId } from '../src/work-adapter.ts';
@@ -1262,6 +1263,107 @@ test('ticket.ask needs one of the six categories, and missing_info what was chec
   assert.equal(
     m.event(event),
     '提問 #1-Q6（缺資訊或要本人動手）：missing_info?',
+  );
+});
+
+test('the owner can override the agent’s own decision, which stays in the record marked with the reason', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  const own = await f.call('m2', 'ticket.decide', {
+    ticket: 1,
+    text: 'Export as CSV',
+    autonomous: true,
+  });
+  await f.call('m3', 'ticket.decide', { ticket: 1, text: 'Owner: weekly' });
+  const ids = f.store
+    .ticketEvents({ ticketId: 1, kind: 'decision' })
+    .map(({ seq }) => seq);
+  assert.equal((own.decision as { text: string }).text, 'Export as CSV');
+  const [agent, owner] = ids as [number, number];
+  // Only the agent's own decisions are overridden, always with a reason.
+  for (const [args, pattern] of [
+    [{ overrides: owner, reason: 'x' }, /not one of your own decisions/u],
+    [{ overrides: agent }, /needs reason/u],
+    [{ overrides: agent, reason: 'x', autonomous: true }, /not autonomous/u],
+    [{ reason: 'x' }, /reason goes with overrides/u],
+  ] as const) {
+    const refused = await f.call(
+      `r${args.overrides ?? 0}${String(args.reason ?? '')}${'autonomous' in args ? 'a' : ''}`,
+      'ticket.decide',
+      {
+        ticket: 1,
+        text: 'Export as JSON',
+        ...args,
+      },
+    );
+    assert.match(String(refused.error), pattern);
+  }
+  await f.call('m4', 'ticket.decide', {
+    ticket: 1,
+    text: 'Export as JSON',
+    overrides: agent,
+    reason: 'The finance tool reads only JSON',
+  });
+  const again = await f.call('m5', 'ticket.decide', {
+    ticket: 1,
+    text: 'Export as XML',
+    overrides: agent,
+    reason: 'x',
+  });
+  assert.match(String(again.error), /already overridden/u);
+  const got = await f.call('m6', 'ticket.get', { ticket: 1 });
+  const decisions = got.decisions as {
+    autonomous?: boolean;
+    id: number;
+    overriddenBy?: { by: number; reason: string };
+    overrides?: number;
+    text: string;
+  }[];
+  const override = decisions.at(-1)!;
+  assert.deepEqual(
+    decisions.map(({ autonomous, overriddenBy, overrides, text }) => ({
+      text,
+      ...(autonomous && { autonomous }),
+      ...(overriddenBy && { overriddenBy }),
+      ...(overrides && { overrides }),
+    })),
+    [
+      {
+        text: 'Export as CSV',
+        autonomous: true,
+        overriddenBy: {
+          by: override.id,
+          reason: 'The finance tool reads only JSON',
+        },
+      },
+      { text: 'Owner: weekly' },
+      { text: 'Export as JSON', overrides: agent },
+    ],
+  );
+  // The lead's prompt tells the agent's decisions apart and shows the override.
+  const context = ticketJobContext(f.store, f.store.getTicket(1)!);
+  assert.match(
+    context,
+    /\(by the agent, overridden by the owner: The finance tool reads only JSON\) Export as CSV\n- .* Owner: weekly\n- .* Export as JSON$/u,
+  );
+  // The owner reads it in the workspace language.
+  const event = f.store.ticketEvents({ ticketId: 1, kind: 'decision' }).at(-1)!;
+  assert.equal(
+    ticketMessages('zh-TW').event(event),
+    '你推翻了 agent 的決定：Export as JSON（原因：The finance tool reads only JSON）',
+  );
+  assert.equal(
+    ticketMessages('en').event(
+      f.store.ticketEvents({ ticketId: 1, kind: 'decision' })[0]!,
+    ),
+    'Decided by the agent: Export as CSV',
+  );
+  // The guidance says what an override turns into.
+  assert.ok(
+    hasBlock(
+      f.turns.at(-1)!,
+      'When the reason shows a principle, write it in the same turn as one general rule: a rule for anyone developing the project goes into the project repository’s own agent guidance file through the normal change flow, and a practice of this deployment only goes into the workspace guidance or a skill. When a rule on the same topic exists, rewrite that sentence instead of adding another. A preference for that one question stays in the ticket and becomes no rule. Never keep it in chat memory.',
+    ),
   );
 });
 
