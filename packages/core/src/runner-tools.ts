@@ -158,7 +158,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     if (!deps.isOwner(principal)) throw new ToolFailure(m().ownerOnly);
   };
   const runnerJob = (task: ToolContext, jobId: string) => {
-    const job = deps.jobs.find(task.chat, jobId);
+    const job = deps.jobs.reach(task, jobId);
     if (!job) throw new ToolFailure(m().notFound(jobId));
     if (job.provider !== runnerJobProvider)
       throw new ToolFailure(m().notRunnerJob(jobId));

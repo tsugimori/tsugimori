@@ -2858,11 +2858,44 @@ export class SqliteStore implements Store {
     return this.#db.select().from(jobs).where(eq(jobs.id, id)).get();
   }
 
-  listJobs(ref: ChatRef, limit: number) {
+  /**
+   * The jobs on the other side of a ticket: in a ticket work chat, the jobs
+   * for its ticket started in the ticket's origin chat; in a platform chat,
+   * the jobs of the work chats whose ticket opened there.
+   */
+  #linkedJobs(ref: ChatRef) {
+    const work = ref.adapterId === workAdapterId;
+    if (work && !/^[1-9]\d*$/u.test(ref.chatId)) return;
+    const ticket = work
+      ? and(
+          eq(tickets.id, Number(ref.chatId)),
+          eq(jobs.ticketId, tickets.id),
+          eq(tickets.originAdapterId, jobs.adapterId),
+          eq(tickets.originChatId, jobs.chatId),
+        )
+      : and(
+          eq(jobs.adapterId, workAdapterId),
+          eq(tickets.id, sql`cast(${jobs.chatId} as integer)`),
+          eq(tickets.originAdapterId, ref.adapterId),
+          eq(tickets.originChatId, ref.chatId),
+        );
+    return exists(
+      this.#db
+        .select({ one: sql`1` })
+        .from(tickets)
+        .where(ticket),
+    );
+  }
+
+  listJobs(ref: ChatRef, limit: number, linked = false) {
     return this.#db
       .select()
       .from(jobs)
-      .where(chatScope(jobs, ref))
+      .where(
+        linked
+          ? or(chatScope(jobs, ref), this.#linkedJobs(ref))
+          : chatScope(jobs, ref),
+      )
       .orderBy(desc(jobs.startedAt), desc(jobs.id))
       .limit(limit)
       .all();
