@@ -20,7 +20,6 @@ import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
 import { runnerTools } from '../src/runner-tools.ts';
 import { hashRunnerSecret, RunnerHub } from '../src/runners.ts';
-import { systemMessages } from '../src/system-messages.ts';
 import { WebhookListener } from '../src/webhook-listener.ts';
 
 const chat = { adapterId: 'fake-main', chatId: 'room' };
@@ -1073,11 +1072,9 @@ test('job.start warns that a pr job stops at the push when the forge CLI is not 
         jobs: items.map((item) => ({ label: 'x', prompt: 'y', ...item })),
       })) as { jobs: (Started & { warning?: string })[] }
     ).jobs;
-  const warning = systemMessages('en').jobs.prNotLoggedIn('gh', 'box');
-  assert.match(
-    warning,
-    /gh\W+is not logged in on runner\W+box\W+so this job will stop after pushing its branch and will not open a pull request\./u,
-  );
+  // The model gets the reminder as plain text, without setupCode() marks.
+  const warning =
+    'gh is not logged in on runner box, so this job will stop after pushing its branch and will not open a pull request.';
   const [explicit, byDefault, fromProject, branch, query, gitlab, other] =
     await start(
       { repo: 'git@github.com:o/r.git', delivery: 'pr' },
@@ -1091,6 +1088,7 @@ test('job.start warns that a pr job stops at the push when the forge CLI is not 
   for (const started of [explicit, byDefault, fromProject]) {
     assert.equal(started!.error, undefined);
     assert.equal(started!.status, 'queued');
+    assert.doesNotMatch(started!.warning ?? '', /[\uE000\uE001]/u);
     assert.equal(started!.warning, warning);
   }
   // Another mode, a query, a logged-in CLI or an unknown forge: no warning.
@@ -1114,11 +1112,7 @@ test('job.start warns that a pr job stops at the push when the forge CLI is not 
   ).jobs;
   assert.equal(
     merge!.warning,
-    systemMessages('zh-TW').jobs.prNotLoggedIn('glab', 'box'),
-  );
-  assert.match(
-    merge!.warning ?? '',
-    /執行器\W+box\W+上的\W+glab\W+未登入，這個工作會停在推送分支，不會開 merge request。/u,
+    '執行器 box 上的 glab 未登入，這個工作會停在推送分支，不會開 merge request。',
   );
   // A logged-in CLI: no warning.
   const [github] = await start({ repo: 'git@github.com:o/y.git' });
@@ -1155,7 +1149,7 @@ test('a runner hello without loggedInTools counts its tools as not logged in', a
   assert.equal(started!.status, 'queued');
   assert.equal(
     started!.warning,
-    systemMessages('en').jobs.prNotLoggedIn('gh', 'box'),
+    'gh is not logged in on runner box, so this job will stop after pushing its branch and will not open a pull request.',
   );
 });
 
