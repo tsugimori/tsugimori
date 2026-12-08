@@ -48,6 +48,12 @@ export interface TaskInput {
   sessionCommand?: SessionCommand;
   /** Trigger mode when an ordinary message was admitted. */
   triggerMode?: TriggerMode | null;
+  /**
+   * Set when the message reached the agent only because the chat reads every
+   * message, so the agent decides whether to answer. The framework shows no
+   * status of its own for such a turn.
+   */
+  unaddressed?: boolean;
 }
 
 export interface PendingContext {

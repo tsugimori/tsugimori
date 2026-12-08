@@ -1370,6 +1370,14 @@ export type AgentEvent =
       name: string;
       type: 'tool.started';
     } & ToolMetadata)
+  /**
+   * The model began writing a call to this tool and its arguments are still
+   * streaming. Report it only when the stream names the tool that early;
+   * `name` is the tool's documented name, such as `job.start`, or the
+   * agent's own name for its built-in tools. A later `tool.started` or
+   * gateway tool call with the same call still follows.
+   */
+  | { callId: string; name: string; type: 'tool.generating' }
   | { args: unknown; callId: string; type: 'tool.input' }
   | ({
       args?: unknown;

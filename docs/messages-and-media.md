@@ -20,6 +20,24 @@ On platforms that support it, text the agent writes before tool calls appears as
 
 On those platforms the agent also has `send.progress`, which shows or updates one short status line of up to 160 characters during long work. After the agent calls `send.progress`, only its own updates are shown. The status is reused across retries and removed when the task ends. With [`tasks.progress.keep`](configuration.md#tasks) set to `"keep"`, each new status is appended as a line and the message stays in the chat. The status appears where the turn's reply goes, also for a turn in a [ticket work chat](tickets.md).
 
+When a task has run for 10 seconds without a status from the agent, the gateway shows its own in the same progress message, with the time since the task started running (`m:ss`, or `h:mm:ss` from one hour; time in the queue does not count), updated every 5 seconds or at the platform's edit interval when that is longer:
+
+```
+Thinking… 0:12
+Preparing job.start… 0:47
+Reading the current state of #25, then assigning the work… · 1:05
+```
+
+- `Thinking…` shows while the model thinks or writes.
+- `Preparing <tool>…` shows from the moment the model starts writing a tool call until the tool finishes; `send.progress` itself is not shown. This needs an agent whose stream names the tool before its arguments are complete: the Claude agent does, the Codex agent does not and shows only `Thinking…`.
+- Once the agent writes a status, with `send.progress` or as text before a tool call, only its text shows. When it stays unchanged for 30 seconds, the elapsed time follows it, as in the third line, until the agent writes again.
+- When the task ends, a message that showed only the gateway's status is deleted, even with `"keep"`. A kept message keeps the agent's lines without the elapsed time.
+- All tasks whose status shows in one chat share the gateway's status edits, including ticket turns whose status shows there: 3 at once, then one every 4 seconds on average, 15 a minute, so several tasks running in a chat do not run into the platform's rate limit. Telegram allows a bot 20 messages a minute in a group and does not say whether edits count. A task whose update does not fit is skipped, without a queue, and goes first at its next update. The agent's own status and the replies do not count and do not wait.
+- A failed or rate-limited edit is skipped and the next update tries again; after a rate limit, the next edit also waits out the platform's retry delay. A status that fails to send before the agent writes anything does not stop the agent's own status, which then starts a new message. The task is not affected.
+- A turn the agent started only because the chat sends every message to it, without a mention or reply, gets no gateway status; the agent's own `send.progress` still shows.
+
+The trace records each progress send, edit, and deletion as `outbound.progress_send`, `outbound.progress_edit`, and `outbound.progress_delete` with the task and message ID. The task record keeps only the agent's lines.
+
 ### Send extra messages
 
 | Tool              | Use                                                                                                                                                                                 |

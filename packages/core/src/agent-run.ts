@@ -48,6 +48,12 @@ interface AgentRunDependencies {
   instructionsChanged?: boolean;
   log: Logger;
   newMessages?: ReadonlySet<ContextBlock>;
+  /**
+   * What the model works on: the tool whose call it writes or runs, or
+   * undefined when it writes text or thinks. Only connectors that report
+   * `tool.generating` name tools.
+   */
+  onActivity?(tool: string | undefined): void;
   /** Text the model wrote right before it started a tool call. */
   onCommentary?(text: string): void;
   onSession?(sessionId: string): void;
@@ -157,6 +163,7 @@ export async function runAgent(
     trace,
     log,
     newMessages,
+    onActivity,
     onCommentary,
     onSession,
     onSideEffect,
@@ -297,6 +304,25 @@ export async function runAgent(
       if (text && name !== progressToolName && !name.startsWith('memory.'))
         onCommentary?.(text);
     };
+    // Calls the model has begun writing, by call ID, until they finish.
+    const generating = new Map<string, string>();
+    let activity: string | undefined;
+    const reportActivity = () => {
+      const next = [...generating.values()].at(-1);
+      if (next === activity) return;
+      activity = next;
+      onActivity?.(next);
+    };
+    const toolDone = (callId: string, name?: string) => {
+      if (!generating.delete(callId) && name !== undefined)
+        // A gateway tool call carries the MCP request ID, not the model's call ID.
+        for (const [id, pending] of generating)
+          if (pending === name) {
+            generating.delete(id);
+            break;
+          }
+      reportActivity();
+    };
     let final: string | undefined;
     let sessionId: string | undefined;
     let checkpoint: string | undefined;
@@ -391,6 +417,8 @@ export async function runAgent(
               } catch (error) {
                 toolErrors++;
                 throw error;
+              } finally {
+                toolDone('', tool.name);
               }
             },
           })),
@@ -442,6 +470,8 @@ export async function runAgent(
         switch (event.type) {
           case 'reasoning':
             recorder?.text('reasoning', event.text);
+            generating.clear();
+            reportActivity();
             break;
           case 'model':
             resolvedModel = event.model;
@@ -456,6 +486,8 @@ export async function runAgent(
             recordFirstText(event.text);
             deltas += event.text;
             commentary += event.text;
+            generating.clear();
+            reportActivity();
             break;
           case 'text.final':
             if (!deltas.endsWith(event.text))
@@ -484,10 +516,17 @@ export async function runAgent(
             if (tools.has(event.callId)) finishTool(event.callId, 'error');
             startTool(event.callId, event);
             break;
+          case 'tool.generating':
+            flushCommentary(event.name);
+            if (event.name === progressToolName) break;
+            generating.set(event.callId, event.name);
+            reportActivity();
+            break;
           case 'tool.input':
             tools.get(event.callId)?.detail?.input(event.args);
             break;
           case 'tool.finished': {
+            toolDone(event.callId);
             const existing = tools.get(event.callId);
             if (!existing) {
               flushCommentary(event.name);

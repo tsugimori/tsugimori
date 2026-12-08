@@ -128,6 +128,7 @@ import {
   mediaUpload,
   prepareImage,
 } from './media.ts';
+import { progressEditIntervalMs } from './outbound-rate.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
 import { serviceLookup } from './registry.ts';
 import {
@@ -164,6 +165,7 @@ import {
   ticketWorkGuidance,
 } from './tickets.ts';
 import { canTrigger } from './trigger.ts';
+import { StatusEdits, statusIntervalMs, TurnStatus } from './turn-status.ts';
 import { webDownloadTool } from './web-download.ts';
 import { webFetchTool } from './web-fetch.ts';
 import {
@@ -245,6 +247,8 @@ interface TaskDependencies {
     grantId?: string,
   ): string | undefined;
   runtime: Runtime;
+  /** Runs a callback once after a delay, for a turn's status. */
+  schedule(ms: number, run: () => void): () => void;
   scope(workdir: string): SandboxSpec;
   services(webAllowed: boolean): Map<string, ServiceFactory>;
   stickers: StickerIndex;
@@ -339,6 +343,8 @@ type Work = {
   reruns: { reason: RerunReason; summary: string }[];
   resolve(): void;
   route?: { agentId: string; model: string };
+  /** When the task left the queue, on the `now` clock. */
+  runStartedAt?: number;
   sessionId?: string;
   sessionInstructionsHash?: string;
   sessionScopeChatId?: string | null;
@@ -351,6 +357,8 @@ type Work = {
   sourceEdit?: { retryAt: number; revision: number };
   sourceReruns: number;
   sourceTimer?: NodeJS.Timeout;
+  /** The framework's own status in the progress message while the agent runs. */
+  status?: TurnStatus;
   stickerCandidates?: InboundAttachment[];
   stopExec?: Promise<void>;
   storedSession?: AgentSession;
@@ -498,6 +506,8 @@ export class Tasks {
   readonly #deps: TaskDependencies;
   readonly #chats = new Map<string, { queued: Work[]; running: Set<Work> }>();
   readonly #work = new Map<string, Work>();
+  /** The framework's status edits, limited per chat across its turns. */
+  readonly #statusEdits = new StatusEdits(() => this.#deps.now());
   readonly #typing = new WeakMap<
     PlatformAdapter,
     Map<string, { controller: AbortController; count: number }>
@@ -1232,6 +1242,7 @@ export class Tasks {
         break;
       const work = queued.shift()!;
       work.progress.startedAt = Date.now();
+      work.runStartedAt = this.#deps.now();
       work.dequeue();
       work.incognitoId =
         work.input.incognitoThreadId ?? current?.incognitoId ?? undefined;
@@ -2401,6 +2412,7 @@ export class Tasks {
       );
       work.acceptsSupplements = false;
       abort.signal.throwIfAborted();
+      this.#stopStatus(work);
       work.progressMessage?.stopUpdates();
       const reason = silentReason(result.text, redactor);
       const silent = reason !== undefined;
@@ -2635,6 +2647,7 @@ export class Tasks {
     const { adapter, input, abort, id } = work;
     work.acceptsSupplements = false;
     work.deliveredSourceRevision = undefined;
+    this.#stopStatus(work);
     work.progressMessage?.stopUpdates();
     // The error can quote agent text, so it must not ping anyone.
     const message: OutboundMessage = {
@@ -2663,7 +2676,14 @@ export class Tasks {
     }
   }
 
+  #stopStatus(work: Work) {
+    work.status?.stop();
+    work.status = undefined;
+    this.#statusEdits.release(work);
+  }
+
   #closeProgress(work: Work) {
+    this.#stopStatus(work);
     const progress = work.progressMessage;
     if (!progress) return;
     const cleanup = progress
@@ -2926,31 +2946,74 @@ export class Tasks {
       throw new ToolFailure(
         'Scheduled response contains an unapproved mention',
       );
+    const progress = this.#progressMessage(work, adapter, message);
+    if ('reason' in progress)
+      return Promise.resolve({ skipped: true, reason: progress.reason });
+    const result = progress.update(text, signal);
+    work.status?.agentUpdated();
+    this.#statusEdits.release(work);
+    return result;
+  }
+
+  /** The task's progress message, which its status and the agent's share. */
+  #progressMessage(
+    work: Work,
+    adapter: PlatformAdapter,
+    message: TaskInput['message'],
+  ) {
     // Keep the closed progress slot on a source-edit rerun.
-    if (!work.progressMessage) {
-      const target = this.progressTarget(
-        adapter,
-        work.chat,
-        scheduled?.target ?? reply(message, ''),
-      );
-      if ('reason' in target)
-        return Promise.resolve({ skipped: true, reason: target.reason });
-      work.progressMessage = new TaskProgress(
-        {
-          log: this.#deps.log,
-          outbound: this.#deps.outbound,
-          redact: (text) => this.#deps.toolDetails.redactor()(text),
-        },
-        target.adapter,
-        target.address,
-        work.id,
-        work.abort.signal,
-        this.#deps.runtime.adapterSignal(target.adapter) ?? AbortSignal.abort(),
-        (text, messageId) => work.recorder?.progress(text, messageId),
-        this.progressKeep(target.chat) === 'keep',
-      );
-    }
-    return work.progressMessage.update(text, signal);
+    if (work.progressMessage) return work.progressMessage;
+    const target = this.progressTarget(
+      adapter,
+      work.chat,
+      work.input.scheduled?.target ?? reply(message, ''),
+    );
+    if ('reason' in target) return target;
+    return (work.progressMessage = new TaskProgress(
+      {
+        log: this.#deps.log,
+        outbound: this.#deps.outbound,
+        redact: (text) => this.#deps.toolDetails.redactor()(text),
+        trace: this.#deps.trace,
+      },
+      target.adapter,
+      target.address,
+      work.id,
+      work.abort.signal,
+      this.#deps.runtime.adapterSignal(target.adapter) ?? AbortSignal.abort(),
+      (text, messageId) => work.recorder?.progress(text, messageId),
+      this.progressKeep(target.chat) === 'keep',
+    ));
+  }
+
+  /**
+   * Starts the framework's status for a turn that can show progress: the
+   * model thinking or the tool call it prepares, with the elapsed time,
+   * until the agent writes its own status.
+   */
+  #startStatus(work: Work, adapter: PlatformAdapter) {
+    const { message } = work.input;
+    if (work.status || !message) return;
+    const { now, runtime, schedule } = this.#deps;
+    const text = systemMessages(runtime.config.locale);
+    work.status = new TurnStatus({
+      clock: { now, schedule },
+      intervalMs: Math.max(
+        statusIntervalMs,
+        adapter.capabilities.outboundRate?.editIntervalMs ??
+          progressEditIntervalMs,
+      ),
+      startedAt: work.runStartedAt ?? now(),
+      show: (note) => {
+        if (note === undefined && !work.progressMessage) return;
+        const progress = this.#progressMessage(work, adapter, message);
+        if ('reason' in progress) return;
+        // The chat that shows the message, also for a ticket turn.
+        const chat = JSON.stringify([progress.adapterId, progress.chatId]);
+        progress.note(note, () => this.#statusEdits.take(chat, work));
+      },
+      text: { preparing: text.taskPreparingTool, thinking: text.taskThinking },
+    });
   }
 
   /**
@@ -3735,6 +3798,8 @@ export class Tasks {
       !input.scheduled ||
       (input.message.chatId === input.scheduled.target.chatId &&
         input.message.threadId === input.scheduled.target.threadId);
+    if (sendAllowed && canShowProgress(adapter) && !input.unaddressed)
+      this.#startStatus(work, adapter);
     const definitions = await this.#toolDefinitions(
       adapter,
       incognitoId !== undefined,
@@ -4505,6 +4570,7 @@ export class Tasks {
             instructionsChanged: instructionsChanged || undefined,
             onSideEffect,
             waitForClose: () => work.stopExec !== undefined,
+            onActivity: (tool) => work.status?.activity(tool),
             onCommentary:
               sendAllowed && canShowProgress(adapter)
                 ? this.#commentaryProgress(work, adapter)
