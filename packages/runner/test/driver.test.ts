@@ -290,6 +290,17 @@ test('ask waits for input and the reply resumes the session', async () => {
     ['--resume', 'session-1'],
   );
   assert.equal(calls[1]!.prompt, 'blue');
+  // Every turn, the resumed one too, turns off Claude's commit and PR attribution.
+  for (const { args } of calls) {
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]!) as {
+      attribution?: unknown;
+    };
+    assert.deepEqual(settings.attribution, {
+      commit: '',
+      pr: '',
+      sessionUrl: false,
+    });
+  }
   assert.ok(types(events).includes('job.resumed'));
 });
 

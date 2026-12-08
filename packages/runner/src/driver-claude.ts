@@ -34,6 +34,16 @@ import {
 import { errorDetail } from './redact.ts';
 import { leadRules } from './rules.ts';
 
+/**
+ * Claude Code settings for every lead turn (`--settings`, which also covers its
+ * subagents): no Claude attribution in commit messages or pull request
+ * descriptions, since the work is delivered as the owner's. Passed inline, so a
+ * job that was already running picks them up on its next turn.
+ */
+export const leadSettings = {
+  attribution: { commit: '', pr: '', sessionUrl: false },
+};
+
 /** `jobs/<jobId>/meta.json`: everything needed to re-attach after a restart. */
 export interface JobMeta {
   baseSha: null | string;
@@ -418,6 +428,7 @@ export class ClaudeJob {
       '--dangerously-skip-permissions',
       `--append-system-prompt "$(cat ${dir}/rules.md)"`,
       `--mcp-config ${dir}/mcp.json`,
+      `--settings ${shellQuote(JSON.stringify(leadSettings))}`,
       ...(model ? [`--model ${shellQuote(model)}`] : []),
       ...(this.meta.sessionId
         ? [`--resume ${shellQuote(this.meta.sessionId)}`]

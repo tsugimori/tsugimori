@@ -116,6 +116,10 @@ job (`continue`) resumes the same session on the same branch.
 - The mirror is fetched before each later turn, so the lead can rebase onto the current `origin/<base>`.
 - The agent runs detached (`setsid claude -p --output-format stream-json …`), so runner restarts and updates do not
   stop it; the runner follows `jobs/<jobId>/agent.jsonl` from a stored offset.
+- Every turn passes `--settings` with Claude Code's `attribution` set to empty `commit` and `pr` text and
+  `sessionUrl: false`, so the lead and its subagents add no Claude attribution (`Co-Authored-By` trailer,
+  "Generated with Claude Code" line or session link) to commit messages and pull or merge request descriptions. The
+  setting is passed inline, so a running job picks it up on its next turn after a runner update.
 - The job's MCP server `tsugimori` offers `progress`, `ask` and `delivery`. Commentary before tool calls becomes progress until
   the agent uses `progress`; at most one progress event is sent every 3 s.
 - A question pauses the job (`waiting_input`) until the reply resumes the session. A usage limit pauses it
