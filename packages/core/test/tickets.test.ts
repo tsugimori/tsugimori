@@ -1096,10 +1096,10 @@ test('the duplicate-ticket refusal follows the workspace locale', async (t) => {
   await f.settled();
 });
 
-test('the agent is told to ask the owner only product decisions and to send one reply', async (t) => {
+test('the agent is told to use what exists first, ask only product decisions with its proposal as (a), and send one reply', async (t) => {
   const f = await ticketsFixture(t);
   const rule =
-    /Engineering defaults are yours to decide and to list in the requirements under a “decided by me” heading: tests, docs, error handling, consistency with existing flows, naming\. Ask the owner only when the answer changes what the owner or users will see, or touches data, permissions or cost, or when the owner’s words allow materially different results\. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point\./u;
+    /Before you ask the owner anything, check whether what already exists, used within your own role, meets the need, for example writing a convention into the requirements of the work you hand out\. If it does, do it that way: do not ask where a new rule, mechanism, setting or file should live, and do not add one\. Engineering defaults are yours to decide and to list in the requirements under a “decided by me” heading: tests, docs, error handling, consistency with existing flows, naming\. Ask the owner only when the answer changes what the owner or users will see, or touches data, permissions or cost, or when the owner’s words allow materially different results\. In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable\. Label the options \(a\), \(b\) and so on; when you recommend one, it is \(a\) and your proposal, so “a” or “ok” in reply to that question means your proposal\. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point\./u;
   const guided = (request: AgentRequest) =>
     request.context.some(
       ({ source, trust, content }) =>
