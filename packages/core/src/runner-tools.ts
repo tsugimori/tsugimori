@@ -15,6 +15,7 @@ import type { Tracer } from '@tsugimori/trace';
 import {
   deliveryModes,
   isFinalJobStatus,
+  plainSetupText,
   ToolFailure,
 } from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
@@ -177,7 +178,8 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
   /**
    * Says that a `pr` job will stop after pushing its branch when the runner
    * reports the CLI for the repository's forge (`gh`, `glab`) installed but
-   * not logged in.
+   * not logged in. The text goes to the model only, so catalog code marks
+   * become plain text.
    */
   const prLoginWarning = (runnerId: string, repo: null | string) => {
     const forge = forgeOf(repo);
@@ -189,7 +191,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
       capabilities.loggedInTools.includes(tool)
     )
       return;
-    return m().prNotLoggedIn(tool, runnerId);
+    return plainSetupText(m().prNotLoggedIn(tool, runnerId));
   };
 
   const startOne = (task: ToolContext, item: StartItem) => {
