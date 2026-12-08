@@ -389,6 +389,20 @@ export async function fixture(
     );
   }
 
+  const reloads = () =>
+    logs.filter(({ event }) => event === 'config.reloaded').length;
+  /**
+   * Writes the config like `configure` and waits for the reload this write
+   * causes. The config watcher also reloads once at startup and logs
+   * `config.reloaded`, so wait for that run first and count only later reloads.
+   */
+  async function reconfigure(...args: Parameters<typeof configure>) {
+    await until(t, () => reloads() > 0);
+    const loaded = reloads();
+    await configure(...args);
+    await until(t, () => reloads() > loaded);
+  }
+
   t.after(async () => {
     try {
       await gateway.stop();
@@ -408,6 +422,7 @@ export async function fixture(
     adapterId: platformId,
     gateway,
     configure,
+    reconfigure,
     dbPath,
     logs,
     platform,
