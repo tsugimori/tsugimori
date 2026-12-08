@@ -125,7 +125,7 @@ export interface RunnerCapabilities {
     data: boolean;
     journal: { available: boolean; error?: string };
   };
-  git: { email: string; name: string };
+  git: GitIdentity;
   hostname: string;
   /**
    * The tools in `tools` that are logged in with the jobs' environment
@@ -159,6 +159,45 @@ export interface RunnerQueuedReason {
   detail?: string;
 }
 
+/**
+ * Whose git identity a change job commits with, per project. `framework` is
+ * the runner's own identity (`runner.json` `git`), `host` the global
+ * `user.name` and `user.email` of the runner's machine. With two values the
+ * first is the author and committer and the second is added as a
+ * `Co-authored-by` trailer.
+ */
+export const commitIdentities = [
+  'framework',
+  'host',
+  'framework+host',
+  'host+framework',
+] as const;
+
+export type CommitIdentity = (typeof commitIdentities)[number];
+
+/** The value of a project that sets none, and of an unregistered repository. */
+export const defaultCommitIdentity: CommitIdentity = 'framework+host';
+
+/** A git identity: a name and an email. */
+export interface GitIdentity {
+  email: string;
+  name: string;
+}
+
+/** `Name <email>`, as git writes an identity. */
+export function formatGitIdentity({ email, name }: GitIdentity) {
+  return `${name} <${email}>`;
+}
+
+/**
+ * Reads `Name <email>` (or `Name email`); undefined unless both parts are
+ * there and the email has one `@` and no spaces or angle brackets.
+ */
+export function parseGitIdentity(text: string): GitIdentity | undefined {
+  const match = /^([^<>\n]+?)\s+<?([^<>\s@]+@[^<>\s@]+)>?$/u.exec(text.trim());
+  return match ? { name: match[1]!.trim(), email: match[2]! } : undefined;
+}
+
 /** How a change job's lead delivers its work (see `DeliveryMode` in the SDK). */
 export type RunnerDeliveryMode = 'branch' | 'direct' | 'pr';
 
@@ -190,6 +229,11 @@ export interface RunnerJobResultMessage {
   };
   error?: RunnerError;
   headSha: null | string;
+  /**
+   * Things the owner should know about how the job ran that are not errors,
+   * such as a commit identity that fell back to the runner's own.
+   */
+  notes?: string[];
   /** Whether the runner found `delivery.sha` on the remote `delivery.ref`. */
   pushed: boolean;
   status: 'cancelled' | 'done' | 'failed' | 'timed_out';
@@ -299,6 +343,13 @@ export interface RunnerDispatch {
   agent: { kind: 'claude'; model?: string };
   base: string;
   branch: null | string;
+  /**
+   * The project's commit identity; null when the project sets none or the
+   * repository is not registered, which the runner treats as
+   * `defaultCommitIdentity` but falls back to `framework` when the machine
+   * has no global git identity. Ignored for a query.
+   */
+  commitIdentity: CommitIdentity | null;
   continue?: { branch: null | string; sessionId: null | string };
   /** How the lead delivers a change job; null for a query. */
   delivery: null | RunnerDeliveryMode;
@@ -356,7 +407,8 @@ export type GatewayMessage =
       tool: 'claude';
       type: 'login.start';
     }
-  | { code: string; loginId: string; requestId: string; type: 'login.answer' };
+  | { code: string; loginId: string; requestId: string; type: 'login.answer' }
+  | { git: GitIdentity; requestId: string; type: 'runner.git' };
 
 /** Parses one frame; returns undefined for anything that is not a typed object. */
 export function parseFrame<T extends { type: string }>(

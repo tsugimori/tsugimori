@@ -149,7 +149,10 @@ export function gitEnv(
     node = process.execPath,
     proxied,
     remote,
+    config = [],
   }: {
+    /** More command-line configuration, such as a job's `core.hooksPath`. */
+    config?: [string, string][];
     connectHelper: string;
     node?: string;
     proxied: boolean;
@@ -170,7 +173,7 @@ export function gitEnv(
       ? ['-o', shellQuote(`ProxyCommand=${node} ${connectHelper} %h %p`)]
       : []),
   ].join(' ');
-  const rules = sshRewrites(remote, proxied);
+  const rules = [...sshRewrites(remote, proxied), ...config];
   return {
     GIT_SSH_COMMAND: ssh,
     GIT_TERMINAL_PROMPT: '0',
@@ -414,6 +417,43 @@ export async function collectResult(
       perFile: perFile.slice(0, maxFiles),
     },
   };
+}
+
+/**
+ * The commits from `from` (else `origin/<base>`) to `head` whose
+ * `Co-authored-by` trailers do not name `email` (compared without case).
+ */
+export async function commitsWithoutCoAuthor(
+  ctx: GitContext,
+  {
+    base,
+    email,
+    from,
+    head,
+    tree,
+  }: { base: string; email: string; from?: string; head: string; tree: string },
+) {
+  const start =
+    (from && (await refExists(ctx, tree, from))) ??
+    `refs/remotes/origin/${base}`;
+  const log = await git(ctx, tree, [
+    'log',
+    '--format=%H%x09%(trailers:key=Co-authored-by,valueonly,separator=%x20)%x09%s',
+    head,
+    '--not',
+    start,
+    '--',
+  ]);
+  const wanted = `<${email.trim().toLowerCase()}>`;
+  return log.stdout
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [sha = '', trailers = '', ...subject] = line.split('\t');
+      return { sha, trailers, subject: subject.join('\t') };
+    })
+    .filter((commit) => !commit.trailers.toLowerCase().includes(wanted))
+    .map(({ sha, subject }) => ({ sha, subject }));
 }
 
 /**

@@ -1,4 +1,5 @@
 import type {
+  GitIdentity,
   RunnerDispatch,
   RunnerError,
   RunnerJobEvent,
@@ -20,13 +21,21 @@ import {
 import { join } from 'node:path';
 
 import type { Backend } from './backends.ts';
+import type { JobIdentity } from './commit-identity.ts';
 import type { GitContext, GitRemote } from './git.ts';
 import type { JobMcpDelivery, JobMcpRecord } from './job-mcp.ts';
 
 import { shellQuote } from './backends.ts';
 import {
+  coAuthorTrailer,
+  CommitIdentityError,
+  resolveJobIdentity,
+  writeJobHooks,
+} from './commit-identity.ts';
+import {
   addWorktree,
   collectResult,
+  commitsWithoutCoAuthor,
   fetchMirror,
   remoteContains,
   removeWorktree,
@@ -53,6 +62,8 @@ export interface JobMeta {
   /** What the runner's last successful fetch of the repository used. */
   fetchUrl?: GitRemote['fetchUrl'];
   finishedAt?: number;
+  /** Who the job commits as, resolved when it starts (`resolveJobIdentity`). */
+  identity?: JobIdentity;
   lastText: string;
   mcpOffset: number;
   mirror?: string;
@@ -79,10 +90,20 @@ export interface DriverDeps {
   claudeConfigDir?: string;
   emit(event: DistributiveOmit<RunnerJobEvent, 'seq'>): Promise<void>;
   env: Record<string, string>;
+  /** The runner's own git identity (`runner.json` `git`), read at each start. */
+  frameworkIdentity(): GitIdentity;
   git: GitContext;
+  /** The machine's global git identity (`readHostIdentity`). */
+  hostIdentity(): Promise<GitIdentity>;
   jobsDir: string;
-  /** The lead's git environment for the job's repository (`gitEnv`). */
-  leadGitEnv(remote: GitRemote | null): Record<string, string>;
+  /**
+   * The lead's git environment for the job's repository (`gitEnv`), with
+   * `config` added to its command-line configuration.
+   */
+  leadGitEnv(
+    remote: GitRemote | null,
+    config?: [string, string][],
+  ): Record<string, string>;
   log(
     level: 'error' | 'info' | 'warn',
     event: string,
@@ -291,6 +312,7 @@ export class ClaudeJob {
     this.#busy = true;
     try {
       const { dispatch } = this.meta;
+      this.meta.identity = await this.#identity();
       if (dispatch.isolated && !this.#backend.remove)
         this.#backend = await this.#deps.backend.isolate(this.id);
       await this.#backend.ensure();
@@ -333,20 +355,44 @@ export class ClaudeJob {
       });
       await this.#startTurn(dispatch.prompt);
     } catch (error) {
-      await this.#fail(
-        'prepare_failed',
-        'Could not prepare the job workspace',
-        error,
-      );
+      if (error instanceof CommitIdentityError)
+        await this.#fail('commit_identity', error.message, error);
+      else
+        await this.#fail(
+          'prepare_failed',
+          'Could not prepare the job workspace',
+          error,
+        );
     } finally {
       this.#busy = false;
       this.#starting = false;
     }
   }
 
+  /**
+   * Who the job commits as. A query commits nothing it delivers, so the
+   * project's commit identity does not apply to it.
+   */
+  async #identity(): Promise<JobIdentity> {
+    const { dispatch } = this.meta;
+    const framework = this.#deps.frameworkIdentity();
+    if (dispatch.query || dispatch.branch === null)
+      return { author: framework };
+    return resolveJobIdentity({
+      framework,
+      host: await this.#deps.hostIdentity(),
+      option: dispatch.commitIdentity ?? null,
+    });
+  }
+
+  get #hooks() {
+    return join(this.#dir, 'hooks');
+  }
+
   async #writeJobFiles() {
     const { dispatch } = this.meta;
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+    if (this.meta.identity?.coAuthor) await writeJobHooks(this.#hooks);
     await writeFile(join(this.#dir, 'rules.md'), leadRules(dispatch));
     await writeFile(
       join(this.#dir, 'mcp.json'),
@@ -364,11 +410,25 @@ export class ClaudeJob {
 
   #env(): Record<string, string> {
     const { fetchUrl = 'given', dispatch } = this.meta;
+    const { author, coAuthor } = this.meta.identity ?? {
+      author: this.#deps.frameworkIdentity(),
+    };
     return {
       ...this.#deps.env,
+      // The hooks add the co-author and check it before a push; git takes
+      // `core.hooksPath` from the command line over the repository's own.
       ...this.#deps.leadGitEnv(
         dispatch.repo === null ? null : { fetchUrl, repo: dispatch.repo },
+        coAuthor ? [['core.hooksPath', this.#hooks]] : [],
       ),
+      GIT_AUTHOR_NAME: author.name,
+      GIT_AUTHOR_EMAIL: author.email,
+      GIT_COMMITTER_NAME: author.name,
+      GIT_COMMITTER_EMAIL: author.email,
+      ...(coAuthor && {
+        TSUGIMORI_CO_AUTHOR: `${coAuthor.name} <${coAuthor.email}>`,
+        TSUGIMORI_BASE_REF: `refs/remotes/origin/${dispatch.base}`,
+      }),
       TSUGIMORI_JOB_DIR: this.#dir,
       TMPDIR: this.#tmp,
       PORT_BASE: String(20_000 + this.meta.slot * 100),
@@ -803,6 +863,7 @@ export class ClaudeJob {
       commits: [],
       diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
       testTail: testTail(summary),
+      ...(this.meta.identity?.note && { notes: [this.meta.identity.note] }),
       ...(error && { error }),
     };
     await this.#reclaim();
@@ -824,6 +885,7 @@ export class ClaudeJob {
         });
       }
       result.pushed = await this.#checkDelivery(status, result.delivery);
+      await this.#checkCoAuthor(tree, result, report?.base);
     }
     this.meta.state = status;
     this.meta.finishedAt = this.#now();
@@ -875,6 +937,51 @@ export class ClaudeJob {
       return problem(
         `The runner could not check origin/${delivery.ref}: ${detail}`,
       );
+    }
+  }
+
+  /**
+   * Notes in the delivery's error the job's commits that lack the
+   * co-author trailer, such as ones pushed with `--no-verify` past the
+   * `pre-push` hook: those from the base the lead reported (else
+   * `origin/<base>`) to the pushed commit (else `HEAD`). A job that did not
+   * finish and pushed nothing is not checked.
+   */
+  async #checkCoAuthor(
+    tree: string,
+    result: RunnerJobResultMessage,
+    from: string | undefined,
+  ) {
+    const coAuthor = this.meta.identity?.coAuthor;
+    const delivery = result.delivery;
+    if (!coAuthor || !delivery || (!result.pushed && result.status !== 'done'))
+      return;
+    try {
+      const missing = await commitsWithoutCoAuthor(this.#deps.git, {
+        base: this.meta.dispatch.base,
+        email: coAuthor.email,
+        head: result.pushed && delivery.sha ? delivery.sha : 'HEAD',
+        tree,
+        ...(from && { from }),
+      });
+      if (!missing.length) return;
+      const text = [
+        `${missing.length === 1 ? 'This commit lacks' : 'These commits lack'} the trailer "${coAuthorTrailer(coAuthor)}"${result.pushed ? `, though ${missing.length === 1 ? 'it was' : 'they were'} pushed` : ''}:`,
+        ...missing.map((commit) => `- ${commit.sha} ${commit.subject}`),
+      ].join('\n');
+      delivery.error = [delivery.error, text].filter(Boolean).join('\n\n');
+    } catch (checkError) {
+      const detail = errorDetail(checkError);
+      this.#deps.log('error', 'runner.co_author_check_failed', {
+        jobId: this.id,
+        detail,
+      });
+      delivery.error = [
+        delivery.error,
+        `The runner could not check the commits for the Co-authored-by trailer: ${detail}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
     }
   }
 

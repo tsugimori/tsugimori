@@ -78,8 +78,8 @@ const descriptions = {
     'zh-TW': '回覆我的某則回覆，找出出錯原因並提出規則修正',
   },
   runner: {
-    en: `List runners or show one with its SSH key (${c('list')}, ${c('show')} <id>)`,
-    'zh-TW': `列出執行器，或查看某個執行器及其 SSH 金鑰（${c('list')}、${c('show')} <id>）`,
+    en: `List runners, show one with its SSH key or change its git identity (${c('list')}, ${c('show')} <id>, ${c('git')} <id>)`,
+    'zh-TW': `列出執行器、查看某個執行器及其 SSH 金鑰，或更改它的 git 身分（${c('list')}、${c('show')} <id>、${c('git')} <id>）`,
   },
   sandbox: {
     en: systemMessages('en').sandbox.command,

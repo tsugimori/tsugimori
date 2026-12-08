@@ -12,11 +12,14 @@ import {
 
 import type { PreparedRemoval } from './chat-removal.ts';
 import type { Logger } from './hooks.ts';
+import type { GitIdentity } from './runner-protocol.ts';
 import type { RunnerHub } from './runners.ts';
 
 import { describeError } from './errors.ts';
 import {
+  formatGitIdentity,
   formatRunnerTools,
+  parseGitIdentity,
   parseRunnerTools,
   runnerCleanupCommands,
   runnerPaths,
@@ -33,6 +36,8 @@ export interface RunnerSetupContext {
 }
 
 interface Dependencies {
+  /** This host's global git identity, as `git config --global` reads it. */
+  hostGitIdentity(): Promise<GitIdentity | undefined>;
   hub: RunnerHub;
   locale(): Config['locale'];
   /** The loopback base of the webhook listener, such as `ws://127.0.0.1:8787`. */
@@ -85,9 +90,12 @@ export class RunnerSetup {
 
   /**
    * `args` is what follows `/setup add runner`:
-   * `[here|remote] [--id <id>] [--tools none|gh|glab|gh,glab]`. Without a
-   * place it states the steps and offers both as buttons; without a tool
-   * choice it asks with buttons which of `gh` and `glab` the image gets.
+   * `[here|remote] [--id <id>] [--tools none|gh|glab|gh,glab]
+   * [--git machine|<name> <email>]`. Without a place it states the steps and
+   * offers both as buttons; without a tool choice it asks with buttons which
+   * of `gh` and `glab` the image gets; without a git identity it asks for
+   * the runner's own one, offering the machine's global git identity (what
+   * `runner connect` defaults to) as a button.
    */
   async add(args: string, context: RunnerSetupContext) {
     const m = this.#m();
@@ -98,8 +106,22 @@ export class RunnerSetup {
       const token = tokens[index]!;
       if (token === '--id' || token === '--tools')
         options.set(token, tokens[++index]);
-      else rest.push(token);
+      else if (token === '--git') {
+        // A name may have spaces: the value runs to the next option.
+        const value: string[] = [];
+        while (
+          index + 1 < tokens.length &&
+          !tokens[index + 1]!.startsWith('--')
+        )
+          value.push(tokens[++index]!);
+        options.set(token, value.join(' ') || undefined);
+      } else rest.push(token);
     }
+    const gitText = options.get('--git');
+    const git =
+      gitText === undefined || gitText === 'machine'
+        ? undefined
+        : parseGitIdentity(gitText);
     const id = options.has('--id')
       ? options.get('--id')
       : suggestedRunnerId(
@@ -113,7 +135,8 @@ export class RunnerSetup {
       !id ||
       !isInstanceId(id) ||
       rest.length > 1 ||
-      (options.has('--tools') && !tools)
+      (options.has('--tools') && !tools) ||
+      (options.has('--git') && gitText !== 'machine' && !git)
     ) {
       await context.reply(m.usage);
       return;
@@ -147,6 +170,34 @@ export class RunnerSetup {
       return;
     }
     const toolsArg = formatRunnerTools(tools);
+    if (!options.has('--git')) {
+      const typed = `/setup add runner ${where} --id ${id} --tools ${toolsArg} --git <name> <email>`;
+      // This host's global identity is what `runner connect` reads here;
+      // another machine's is read there.
+      const machine =
+        where === 'here' ? await this.#deps.hostGitIdentity() : undefined;
+      const usable = where === 'remote' || Boolean(machine);
+      await context.reply(
+        [
+          m.gitStep,
+          where === 'remote'
+            ? m.gitRemote
+            : machine
+              ? m.gitHere(formatGitIdentity(machine))
+              : m.gitHereMissing,
+          m.gitTyped(typed),
+        ].join('\n'),
+        usable
+          ? [
+              {
+                value: `runner ${where} --id ${id} --tools ${toolsArg} --git machine`,
+                label: machine ? formatGitIdentity(machine) : m.gitMachineLabel,
+              },
+            ]
+          : [],
+      );
+      return;
+    }
     if (where === 'remote') {
       const code = this.#pairing(id, false, context);
       await this.#deps.hub.syncRoutes();
@@ -156,7 +207,7 @@ export class RunnerSetup {
         return;
       }
       const sent = await this.#deps.sendOwnerSecret(
-        m.code(url, code, toolsArg),
+        m.code(url, code, toolsArg, git),
         `runner/${id}`,
         context.chat.adapterId,
       );
@@ -176,6 +227,7 @@ export class RunnerSetup {
       `${base}${runnerPaths.socket}`,
       code,
       toolsArg,
+      git,
       context,
     );
   }
@@ -219,6 +271,7 @@ export class RunnerSetup {
     url: string,
     code: string,
     tools: string,
+    git: GitIdentity | undefined,
     context: RunnerSetupContext,
   ) {
     const m = this.#m();
@@ -233,6 +286,7 @@ export class RunnerSetup {
         this.#deps.workspace,
         '--tools',
         tools,
+        ...(git ? ['--git-name', git.name, '--git-email', git.email] : []),
       ]);
     } catch (error) {
       result = { code: -1, output: describeError(error) };

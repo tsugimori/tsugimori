@@ -1696,12 +1696,29 @@ export interface JobStateReason {
 export const deliveryModes = ['pr', 'branch', 'direct'] as const;
 export type DeliveryMode = (typeof deliveryModes)[number];
 
+/**
+ * Whose git identity a project's change jobs commit with: `framework` is the
+ * runner's own identity, `host` the global git identity of the runner's
+ * machine. With two values the first is the author and committer and the
+ * second is added as a `Co-authored-by` trailer. A project that sets none
+ * uses `framework+host`.
+ */
+export const commitIdentities = [
+  'framework',
+  'host',
+  'framework+host',
+  'host+framework',
+] as const;
+export type CommitIdentity = (typeof commitIdentities)[number];
+
 /** What a runner job was asked to do; kept to (re)dispatch it. */
 export interface RunnerJobRequest {
   agent: 'claude';
   base: string;
   /** The job branch; null for a query, which pushes nothing. */
   branch: null | string;
+  /** The project's commit identity; absent when it sets none. */
+  commitIdentity?: CommitIdentity;
   /** The earlier job whose branch and session this job continues. */
   continue: null | {
     branch: null | string;
@@ -1732,6 +1749,11 @@ export interface RunnerJobResult {
   error?: { code: string; detail?: string; message: string };
   /** The result arrived after the job had already ended. */
   late?: boolean;
+  /**
+   * What the owner should know that is not an error, such as a commit
+   * identity that fell back to the runner's own.
+   */
+  notes?: string[];
   /** Whether the runner found `delivery.sha` on the remote `delivery.ref`. */
   pushed: boolean;
   summary: string;

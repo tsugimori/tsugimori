@@ -3667,7 +3667,7 @@ test('/help formats the commands available to the sender without buttons', async
   assert.equal(dmHelp.split('\n').length, 31);
   assert.match(
     dmHelp,
-    /^\/runner · 列出執行器，或查看某個執行器及其 SSH 金鑰/m,
+    /^\/runner · 列出執行器、查看某個執行器及其 SSH 金鑰，或更改它的 git 身分/m,
   );
   assert.match(dmHelp, /^\/tickets · /m);
   assert.match(dmHelp, /^\/dev · 查看或設定這個聊天室的工單開發模式/m);

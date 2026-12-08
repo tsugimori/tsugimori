@@ -1,4 +1,5 @@
 import type {
+  GitIdentity,
   RunnerCapabilities,
   RunnerTool,
 } from '@tsugimori/core/runner-protocol';
@@ -31,6 +32,7 @@ import {
   claudeStatus,
   readClaudeSecrets,
 } from './claude-auth.ts';
+import { readHostIdentity } from './commit-identity.ts';
 import {
   defaultRunnerDir,
   readRunnerConfig,
@@ -189,7 +191,7 @@ export async function findJournal(): Promise<{
   return { error: errors.join('; ') };
 }
 
-interface Prompt {
+export interface Prompt {
   ask(question: string): Promise<string>;
   close(): void;
   /** False without a terminal: every question takes its default. */
@@ -235,18 +237,33 @@ export async function chooseTools(
   }
 }
 
-async function gitDefault(key: string) {
-  const result = await run('git', ['config', '--global', key]).catch(
-    () => undefined,
-  );
-  return result?.code === 0 ? result.stdout.trim() : '';
+/**
+ * The runner's own git identity: each of `--git-name` and `--git-email`,
+ * else the answer on the terminal, else the machine's global git identity
+ * (`machine`). An empty value means none was found.
+ */
+export async function chooseGitIdentity(
+  flags: GitIdentity,
+  prompt: Prompt,
+  text: ReturnType<typeof runnerMessages>,
+  machine: GitIdentity,
+): Promise<GitIdentity> {
+  const name =
+    flags.name ||
+    (await prompt.ask(text.gitName(machine.name))).trim() ||
+    machine.name;
+  const email =
+    flags.email ||
+    (await prompt.ask(text.gitEmail(machine.email))).trim() ||
+    machine.email;
+  return { name, email };
 }
 
 const fixes = (locale: RunnerLocale) => runnerMessages(locale).fix;
 
 /**
  * `tsugimori runner connect [<url> <code>] [--dir <dir>] [--local <workspace>]
- * [--tools none|gh|glab|gh,glab]`.
+ * [--tools none|gh|glab|gh,glab] [--git-name <name>] [--git-email <email>]`.
  * With `--local` and no code, a runner that is not paired yet gets its code
  * from the gateway of that workspace through `pairLocal` (`install.sh`).
  */
@@ -274,6 +291,8 @@ export async function runnerMain(
       allowPositionals: true,
       options: {
         dir: { type: 'string' },
+        'git-email': { type: 'string' },
+        'git-name': { type: 'string' },
         local: { type: 'string' },
         tools: { type: 'string' },
       },
@@ -325,6 +344,10 @@ export async function runnerMain(
       print,
       prompt: prompt ?? terminalPrompt(),
       ...(tools && { tools }),
+      git: {
+        name: parsed.values['git-name']?.trim() ?? '',
+        email: parsed.values['git-email']?.trim() ?? '',
+      },
       ...(parsed.values.local && { local: resolve(parsed.values.local) }),
     });
     if (result !== 0) return result;
@@ -406,6 +429,7 @@ async function pair(
   paths: RunnerPaths,
   {
     code,
+    git: gitFlags,
     local,
     print,
     prompt,
@@ -414,6 +438,8 @@ async function pair(
     url,
   }: {
     code: string;
+    /** `--git-name` and `--git-email`; an empty value is asked for. */
+    git: GitIdentity;
     local?: string;
     print: (text: string) => void;
     prompt: Prompt;
@@ -473,15 +499,12 @@ async function pair(
     const { publicKey } = await ensureWorkKey(paths);
     print(text().sshKey(publicKey));
     // 4. Git identity.
-    const defaults = {
-      name: await gitDefault('user.name'),
-      email: await gitDefault('user.email'),
-    };
-    const name =
-      (await prompt.ask(text().gitName(defaults.name))).trim() || defaults.name;
-    const email =
-      (await prompt.ask(text().gitEmail(defaults.email))).trim() ||
-      defaults.email;
+    const { name, email } = await chooseGitIdentity(
+      gitFlags,
+      prompt,
+      text(),
+      await readHostIdentity(),
+    );
     if (!name || !email) {
       print(text().gitMissing);
       return 1;
@@ -703,14 +726,7 @@ async function runLoop(
   const jobEnv = async () => {
     const secrets = claudeSecretEnv(await readClaudeSecrets(paths));
     redactor.add(...Object.values(secrets));
-    return {
-      ...env,
-      ...secrets,
-      GIT_AUTHOR_NAME: config.git.name,
-      GIT_AUTHOR_EMAIL: config.git.email,
-      GIT_COMMITTER_NAME: config.git.name,
-      GIT_COMMITTER_EMAIL: config.git.email,
-    };
+    return { ...env, ...secrets };
   };
   const loop: RunnerLoop = new RunnerLoop({
     backend,
@@ -727,12 +743,13 @@ async function runLoop(
     },
     // The lead fetches and pushes itself with the work key; in a container
     // the key and the proxy helper are mounted at these paths.
-    leadGitEnv: (remote) =>
+    leadGitEnv: (remote, gitConfig) =>
       gitEnv(paths, {
         connectHelper,
         proxied,
         node: chosen.kind === 'host' ? process.execPath : 'node',
         remote,
+        ...(gitConfig && { config: gitConfig }),
       }),
     config,
     git: {

@@ -81,7 +81,14 @@ if (prompt.includes('ASK')) {
   writeFileSync(join(process.env.TMPDIR, 'cache.mjs'), 'export {};\n');
   writeFileSync('feature.txt', `answer: ${prompt.trim()}\n`);
   execFileSync('git', ['add', 'feature.txt']);
-  execFileSync('git', ['commit', '-q', '-m', 'feat: add the feature']);
+  // BYPASS and NOVERIFY commit without the co-author hook acting, like a
+  // lead that committed around it.
+  const bypass = prompt.includes('BYPASS') || prompt.includes('NOVERIFY');
+  const withoutCoAuthor = { ...process.env };
+  delete withoutCoAuthor.TSUGIMORI_CO_AUTHOR;
+  execFileSync('git', ['commit', '-q', '-m', 'feat: add the feature'], {
+    env: bypass ? withoutCoAuthor : process.env,
+  });
   deliver();
   result('Added the feature.\n\n## Tests\nall 3 tests passed');
 }
@@ -114,7 +121,23 @@ function deliver() {
     report({ ref: 'main', sha: git('rev-parse', 'HEAD'), base });
     return;
   }
-  git('push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
+  // A refused push is reported with git's error, as rules.md asks.
+  try {
+    execFileSync(
+      'git',
+      [
+        'push',
+        '-q',
+        ...(prompt.includes('NOVERIFY') ? ['--no-verify'] : []),
+        'origin',
+        `HEAD:refs/heads/${branch}`,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+  } catch (error) {
+    report({ error: String(error.stderr).trim() });
+    return;
+  }
   report({
     // Some leads report the full ref name instead of the branch.
     ref: prompt.includes('FULLREF') ? `refs/heads/${branch}` : branch,

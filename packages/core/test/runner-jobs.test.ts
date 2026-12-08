@@ -184,9 +184,43 @@ test('a refused push wakes the agent with the full error for the owner', async (
   assert.match(text, /\nDelivery direct: nothing pushed\n/u);
   assert.match(
     text,
-    /Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode \(job\.start continue with delivery\)\. Leave out file-by-file detail/u,
+    /Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode \(job\.start continue with delivery\), or, for commits the runner names as lacking a Co-authored-by trailer, whether the lead should rewrite them \(job\.start continue\)\. Leave out file-by-file detail/u,
   );
   assert.ok(text.includes(`Delivery error:\n${error}\nJOB_OUTPUT_`));
+});
+
+test('the runner’s notes reach the wake text', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'running');
+  const note =
+    'Committed as the runner’s own git identity (Runner Test <runner@example.com>) without a Co-authored-by trailer, because the runner’s machine has no global git user.name.';
+  await f.jobs.transition(job.id, 'done', {
+    patch: {
+      branch: 'tsugimori/7-abc',
+      headSha: '1a2b3c4bbbb',
+      result: {
+        summary: 'Done.',
+        commits: [{ sha: '1a2b3c4bbbb', subject: 'fix: x' }],
+        diffstat: { files: 1, insertions: 3, deletions: 1, perFile: [] },
+        testTail: '',
+        pushed: true,
+        notes: [note],
+        delivery: {
+          mode: 'branch',
+          ref: 'tsugimori/7-abc',
+          sha: '1a2b3c4bbbb',
+        },
+      },
+    },
+  });
+  assert.ok(
+    f.woken
+      .at(-1)!
+      .text.includes(
+        `\nThe runner notes, which the report must mention: ${note}\n`,
+      ),
+  );
 });
 
 test('a query wake asks for a short answer without a diff', async (t) => {

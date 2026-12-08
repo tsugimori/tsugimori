@@ -1,4 +1,5 @@
 import type {
+  CommitIdentity,
   DeliveryMode,
   JobEvent,
   JobEventKind,
@@ -801,6 +802,8 @@ export const projects = sqliteTable('projects', {
   defaultBranch: text('default_branch').notNull(),
   /** The default delivery mode of the project's runner jobs. */
   delivery: text('delivery').$type<DeliveryMode>().notNull().default('pr'),
+  /** Whose git identity runner jobs commit with; null: the default. */
+  commitIdentity: text('commit_identity').$type<CommitIdentity>(),
   /** The branch head the last reconciliation scanned. */
   lastHead: text('last_head'),
   createdAt: integer('created_at').notNull(),

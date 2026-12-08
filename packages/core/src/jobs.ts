@@ -274,9 +274,13 @@ export function jobWakeText(
         ? `The lead on the runner answered this query. Report the answer briefly: lead with the answer and what the owner has to do or decide, if anything. ${shortReport(false)}`
         : `The lead on the runner reviewed and checked this work and delivered it as listed above. Report it briefly: lead with the outcome and what the owner has to do or decide, if anything, then give the delivery facts in a few lines: mode, pushed branch, commit and the pull/merge request link, or, when none was opened, say so and give the page where the owner can open one. ${shortReport(true)} Further work on this requirement continues the same lead with job.start continue.`,
     );
+  if (result?.notes?.length)
+    lines.push(
+      `The runner notes, which the report must mention: ${result.notes.join(' ')}`,
+    );
   if (result?.delivery?.error)
     lines.push(
-      `Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode (job.start continue with delivery). ${shortReport(true)}`,
+      `Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode (job.start continue with delivery), or, for commits the runner names as lacking a Co-authored-by trailer, whether the lead should rewrite them (job.start continue). ${shortReport(true)}`,
     );
   const body = result
     ? [

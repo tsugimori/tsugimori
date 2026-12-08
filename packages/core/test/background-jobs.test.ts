@@ -976,7 +976,34 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
   assert.ok(f.lastText()!.includes(`\n\`${key}\`\n`));
   assert.match(
     plain(),
-    /rev 0123456 · Claude ok · tools gh logged in, glab not logged in · not usable: docker/u,
+    /rev 0123456 · Claude ok · tools gh logged in, glab not logged in · not usable: docker · commits as `Bot <bot@example\.com>`/u,
+  );
+  // The runner's own git identity: shown, and changed only while connected.
+  await f.ask('runner-git', '/runner git box');
+  assert.match(
+    plain(),
+    /^Runner `box` commits as `Bot <bot@example\.com>`\. To change it: `\/runner git box <name> <email>`/u,
+  );
+  await f.ask(
+    'runner-git-set',
+    '/runner git box Example Bot <new@example.com>',
+  );
+  assert.match(plain(), /^Runner `box` is offline\./u);
+  for (const text of ['/runner git', '/runner git box not-an-identity'])
+    await f
+      .ask(`runner-git-usage-${text.length}`, text)
+      .then(() =>
+        assert.match(plain(), /^Usage: `\/runner git <id> <name> <email>`/u),
+      );
+  await f.ask(
+    'runner-git-none',
+    '/runner git nope Example Bot <a@example.com>',
+  );
+  assert.match(plain(), /There is no runner `nope`/u);
+  await f.ask('runner-git-fresh', '/runner git fresh');
+  assert.match(
+    plain(),
+    /Runner `fresh` has not reported its git identity yet/u,
   );
   await f.ask('runner-status', '/status');
   assert.match(plain(), /tools gh logged in, glab not logged in/u);
@@ -1012,7 +1039,10 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
     ['runner-show-bare', '/runner show'],
   ] as const) {
     await f.ask(id, text);
-    assert.match(plain(), /^Usage: `\/runner list` or `\/runner show <id>`/u);
+    assert.match(
+      plain(),
+      /^Usage: `\/runner list`, `\/runner show <id>` or `\/runner git <id> <name> <email>`/u,
+    );
     assert.deepEqual(
       f.platform.sent.at(-1)!.buttons?.map(({ label }) => label),
       ['box', 'fresh'],

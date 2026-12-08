@@ -1140,6 +1140,7 @@ test('ticket tools accept batch forms', async (t) => {
       remoteUrl: `https://example.com/${name}.git`,
       defaultBranch: 'main',
       delivery: 'pr',
+      commitIdentity: null,
       lastHead: null,
       createdAt: 0,
     });
@@ -3505,10 +3506,22 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
     remote: '/srv/app.git',
     branch: 'main',
     delivery: 'pr',
+    commitIdentity: 'framework+host (default)',
   });
   assert.deepEqual(
-    await add({ name: 'ops', remote: '/srv/ops.git', delivery: 'direct' }),
-    { name: 'ops', remote: '/srv/ops.git', branch: 'main', delivery: 'direct' },
+    await add({
+      name: 'ops',
+      remote: '/srv/ops.git',
+      delivery: 'direct',
+      commitIdentity: 'framework',
+    }),
+    {
+      name: 'ops',
+      remote: '/srv/ops.git',
+      branch: 'main',
+      delivery: 'direct',
+      commitIdentity: 'framework',
+    },
   );
   assert.match(
     error(await add({ name: 'app', remote: '/srv/other.git' })),
@@ -3564,9 +3577,22 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
         remote: '/srv/app.git',
         branch: 'main',
         delivery: 'branch',
+        commitIdentity: 'framework+host (default)',
       },
     },
   );
+  // The commit identity: set, listed, and back to the default.
+  assert.equal(
+    (
+      (await f.call('p-up3', 'project.update', {
+        name: 'app',
+        commitIdentity: 'host+framework',
+      })) as { updated: { commitIdentity: string } }
+    ).updated.commitIdentity,
+    'host+framework',
+  );
+  assert.equal(f.store.getProject('app')?.commitIdentity, 'host+framework');
+  assert.equal(f.store.getProject('app')?.delivery, 'branch');
   assert.deepEqual(await f.call('p-list', 'project.list', {}), {
     projects: [
       {
@@ -3574,15 +3600,22 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
         remote: '/srv/app.git',
         branch: 'main',
         delivery: 'branch',
+        commitIdentity: 'host+framework',
       },
       {
         name: 'ops',
         remote: '/srv/ops.git',
         branch: 'main',
         delivery: 'direct',
+        commitIdentity: 'framework',
       },
     ],
   });
+  await f.call('p-up4', 'project.update', {
+    name: 'app',
+    commitIdentity: 'default',
+  });
+  assert.equal(f.store.getProject('app')?.commitIdentity, null);
   assert.match(
     error(await f.call('p-rm', 'project.remove', { name: 'app' })),
     new RegExp(`used by #${String(ticket.id)}`, 'u'),

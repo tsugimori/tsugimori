@@ -1,5 +1,6 @@
 import type {
   GatewayMessage,
+  GitIdentity,
   RunnerCapabilities,
   RunnerJobEvent,
   RunnerMessage,
@@ -22,10 +23,12 @@ import { WebSocket } from 'ws';
 import type { Backend } from './backends.ts';
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 import type { DriverDeps } from './driver-claude.ts';
-import type { GitContext, GitRemote } from './git.ts';
+import type { GitContext } from './git.ts';
 import type { RunnerLocale } from './messages.ts';
 import type { Redactor } from './redact.ts';
 
+import { readHostIdentity } from './commit-identity.ts';
+import { readRunnerConfig, writeRunnerConfig } from './config.ts';
 import { ClaudeJob, isFinalState } from './driver-claude.ts';
 import { branchDiff, pruneSalvage } from './git.ts';
 import { runnerMessages } from './messages.ts';
@@ -64,10 +67,12 @@ export interface LoopDeps {
   config: RunnerConfig;
   gatewayHost?: RunnerCapabilities['gatewayHost'];
   git: GitContext;
+  /** The machine's global git identity; `readHostIdentity` by default. */
+  hostIdentity?(): Promise<GitIdentity>;
   /** Variables for every job: `runner.env` and the stored Claude secrets. */
   jobEnv(): Promise<Record<string, string>>;
   /** The lead's git environment for a job's repository (`gitEnv`). */
-  leadGitEnv(remote: GitRemote | null): Record<string, string>;
+  leadGitEnv: DriverDeps['leadGitEnv'];
   /** The tools that are logged in, checked for each `hello`. */
   loggedInTools(): Promise<RunnerCapabilities['loggedInTools']>;
   /** Handles `login.start` and `login.answer` (§11.2). */
@@ -213,7 +218,9 @@ export class RunnerLoop {
     return {
       backend: this.#deps.backend,
       env,
+      frameworkIdentity: () => config.git,
       git: this.#deps.git,
+      hostIdentity: this.#deps.hostIdentity ?? (() => readHostIdentity()),
       jobsDir: this.#deps.paths.jobs,
       leadGitEnv: this.#deps.leadGitEnv,
       mcpHelper: this.#deps.mcpHelper,
@@ -595,11 +602,37 @@ export class RunnerLoop {
           await this.#deps.login.answer(message.loginId, message.code);
           this.#send({ type: 'done', requestId: message.requestId });
         });
+      case 'runner.git':
+        return this.#command(message, async () => {
+          await this.#setGitIdentity(message.git);
+          this.#send({ type: 'done', requestId: message.requestId });
+        });
       default:
         this.#log('warn', 'runner.unknown_message', {
           kind: (message as { type: string }).type,
         });
     }
+  }
+
+  /**
+   * Changes the runner's own git identity in `runner.json` and for jobs that
+   * start from now on; running jobs keep the identity they started with.
+   */
+  async #setGitIdentity(git: GitIdentity) {
+    const name = git.name.trim();
+    const email = git.email.trim();
+    if (!name || !email || /[<>\n]/.test(name + email))
+      throw Object.assign(
+        new Error('A git identity needs a name and an email'),
+        {
+          code: 'bad_git_identity',
+        },
+      );
+    const { paths, config } = this.#deps;
+    const stored = await readRunnerConfig(paths);
+    await writeRunnerConfig(paths, { ...stored, git: { name, email } });
+    config.git = { name, email };
+    this.#log('info', 'runner.git_identity_changed', {});
   }
 
   #connect(): Promise<{ code: number; connectedMs: number; reason: string }> {

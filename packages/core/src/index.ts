@@ -172,6 +172,7 @@ import { pushApprovalAction, PushApprovals } from './push-approvals.ts';
 import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
+import { formatGitIdentity, parseGitIdentity } from './runner-protocol.ts';
 import { RunnerRelay } from './runner-relay.ts';
 import { RunnerSetup } from './runner-setup.ts';
 import { runnerTools } from './runner-tools.ts';
@@ -865,6 +866,18 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#runnerSetup = new RunnerSetup({
+      hostGitIdentity: async () => {
+        const read = (key: string) =>
+          git(['config', '--global', key], { timeoutMs: 10_000 }).then(
+            (value) => value.trim(),
+            () => '',
+          );
+        const [name, email] = await Promise.all([
+          read('user.name'),
+          read('user.email'),
+        ]);
+        return name && email ? { name, email } : undefined;
+      },
       hub: this.#runners,
       localUrl: () => {
         const address = parseWebhookListen(webhookListen(this.#runtime.config));
@@ -3760,6 +3773,9 @@ export class Gateway {
                   ),
                 ]
               : []),
+            ...(details && capabilities.git
+              ? [m.status.git(formatGitIdentity(capabilities.git))]
+              : []),
             ...(details && journal && !journal.available
               ? [m.status.journalMissing(journal.error ?? '—')]
               : []),
@@ -6370,7 +6386,35 @@ export class Gateway {
         const r = m.runners;
         const show = /^show(?:\s+(\S+))?$/u.exec(args);
         const runnerId = show?.[1];
-        if (args === 'list') {
+        const git = /^git(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/u.exec(args);
+        if (git) {
+          const id = git[1];
+          const runner = id ? store.getRunner(id) : undefined;
+          const identity = git[2] ? parseGitIdentity(git[2]) : undefined;
+          if (!id || (git[2] && !identity)) await send(r.command.gitUsage);
+          else if (!runner) await send(r.notFound(id));
+          else if (!identity) {
+            const current = this.#runners.capabilities(runner.id)?.git;
+            await send(
+              current
+                ? r.command.gitCurrent(runner.id, formatGitIdentity(current))
+                : r.command.gitUnknown(runner.id),
+            );
+          } else if (!this.#runners.connected(runner.id))
+            await send(r.command.gitOffline(runner.id));
+          else
+            try {
+              await this.#runners.setGitIdentity(runner.id, identity);
+              await send(
+                r.command.gitChanged(runner.id, formatGitIdentity(identity)),
+              );
+            } catch (error) {
+              this.logError('runner.git_identity_failed', error);
+              await send(
+                r.command.gitFailed(runner.id, (error as Error).message),
+              );
+            }
+        } else if (args === 'list') {
           const runners = store.listRunners();
           await send(
             runners.length

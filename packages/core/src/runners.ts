@@ -18,6 +18,7 @@ import type { Logger } from './hooks.ts';
 import type { Jobs, RunnerSummary } from './jobs.ts';
 import type {
   GatewayMessage,
+  GitIdentity,
   RunnerCapabilities,
   RunnerJobEvent,
   RunnerMessage,
@@ -1133,6 +1134,9 @@ export class RunnerHub {
       commits: event.commits.slice(0, 20),
       testTail: redact(outputTail(event.testTail, 8 * 1024)),
       pushed: event.pushed,
+      ...(event.notes?.length && {
+        notes: event.notes.slice(0, 10).map((note) => redact(note)),
+      }),
       delivery: event.delivery && {
         mode: event.delivery.mode,
         ref: event.delivery.ref,
@@ -1232,6 +1236,7 @@ export class RunnerHub {
         isolated: request.isolated,
         query: request.query,
         delivery: request.delivery,
+        commitIdentity: request.commitIdentity ?? null,
         ...(request.continue && {
           continue: {
             branch: request.continue.branch,
@@ -1527,6 +1532,28 @@ export class RunnerHub {
     });
     await this.syncRoutes().catch(() => {});
     return { cancelled: jobs.length, runner };
+  }
+
+  /**
+   * Changes a connected runner's own git identity (`/runner git`); jobs that
+   * start afterwards commit with it. The stored capabilities follow.
+   */
+  async setGitIdentity(runnerId: string, git: GitIdentity) {
+    await this.request(runnerId, {
+      type: 'runner.git',
+      requestId: randomUUID(),
+      git,
+    });
+    const connection = this.#connections.get(runnerId);
+    if (connection?.capabilities)
+      connection.capabilities = { ...connection.capabilities, git };
+    const runner = this.#deps.store.getRunner(runnerId);
+    if (runner?.capabilities)
+      this.#deps.store.saveRunner({
+        ...runner,
+        capabilities: { ...runner.capabilities, git },
+      });
+    this.#deps.trace.record('runner.git_identity', { runnerId });
   }
 
   /** Asks the runner to start a login for its agent (`/setup login <runner>`). */

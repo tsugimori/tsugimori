@@ -43,9 +43,11 @@ function setupFixture(
     ready = true,
     dm = true,
     listener = true,
+    hostGit = { name: 'Host Person', email: 'host@example.com' },
   }: {
     connect?: { code: number; output: string };
     dm?: boolean;
+    hostGit?: { email: string; name: string } | null;
     listener?: boolean;
     ready?: boolean;
   } = {},
@@ -78,6 +80,7 @@ function setupFixture(
   const posts: string[] = [];
   const connects: string[][] = [];
   const setup = new RunnerSetup({
+    hostGitIdentity: async () => hostGit ?? undefined,
     hub,
     localUrl: () => (listener ? 'ws://127.0.0.1:8789' : undefined),
     locale: () => 'en',
@@ -131,6 +134,74 @@ test('/setup add runner states the steps and offers both places', async (t) => {
   assert.match(f.replies.at(-1)!.text, /^Usage:/u);
   await f.setup.add('here --id box --tools svn', f.context);
   assert.match(f.replies.at(-1)!.text, /^Usage:/u);
+  await f.setup.add('here --id box --tools none --git nobody', f.context);
+  assert.match(f.replies.at(-1)!.text, /^Usage:/u);
+});
+
+test('/setup add runner asks for the runner’s git identity on both paths', async (t) => {
+  const f = setupFixture(t);
+  await f.setup.add('here --id box --tools gh', f.context);
+  const here = f.replies.at(-1)!;
+  assert.match(here.text, /Which git identity should the runner commit with/u);
+  assert.match(
+    here.text,
+    /This host’s global git identity is Host Person <host@example\.com>/u,
+  );
+  assert.match(
+    here.text,
+    /\/setup add runner here --id box --tools gh --git <name> <email>/u,
+  );
+  assert.deepEqual(here.choices, [
+    {
+      value: 'runner here --id box --tools gh --git machine',
+      label: 'Host Person <host@example.com>',
+    },
+  ]);
+  await f.setup.add('remote --id far --tools none', f.context);
+  const remote = f.replies.at(-1)!;
+  assert.match(remote.text, /reads there/u);
+  assert.deepEqual(remote.choices, [
+    {
+      value: 'runner remote --id far --tools none --git machine',
+      label: 'the machine’s git identity',
+    },
+  ]);
+  // Nothing is paired before the identity is chosen.
+  assert.equal(f.calls.length, 0);
+  // Without a global identity on this host, only a typed one works.
+  const bare = setupFixture(t, { hostGit: null });
+  await bare.setup.add('here --id box --tools gh', bare.context);
+  assert.match(bare.replies[0]!.text, /no global git identity/u);
+  assert.deepEqual(bare.replies[0]!.choices, []);
+});
+
+test('the chosen git identity reaches runner connect on both paths', async (t) => {
+  const f = setupFixture(t);
+  await f.setup.add(
+    'here --id box --tools none --git Example Bot <bot@example.com>',
+    f.context,
+  );
+  for (let i = 0; i < 50 && !f.connects.length; i++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(f.connects[0]!.slice(-4), [
+    '--git-name',
+    'Example Bot',
+    '--git-email',
+    'bot@example.com',
+  ]);
+  const remote = setupFixture(t);
+  await remote.setup.add(
+    "remote --id far --git O'Neil Bot <o@example.com> --tools gh",
+    remote.context,
+  );
+  assert.match(
+    remote.secrets[0]!,
+    /--runner-tools gh --runner-git-name 'O'\\''Neil Bot' --runner-git-email 'o@example\.com'/u,
+  );
+  assert.match(
+    remote.secrets[0]!,
+    /--tools gh --git-name 'O'\\''Neil Bot' --git-email 'o@example\.com'/u,
+  );
 });
 
 test('/setup add runner asks which of gh and glab the image gets', async (t) => {
@@ -156,7 +227,7 @@ test('a remote runner needs ingress and gets its code in the owner DM', async (t
   assert.match(offline.replies[0]!.text, /public webhook endpoint/u);
   assert.equal(offline.calls.length, 0);
   const f = setupFixture(t);
-  await f.setup.add('remote --id box --tools glab,gh', f.context);
+  await f.setup.add('remote --id box --tools glab,gh --git machine', f.context);
   assert.deepEqual(f.calls[0]!.args[1], {
     actor: f.context.actor,
     local: false,
@@ -168,14 +239,17 @@ test('a remote runner needs ingress and gets its code in the owner DM', async (t
   );
   assert.match(
     f.secrets[0]!,
-    /tsugimori runner connect https:\/\/hooks\.example\.com\/runner abcdefghijklmnop --tools gh,glab/u,
+    /tsugimori runner connect https:\/\/hooks\.example\.com\/runner abcdefghijklmnop --tools gh,glab$/u,
   );
   assert.match(
     f.replies[0]!.text,
     /pairing code for runner box is in your DM/u,
   );
   const blocked = setupFixture(t, { dm: false });
-  await blocked.setup.add('remote --id box --tools none', blocked.context);
+  await blocked.setup.add(
+    'remote --id box --tools none --git machine',
+    blocked.context,
+  );
   assert.match(blocked.replies[0]!.text, /couldn’t deliver/u);
 });
 
@@ -183,7 +257,7 @@ test('"this host" runs the connect step on the gateway host and reports a failur
   const f = setupFixture(t, {
     connect: { code: 1, output: 'Git identity is missing' },
   });
-  await f.setup.add('here --id local --tools none', f.context);
+  await f.setup.add('here --id local --tools none --git machine', f.context);
   assert.deepEqual(f.calls[0]!.args[1], {
     actor: f.context.actor,
     local: true,
