@@ -27,7 +27,12 @@ import type { RunnerHub } from './runners.ts';
 
 import { describeErrorForModel } from './errors.ts';
 import { jobQuestion, runnerJobProvider, shortJobId } from './jobs.ts';
-import { projectForRemote, resolveDelivery, sameRemote } from './projects.ts';
+import {
+  commitConventionContext,
+  projectForRemote,
+  resolveDelivery,
+  sameRemote,
+} from './projects.ts';
 import {
   forgeOf,
   forgeTools,
@@ -275,18 +280,22 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
           m().branchBusy(shortJobId(busy.id), busy.label, branch),
         );
     }
-    const prompt = ticket
-      ? `${item.prompt}\n\n${ticketJobContext(store, ticket)}`
-      : item.prompt;
+    const project =
+      repo === null ? undefined : projectForRemote(store.listProjects(), repo);
+    // A change job's lead commits, so it gets the project's commit
+    // convention; a query makes no commits.
+    const convention = query ? undefined : commitConventionContext(project);
+    const prompt = [
+      item.prompt,
+      ...(ticket ? [ticketJobContext(store, ticket)] : []),
+      ...(convention ? [convention] : []),
+    ].join('\n\n');
     const delivery = query
       ? null
       : resolveDelivery({
           requested: item.delivery,
           continued: earlier?.request?.delivery,
-          project:
-            repo === null
-              ? undefined
-              : projectForRemote(store.listProjects(), repo),
+          project,
         });
     const request: RunnerJobRequest = {
       agent: 'claude',
@@ -346,7 +355,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.start',
       description:
-        'Hand requirements to lead agents on runners (owner only). Each item gets its own lead agent (Claude Code) that plans, dispatches its own subagents, reviews their work, rebases onto base, runs the checks and delivers the work itself; it reports progress, asks only when a decision is missing, and ends with a report. Send every project-related request this way, including read-only questions about code, prod logs or the prod database (query: true: no branch, nothing pushed, repo optional). repo is a git URL or the name of a registered project. Write in prompt what the lead needs: goal, acceptance, constraints and the decisions that apply; for work on a ticket pass ticket: <number> (in a ticket chat it is that ticket): its requirements and decision log are attached automatically, so the prompt adds only what they do not say. A continue job stays on the ticket of the job it continues. Follow-up work on the same requirement continues its lead with continue: <jobId> (same runner, branch, session and delivery mode). Every change job works on its own feature branch; delivery is how the lead hands it over: pr (push the branch and open a GitHub pull request or GitLab merge request), branch (push the branch only) or direct (rebase onto base, rerun the checks and push base). Omit delivery to use the project’s default mode (pr when the repo is not a registered project or has none set); set it only when the owner named a mode for this requirement, such as “urgent, push straight to main” for direct. runner is needed only when several are registered. The call returns at once; you are woken in this chat when a lead asks or finishes, so do not wait for it: finish the rest of the request and reply now. then is your planned next step, shown again in every wake.',
+        'Hand requirements to lead agents on runners (owner only). Each item gets its own lead agent (Claude Code) that plans, dispatches its own subagents, reviews their work, rebases onto base, runs the checks and delivers the work itself; it reports progress, asks only when a decision is missing, and ends with a report. Send every project-related request this way, including read-only questions about code, prod logs or the prod database (query: true: no branch, nothing pushed, repo optional). repo is a git URL or the name of a registered project. Write in prompt what the lead needs: goal, acceptance, constraints and the decisions that apply; for work on a ticket pass ticket: <number> (in a ticket chat it is that ticket): its requirements and decision log are attached automatically, so the prompt adds only what they do not say. A change job in a registered project also gets the project’s commit convention (project.update) attached, so the prompt need not repeat it. A continue job stays on the ticket of the job it continues. Follow-up work on the same requirement continues its lead with continue: <jobId> (same runner, branch, session and delivery mode). Every change job works on its own feature branch; delivery is how the lead hands it over: pr (push the branch and open a GitHub pull request or GitLab merge request), branch (push the branch only) or direct (rebase onto base, rerun the checks and push base). Omit delivery to use the project’s default mode (pr when the repo is not a registered project or has none set); set it only when the owner named a mode for this requirement, such as “urgent, push straight to main” for direct. runner is needed only when several are registered. The call returns at once; you are woken in this chat when a lead asks or finishes, so do not wait for it: finish the rest of the request and reply now. then is your planned next step, shown again in every wake.',
       schema: {
         type: 'object',
         additionalProperties: false,

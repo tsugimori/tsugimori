@@ -207,6 +207,25 @@ export function projectForRemote(
   return projects.find((project) => remoteKey(project.remoteUrl) === key);
 }
 
+/** The longest commit convention the project tools accept, in characters. */
+export const commitConventionMaxLength = 4000;
+
+/**
+ * The commit convention section added to a change job's prompt, or nothing
+ * when the project has none.
+ */
+export function commitConventionContext(
+  project: Pick<ProjectRecord, 'commitConvention' | 'name'> | undefined,
+) {
+  if (!project?.commitConvention) return;
+  return `## Commit convention of project ${project.name}\n\nThe owner set this commit convention for the project. Follow it in every commit you make for this job, and in the pull or merge request when you open one:\n\n${project.commitConvention}`;
+}
+
+/** A stored commit convention: trimmed, and null when empty. */
+function commitConvention(value: string | undefined) {
+  return value?.trim() || null;
+}
+
 /** The delivery mode used when neither the job nor its project names one. */
 export const defaultDelivery: DeliveryMode = 'pr';
 
@@ -303,12 +322,14 @@ export class Projects {
   /** Registers a project after checking that the remote branch exists. */
   async add(input: {
     branch?: string;
+    commitConvention?: string;
     delivery?: DeliveryMode;
     name: string;
     remote: string;
   }) {
     const name = input.name.trim().toLowerCase();
     const remote = input.remote.trim();
+    const convention = commitConvention(input.commitConvention);
     if (!namePattern.test(name))
       throw new ToolFailure(
         'A project name uses lowercase letters, digits, ".", "_" and "-", starts with a letter or digit, and has at most 63 characters.',
@@ -352,6 +373,7 @@ export class Projects {
       remoteUrl: remote,
       defaultBranch: branch,
       delivery: input.delivery ?? defaultDelivery,
+      commitConvention: convention,
       lastHead: null,
       createdAt: this.#deps.now(),
     };
@@ -361,15 +383,33 @@ export class Projects {
     return project;
   }
 
-  /** Changes a project's default delivery mode. */
-  setDelivery(name: string, delivery: DeliveryMode) {
+  /**
+   * Changes a project's default delivery mode or commit convention; an empty
+   * commit convention clears it.
+   */
+  update(
+    name: string,
+    input: { commitConvention?: string; delivery?: DeliveryMode },
+  ) {
     const project = this.require(name);
-    this.#deps.store.setProjectDelivery(project.name, delivery);
+    const patch: Partial<Pick<ProjectRecord, 'commitConvention' | 'delivery'>> =
+      {
+        ...(input.delivery !== undefined && { delivery: input.delivery }),
+        ...(input.commitConvention !== undefined && {
+          commitConvention: commitConvention(input.commitConvention),
+        }),
+      };
+    if (!Object.keys(patch).length)
+      throw new ToolFailure('Name delivery or commitConvention to change.');
+    this.#deps.store.updateProject(project.name, patch);
     this.#deps.trace.record('project.updated', {
       project: project.name,
-      delivery,
+      ...(patch.delivery !== undefined && { delivery: patch.delivery }),
+      ...(patch.commitConvention !== undefined && {
+        commitConvention: patch.commitConvention === null ? 'cleared' : 'set',
+      }),
     });
-    return { ...project, delivery };
+    return { ...project, ...patch };
   }
 
   /** Removes a project that no ticket references, with its fetched copy. */
@@ -530,6 +570,7 @@ export class Projects {
           store.addProject({
             ...own,
             delivery: defaultDelivery,
+            commitConvention: null,
             lastHead: null,
             createdAt: now(),
           });
@@ -577,6 +618,9 @@ export class Projects {
       remote: project.remoteUrl,
       branch: project.defaultBranch,
       delivery: project.delivery,
+      ...(project.commitConvention !== null && {
+        commitConvention: project.commitConvention,
+      }),
     });
     const items = <T>(args: unknown) => {
       const value = args as { items?: T[] } & T;
@@ -608,12 +652,18 @@ export class Projects {
         description:
           'How runner jobs deliver work in this project unless a job names its own mode: pr (push the job branch and open a pull/merge request, the default), branch (push the job branch only) or direct (rebase onto the default branch and push it).',
       },
+      commitConvention: {
+        type: 'string',
+        maxLength: commitConventionMaxLength,
+        description:
+          'The project’s commit convention as the owner states it, such as trailers every commit message ends with. It is given to the lead of every change job in this project, including continued jobs, so job prompts need not repeat it. project.update with an empty string clears it.',
+      },
     };
     return [
       {
         name: 'project.add',
         description:
-          'Register a project (owner only): a name, its repository remote, default branch and default delivery mode (pr when omitted). A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
+          'Register a project (owner only): a name, its repository remote, default branch, default delivery mode (pr when omitted) and optional commit convention. A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
         schema: {
           type: 'object',
           additionalProperties: false,
@@ -637,6 +687,7 @@ export class Projects {
           ownerOnly(ctx);
           const list = items<{
             branch?: string;
+            commitConvention?: string;
             delivery?: DeliveryMode;
             name: string;
             remote: string;
@@ -648,7 +699,8 @@ export class Projects {
       },
       {
         name: 'project.list',
-        description: 'List the registered projects (owner only).',
+        description:
+          'List the registered projects with their default delivery mode and commit convention (owner only).',
         schema: { type: 'object', additionalProperties: false, properties: {} },
         run: (_args, ctx) => {
           ownerOnly(ctx);
@@ -658,24 +710,30 @@ export class Projects {
       {
         name: 'project.update',
         description:
-          'Change a registered project’s default delivery mode (owner only), when the owner asks for it for the project as a whole.',
+          'Change a registered project’s default delivery mode or commit convention (owner only), when the owner asks for it for the project as a whole. An empty commitConvention clears it.',
         schema: {
           type: 'object',
           additionalProperties: false,
           properties: {
             name: projectFields.name,
             delivery: projectFields.delivery,
+            commitConvention: projectFields.commitConvention,
           },
-          required: ['name', 'delivery'],
+          required: ['name'],
+          anyOf: [
+            { required: ['delivery'] },
+            { required: ['commitConvention'] },
+          ],
         },
         run: (args, ctx) => {
           ownerOnly(ctx);
-          const { delivery, name } = args as {
-            delivery: DeliveryMode;
+          const { name, ...input } = args as {
+            commitConvention?: string;
+            delivery?: DeliveryMode;
             name: string;
           };
           return Promise.resolve({
-            updated: summary(this.setDelivery(name, delivery)),
+            updated: summary(this.update(name, input)),
           });
         },
       },

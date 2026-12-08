@@ -5,7 +5,6 @@ import type {
   AdminTaskSummary,
   ChatRef,
   ContextBlock,
-  DeliveryMode,
   JobEvent,
   JobRecord,
   PreviewCloseReason,
@@ -4180,13 +4179,13 @@ export class SqliteStore implements Store {
     );
   }
 
-  setProjectDelivery(name: string, delivery: DeliveryMode) {
+  updateProject(
+    name: string,
+    patch: Partial<Pick<ProjectRecord, 'commitConvention' | 'delivery'>>,
+  ) {
     return (
-      this.#db
-        .update(projects)
-        .set({ delivery })
-        .where(eq(projects.name, name))
-        .run().changes > 0
+      this.#db.update(projects).set(patch).where(eq(projects.name, name)).run()
+        .changes > 0
     );
   }
 

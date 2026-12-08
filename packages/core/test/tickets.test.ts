@@ -1141,6 +1141,7 @@ test('ticket tools accept batch forms', async (t) => {
       defaultBranch: 'main',
       delivery: 'pr',
       lastHead: null,
+      commitConvention: null,
       createdAt: 0,
     });
   const opened = await f.call('m1', 'ticket.open', {
@@ -3562,6 +3563,89 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
       },
     },
   );
+  // The owner sets, sees and clears a project's commit convention.
+  const convention =
+    'End every commit message with Co-authored-by: Example <example@example.com>.';
+  assert.match(
+    error(
+      await f.call(
+        'p-cc0',
+        'project.update',
+        { name: 'app', commitConvention: convention },
+        group(),
+      ),
+    ),
+    /Only the owner can manage projects/u,
+  );
+  assert.deepEqual(
+    await f.call('p-cc1', 'project.update', {
+      name: 'app',
+      commitConvention: `  ${convention}\n`,
+    }),
+    {
+      updated: {
+        name: 'app',
+        remote: '/srv/app.git',
+        branch: 'main',
+        delivery: 'branch',
+        commitConvention: convention,
+      },
+    },
+  );
+  assert.equal(f.store.getProject('app')?.commitConvention, convention);
+  assert.equal(f.store.getProject('app')?.delivery, 'branch');
+  assert.deepEqual(await f.call('p-cc2', 'project.list', {}), {
+    projects: [
+      {
+        name: 'app',
+        remote: '/srv/app.git',
+        branch: 'main',
+        delivery: 'branch',
+        commitConvention: convention,
+      },
+      {
+        name: 'ops',
+        remote: '/srv/ops.git',
+        branch: 'main',
+        delivery: 'direct',
+      },
+    ],
+  });
+  assert.match(
+    error(
+      await f.call('p-cc3', 'project.update', {
+        name: 'app',
+        commitConvention: 'x'.repeat(4001),
+      }),
+    ),
+    /Invalid tool arguments/u,
+  );
+  assert.deepEqual(
+    await f.call('p-cc4', 'project.update', {
+      name: 'app',
+      commitConvention: '',
+    }),
+    {
+      updated: {
+        name: 'app',
+        remote: '/srv/app.git',
+        branch: 'main',
+        delivery: 'branch',
+      },
+    },
+  );
+  assert.equal(f.store.getProject('app')?.commitConvention, null);
+  assert.equal(
+    (
+      await add({
+        name: 'web',
+        remote: '/srv/web.git',
+        commitConvention: convention,
+      })
+    ).commitConvention,
+    convention,
+  );
+  await f.call('p-rm-web', 'project.remove', { name: 'web' });
   assert.deepEqual(await f.call('p-list', 'project.list', {}), {
     projects: [
       {

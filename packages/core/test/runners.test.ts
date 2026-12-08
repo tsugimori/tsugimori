@@ -954,6 +954,7 @@ test('job.start resolves the delivery mode: override, continued job, project def
       defaultBranch: 'main',
       delivery,
       lastHead: null,
+      commitConvention: null,
       createdAt: 0,
     });
   project('ops', 'git@example.com:o/ops.git', 'direct');
@@ -1039,6 +1040,56 @@ test('job.start resolves the delivery mode: override, continued job, project def
   );
 });
 
+test('job.start gives change jobs of a project its commit convention, also when continued, and not queries', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  await f.register();
+  const convention =
+    'End every commit message with Co-authored-by: Example <example@example.com>.';
+  const project = (name: string, commitConvention: null | string) =>
+    f.store.addProject({
+      name,
+      remoteUrl: `git@example.com:o/${name}.git`,
+      defaultBranch: 'main',
+      delivery: 'pr',
+      lastHead: null,
+      commitConvention,
+      createdAt: 0,
+    });
+  project('app', convention);
+  project('plain', null);
+  const start = async (item: Record<string, unknown>) => {
+    const result = (await call('job.start', {
+      jobs: [{ label: 'x', prompt: 'Fix the login page.', ...item }],
+    })) as { jobs: Started[] };
+    assert.equal(result.jobs[0]!.error, undefined);
+    return f.store.getJob(result.jobs[0]!.jobId!)!;
+  };
+  // A change job in the project gets the convention after its prompt.
+  const job = await start({ repo: 'app' });
+  assert.equal(
+    job.request?.prompt,
+    `Fix the login page.\n\n## Commit convention of project app\n\nThe owner set this commit convention for the project. Follow it in every commit you make for this job, and in the pull or merge request when you open one:\n\n${convention}`,
+  );
+  // A continued job gets it again, also with the project's other remote form.
+  await f.jobs.cancel(job.id);
+  const more = await start({ continue: job.id, prompt: 'Also fix logout.' });
+  assert.match(
+    more.request?.prompt ?? '',
+    /^Also fix logout\.\n\n## Commit convention of project app\n/u,
+  );
+  assert.ok(more.request?.prompt.endsWith(convention));
+  // A project without one, and a query, get nothing.
+  assert.equal(
+    (await start({ repo: 'plain' })).request?.prompt,
+    'Fix the login page.',
+  );
+  assert.equal(
+    (await start({ repo: 'app', query: true })).request?.prompt,
+    'Fix the login page.',
+  );
+});
+
 test('job.start warns that a pr job stops at the push when the forge CLI is not logged in', async (t) => {
   const f = await hubFixture(t);
   const { call } = toolsFixture(f);
@@ -1056,6 +1107,7 @@ test('job.start warns that a pr job stops at the push when the forge CLI is not 
     defaultBranch: 'main',
     delivery: 'pr',
     lastHead: null,
+    commitConvention: null,
     createdAt: 0,
   });
   f.store.addProject({
@@ -1064,6 +1116,7 @@ test('job.start warns that a pr job stops at the push when the forge CLI is not 
     defaultBranch: 'main',
     delivery: 'branch',
     lastHead: null,
+    commitConvention: null,
     createdAt: 0,
   });
   const start = async (...items: Record<string, unknown>[]) =>
@@ -1175,6 +1228,7 @@ test('the delivery mode falls back from the request to the project to pr', () =>
       defaultBranch: 'main',
       delivery: 'direct' as const,
       lastHead: null,
+      commitConvention: null,
       createdAt: 0,
     },
   ];

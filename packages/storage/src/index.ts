@@ -206,6 +206,11 @@ export interface RunnerRecord {
 
 /** A project whose repository holds ticket work, referenced by `TicketRecord.project`. */
 export interface ProjectRecord {
+  /**
+   * The project's commit convention, free text the owner sets, given to the
+   * lead of every change job in the project; null when not set.
+   */
+  commitConvention: null | string;
   createdAt: number;
   defaultBranch: string;
   /** How runner jobs deliver work unless a job names its own mode. */
@@ -1295,8 +1300,6 @@ export interface Store {
   setMessageDeleted(seq: number, deleted: boolean): void;
   setMessageTicket(seq: number, ticketId: number | null): void;
   setParallelLimit(ref: ChatRef, limit: number | null): void;
-  /** Sets a project's default delivery mode; false when it is not registered. */
-  setProjectDelivery(name: string, delivery: DeliveryMode): boolean;
   setProjectHead(name: string, head: string): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;
@@ -1363,6 +1366,11 @@ export interface Store {
     patch: Partial<Omit<JobRecord, 'id'>>,
     from?: readonly JobRecord['status'][],
   ): JobRecord | undefined;
+  /** Changes a project's settings; false when it is not registered. */
+  updateProject(
+    name: string,
+    patch: Partial<Pick<ProjectRecord, 'commitConvention' | 'delivery'>>,
+  ): boolean;
   updateSchedule(
     schedule: ScheduleRecord,
     expected: ScheduleRecord,

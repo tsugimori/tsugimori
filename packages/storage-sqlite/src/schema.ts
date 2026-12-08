@@ -801,6 +801,8 @@ export const projects = sqliteTable('projects', {
   defaultBranch: text('default_branch').notNull(),
   /** The default delivery mode of the project's runner jobs. */
   delivery: text('delivery').$type<DeliveryMode>().notNull().default('pr'),
+  /** The commit convention given to the project's change job leads. */
+  commitConvention: text('commit_convention'),
   /** The branch head the last reconciliation scanned. */
   lastHead: text('last_head'),
   createdAt: integer('created_at').notNull(),
