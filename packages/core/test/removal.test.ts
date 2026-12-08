@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { messageParts as lineMessageParts } from '../../../plugins/platform-line/src/message-text.ts';
 import { formatRemovalPlan, Gateway, PluginRegistry } from '../src/index.ts';
@@ -617,6 +618,48 @@ test('removing an agent interrupts its running task and leaves the other agent r
   assert.equal(store.getTask(taskId)?.status, 'cancelled');
   assert.equal(mainSignal.aborted, false);
   assert.equal(store.listChatTasks(kept)[0]?.status, 'running');
+});
+
+test('a config watcher reload during a removal waits until the removal finishes', async (t) => {
+  let applied = 0;
+  let hold: PromiseWithResolvers<void> | undefined;
+  const entered = Promise.withResolvers<void>();
+  const { gateway, workspace } = await workspaceFixture(
+    t,
+    'en',
+    undefined,
+    'none',
+    {
+      'config.applied': {
+        mode: 'sync',
+        timeoutMs: 10_000,
+        async run() {
+          applied++;
+          if (!hold) return;
+          entered.resolve();
+          await hold.promise;
+        },
+      },
+    },
+  );
+  const plan = await gateway.removal.plan({ category: 'agent', id: 'worker' });
+  const before = applied;
+  hold = Promise.withResolvers<void>();
+  const removing = gateway.removeInstance(plan);
+  await entered.promise;
+  // The watcher reload queues behind the removal's own reload.
+  const path = join(workspace, 'tsugimori.json');
+  await writeFile(path, await readFile(path));
+  await delay(300);
+  const release = hold.resolve;
+  hold = undefined;
+  release();
+  await removing;
+  assert.equal(applied, before + 1);
+  for (let tries = 0; applied < before + 2; tries++) {
+    assert.ok(tries < 400, 'The deferred reload did not run');
+    await delay(10);
+  }
 });
 
 for (const reason of [

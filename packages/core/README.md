@@ -54,18 +54,18 @@ await gateway.start();
 
 Only `store` and `workspace` are required. `log` defaults to JSON lines on stderr. `updates` connects the gateway to the launcher.
 
-| Member                                     | Purpose                                                                                            |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `start(initial?)`                          | Loads configuration, attaches plugins and starts processing. Can be called once.                   |
-| `stop()`, `idle()`                         | Stops the gateway, or waits until no work is running.                                              |
-| `doctor()`                                 | Reruns environment checks in the running gateway.                                                  |
-| `promptReport()`                           | Builds the data behind `tsugimori prompt-report`.                                                  |
-| `speedReport(days)`                        | Builds the data behind `tsugimori speed-report` from the trace spans of recent turns.              |
-| `removeInstance(plan, actor?, adapterId?)` | Executes a confirmed removal plan while running, detaching the instance first.                     |
-| `activateLogin(target, signal?)`           | Restarts an instance after `setup login` installs new credentials.                                 |
-| `waitForPlatformDetach(id)`                | Resolves when a platform has detached.                                                             |
-| `ingress`, `webhookInfo(platformId?)`      | Ingress publications and webhook status.                                                           |
-| `removal`, `admin`                         | The `Removal` instance and the read model used by the [web admin UI](../../plugins/web/README.md). |
+| Member                                     | Purpose                                                                                                         |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `start(initial?)`                          | Loads configuration, attaches plugins and starts processing. Can be called once.                                |
+| `stop()`, `idle()`                         | Stops the gateway, or waits until no work is running.                                                           |
+| `doctor()`                                 | Reruns environment checks in the running gateway.                                                               |
+| `promptReport()`                           | Builds the data behind `tsugimori prompt-report`.                                                               |
+| `speedReport(days)`                        | Builds the data behind `tsugimori speed-report` from the trace spans of recent turns.                           |
+| `removeInstance(plan, actor?, adapterId?)` | Executes a confirmed removal plan while running, detaching the instance first.                                  |
+| `activateLogin(target, signal?, write?)`   | Runs `write`, then restarts an instance in the same config update after `setup login` installs new credentials. |
+| `waitForPlatformDetach(id)`                | Resolves when a platform has detached.                                                                          |
+| `ingress`, `webhookInfo(platformId?)`      | Ingress publications and webhook status.                                                                        |
+| `removal`, `admin`                         | The `Removal` instance and the read model used by the [web admin UI](../../plugins/web/README.md).              |
 
 ## Module map
 

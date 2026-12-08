@@ -461,8 +461,8 @@ async function runGuidedSetup(
       ...io,
       webhookStatus: webhook?.status,
       waitForAttach: webhook?.waitForAttach,
-      activateLogin: (target, signal) =>
-        activateGatewayLogin(workspace, target, signal),
+      activateLogin: (target, signal, write) =>
+        activateGatewayLogin(workspace, target, signal, write),
     });
     console.log(
       plainSetupText(
@@ -650,10 +650,11 @@ async function start(
       plan: async (target) => (await gateway()).removal.plan(target),
       execute: async (plan) => (await gateway()).removeInstance(plan),
       webhookInfo: async (id) => (await gateway()).webhookInfo(id),
-      activateLogin: async (target, restoring) =>
+      activateLogin: async (target, restoring, write) =>
         (await gateway()).activateLogin(
           target,
           restoring ? undefined : AbortSignal.timeout(20_000),
+          write,
         ),
       promptReport: async () => (await gateway()).promptReport(),
       speedReport: async (days) => (await gateway()).speedReport(days),

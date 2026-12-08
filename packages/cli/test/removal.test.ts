@@ -19,7 +19,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { main } from '../src/index.ts';
-import { readGatewayWebhook } from '../src/removal.ts';
+import {
+  activateGatewayLogin,
+  listenForRemoval,
+  readGatewayWebhook,
+} from '../src/removal.ts';
 
 async function workspace(t: TestContext, kind: string, long = false) {
   const parent = await mkdtemp(join(tmpdir(), 'tsm-remove-cli-'));
@@ -156,6 +160,78 @@ test('CLI removal in a running workspace waits for the gateway to stop the adapt
     process.emit('SIGTERM', 'SIGTERM');
     await daemon;
   }
+});
+
+test('CLI login activation writes inside the running gateway config update', async (t) => {
+  const root = await workspace(t, 'fake');
+  const target = { category: 'platform', id: 'fake-old' } as const;
+  const order: string[] = [];
+  const close = await listenForRemoval(root, {
+    plan: async () => assert.fail('Login activation must not plan a removal'),
+    execute: async () => assert.fail('Login activation must not remove'),
+    async activateLogin({ id }, restoring, write) {
+      order.push(`reload ${id} restoring=${restoring}`);
+      try {
+        order.push(`changed=${await write()}`);
+      } catch (error) {
+        order.push(`failed: ${(error as Error).message}`);
+        throw error;
+      }
+      order.push('reloaded');
+    },
+  });
+  try {
+    assert.equal(
+      await activateGatewayLogin(
+        root,
+        target,
+        AbortSignal.timeout(5_000),
+        async () => {
+          order.push('write');
+          return true;
+        },
+      ),
+      true,
+    );
+    assert.equal(
+      await activateGatewayLogin(root, target, undefined, async () => {
+        order.push('restore');
+        return false;
+      }),
+      true,
+    );
+    await assert.rejects(
+      activateGatewayLogin(root, target, undefined, async () => {
+        throw new Error('disk full');
+      }),
+      /disk full/,
+    );
+    assert.deepEqual(order, [
+      'reload fake-old restoring=false',
+      'write',
+      'changed=true',
+      'reloaded',
+      'reload fake-old restoring=true',
+      'restore',
+      'changed=false',
+      'reloaded',
+      'reload fake-old restoring=true',
+      'failed: The setup could not save the login.',
+    ]);
+  } finally {
+    await close();
+  }
+
+  // Without a running gateway the login is still written.
+  let written = false;
+  assert.equal(
+    await activateGatewayLogin(root, target, undefined, async () => {
+      written = true;
+      return true;
+    }),
+    false,
+  );
+  assert.equal(written, true);
 });
 
 test('CLI doctor rechecks startup tool health through the running gateway', async (t) => {

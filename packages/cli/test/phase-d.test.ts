@@ -1243,7 +1243,8 @@ for (const kind of ['codex', 'claude-sdk'] as const) {
           cancel?.abort();
           return answer;
         },
-        async activateLogin(_target, signal) {
+        async activateLogin(_target, signal, write) {
+          await write();
           if (!signal) {
             assert.equal(await getAccount(home), old);
             return;
