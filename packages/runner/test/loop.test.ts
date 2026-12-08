@@ -714,6 +714,11 @@ test('activity reports running jobs with the command redacted before it is clipp
     gw.send(dispatch(fixture.repo, 'quiet', 'SLEEP'));
     await until(() => jobEvent(gw.received, 'quiet', 'job.started'));
     const job = loop.jobs.get('quiet')!;
+    // The fake lead opens its own Bash call `t` and then only sleeps. Wait
+    // until the runner has read it, so `b1` below is the latest open call.
+    await until(
+      () => job.meta.activity?.calls.some(({ id }) => id === 't') === true,
+    );
     // The secret sits across the point where the command is clipped.
     const command = `${'x'.repeat(190)} env-value-to-hide ${'y'.repeat(50)}`;
     await appendFile(
