@@ -191,6 +191,8 @@ export async function fixture(
     /** Answers the summary of a stopped attempt before its task reruns. */
     rerunSummary?: AgentConnector['run'];
     reviewerModel?: AgentConnector['reviewerModel'];
+    /** Timers of a turn's status; by default they never fire. */
+    schedule?: (ms: number, run: () => void) => () => void;
     setup?: SetupDependencies;
     stickers?: Config['stickers'];
     supportsResumeAt?: boolean;
@@ -305,6 +307,7 @@ export async function fixture(
     classifierTimeoutMs: options.classifierTimeoutMs,
     git: options.git,
     now: options.now,
+    schedule: options.schedule ?? (() => () => {}),
     store,
     workspace,
     registry,

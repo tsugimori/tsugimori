@@ -301,6 +301,8 @@ Use `attachmentBytes` for bounded downloads, `attachmentMime` for the base respo
 
 Register a connector factory in `definePlugin({ agents: { <kind>: factory } })`. Set `factory.implementation` to the connector's display name. An `AgentConnector` implements `run(request, io)`, an async iterable of `AgentEvent`s, and optionally `start`, `stop`, `compact`, `listModels`, `describeDefaults`, `describeQuota`, `describeSession`, `economyModel`, `reviewerModel`, and `thinkingLevels`.
 
+Yield `tool.generating` with the call ID and the tool's name when the model begins writing a tool call, before its arguments are complete, if the backend's stream names the tool that early. Use the documented name of a gateway tool, such as `job.start`, and the agent's own name for a built-in tool. The gateway shows it in the task's status, for example `Preparing job.start… 0:47`. Do not emit it later than that; a backend that names tools only with complete arguments omits it.
+
 `settings` declares which of `model`, `thinking`, and `serviceTier` can change between turns of the same session (`perTurn`), the supported thinking levels, and the accepted service tiers.
 
 ### AgentIO

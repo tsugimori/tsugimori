@@ -3,6 +3,7 @@ import type {
   OutboundMessage,
   PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
+import type { Tracer } from '@tsugimori/trace';
 
 import { outboundRetryAfterMs, untilAborted } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,6 +21,8 @@ interface Dependencies {
   log: Logger;
   outbound: Outbound;
   redact(text: string): string;
+  /** Records each edit and deletion of the message. */
+  trace?: Tracer;
 }
 
 /** One progress message in the chat and the lines it should show. */
@@ -28,6 +31,8 @@ interface Slot {
   lines: string[];
   /** Lines already passed to the record callback. */
   recorded: number;
+  /** The lines last passed to the record callback in `delete` mode. */
+  recordedText?: string;
   sent?: Promise<MessageTarget[]>;
   shown?: string;
   targets: readonly MessageTarget[];
@@ -43,6 +48,10 @@ const slotText = ({ lines }: Slot) => lines.join('\n');
  * identical consecutive line is skipped, the message continues in a new
  * message before it passes the platform's text length, and it stays in the
  * chat without a closing line. Edits keep the platform's edit interval.
+ *
+ * The framework's note shows after the last line, or alone before the first
+ * line. A new line removes it, and it is never recorded or kept: a message
+ * that shows only the note is deleted when the task ends in either mode.
  */
 export class TaskProgress {
   readonly #deps: Dependencies;
@@ -58,6 +67,7 @@ export class TaskProgress {
   #closed = false;
   #last?: string;
   #nextEdit = 0;
+  #note?: string;
   #worker?: Promise<void>;
 
   constructor(
@@ -99,12 +109,27 @@ export class TaskProgress {
     return this.#slots.at(-1)?.lines.at(-1);
   }
 
+  /**
+   * The text a slot shows: its lines, then the note on the last slot when
+   * both fit the platform's text length.
+   */
+  #text(slot: Slot) {
+    const lines = slotText(slot);
+    const limit = this.#adapter.capabilities.maxTextLength;
+    return slot === this.#slots.at(-1) &&
+      this.#note &&
+      (limit === undefined || lines.length + this.#note.length <= limit)
+      ? lines + this.#note
+      : lines;
+  }
+
   // Returns at once; the send and later edits run in the background so
   // progress never delays the agent.
   async update(text: string, signal: AbortSignal) {
     signal.throwIfAborted();
     const current = this.#slots.at(-1);
     if (this.#signal.aborted || current?.failed) return { skipped: true };
+    this.#note = undefined;
     if (!this.#keep) {
       if (current) current.lines = [text];
       else this.#slots.push({ lines: [text], recorded: 0, targets: [] });
@@ -113,7 +138,8 @@ export class TaskProgress {
       const limit = this.#adapter.capabilities.maxTextLength;
       if (
         current &&
-        (limit === undefined ||
+        (!current.lines.length ||
+          limit === undefined ||
           slotText(current).length + 1 + text.length <= limit)
       )
         current.lines.push(text);
@@ -121,6 +147,21 @@ export class TaskProgress {
     }
     this.#start(this.#signal, true);
     return { queued: true };
+  }
+
+  /**
+   * Sets or clears the framework's note. It shows alone until the first
+   * line, then after the last line. Returns at once like `update`.
+   */
+  note(text: string | undefined) {
+    const current = this.#slots.at(-1);
+    if (this.#signal.aborted || current?.failed || text === this.#note) return;
+    this.#note = text;
+    if (!current) {
+      if (!text) return;
+      this.#slots.push({ lines: [], recorded: 0, targets: [] });
+    }
+    this.#start(this.#signal, true);
   }
 
   #start(signal: AbortSignal, send: boolean) {
@@ -133,13 +174,13 @@ export class TaskProgress {
   }
 
   #pending(send: boolean) {
-    return this.#slots.find(
-      (slot) =>
-        !slot.failed &&
-        (slot.sent
-          ? slot.targets.length > 0 && slotText(slot) !== slot.tried
-          : send),
-    );
+    return this.#slots.find((slot) => {
+      if (slot.failed) return false;
+      const text = this.#text(slot);
+      // A message with only the note is deleted when the note goes.
+      if (!text) return false;
+      return slot.sent ? slot.targets.length > 0 && text !== slot.tried : send;
+    });
   }
 
   async #sync(signal: AbortSignal, send: boolean) {
@@ -152,7 +193,7 @@ export class TaskProgress {
   }
 
   async #send(slot: Slot, signal: AbortSignal) {
-    const text = slotText(slot);
+    const text = this.#text(slot);
     const count = slot.lines.length;
     slot.tried = text;
     slot.sent = this.#deps.outbound.sendProgress(
@@ -181,11 +222,13 @@ export class TaskProgress {
         target.chatId,
         signal,
         async (active) => {
-          const text = slotText(slot);
+          const text = this.#text(slot);
           const count = slot.lines.length;
           slot.tried = text;
           if (text === slot.shown) return;
-          await this.#deps.outbound.edit(this.#adapter, target, text, active);
+          await this.#traced('outbound.progress_edit', target, () =>
+            this.#deps.outbound.edit(this.#adapter, target, text, active),
+          );
           active.throwIfAborted();
           this.#shown(slot, text, count);
         },
@@ -199,7 +242,9 @@ export class TaskProgress {
       this.#markEditTime();
       if (outboundRetryAfterMs(error) === undefined)
         this.#warn('outbound.progress_edit_failed', error);
-      else slot.tried = slot.shown;
+      // A limited edit of the agent's own lines tries again after the
+      // interval; one with the note waits for the note's next update.
+      else if (slot.tried === slotText(slot)) slot.tried = slot.shown;
     }
   }
 
@@ -210,18 +255,39 @@ export class TaskProgress {
         progressEditIntervalMs);
   }
 
-  /** Records what the chat now shows; kept messages record only their new lines. */
+  /**
+   * Records what the chat now shows without the note; kept messages record
+   * only their new lines.
+   */
   #shown(slot: Slot, text: string, count: number) {
     slot.shown = text;
     this.#markEditTime();
     const messageId = slot.targets[0]!.messageId;
     if (!this.#keep) {
-      this.#record(text, messageId);
+      const lines = slot.lines.slice(0, count).join('\n');
+      if (!lines || lines === slot.recordedText) return;
+      slot.recordedText = lines;
+      this.#record(lines, messageId);
       return;
     }
     const added = slot.lines.slice(slot.recorded, count);
     slot.recorded = Math.max(slot.recorded, count);
     if (added.length) this.#record(added.join('\n'), messageId);
+  }
+
+  #traced<T>(span: string, target: MessageTarget, run: () => Promise<T>) {
+    const trace = this.#deps.trace;
+    if (!trace) return run();
+    return trace.span(
+      span,
+      {
+        adapterId: this.#adapter.id,
+        chatId: target.chatId,
+        messageId: target.messageId,
+        taskId: this.#taskId,
+      },
+      run,
+    );
   }
 
   stopUpdates() {
@@ -254,19 +320,25 @@ export class TaskProgress {
       );
       return;
     }
-    if (this.#keep) {
-      // Shows lines that waited for the edit interval; a message that was
-      // never sent stays unsent.
-      await this.#sync(signal, false);
-      return;
-    }
-    for (const target of sent.flat()) {
+    this.#note = undefined;
+    const removed = this.#keep
+      ? this.#slots.flatMap((slot, index) =>
+          slot.lines.length ? [] : (sent[index] ?? []),
+        )
+      : sent.flat();
+    // Kept messages show lines that waited for the edit interval, without the
+    // note; a message that was never sent stays unsent.
+    if (this.#keep) await this.#sync(signal, false);
+    for (const target of removed) {
       const remove = () =>
         this.#deps.outbound.taskCall(
           this.#adapter,
           target.chatId,
           signal,
-          (active) => this.#adapter.deleteMessage!(target, active),
+          (active) =>
+            this.#traced('outbound.progress_delete', target, () =>
+              this.#adapter.deleteMessage!(target, active),
+            ),
           { timeoutMs: 10_000 },
         );
       try {

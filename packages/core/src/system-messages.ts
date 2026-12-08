@@ -194,6 +194,9 @@ const messages = {
       `The task could not be completed: ${reason}`,
     taskQueued: (ahead: number) =>
       `Queued, ${ahead} ${ahead === 1 ? 'task' : 'tasks'} ahead`,
+    taskThinking: (elapsed: string) => `Thinking… ${elapsed}`,
+    taskPreparingTool: (tool: string, elapsed: string) =>
+      `Preparing ${tool}… ${elapsed}`,
     settingLabels: {
       provider: 'Provider',
       model: 'Model',
@@ -948,6 +951,9 @@ const messages = {
     noAgent: '目前沒有接上的代理程式。',
     taskFailed: (reason: string) => `無法完成此任務：${reason}`,
     taskQueued: (ahead: number) => `排隊中，前面還有 ${ahead} 個任務`,
+    taskThinking: (elapsed: string) => `思考中… ${elapsed}`,
+    taskPreparingTool: (tool: string, elapsed: string) =>
+      `準備 ${tool}… ${elapsed}`,
     settingLabels: {
       provider: '供應商',
       model: '模型',

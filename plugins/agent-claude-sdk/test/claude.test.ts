@@ -414,6 +414,58 @@ for (const streamed of [false, true]) {
   );
 }
 
+test('Claude names each tool call when the model starts writing it', async () => {
+  const toolStart = (id: string, name: string) =>
+    frame({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id, name, input: {} },
+      },
+    });
+  const agent = turnAgent(
+    {
+      async *query() {
+        yield toolStart('call-1', 'mcp__tsugimori__job_start');
+        yield toolStart('call-2', 'Bash');
+        // A subagent's tool calls are not the turn's own.
+        yield frame({
+          ...toolStart('call-3', 'Read'),
+          parent_tool_use_id: 'call-9',
+        });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  const events = await collect(
+    agent.run(
+      {
+        ...request(tmpdir()),
+        tools: [
+          {
+            name: 'job.start',
+            description: 'Start a job',
+            schema: { type: 'object' },
+            run: () => Promise.resolve({}),
+          },
+        ],
+      },
+      io,
+    ),
+  );
+  assert.deepEqual(
+    events.filter(({ type }) => type === 'tool.generating'),
+    [
+      { type: 'tool.generating', callId: 'call-1', name: 'job.start' },
+      { type: 'tool.generating', callId: 'call-2', name: 'Bash' },
+    ],
+  );
+});
+
 test('Claude recovers an answer after a silent response within the same tool round', async () => {
   for (const last of ['NO_REPLY: already answered', '']) {
     for (const interveningTool of [false, true]) {

@@ -856,8 +856,12 @@ export class ClaudeAgent implements AgentConnector {
     let result:
       Extract<SDKMessage, { subtype: 'success'; type: 'result' }> | undefined;
     const tools = new Map<string, { name: string; searchStarted?: number }>();
-    const frameworkTools = new Set(
-      request.tools.map(({ name }) => `mcp__tsugimori__${toolWireName(name)}`),
+    // Wire names of gateway tools, mapped to their documented names.
+    const frameworkTools = new Map(
+      request.tools.map(({ name }) => [
+        `mcp__tsugimori__${toolWireName(name)}`,
+        name,
+      ]),
     );
     for await (const event of this.#session(request, io, undefined, turn)) {
       if (event.session_id && sessionId !== event.session_id) {
@@ -908,6 +912,12 @@ export class ClaudeAgent implements AgentConnector {
           part.content_block.type === 'tool_use'
         ) {
           const { id: callId, name, input } = part.content_block;
+          // The block names the tool before its input streams in.
+          yield {
+            type: 'tool.generating',
+            callId,
+            name: frameworkTools.get(name) ?? name,
+          };
           if (!frameworkTools.has(name)) {
             const search = name === 'WebSearch';
             tools.set(callId, {

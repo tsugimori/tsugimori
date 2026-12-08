@@ -71,7 +71,7 @@ See [Chat commands](../../docs/chat-commands.md#command-reference) for the full 
 - Agent replies and scheduled agent output render supported Markdown as Telegram formatting. Fixed reminders keep the source Markdown characters.
 - Ordinary text is split into messages of at most 4,096 UTF-16 code units.
 - Forwarded messages carry the original sender, chat or channel, message ID, and time from Telegram's `forward_origin`. Hidden senders keep only their name. In a group, a mention or command in a forward does not trigger the bot (see [Control group triggers](../../docs/chat-commands.md#control-group-triggers)).
-- Text that an agent writes before a tool call appears as a temporary progress message, which the bot edits and deletes as the task proceeds. The bot also shows a typing indicator while it works.
+- Text that an agent writes before a tool call appears as a temporary progress message, which the bot edits and deletes as the task proceeds. A task without such a status shows the gateway's own status with the elapsed time after 10 seconds, edited every 5 seconds. The bot also shows a typing indicator while it works.
 - Reminders and approval prompts use a known `@username` where available and can link display names to native user IDs. Schedule callers can write `[name](tg://user?id=123)` to place a native mention. The plugin declares this link and `t.me/` links as its mention syntax, so the gateway treats them as mentions in schedule approval and delivery checks.
 
 ## Media

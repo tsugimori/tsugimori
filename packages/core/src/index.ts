@@ -99,6 +99,7 @@ import type { GitRunner } from './projects.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
 import type { TaskInput } from './supplements.ts';
+import type { StatusClock } from './turn-status.ts';
 import type { WebImageNetwork } from './web-image.ts';
 
 import { adminReader } from './admin.ts';
@@ -202,6 +203,7 @@ import {
   triggerModes,
   withoutForwardedMention,
 } from './trigger.ts';
+import { systemClock } from './turn-status.ts';
 import { gatewayBuild } from './version.ts';
 import {
   cleanupStaleMedia,
@@ -249,6 +251,8 @@ interface GatewayDependencies {
   log?: Logger;
   now?: () => number;
   registry?: PluginRegistry;
+  /** Runs a callback once after a delay, for a turn's status; tests drive it by hand. */
+  schedule?: StatusClock['schedule'];
   setup?: SetupDependencies;
   store: Store;
   summary?: SummaryProvider;
@@ -432,6 +436,7 @@ export class Gateway {
     trace,
     summary,
     now = () => Date.now(),
+    schedule = systemClock.schedule,
     webImageNetwork,
     updates,
     setup = {},
@@ -1159,6 +1164,7 @@ export class Gateway {
       approvalWithdrawn: (id) => void this.#closeWithdrawnApproval(id),
       revision: updates?.connection.hello.sha ?? '',
       now,
+      schedule,
       workspace,
       toolDetails,
       store,
@@ -3567,6 +3573,8 @@ export class Gateway {
             incognitoThreadId,
             receivedAt: at,
             triggerMode,
+            // The chat reads every message; the agent decides whether to answer.
+            ...(reason === 'always' && { unaddressed: true }),
             // A new mention, not a reply, may belong to a task already running.
             ...((reason === 'mention' || reason === 'dm-owner') &&
               !message.replyTo &&

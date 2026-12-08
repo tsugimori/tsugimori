@@ -707,6 +707,7 @@ function checkAgentEvent(event: AgentEvent) {
       if (event.reasoning !== undefined)
         assert.equal(typeof event.reasoning, 'string');
       break;
+    case 'tool.generating':
     case 'tool.started':
     case 'tool.finished':
       nonempty(event.name, 'Agent tool name');
