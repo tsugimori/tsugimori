@@ -216,6 +216,24 @@ test('the stall segment names the command and its time, or the quiet time, and i
   );
 });
 
+test('a background command the runner clipped to 60 characters shows as the whole command did', () => {
+  // The runner sends a background task's command as its first 60 characters
+  // and `…`; the status message reads it the same as the 200-character text.
+  const clipped =
+    'corepack pnpm check > $TMPDIR/check.log 2>&1; echo exit=$?;…';
+  for (const quietMinutes of [2.5, 15])
+    assert.equal(
+      stallSegment(
+        quiet(quietMinutes, { command: { text: clipped, runningMs: minute } }),
+        'zh-TW',
+      ),
+      stallSegment(
+        quiet(quietMinutes, { command: { text: check, runningMs: minute } }),
+        'zh-TW',
+      ),
+    );
+});
+
 test('delete mode shows the stall after the header, refreshed with it, and drops it after new output', async (t) => {
   const { edits, job, nextEdit, progress, sent, state } = setup(t, {
     locale: 'zh-TW',

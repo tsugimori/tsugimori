@@ -129,7 +129,10 @@ ended its turn, so its process waits for the task's end or for a round it schedu
 tells the gateway, for each running job, how long the lead has had no new output, what it runs and for how long, and
 whether its turn has ended and when its own next round is due. Output is any line of the lead's stream, its
 subagents' and tool results included, except the heartbeat of a running command. What runs is the open tool call
-(a shell command's first line, else the tool's name), else the oldest background command or subagent.
+(a shell command's first line, else the tool's name), else the oldest background command or subagent. A background
+command shows the command it runs, not the description the lead gave it, without leading `cd <dir> &&` steps: the
+lead's `Bash` call `sleep 1080` described as "Wait 18 minutes" shows `sleep 1080`. Only when the runner cannot match
+the task to its call, such as a call it read before a restart, does the description show.
 
 - After 2 minutes without new output the job's progress message shows it after the header, for example
   `… · running corepack pnpm check > … · 3 min`, or `… · no new output for 6 min` when nothing runs. The time is the

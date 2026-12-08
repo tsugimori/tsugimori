@@ -61,12 +61,21 @@ export const leadSettings = {
 export interface LeadActivity {
   /** When the lead's last output came: the line's own time, else when read. */
   at: number;
-  /** Background tasks still running, from `background_tasks_changed`. */
+  /**
+   * Background tasks still running, from `background_tasks_changed`: the
+   * shell command that started one, else the task's description.
+   */
   background: { at: number; id: string; text: string }[];
   /** Tool calls without a result yet, oldest first. */
   calls: { at: number; id: string; name: string; text: string }[];
   /** Counts outputs and turn starts; the current value names the stall. */
   count: number;
+  /**
+   * The shell command each background task runs, by task id: `task_started`
+   * names the `Bash` call that started it. Without one (such as a call read
+   * before a restart of a runner without this field) the description shows.
+   */
+  taskCommands?: Record<string, string>;
   /** The stream had the turn's result and nothing of a new round since. */
   turnEnded: boolean;
   /** When the next round the lead scheduled itself (`ScheduleWakeup`) runs. */
@@ -167,6 +176,28 @@ export const driverLimits = {
   /** Open tool calls kept in `meta.activity`; older ones are dropped. */
   activityCalls: 50,
 };
+
+/**
+ * What a job reports as its activity; `background` marks a command that is a
+ * background task, which the loop clips to `runnerBackgroundCommandChars`
+ * before it sends the rest.
+ */
+export type JobActivity = Omit<RunnerJobActivity, 'command'> & {
+  command?: NonNullable<RunnerJobActivity['command']> & {
+    background?: boolean;
+  };
+};
+
+/**
+ * Drops leading `cd <dir> &&` steps, so a clipped command still shows what
+ * runs: `cd /x && timeout 1500 corepack pnpm check` → `timeout 1500 …`.
+ */
+export function withoutCd(command: string) {
+  return command.replace(
+    /^(?:\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*&&)+\s*/u,
+    '',
+  );
+}
 
 export const resumePrompt = 'Continue where you stopped.';
 
@@ -805,11 +836,35 @@ export class ClaudeJob {
         .map((task) => {
           const id = task.task_id as string;
           const text =
-            typeof task.description === 'string' && task.description.trim()
-              ? clip(task.description)
-              : String(task.task_type ?? 'task');
+            activity.taskCommands?.[id] ??
+            (typeof task.description === 'string' && task.description.trim()
+              ? clip(withoutCd(task.description))
+              : String(task.task_type ?? 'task'));
           return { at: before.get(id)?.at ?? at, id, text };
         });
+    } else if (
+      line.type === 'system' &&
+      line.subtype === 'task_started' &&
+      typeof line.task_id === 'string'
+    ) {
+      // The task's own command, not the description the lead gave it.
+      const id = line.task_id;
+      const call = activity.calls.find(
+        (open) => open.id === line.tool_use_id && open.name === 'Bash',
+      );
+      // A `Bash` call's text is its command's first line (it needs one to run).
+      const command = call && withoutCd(call.text);
+      if (command) {
+        const commands = Object.entries(activity.taskCommands ?? {}).filter(
+          ([other]) => other !== id,
+        );
+        activity.taskCommands = Object.fromEntries([
+          ...commands.slice(1 - driverLimits.activityCalls),
+          [id, command],
+        ]);
+        const task = activity.background.find((other) => other.id === id);
+        if (task) task.text = command;
+      }
     } else if (line.type === 'result') {
       activity.calls = [];
       activity.turnEnded = true;
@@ -821,11 +876,12 @@ export class ClaudeJob {
    * been quiet, the command it waits on (an open tool call, else the oldest
    * background task) and whether its turn has ended.
    */
-  activity(now = this.#now()): RunnerJobActivity | undefined {
+  activity(now = this.#now()): JobActivity | undefined {
     const activity = this.meta.activity;
     if (this.meta.state !== 'running' || !activity) return;
+    const call = activity.calls.at(-1);
     const running =
-      activity.calls.at(-1) ??
+      call ??
       activity.background.reduce<
         LeadActivity['background'][number] | undefined
       >(
@@ -840,6 +896,7 @@ export class ClaudeJob {
         command: {
           text: running.text,
           runningMs: Math.max(0, now - running.at),
+          ...(!call && { background: true }),
         },
       }),
       turnEnded: activity.turnEnded,
