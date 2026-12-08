@@ -19,6 +19,7 @@ import {
   agentConnectionFailure,
   agentWebPolicy,
   finalAgentText,
+  plainSetupText,
   renderContextLine,
   renderStableInstructions,
   ToolFailure,
@@ -775,9 +776,12 @@ export function protectTools(
         } catch (error) {
           result = error;
           // Agents return a ToolFailure's message to the model, so every
-          // failure carries its message and cause chain. Records keep the
-          // original error with its stack. Aborts pass through unchanged.
-          throw (error instanceof ToolFailure && error.cause === undefined) ||
+          // failure carries its message and cause chain as plain text,
+          // without setupCode() marks. Records keep the original error with
+          // its stack. Aborts pass through unchanged.
+          throw (error instanceof ToolFailure &&
+            error.cause === undefined &&
+            plainSetupText(error.message) === error.message) ||
             (error instanceof Error && error.name === 'AbortError')
             ? error
             : new ToolFailure(

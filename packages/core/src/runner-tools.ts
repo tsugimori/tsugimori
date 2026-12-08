@@ -24,6 +24,7 @@ import type { RunnerMessage } from './runner-protocol.ts';
 import type { RunnerRelay } from './runner-relay.ts';
 import type { RunnerHub } from './runners.ts';
 
+import { describeErrorForModel } from './errors.ts';
 import { jobQuestion, runnerJobProvider, shortJobId } from './jobs.ts';
 import { projectForRemote, resolveDelivery, sameRemote } from './projects.ts';
 import {
@@ -387,7 +388,8 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
           try {
             return startOne(task, item);
           } catch (error) {
-            if (error instanceof ToolFailure) return { error: error.message };
+            if (error instanceof ToolFailure)
+              return { error: describeErrorForModel(error, deps.redact) };
             throw error;
           }
         });
@@ -449,7 +451,10 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
               return { jobId: job.id, replied: true };
             } catch (error) {
               if (error instanceof ToolFailure)
-                return { jobId: id, error: error.message };
+                return {
+                  jobId: id,
+                  error: describeErrorForModel(error, deps.redact),
+                };
               if (error instanceof RunnerRequestError)
                 return {
                   jobId: id,

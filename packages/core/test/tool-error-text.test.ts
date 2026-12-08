@@ -1,6 +1,6 @@
 import type { Tracer } from '@tsugimori/trace';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { setupCode, ToolFailure } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -188,4 +188,58 @@ test('every per-item error in a batch carries its cause chain, redacted', async 
       },
     ],
   );
+});
+
+test('model error text carries catalog values without setupCode() marks', async () => {
+  // Gateway catalogs mark IDs for chat inline code; the model reads plain text.
+  const marked = new ToolFailure(`No runner ${setupCode('r-1')}.`);
+  assert.equal(describeErrorForModel(marked), 'No runner r-1.');
+  assert.equal(
+    describeErrorForModel(
+      new ToolFailure(`Start failed for ${setupCode('job-1')}`, {
+        cause: new Error(`Runner ${setupCode('r-1')} is offline`),
+      }),
+    ),
+    'Start failed for job-1 — caused by: Runner r-1 is offline',
+  );
+  // Per-item batch errors use the same text.
+  assert.deepEqual(
+    itemResults(
+      [
+        await runItem(signal, 'Item failed', async () => {
+          throw marked;
+        }),
+        { ok: true },
+      ],
+      (index) => `Item ${index}`,
+      () => {},
+      (text) => text,
+    ),
+    [{ error: 'No runner r-1.' }, { ok: true }],
+  );
+  // Every tool error passes protectTools on its way to the model.
+  const [tool] = protectTools(
+    {
+      hooks: { emit: async () => {} } as unknown as HookRunner,
+      trace: { begin: () => () => {} } as unknown as Tracer,
+      task,
+      requestApproval: async () => true,
+    },
+    [
+      {
+        name: 'demo.marked',
+        description: 'Fails with a catalog message',
+        schema: { type: 'object', properties: {} },
+        run: async () => {
+          throw marked;
+        },
+      },
+    ],
+  );
+  const error: unknown = await tool!.run({}).then(
+    () => assert.fail('demo.marked should fail'),
+    (error: unknown) => error,
+  );
+  assert.ok(error instanceof ToolFailure);
+  assert.equal(error.message, 'No runner r-1.');
 });

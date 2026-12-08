@@ -838,6 +838,23 @@ test('runner job tools are owner-only and job.start validates each item of a bat
   assert.equal(follow.request?.continue?.jobId, fix!.jobId);
 });
 
+test('per-item errors of job.start and job.reply reach the model without setupCode() marks', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  await f.register();
+  const missing = 'nojob-42';
+  const started = (await call('job.start', {
+    jobs: [{ label: 'more', prompt: 'More', continue: missing }],
+  })) as { jobs: Started[] };
+  const replied = (await call('job.reply', {
+    replies: [{ jobId: missing, text: 'v2' }],
+  })) as { replies: { error?: string }[] };
+  for (const error of [started.jobs[0]!.error, replied.replies[0]!.error]) {
+    assert.doesNotMatch(error ?? '', /[\uE000\uE001]/u);
+    assert.equal(error, `No background job ${missing} in this chat.`);
+  }
+});
+
 test('job.start refuses a ticket that does not exist or is not available here', async (t) => {
   const f = await hubFixture(t);
   await f.register();
