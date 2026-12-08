@@ -433,7 +433,11 @@ const messages = {
         neverConnected: 'not connected yet',
         jobs: (used: number, max: number) => `${used}/${max} jobs`,
         rev: (sha: string) => `rev ${sha}`,
+        version: (sha: string) => c(sha),
+        lastVersion: (sha: string) => `last reported ${c(sha)}`,
+        versionUnknown: 'version unknown',
         claude: (login: string) => `Claude ${login}`,
+        claudeLoggedOut: 'Claude not logged in',
         journalMissing: (error: string) => `journal unavailable: ${error}`,
         tools: (names: string) => `tools ${names}`,
         toolLogin: (name: string, loggedIn: boolean) =>
@@ -1146,7 +1150,11 @@ const messages = {
         neverConnected: '尚未連線',
         jobs: (used: number, max: number) => `${used}/${max} 個工作`,
         rev: (sha: string) => `版本 ${sha}`,
+        version: (sha: string) => c(sha),
+        lastVersion: (sha: string) => `最後回報 ${c(sha)}`,
+        versionUnknown: '版本未知',
         claude: (login: string) => `Claude ${login}`,
+        claudeLoggedOut: 'Claude 未登入',
         journalMissing: (error: string) => `journal 無法使用：${error}`,
         tools: (names: string) => `工具 ${names}`,
         toolLogin: (name: string, loggedIn: boolean) =>

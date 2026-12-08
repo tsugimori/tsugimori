@@ -3693,7 +3693,8 @@ export class Gateway {
    * A runner's status line: connection, backend, slots in use and tools; with
    * `details`, also revision, Claude login, each tool's login, unusable backends and a missing
    * journal mount. `/status` and `/runner show` use the details, `/runner list`
-   * does not.
+   * does not; it ends with the short revision instead (marked as last reported
+   * when offline) and, when connected, a note if Claude is not logged in.
    */
   #runnerLine(runner: RunnerRecord, details = true) {
     const locale = this.#runtime.config.locale;
@@ -3750,6 +3751,24 @@ export class Gateway {
               : []),
           ]
         : []),
+      ...(details
+        ? []
+        : [
+            !runner.sha
+              ? m.status.versionUnknown
+              : connected
+                ? m.status.version(runner.sha.slice(0, 7))
+                : m.status.lastVersion(runner.sha.slice(0, 7)),
+            // Without a reported Claude login state, no note.
+            ...(connected &&
+            capabilities?.agents.some(
+              ({ kind, login }) =>
+                kind === 'claude' &&
+                (login === 'missing' || login === 'expired'),
+            )
+              ? [m.status.claudeLoggedOut]
+              : []),
+          ]),
     ];
     return m.line(runner.id, parts.join(' · '));
   }

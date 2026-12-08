@@ -8,9 +8,13 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import assert from 'node:assert/strict';
+import { type AddressInfo, createServer } from 'node:net';
 import { test, type TestContext } from 'node:test';
+import { WebSocket } from 'ws';
 
 import { newJobRecord } from '../src/jobs.ts';
+import { runnerProtocol } from '../src/runner-protocol.ts';
+import { hashRunnerSecret } from '../src/runners.ts';
 import {
   adapterId,
   chat,
@@ -957,9 +961,12 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
   const [box, fresh] = plain().split('\n');
   assert.match(
     box!,
-    /^Runner `box`: offline since .+ · podman · 0\/3 jobs · tools gh, glab$/u,
+    /^Runner `box`: offline since .+ · podman · 0\/3 jobs · tools gh, glab · last reported `0123456`$/u,
   );
-  assert.match(fresh!, /^Runner `fresh`: offline since [^·]+$/u);
+  assert.match(
+    fresh!,
+    /^Runner `fresh`: offline since [^·]+ · last reported `0123456`$/u,
+  );
 
   await f.ask('runner-show', '/runner show box');
   // The key is one Markdown code span the user can copy.
@@ -1049,6 +1056,177 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
   });
   assert.equal(f.platform.sent.length, before + 1);
   assert.equal(plain(), 'Only the owner can view runners.');
+});
+
+test('/runner list shows each runner’s version and a missing Claude login', async (t) => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  const sha = '4b7e28f0123456789abcdef0123456789abcdef0';
+  const runnerCapabilities = (agents: { kind: 'claude'; login: string }[]) => ({
+    agents,
+    arch: 'x64',
+    backend: 'podman',
+    backendErrors: [],
+    git: { email: 'bot@example.com', name: 'Bot' },
+    hostname: 'box',
+    maxJobs: 2,
+    os: 'linux',
+    proxy: { https: false },
+    sshPublicKey: 'ssh-ed25519 AAAA tsugimori-runner-box',
+    tools: ['gh'],
+    loggedInTools: ['gh'],
+  });
+  const record = (
+    id: string,
+    runnerSha: null | string,
+    capabilities: Record<string, unknown> | null,
+  ) => ({
+    id,
+    tokenHash: hashRunnerSecret(`token-${id}`),
+    pairingDigest: null,
+    pairingExpiresAt: null,
+    local: false,
+    createdByAdapterId: chat.adapterId,
+    createdByUserId: 'owner',
+    setupChat: null,
+    createdAt: Date.now(),
+    pairedAt: Date.now(),
+    lastConnectedAt: Date.parse('2026-12-01T08:00:00Z'),
+    lastSeenAt: Date.parse('2026-12-01T09:00:00Z'),
+    sha: runnerSha,
+    protocol: runnerProtocol,
+    capabilities,
+  });
+  const f = await jobsFixture(t, {
+    ingress: { webhookListen: `127.0.0.1:${port}` },
+    beforeStart(store) {
+      for (const id of ['online', 'loggedout', 'legacy'])
+        store.saveRunner(record(id, null, null));
+      // Offline runners: the last report, without a login note even when
+      // the stored login is missing.
+      store.saveRunner(
+        record(
+          'gone',
+          sha,
+          runnerCapabilities([{ kind: 'claude', login: 'missing' }]),
+        ),
+      );
+      store.saveRunner(record('never', null, null));
+    },
+  });
+  // The fake platform escapes Markdown; compare the plain text.
+  const plain = () => f.lastText()!.replace(/\\(.)/gu, '$1');
+  const sockets: WebSocket[] = [];
+  t.after(() => {
+    for (const socket of sockets) socket.terminate();
+  });
+  const connect = async (
+    id: string,
+    agents: { kind: 'claude'; login: string }[],
+  ) => {
+    let socket: WebSocket | undefined;
+    // The gateway registers the runner routes shortly after it starts.
+    for (let attempt = 0; ; attempt++) {
+      const candidate = new WebSocket(`ws://127.0.0.1:${port}/runner`, {
+        headers: { authorization: `Bearer token-${id}` },
+      });
+      const opened = await new Promise<boolean>((resolve) => {
+        candidate.once('open', () => resolve(true));
+        candidate.once('error', () => resolve(false));
+        candidate.once('unexpected-response', () => resolve(false));
+      });
+      if (opened) {
+        socket = candidate;
+        break;
+      }
+      candidate.terminate();
+      assert.ok(attempt < 200, `runner ${id} could not connect`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    sockets.push(socket);
+    const welcome = new Promise<void>((resolve) =>
+      socket.on('message', (data) => {
+        if ((JSON.parse(String(data)) as { type: string }).type === 'welcome')
+          resolve();
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: 'hello',
+        protocol: runnerProtocol,
+        sha,
+        version: '0.0.0',
+        capabilities: runnerCapabilities(agents),
+        jobs: [],
+      }),
+    );
+    await welcome;
+  };
+  await connect('online', [{ kind: 'claude', login: 'ok' }]);
+  await connect('loggedout', [{ kind: 'claude', login: 'missing' }]);
+  // An older runner that reports no Claude login state.
+  await connect('legacy', []);
+
+  await f.ask('runner-list-versions', '/runner list');
+  // Runners are listed by ID.
+  const [gone, legacy, loggedout, never, online] = plain().split('\n');
+  assert.match(
+    online!,
+    /^Runner `online`: connected · podman · \d\/2 jobs · tools gh · `4b7e28f`$/u,
+  );
+  assert.match(
+    loggedout!,
+    /^Runner `loggedout`: connected · podman · \d\/2 jobs · tools gh · `4b7e28f` · Claude not logged in$/u,
+  );
+  assert.match(
+    legacy!,
+    /^Runner `legacy`: connected · podman · \d\/2 jobs · tools gh · `4b7e28f`$/u,
+  );
+  assert.match(
+    gone!,
+    /^Runner `gone`: offline since [^·]+ · podman · 0\/2 jobs · tools gh · last reported `4b7e28f`$/u,
+  );
+  assert.match(
+    never!,
+    /^Runner `never`: offline since [^·]+ · version unknown$/u,
+  );
+  // `/runner show` keeps its own wording.
+  await f.ask('runner-show-version', '/runner show loggedout');
+  assert.match(plain(), /rev 4b7e28f · Claude missing · tools gh logged in/u);
+  assert.doesNotMatch(plain(), /Claude not logged in|last reported/u);
+});
+
+test('/runner list words the version in zh-TW', async (t) => {
+  const f = await jobsFixture(t, { locale: 'zh-TW' });
+  const plain = () => f.lastText()!.replace(/\\(.)/gu, '$1');
+  for (const [id, sha] of [
+    ['gone', '4b7e28f0123456789abcdef0123456789abcdef0'],
+    ['never', null],
+  ] as const)
+    f.store.saveRunner({
+      id,
+      tokenHash: 'hash',
+      pairingDigest: null,
+      pairingExpiresAt: null,
+      local: false,
+      createdByAdapterId: chat.adapterId,
+      createdByUserId: 'owner',
+      setupChat: null,
+      createdAt: Date.now(),
+      pairedAt: Date.now(),
+      lastConnectedAt: null,
+      lastSeenAt: null,
+      sha,
+      protocol: null,
+      capabilities: null,
+    });
+  await f.ask('runner-list-zh', '/runner list');
+  assert.deepEqual(plain().split('\n'), [
+    '執行器 `gone`：尚未連線 · 最後回報 `4b7e28f`',
+    '執行器 `never`：尚未連線 · 版本未知',
+  ]);
 });
 
 test('the gateway starts while a runner job of an earlier process is unfinished', async (t) => {
