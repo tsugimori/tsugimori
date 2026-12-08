@@ -509,11 +509,14 @@ test('background exec validation, timeouts and failures', async (t) => {
     background: true,
     timeoutMs: 30,
   });
+  assert.match((await f.wakeFor(timed.jobId)).prompt, /status=timed_out/);
+  // A wake-up turn that replies while the next turn runs adds its action to
+  // that turn's tool result, so the next job starts after it has ended.
+  await f.gateway.idle();
   const failed = await f.startJob('failed', {
     cmd: ['boom'],
     background: true,
   });
-  assert.match((await f.wakeFor(timed.jobId)).prompt, /status=timed_out/);
   assert.match(
     (await f.wakeFor(failed.jobId)).prompt,
     /status=failed exit=none[\s\S]*\nboom\n/,
