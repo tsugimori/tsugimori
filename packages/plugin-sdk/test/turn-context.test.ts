@@ -76,7 +76,7 @@ test('a fresh turn renders the same input as before', () => {
   assert.equal(
     renderTurnContext(blocks, () => true),
     [
-      line(blocks[0]),
+      line(blocks[0]!),
       line(summary),
       line(review),
       line(message),

@@ -718,7 +718,7 @@ test('Claude applies model, effort and fast mode to a resumed query', async () =
 });
 
 test('Claude gives a resumed session the data blocks of its turn, and leaves out the history it has', async () => {
-  const prompts: { resume?: string; prompt: string }[] = [];
+  const prompts: { prompt: string; resume?: string }[] = [];
   const agent = turnAgent(
     {
       async *query({ options, prompt }) {
@@ -755,7 +755,7 @@ test('Claude gives a resumed session the data blocks of its turn, and leaves out
   };
   await collect(agent.run(input, io));
   await collect(agent.run({ ...input, resumeSessionId: 'claude-native' }, io));
-  const line = (block: { source: string; trust: string; content: string }) =>
+  const line = (block: { content: string; source: string; trust: string }) =>
     JSON.stringify({
       source: block.source,
       trust: block.trust,

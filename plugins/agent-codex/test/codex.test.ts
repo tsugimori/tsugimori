@@ -901,7 +901,7 @@ test(
     await collect(
       agent.run({ ...input, resumeSessionId: native.sessionId }, io),
     );
-    const line = (block: { source: string; trust: string; content: string }) =>
+    const line = (block: { content: string; source: string; trust: string }) =>
       JSON.stringify({
         source: block.source,
         trust: block.trust,
