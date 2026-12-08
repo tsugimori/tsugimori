@@ -4678,6 +4678,11 @@ test('job.start in an ordinary chat names the ticket a job belongs to', async (t
     items: [{ kind: 'requirements', title: 'Scope', body: '- ship it' }],
   });
   await f.settled();
+  // Decision reviews run in the background, after the turn: count from the
+  // requirements review so that the job's review is the only one to come.
+  await until(t, () =>
+    f.reviews.some((review) => reviewed(review).action.kind === 'requirements'),
+  );
   const reviews = f.reviews.length;
   // No reply target: these are ordinary turns of the chat, not ticket turns.
   const start = async (id: string, ...items: Record<string, unknown>[]) =>
@@ -4700,7 +4705,8 @@ test('job.start in an ordinary chat names the ticket a job belongs to', async (t
   assert.deepEqual([job.adapterId, job.chatId], [chat.adapterId, chat.chatId]);
   assert.match(job.request!.prompt, /^Check it\n\n# Ticket #1: Deploy\n/u);
   assert.match(job.request!.prompt, /## Requirements v1: Scope\n\n- ship it/u);
-  await until(t, () => f.reviews.length === reviews + 1);
+  await until(t, () => f.reviews.length > reviews);
+  assert.equal(f.reviews.length, reviews + 1);
   assert.deepEqual(reviewed(f.reviews.at(-1)!).action, {
     kind: 'job',
     label: 'deploy',
