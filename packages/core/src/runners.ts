@@ -1192,6 +1192,7 @@ export class RunnerHub {
         mode: event.delivery.mode,
         ref: event.delivery.ref,
         sha: event.delivery.sha,
+        ...(event.delivery.merged && { merged: true as const }),
         ...(event.delivery.url && { url: event.delivery.url }),
         ...(event.delivery.compareUrl && {
           compareUrl: event.delivery.compareUrl,

@@ -394,6 +394,38 @@ test('a reported push missing on the remote is not called pushed', async (t) => 
   );
 });
 
+test('a commit merged into the base after its branch was deleted is called merged, not failed', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  await f.jobs.transition(job.id, 'running');
+  await f.jobs.transition(job.id, 'done', {
+    patch: {
+      branch: 'tsugimori/7-abc',
+      headSha: '1a2b3c4bbbb',
+      result: {
+        summary: 'Merged pull request #7.',
+        commits: [],
+        diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+        testTail: '',
+        pushed: true,
+        delivery: {
+          mode: 'pr',
+          ref: 'tsugimori/7-abc',
+          sha: '1a2b3c4bbbb',
+          url: 'https://github.com/o/r/pull/7',
+          merged: true,
+        },
+      },
+    },
+  });
+  const text = f.woken.at(-1)!.text;
+  assert.match(
+    text,
+    /\nDelivery pr: tsugimori\/7-abc at 1a2b3c4bbbb already merged into main; the job branch no longer has it on the remote, as when the branch is deleted after the merge, pull\/merge request https:\/\/github\.com\/o\/r\/pull\/7\n/u,
+  );
+  assert.doesNotMatch(text, /Delivery failed or is incomplete|Delivery error/u);
+});
+
 test('interrupted wake names the reason and the salvage ref; a late result wakes once more', async (t) => {
   const f = setup(t);
   const job = f.create();

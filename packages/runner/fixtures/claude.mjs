@@ -127,6 +127,12 @@ function deliver() {
     report({ ref: 'main', sha: git('rev-parse', 'HEAD'), base });
     return;
   }
+  const sha = git('rev-parse', 'HEAD');
+  // NOPUSH reports a commit that only the worktree has.
+  if (prompt.includes('NOPUSH')) {
+    report({ ref: branch, sha, base });
+    return;
+  }
   // A refused push is reported with git's error, as rules.md asks.
   try {
     execFileSync(
@@ -144,10 +150,37 @@ function deliver() {
     report({ error: String(error.stderr).trim() });
     return;
   }
+  // What the platform may do before the runner checks: MERGED merges the
+  // branch into main; then DELETED deletes the branch and REWOUND resets it
+  // to the old main, so it no longer has the commit.
+  if (prompt.includes('MERGED')) {
+    const merge = git(
+      'commit-tree',
+      `${sha}^{tree}`,
+      '-p',
+      base,
+      '-p',
+      sha,
+      '-m',
+      'Merge pull request #7',
+    );
+    git('push', '-q', '--no-verify', 'origin', `${merge}:refs/heads/main`);
+  }
+  if (prompt.includes('DELETED'))
+    git('push', '-q', '--no-verify', 'origin', '--delete', branch);
+  if (prompt.includes('REWOUND'))
+    git(
+      'push',
+      '-q',
+      '--no-verify',
+      '-f',
+      'origin',
+      `${base}:refs/heads/${branch}`,
+    );
   report({
     // Some leads report the full ref name instead of the branch.
     ref: prompt.includes('FULLREF') ? `refs/heads/${branch}` : branch,
-    sha: git('rev-parse', 'HEAD'),
+    sha,
     base,
     ...(mode === 'pr' && { url: 'https://github.com/owner/app/pull/7' }),
   });

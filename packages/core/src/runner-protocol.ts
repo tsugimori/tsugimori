@@ -219,6 +219,11 @@ export interface RunnerDelivery {
   compareUrl?: string;
   /** The full error of a failed push or pull/merge request. */
   error?: string;
+  /**
+   * Set by the runner when the remote `ref` no longer has `sha` but the base
+   * branch does, as after a merged pull request whose branch was deleted.
+   */
+  merged?: true;
   mode: RunnerDeliveryMode;
   ref: null | string;
   sha: null | string;
@@ -246,7 +251,10 @@ export interface RunnerJobResultMessage {
    * such as a commit identity that fell back to the runner's own.
    */
   notes?: string[];
-  /** Whether the runner found `delivery.sha` on the remote `delivery.ref`. */
+  /**
+   * Whether the runner found `delivery.sha` on the remote `delivery.ref`, or
+   * on the base when `delivery.merged`.
+   */
   pushed: boolean;
   status: 'cancelled' | 'done' | 'failed' | 'timed_out';
   summary: string;

@@ -1076,7 +1076,9 @@ export class ClaudeJob {
   /**
    * Checks the lead's delivery report against the remote. The lead pushes
    * with the runner's credentials; a finished job without a report, or a
-   * report the remote does not match, is noted in the delivery's error.
+   * report the remote does not match, is noted in the delivery's error. A
+   * job commit that the reported branch no longer has but the base does, as
+   * after a merge that deleted the branch, is delivered and marked `merged`.
    */
   async #checkDelivery(
     status: RunnerJobResultMessage['status'],
@@ -1095,14 +1097,15 @@ export class ClaudeJob {
           )
         : false;
     try {
-      if (
-        await remoteContains(this.#deps.git, {
-          repo,
-          ref: delivery.ref,
-          sha: delivery.sha,
-        })
-      )
-        return true;
+      const found = await remoteContains(this.#deps.git, {
+        base: this.meta.dispatch.base,
+        ref: delivery.ref,
+        repo,
+        sha: delivery.sha,
+        startSha: this.meta.baseSha,
+      });
+      if (found === 'base') delivery.merged = true;
+      if (found) return true;
       return problem(
         `The runner did not find ${delivery.sha} on origin/${delivery.ref}.`,
       );

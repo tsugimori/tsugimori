@@ -266,7 +266,13 @@ export function jobWakeText(
     if (delivery) {
       const branch =
         delivery.ref && delivery.sha
-          ? `${delivery.ref} at ${delivery.sha}${result.pushed ? ' pushed' : ' reported by the lead but not found on the remote'}`
+          ? `${delivery.ref} at ${delivery.sha}${
+              !result.pushed
+                ? ' reported by the lead but not found on the remote'
+                : delivery.merged
+                  ? ` already merged into ${job.request?.base ?? 'main'}; the job branch no longer has it on the remote, as when the branch is deleted after the merge`
+                  : ' pushed'
+            }`
           : 'nothing pushed';
       // Only an opened pull/merge request is called one; a compare page is
       // where the owner can still open it.

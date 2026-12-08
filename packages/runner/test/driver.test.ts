@@ -261,6 +261,96 @@ test('a reported push the remote does not have is flagged', async () => {
   );
 });
 
+for (const mode of ['pr', 'branch'] as const)
+  test(`${mode} mode: a commit merged into the base after its branch was deleted is delivered`, async () => {
+    const { fixture, events, job } = await started(
+      'Add the feature MERGED DELETED',
+      `job-merged-${mode}`,
+      mode,
+    );
+    await until(
+      () => job.meta.state === 'done',
+      () => job.poll(),
+    );
+    const result = events.at(-1);
+    assert.ok(result?.type === 'job.result');
+    assert.equal(result.pushed, true);
+    assert.deepEqual(result.delivery, {
+      mode,
+      ref: job.meta.dispatch.branch,
+      sha: result.headSha,
+      merged: true,
+      ...(mode === 'pr' && { url: 'https://github.com/owner/app/pull/7' }),
+    });
+    assert.throws(() => originHead(fixture.origin, job.meta.dispatch.branch!));
+  });
+
+test('a commit merged into the base is delivered when its branch no longer has it', async () => {
+  const { events, job } = await started(
+    'Add the feature MERGED REWOUND',
+    'job-merged-rewound',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.pushed, true);
+  assert.equal(result.delivery?.merged, true);
+  assert.equal(result.delivery?.error, undefined);
+});
+
+for (const [label, prompt] of [
+  ['its branch was deleted', 'Add the feature DELETED'],
+  ['its branch no longer has it', 'Add the feature REWOUND'],
+  ['it was never pushed', 'Add the feature NOPUSH'],
+] as const)
+  test(`a commit not on the base is flagged when ${label}`, async () => {
+    const jobId = `job-gone-${prompt.split(' ').at(-1)!.toLowerCase()}`;
+    const { events, job } = await started(prompt, jobId);
+    await until(
+      () => job.meta.state === 'done',
+      () => job.poll(),
+    );
+    const result = events.at(-1);
+    assert.ok(result?.type === 'job.result');
+    assert.equal(result.pushed, false);
+    assert.equal(result.delivery?.merged, undefined);
+    assert.equal(
+      result.delivery?.error,
+      `The runner did not find ${result.headSha} on origin/${job.meta.dispatch.branch}.`,
+    );
+  });
+
+test('a reported commit that was on the base when the job started is not taken as merged', async () => {
+  const { fixture, events, job } = await started(
+    'Add it NODELIVERY',
+    'job-no-commit',
+  );
+  const startSha = originHead(fixture.origin, 'main');
+  await appendFile(
+    join(job.dir, 'mcp.jsonl'),
+    JSON.stringify({
+      tool: 'delivery',
+      at: Date.now(),
+      ref: job.meta.dispatch.branch,
+      sha: startSha,
+    }) + '\n',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.pushed, false);
+  assert.equal(
+    result.delivery?.error,
+    `The runner did not find ${startSha} on origin/${job.meta.dispatch.branch}.`,
+  );
+});
+
 test('ask waits for input and the reply resumes the session', async () => {
   const { events, job } = await started('ASK first', 'job-ask');
   await until(
