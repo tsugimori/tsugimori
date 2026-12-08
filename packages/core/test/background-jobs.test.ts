@@ -1,5 +1,6 @@
 import type {
   AgentRequest,
+  ChoiceUpdate,
   JobRecord,
   RunResult,
   SandboxRun,
@@ -1007,6 +1008,36 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
       ['box', 'fresh'],
     );
   }
+
+  // Tapping a runner edits the menu; the key stays one code span where the
+  // platform can edit formatted text, and is plain text otherwise.
+  const tap = async () => {
+    const menu = f.platform.sent.at(-1)!;
+    await f.platform.emit({
+      type: 'callback',
+      chatId: menu.chatId,
+      userId: 'owner',
+      callbackId: menu.buttons!.find(({ label }) => label === 'box')!.id,
+      messageId: menu.messageId,
+      queryId: 'tap',
+    });
+    await f.gateway.idle();
+  };
+  await tap();
+  const edited = f.platform.feedback.at(-1)!.decisionText!;
+  assert.ok(edited.includes(`\n${key}\n`));
+  assert.doesNotMatch(edited, /[`\\]/u);
+  const updates: ChoiceUpdate[] = [];
+  f.platform.platform.updateChoices = async (update) => {
+    updates.push(update);
+  };
+  await f.ask('runner-menu', '/runner');
+  await tap();
+  const update = updates.at(-1)!;
+  assert.equal(update.format, 'markdown');
+  assert.deepEqual(update.buttons, []);
+  assert.ok(update.text.includes(`\n\`${key}\`\n`));
+  delete f.platform.platform.updateChoices;
 
   // Members of an allowlisted chat are refused and never see the key.
   const group = { chatKind: 'group' as const, chatId: 'group' };

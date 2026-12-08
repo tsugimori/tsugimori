@@ -89,6 +89,7 @@ import type {
   ChoiceAddress,
   ChoiceHandler,
   ChoiceReplacement,
+  FinishText,
 } from './chat-choices.ts';
 import type { Command } from './chat-commands.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
@@ -5172,7 +5173,7 @@ export class Gateway {
       operatorGrant: openingGrant,
     }: {
       address?: ChoiceAddress;
-      finish?: (text: string) => Promise<void>;
+      finish?: (text: FinishText) => Promise<void>;
       incognitoThreadId?: number;
       onTask?: (taskId: string) => void;
       operatorGrant?: string;
@@ -5222,7 +5223,7 @@ export class Gateway {
     );
     const respond =
       (
-        finish?: (text: string) => Promise<void>,
+        finish?: (text: FinishText) => Promise<void>,
         existing?: ChoiceAddress,
         selection = selectedCommand,
       ): CommandSend =>
@@ -5262,7 +5263,7 @@ export class Gateway {
                   ),
               ].join('\n')
             : text;
-          if (finish) await finish(plainSetupText(body));
+          if (finish) await finish(chatSetupText(body));
           else
             await this.#outbound.send(
               adapter,

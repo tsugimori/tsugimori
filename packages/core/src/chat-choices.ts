@@ -21,7 +21,9 @@ import { systemMessages } from './system-messages.ts';
 
 type Callback = Extract<PlatformInboundEvent, { type: 'callback' }>;
 export type ChoiceAddress = Pick<Callback, 'chatId' | 'messageId' | 'threadId'>;
-type Finish = (text: string, retainPrompt?: boolean) => Promise<void>;
+/** Text for the finished choice message, plain or as chat Markdown. */
+export type FinishText = string | Pick<OutboundMessage, 'format' | 'text'>;
+type Finish = (text: FinishText, retainPrompt?: boolean) => Promise<void>;
 export type ChoiceHandler = (
   choice: PromptChoice,
   finish: Finish,
@@ -148,16 +150,29 @@ export class ChatChoices {
       finished = true;
       deactivate();
       const address = await ready.promise;
-      if (address)
-        await this.#feedback(adapter, address, {
-          decisionText: text,
-          prompt: retainPrompt
-            ? message.format === 'markdown'
-              ? renderMarkdown(message.text, new Map(), false).text
-              : message.text
-            : undefined,
-          notice: '',
-        });
+      if (!address) return;
+      if (typeof text !== 'string' && text.format === 'markdown') {
+        // Keep formatting such as inline code where the platform edits it in place.
+        if (
+          !retainPrompt &&
+          (await this.#update(
+            adapter,
+            { ...message, ...text, entities: undefined, buttons: [] },
+            address,
+          ))
+        )
+          return;
+        text = renderMarkdown(text.text, new Map(), false).text;
+      }
+      await this.#feedback(adapter, address, {
+        decisionText: typeof text === 'string' ? text : text.text,
+        prompt: retainPrompt
+          ? message.format === 'markdown'
+            ? renderMarkdown(message.text, new Map(), false).text
+            : message.text
+          : undefined,
+        notice: '',
+      });
     };
     for (const { id, choice } of buttons) {
       this.#pending.set(id, {
