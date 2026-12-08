@@ -380,7 +380,11 @@ test('each message of a multi-ticket turn is tagged with the ticket it names', a
   const f = await ticketsFixture(t);
   await f.dev();
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Fix login' });
-  await f.call('m2', 'ticket.open', { kind: 'dev', title: 'Fix logout' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: 'Fix logout',
+    distinctFrom: [1],
+  });
   await f.settled();
 
   const steps = [
@@ -418,7 +422,11 @@ test('chats without open tickets get no ticket list', async (t) => {
 test('ticket.move moves messages between tickets and out of tickets', async (t) => {
   const f = await ticketsFixture(t);
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'First' });
-  await f.call('m2', 'ticket.open', { kind: 'ops', title: 'Second' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'ops',
+    title: 'Second',
+    distinctFrom: [1],
+  });
   await f.settled();
   assert.equal(f.store.getMessage(chat, 'm2')?.ticketId, 2);
 
@@ -996,6 +1004,134 @@ test('a short ack without a reply target leaves questions open', async (t) => {
   );
 });
 
+test('ticket.open refuses a second ticket from the same chat within ten minutes unless it is named as distinct', async (t) => {
+  let clock = Date.now();
+  const f = await ticketsFixture(t, { now: () => clock });
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  clock += 2 * 60_000;
+  // A parallel turn opening the same work is stopped and told what exists.
+  const refused = await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: 'Export feature',
+  });
+  assert.equal(
+    String(refused.error).split(' — caused by')[0],
+    [
+      'Other tickets were opened from this chat in the last 10 minutes:',
+      '#1 Export (opened 2 minutes ago)',
+      'When this is the same work, use that ticket. When it is different work, call ticket.open again with distinctFrom: [1], naming every ticket listed here.',
+    ].join('\n'),
+  );
+  assert.equal(f.store.getTicket(2), undefined);
+  // Different work names every listed ticket.
+  const second = await f.call('m3', 'ticket.open', {
+    kind: 'dev',
+    title: 'Import',
+    distinctFrom: [1],
+  });
+  assert.equal(second.id, 2);
+  const partly = await f.call('m4', 'ticket.open', {
+    kind: 'dev',
+    title: 'Sync',
+    distinctFrom: ['#1'],
+  });
+  assert.match(String(partly.error), /#1 Export [^]*#2 Import [^]*\[1, 2\]/u);
+  // Tickets opened by the same call are not checked against each other.
+  const batch = await f.call('m5', 'ticket.open', {
+    distinctFrom: [1, 2],
+    items: [
+      { kind: 'dev', title: 'Sync' },
+      { kind: 'dev', title: 'Backup' },
+    ],
+  });
+  assert.deepEqual(
+    (batch.results as { id: number }[]).map(({ id }) => id),
+    [3, 4],
+  );
+  // Done and dropped tickets, and tickets older than ten minutes, do not count.
+  await f.call('m6', 'ticket.status', {
+    items: [
+      { ticket: 1, status: 'todo' },
+      { ticket: 1, status: 'in_progress' },
+      { ticket: 1, status: 'done' },
+      { ticket: 2, status: 'dropped' },
+    ],
+  });
+  const third = await f.call('m7', 'ticket.open', {
+    kind: 'dev',
+    title: 'Docs',
+  });
+  assert.match(String(third.error), /^Other tickets[^]*\[3, 4\]/u);
+  assert.ok(!String(third.error).includes('#1 Export'));
+  clock += 11 * 60_000;
+  const later = await f.call('m8', 'ticket.open', {
+    kind: 'dev',
+    title: 'Docs',
+  });
+  assert.equal(later.id, 5);
+  await f.settled();
+  assert.match(
+    f.turns.at(-1)!.tools.find(({ name }) => name === 'ticket.open')!
+      .description,
+    /pass distinctFrom with every listed number when it is different work/u,
+  );
+});
+
+test('the duplicate-ticket refusal follows the workspace locale', async (t) => {
+  const f = await ticketsFixture(t, { locale: 'zh-TW' });
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: '匯出' });
+  const refused = await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: '匯出功能',
+  });
+  assert.equal(
+    String(refused.error).split(' — caused by')[0],
+    [
+      '這個聊天室在過去 10 分鐘內已經開了其他工單：',
+      '#1 匯出（不到 1 分鐘前開立）',
+      '如果是同一件工作，請使用那張工單。如果是不同的工作，請再呼叫一次 ticket.open，並用 distinctFrom: [1] 列出這裡的每一張工單。',
+    ].join('\n'),
+  );
+  await f.settled();
+});
+
+test('the agent is told to ask the owner only product decisions and to send one reply', async (t) => {
+  const f = await ticketsFixture(t);
+  const rule =
+    /Engineering defaults are yours to decide and to list in the requirements under a “decided by me” heading: tests, docs, error handling, consistency with existing flows, naming\. Ask the owner only when the answer changes what the owner or users will see, or touches data, permissions or cost, or when the owner’s words allow materially different results\. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point\./u;
+  const guided = (request: AgentRequest) =>
+    request.context.some(
+      ({ source, trust, content }) =>
+        source === 'system' && trust === 'trusted' && rule.test(content),
+    );
+  // Chat mode, the ticket's work chat, and dev mode carry the same rule.
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  assert.ok(guided(f.turns.at(-1)!));
+  await f.send('m2', 'continue', {
+    replyTo: { id: f.sent('m1').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.equal(header(f.turns.at(-1)!)?.id, 1);
+  assert.ok(guided(f.turns.at(-1)!));
+  await f.dev();
+  await f.send('m3', 'hello');
+  await f.settled();
+  assert.ok(guided(f.turns.at(-1)!));
+  const description = (name: string) =>
+    f.turns.at(-1)!.tools.find((tool) => tool.name === name)!.description;
+  assert.match(
+    description('ticket.ask'),
+    /Ask only product decisions: what the owner or users will see, data, permissions or cost, or the owner’s words allowing materially different results\. Engineering defaults are yours to decide\./u,
+  );
+  assert.match(
+    description('ticket.artifact'),
+    /list the engineering defaults you decided yourself under a “decided by me” heading/u,
+  );
+});
+
 test('ticket tools accept batch forms', async (t) => {
   const f = await ticketsFixture(t);
   for (const name of ['tsugimori', 'openclaw'])
@@ -1333,7 +1469,7 @@ test('a ticket opened from a work chat keeps its origin chat and owner-less tick
   const opened = await f.call(
     'm2',
     'ticket.open',
-    { kind: 'ops', title: 'Second' },
+    { kind: 'ops', title: 'Second', distinctFrom: [1] },
     { replyTo: { id: reply.messageId }, repliesToBot: true },
   );
   await f.settled();
@@ -1430,7 +1566,11 @@ test('a ticket message is not delivered when no chat can receive it', async (t) 
 test('a message moved out of a ticket and back is visible again', async (t) => {
   const f = await ticketsFixture(t);
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'First' });
-  await f.call('m2', 'ticket.open', { kind: 'dev', title: 'Second' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: 'Second',
+    distinctFrom: [1],
+  });
   await f.call('m3', 'ticket.move', { messageIds: ['m1'], to: 'none' });
   assert.equal(f.store.getMessage(work(1), ref('m1'))?.deleted, true);
   await f.call('m4', 'ticket.attach_messages', {
@@ -2126,7 +2266,11 @@ test('review2 #6: moved and merged messages reach the target ticket’s next tur
   const f = await ticketsFixture(t);
   f.state.sessions = true;
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Target' });
-  await f.call('m2', 'ticket.open', { kind: 'dev', title: 'Source' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: 'Source',
+    distinctFrom: [1],
+  });
   await f.settled();
   await f.send('m3', 'older detail for the source');
   await f.call('m4', 'ticket.attach_messages', {
@@ -2298,7 +2442,7 @@ test('members report into new and existing tickets with their own messages only'
   await f.call(
     'g2',
     'ticket.open',
-    { kind: 'ops', title: 'Owner ticket' },
+    { kind: 'ops', title: 'Owner ticket', distinctFrom: [2] },
     group({ userId: 'owner' }),
   );
   await f.settled();
@@ -2371,14 +2515,14 @@ test('members see the status of the tickets they reported and only titles of oth
   await f.call(
     'g2',
     'ticket.open',
-    { kind: 'ops', title: 'Owner ticket' },
+    { kind: 'ops', title: 'Owner ticket', distinctFrom: [2] },
     group({ userId: 'owner' }),
   );
   await f.settled();
   await f.call(
     'o1',
     'ticket.open',
-    { kind: 'dev', title: 'Other report' },
+    { kind: 'dev', title: 'Other report', distinctFrom: [2, 3] },
     group({ userId: 'other' }),
   );
   await f.settled();
@@ -2607,13 +2751,21 @@ test('review3 #7: split refuses to promote a decided question', async (t) => {
 test('review3 #8: merging moves running jobs, children and relations to the target', async (t) => {
   const f = await ticketsFixture(t);
   await f.call('m1', 'ticket.open', { kind: 'ops', title: 'Target' });
-  await f.call('m2', 'ticket.open', { kind: 'ops', title: 'Source' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'ops',
+    title: 'Source',
+    distinctFrom: [1],
+  });
   await f.call('m3', 'ticket.split', {
     parent: 2,
     title: 'Child',
     summary: 'part of #2',
   });
-  await f.call('m4', 'ticket.open', { kind: 'ops', title: 'Other' });
+  await f.call('m4', 'ticket.open', {
+    kind: 'ops',
+    title: 'Other',
+    distinctFrom: [1, 2, 3],
+  });
   await f.settled();
   f.store.addTicketRelation({
     fromId: 2,
@@ -2719,7 +2871,11 @@ test('members never see answers and decisions, even from their own chat', async 
 test('review4 #3: merging carries answered questions to the target', async (t) => {
   const f = await ticketsFixture(t);
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Target' });
-  await f.call('m2', 'ticket.open', { kind: 'dev', title: 'Source' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: 'Source',
+    distinctFrom: [1],
+  });
   await f.call('m3', 'ticket.ask', {
     ticket: 2,
     questions: [{ text: 'Delivery?', proposal: 'Polling' }],
@@ -3172,7 +3328,7 @@ test('chat mode: members see only their own reports, and open a ticket when they
   await f.call(
     'g2',
     'ticket.open',
-    { kind: 'ops', title: 'Owner ticket' },
+    { kind: 'ops', title: 'Owner ticket', distinctFrom: [2] },
     group({ userId: 'owner' }),
   );
   await f.settled();
@@ -3195,7 +3351,12 @@ test('chat mode: members see only their own reports, and open a ticket when they
   const opened = await f.call(
     'g4',
     'ticket.open',
-    { kind: 'ops', title: 'Printer broken', fromMessage: 'g3' },
+    {
+      kind: 'ops',
+      title: 'Printer broken',
+      fromMessage: 'g3',
+      distinctFrom: [2, 3],
+    },
     group({ replyTo: { id: f.sent('g3').at(-1)!.messageId } }),
   );
   assert.equal(opened.title, 'Printer broken');
@@ -3206,7 +3367,11 @@ test('dev mode attaches one message to several tickets; chat mode moves it', asy
   const f = await ticketsFixture(t);
   await f.dev();
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Login' });
-  await f.call('m2', 'ticket.open', { kind: 'dev', title: 'Logout' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'dev',
+    title: 'Logout',
+    distinctFrom: [1],
+  });
   await f.settled();
   await f.send('m3', 'both are broken after the redirect change');
   await f.settled();
@@ -3359,6 +3524,7 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
     kind: 'dev',
     title: 'X',
     project: 'app',
+    distinctFrom: [1],
   });
   assert.equal(ticket.project, 'app');
   // The owner changes a project's default delivery mode.
@@ -3648,7 +3814,11 @@ test('the ticket project migration drops credentials from the origin URL', async
 test('/tickets stale lists active tickets idle past the threshold, oldest first', async (t) => {
   const f = await ticketsFixture(t);
   for (const [id, title] of ['Old', 'Older', 'Fresh', 'Paused'].entries())
-    await f.call(`m${id}`, 'ticket.open', { kind: 'dev', title });
+    await f.call(`m${id}`, 'ticket.open', {
+      kind: 'dev',
+      title,
+      distinctFrom: [1, 2, 3],
+    });
   await f.settled();
   const day = 86_400_000;
   const now = Date.now();

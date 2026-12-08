@@ -188,6 +188,16 @@ const messages = {
       off: 'Dev mode is off in this chat: I suggest a ticket when something looks like development or operations work, and file messages only after you agree. Replies to ticket messages still continue the ticket.',
       usage: `Usage: ${c('/dev')} [on|off]`,
     },
+    recentTickets: {
+      line: (id: number, title: string, minutes: number) =>
+        `#${id} ${title} (opened ${minutes < 1 ? 'less than a minute' : minutes === 1 ? '1 minute' : `${minutes} minutes`} ago)`,
+      failure: (lines: readonly string[], ids: readonly number[]) =>
+        [
+          'Other tickets were opened from this chat in the last 10 minutes:',
+          ...lines,
+          `When this is the same work, use that ticket. When it is different work, call ticket.open again with distinctFrom: [${ids.join(', ')}], naming every ticket listed here.`,
+        ].join('\n'),
+    },
     projectsOwnerOnly:
       'Only the owner can manage projects. Tell the sender politely that this needs the owner.',
     ownerOnly: (what: string) =>
@@ -334,6 +344,16 @@ const messages = {
       on: '這個聊天室已開啟開發模式：我每次回應都會看到未完成的工單和工單狀態，並自己把訊息歸到工單。',
       off: '這個聊天室已關閉開發模式：看起來像開發或維運工作時，我會建議開工單，等你同意後才把訊息歸到工單。回覆工單訊息仍會接續那張工單。',
       usage: `用法：${c('/dev')} [on|off]`,
+    },
+    recentTickets: {
+      line: (id: number, title: string, minutes: number) =>
+        `#${id} ${title}（${minutes < 1 ? '不到 1 分鐘' : `${minutes} 分鐘`}前開立）`,
+      failure: (lines: readonly string[], ids: readonly number[]) =>
+        [
+          '這個聊天室在過去 10 分鐘內已經開了其他工單：',
+          ...lines,
+          `如果是同一件工作，請使用那張工單。如果是不同的工作，請再呼叫一次 ticket.open，並用 distinctFrom: [${ids.join(', ')}] 列出這裡的每一張工單。`,
+        ].join('\n'),
     },
     projectsOwnerOnly:
       '只有擁有者能管理專案。請禮貌地告訴發送者這需要擁有者處理。',

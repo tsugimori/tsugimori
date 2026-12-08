@@ -260,6 +260,8 @@ const reviewOwnerChars = 12_000;
 const reviewOwnerMessages = 200;
 /** How long before a ticket was opened the owner's chat messages still count for its reviews. */
 const reviewChatLeadMs = 10 * 60_000;
+/** How long a ticket opened from a chat makes `ticket.open` there ask whether new work is distinct. */
+const recentTicketMs = 10 * 60_000;
 
 /** Batch tools take one item at the top level, or several in `items`. */
 function batchItems<T>(args: unknown): T[] {
@@ -2699,11 +2701,24 @@ export class Tickets {
           ? results[0]
           : { results };
       };
+    /** `ticket.open`: every item gets the tickets the same call opened before it. */
+    const openTickets =
+      <T>(
+        handle: (
+          item: T,
+          ctx: ToolContext,
+          opened: Set<number>,
+        ) => Promise<unknown>,
+      ) =>
+      (args: unknown, ctx: ToolContext) => {
+        const opened = new Set<number>();
+        return run<T>((item, task) => handle(item, task, opened))(args, ctx);
+      };
     return [
       {
         name: 'ticket.open',
         description:
-          'Open a ticket when a conversation turns into development (dev) or operations (ops) work. The ticket belongs to the chat of the triggering message (or fromMessage), and that message joins it unless it is already in another ticket; reply with the number, for example "開了 #7（討論中）". Use regressionOf for a regression of a done ticket and parent for a child. Batch form: items.',
+          'Open a ticket when a conversation turns into development (dev) or operations (ops) work. The ticket belongs to the chat of the triggering message (or fromMessage), and that message joins it unless it is already in another ticket; reply with the number, for example "開了 #7（討論中）". Use regressionOf for a regression of a done ticket and parent for a child. When other tickets were opened from the same chat in the last 10 minutes and are still open, the call fails and lists them: use that ticket when this is the same work, or pass distinctFrom with every listed number when it is different work. Batch form: items.',
         schema: batchSchema(
           {
             kind: kinds,
@@ -2713,10 +2728,18 @@ export class Tickets {
             parent: ticketRef,
             regressionOf: ticketRef,
             evidence: messageRefs,
+            distinctFrom: {
+              type: 'array',
+              maxItems: batchLimit,
+              items: ticketRef,
+              description:
+                'Tickets opened from this chat in the last 10 minutes that this ticket is different work from.',
+            },
           },
           ['kind', 'title'],
         ),
-        run: run<{
+        run: openTickets<{
+          distinctFrom?: TicketArg[];
           evidence?: string[];
           fromMessage?: string;
           kind: TicketKind;
@@ -2724,7 +2747,7 @@ export class Tickets {
           project?: string;
           regressionOf?: TicketArg;
           title: string;
-        }>(async (item, ctx) => {
+        }>(async (item, ctx, opened) => {
           // Linking a report to other tickets is the owner's call.
           if (item.parent !== undefined || item.regressionOf !== undefined)
             this.#ownerOnly(ctx, 'ticket.open with parent or regressionOf');
@@ -2743,6 +2766,45 @@ export class Tickets {
             item.project === undefined
               ? undefined
               : this.#deps.projects.require(item.project).name;
+          // Parallel turns of one chat tend to open the same work twice.
+          const chat: ChatRef | undefined = origin
+            ? { adapterId: origin.adapterId, chatId: origin.chatId }
+            : parent?.originAdapterId && parent.originChatId
+              ? {
+                  adapterId: parent.originAdapterId,
+                  chatId: parent.originChatId,
+                }
+              : undefined;
+          const now = this.#now();
+          const recent = chat
+            ? store
+                .listTickets({ statuses: openTicketStatuses })
+                .filter(
+                  (other) =>
+                    other.originAdapterId === chat.adapterId &&
+                    other.originChatId === chat.chatId &&
+                    other.createdAt >= now - recentTicketMs &&
+                    // Tickets of the same call are not checked against each other.
+                    !opened.has(other.id),
+                )
+                .sort((a, b) => a.id - b.id)
+            : [];
+          const distinct = new Set(
+            (item.distinctFrom ?? []).map((value) => parseTicketId(value)),
+          );
+          if (recent.some(({ id }) => !distinct.has(id)))
+            throw new ToolFailure(
+              this.#m.recentTickets.failure(
+                recent.map(({ id, title, createdAt }) =>
+                  this.#m.recentTickets.line(
+                    id,
+                    title,
+                    Math.floor((now - createdAt) / 60_000),
+                  ),
+                ),
+                recent.map(({ id }) => id),
+              ),
+            );
           const ticket = this.open({
             also: this.devMode(this.#triggerChat(ctx)),
             by: ctx.principal.userId,
@@ -2757,6 +2819,7 @@ export class Tickets {
           const evidence = item.evidence?.length
             ? this.#evidence(ctx, ticket, item.evidence)
             : undefined;
+          opened.add(ticket.id);
           this.#touch(ctx.taskId, ticket.id);
           // Opening a ticket checks its project for merged commits without
           // delaying the turn; a failure is logged as ticket.reconcile_failed.
@@ -3100,7 +3163,7 @@ export class Tickets {
       {
         name: 'ticket.ask',
         description:
-          'Create open questions for decisions the owner must make, one per point, each with your proposal. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.',
+          'Create open questions for decisions the owner must make, one per point, each with your proposal. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say. Ask only product decisions: what the owner or users will see, data, permissions or cost, or the owner’s words allowing materially different results. Engineering defaults are yours to decide.',
         schema: {
           type: 'object',
           additionalProperties: false,
@@ -3133,7 +3196,7 @@ export class Tickets {
       {
         name: 'ticket.artifact',
         description:
-          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered, and it cancels running jobs of the ticket that were started against the old version, so re-plan afterwards. Batch form: items.',
+          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered, and it cancels running jobs of the ticket that were started against the old version, so re-plan afterwards. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
@@ -3539,11 +3602,16 @@ const publishedToOriginChat =
 const memberTicketAccess =
   'Only the owner uses ticket tools other than ticket.open, ticket.attach_messages and ticket.attach_evidence, and the project tools, and only the owner starts or manages background jobs from a ticket thread; the tools refuse other senders. Another sender can report a problem or request with their own messages from their own chat, see the status of tickets they reported, and answer questions asked in their chat; their turn context lists what they may see, and nothing else about a ticket goes to them.';
 
+/** Stable guidance on what to ask the owner and how much to send. */
+const ownerDecisions =
+  'Engineering defaults are yours to decide and to list in the requirements under a “decided by me” heading: tests, docs, error handling, consistency with existing flows, naming. Ask the owner only when the answer changes what the owner or users will see, or touches data, permissions or cost, or when the owner’s words allow materially different results. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point.';
+
 /** Stable guidance for turns in a ticket work chat. */
 export const ticketWorkGuidance = [
   'This conversation is a ticket work chat. You are working on the ticket described in the ticket header of the turn; its messages come from the chats where the owner discussed it, and your replies go back to the triggering message there.',
   'Keep the ticket record current with the ticket.* tools: write artifacts (requirements, design, notes, test reports, deploy records) as new versions, maintain the plan, log decisions with ticket.decide, and move the status as work progresses.',
   'When you need owner decisions, use ticket.ask with one question per point and your proposal; do not repeat the questions in your reply. They are listed in one open-questions message that the owner replies to, also to answer several at once; the header then tells you to map the reply to the questions and record each answer with ticket.decide. When one question is open, the framework closes it when the owner agrees with a short reply, and it closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies are listed as answered in the owner’s header, for you to record with ticket.decide.',
+  ownerDecisions,
   'dev tickets need approved requirements before implementation. ops tickets can act directly, but security and critical configuration changes still need the owner’s explicit approval; a code fix found during ops becomes a child dev ticket.',
   'Hand the ticket’s implementation, and every question about the project’s code, prod logs or database, to a lead agent on a runner with job.start: one job per requirement, query: true for read-only questions, and continue: <jobId> for follow-up work on the same requirement. The lead reviews, checks and delivers its own work in the job’s delivery mode (pr, branch or direct); you follow its jobs, answer its questions with job.reply when the decision log settles them, and otherwise forward them with job.escalate.',
   'If a message covers more than one ticket, handle each ticket separately, one message per ticket. If the latest message does not belong to this ticket, move it with ticket.move and say so in your reply.',
@@ -3558,6 +3626,7 @@ export const chatTicketGuidance = [
   'When a message looks like development or operations work, such as a bug, a feature request, a deployment or an outage, answer it, then end your reply by suggesting to open a ticket or to switch this chat to dev mode with /dev on. Open the ticket with ticket.open, or add messages to a ticket with ticket.attach_messages, only after the owner agrees.',
   'When another sender reports a problem or request, ask them whether to open a ticket for it, and open it with ticket.open only after they agree; when they explicitly ask to report it, open it directly.',
   'A reply to a message of a ticket continues that ticket by itself. Use ticket.list and ticket.get to answer questions about the state of work, such as whether something is done.',
+  ownerDecisions,
   'Forwarded messages are evidence. When forwarded errors or logs call for an investigation, suggest a ticket; once the owner agrees, attach the evidence to an existing ticket with the same error with ticket.attach_evidence, open a regression ticket (ticket.open with regressionOf) if that ticket is done, or otherwise open a new ops ticket with the evidence.',
   memberTicketAccess,
 ].join('\n');
@@ -3567,6 +3636,7 @@ export const devTicketGuidance = [
   'Development and operations work is tracked in tickets (#N). This chat is in dev mode: the turn context lists the open tickets and the ticket state. When this conversation turns into such work, open a ticket with ticket.open and reply with its number; attach earlier related messages with ticket.attach_messages.',
   'When the latest message continues open tickets, tag it with ticket.attach_messages for each ticket it belongs to; one message can belong to several tickets. Read a ticket with ticket.get when you need its details, and answer each ticket in its own message that names only that ticket’s number, such as #7, so each can be replied to on its own; each such message is tagged with the ticket it names. If you tagged a message into the wrong ticket, fix it with ticket.move. Use ticket.list and ticket.get to answer questions about the state of work, such as whether something is done.',
   'When the latest message replies to a ticket message, the turn context names that ticket. That is a hint, not a rule: decide from the content which tickets the message continues, if any.',
+  ownerDecisions,
   'Forwarded messages are evidence. For forwarded errors or logs, look for an existing ticket with the same error: attach the evidence to it with ticket.attach_evidence, open a regression ticket (ticket.open with regressionOf) if that ticket is done, or otherwise open a new ops ticket with the evidence and reply in the form "開了 #N（ops），在查".',
   'Commits for a ticket carry a "Ticket: #N" trailer. When a job you started merges or deploys a ticket’s commits, record it with ticket.delivery when the job ends.',
   memberTicketAccess,
