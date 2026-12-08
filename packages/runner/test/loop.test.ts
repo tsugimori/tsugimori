@@ -55,8 +55,12 @@ async function gateway(onUpgrade?: 'reject') {
   };
 }
 
-async function loopFixture(url: string, extra: Partial<LoopDeps> = {}) {
-  const fixture = await runnerFixture();
+async function loopFixture(
+  url: string,
+  extra: Partial<LoopDeps> = {},
+  existing?: Awaited<ReturnType<typeof runnerFixture>>,
+) {
+  const fixture = existing ?? (await runnerFixture());
   const config: RunnerConfig = {
     gateway: { url, runnerId: 'runner', token: 'runner-token-secret' },
     git: { name: 'Runner Test', email: 'runner@example.com' },
@@ -565,6 +569,134 @@ test('runner.git changes runner.json and the identity of the next job', async ()
   } finally {
     loop.stop();
     await exit;
+    gw.close();
+  }
+});
+
+test('jobs continue their event numbers after the runner restarts for an update', async () => {
+  const gw = await gateway();
+  const held = heldUpdate();
+  const first = await loopFixture(gw.url, {
+    onUpdate: async (update) => {
+      await held.onUpdate!(update);
+      return { exit: true };
+    },
+  });
+  const { fixture } = first;
+  const firstExit = first.loop.run(() => {}, 'cleanup');
+  let second: RunnerLoop | undefined;
+  let secondExit: Promise<number> | undefined;
+  const events = () =>
+    gw.received.filter(
+      (
+        message,
+      ): message is Extract<RunnerMessage, { jobId: string; seq: number }> =>
+        'seq' in message && message.type.startsWith('job.'),
+    );
+  const ackAll = () => {
+    const last = new Map<string, number>();
+    for (const event of events())
+      last.set(event.jobId, Math.max(last.get(event.jobId) ?? 0, event.seq));
+    for (const [jobId, seq] of last) gw.send({ type: 'ack', jobId, seq });
+  };
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    // One job runs and one waits for the update, as when a runner updates.
+    gw.send(dispatch(fixture.repo, 'long', 'SLEEP'));
+    await until(() => jobEvent(gw.received, 'long', 'job.started'));
+    gw.send(welcome({ required: true, sha: 'def456' }));
+    await until(() => held.calls.length === 1);
+    gw.send(dispatch(fixture.repo, 'next', 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, 'next'));
+    // The gateway acknowledged everything before the restart.
+    ackAll();
+    await until(async () => {
+      const { Outbox } = await import('../src/outbox.ts');
+      return (await new Outbox(fixture.paths.outbox).pending()).length === 0;
+    });
+    const before = events().length;
+    held.release();
+    assert.equal(await firstExit, 75);
+    // A new runner process on the same directories.
+    second = (await loopFixture(gw.url, {}, fixture)).loop;
+    secondExit = second.run(() => {}, 'cleanup');
+    await until(
+      () => gw.sockets.length === 2,
+      async () => {},
+      10_000,
+    );
+    const hello = gw.received.filter((m) => m.type === 'hello').at(-1);
+    assert.ok(hello?.type === 'hello');
+    gw.send({
+      type: 'welcome',
+      protocol: 1,
+      minProtocol: 1,
+      gatewaySha: 'def456',
+      heartbeatSec: 30,
+      locale: 'en',
+      reconcile: { keep: ['long', 'next'], cancel: [] },
+    });
+    await until(() =>
+      events()
+        .slice(before)
+        .some((e) => e.jobId === 'next' && e.type === 'job.result'),
+    );
+    gw.send({
+      type: 'job.cancel',
+      requestId: 'cancel-long',
+      jobId: 'long',
+      reason: 'user',
+    });
+    await until(() =>
+      events()
+        .slice(before)
+        .some((e) => e.jobId === 'long' && e.type === 'job.result'),
+    );
+    // Every job's events are numbered 1, 2, 3, … and no number names two
+    // events, so none collides with one the gateway stored before the restart.
+    // A resent event repeats its number with the same type.
+    for (const jobId of ['long', 'next']) {
+      const types = new Map<number, string>();
+      for (const event of events().filter((e) => e.jobId === jobId)) {
+        assert.equal(
+          types.get(event.seq) ?? event.type,
+          event.type,
+          `${jobId} seq ${event.seq}`,
+        );
+        types.set(event.seq, event.type);
+      }
+      const seqs = [...types.keys()].sort((a, b) => a - b);
+      assert.deepEqual(
+        seqs,
+        seqs.map((_seq, index) => index + 1),
+      );
+    }
+    assert.ok(
+      events()
+        .slice(before)
+        .some((e) => e.jobId === 'next' && e.type === 'job.started'),
+    );
+    // The hello reports the numbers used before the restart.
+    assert.deepEqual(
+      hello.jobs.map((job) => [job.jobId, job.seq]).sort(),
+      ['long', 'next'].map((jobId) => [
+        jobId,
+        Math.max(
+          ...events()
+            .slice(0, before)
+            .filter((event) => event.jobId === jobId)
+            .map((event) => event.seq),
+        ),
+      ]),
+    );
+  } finally {
+    held.release();
+    first.loop.stop();
+    second?.stop();
+    await firstExit;
+    await secondExit;
     gw.close();
   }
 });

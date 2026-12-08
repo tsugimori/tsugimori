@@ -145,7 +145,9 @@ job (`continue`) resumes the same session on the same branch.
   the worktree. Unpushed work is saved to `refs/tsugimori/salvage/<jobId>` in the mirror before the worktree is
   removed. Salvage refs and finished job directories are kept for 14 days.
 - Job events wait in `outbox/<jobId>.jsonl` until the gateway acknowledges them, so none are lost across
-  disconnects and restarts.
+  disconnects and restarts. Each job numbers its events 1, 2, 3, …; once all of them are acknowledged,
+  `outbox/<jobId>.seq` keeps the last number, so after a restart the job continues the numbering instead of reusing
+  numbers the gateway already stored and would skip as duplicates.
 
 ### Commit identity
 

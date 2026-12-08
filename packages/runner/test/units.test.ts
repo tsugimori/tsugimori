@@ -258,6 +258,41 @@ test('the outbox persists events, drops acknowledged ones and survives a restart
   assert.deepEqual(await restarted.pending(), []);
 });
 
+test('the outbox continues the numbering after a restart once every event was acknowledged', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tsugimori-outbox-'));
+  const outbox = new Outbox(dir);
+  await outbox.append({ type: 'job.accepted', jobId: 'job-1' });
+  const queued = await outbox.append({
+    type: 'job.queued',
+    jobId: 'job-1',
+    reason: { code: 'updating', detail: 'def456' },
+  });
+  await outbox.ack('job-1', queued.seq);
+  assert.deepEqual(await outbox.pending(), []);
+  // A new process knows nothing in memory; the kept number is all it has.
+  const restarted = new Outbox(dir);
+  await restarted.restore();
+  assert.equal(restarted.seq('job-1'), 2);
+  const started = await restarted.append({
+    type: 'job.started',
+    jobId: 'job-1',
+    branch: 'tsugimori/test-1',
+    baseSha: 'abc123',
+    sessionId: null,
+  });
+  assert.equal(started.seq, 3);
+  // Unacknowledged events still count when they are higher.
+  const again = new Outbox(dir);
+  await again.restore();
+  assert.equal(again.seq('job-1'), 3);
+  // A removed job leaves nothing behind.
+  await again.forget('job-1');
+  const fresh = new Outbox(dir);
+  await fresh.restore();
+  assert.equal(fresh.seq('job-1'), 0);
+  assert.deepEqual(await fresh.pending(), []);
+});
+
 test('the job MCP server records progress and questions', () => {
   const records: unknown[] = [];
   const record = (entry: unknown) => records.push(entry);

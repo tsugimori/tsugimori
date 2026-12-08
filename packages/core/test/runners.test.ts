@@ -4,7 +4,10 @@ import { workAdapterId } from '@tsugimori/storage';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 
@@ -16,6 +19,8 @@ import type {
 import type { RunnerRelay } from '../src/runner-relay.ts';
 import type { RunnerLimits } from '../src/runners.ts';
 
+// The runner's own outbox numbers the events, as on a real runner.
+import { Outbox } from '../../runner/src/outbox.ts';
 import { Jobs, shortJobId } from '../src/jobs.ts';
 import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
@@ -809,6 +814,128 @@ test('reconnect reconciles keep, cancel and missing-on-runner; grace expiry inte
   assert.equal(job.headSha, 'late-head');
   assert.equal(job.result?.late, true);
   assert.match(f.woken.at(-1)!.text, /arrived after interruption/);
+});
+
+test('a queued job the runner no longer lists on reconnect is dispatched again', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const capacity = {
+    type: 'capacity',
+    free: 1,
+    maxJobs: 1,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  } as const;
+  const first = await f.connect(token);
+  first.send(capacity);
+  const job = f.startJob();
+  await first.next('job.dispatch');
+  first.send({ type: 'job.accepted', jobId: job.id, seq: 1 });
+  first.send({
+    type: 'job.queued',
+    jobId: job.id,
+    seq: 2,
+    reason: { code: 'updating', detail: 'sha-2' },
+  });
+  await f.until(() => f.store.getJob(job.id)?.stateReason?.code === 'updating');
+  first.socket.terminate();
+  await f.until(() => !f.hub.connected('box'));
+  // The runner lost the job, for example with its disk.
+  const second = await f.connect(token, { jobs: [] });
+  assert.deepEqual(second.welcome.reconcile.keep, []);
+  assert.equal(f.store.getJob(job.id)?.status, 'queued');
+  second.send(capacity);
+  const dispatch = await second.next('job.dispatch');
+  assert.equal(dispatch.jobId, job.id);
+});
+
+test('a job that starts after a runner restart and ends without progress is finished and wakes the chat', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const dir = await mkdtemp(join(tmpdir(), 'tsugimori-outbox-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const capacity = {
+    type: 'capacity',
+    free: 1,
+    maxJobs: 1,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  } as const;
+  /** Stores an event in the outbox, sends it and drops it once acknowledged. */
+  const relay = async (
+    outbox: Outbox,
+    runner: Awaited<ReturnType<typeof f.connect>>,
+    event: Parameters<Outbox['append']>[0],
+  ) => {
+    const stored = await outbox.append(event);
+    const after = runner.received.length;
+    runner.send(stored);
+    await f.until(() =>
+      runner.received
+        .slice(after)
+        .some(
+          (message) =>
+            message.type === 'ack' &&
+            message.jobId === stored.jobId &&
+            message.seq === stored.seq,
+        ),
+    );
+    await outbox.ack(stored.jobId, stored.seq);
+  };
+  // Before the restart: the runner takes the job and holds it for an update.
+  const first = await f.connect(token);
+  first.send(capacity);
+  const job = f.startJob();
+  await first.next('job.dispatch');
+  const before = new Outbox(dir);
+  await relay(before, first, { type: 'job.accepted', jobId: job.id });
+  await relay(before, first, {
+    type: 'job.queued',
+    jobId: job.id,
+    reason: { code: 'updating', detail: 'sha-2' },
+  });
+  assert.equal(f.store.getJob(job.id)?.stateReason?.code, 'updating');
+  first.socket.terminate();
+  await f.until(() => !f.hub.connected('box'));
+  // A new runner process on the same outbox starts the job, which continues
+  // an earlier session (no new session event) and ends without progress.
+  const after = new Outbox(dir);
+  await after.restore();
+  const second = await f.connect(token, {
+    sha: 'sha-2',
+    jobs: [{ jobId: job.id, state: 'queued', seq: after.seq(job.id) }],
+  });
+  assert.deepEqual(second.welcome.reconcile.keep, [job.id]);
+  await relay(after, second, {
+    type: 'job.started',
+    jobId: job.id,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 'session-earlier',
+  });
+  const started = f.store.getJob(job.id)!;
+  await relay(after, second, {
+    type: 'job.result',
+    jobId: job.id,
+    status: 'done',
+    summary: 'Merged',
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    headSha: 'head',
+    pushed: true,
+    delivery: { mode: 'pr', ref: 'tsugimori/x', sha: 'head' },
+    commits: [],
+    diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+    testTail: '',
+  });
+  const done = f.store.getJob(job.id)!;
+  assert.equal(done.status, 'done');
+  assert.equal(done.result?.summary, 'Merged');
+  assert.equal(started.status, 'running');
+  assert.equal(started.sessionId, 'session-earlier');
+  await f.until(() => f.woken.some((wake) => wake.job.id === job.id));
+  assert.match(
+    f.woken.find((wake) => wake.job.id === job.id)!.text,
+    /^\[Runner job finished\]/,
+  );
 });
 
 test('active time pauses while waiting and the timeout counts only active time', async (t) => {

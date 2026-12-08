@@ -298,4 +298,6 @@ commands to run on the machine. Remove the work key from the repository's deploy
 
 The gateway stores each job's events (progress, questions, replies, results, errors) once per sequence number, and
 the admin console's traces show `runner.*` spans for pairing, connections, dispatch, logins, updates and errors with
-their full detail. A runner keeps unacknowledged events in its outbox, so none are lost across disconnects.
+their full detail. A runner keeps unacknowledged events in its outbox, so none are lost across disconnects, and
+continues each job's numbering after a restart, so a job that starts or keeps running after the runner restarted is
+not mistaken for a resent event.

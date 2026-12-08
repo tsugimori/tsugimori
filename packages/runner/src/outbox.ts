@@ -14,7 +14,10 @@ import { join } from 'node:path';
 /**
  * Job events wait in `outbox/<jobId>.jsonl` until the gateway acknowledges
  * them, so they survive disconnects and restarts. Each event is written
- * before it is sent.
+ * before it is sent. Once all of a job's events are acknowledged,
+ * `outbox/<jobId>.seq` keeps its last sequence number, so a restarted runner
+ * continues the numbering instead of reusing numbers the gateway already
+ * stored.
  */
 export class Outbox {
   readonly #dir: string;
@@ -25,9 +28,9 @@ export class Outbox {
     this.#dir = dir;
   }
 
-  #file(jobId: string) {
+  #file(jobId: string, extension = 'jsonl') {
     if (!/^[\w-]+$/.test(jobId)) throw new Error(`Invalid job ID ${jobId}`);
-    return join(this.#dir, `${jobId}.jsonl`);
+    return join(this.#dir, `${jobId}.${extension}`);
   }
 
   #serial<T>(work: () => Promise<T>) {
@@ -39,7 +42,7 @@ export class Outbox {
     return run;
   }
 
-  /** Restores the next sequence numbers from the stored events and `meta`. */
+  /** Raises a job's last sequence number to at least `seq`. */
   setSeq(jobId: string, seq: number) {
     this.#seq.set(jobId, Math.max(this.#seq.get(jobId) ?? 0, seq));
   }
@@ -69,6 +72,12 @@ export class Outbox {
       const left = events.filter((event) => event.seq > seq);
       const file = this.#file(jobId);
       if (!left.length) {
+        // The last number is kept before the events that held it go.
+        const last = this.#file(jobId, 'seq');
+        await writeFile(`${last}.tmp`, `${Math.max(this.seq(jobId), seq)}\n`, {
+          mode: 0o600,
+        });
+        await rename(`${last}.tmp`, last);
         await rm(file, { force: true });
         return;
       }
@@ -79,6 +88,37 @@ export class Outbox {
         { mode: 0o600 },
       );
       await rename(temporary, file);
+    });
+  }
+
+  /**
+   * Restores each job's last sequence number after a restart, from
+   * `<jobId>.seq` and the unacknowledged events.
+   */
+  async restore() {
+    await this.#serial(async () => {
+      let files: string[] = [];
+      try {
+        files = await readdir(this.#dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      for (const file of files)
+        if (file.endsWith('.seq')) {
+          const seq = Number(await readFile(join(this.#dir, file), 'utf8'));
+          if (Number.isInteger(seq))
+            this.setSeq(file.slice(0, -'.seq'.length), seq);
+        }
+    });
+    await this.pending();
+  }
+
+  /** Drops what is kept for a job the runner removed. */
+  forget(jobId: string) {
+    return this.#serial(async () => {
+      this.#seq.delete(jobId);
+      await rm(this.#file(jobId), { force: true });
+      await rm(this.#file(jobId, 'seq'), { force: true });
     });
   }
 
