@@ -148,8 +148,6 @@ async function hookRepo() {
   const repo = join(root, 'repo');
   const plainEnv: NodeJS.ProcessEnv = {
     ...process.env,
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: framework.name,
     GIT_AUTHOR_EMAIL: framework.email,
     GIT_COMMITTER_NAME: framework.name,
