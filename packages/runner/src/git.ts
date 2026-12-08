@@ -313,6 +313,40 @@ async function rangeStart(
   return reported ?? `refs/remotes/origin/${base}`;
 }
 
+/**
+ * Where the commits that the job added to its branch start, for its result:
+ * `rangeStart`, moved up to where the branch leaves `origin/<base>` when the
+ * reported base is an older commit of that line, as when the lead rebased
+ * onto a newer base but reported the one it started from. A branch that
+ * `origin/<base>` already contains, as after a `direct` push or a merge,
+ * keeps the reported base, since there the fork point is the head itself.
+ */
+async function ownRangeStart(
+  ctx: GitContext,
+  tree: string,
+  base: string,
+  from: string | undefined,
+) {
+  const baseRef = `refs/remotes/origin/${base}`;
+  const start = await rangeStart(ctx, tree, base, from);
+  if (start === baseRef) return start;
+  const env = ctx.env(null);
+  const fork = await run('git', ['merge-base', 'HEAD', baseRef], {
+    cwd: tree,
+    env,
+  });
+  const forkSha = fork.stdout.trim();
+  if (fork.code !== 0 || !forkSha || forkSha === start) return start;
+  const head = await refExists(ctx, tree, 'HEAD');
+  if (forkSha === head) return start;
+  const older = await run(
+    'git',
+    ['merge-base', '--is-ancestor', start, forkSha],
+    { cwd: tree, env },
+  );
+  return older.code === 0 ? forkSha : start;
+}
+
 export function salvageRef(jobId: string) {
   return `refs/tsugimori/salvage/${jobId}`;
 }
@@ -384,13 +418,15 @@ const maxFiles = 200;
  * Commits, diffstat and head of the job branch (§6.4), counted from `from`
  * (the base commit the lead rebased onto, which it reports) or else from
  * `origin/<base>`. After a `direct` push `origin/<base>` is the head itself,
- * so only the reported commit shows the job's own commits.
+ * so only the reported commit shows the job's own commits. A reported base
+ * older than where the branch leaves `origin/<base>` counts from there
+ * instead, so commits of the newer base are left out (`ownRangeStart`).
  */
 export async function collectResult(
   ctx: GitContext,
   { base, from, tree }: { base: string; from?: string; tree: string },
 ): Promise<Pick<RunnerJobResultMessage, 'commits' | 'diffstat' | 'headSha'>> {
-  const start = await rangeStart(ctx, tree, base, from);
+  const start = await ownRangeStart(ctx, tree, base, from);
   const range = `${start}..HEAD`;
   const head = (await git(ctx, tree, ['rev-parse', 'HEAD'])).stdout.trim();
   const log = await git(ctx, tree, [
