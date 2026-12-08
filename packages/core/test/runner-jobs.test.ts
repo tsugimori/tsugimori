@@ -341,6 +341,63 @@ test('interrupted wake names the reason and the salvage ref; a late result wakes
   assert.equal(f.store.getJob(job.id)?.status, 'interrupted');
 });
 
+test('a late result of a job the agent cancelled is stored without a wake, also after a restart', async (t) => {
+  const f = setup(t);
+  const job = f.create();
+  // What the runner hub does for job.cancel.
+  await f.jobs.transition(job.id, 'cancelled', {
+    reason: { code: 'user' },
+    silent: true,
+  });
+  const late = (summary: string, seq: number) => {
+    f.jobs.event(job.id, 'result', 'late', null, seq);
+    f.jobs.update(job.id, {
+      result: {
+        summary,
+        commits: [],
+        diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+        testTail: '',
+        pushed: false,
+        delivery: null,
+        late: true,
+      },
+    });
+  };
+  late('finished anyway', 9);
+  await f.jobs.wakeAgain(job.id);
+  assert.deepEqual(f.woken, []);
+  // job.get still shows it.
+  assert.equal(
+    f.jobs.view(f.jobs.get(job.id)!, true).result?.summary,
+    'finished anyway',
+  );
+  assert.notEqual(f.store.getJob(job.id)?.notifiedAt, null);
+
+  // A restarted gateway reads the intent from the stored end and still
+  // hands the result to the ticket.
+  const recorded: string[] = [];
+  const woken: string[] = [];
+  const restarted = new Jobs({
+    locale: () => 'en',
+    log: () => {},
+    recordTicketEvent: (record) => recorded.push(record.result?.summary ?? ''),
+    redact: (text) => text,
+    store: f.store,
+    trace: f.trace,
+    wake: async (_job, text) => {
+      woken.push(text);
+      return 'dispatched';
+    },
+  });
+  t.after(() => restarted.close());
+  late('finished later', 10);
+  await restarted.wakeAgain(job.id);
+  await restarted.deliverPending();
+  assert.deepEqual(woken, []);
+  assert.deepEqual(recorded, ['finished later']);
+  assert.equal(f.store.getJob(job.id)?.status, 'cancelled');
+});
+
 test('an agent-cancelled runner job ends without a wake; the runner provider is reserved', async (t) => {
   const f = setup(t);
   const job = f.create();

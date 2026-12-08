@@ -105,7 +105,10 @@ Job states: `queued`, `running`, `waiting_input`, `waiting_quota` (usage limit; 
 at most 24); waiting for input, quota or a reconnect does not count. A runner that is offline for more than 2 minutes
 is reported in the chats of its jobs; after 10 minutes the jobs it had taken become `interrupted`, while jobs it never
 received keep waiting. Before the runner removes a job's worktree, unpushed work is kept in its mirror as
-`refs/tsugimori/salvage/<jobId>` for 14 days.
+`refs/tsugimori/salvage/<jobId>` for 14 days. A result that arrives after its job ended, for example after it was interrupted, is
+stored on the job and given to its ticket, and wakes the chat once more, except for a job the agent cancelled itself
+with `job.cancel`: that end is recorded as silent, so its late result never wakes the chat, also after a gateway
+restart.
 
 ## Runner container
 

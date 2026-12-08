@@ -555,13 +555,24 @@ export class Jobs {
     return job;
   }
 
+  /**
+   * Records a state change. `silent` marks an end the agent caused itself,
+   * so a result that arrives later does not wake the chat either, also
+   * after a gateway restart.
+   */
   #stateEvent(
     job: JobRecord,
     from: JobStatus | null,
     to: JobStatus,
     reason: JobStateReason | null,
+    silent = false,
   ) {
-    this.event(job.id, 'state', '', { from, to, ...(reason && { reason }) });
+    this.event(job.id, 'state', '', {
+      from,
+      to,
+      ...(reason && { reason }),
+      ...(silent && { silent }),
+    });
     this.#deps.trace.record('job.state', {
       adapterId: job.adapterId,
       chatId: job.chatId,
@@ -632,7 +643,13 @@ export class Jobs {
     );
     if (!job) return;
     if (before.status !== to)
-      this.#stateEvent(job, before.status, to, reason ?? null);
+      this.#stateEvent(
+        job,
+        before.status,
+        to,
+        reason ?? null,
+        final && silent === true,
+      );
     if (final) {
       this.#ended(job);
       if (silent) this.#skipWake(job, 'cancelled_by_agent');
@@ -649,12 +666,29 @@ export class Jobs {
   /**
    * Wakes the chat once more for a final job, such as for a late result,
    * and gives its ticket the result (a late `direct` delivery is a merge).
+   * A job the agent cancelled itself stays silent.
    */
   async wakeAgain(id: string) {
+    const current = this.get(id);
+    if (!current) return;
+    if (this.#silentEnd(current)) {
+      this.#deps.recordTicketEvent?.(current);
+      this.#skipWake(current, 'cancelled_by_agent');
+      return;
+    }
     const job = this.#deps.store.updateJob(id, { notifiedAt: null });
     if (!job) return;
     this.#deps.recordTicketEvent?.(job);
     await this.#notify(job);
+  }
+
+  /** Whether the job's end was recorded as one that does not wake the chat. */
+  #silentEnd(job: JobRecord) {
+    if (!isFinalJobStatus(job.status)) return false;
+    const [end] = this.#deps.store
+      .jobEvents(job.id, { kinds: ['state'] })
+      .slice(-1);
+    return end?.data?.silent === true;
   }
 
   #ended(job: JobRecord) {
@@ -751,9 +785,10 @@ export class Jobs {
     });
     entry.ended();
     if (!job) return false;
-    this.#stateEvent(job, before?.status ?? 'running', status, null);
+    const silent = entry.silent === true && status === 'cancelled';
+    this.#stateEvent(job, before?.status ?? 'running', status, null, silent);
     this.#ended(job);
-    if (entry.silent && status === 'cancelled') {
+    if (silent) {
       this.#skipWake(job, 'cancelled_by_agent');
       return true;
     }
