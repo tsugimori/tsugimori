@@ -124,6 +124,8 @@ A member's `/stop` covers only the tasks they started, whether the member is a p
 | `always`  | Every eligible message from the owner or a member triggers the agent, which replies when it helps. Messages from other bots still need a mention or reply. |
 | `off`     | Message-triggered tasks pause, including mentions and replies.                                                                                             |
 
+In a group, the text of a forwarded message was written by someone else, so it never addresses the bot: a mention of the bot in it does not trigger the agent, a command in it does not run, and the agent sees it without `mentionsYou`. Only `always` mode handles a forward. The gateway still stores it as a forward, records the trigger decision `forwarded`, and adds it to a running task of the chat as context. A reply to the forward that mentions the bot triggers as usual and shows the forward to the agent. In a direct message, a forward is sent for the bot to read and triggers as before. This applies on platforms whose adapter marks forwards; see the platform plugin's README.
+
 With `/trigger off`, the gateway still records messages for history and summaries. Slash commands, scheduled deliveries and approval follow-ups keep working, and running or queued tasks finish normally. Background memory consolidation can still run. Use `/trigger mention` to restore mention and reply triggers.
 
 ## Choose a model

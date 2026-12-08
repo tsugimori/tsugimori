@@ -255,7 +255,7 @@ Set `agentGuidance` to short trusted text that tells the agent how this platform
 
 ### Inbound messages
 
-Set `forwarded: true` on a forwarded message, and `forwardOrigin` with what the platform reports about the original: the sender (`id` and `name`, or only `name` for hidden users), the chat or channel (`id` and `title`), the original `messageId`, and the original time `at` in epoch milliseconds. Ticket evidence uses these details; see [Tickets](../../docs/tickets.md#forwarded-evidence).
+Set `forwarded: true` on a forwarded message, and `forwardOrigin` with what the platform reports about the original: the sender (`id` and `name`, or only `name` for hidden users), the chat or channel (`id` and `title`), the original `messageId`, and the original time `at` in epoch milliseconds. Ticket evidence uses these details; see [Tickets](../../docs/tickets.md#forwarded-evidence). Report `mentionsBot` from the text as usual: the gateway decides that in a group a forward's text does not address the bot, so its mentions and commands do not trigger (see [Control group triggers](../../docs/chat-commands.md#control-group-triggers)).
 
 The gateway's built-in ticket adapter uses the ID `~work`, which no configured adapter ID can collide with.
 

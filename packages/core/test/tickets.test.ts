@@ -2487,8 +2487,10 @@ test('members report into new and existing tickets with their own messages only'
   assert.match(String(evidence.error), /was not sent by this sender/u);
   await f.settled();
   assert.equal(f.store.getMessage(groupChat, 'o1')?.ticketId, null);
-  // A member's own evidence is stored.
-  await f.send('g9', 'Error: disk full', group({ forwarded: true }));
+  // A member's own evidence is stored. A forward in a group starts no turn.
+  await f.platform.emit(
+    inbound('g9', 'Error: disk full', group({ forwarded: true })),
+  );
   await f.settled();
   const stored = await f.call(
     'g10',
@@ -3106,11 +3108,14 @@ test('review5 #2: merging a ticket of another chat marks the target mixed', asyn
 test('review5 #3: a forward hand-over leaves other people’s context messages out of the ticket', async (t) => {
   const f = await groupFixture(t);
   f.state.gate = Promise.withResolvers();
+  // A forward in a group starts a turn only when the chat handles every message.
+  f.store.setTriggerMode(groupChat, 'always');
   await f.send(
     'gf',
     'wait Error: database is locked',
     group({ userId: 'owner', forwarded: true }),
   );
+  f.store.setTriggerMode(groupChat, null);
   const forward = f.store.getMessage(groupChat, 'gf')!.seq;
   const forwardTask = f.store
     .triggersForMessages([forward])
