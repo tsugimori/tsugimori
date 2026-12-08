@@ -213,7 +213,9 @@ in use and the maximum, revision, Claude login, installed `gh` and `glab` with w
 missing host journal.
 
 `/runner` (owner only) shows the same facts on demand. `/runner list` gives one line per registered runner: connected
-or offline since when, backend, jobs in use and the maximum, and installed `gh` and `glab`. `/runner show <id>` adds
+or offline since when, backend, jobs in use and the maximum, installed `gh` and `glab`, and the runner's revision as a
+7-character SHA (`last reported` before it when the runner is offline, `version unknown` when it never reported one),
+followed by `Claude not logged in` when a connected runner reports no Claude login. `/runner show <id>` adds
 the revision, Claude login, whether `gh` and `glab` are logged in, unusable backends, and the runner's SSH public key as copyable code to add to a
 repository's Deploy keys with write access; an offline runner shows what it reported last. `/runner` alone or
 `/runner show` without an ID replies with the usage and a button per runner.
