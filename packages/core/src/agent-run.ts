@@ -39,6 +39,7 @@ import {
   describeStickerError,
 } from './errors.ts';
 import { withSkills } from './skill-tools.ts';
+import { type TaskActions, withTaskActions } from './task-activity.ts';
 
 interface AgentRunDependencies {
   incognito?: boolean;
@@ -618,6 +619,8 @@ export function protectTools(
     trace,
     hooks,
     onInvoke,
+    onResult,
+    otherTasks,
     recorder,
     redactBrowserText,
     toolDetails,
@@ -628,6 +631,10 @@ export function protectTools(
     checkAuthority?(): void;
     hooks: HookRunner;
     onInvoke?(tool: ToolDefinition): void;
+    /** A call that ran and returned a result. */
+    onResult?(tool: ToolDefinition, args: unknown, result: unknown): void;
+    /** What the chat's other tasks did, to hand over with a call's result. */
+    otherTasks?(): TaskActions | undefined;
     recorder?: TaskRecorder;
     redactBrowserText?(text: string): string;
     requestApproval(
@@ -758,10 +765,13 @@ export function protectTools(
             if (review) result = { ...(result as object), review };
           }
           status = isPendingApproval(result) ? 'pending-approval' : 'ok';
+          if (status === 'ok' && !preflight) onResult?.(tool, args, result);
           if (status === 'ok' && skills) {
             skills.observe(name, args, result);
             result = withSkills(result, await skills.take(name));
           }
+          const actions = status === 'ok' ? otherTasks?.() : undefined;
+          if (actions) result = withTaskActions(result, actions);
         } catch (error) {
           result = error;
           // Agents return a ToolFailure's message to the model, so every

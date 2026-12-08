@@ -8269,7 +8269,8 @@ test(
       async function* (request, io) {
         requests.push(request);
         if (requests.length === 1) {
-          assert.equal(io.contextSupplements, undefined);
+          // No context window: the stream carries only other tasks' actions.
+          assert.equal(io.contextFinished, undefined);
           entered.resolve();
           await release.promise;
         }
@@ -8402,7 +8403,8 @@ for (const kind of [
           return;
         }
         runs++;
-        assert.equal(io.contextSupplements, undefined);
+        // No context window: the stream carries only other tasks' actions.
+        assert.equal(io.contextFinished, undefined);
         entered.resolve();
         await finish.promise;
         yield { type: 'text.final', text: 'Answer' };

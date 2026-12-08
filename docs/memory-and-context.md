@@ -219,8 +219,30 @@ How overlapping tasks share the session:
 - Scheduled tasks, `/ask`, `/btw`, and private incognito threads do not block a regular task from resuming its stored session.
 - A task saves its session only if no overlapping task has saved a newer one since it started. Later turns pick up chat replies that session has not yet seen.
 - A reply that qualifies as a supplement joins the newest running task it can supplement.
-- A new mention without a reply starts in parallel at once and sees the running tasks in its context. A classifier checks alongside whether it only adds to one of them; if so, that task also receives it, and the new task ends quietly unless it has already replied. See [Tasks](configuration.md#tasks).
+- A new mention without a reply starts in parallel at once and sees the running tasks in its context, including what each has done so far. A classifier checks alongside whether it only adds to one of them; if so, that task also receives it, and the new task ends quietly unless it has already replied. See [Tasks](configuration.md#tasks).
 - Each task replies to its own source message.
+
+### What parallel tasks see of each other
+
+Tasks that run at the same time in one chat are told what the others do, so they do not open a second ticket, record a decision twice, or undo each other's work.
+
+An entry is recorded when a task:
+
+- completes a gateway tool call that is not read-only, such as `ticket.open`, `job.start`, `job.cancel`, `workspace.edit`, `task.stop`, or a memory write, or
+- sends a message or its final reply to the chat.
+
+Each entry holds the acting task's ID, its request (up to 60 characters), and the action (up to 200 characters). A tool call shows the tool name, the identifying fields of its result such as IDs, titles, and branches, and its arguments as compact JSON with long strings shortened, for example `ticket.open {"id":16} {"title":"Fix the co-author line"}`. Secrets are redacted as in the recorded tool details. A memory tool shows only its name and target, never the content. A sent message shows as `sent: <text>`, and a final reply as `replied: <text>`.
+
+Every other task still running in the chat receives the entry before its next model step:
+
+- An agent that accepts context mid-run, such as Claude and Codex, receives it the way it receives follow-up messages: during its next tool call, or at the start of its next pass.
+- Any other agent receives the pending entries in the result of its next gateway tool call, under `otherTasks`.
+
+The entries arrive as untrusted data in `<untrusted_task_activity>`, with an instruction not to repeat or undo them, to use the ticket, job, or decision they created, to say in one short line when the request is already covered, and to reconcile a conflict and say what was done. The list of running tasks that a new mention sees at its start holds the same actions for each task under `actions`.
+
+One delivery holds at most the 10 newest entries and a count of the older ones (`earlierActions`). A task is never told about its own actions, and nothing is delivered to a task that has ended. Tasks share entries only inside the same chat and the same incognito window, and a work chat turn limited to one source chat shares only with turns limited to the same source.
+
+The trace records each delivery as `task.activity_delivered` with the receiving task's ID, the number of entries (`entries`), the number left out (`omitted`), the acting tasks (`fromTasks`), and how it arrived (`via`: `context`, `pass-start`, or `tool-result`).
 
 ### Stop a task
 

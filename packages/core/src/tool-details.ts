@@ -221,6 +221,100 @@ function serializer(
   return { field, redact };
 }
 
+function recordedInput(
+  format: ReturnType<typeof serializer>,
+  { name, details, webReader }: { name: string } & ToolMetadata,
+  args: unknown,
+  redactBrowserText?: (text: string) => string,
+) {
+  if (name === workspaceEditAction) {
+    const { summary, changes } = (args ?? {}) as {
+      changes?: { path?: unknown }[];
+      summary?: unknown;
+    };
+    return format.field({
+      summary: typeof summary === 'string' ? summary : undefined,
+      paths: Array.isArray(changes)
+        ? changes.flatMap((change) =>
+            typeof change?.path === 'string' ? [change.path] : [],
+          )
+        : undefined,
+    });
+  }
+  if (details?.input === 'reason') {
+    const reason = (args as { reason?: unknown } | null)?.reason;
+    if (typeof reason !== 'string') return null;
+    const text = reason.trim();
+    return format.field({ reason: redactBrowserText?.(text) ?? text });
+  }
+  if (details?.input === 'browserAction') {
+    if (!args || typeof args !== 'object') return null;
+    const { action, humanize, ref, screenshot, value } = args as Record<
+      string,
+      unknown
+    >;
+    return format.field({
+      ...(typeof ref === 'string' && { ref }),
+      ...(typeof action === 'string' && { action }),
+      ...(typeof humanize === 'boolean' && { humanize }),
+      ...((typeof screenshot === 'boolean' ||
+        (screenshot !== null && typeof screenshot === 'object')) && {
+        screenshot,
+      }),
+      ...(typeof value === 'string' && {
+        value:
+          action === 'fill' ? redacted : (redactBrowserText?.(value) ?? value),
+      }),
+    });
+  }
+  return format.field(
+    name === 'send.image' || name === 'send.audio' || webReader
+      ? redactToolUrls(args)
+      : args,
+  );
+}
+
+const identifying =
+  /^(?:id|ids|number|ticket|job|branch|label|title|name|status|path|error)$|Ids?$/i;
+
+/** The fields of a tool result that say which thing the call made or changed. */
+function identifyingFields(value: unknown, depth = 0): unknown {
+  if (!value || typeof value !== 'object' || depth > 4) return;
+  if (Array.isArray(value)) {
+    const items = value
+      .slice(0, 5)
+      .map((item) => identifyingFields(item, depth + 1))
+      .filter((item) => item !== undefined);
+    return items.length ? items : undefined;
+  }
+  const fields = Object.entries(value).flatMap(([key, child]) => {
+    if (child && typeof child === 'object') {
+      const nested = identifyingFields(child, depth + 1);
+      return nested === undefined ? [] : [[key, nested]];
+    }
+    return identifying.test(key) &&
+      (typeof child === 'string' || typeof child === 'number')
+      ? [[key, child]]
+      : [];
+  });
+  return fields.length ? Object.fromEntries(fields) : undefined;
+}
+
+/** Redacted JSON on one line, with long strings shortened so every field shows. */
+function compact(text: string | null, chars: number) {
+  if (text === null) return '';
+  try {
+    return JSON.stringify(JSON.parse(text), (_key, child: unknown) =>
+      typeof child === 'string' && child.length > chars
+        ? child.slice(0, chars - 1) + '…'
+        : child,
+    );
+  } catch {
+    // Capped or plain text is not JSON.
+    return text.replace(/\s+/g, ' ');
+  }
+}
+
 export interface ToolDetail {
   deny(): void;
   finish(status: ToolCallStatus, result?: unknown): void;
@@ -273,6 +367,39 @@ export class ToolDetails {
       );
   }
 
+  /**
+   * One line saying what a completed tool call did, for the other tasks of
+   * the chat: the name, the result's identifying fields and the arguments,
+   * redacted like the recorded details. Memory tools show only their target.
+   */
+  summary(
+    tool: { name: string } & ToolMetadata,
+    args: unknown,
+    result: unknown,
+    redactBrowserText?: (text: string) => string,
+  ) {
+    const format = serializer(this.#deps.snapshot(), this.#deps.secrets?.());
+    const name = format.redact(tool.name);
+    if (tool.name.startsWith('memory.')) {
+      const { scope, userId, chatId, adapterId } = (args ?? {}) as Record<
+        string,
+        unknown
+      >;
+      return [
+        name,
+        compact(format.field({ scope, userId, chatId, adapterId }), 60),
+      ].join(' ');
+    }
+    const made = identifyingFields(recordedResult(tool, result));
+    return [
+      name,
+      made === undefined ? '' : compact(format.field(made), 40),
+      compact(recordedInput(format, tool, args, redactBrowserText), 60),
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+
   begin(
     taskId: string,
     tool: { name: string } & ToolMetadata,
@@ -280,7 +407,7 @@ export class ToolDetails {
     callId?: string,
     redactBrowserText?: (text: string) => string,
   ): ToolDetail | undefined {
-    const { name, details, webReader } = tool;
+    const { name } = tool;
     const { log, snapshot, store } = this.#deps;
     const current = snapshot();
     const options = current.config.web?.toolDetails;
@@ -299,55 +426,8 @@ export class ToolDetails {
     };
     const format = save(() => serializer(current, this.#deps.secrets?.()));
     if (!format) return;
-    const input = (args: unknown) => {
-      if (name === workspaceEditAction) {
-        const { summary, changes } = (args ?? {}) as {
-          changes?: { path?: unknown }[];
-          summary?: unknown;
-        };
-        return format.field({
-          summary: typeof summary === 'string' ? summary : undefined,
-          paths: Array.isArray(changes)
-            ? changes.flatMap((change) =>
-                typeof change?.path === 'string' ? [change.path] : [],
-              )
-            : undefined,
-        });
-      }
-      if (details?.input === 'reason') {
-        const reason = (args as { reason?: unknown } | null)?.reason;
-        if (typeof reason !== 'string') return null;
-        const text = reason.trim();
-        return format.field({ reason: redactBrowserText?.(text) ?? text });
-      }
-      if (details?.input === 'browserAction') {
-        if (!args || typeof args !== 'object') return null;
-        const { action, humanize, ref, screenshot, value } = args as Record<
-          string,
-          unknown
-        >;
-        return format.field({
-          ...(typeof ref === 'string' && { ref }),
-          ...(typeof action === 'string' && { action }),
-          ...(typeof humanize === 'boolean' && { humanize }),
-          ...((typeof screenshot === 'boolean' ||
-            (screenshot !== null && typeof screenshot === 'object')) && {
-            screenshot,
-          }),
-          ...(typeof value === 'string' && {
-            value:
-              action === 'fill'
-                ? redacted
-                : (redactBrowserText?.(value) ?? value),
-          }),
-        });
-      }
-      return format.field(
-        name === 'send.image' || name === 'send.audio' || webReader
-          ? redactToolUrls(args)
-          : args,
-      );
-    };
+    const input = (args: unknown) =>
+      recordedInput(format, tool, args, redactBrowserText);
     const resultLimit = name === 'web_search' ? 4 * 1024 : undefined;
     const seq = save(() =>
       store.createToolCall({

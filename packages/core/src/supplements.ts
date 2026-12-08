@@ -6,6 +6,8 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { TriggerMode } from '@tsugimori/storage';
 
+import type { TaskAction } from './task-activity.ts';
+
 /** A one-off turn started by /ask, /btw or /review. */
 export type SessionCommand =
   | { mode: 'ask' | 'btw'; prompt: string }
@@ -49,6 +51,8 @@ export interface TaskInput {
 }
 
 export interface PendingContext {
+  /** What the chat's other tasks did since this task last heard of them. */
+  actions: TaskAction[];
   inputs: TaskInput[];
   omitted: number;
   /** IDs of merged messages the user deleted after the agent saw them. */
@@ -56,6 +60,7 @@ export interface PendingContext {
 }
 
 export class Supplements {
+  #actions: TaskAction[] = [];
   readonly #contextSeqs = new Set<number>();
   #collected: TaskInput[] = [];
   #replies: TaskInput[] = [];
@@ -88,6 +93,21 @@ export class Supplements {
     this.#replies.push(input);
     if (this.contextDeadline !== undefined) this.#collected.push(input);
     this.#wake();
+  }
+
+  /** Queues what another task of the chat did, for the next delivery. */
+  pushAction(action: TaskAction) {
+    this.#actions.push(action);
+    this.#wakeContext();
+  }
+
+  takeActions() {
+    return this.#actions.splice(0);
+  }
+
+  /** Drops queued actions of tasks whose actions the task learns another way. */
+  dropActions(taskIds: ReadonlySet<string>) {
+    this.#actions = this.#actions.filter(({ taskId }) => !taskIds.has(taskId));
   }
 
   /**
@@ -249,7 +269,7 @@ export class Supplements {
       while (!signal.aborted) {
         const remaining = (this.contextDeadline ?? Infinity) - now();
         if (remaining <= 0) this.closeContext();
-        const batch = this.#pendingContext();
+        const batch = this.#pendingContext(true, true);
         if (batch) {
           let delivered = false;
           const snapshot = (pending: PendingContext): ContextSupplement => {
@@ -271,17 +291,17 @@ export class Supplements {
                 return;
               if (now() >= (this.contextDeadline ?? Infinity))
                 this.closeContext();
-              const pending = this.#pendingContext();
+              const pending = this.#pendingContext(true, true);
               if (pending) return snapshot(pending);
             },
           };
           if (!delivered) return;
-        } else if (this.#contextClosed) {
-          return;
         } else {
-          const timer = this.#omitted
-            ? setTimeout(wake, remaining).unref()
-            : undefined;
+          // A closed window still passes on what other tasks do.
+          const timer =
+            this.#omitted && !this.#contextClosed
+              ? setTimeout(wake, remaining).unref()
+              : undefined;
           try {
             await this.#contextAvailable.promise;
           } finally {
@@ -294,12 +314,27 @@ export class Supplements {
     }
   }
 
-  #pendingContext(includeSource = true): PendingContext | undefined {
-    if (this.#contextFinished) return;
+  #pendingContext(
+    includeSource = true,
+    includeActions = false,
+  ): PendingContext | undefined {
+    const actions = includeActions ? this.#actions.slice() : [];
+    // Messages stop once the model has answered; other tasks' actions do not.
+    if (this.#contextFinished)
+      return actions.length
+        ? { actions, inputs: [], omitted: 0, withdrawn: [] }
+        : undefined;
     const omitted = this.#contextClosed ? this.#omitted : 0;
     const source = includeSource ? this.#sourceEdit : undefined;
-    if (this.#context.length || source || omitted || this.#withdrawn.length)
+    if (
+      actions.length ||
+      this.#context.length ||
+      source ||
+      omitted ||
+      this.#withdrawn.length
+    )
       return {
+        actions,
         inputs: source
           ? this.#context.toSpliced(source.index, 0, source.input)
           : this.#context.slice(),
@@ -308,7 +343,8 @@ export class Supplements {
       };
   }
 
-  #deliveredContext({ inputs, omitted, withdrawn }: PendingContext) {
+  #deliveredContext({ actions, inputs, omitted, withdrawn }: PendingContext) {
+    this.#actions = this.#actions.filter((action) => !actions.includes(action));
     this.#withdrawn = this.#withdrawn.filter((id) => !withdrawn.includes(id));
     for (const input of inputs) {
       const index = this.#context.indexOf(input);

@@ -1111,21 +1111,27 @@ test(
               (result as { handoffTool?: string }).handoffTool,
               'web.handoff',
             );
+            // The task that replied meanwhile is reported with the result.
+            const handed = (await handoff!.run({
+              reason: '  CAPTCHA token=fixture-secret  ',
+            })) as {
+              otherTasks: { actions: { action: string }[] };
+              result: unknown;
+            };
             assert.deepEqual(
-              await handoff!.run({
-                reason: '  CAPTCHA token=fixture-secret  ',
-              }),
-              {
-                notes: [
-                  locale === 'en'
-                    ? 'An embedded frame was removed because its network traffic could not be checked: https://ads.test'
-                    : '已移除一個內嵌框架，因為無法檢查它的網路流量：https://ads.test',
-                ],
-                returned: true,
-                title: 'Owner page title',
-                url: returned,
-              },
+              handed.otherTasks.actions.map(({ action }) => action),
+              ['replied: Concurrent reply'],
             );
+            assert.deepEqual(handed.result, {
+              notes: [
+                locale === 'en'
+                  ? 'An embedded frame was removed because its network traffic could not be checked: https://ads.test'
+                  : '已移除一個內嵌框架，因為無法檢查它的網路流量：https://ads.test',
+              ],
+              returned: true,
+              title: 'Owner page title',
+              url: returned,
+            });
             yield { type: 'text.final', text: 'Done' };
           },
           true,
