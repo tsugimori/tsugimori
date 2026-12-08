@@ -7384,6 +7384,7 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const edited = Promise.withResolvers<void>();
+    const queued = Promise.withResolvers<void>();
     const calls: { at: number; id?: string; kind: string; text?: string }[] =
       [];
     const f = await fixture(t, async function* (request) {
@@ -7397,6 +7398,7 @@ test(
         'Finishing',
       ])
         assert.deepEqual(await progress.run({ text }), { queued: true });
+      queued.resolve();
       await edited.promise;
       await progress.run({ text: 'Finishing' });
       yield { type: 'text.final', text: 'Answer' };
@@ -7407,8 +7409,11 @@ test(
       editIntervalMs: 40,
     };
     const send = platform.send.bind(platform);
-    platform.send = (message, options) => {
+    platform.send = async (message, options) => {
       calls.push({ kind: 'send', text: message.text, at: performance.now() });
+      // The edit interval starts once the message is shown, after all four
+      // statuses, so they fall within it however slow the host is.
+      if (message.text === 'Starting search') await queued.promise;
       return send(message, options);
     };
     platform.editMessage = async (target, { text }) => {

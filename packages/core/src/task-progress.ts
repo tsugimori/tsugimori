@@ -209,7 +209,7 @@ export class TaskProgress {
 
   async #send(slot: Slot, signal: AbortSignal) {
     const text = this.#text(slot);
-    const count = slot.lines.length;
+    const lines = [...slot.lines];
     slot.tried = text;
     slot.sent = this.#deps.outbound.sendProgress(
       this.#adapter,
@@ -224,7 +224,7 @@ export class TaskProgress {
       if (!signal.aborted) this.#warn('outbound.progress_send_failed', error);
       return;
     }
-    if (!this.#closed) this.#shown(slot, text, count);
+    if (!this.#closed) this.#shown(slot, text, lines);
   }
 
   async #edit(slot: Slot, signal: AbortSignal) {
@@ -238,14 +238,14 @@ export class TaskProgress {
         signal,
         async (active) => {
           const text = this.#text(slot);
-          const count = slot.lines.length;
+          const lines = [...slot.lines];
           slot.tried = text;
           if (text === slot.shown) return;
           await this.#traced('outbound.progress_edit', target, () =>
             this.#deps.outbound.edit(this.#adapter, target, text, active),
           );
           active.throwIfAborted();
-          this.#shown(slot, text, count);
+          this.#shown(slot, text, lines);
         },
         { timeoutMs: 5_000 },
       );
@@ -278,19 +278,20 @@ export class TaskProgress {
    * Records what the chat now shows without the note; kept messages record
    * only their new lines.
    */
-  #shown(slot: Slot, text: string, count: number) {
+  #shown(slot: Slot, text: string, lines: readonly string[]) {
     slot.shown = text;
     this.#markEditTime();
     const messageId = slot.targets[0]!.messageId;
     if (!this.#keep) {
-      const lines = slot.lines.slice(0, count).join('\n');
-      if (!lines || lines === slot.recordedText) return;
-      slot.recordedText = lines;
-      this.#record(lines, messageId);
+      // The lines as sent: a newer line may have replaced them meanwhile.
+      const shown = lines.join('\n');
+      if (!shown || shown === slot.recordedText) return;
+      slot.recordedText = shown;
+      this.#record(shown, messageId);
       return;
     }
-    const added = slot.lines.slice(slot.recorded, count);
-    slot.recorded = Math.max(slot.recorded, count);
+    const added = lines.slice(slot.recorded);
+    slot.recorded = Math.max(slot.recorded, lines.length);
     if (added.length) this.#record(added.join('\n'), messageId);
   }
 
