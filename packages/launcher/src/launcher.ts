@@ -322,22 +322,25 @@ export class Launcher {
     let reason: UpdateHealthFailure = { kind: 'timed_out' };
     try {
       while (Date.now() < deadline) {
+        const remaining = deadline - Date.now();
+        const timeout = AbortSignal.timeout(
+          Math.max(1, Math.min(5_000, remaining)),
+        );
         try {
           const status = await this.#gateway.request(
             'status',
             undefined,
-            AbortSignal.any([
-              signal,
-              AbortSignal.timeout(
-                Math.max(1, Math.min(5_000, deadline - Date.now())),
-              ),
-            ]),
+            AbortSignal.any([signal, timeout]),
           );
           const failure = healthFailure(sha, status);
           if (!failure && Date.now() <= deadline && !signal.aborted) return;
           if (failure) reason = failure;
         } catch (error) {
-          reason = { kind: 'gateway_error', detail: errorMessage(error) };
+          // A request cut short by the end of the window says nothing new, so
+          // the gateway's last answer stays the reported failure.
+          const cutByWindow = timeout.aborted && remaining <= 5_000;
+          if (!cutByWindow || reason.kind === 'timed_out')
+            reason = { kind: 'gateway_error', detail: errorMessage(error) };
         }
         await delay(
           Math.min(this.#timing.healthPoll, Math.max(0, deadline - Date.now())),
