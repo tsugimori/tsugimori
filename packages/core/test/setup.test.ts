@@ -616,11 +616,17 @@ test('reloading a configured platform owner removes the pending pairing code', a
   const pending = db.prepare('SELECT adapter_id FROM pairing_codes');
   assert.equal(pending.get()?.adapter_id, 'trial-target');
 
+  const reloads = () =>
+    logs.filter(({ event }) => event === 'config.reloaded').length;
+  // The config watcher also reloads once at startup and logs `config.reloaded`,
+  // so count reloads only after that run and wait for the one this write causes.
+  await until(() => (reloads() > 0 ? true : undefined));
+  const loaded = reloads();
   await writeFile(
     join(workspace, 'tsugimori.json'),
     JSON.stringify({ owner: { [adapterId]: ownerId, trial: '43' }, platforms }),
   );
-  await until(() => logs.find(({ event }) => event === 'config.reloaded'));
+  await until(() => (reloads() > loaded ? true : undefined));
   assert.equal(pending.get(), undefined);
 });
 

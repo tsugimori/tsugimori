@@ -787,7 +787,7 @@ test(
         },
       },
     );
-    const { configure, gateway, logs, platform, store, trace } = f;
+    const { gateway, platform, store, trace } = f;
     t.after(() => finishTurn.resolve());
     await platform.emit(inbound('no-session', '/compact'));
     await gateway.idle();
@@ -845,16 +845,9 @@ test(
       12,
     );
 
-    const reloadCount = () =>
-      logs.filter(({ event }) => event === 'config.reloaded').length;
-    const previousReloads = reloadCount();
     const previousAgentStops = f.agentStops;
-    await configure(true, { compactAt: 150_000 });
-    await until(
-      t,
-      () =>
-        f.agentStops > previousAgentStops && reloadCount() > previousReloads,
-    );
+    await f.reconfigure(true, { compactAt: 150_000 });
+    await until(t, () => f.agentStops > previousAgentStops);
     await platform.emit(inbound('next-turn', 'continue'));
     await gateway.idle();
     assert.deepEqual(order, ['turn', 'compact', 'resume']);
@@ -4161,18 +4154,7 @@ test(
       { id: 'compatible', kind: 'fake', model: 'compatible-default' },
       { id: 'legacy', kind: 'fake' },
     ];
-    const configure = async () => {
-      const loaded = f.logs.filter(
-        ({ event }) => event === 'config.reloaded',
-      ).length;
-      await f.configure(true, { agents });
-      await until(
-        t,
-        () =>
-          f.logs.filter(({ event }) => event === 'config.reloaded').length >
-          loaded,
-      );
-    };
+    const configure = () => f.reconfigure(true, { agents });
     await configure();
 
     let id = 0;
@@ -4602,16 +4584,6 @@ async function sandboxFixture(
     packages: object,
     overrides?: Partial<InboundMessage>,
   ) => openCard(() => install(id, packages, overrides));
-  const reloads = () =>
-    f.logs.filter(({ event }) => event === 'config.reloaded').length;
-  // The config watcher also reloads once at startup and logs `config.reloaded`,
-  // so count reloads only after that run and wait for the one this write causes.
-  const reconfigure = async (exec: Config['exec']) => {
-    await until(t, () => reloads() > 0);
-    const loaded = reloads();
-    await f.configure(true, { exec });
-    await until(t, () => reloads() > loaded);
-  };
   const press = (
     card: Awaited<ReturnType<typeof open>>,
     userId: string,
@@ -4641,7 +4613,6 @@ async function sandboxFixture(
     replies,
     open,
     press,
-    reconfigure,
     request,
   };
 }
@@ -4992,9 +4963,8 @@ test('sandbox network overrides take precedence and owners or sandbox operators 
     await say('/sandbox network'),
     '網路模式：allowlist（內建預設）',
   );
-  await f.reconfigure({
-    kind: ['local-sandbox'],
-    network: { mode: 'open' },
+  await f.reconfigure(true, {
+    exec: { kind: ['local-sandbox'], network: { mode: 'open' } },
   });
   assert.equal(await say('/sandbox network'), '網路模式：open（工作區預設）');
   assert.equal(
@@ -5069,9 +5039,8 @@ for (const setting of ['chat', 'global'] as const) {
           inbound('change-mode', '/sandbox network strict'),
         );
       } else {
-        await f.reconfigure({
-          kind: ['local-sandbox'],
-          network: { mode: 'strict' },
+        await f.reconfigure(true, {
+          exec: { kind: ['local-sandbox'], network: { mode: 'strict' } },
         });
       }
       assert.equal(
@@ -6136,13 +6105,8 @@ test(
     await f.gateway.idle();
     assert.equal(f.platform.sent.at(-1)?.text, 'No agent is attached.');
 
-    await f.configure(true);
-    await until(
-      t,
-      () =>
-        f.agentStarts === 1 &&
-        f.logs.some((entry) => entry.event === 'config.reloaded'),
-    );
+    await f.reconfigure(true);
+    await until(t, () => f.agentStarts === 1);
     await f.platform.emit(inbound('first', 'first request'));
     await f.gateway.idle();
     assert.equal(f.platform.sent.at(-1)?.text, 'Reply');
@@ -8637,13 +8601,8 @@ for (const mode of ['reload', 'restart'] as const) {
       let gateway = f.gateway;
       try {
         if (mode === 'reload') {
-          await f.configure(false);
-          await until(
-            t,
-            () =>
-              f.agentStops === 1 &&
-              f.logs.some(({ event }) => event === 'config.reloaded'),
-          );
+          await f.reconfigure(false);
+          await until(t, () => f.agentStops === 1);
         } else {
           await f.gateway.stop();
           await f.configure(false);
@@ -9092,11 +9051,7 @@ test(
     const f = await fixture(t, async function* () {
       yield await Promise.resolve({ type: 'text.final', text: 'answer' });
     });
-    const reloads = () =>
-      f.logs.filter((entry) => entry.event === 'config.reloaded').length;
-    const initial = reloads();
-    await f.configure(true, { platform: false });
-    await until(t, () => reloads() > initial);
+    await f.reconfigure(true, { platform: false });
     await assert.rejects(
       f.platform.emit(inbound('detached', 'cannot arrive')),
       /adapter attached/,
@@ -9104,8 +9059,8 @@ test(
     assert.equal(f.agentStarts, 1);
     assert.equal(f.agentStops, 0);
 
-    await f.configure(true);
-    await until(t, () => f.platform.starts === 2 && reloads() > initial + 1);
+    await f.reconfigure(true);
+    await until(t, () => f.platform.starts === 2);
     await f.platform.emit(inbound('reattached', 'can arrive'));
     await f.gateway.idle();
     assert.equal(f.platform.sent.at(-1)?.text, 'answer');
@@ -9892,17 +9847,12 @@ test(
         context: { recentMessages: 2, summary: { minMessages: 2 } },
       },
     );
-    const reloads = () =>
-      f.logs.filter(({ event }) => event === 'config.reloaded').length;
-    await until(t, () => reloads() > 0);
-    const loaded = reloads();
-    await f.configure(true, {
+    await f.reconfigure(true, {
       context: {
         recentMessages: 2,
         summary: { minMessages: 2, maxMessageChars: 500, maxBatchChars: 1_000 },
       },
     });
-    await until(t, () => reloads() > loaded);
     const original = `HEAD${'a'.repeat(13_000)}TAIL`;
     const group = { chatKind: 'group' } as const;
     const short = 'short excerpt';
@@ -10088,11 +10038,7 @@ test(
     assert.equal(summaries[0]?.thinking, 'low');
     assert.ok(timeout.mock.calls.some(({ arguments: [ms] }) => ms === 120_000));
 
-    const reloads = () =>
-      f.logs.filter(({ event }) => event === 'config.reloaded').length;
-    await until(t, () => reloads() > 0);
-    const loaded = reloads();
-    await f.configure(true, {
+    await f.reconfigure(true, {
       context: {
         recentMessages: 2,
         summary: {
@@ -10104,7 +10050,6 @@ test(
         },
       },
     });
-    await until(t, () => reloads() > loaded);
     for (let i = 0; i < 39; i++)
       await f.platform.emit(inbound(`More ${i}`, `More ${i}`, group));
     await turn('Below new threshold');
