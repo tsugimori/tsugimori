@@ -454,6 +454,12 @@ export class Tickets {
   readonly workAdapter: WorkAdapter;
   /** Tickets opened or targeted by tool calls in a task, by task ID. */
   readonly #taskTickets = new Map<string, Set<number>>();
+  /**
+   * The latest requirements version of each ticket that a task's tool
+   * results gave it, by task ID and ticket ID: from `ticket.get`, its own
+   * write, or a write refused because it had not read the latest version.
+   */
+  readonly #seenRequirements = new Map<string, Map<number, number>>();
   /** Ticket turns started from platform messages, by task ID. */
   readonly #runningTurns = new Map<
     string,
@@ -1324,7 +1330,19 @@ export class Tickets {
 
   taskFinished(taskId: string) {
     this.#taskTickets.delete(taskId);
+    this.#seenRequirements.delete(taskId);
     this.#runningTurns.delete(taskId);
+  }
+
+  /** Records that a tool result gave the turn of `taskId` this requirements version. */
+  #sawRequirements(taskId: string, ticketId: number, version: number) {
+    const seen = this.#seenRequirements.get(taskId) ?? new Map();
+    seen.set(ticketId, version);
+    this.#seenRequirements.set(taskId, seen);
+    while (this.#seenRequirements.size > 200)
+      this.#seenRequirements.delete(
+        this.#seenRequirements.keys().next().value!,
+      );
   }
 
   /** Records a ticket turn that a platform message from `chat` started. */
@@ -2542,7 +2560,11 @@ export class Tickets {
 
   /**
    * Writes a new artifact version from the turn of `taskId`. A new
-   * requirements version voids running jobs.
+   * requirements version voids running jobs. A new version of existing
+   * requirements is refused, and the latest version returned as `stale`,
+   * when the turn's tool results have not given it that version: another
+   * turn wrote one since, or the turn never read the ticket's requirements.
+   * A refused write creates no version, voids nothing and is not reviewed.
    */
   async artifact(
     ticket: TicketRecord,
@@ -2576,6 +2598,17 @@ export class Tickets {
       .map((entry) => entry.trim())
       .filter(Boolean);
     const kept = this.#continuedJob(ticket, input.kind, input.continueJob);
+    // Nothing awaits between this check and the write, so no other turn's
+    // version comes in between.
+    const read = this.#seenRequirements.get(taskId)?.get(ticket.id);
+    if (
+      input.kind === 'requirements' &&
+      previous &&
+      read !== previous.version
+    ) {
+      this.#sawRequirements(taskId, ticket.id, previous.version);
+      return { stale: { latest: previous, read } };
+    }
     // The review reads the requirements as they were before this version.
     const review =
       input.kind === 'requirements'
@@ -2603,6 +2636,8 @@ export class Tickets {
       createdAt: at,
     });
     if (!artifact) throw new ToolFailure('The artifact could not be saved');
+    if (artifact.kind === 'requirements')
+      this.#sawRequirements(taskId, ticket.id, artifact.version);
     const reviewing =
       review &&
       this.#review(
@@ -3572,7 +3607,19 @@ export class Tickets {
           };
           const ids =
             tickets ?? (ticket === undefined ? [undefined] : [ticket]);
-          const found = ids.map((id) => this.#details(this.#ticket(ctx, id)));
+          const found = ids.map((id) => {
+            const details = this.#details(this.#ticket(ctx, id));
+            const requirements = details.artifacts.find(
+              ({ kind }) => kind === 'requirements',
+            );
+            if (requirements)
+              this.#sawRequirements(
+                ctx.taskId,
+                details.id,
+                requirements.version,
+              );
+            return details;
+          });
           return Promise.resolve(tickets ? { tickets: found } : found[0]);
         },
       },
@@ -3664,7 +3711,7 @@ export class Tickets {
       {
         name: 'ticket.artifact',
         description:
-          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered, and it cancels running jobs of the ticket that were started against the old version, so re-plan afterwards. Requirements need the opening section fields pain, outcome and adds (an empty list when nothing is added), whyNotExisting when adds lists something, and selfDecided (an empty list when none); the tool writes them as the opening lines of the body, in the format your guidance describes. Other artifacts take none of them. Every requirements version is reviewed; when selfDecided lists something, the call waits for the review and returns its findings, and change jobs of the ticket are refused until each finding is handled. Name the findings a version handles in handles. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
+          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered, and it cancels running jobs of the ticket that were started against the old version, so re-plan afterwards. Write a new requirements version from the latest one this turn has read, from ticket.get, its own last write or a refused write: when this turn has not read the ticket’s requirements or another turn wrote a newer version since, the item is refused with written: false and its result gives the latest version; merge your changes into it and write again. Requirements need the opening section fields pain, outcome and adds (an empty list when nothing is added), whyNotExisting when adds lists something, and selfDecided (an empty list when none); the tool writes them as the opening lines of the body, in the format your guidance describes. Other artifacts take none of them. Every requirements version is reviewed; when selfDecided lists something, the call waits for the review and returns its findings, and change jobs of the ticket are refused until each finding is handled. Name the findings a version handles in handles. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
@@ -3736,7 +3783,7 @@ export class Tickets {
         }>(async (item, ctx) => {
           this.#ownerOnly(ctx, 'ticket.artifact');
           const ticket = this.#ticket(ctx, item.ticket, true);
-          const { artifact, voided, reviewed } = await this.artifact(
+          const written = await this.artifact(
             ticket,
             {
               kind: item.kind,
@@ -3749,6 +3796,22 @@ export class Tickets {
             },
             ctx.taskId,
           );
+          if (written.stale) {
+            const { latest, read } = written.stale;
+            return () =>
+              Promise.resolve({
+                ticket: ticket.id,
+                kind: latest.kind,
+                written: false,
+                reason: `Not written: ${read === undefined ? 'this turn has not read the requirements of this ticket' : `this turn read v${read}, and v${latest.version} was written since`}. Nothing was voided or reviewed. Merge this turn’s changes into v${latest.version} below and write again.`,
+                latest: {
+                  version: latest.version,
+                  title: latest.title,
+                  body: latest.body,
+                },
+              });
+          }
+          const { artifact, voided, reviewed } = written;
           const result = {
             ticket: ticket.id,
             kind: artifact.kind,
