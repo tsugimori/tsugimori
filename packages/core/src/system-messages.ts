@@ -19,6 +19,15 @@ import type { PreviousStop } from './startup-state.ts';
 const messages = {
   en: {
     environment: 'Environment checks failed:',
+    chatPosts: {
+      ownerOnly:
+        'Only the owner can have the agent post in another chat. Tell the sender politely that posting in another chat needs a quick request from the owner.',
+      header: (fromChat: string | null, onBehalfOf: string) =>
+        fromChat === null
+          ? `On behalf of ${onBehalfOf}:`
+          : `From ${fromChat}, on behalf of ${onBehalfOf}:`,
+      owner: 'the owner',
+    },
     otherChatsOwnerOnly:
       'Only the owner can have the agent read other chats. Tell the sender politely that reading another chat needs a quick request from the owner. This chat’s own history stays available through history.search and history.read.',
     workspaceLayout: {
@@ -768,6 +777,15 @@ const messages = {
   },
   'zh-TW': {
     environment: '環境檢查有問題：',
+    chatPosts: {
+      ownerOnly:
+        '只有擁有者能讓代理程式到其他聊天室發訊息。請禮貌地告訴發送者，到其他聊天室發訊息需要擁有者提出。',
+      header: (fromChat: string | null, onBehalfOf: string) =>
+        fromChat === null
+          ? `代 ${onBehalfOf} 發：`
+          : `來自 ${fromChat}，代 ${onBehalfOf} 發：`,
+      owner: '擁有者',
+    },
     otherChatsOwnerOnly:
       '只有擁有者能讓代理程式讀取其他聊天室。請禮貌地告訴發送者，讀取其他聊天室需要擁有者提出。這個聊天室自己的紀錄仍可透過 history.search 和 history.read 查詢。',
     workspaceLayout: {

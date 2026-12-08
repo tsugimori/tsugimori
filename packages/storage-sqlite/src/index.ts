@@ -19,6 +19,8 @@ import type {
   ActiveTaskRefs,
   AgentSession,
   ApprovalRecord,
+  ChatPostRecord,
+  ChatPostStatus,
   ChatRecord,
   ChatRoute,
   ChatSummary,
@@ -118,6 +120,7 @@ import {
   adapterCursors,
   agentSessions,
   approvals,
+  chatPosts,
   chats,
   chatSummaries,
   chatSummaryVersions,
@@ -279,6 +282,7 @@ const platformTables = [
   tasks,
   schedules,
   jobs,
+  chatPosts,
   previews,
   workspaceSettings,
   setupSecrets,
@@ -4153,6 +4157,67 @@ export class SqliteStore implements Store {
 
   setDevMode(ref: ChatRef, devMode: boolean) {
     this.#db.update(chats).set({ devMode }).where(chatScope(chats, ref)).run();
+  }
+
+  createChatPost(post: Omit<ChatPostRecord, 'id'>) {
+    return this.#db.insert(chatPosts).values(post).returning().get();
+  }
+
+  getChatPost(id: number) {
+    return this.#db.select().from(chatPosts).where(eq(chatPosts.id, id)).get();
+  }
+
+  listChatPosts(status: ChatPostStatus, target?: ChatRef) {
+    return this.#db
+      .select()
+      .from(chatPosts)
+      .where(
+        and(
+          eq(chatPosts.status, status),
+          target &&
+            and(
+              eq(chatPosts.targetAdapterId, target.adapterId),
+              eq(chatPosts.targetChatId, target.chatId),
+            ),
+        ),
+      )
+      .orderBy(asc(chatPosts.id))
+      .all();
+  }
+
+  updateChatPost(id: number, patch: Partial<Omit<ChatPostRecord, 'id'>>) {
+    return this.#db
+      .update(chatPosts)
+      .set(patch)
+      .where(eq(chatPosts.id, id))
+      .returning()
+      .get();
+  }
+
+  setMessageChatPost(seq: number, postId: number) {
+    this.#db
+      .update(messages)
+      .set({ chatPostId: postId })
+      .where(eq(messages.seq, seq))
+      .run();
+  }
+
+  chatPostAnswers(postId: number, afterSeq: number) {
+    const fields = getColumns(messages);
+    return this.#db
+      .select({ ...fields, raw: sql<null>`null`, rawZ: sql<null>`null` })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.chatPostId, postId),
+          gt(messages.seq, afterSeq),
+          eq(messages.direction, 'inbound'),
+          eq(messages.deleted, false),
+        ),
+      )
+      .orderBy(asc(messages.seq))
+      .all()
+      .map(readMessage);
   }
 
   listProjects() {

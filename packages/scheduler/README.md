@@ -14,7 +14,7 @@ The scheduler stores reminders and agent tasks for later delivery and runs them 
 | `scheduleRef`                                                                    | Six-character reference for a schedule ID.                                                    |
 | `scheduleTime`, `scheduleRecordTime`, `recurringScheduleTime`, `scheduleCadence` | Localized timing and cadence text for lists, cards, and the admin UI.                         |
 | `scheduleChatName`, `scheduleMentionAudience`, `scheduleReplyStyle`              | Localized destination, audience, and reply guidance text.                                     |
-| `prepareReminder`, `reminderEntities`, `containsMention`                         | Reminder text with native mentions.                                                           |
+| `prepareReminder`, `reminderEntities`, `unlinkedText`, `containsMention`         | Reminder text with native mentions.                                                           |
 
 ## Manage schedules from chat
 

@@ -49,7 +49,11 @@ export {
   scheduleReplyStyle,
   scheduleTime,
 } from './messages.ts';
-export { prepareReminder, reminderEntities } from './reminders.ts';
+export {
+  prepareReminder,
+  reminderEntities,
+  unlinkedText,
+} from './reminders.ts';
 export { containsMention } from '@tsugimori/plugin-sdk';
 
 type Settings = {
