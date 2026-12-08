@@ -1125,6 +1125,9 @@ test('a failed update report is sent once, fails at once, and logs and traces th
   const secret = '123456:failed-report-secret';
   process.env.TEST_STARTUP_NOTICE_TOKEN = secret;
   t.after(() => delete process.env.TEST_STARTUP_NOTICE_TOKEN);
+  // The secret is in the cause's message and in a stack frame, so both need redaction.
+  const cause = new Error(`Request with ${secret} failed`);
+  cause.stack = `Error: Request with ${secret} failed\n    at send (/srv/${secret}/client.js:1:1)`;
   let attempts = 0;
   const f = await fixture(t, running, false, [], (message) => {
     if (message.chatId !== group) return;
@@ -1132,9 +1135,7 @@ test('a failed update report is sent once, fails at once, and logs and traces th
     // A platform reports a rejected send as a SendFailure carrying its error.
     throw new SendFailure(
       { deliveryUnknown: false, parts: [] },
-      new Error('Bad Request: chat not found', {
-        cause: new Error(`Request with ${secret} failed`),
-      }),
+      new Error('Bad Request: chat not found', { cause }),
     );
   });
   f.record(telegram, owner);
@@ -1160,6 +1161,7 @@ test('a failed update report is sent once, fails at once, and logs and traces th
     error,
     /^Error: Platform send failed\n {4}at [^]*\nCaused by: Error: Bad Request: chat not found\n {4}at [^]*\nCaused by: Error: Request with \[redacted\] failed\n {4}at /u,
   );
+  assert.ok(error.includes('at send (/srv/[redacted]/client.js:1:1)'), error);
   assert.ok(!error.includes(secret));
   const span = f.trace.recent.find(
     ({ name }) => name === 'update.report_failed',
