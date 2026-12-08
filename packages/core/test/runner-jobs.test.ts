@@ -94,7 +94,7 @@ test('a runner job wakes once per question and once at the end, each with its ow
   assert.equal(question.messageId, `job:${job.id}:3`);
   assert.match(
     question.text,
-    /^\[Runner job question\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=waiting_input question=1\nPlanned next step: Review, then merge\.\nAnswer with job\.reply when the ticket’s decision log or earlier owner decisions settle it; otherwise forward it to the owner with job\.escalate\.\n.*\nJOB_QUESTION_([0-9a-f]+)\nWhich \[REDACTED\] API\?\nOptions:\n- v1\n- v2\nJOB_QUESTION_\1$/su,
+    /^\[Runner job question\] fix #7 \(job [0-9a-f]{8}, runner box, ticket #7\) status=waiting_input question=1\nPlanned next step: Review, then merge\.\nDecide it as the owner’s decider and answer with job\.reply\. Forward it with job\.escalate only in a category for the owner that holds up the work, or for missing_info; for no_direction answer with your proposal and ask the owner with ticket\.ask\.\n.*\nJOB_QUESTION_([0-9a-f]+)\nWhich \[REDACTED\] API\?\nOptions:\n- v1\n- v2\nJOB_QUESTION_\1$/su,
   );
   // Delivered: it is not woken again.
   await f.jobs.deliverPending();
@@ -141,7 +141,7 @@ test('a runner job wakes once per question and once at the end, each with its ow
   // The agent is told to keep the report short and where the detail stays.
   assert.match(
     end.text,
-    /Report it briefly: lead with the outcome and what the owner has to do or decide, if anything, then give the delivery facts in a few lines: mode, pushed branch, commit and the pull\/merge request link/u,
+    /Decide yourself, as the owner’s decider, the points the report leaves for someone to decide, and log them with ticket\.decide; the owner decides only what falls in a category for the owner\. Report it briefly: lead with the outcome and what the owner has to do or decide, if anything, then give the delivery facts in a few lines: mode, pushed branch, commit and the pull\/merge request link/u,
   );
   assert.match(
     end.text,
@@ -294,7 +294,7 @@ test('a query wake asks for a short answer without a diff', async (t) => {
   const text = f.woken.at(-1)!.text;
   assert.match(
     text,
-    /\nThe lead on the runner answered this query\. Report the answer briefly: lead with the answer and what the owner has to do or decide, if anything\. Leave out file-by-file detail, restated requirements and plans unless the owner asks; the full report stays in the job \(job\.get\)\.\n/u,
+    /\nThe lead on the runner answered this query\. Decide yourself, as the owner’s decider, the points the report leaves for someone to decide, and log them with ticket\.decide; the owner decides only what falls in a category for the owner\. Report the answer briefly: lead with the answer and what the owner has to do or decide, if anything\. Leave out file-by-file detail, restated requirements and plans unless the owner asks; the full report stays in the job \(job\.get\)\.\n/u,
   );
   assert.doesNotMatch(text, /job\.diff/u);
 });

@@ -6,7 +6,11 @@ import type {
   OutboundMessage,
   PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
-import type { RunnerRecord, Store } from '@tsugimori/storage';
+import type {
+  RunnerRecord,
+  Store,
+  TicketQuestionCategory,
+} from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import { isFinalJobStatus } from '@tsugimori/plugin-sdk';
@@ -123,7 +127,10 @@ export class RunnerRelay {
     job: JobRecord,
     proposal: string,
     target: Target,
-    ticketQuestion?: number,
+    {
+      category,
+      ticketQuestion,
+    }: { category: TicketQuestionCategory; ticketQuestion?: number },
   ) {
     const m = systemMessages(this.#deps.locale()).jobs;
     const question = jobQuestion(this.#deps.store, job.id);
@@ -169,6 +176,7 @@ export class RunnerRelay {
       chatId: address.chatId,
       ...(address.threadId !== undefined && { threadId: address.threadId }),
       messageIds: ids,
+      category,
       ...(ticketQuestion !== undefined && { ticketQuestion }),
     });
     this.#deps.trace.record('job.escalate', {

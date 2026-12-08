@@ -5,6 +5,7 @@ import type {
   TicketEvent,
   TicketKind,
   TicketQuestion,
+  TicketQuestionCategory,
   TicketQuestionStatus,
   TicketRelationKind,
   TicketStatus,
@@ -31,7 +32,7 @@ interface EventTemplates {
   moved(from: number | null, to: number | null): string;
   opened(title: string, kind: string): string;
   plan(done: number, items: number): string;
-  question(id: string, text: string): string;
+  question(id: string, text: string, category?: string): string;
   relation(kind: string, id: number): string;
   review(action: string, count: number): string;
   reviewFailed(action: string): string;
@@ -51,6 +52,14 @@ const messages = {
       dropped: 'dropped',
     } satisfies Record<TicketStatus, string>,
     kind: { dev: 'dev', ops: 'ops' } satisfies Record<TicketKind, string>,
+    questionCategory: {
+      irreversible: 'irreversible',
+      cost: 'costs money',
+      security: 'permissions and security',
+      deviation: 'deviates from a decision',
+      no_direction: 'no direction from the goal',
+      missing_info: 'missing information or needs the owner',
+    } satisfies Record<TicketQuestionCategory, string>,
     questionStatus: {
       open: 'open',
       answered: 'answered',
@@ -91,7 +100,7 @@ const messages = {
       attached: (count) =>
         `${count} ${count === 1 ? 'message' : 'messages'} attached`,
       decision: (text, autonomous) =>
-        `${autonomous ? 'Decided while you were away' : 'Decision'}: ${text}`,
+        `${autonomous ? 'Decided by the agent' : 'Decision'}: ${text}`,
       delivery: (stage, sha) =>
         `${stage === 'merged' ? 'Merged' : 'Deployed'} ${sha}`,
       home: (chat) => `Now discussed in ${chat}`,
@@ -105,7 +114,8 @@ const messages = {
         `Message moved ${from === null ? 'in' : `from #${from}`} ${to === null ? 'out of tickets' : `to #${to}`}`,
       opened: (title, kind) => `Opened (${kind}): ${title}`,
       plan: (done, items) => `Plan updated: ${done}/${items} done`,
-      question: (id, text) => `Asked ${id}: ${text}`,
+      question: (id, text, category) =>
+        `Asked ${id}${category ? ` (${category})` : ''}: ${text}`,
       relation: (kind, id) => `${kind} #${id}`,
       review: (action, count) =>
         `Review of ${action}: ${count} ${count === 1 ? 'finding' : 'findings'}`,
@@ -158,8 +168,6 @@ const messages = {
       `${id} ${text} · answered, waiting for your decision`,
     pendingApproval: (id: number, count: number) =>
       `#${id}: ${count} pending ${count === 1 ? 'approval' : 'approvals'}`,
-    decisionToReview: (id: number, text: string) =>
-      `#${id}: decision made while you were away · ${text}`,
     eventLine: (time: string, id: number, text: string) =>
       `${time} #${id} ${text}`,
     usage: `Usage: ${c('/tickets')} [remaining|waiting|today|stale] or ${c('/tickets home')} <number>`,
@@ -215,6 +223,14 @@ const messages = {
       dropped: '不做',
     } satisfies Record<TicketStatus, string>,
     kind: { dev: '開發', ops: '維運' } satisfies Record<TicketKind, string>,
+    questionCategory: {
+      irreversible: '不可逆',
+      cost: '花錢',
+      security: '權限和安全',
+      deviation: '偏離決定',
+      no_direction: '推不出方向',
+      missing_info: '缺資訊或要本人動手',
+    } satisfies Record<TicketQuestionCategory, string>,
     questionStatus: {
       open: '待回答',
       answered: '已回覆，待確認',
@@ -254,7 +270,7 @@ const messages = {
       artifact: (kind, version, title) => `${kind} v${version}：${title}`,
       attached: (count) => `加入 ${count} 則訊息`,
       decision: (text, autonomous) =>
-        `${autonomous ? '你不在時做的決定' : '決定'}：${text}`,
+        `${autonomous ? 'agent 自己定的' : '決定'}：${text}`,
       delivery: (stage, sha) =>
         `${stage === 'merged' ? '已合併' : '已部署'} ${sha}`,
       home: (chat) => `改在 ${chat} 討論`,
@@ -268,7 +284,8 @@ const messages = {
         `訊息${from === null ? '移入' : `從 #${from} 移出`}${to === null ? '，不屬於任何工單' : `，移到 #${to}`}`,
       opened: (title, kind) => `開單（${kind}）：${title}`,
       plan: (done, items) => `更新計畫：完成 ${done}/${items}`,
-      question: (id, text) => `提問 ${id}：${text}`,
+      question: (id, text, category) =>
+        `提問 ${id}${category ? `（${category}）` : ''}：${text}`,
       relation: (kind, id) => `${kind} #${id}`,
       review: (action, count) => `審查${action}：${count} 個問題`,
       reviewFailed: (action) => `審查${action}失敗`,
@@ -315,8 +332,6 @@ const messages = {
       `${id} ${text} · 已回覆，等你決定`,
     pendingApproval: (id: number, count: number) =>
       `#${id}：${count} 個待核准項目`,
-    decisionToReview: (id: number, text: string) =>
-      `#${id}：你不在時做的決定 · ${text}`,
     eventLine: (time: string, id: number, text: string) =>
       `${time} #${id} ${text}`,
     usage: `用法：${c('/tickets')} [remaining|waiting|today|stale] 或 ${c('/tickets home')} <編號>`,
@@ -398,11 +413,14 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
         string(data.title),
       );
     }
-    case 'question':
+    case 'question': {
+      const category = string(data.category) as TicketQuestionCategory;
       return e.question(
         `#${ticketId}-Q${number(data.n)}`,
         string(data.text) || event.text,
+        m.questionCategory[category],
       );
+    }
     case 'answer': {
       const questions = Array.isArray(data.questions)
         ? data.questions.map((n) => `#${ticketId}-Q${number(n)}`).join(', ')

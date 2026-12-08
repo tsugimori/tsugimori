@@ -246,8 +246,6 @@ test('a review event is one line, also for a failed review', () => {
     data,
     deliveredTo: null,
     kind: 'review' as const,
-    needsReview: false,
-    reviewedAt: null,
     seq: 1,
     text: '',
     ticketId: 3,
@@ -604,6 +602,8 @@ test('the questions message is worded in the workspace locale', () => {
     n: 1,
     proposal: 'CSV',
     status: 'open' as const,
+    category: 'no_direction' as const,
+    checked: null,
     text: 'CSV 還是 JSON？',
     ticketId: 14,
   };
@@ -647,9 +647,13 @@ test('questions are listed in one message that is edited as answers are recorded
   const asked = await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'CSV or JSON?', proposal: 'CSV' },
-      { text: 'Include archived rows?', proposal: 'No' },
-      { text: 'Run nightly?', proposal: 'Yes' },
+      { text: 'CSV or JSON?', proposal: 'CSV', category: 'no_direction' },
+      {
+        text: 'Include archived rows?',
+        proposal: 'No',
+        category: 'no_direction',
+      },
+      { text: 'Run nightly?', proposal: 'Yes', category: 'no_direction' },
     ],
   });
   await f.settled();
@@ -782,8 +786,8 @@ test('a later ask replaces the questions message with one that lists every open 
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'CSV or JSON?', proposal: 'CSV' },
-      { text: 'Run nightly?', proposal: 'Yes' },
+      { text: 'CSV or JSON?', proposal: 'CSV', category: 'no_direction' },
+      { text: 'Run nightly?', proposal: 'Yes', category: 'no_direction' },
     ],
   });
   await f.settled();
@@ -801,7 +805,9 @@ test('a later ask replaces the questions message with one that lists every open 
   const before = f.platform.sent.length;
   await f.call('m4', 'ticket.ask', {
     ticket: 1,
-    questions: [{ text: 'Which time zone?', proposal: 'UTC' }],
+    questions: [
+      { text: 'Which time zone?', proposal: 'UTC', category: 'no_direction' },
+    ],
   });
   await f.settled();
   const second = f.platform.sent.slice(before)[0]!;
@@ -829,7 +835,9 @@ test('a later ask replaces the questions message with one that lists every open 
   const edited = edits.length;
   await f.call('m5', 'ticket.ask', {
     ticket: 1,
-    questions: [{ text: 'Keep a log?', proposal: 'Yes' }],
+    questions: [
+      { text: 'Keep a log?', proposal: 'Yes', category: 'no_direction' },
+    ],
   });
   await f.settled();
   assert.deepEqual(edits.slice(edited), [
@@ -869,7 +877,9 @@ test('a platform that cannot edit keeps the questions message, and the agent is 
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
-    questions: [{ text: 'CSV or JSON?', proposal: 'CSV' }],
+    questions: [
+      { text: 'CSV or JSON?', proposal: 'CSV', category: 'no_direction' },
+    ],
   });
   await f.settled();
   const decided = await f.call('m3', 'ticket.decide', {
@@ -898,8 +908,8 @@ test('a member’s reply to several open questions is recorded for the owner; in
     {
       ticket: 2,
       questions: [
-        { text: 'Which day?', proposal: 'Friday' },
-        { text: 'Which room?', proposal: 'A' },
+        { text: 'Which day?', proposal: 'Friday', category: 'no_direction' },
+        { text: 'Which room?', proposal: 'A', category: 'no_direction' },
       ],
     },
     group({ userId: 'owner' }),
@@ -948,7 +958,13 @@ test('a follow-up question to a question waits for the agent and can be reopened
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Storage' });
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
-    questions: [{ text: 'SQLite or Postgres?', proposal: 'SQLite' }],
+    questions: [
+      {
+        text: 'SQLite or Postgres?',
+        proposal: 'SQLite',
+        category: 'no_direction',
+      },
+    ],
   });
   await f.settled();
   const q1 = f.platform.sent.find(({ text }) => text.includes('#1-Q1'))!;
@@ -1002,8 +1018,8 @@ test('a short ack without a reply target leaves questions open', async (t) => {
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'A?', proposal: 'a' },
-      { text: 'B?', proposal: 'b' },
+      { text: 'A?', proposal: 'a', category: 'no_direction' },
+      { text: 'B?', proposal: 'b', category: 'no_direction' },
     ],
   });
   await f.send('m3', '好');
@@ -1107,16 +1123,29 @@ test('the duplicate-ticket refusal follows the workspace locale', async (t) => {
   await f.settled();
 });
 
-test('the agent is told to use what exists first, ask only product decisions with its proposal as (a), and send one reply', async (t) => {
+test('the agent decides for the owner, asks only in six categories with its proposal as (a), and sends one reply', async (t) => {
   const f = await ticketsFixture(t);
-  const rule =
-    /Before you ask the owner anything, check whether what already exists, used within your own role, meets the need, for example writing a convention into the requirements of the work you hand out\. If it does, do it that way: do not ask where a new rule, mechanism, setting or file should live, and do not add one\. Engineering defaults are yours to decide and to list in the requirements under a “decided by me” heading: tests, docs, error handling, consistency with existing flows, naming\. Ask the owner only when the answer changes what the owner or users will see, or touches data, permissions or cost, or when the owner’s words allow materially different results\. In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable\. Label the options \(a\), \(b\) and so on; when you recommend one, it is \(a\) and your proposal, so “a” or “ok” in reply to that question means your proposal\. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point\./u;
+  const rules = [
+    'You are the owner’s decider for this work. Decide the questions of lead agents, the points a lead’s report leaves for someone to decide, and your own doubts yourself, from the owner’s goal (the opening section of the ticket’s requirements), earlier decisions and the project’s principles.',
+    'Log each such decision with ticket.decide with autonomous: true; it counts without the owner confirming it and does not hold up work.',
+    'check whether what already exists, used within your own role, meets the need',
+    'Ask the owner only in these categories, and give the category with each question: irreversible',
+    'cost (it costs money), security (permissions and security, including privacy boundaries and new external dependencies) and deviation (going on needs deviating from a decision the owner made): for these the work waits for the answer.',
+    'no_direction (a user-visible choice that the owner’s goal and earlier decisions do not settle): the work goes on with your proposal',
+    'missing_info (information only the owner has, or an action only the owner can take; say in checked what you already looked at): the work that does not depend on it goes on.',
+    'In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable.',
+    'when you recommend one, it is (a) and your proposal, so “a” or “ok” in reply to that question means your proposal.',
+    'list as decided by you only the decisions that change what users see or that you hesitated over; the full list stays in the ticket.',
+    'Send one reply per turn, or one per ticket when the turn covers several',
+  ];
   const guided = (request: AgentRequest) =>
-    request.context.some(
-      ({ source, trust, content }) =>
-        source === 'system' && trust === 'trusted' && rule.test(content),
+    rules.every((rule) =>
+      request.context.some(
+        ({ source, trust, content }) =>
+          source === 'system' && trust === 'trusted' && content.includes(rule),
+      ),
     );
-  // Chat mode, the ticket's work chat, and dev mode carry the same rule.
+  // Chat mode, the ticket's work chat, and dev mode carry the same rules.
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
   await f.settled();
   assert.ok(guided(f.turns.at(-1)!));
@@ -1127,6 +1156,15 @@ test('the agent is told to use what exists first, ask only product decisions wit
   await f.settled();
   assert.equal(header(f.turns.at(-1)!)?.id, 1);
   assert.ok(guided(f.turns.at(-1)!));
+  // The rule of #20 that what exists comes first is part of the decider
+  // rule now, not a second sentence.
+  assert.ok(
+    !f.turns
+      .at(-1)!
+      .context.some(({ content }) =>
+        content.includes('Before you ask the owner anything'),
+      ),
+  );
   await f.dev();
   await f.send('m3', 'hello');
   await f.settled();
@@ -1135,11 +1173,95 @@ test('the agent is told to use what exists first, ask only product decisions wit
     f.turns.at(-1)!.tools.find((tool) => tool.name === name)!.description;
   assert.match(
     description('ticket.ask'),
-    /Ask only product decisions: what the owner or users will see, data, permissions or cost, or the owner’s words allowing materially different results\. Engineering defaults are yours to decide\./u,
+    /each with your proposal and its category; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide/u,
   );
   assert.match(
     description('ticket.artifact'),
     /list the engineering defaults you decided yourself under a “decided by me” heading/u,
+  );
+  assert.match(
+    description('ticket.decide'),
+    /Set autonomous for a decision you made yourself as the owner’s decider/u,
+  );
+  assert.match(
+    description('job.reply'),
+    /You decide a lead’s questions as the owner’s decider, so this is the usual answer/u,
+  );
+  assert.doesNotMatch(description('job.reply'), /settle it/u);
+  assert.match(
+    description('job.escalate'),
+    /only in a category that holds up the work \(irreversible, cost, security, deviation\) or for missing_info[\s\S]*no_direction is refused/u,
+  );
+});
+
+test('ticket.ask needs one of the six categories, and missing_info what was checked', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  let n = 0;
+  for (const [question, pattern] of [
+    [
+      {},
+      /Question 1 needs category[\s\S]*It has none[\s\S]*decide it yourself, without asking the owner, and log it with ticket\.decide/u,
+    ],
+    [
+      { category: 'taste' },
+      /"taste" is not one of them[\s\S]*decide it yourself/u,
+    ],
+    [{ category: 'missing_info' }, /needs checked[\s\S]*decide it yourself/u],
+    [{ category: 'missing_info', checked: '  ' }, /needs checked/u],
+  ] as const) {
+    const refused = await f.call(`r${++n}`, 'ticket.ask', {
+      ticket: 1,
+      questions: [{ text: 'Which?', proposal: 'A', ...question }],
+    });
+    assert.match(String(refused.error), pattern);
+  }
+  // A refused question in a batch asks none of them.
+  await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      { text: 'Fine?', proposal: 'A', category: 'cost' },
+      { text: 'Which?', proposal: 'A' },
+    ],
+  });
+  assert.deepEqual(f.store.ticketQuestions({ ticketId: 1 }), []);
+  const categories = [
+    'irreversible',
+    'cost',
+    'security',
+    'deviation',
+    'no_direction',
+    'missing_info',
+  ];
+  await f.call('m3', 'ticket.ask', {
+    ticket: 1,
+    questions: categories.map((category) => ({
+      text: `${category}?`,
+      proposal: 'A',
+      category,
+      checked: 'The config and the logs',
+    })),
+  });
+  const got = await f.call('m4', 'ticket.get', { ticket: 1 });
+  assert.deepEqual(
+    (got.questions as { category: string; checked?: string; id: string }[]).map(
+      ({ category, checked, id }) => [id, category, checked],
+    ),
+    categories.map((category, index) => [
+      `#1-Q${index + 1}`,
+      category,
+      // Only missing_info keeps what was checked.
+      category === 'missing_info' ? 'The config and the logs' : undefined,
+    ]),
+  );
+  // The owner reads the category in the workspace language.
+  const m = ticketMessages('zh-TW');
+  const event = f.store
+    .ticketEvents({ ticketId: 1, kind: 'question' })
+    .find(({ data }) => data?.category === 'missing_info')!;
+  assert.equal(
+    m.event(event),
+    '提問 #1-Q6（缺資訊或要本人動手）：missing_info?',
   );
 });
 
@@ -1205,8 +1327,9 @@ test('ticket tools accept batch forms', async (t) => {
   });
   assert.equal((decided.results as unknown[]).length, 2);
   assert.equal(
-    f.store.ticketEvents({ ticketId: 1, needsReview: true, limit: 10 }).length,
-    1,
+    f.store.ticketEvents({ ticketId: 1, kind: 'decision' })[0]?.data
+      ?.autonomous,
+    true,
   );
 
   const got = await f.call('m5', 'ticket.get', { tickets: [1, '#2'] });
@@ -1247,7 +1370,9 @@ test('ticket tools accept batch forms', async (t) => {
 
   const text = await viewTickets(f);
   assert.match(text, /#2 Beta \(ops, openclaw\)/u);
-  assert.match(text, /decision made while you were away · Use CSV/u);
+  // The agent's own decision is in the record, not waiting on the owner.
+  assert.match(text, /Nothing is waiting on you\./u);
+  assert.match(text, /#1 Decided by the agent: Use CSV/u);
 });
 
 async function viewTickets(f: Awaited<ReturnType<typeof ticketsFixture>>) {
@@ -1355,7 +1480,13 @@ test('members are refused every ticket tool except reports, with the same tool l
     ['ticket.split', { parent: 2, title: 'Part', summary: 'part' }],
     ['ticket.merge', { from: 1, into: 2 }],
     ['ticket.move', { messageIds: ['g0'], to: 'none' }],
-    ['ticket.ask', { ticket: 2, questions: [{ text: 'Q?', proposal: 'A' }] }],
+    [
+      'ticket.ask',
+      {
+        ticket: 2,
+        questions: [{ text: 'Q?', proposal: 'A', category: 'no_direction' }],
+      },
+    ],
     ['ticket.artifact', { ticket: 2, kind: 'note', title: 'N', body: 'B' }],
     ['ticket.plan', { ticket: 2, items: [{ text: 'step' }] }],
     ['ticket.decide', { ticket: 2, text: 'Decided' }],
@@ -1513,7 +1644,9 @@ test('a ticket opened from a work chat keeps its origin chat and owner-less tick
   });
   const asked = await f.call('m3', 'ticket.ask', {
     ticket: bare.id,
-    questions: [{ text: 'Which colour?', proposal: 'Blue' }],
+    questions: [
+      { text: 'Which colour?', proposal: 'Blue', category: 'no_direction' },
+    ],
   });
   await f.settled();
   assert.ok(asked.messageId);
@@ -1553,7 +1686,9 @@ test('a ticket message is not delivered when no chat can receive it', async (t) 
     'ticket.ask',
     {
       ticket: bare.id,
-      questions: [{ text: 'Which colour?', proposal: 'Blue' }],
+      questions: [
+        { text: 'Which colour?', proposal: 'Blue', category: 'no_direction' },
+      ],
     },
     group({ userId: 'owner' }),
   );
@@ -1811,14 +1946,18 @@ test('a ticket opened in a member’s DM belongs to that DM', async (t) => {
     'ticket.ask',
     {
       ticket: ticket.id,
-      questions: [{ text: 'Never sent', proposal: 'No' }],
+      questions: [
+        { text: 'Never sent', proposal: 'No', category: 'no_direction' },
+      ],
     },
     dm(),
   );
   assert.match(String(asked.error), /Only the owner can use ticket\.ask/u);
   await f.call('m2', 'ticket.ask', {
     ticket: ticket.id,
-    questions: [{ text: 'Which day?', proposal: 'Monday' }],
+    questions: [
+      { text: 'Which day?', proposal: 'Monday', category: 'no_direction' },
+    ],
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
@@ -1868,7 +2007,9 @@ test('a member’s scoped turn hides answers and sessions from other chats; sing
   // The owner records an answer from their DM and adds a DM message: now mixed.
   await f.call('m2', 'ticket.ask', {
     ticket: 2,
-    questions: [{ text: 'Budget?', proposal: 'Small' }],
+    questions: [
+      { text: 'Budget?', proposal: 'Small', category: 'no_direction' },
+    ],
   });
   await f.call('m3', 'ticket.decide', {
     ticket: 2,
@@ -2026,7 +2167,9 @@ test('deleting the message that started a running ticket turn stops it', async (
 async function mixSecrets(f: Awaited<ReturnType<typeof groupFixture>>) {
   await f.call('m2', 'ticket.ask', {
     ticket: 2,
-    questions: [{ text: 'Budget?', proposal: 'Small' }],
+    questions: [
+      { text: 'Budget?', proposal: 'Small', category: 'no_direction' },
+    ],
   });
   await f.call('m3', 'ticket.decide', {
     ticket: 2,
@@ -2056,7 +2199,12 @@ test('review2 #1: a child split from a group ticket belongs to the group', async
   await f.call(
     'g3',
     'ticket.ask',
-    { ticket: child.id, questions: [{ text: 'Ship it?', proposal: 'Yes' }] },
+    {
+      ticket: child.id,
+      questions: [
+        { text: 'Ship it?', proposal: 'Yes', category: 'no_direction' },
+      ],
+    },
     f.inThread({ userId: 'owner' }),
   );
   await f.settled();
@@ -2086,7 +2234,12 @@ test('review2 #2: member text never reaches trusted ticket blocks', async (t) =>
   await f.call(
     'g2',
     'ticket.ask',
-    { ticket: 2, questions: [{ text: 'Colour?', proposal: 'Blue' }] },
+    {
+      ticket: 2,
+      questions: [
+        { text: 'Colour?', proposal: 'Blue', category: 'no_direction' },
+      ],
+    },
     f.inThread({ userId: 'owner' }),
   );
   await f.settled();
@@ -2337,7 +2490,9 @@ test('review2 #7: answered questions in member turns wait for the owner', async 
   const id = Number(opened.id);
   await f.call('m1', 'ticket.ask', {
     ticket: id,
-    questions: [{ text: 'Which day?', proposal: 'Monday' }],
+    questions: [
+      { text: 'Which day?', proposal: 'Monday', category: 'no_direction' },
+    ],
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
@@ -2406,8 +2561,6 @@ test('review2 #9: the zh-TW merge event names the merged ticket correctly', () =
     data: { from: 5 },
     deliveredTo: null,
     kind: 'merged' as const,
-    needsReview: false,
-    reviewedAt: null,
     seq: 1,
     text: '',
     ticketId: 6,
@@ -2636,8 +2789,8 @@ test('review4 #2: a blanket answer after a forward still names the closed questi
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'Restart?', proposal: 'Yes' },
-      { text: 'Notify?', proposal: 'No' },
+      { text: 'Restart?', proposal: 'Yes', category: 'no_direction' },
+      { text: 'Notify?', proposal: 'No', category: 'no_direction' },
     ],
   });
   await f.settled();
@@ -2702,7 +2855,12 @@ test('a member’s ticket thread turn gets only the ticket number, title, status
   await f.call(
     'g1c',
     'ticket.ask',
-    { ticket: 2, questions: [{ text: 'Colour?', proposal: 'Blue' }] },
+    {
+      ticket: 2,
+      questions: [
+        { text: 'Colour?', proposal: 'Blue', category: 'no_direction' },
+      ],
+    },
     f.inThread({ userId: 'owner' }),
   );
   await f.settled();
@@ -2727,9 +2885,6 @@ test('a member’s ticket thread turn gets only the ticket number, title, status
   await f.send('g3', 'go on', f.inThread({ userId: 'owner' }));
   await f.settled();
   const own = header(f.turns.at(-1)!)!;
-  assert.deepEqual(own.autonomousDecisionsAwaitingOwner, [
-    'Rotated the key of customer X',
-  ]);
   assert.match(JSON.stringify(own.artifacts), /leaked key of customer X/u);
 });
 
@@ -2738,7 +2893,9 @@ test('review3 #7: split refuses to promote a decided question', async (t) => {
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Parent' });
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
-    questions: [{ text: 'Delivery?', proposal: 'Polling' }],
+    questions: [
+      { text: 'Delivery?', proposal: 'Polling', category: 'no_direction' },
+    ],
   });
   await f.call('m3', 'ticket.decide', {
     ticket: 1,
@@ -2837,7 +2994,12 @@ test('members never see answers and decisions, even from their own chat', async 
   await f.call(
     'g2',
     'ticket.ask',
-    { ticket: 2, questions: [{ text: 'Endpoint?', proposal: 'Public' }] },
+    {
+      ticket: 2,
+      questions: [
+        { text: 'Endpoint?', proposal: 'Public', category: 'no_direction' },
+      ],
+    },
     f.inThread({ userId: 'owner' }),
   );
   await f.settled();
@@ -2892,7 +3054,9 @@ test('review4 #3: merging carries answered questions to the target', async (t) =
   });
   await f.call('m3', 'ticket.ask', {
     ticket: 2,
-    questions: [{ text: 'Delivery?', proposal: 'Polling' }],
+    questions: [
+      { text: 'Delivery?', proposal: 'Polling', category: 'no_direction' },
+    ],
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) => text.includes('#2-Q1'))!;
@@ -3157,7 +3321,9 @@ test('review5 #5: a ticket turn gets the guidance of the platform it replies on'
   const ticket = bareTicket(f, 'From the web');
   await f.call('m1', 'ticket.ask', {
     ticket: ticket.id,
-    questions: [{ text: 'Which colour?', proposal: 'Blue' }],
+    questions: [
+      { text: 'Which colour?', proposal: 'Blue', category: 'no_direction' },
+    ],
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
@@ -3324,7 +3490,12 @@ test('the ticket state lists waiting questions, and members never get it', async
   await f.call(
     'g2',
     'ticket.ask',
-    { ticket: 2, questions: [{ text: 'Which DB?', proposal: 'SQLite' }] },
+    {
+      ticket: 2,
+      questions: [
+        { text: 'Which DB?', proposal: 'SQLite', category: 'no_direction' },
+      ],
+    },
     group({ userId: 'owner' }),
   );
   await f.settled();
@@ -3450,7 +3621,9 @@ test('dev mode: a reply is a hint, but a reply to a question still answers it', 
   await f.settled();
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
-    questions: [{ text: 'Keep the old page?', proposal: 'No' }],
+    questions: [
+      { text: 'Keep the old page?', proposal: 'No', category: 'no_direction' },
+    ],
   });
   await f.settled();
   await f.dev();
@@ -3933,7 +4106,9 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   await f.settled();
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
-    questions: [{ text: 'Which provider?', proposal: 'GitHub' }],
+    questions: [
+      { text: 'Which provider?', proposal: 'GitHub', category: 'no_direction' },
+    ],
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
@@ -4892,7 +5067,9 @@ test('/tickets home moves a ticket’s discussion to the chat where the owner ru
   // Questions go to the home chat.
   await f.call('m5', 'ticket.ask', {
     ticket: 2,
-    questions: [{ text: 'Which day?', proposal: 'Friday' }],
+    questions: [
+      { text: 'Which day?', proposal: 'Friday', category: 'no_direction' },
+    ],
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
@@ -4970,10 +5147,14 @@ test('a runner job’s escalated question goes to the ticket’s home chat', asy
   const result = await f.call(
     'g5',
     'job.escalate',
-    { jobId: job.id, proposal: 'Blue' },
+    { jobId: job.id, proposal: 'Blue', category: 'security' },
     f.inThread({ userId: 'owner' }),
   );
   assert.equal(result.escalated, true);
+  assert.equal(
+    f.store.ticketQuestions({ ticketId: 2 })[0]?.category,
+    'security',
+  );
   assert.equal(result.ticketQuestion, '#2-Q1');
   // The question carries the job ID as inline code, so it is Markdown.
   const posted = f.platform.sent.filter(({ text }) =>

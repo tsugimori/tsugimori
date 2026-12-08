@@ -367,6 +367,8 @@ const messages = {
         `Runner ${c(id)} is not connected, so this cannot reach it now.`,
       prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
         `${c(tool)} is not logged in on runner ${c(runner)}, so this job will stop after pushing its branch and will not open a ${tool === 'gh' ? 'pull request' : 'merge request'}.`,
+      escalateNoDirection:
+        'no_direction is not forwarded with job.escalate, because the job would stop and wait. Answer with job.reply so the lead goes on with your proposal, then ask the owner with ticket.ask (category no_direction) and change course if the answer differs.',
       escalated:
         'The question was sent to the owner. Their reply goes straight to the job.',
       noEscalationTarget:
@@ -1113,6 +1115,8 @@ const messages = {
       runnerOffline: (id: string) => `執行器 ${c(id)} 未連線，目前無法送達。`,
       prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
         `執行器 ${c(runner)} 上的 ${c(tool)} 未登入，這個工作會停在推送分支，不會開 ${tool === 'gh' ? 'pull request' : 'merge request'}。`,
+      escalateNoDirection:
+        'no_direction 不用 job.escalate 轉送，因為工作會停下來等。先用 job.reply 請 lead 照你的建議做，再用 ticket.ask（類別 no_direction）問擁有者，答案不同再改。',
       escalated: '問題已送給擁有者，對方的回覆會直接轉給工作。',
       noEscalationTarget: '無法發出問題：這個聊天室目前無法接收訊息。',
       ownerAdds: (text: string) => `擁有者補充：${text}`,

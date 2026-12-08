@@ -978,7 +978,11 @@ function toolsFixture(
   f: Awaited<ReturnType<typeof hubFixture>>,
   locale: 'en' | 'zh-TW' = 'en',
 ) {
-  const escalated: { proposal: string; ticketQuestion?: number }[] = [];
+  const escalated: {
+    category: string;
+    proposal: string;
+    ticketQuestion?: number;
+  }[] = [];
   const tools = runnerTools({
     hub: f.hub,
     isOwner: ({ userId }) => userId === 'owner',
@@ -986,9 +990,15 @@ function toolsFixture(
     locale: () => locale,
     redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
     relay: {
-      escalate: async (_job, proposal, _target, ticketQuestion) => {
+      escalate: async (
+        _job,
+        proposal,
+        _target,
+        { category, ticketQuestion },
+      ) => {
         escalated.push({
           proposal,
+          category,
           ...(ticketQuestion !== undefined && { ticketQuestion }),
         });
         return ['m1'];
@@ -1680,12 +1690,28 @@ test('job.reply answers only open questions; job.escalate and job.diff reach the
     text: 'Which API?',
   });
   await f.until(() => f.store.getJob(job.id)?.status === 'waiting_input');
+  // A question outside the categories for the owner is the agent's own call.
+  for (const [args, pattern] of [
+    [{}, /needs category[\s\S]*decide it yourself[\s\S]*ticket\.decide/u],
+    [
+      { category: 'naming' },
+      /"naming" is not one of them[\s\S]*decide it yourself/u,
+    ],
+    [{ category: 'missing_info' }, /needs checked[\s\S]*decide it yourself/u],
+    [{ category: 'no_direction' }, /job\.reply[\s\S]*ticket\.ask/u],
+  ] as const)
+    await assert.rejects(
+      call('job.escalate', { jobId: job.id, proposal: 'v2', ...args }),
+      pattern,
+    );
+  assert.deepEqual(escalated, []);
   const escalation = await call('job.escalate', {
     jobId: job.id,
     proposal: 'v2',
+    category: 'cost',
   });
   assert.equal(escalation.escalated, true);
-  assert.deepEqual(escalated, [{ proposal: 'v2' }]);
+  assert.deepEqual(escalated, [{ proposal: 'v2', category: 'cost' }]);
   const replying = call('job.reply', {
     replies: [{ jobId: job.id, text: 'v2' }],
   });

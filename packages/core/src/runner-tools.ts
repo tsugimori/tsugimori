@@ -35,6 +35,7 @@ import {
 } from './runner-protocol.ts';
 import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
+import { questionCategory, questionCategorySchema } from './tickets.ts';
 import { ticketOfWorkChat } from './work-adapter.ts';
 
 /** An SSH (`git@host:path`) or URL-style git remote. */
@@ -405,7 +406,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.reply',
       description:
-        'Answer the open question of runner jobs that wait for input (owner only), when the ticket’s decision log or earlier owner decisions settle it. The lead resumes with the answer. Batch form: replies.',
+        'Answer the open question of runner jobs that wait for input (owner only). You decide a lead’s questions as the owner’s decider, so this is the usual answer; log the decision with ticket.decide. The lead resumes with the answer. Batch form: replies.',
       schema: {
         type: 'object',
         additionalProperties: false,
@@ -478,19 +479,32 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.escalate',
       description:
-        'Forward a runner job’s open question to the owner (owner only) when the decision log and earlier decisions do not settle it: it is posted in this chat, or in a ticket’s home chat when the owner set one, as a separate message that leads with your proposal, followed by the lead’s question, and the owner’s reply goes straight to the job. Write proposal for the owner in the workspace language: the decision needed in a sentence or two, the options, and the one you recommend. In a ticket chat the question is also listed among the ticket’s open questions.',
+        'Forward a runner job’s open question to the owner (owner only), only in a category that holds up the work (irreversible, cost, security, deviation) or for missing_info with what you checked; the job waits for the answer. no_direction is refused because the work must not stop for it: answer with job.reply to go on with your proposal, then ask the owner with ticket.ask. Any other question is yours to decide with job.reply. The question is posted in this chat, or in a ticket’s home chat when the owner set one, as a separate message that leads with your proposal, followed by the lead’s question, and the owner’s reply goes straight to the job. Write proposal for the owner in the workspace language: the decision needed in a sentence or two, the options, and the one you recommend. In a ticket chat the question is also listed among the ticket’s open questions.',
       schema: {
         type: 'object',
         additionalProperties: false,
-        properties: { jobId, proposal: string(4000) },
+        properties: {
+          jobId,
+          proposal: string(4000),
+          ...questionCategorySchema,
+        },
         required: ['jobId', 'proposal'],
       },
       run: async (args, task) => {
         ensureOwner(task);
-        const { jobId: id, proposal } = args as {
+        const {
+          jobId: id,
+          proposal,
+          ...rest
+        } = args as {
+          category?: string;
+          checked?: string;
           jobId: string;
           proposal: string;
         };
+        const { category, checked } = questionCategory(rest, 'The question');
+        if (category === 'no_direction')
+          throw new ToolFailure(m().escalateNoDirection);
         const job = runnerJob(task, id);
         const question =
           job.status === 'waiting_input'
@@ -509,11 +523,16 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
                   {
                     text: deps.redact(question.text),
                     proposal: deps.redact(proposal),
+                    category,
+                    checked: checked && deps.redact(checked),
                   },
                 ],
                 Date.now(),
               );
-        await deps.relay.escalate(job, proposal, target, ticketQuestion?.n);
+        await deps.relay.escalate(job, proposal, target, {
+          category,
+          ...(ticketQuestion && { ticketQuestion: ticketQuestion.n }),
+        });
         return {
           jobId: job.id,
           escalated: true,

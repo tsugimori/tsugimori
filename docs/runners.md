@@ -78,9 +78,11 @@ key, which must replace the old deploy key.
    clipped to 60 characters and the ticket number left out when the job has no ticket or the label already starts
    with it.
 4. When the lead needs a decision it asks. The job waits (`waiting_input`) and the gateway agent is woken in the
-   chat. It answers with `job.reply` when the ticket's decision log or earlier owner decisions settle the question,
-   otherwise it forwards the question with `job.escalate`: its own message in the chat leads with the agent's
-   proposal for the owner (the decision needed, the options and its recommendation), followed by the lead's question
+   chat. As the owner's decider it decides the question and answers with `job.reply`. It forwards the question with
+   `job.escalate` only in a category that holds up the work (`irreversible`, `cost`, `security`, `deviation`) or for
+   `missing_info` with what it checked; `no_direction` is refused, so the lead goes on with the agent's proposal
+   while the owner is asked with `ticket.ask` (see [Open questions](tickets.md#open-questions)). The forwarded
+   question's own message in the chat leads with the agent's proposal for the owner (the decision needed, the options and its recommendation), followed by the lead's question
    (with buttons for the options where the platform has them), and the owner's reply goes
    straight to the job. In a ticket chat the question goes to the ticket's [home chat](tickets.md#home-chat), else
    its origin chat, like the job's progress and wake-ups, and also becomes one of the ticket's open questions and is

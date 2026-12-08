@@ -21,6 +21,7 @@ import type {
   TicketKind,
   TicketPlanStatus,
   TicketQuestion,
+  TicketQuestionCategory,
   TicketQuestionStatus,
   TicketRecord,
   TicketRelationKind,
@@ -89,6 +90,58 @@ const artifactKinds = [
   'evidence',
   'note',
 ] as const satisfies readonly TicketArtifactKind[];
+
+/**
+ * The only reasons to ask the owner instead of deciding: the first four hold
+ * up the work until the owner answers, `no_direction` goes on with the
+ * proposal, and `missing_info` lets the unaffected work go on.
+ */
+export const questionCategories = [
+  'irreversible',
+  'cost',
+  'security',
+  'deviation',
+  'no_direction',
+  'missing_info',
+] as const satisfies readonly TicketQuestionCategory[];
+
+/** The question categories as a tool argument, checked by `questionCategory`. */
+export const questionCategorySchema = {
+  category: {
+    type: 'string',
+    description: `Why the owner must answer, one of: ${questionCategories.join(', ')}.`,
+  },
+  checked: {
+    type: 'string',
+    maxLength: 2000,
+    description: 'For missing_info: what you already checked.',
+  },
+};
+
+/**
+ * Checks the category of a question for the owner, and for `missing_info`
+ * what was checked. A question outside the categories is the agent's to
+ * decide, which the failure says.
+ */
+export function questionCategory(
+  value: { category?: unknown; checked?: unknown },
+  name: string,
+): { category: TicketQuestionCategory; checked: null | string } {
+  const category = questionCategories.find((item) => item === value.category);
+  if (!category)
+    throw new ToolFailure(
+      `${name} needs category, one of ${questionCategories.join(', ')}. ${value.category === undefined ? 'It has none' : `"${String(value.category)}" is not one of them`}. A question outside these categories is yours to decide: decide it yourself, without asking the owner, and log it with ticket.decide with autonomous: true.`,
+    );
+  const checked =
+    typeof value.checked === 'string' && value.checked.trim()
+      ? value.checked.trim()
+      : null;
+  if (category === 'missing_info' && !checked)
+    throw new ToolFailure(
+      `${name} is missing_info, which needs checked: what you already looked at. When nothing only the owner has is missing, decide it yourself and log it with ticket.decide with autonomous: true.`,
+    );
+  return { category, checked: category === 'missing_info' ? checked : null };
+}
 
 const planStatuses = [
   'pending',
@@ -434,20 +487,12 @@ export class Tickets {
     kind: TicketEventKind,
     text: string,
     data: Record<string, unknown> | null = null,
-    needsReview = false,
     /** A past event keeps its own time and does not count as activity. */
     past?: number,
   ) {
     const { store } = this.#deps;
     const at = past ?? this.#now();
-    const event = store.addTicketEvent({
-      ticketId,
-      at,
-      kind,
-      text,
-      data,
-      needsReview,
-    });
+    const event = store.addTicketEvent({ ticketId, at, kind, text, data });
     if (past === undefined) store.updateTicket(ticketId, { updatedAt: at });
     this.#deps.trace.record('ticket.event', { ticketId, kind });
     return event;
@@ -1725,9 +1770,6 @@ export class Tickets {
       ...[...waiting.approvals].map(
         ([id, count]) => `#${id} approvals: ${count}`,
       ),
-      ...waiting.reviews.map(
-        ({ ticketId }) => `#${ticketId} autonomous decision`,
-      ),
     ].slice(0, ticketListLimit);
     const { timezone } = this.#deps.config();
     const changedToday = [
@@ -1789,9 +1831,6 @@ export class Tickets {
         .ticketQuestions({ status: 'answered' })
         .filter(({ ticketId }) => visible(ticketId)),
       approvals,
-      reviews: store
-        .ticketEvents({ needsReview: true, limit: 50 })
-        .filter(({ ticketId }) => visible(ticketId)),
     };
   }
 
@@ -1976,11 +2015,6 @@ export class Tickets {
     const artifacts = store.ticketArtifacts(ticket.id, true);
     const parent =
       ticket.parentId === null ? undefined : this.get(ticket.parentId);
-    const review = store.ticketEvents({
-      ticketId: ticket.id,
-      needsReview: true,
-      limit: 10,
-    });
     const mergedIn = store
       .ticketEvents({ ticketId: ticket.id, limit: 100 })
       .flatMap(({ kind, data }) =>
@@ -2079,9 +2113,6 @@ export class Tickets {
         relations: store
           .ticketRelations(ticket.id)
           .map((r) => ({ from: r.fromId, kind: r.kind, to: r.toId })),
-        ...(review.length && {
-          autonomousDecisionsAwaitingOwner: review.map(({ text }) => text),
-        }),
         ...(reviews.length && {
           decisionReviews: reviews.map(({ at, data }) => ({
             at: new Date(at).toISOString(),
@@ -2127,7 +2158,12 @@ export class Tickets {
    */
   async ask(
     ticket: TicketRecord,
-    items: readonly { proposal?: string; text: string }[],
+    items: readonly {
+      category: TicketQuestionCategory;
+      checked: null | string;
+      proposal?: string;
+      text: string;
+    }[],
   ) {
     const { store, outbound } = this.#deps;
     const carried = store
@@ -2135,9 +2171,11 @@ export class Tickets {
       .filter(({ messageRef }) => messageRef !== null);
     const created = store.addTicketQuestions(
       ticket.id,
-      items.map(({ proposal, text }) => ({
+      items.map(({ category, checked, proposal, text }) => ({
         text: text.trim(),
         proposal: proposal?.trim() || null,
+        category,
+        checked,
       })),
       this.#now(),
     );
@@ -2170,7 +2208,11 @@ export class Tickets {
         ticket.id,
         'question',
         `${questionId(ticket.id, question.n)} ${question.text}`,
-        { n: question.n, text: question.text },
+        {
+          n: question.n,
+          text: question.text,
+          ...(question.category && { category: question.category }),
+        },
       );
     const replaced = new Set(
       carried.flatMap(({ messageRef }) => (messageRef ? [messageRef] : [])),
@@ -2315,7 +2357,6 @@ export class Tickets {
         ...(jobId && { jobId }),
         ...(note && { note }),
       },
-      false,
       committedAt,
     );
     return true;
@@ -2461,9 +2502,6 @@ export class Tickets {
         ),
         ...[...waiting.approvals].map(([id, count]) =>
           m.pendingApproval(id, count),
-        ),
-        ...waiting.reviews.map((event) =>
-          m.decisionToReview(event.ticketId, clip(event.text, 200)),
         ),
       ];
       sections.push(
@@ -2639,6 +2677,8 @@ export class Tickets {
         id: questionId(ticket.id, q.n),
         text: q.text,
         proposal: q.proposal,
+        ...(q.category && { category: q.category }),
+        ...(q.checked && { checked: q.checked }),
         status: q.status,
         answer: q.answer,
       })),
@@ -2679,7 +2719,6 @@ export class Tickets {
       at: new Date(event.at).toISOString(),
       kind: event.kind,
       text: event.text,
-      ...(event.needsReview && { needsReview: event.reviewedAt === null }),
     };
   }
 
@@ -3164,7 +3203,7 @@ export class Tickets {
       {
         name: 'ticket.ask',
         description:
-          'Create open questions for decisions the owner must make, one per point, each with your proposal. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say. Ask only product decisions: what the owner or users will see, data, permissions or cost, or the owner’s words allowing materially different results. Engineering defaults are yours to decide.',
+          'Create open questions for the owner, one per point, each with your proposal and its category; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.',
         schema: {
           type: 'object',
           additionalProperties: false,
@@ -3177,7 +3216,11 @@ export class Tickets {
               items: {
                 type: 'object',
                 additionalProperties: false,
-                properties: { text: text(2000), proposal: text(2000) },
+                properties: {
+                  text: text(2000),
+                  proposal: text(2000),
+                  ...questionCategorySchema,
+                },
                 required: ['text', 'proposal'],
               },
             },
@@ -3186,12 +3229,22 @@ export class Tickets {
         },
         run: async (args, ctx) => {
           const { ticket: ref, questions } = args as {
-            questions: { proposal: string; text: string }[];
+            questions: {
+              category?: string;
+              checked?: string;
+              proposal: string;
+              text: string;
+            }[];
             ticket?: TicketArg;
           };
           this.#ownerOnly(ctx, 'ticket.ask');
           const ticket = this.#ticket(ctx, ref, true);
-          return { ticket: ticket.id, ...(await this.ask(ticket, questions)) };
+          // Nothing is asked when one question is refused.
+          const items = questions.map((question, index) => ({
+            ...question,
+            ...questionCategory(question, `Question ${index + 1}`),
+          }));
+          return { ticket: ticket.id, ...(await this.ask(ticket, items)) };
         },
       },
       {
@@ -3335,13 +3388,12 @@ export class Tickets {
       {
         name: 'ticket.decide',
         description:
-          'Log a decision on a ticket. Set autonomous when you decided while the owner was away; it waits for the owner to acknowledge it. Use questions to record answers: accepted as proposed, changed with the owner’s answer (defaults to their recorded reply), deferred, or open to reopen a question whose reply was a follow-up rather than an answer. Record every question the header lists as answered. A short ack that fits several open questions is not an answer: ask which ones. The open-questions message is edited to show each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say; answersShown: false in the result means the chat could not show it, so confirm it in your reply. Set acknowledge when the owner has reviewed the autonomous decisions. Batch form: items.',
+          'Log a decision on a ticket. Set autonomous for a decision you made yourself as the owner’s decider, which tells it apart from the owner’s decisions; it counts without the owner confirming it. Use questions to record answers: accepted as proposed, changed with the owner’s answer (defaults to their recorded reply), deferred, or open to reopen a question whose reply was a follow-up rather than an answer. Record every question the header lists as answered. A short ack that fits several open questions is not an answer: ask which ones. The open-questions message is edited to show each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say; answersShown: false in the result means the chat could not show it, so confirm it in your reply. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
             text: text(2000),
             autonomous: { type: 'boolean' },
-            acknowledge: { type: 'boolean' },
             questions: {
               type: 'array',
               maxItems: 50,
@@ -3363,7 +3415,6 @@ export class Tickets {
           ['text'],
         ),
         run: run<{
-          acknowledge?: boolean;
           autonomous?: boolean;
           questions?: {
             answer?: string;
@@ -3428,27 +3479,17 @@ export class Tickets {
           const unseen = recorded.some(
             ({ messageRef }) => !messageRef || !this.#editable(messageRef),
           );
-          const reviewed = item.acknowledge
-            ? store.reviewTicketEvents(ticket.id, at)
-            : 0;
-          const event = this.#event(
-            ticket.id,
-            'decision',
-            item.text,
-            {
-              ...(closed.length && { questions: closed }),
-              ...(item.autonomous && { autonomous: true }),
-              ...(source && { source }),
-            },
-            item.autonomous === true,
-          );
+          const event = this.#event(ticket.id, 'decision', item.text, {
+            ...(closed.length && { questions: closed }),
+            ...(item.autonomous && { autonomous: true }),
+            ...(source && { source }),
+          });
           this.#review(review);
           return {
             ticket: ticket.id,
             decision: event && this.#eventView(event),
             ...(closed.length && { closed }),
             ...(unseen && { answersShown: false }),
-            ...(item.acknowledge && { acknowledged: reviewed }),
           };
         }),
       },
@@ -3603,18 +3644,25 @@ const publishedToOriginChat =
 const memberTicketAccess =
   'Only the owner uses ticket tools other than ticket.open, ticket.attach_messages and ticket.attach_evidence, and the project tools, and only the owner starts or manages background jobs from a ticket thread; the tools refuse other senders. Another sender can report a problem or request with their own messages from their own chat, see the status of tickets they reported, and answer questions asked in their chat; their turn context lists what they may see, and nothing else about a ticket goes to them.';
 
-/** Stable guidance on what to ask the owner and how much to send. */
-const ownerDecisions =
-  'Before you ask the owner anything, check whether what already exists, used within your own role, meets the need, for example writing a convention into the requirements of the work you hand out. If it does, do it that way: do not ask where a new rule, mechanism, setting or file should live, and do not add one. Engineering defaults are yours to decide and to list in the requirements under a “decided by me” heading: tests, docs, error handling, consistency with existing flows, naming. Ask the owner only when the answer changes what the owner or users will see, or touches data, permissions or cost, or when the owner’s words allow materially different results. In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable. Label the options (a), (b) and so on; when you recommend one, it is (a) and your proposal, so “a” or “ok” in reply to that question means your proposal. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point.';
+/**
+ * Stable guidance on deciding for the owner, the only questions that reach
+ * the owner, and how much to send.
+ */
+const ownerDecisions = [
+  'You are the owner’s decider for this work. Decide the questions of lead agents, the points a lead’s report leaves for someone to decide, and your own doubts yourself, from the owner’s goal (the opening section of the ticket’s requirements), earlier decisions and the project’s principles. Log each such decision with ticket.decide with autonomous: true; it counts without the owner confirming it and does not hold up work. User-visible details that the goal and earlier decisions settle, such as defaults, wording and layout, are yours too. Before you decide anything, check whether what already exists, used within your own role, meets the need, for example writing a convention into the requirements of the work you hand out; if it does, do it that way instead of adding a rule, mechanism, setting or file.',
+  'Ask the owner only in these categories, and give the category with each question: irreversible (an irreversible action), cost (it costs money), security (permissions and security, including privacy boundaries and new external dependencies) and deviation (going on needs deviating from a decision the owner made): for these the work waits for the answer. no_direction (a user-visible choice that the owner’s goal and earlier decisions do not settle): the work goes on with your proposal and changes if the answer differs. missing_info (information only the owner has, or an action only the owner can take; say in checked what you already looked at): the work that does not depend on it goes on. The tools refuse a question without one of these categories.',
+  'In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable. Label the options (a), (b) and so on; when you recommend one, it is (a) and your proposal, so “a” or “ok” in reply to that question means your proposal.',
+  'In a report to the owner, list as decided by you only the decisions that change what users see or that you hesitated over; the full list stays in the ticket. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point.',
+].join('\n');
 
 /** Stable guidance for turns in a ticket work chat. */
 export const ticketWorkGuidance = [
   'This conversation is a ticket work chat. You are working on the ticket described in the ticket header of the turn; its messages come from the chats where the owner discussed it, and your replies go back to the triggering message there.',
   'Keep the ticket record current with the ticket.* tools: write artifacts (requirements, design, notes, test reports, deploy records) as new versions, maintain the plan, log decisions with ticket.decide, and move the status as work progresses.',
   ownerDecisions,
-  'When you need owner decisions, use ticket.ask with one question per point and your proposal; do not repeat the questions in your reply. They are listed in one open-questions message that the owner replies to, also to answer several at once; the header then tells you to map the reply to the questions and record each answer with ticket.decide. When one question is open, the framework closes it when the owner agrees with a short reply, and it closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies are listed as answered in the owner’s header, for you to record with ticket.decide.',
+  'When a question falls in one of the categories for the owner, use ticket.ask with one question per point, your proposal and its category; do not repeat the questions in your reply. They are listed in one open-questions message that the owner replies to, also to answer several at once; the header then tells you to map the reply to the questions and record each answer with ticket.decide. When one question is open, the framework closes it when the owner agrees with a short reply, and it closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies are listed as answered in the owner’s header, for you to record with ticket.decide.',
   'dev tickets need approved requirements before implementation. ops tickets can act directly, but security and critical configuration changes still need the owner’s explicit approval; a code fix found during ops becomes a child dev ticket.',
-  'Hand the ticket’s implementation, and every question about the project’s code, prod logs or database, to a lead agent on a runner with job.start: one job per requirement, query: true for read-only questions, and continue: <jobId> for follow-up work on the same requirement. The lead reviews, checks and delivers its own work in the job’s delivery mode (pr, branch or direct); you follow its jobs, answer its questions with job.reply when the decision log settles them, and otherwise forward them with job.escalate.',
+  'Hand the ticket’s implementation, and every question about the project’s code, prod logs or database, to a lead agent on a runner with job.start: one job per requirement, query: true for read-only questions, and continue: <jobId> for follow-up work on the same requirement. The lead reviews, checks and delivers its own work in the job’s delivery mode (pr, branch or direct); you follow its jobs and decide its questions: answer them with job.reply, and forward one with job.escalate only in a category that holds up the work or for missing_info.',
   'If a message covers more than one ticket, handle each ticket separately, one message per ticket. If the latest message does not belong to this ticket, move it with ticket.move and say so in your reply.',
   'Store forwarded messages that belong to this ticket, such as errors or logs, as evidence with ticket.attach_evidence.',
   'Commits for a ticket carry a "Ticket: #N" trailer. When a job you started merges or deploys a ticket’s commits, record it with ticket.delivery when the job ends; merges made elsewhere are found from the trailers when /tickets lists tickets or a ticket is opened.',
