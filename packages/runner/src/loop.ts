@@ -242,7 +242,7 @@ export class RunnerLoop {
 
   /** Loads jobs from `jobs/*\/meta.json` and the outbox sequence numbers. */
   async load() {
-    await this.#outbox.pending();
+    await this.#outbox.restore();
     let ids: string[] = [];
     try {
       ids = await readdir(this.#deps.paths.jobs);
@@ -745,6 +745,7 @@ export class RunnerLoop {
         (await job.age()) > loopLimits.keepFinishedMs
       ) {
         await rm(job.dir, { recursive: true, force: true });
+        await this.#outbox.forget(job.id);
         this.#jobs.delete(job.id);
       }
     }

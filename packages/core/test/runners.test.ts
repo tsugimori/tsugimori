@@ -811,6 +811,38 @@ test('reconnect reconciles keep, cancel and missing-on-runner; grace expiry inte
   assert.match(f.woken.at(-1)!.text, /arrived after interruption/);
 });
 
+test('a queued job the runner no longer lists on reconnect is dispatched again', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const capacity = {
+    type: 'capacity',
+    free: 1,
+    maxJobs: 1,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  } as const;
+  const first = await f.connect(token);
+  first.send(capacity);
+  const job = f.startJob();
+  await first.next('job.dispatch');
+  first.send({ type: 'job.accepted', jobId: job.id, seq: 1 });
+  first.send({
+    type: 'job.queued',
+    jobId: job.id,
+    seq: 2,
+    reason: { code: 'updating', detail: 'sha-2' },
+  });
+  await f.until(() => f.store.getJob(job.id)?.stateReason?.code === 'updating');
+  first.socket.terminate();
+  await f.until(() => !f.hub.connected('box'));
+  // The runner lost the job, for example with its disk.
+  const second = await f.connect(token, { jobs: [] });
+  assert.deepEqual(second.welcome.reconcile.keep, []);
+  assert.equal(f.store.getJob(job.id)?.status, 'queued');
+  second.send(capacity);
+  const dispatch = await second.next('job.dispatch');
+  assert.equal(dispatch.jobId, job.id);
+});
+
 test('active time pauses while waiting and the timeout counts only active time', async (t) => {
   const f = await hubFixture(t);
   const token = await f.register();
