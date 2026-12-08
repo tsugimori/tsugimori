@@ -17,6 +17,7 @@ import {
   untilAborted,
 } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 
 import type { ChatChoices, ChoiceAddress } from './chat-choices.ts';
 import type { Command } from './chat-commands.ts';
@@ -289,10 +290,11 @@ export class ChatSetup {
     const cancel = new AbortController();
     const signal = AbortSignal.any([this.#shutdown.signal, cancel.signal]);
     const actor = { adapterId, userId: message.userId };
-    const initialOwner = auth.owner(adapterId);
+    const initialOwners = auth.owners(adapterId);
     const authorized = () =>
       delegated
-        ? auth.owner(adapterId) === initialOwner && delegated()
+        ? isDeepStrictEqual(auth.owners(adapterId), initialOwners) &&
+          delegated()
         : auth.isOwner(actor);
     const secrets = new Set<string>();
     const redactAnswers = (text: string) => {
@@ -703,7 +705,7 @@ export class ChatSetup {
             ? undefined
             : m.attached(result.id);
         const target = isPlatform ? runtime.getAdapter(result.id) : undefined;
-        if (!target || auth.owner(result.id)) {
+        if (!target || auth.owners(result.id).length) {
           await show(finishText(heading));
           return;
         }
@@ -714,7 +716,7 @@ export class ChatSetup {
           await saved();
           return;
         }
-        if (auth.owner(result.id)) {
+        if (auth.owners(result.id).length) {
           await show(finishText(heading));
           return;
         }

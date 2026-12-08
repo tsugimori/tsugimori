@@ -107,12 +107,14 @@ async function fixture(
       agents,
       checkMinutes,
       locale = 'en',
+      owners = owner,
       startup,
       telegramEnabled = true,
     }: {
       agents?: { id: string; kind: string; model: string }[];
       checkMinutes?: number;
       locale?: 'en' | 'zh-TW';
+      owners?: string | string[];
       startup?: boolean;
       telegramEnabled?: boolean;
     } = {}) {
@@ -123,7 +125,7 @@ async function fixture(
           locale,
           notifications: startup === undefined ? undefined : { startup },
           update: checkMinutes === undefined ? undefined : { checkMinutes },
-          owner: { [telegram]: owner },
+          owner: { [telegram]: owners },
           platforms: [
             { id: fallback, kind: 'fake' },
             {
@@ -538,6 +540,56 @@ test('uses the hello revision and embeds the owner approval in the startup notic
   });
   assert.equal(f.outbound[1]?.replyTo, 'sent-1');
   assert.equal(f.outbound[1]?.text, 'Updated to bbbbbbb.');
+});
+
+test('an owner list sends notices and the update card only to the first owner, and any listed owner decides', async (t) => {
+  const sha = 'a'.repeat(40);
+  const second = '80';
+  const f = await fixture(t, sha, true);
+  f.record(telegram, owner);
+  f.record(telegram, second, second);
+  await f.configure({ owners: [owner, second, owner] });
+  await f.start({ boot: true });
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(
+    f.sent.map(({ adapterId, chatId }) => [adapterId, chatId]),
+    [[telegram, owner]],
+  );
+  assert.equal(f.bootApproved?.status, 'pending');
+  const { id } = f.bootApproved;
+  assert.equal(f.store.getApproval(id)?.requester, owner);
+  const callback = {
+    type: 'callback' as const,
+    chatId: owner,
+    messageId: 'sent-1',
+    callbackId: f.outbound[0]!.buttons![0]!.id,
+  };
+  await f.emit({ ...callback, userId: 'other-user' });
+  assert.deepEqual(await f.ipc.request('approval', { id }), {
+    status: 'pending',
+  });
+  await f.emit({ ...callback, userId: second });
+  assert.equal((await f.ipc.request('approval', { id })).status, 'approved');
+  assert.equal(f.store.getApproval(id)?.decidedBy, second);
+
+  // Owner-only commands work for the second owner and not for others.
+  const command = (messageId: string, text: string, userId: string) =>
+    f.emit({
+      type: 'message',
+      chatId: 'room',
+      chatKind: 'group',
+      messageId,
+      text,
+      userId,
+    });
+  await command('1', '/update auto on', 'other-user');
+  assert.equal(f.store.autoUpdateEnabled(), false);
+  await command('2', '/update auto on', second);
+  assert.equal(f.store.autoUpdateEnabled(), true);
+  assert.ok(
+    f.sent.every(({ chatId }) => chatId !== second),
+    'nothing is sent to the second owner’s DM',
+  );
 });
 
 test('localizes the approval prompt and rollback report in Traditional Chinese', async (t) => {

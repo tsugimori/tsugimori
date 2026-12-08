@@ -16,7 +16,7 @@ import type {
 import type { SetupRun, Store } from '@tsugimori/storage';
 
 import {
-  configuredOwner,
+  configuredOwners,
   loadConfig,
   loadSettings,
   updateSettings,
@@ -856,7 +856,7 @@ export class GuidedSetup {
         !isDeepStrictEqual(existing, run.draft.entry) ||
         run.draft.ownerId !== undefined
       ) {
-        let previousOwner: string | undefined;
+        let previousOwner: string[] | undefined;
         await updateSettings(workspace, registry, (config) => {
           authorize(signal);
           const list = entries(config, category);
@@ -880,7 +880,7 @@ export class GuidedSetup {
           if (run.draft.ownerId !== undefined) {
             previousOwner = config.owner[id];
             Object.defineProperty(config.owner, id, {
-              value: run.draft.ownerId,
+              value: [run.draft.ownerId],
               enumerable: true,
               configurable: true,
               writable: true,
@@ -888,7 +888,7 @@ export class GuidedSetup {
           }
           ownedPlatform =
             category === 'platform' &&
-            configuredOwner(config, id, kind) !== undefined;
+            configuredOwners(config, id, kind) !== undefined;
         });
         if (mode === 'login' || io.delegated || rollback.length) {
           rollback.push(() =>
@@ -900,7 +900,7 @@ export class GuidedSetup {
               else list.splice(index, 1);
               if (
                 run.draft.ownerId !== undefined &&
-                config.owner[id] === run.draft.ownerId
+                isDeepStrictEqual(config.owner[id], [run.draft.ownerId])
               ) {
                 if (previousOwner === undefined) delete config.owner[id];
                 else config.owner[id] = previousOwner;

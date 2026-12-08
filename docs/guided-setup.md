@@ -6,13 +6,20 @@ Run setup from chat with `/setup`, or from a terminal with the CLI. In a deploym
 
 ## Owners and pairing
 
-Each platform instance has one owner, identified by native platform user ID. The owner runs every command and approves agent actions; see [Chat commands](chat-commands.md#command-reference).
+Each platform instance has an owner, identified by native platform user ID. The owner runs every command and approves agent actions; see [Chat commands](chat-commands.md#command-reference).
 
-Set owners in `owner` in `tsugimori.json`, keyed by adapter ID or by platform kind. An adapter ID entry takes precedence over a kind entry, and a configured owner takes precedence over a paired one.
+Set owners in `owner` in `tsugimori.json`, keyed by adapter ID or by platform kind. An adapter ID entry takes precedence over a kind entry, and a configured owner takes precedence over a paired one. An entry is one ID or a list of IDs; every listed ID is an owner, and the first one is the primary owner who receives notices, private cards, and direct messages. See [Owner](configuration.md#owner).
 
 ```json
-{ "owner": { "telegram": "123456", "line-main": "U0123456789abcdef" } }
+{
+  "owner": {
+    "telegram": ["123456", "654321"],
+    "line-main": "U0123456789abcdef"
+  }
+}
 ```
+
+Pairing writes a single owner, and a guided setup step that asks for the owner replaces the entry with the one ID it is given.
 
 Without a configured owner, claim ownership with a pairing code:
 

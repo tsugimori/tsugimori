@@ -44,7 +44,7 @@ The package depends on `@tsugimori/plugin-sdk` for the `ContextBlock`, `ContextM
 
 - On a fresh session (no `afterSeq`), it loads the summary from the `SummaryProvider` unless history is disabled or the turn is incognito. When a summary cursor applies, raw history after it may grow to `recentMessages + 40` messages.
 - On a resumed session (`afterSeq` set), it omits chat rules, which the session already has, and loads only messages after `afterSeq`.
-- It adds each message as a history or new-input block, marked `owner` or `member` trust by comparing the sender to `ownerId`.
+- It adds each message as a history or new-input block, marked `owner` or `member` trust by asking `isOwner` about the sender's native user ID.
 - When the sender of the current message is not the owner and has operator grants, it adds a turn note that the owner has already authorized actions within those grants.
 
 Workspace files and workspace skills are `stable` blocks so connectors can keep them in a cached system prompt. Chat rules and chat skills carry `member` trust.

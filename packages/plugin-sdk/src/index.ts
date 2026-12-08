@@ -1594,7 +1594,7 @@ export type Hooks = { [T in HookName]?: Hook<T> };
 
 export interface WorkspaceToolContext extends PluginRuntimeContext {
   hasService(name: string): boolean;
-  /** Whether a principal is the configured owner of its platform. */
+  /** Whether a principal is one of the owners of its platform. */
   isOwner(principal: PrincipalRef): boolean;
   /** Logs a handled error in full, with its cause chain and stack, after the gateway removes secrets. */
   logError(step: string, error: unknown): void;

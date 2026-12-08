@@ -70,7 +70,7 @@ test('assembles ordered rules, marked recent messages, and scoped resume context
   const input = {
     ...chat,
     kind: 'fake',
-    ownerId: 'owner',
+    isOwner: (userId: string) => userId === 'owner',
     throughSeq: recent.seq,
     recentMessages: 2,
   };

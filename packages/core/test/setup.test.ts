@@ -655,9 +655,9 @@ test('guided setup removes a pending code when it assigns an owner before the ga
       async show() {},
     },
   );
-  assert.equal(
+  assert.deepEqual(
     (await loadSettings(workspace, registry)).owner['trial-target'],
-    ownerId,
+    [ownerId],
   );
   assert.equal(auth.claimPairing('trial-target', '43', code), false);
 });
@@ -1204,9 +1204,9 @@ test('guided chat setup uses the original topic for progress and consumes secret
   assert.equal(done.threadId, group.threadId);
   assert.equal(done.replyTo, 'owner-add');
   assert.equal(attached, 1);
-  assert.equal(
+  assert.deepEqual(
     (await loadSettings(f.workspace, registry)).owner['new-attached'],
-    ownerId,
+    [ownerId],
   );
   await platform.receive('late-token', 'arbitrary secret input', {
     replyTo: { id: secret.messageId },
@@ -2169,7 +2169,7 @@ test('delegated login tests and activates an account without owner approval or a
   assert.deepEqual(order, ['sign-in', 'test', 'activate']);
   const config = await loadSettings(workspace, registry);
   assert.equal(config.agents[0]?.options?.account, candidate);
-  assert.equal(config.owner.target, '43');
+  assert.deepEqual(config.owner.target, ['43']);
   assert.ok(
     !origin.sent.some(({ text }) => text.includes('Approve saving setup')),
   );

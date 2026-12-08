@@ -9,7 +9,7 @@ import browserChromium from '@tsugimori/browser-chromium';
 import {
   ConfigError,
   configFilename,
-  configuredOwner,
+  configuredOwners,
   loadConfig,
   loadSettings,
   updateSettings,
@@ -395,9 +395,9 @@ export async function main(
         )?.kind;
         const auth = new Auth({
           store,
-          configuredOwner: (id) => configuredOwner(config, id, kind),
+          configuredOwners: (id) => configuredOwners(config, id, kind),
         });
-        if (auth.owner(adapterId)) {
+        if (auth.owners(adapterId).length) {
           store.deletePairingCode(adapterId);
           throw new UsageError('This adapter already has an owner.');
         }

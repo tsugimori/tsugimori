@@ -106,7 +106,7 @@ test('operator files reload independently and retain the last valid grants after
     platformUsers: (id) =>
       id === chat.adapterId ? servicePlatform : undefined,
     log: (entry) => logs.push(entry),
-    owner: () => 'owner',
+    isOwner: ({ userId }) => userId === 'owner',
     workspace,
   });
   const directory = chatDirectory(workspace, chat);
@@ -175,7 +175,7 @@ test('system grants are adapter-wide and never overlap chat items or wildcards',
   const operators = new Operators({
     platformUsers: () => servicePlatform,
     log: () => {},
-    owner: () => 'owner',
+    isOwner: ({ userId }) => userId === 'owner',
     workspace,
   });
   const global = join(workspace, permissionsFilename);
@@ -312,7 +312,7 @@ test('eligibility fails closed when the platform cannot be resolved', () => {
   const operators = new Operators({
     platformUsers: (id) => (id === chat.adapterId ? {} : undefined),
     log: () => {},
-    owner: () => 'owner',
+    isOwner: ({ userId }) => userId === 'owner',
     workspace: tmpdir(),
   });
   assert.equal(operators.eligible(chat, '777000'), true);
@@ -331,7 +331,7 @@ test('owner updates replace config files atomically within the same directory', 
   const operators = new Operators({
     platformUsers: () => servicePlatform,
     log: () => {},
-    owner: () => 'owner',
+    isOwner: ({ userId }) => userId === 'owner',
     workspace,
   });
   const directory = chatDirectory(workspace, chat);
@@ -649,7 +649,7 @@ test('grant identity survives hand edits while the same target and scope still g
   await mkdir(config, { recursive: true });
   const operators = new Operators({
     platformUsers: () => servicePlatform,
-    owner: () => 'owner',
+    isOwner: ({ userId }) => userId === 'owner',
     log: () => {},
     workspace,
   });

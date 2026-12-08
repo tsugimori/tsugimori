@@ -1,4 +1,4 @@
-import type { ChatRef } from '@tsugimori/plugin-sdk';
+import type { ChatRef, PrincipalRef } from '@tsugimori/plugin-sdk';
 
 import {
   chatConfigDirectory,
@@ -254,6 +254,7 @@ export interface PlatformUsers {
 }
 
 interface Dependencies {
+  isOwner(principal: PrincipalRef): boolean;
   log: Logger;
   /**
    * Maps a user and chat that stand in for another one, such as a ticket work
@@ -263,7 +264,6 @@ interface Dependencies {
     chat: ChatRef,
     userId: string,
   ): { chat: ChatRef; userId: string } | undefined;
-  owner(id: string): string | undefined;
   /** Undefined when the adapter's platform cannot be resolved. */
   platformUsers(adapterId: string): PlatformUsers | undefined;
   workspace: string;
@@ -297,7 +297,7 @@ export class Operators {
     const users = this.#deps.platformUsers(adapterId);
     return (
       users !== undefined &&
-      userId !== this.#deps.owner(adapterId) &&
+      !this.#deps.isOwner({ adapterId, userId }) &&
       !users.serviceUserIds?.includes(userId)
     );
   }

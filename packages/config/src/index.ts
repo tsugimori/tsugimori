@@ -105,7 +105,11 @@ export interface Config {
     privatePlatform: 'origin' | 'primary';
     startup: boolean;
   };
-  owner: Record<string, string>;
+  /**
+   * Owner user IDs per platform instance ID or kind, without duplicates. The
+   * file may give one ID or a list; the first ID is the primary owner.
+   */
+  owner: Record<string, string[]>;
   platforms: PlatformInstanceConfig[];
   plugins?: Record<string, Record<string, unknown>>;
   preview?: {
@@ -171,7 +175,11 @@ ajv.addFormat('https-server-url', (value: string) => {
     !url.hash,
   );
 });
-const validate = ajv.compile<Config>(schema);
+/** The file form of the config, where an owner may be a single ID. */
+type ConfigFile = Omit<Config, 'owner'> & {
+  owner: Record<string, string | string[]>;
+};
+const validate = ajv.compile<ConfigFile>(schema);
 
 export function parseConfig(
   contents: string,
@@ -196,6 +204,15 @@ export function parseConfig(
       'Invalid tsugimori.json: /timezone must be a valid time zone',
     );
   }
+  const config: Config = {
+    ...value,
+    owner: Object.fromEntries(
+      Object.entries(value.owner).map(([key, ids]) => [
+        key,
+        [...new Set(typeof ids === 'string' ? [ids] : ids)],
+      ]),
+    ),
+  };
   checkEntries(value.platforms, kinds.platformKinds, 'platform');
   checkEntries(value.agents, kinds.agentKinds, 'agent');
   for (const [index, { id, kind }] of value.platforms.entries())
@@ -263,7 +280,26 @@ export function parseConfig(
         ];
     }
   }
-  return value;
+  return config;
+}
+
+/** The file form of one owner entry: a single ID, or the list. */
+export function ownerEntry(ids: readonly string[]) {
+  return ids.length === 1 ? ids[0]! : [...ids];
+}
+
+/**
+ * The file text for a config. An owner list with one ID is written as that ID,
+ * so a single-owner file keeps its form.
+ */
+export function serializeConfig(config: Config) {
+  const file: ConfigFile = {
+    ...config,
+    owner: Object.fromEntries(
+      Object.entries(config.owner).map(([key, ids]) => [key, ownerEntry(ids)]),
+    ),
+  };
+  return JSON.stringify(file, null, 2) + '\n';
 }
 
 export function webhookListen(config: Config) {
@@ -300,11 +336,15 @@ export async function loadConfig(
   return { config: await readSettings(workspace, kinds) };
 }
 
-export function configuredOwner(
+/**
+ * The configured owner IDs of a platform instance, primary owner first: its
+ * own entry, or else the entry for its kind.
+ */
+export function configuredOwners(
   config: Config,
   adapterId: string,
   kind?: string,
-) {
+): readonly string[] | undefined {
   if (Object.hasOwn(config.owner, adapterId)) return config.owner[adapterId];
   if (kind && Object.hasOwn(config.owner, kind)) return config.owner[kind];
   return undefined;

@@ -4,7 +4,12 @@ import { resolve } from 'node:path';
 
 import type { Config, PluginKinds } from './index.ts';
 
-import { ConfigError, configFilename, parseConfig } from './index.ts';
+import {
+  ConfigError,
+  configFilename,
+  parseConfig,
+  serializeConfig,
+} from './index.ts';
 
 const updates = new Map<string, Promise<unknown>>();
 
@@ -41,7 +46,7 @@ export async function updateSettings(
     await requireRegularFile(path);
     const config = parseConfig(await readFile(path, 'utf8'), kinds);
     if (update(config) === false) return;
-    const text = JSON.stringify(config, null, 2) + '\n';
+    const text = serializeConfig(config);
     parseConfig(text, kinds);
     await replace(path, text);
   });

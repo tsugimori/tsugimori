@@ -1,7 +1,7 @@
 import type { Config } from '@tsugimori/config';
 import type { RemovalRows, RemovalTarget, Store } from '@tsugimori/storage';
 
-import { loadSettings, updateSettings } from '@tsugimori/config';
+import { loadSettings, ownerEntry, updateSettings } from '@tsugimori/config';
 import { adapterDirectory, pathId, SetupError } from '@tsugimori/plugin-sdk';
 import { Tracer } from '@tsugimori/trace';
 import { randomUUID } from 'node:crypto';
@@ -280,7 +280,7 @@ export class Removal {
           store.backup(join(path, 'tsugimori.db'));
           completed.push(m.saved('tsugimori.db'));
           const owner = plan.ownerMapping
-            ? { [id]: config.owner[id] }
+            ? { [id]: ownerEntry(config.owner[id]!) }
             : undefined;
           await writeFile(
             join(path, 'entry.json'),

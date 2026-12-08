@@ -420,7 +420,7 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
     config.platforms.map(({ id }) => id),
     [telegram.id, line.id, teams.id],
   );
-  assert.deepEqual(config.owner, { [telegram.id]: '42', line: 'U1' });
+  assert.deepEqual(config.owner, { [telegram.id]: ['42'], line: ['U1'] });
   assert.equal(
     config.platforms[0]?.tokenEnv,
     credentialKey('TELEGRAM_BOT_TOKEN', telegram.id),
@@ -631,7 +631,7 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
     assert.equal(schedule?.status, 'active');
     const operators = new Operators({
       log: () => {},
-      owner: () => '42',
+      isOwner: ({ userId }) => userId === '42',
       platformUsers: (id) => (id === telegram.id ? {} : undefined),
       workspace,
     });

@@ -46,7 +46,7 @@ import type {
 import { approvalCallbackId, Auth } from '@tsugimori/auth';
 import {
   ConfigError,
-  configuredOwner,
+  configuredOwners,
   defaultRecordsMaxBytes,
   defaultUpdateCheckMinutes,
   loadConfig,
@@ -594,10 +594,10 @@ export class Gateway {
     this.#auth = new Auth({
       store,
       // The gateway owner owns ticket work chats.
-      configuredOwner: (id) =>
+      configuredOwners: (id) =>
         id === workAdapterId
-          ? workOwnerId
-          : configuredOwner(
+          ? [workOwnerId]
+          : configuredOwners(
               this.#runtime.config,
               id,
               this.#runtime.adapterKind(id),
@@ -624,7 +624,7 @@ export class Gateway {
         const kind = this.#runtime.adapterKind(id);
         return kind === undefined ? undefined : registry.platformUsers(kind);
       },
-      owner: (id) => this.#auth.owner(id),
+      isOwner: (principal) => this.#auth.isOwner(principal),
       origin: (chat, userId) => this.#tickets.originGrantee(chat, userId),
       log,
       workspace,
@@ -641,7 +641,7 @@ export class Gateway {
         } else this.#backgroundMemory.observe(destination);
         this.#restoreApprovalPrompts([adapter]);
       },
-      owner: (id) => this.#auth.owner(id),
+      owners: (id) => this.#auth.owners(id),
       runtime: this.#runtime,
       store,
       trace: this.#trace,
@@ -819,6 +819,7 @@ export class Gateway {
       choices: this.#chatChoices,
       hub: this.#runners,
       isOwner: (adapterId, userId) => this.#auth.isOwner({ adapterId, userId }),
+      primaryOwner: (id) => this.#auth.primaryOwner(id),
       jobs: this.#jobs,
       locale: () => this.#runtime.config.locale,
       log,
@@ -1115,7 +1116,8 @@ export class Gateway {
           'default'
         );
       },
-      owner: (id) => this.#auth.owner(id),
+      isOwner: (principal) => this.#auth.isOwner(principal),
+      primaryOwner: (id) => this.#auth.primaryOwner(id),
       pushFailure: (chat, attrs) => this.#schedulePushFailure(chat, attrs),
       settings: () => ({
         ...this.#runtime.config.scheduler,
@@ -1712,7 +1714,7 @@ export class Gateway {
       await this.#routes.configure(config.web?.routes);
       const owned = new Set(Object.keys(config.owner));
       for (const { id, kind } of config.platforms)
-        if (configuredOwner(config, id, kind)) owned.add(id);
+        if (configuredOwners(config, id, kind)) owned.add(id);
       for (const id of owned) this.#deps.store.deletePairingCode(id);
       this.#commandMenus.refresh();
       this.#restoreApprovalPrompts();
@@ -2071,8 +2073,10 @@ export class Gateway {
       decidedBy !== null &&
       (automatic
         ? decidedBy === 'system'
-        : decidedBy === this.#auth.owner(approval.adapterId) ||
-          this.#operators.has(approval, decidedBy, 'update'))
+        : this.#auth.isOwner({
+            adapterId: approval.adapterId,
+            userId: decidedBy,
+          }) || this.#operators.has(approval, decidedBy, 'update'))
     )
       return { status: 'approved', automatic, decidedAt: approval.decidedAt };
     if (approval.status === 'pending' && (approval.expiresAt ?? 0) > Date.now())
@@ -2433,7 +2437,7 @@ export class Gateway {
         return { adapterId, reason: 'removing' };
       if (adapter.capabilities.outboundPush === 'none')
         return { adapterId, reason: 'no_push' };
-      const ownerId = this.#auth.owner(adapterId);
+      const ownerId = this.#auth.primaryOwner(adapterId);
       if (!ownerId) return { adapterId, reason: 'no_owner' };
       const address = ownerDirectMessage(this.#deps.store, adapterId, ownerId);
       if (!address) return { adapterId, reason: 'no_owner_dm' };
@@ -4138,7 +4142,10 @@ export class Gateway {
             allowTextMentions:
               schedule.operatorDeliveryApproval !== 'approved' &&
               schedule.deliveryApprovedBy !== null &&
-              schedule.deliveryApprovedBy === this.#auth.owner(adapterId),
+              this.#auth.isOwner({
+                adapterId,
+                userId: schedule.deliveryApprovedBy,
+              }),
           },
         },
         (taskId) =>
@@ -5111,7 +5118,7 @@ export class Gateway {
       );
       return;
     }
-    if (this.#auth.owner(id)) {
+    if (this.#auth.owners(id).length) {
       await send(pairing.owned(id));
       return;
     }
@@ -5443,7 +5450,7 @@ export class Gateway {
         await send(m.pairing.useNew);
         return;
       }
-      if (this.#auth.owner(adapter.id)) {
+      if (this.#auth.owners(adapter.id).length) {
         if (finish) await finish(m.choices.unavailable);
         return;
       }

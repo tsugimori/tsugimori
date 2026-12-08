@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -7,9 +7,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import {
   ConfigError,
+  configuredOwners,
   loadConfig,
   noPluginKinds,
   parseConfig,
+  serializeConfig,
+  updateSettings,
   watch,
   webhookListen,
 } from '../src/index.ts';
@@ -112,6 +115,54 @@ test('validates the startup notice setting', () => {
     () => parseConfig('{"notifications":{"startup":"false"}}'),
     /\/notifications\/startup/,
   );
+});
+
+test('an owner is one ID or a list, read as a list without duplicates', () => {
+  const owner = (value: unknown) =>
+    parseConfig(JSON.stringify({ owner: { telegram: value } })).owner.telegram;
+  assert.deepEqual(owner('100'), ['100']);
+  assert.deepEqual(owner(['100', '200']), ['100', '200']);
+  assert.deepEqual(owner(['200', '100', '200', '300', '100']), [
+    '200',
+    '100',
+    '300',
+  ]);
+  for (const invalid of [[], [''], ['100', ''], '', 100, [100], null])
+    assert.throws(
+      () => owner(invalid),
+      /Invalid tsugimori\.json: \/owner\/telegram/,
+    );
+  const config = parseConfig(
+    JSON.stringify({
+      owner: { telegram: ['100', '200'], 'line-main': 'U1' },
+      platforms: [{ id: 'telegram-main', kind: 'telegram', enabled: false }],
+    }),
+  );
+  assert.deepEqual(configuredOwners(config, 'telegram-main', 'telegram'), [
+    '100',
+    '200',
+  ]);
+  assert.deepEqual(configuredOwners(config, 'line-main', 'line'), ['U1']);
+  assert.equal(configuredOwners(config, 'teams-main', 'teams'), undefined);
+});
+
+test('writing the config keeps a single owner ID as a string and a list as a list', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-owner-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const path = join(workspace, 'tsugimori.json');
+  await writeFile(
+    path,
+    JSON.stringify({ owner: { telegram: '100', line: ['U1', 'U2', 'U1'] } }),
+  );
+  await updateSettings(workspace, noPluginKinds, (config) => {
+    config.locale = 'zh-TW';
+  });
+  const text = await readFile(path, 'utf8');
+  assert.deepEqual(JSON.parse(text).owner, {
+    telegram: '100',
+    line: ['U1', 'U2'],
+  });
+  assert.equal(serializeConfig(parseConfig(text)), text);
 });
 
 test('defaults private owner cards to the primary platform', () => {

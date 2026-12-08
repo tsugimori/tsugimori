@@ -69,12 +69,13 @@ export function choiceReply(
 
 interface PendingChoice {
   adapter: PlatformAdapter;
+  /** Whether this sender may press the buttons. */
+  allows(userId: string): boolean;
   canChoose(): boolean;
   choose(event: Callback): void | Promise<void>;
   finish: Finish;
   operator: boolean;
   ready: Promise<ChoiceAddress | undefined>;
-  userId: string;
 }
 
 export interface ChoiceReplacement {
@@ -89,13 +90,15 @@ interface ChoiceOptions {
   deliver?(message: OutboundMessage): Promise<SendReceipt>;
   expires?: boolean;
   operator?: boolean;
+  /** Any owner of the adapter may choose, not only the user it was sent for. */
+  owners?: boolean;
   replace?: ChoiceReplacement;
 }
 
 interface LinkedReply {
   adapter: PlatformAdapter;
+  allows(userId: string): boolean;
   claim(command: Command): Finish | undefined;
-  userId: string;
 }
 
 export class ChatChoices {
@@ -120,9 +123,12 @@ export class ChatChoices {
       deliver = (outbound) => adapter.send(outbound),
       expires = false,
       operator = false,
+      owners = false,
       replace,
     }: ChoiceOptions = {},
   ) {
+    const allows = (sender: string) =>
+      sender === userId || (owners && this.#deps.isOwner(adapter, sender));
     message = renderCodeMarks(message);
     const now = this.#deps.now ?? Date.now;
     const deadline = expires ? now() + lifetime : Infinity;
@@ -178,8 +184,8 @@ export class ChatChoices {
     for (const { id, choice } of buttons) {
       this.#pending.set(id, {
         adapter,
+        allows,
         canChoose: current,
-        userId,
         ready: ready.promise,
         finish,
         operator,
@@ -215,7 +221,7 @@ export class ChatChoices {
         replyKey = this.#replyKey(adapter, address);
         this.#replies.set(replyKey, {
           adapter,
-          userId,
+          allows,
           claim: (typed) => {
             if (
               !current() ||
@@ -254,7 +260,7 @@ export class ChatChoices {
         messageId: message.replyTo.id,
       }),
     );
-    if (reply?.adapter === adapter && reply.userId === message.userId)
+    if (reply?.adapter === adapter && reply.allows(message.userId))
       return reply.claim(command);
   }
 
@@ -265,7 +271,7 @@ export class ChatChoices {
     const address =
       !moved &&
       pending?.adapter === adapter &&
-      pending.userId === userId &&
+      pending.allows(userId) &&
       pending.canChoose()
         ? await pending.ready
         : undefined;

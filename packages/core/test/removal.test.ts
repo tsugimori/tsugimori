@@ -379,7 +379,7 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
     config.platforms.map(({ id }) => id),
     ['fake-console'],
   );
-  assert.deepEqual(config.owner, { 'fake-console': '42' });
+  assert.deepEqual(config.owner, { 'fake-console': ['42'] });
   assert.equal(store.getChat(old), undefined);
   assert.deepEqual(store.taskToolCalls([removedTask]), []);
   assert.equal(store.taskToolCalls([keptTask]).length, 1);
