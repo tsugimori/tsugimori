@@ -1,5 +1,6 @@
 import type { DeliveryMode, JobRecord } from '@tsugimori/plugin-sdk';
 
+import { workAdapterId } from '@tsugimori/storage';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
@@ -979,6 +980,141 @@ test('job.start refuses a ticket that does not exist or is not available here', 
     jobs: [{ label: 'c', prompt: 'x', query: true, ticket: shown }],
   })) as { jobs: Started[] };
   assert.equal(f.store.getJob(jobs[0]!.jobId!)!.ticketId, shown);
+});
+
+test('a ticket job started in its work chat or its origin chat is reachable from both, and from no other chat', async (t) => {
+  const f = await hubFixture(t);
+  await f.register();
+  const { tools } = toolsFixture(f);
+  const allTools = [...f.jobs.tools(), ...tools];
+  const other = { adapterId: chat.adapterId, chatId: 'other' };
+  const ticket = (origin: typeof chat) =>
+    f.store.createTicket({
+      kind: 'dev',
+      title: 'shown',
+      status: 'todo',
+      visibility: 'chat',
+      originAdapterId: origin.adapterId,
+      originChatId: origin.chatId,
+      originMessageId: null,
+      homeAdapterId: null,
+      homeChatId: null,
+      mixed: false,
+      parentId: null,
+      project: null,
+      closedAt: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }).id;
+  const mine = ticket(chat);
+  const theirs = ticket(other);
+  const work = (id: number) => ({
+    adapterId: workAdapterId,
+    chatId: String(id),
+  });
+  const call = async (
+    at: typeof chat,
+    name: string,
+    args: unknown,
+    userId = 'owner',
+  ) =>
+    allTools
+      .find((tool) => tool.name === name)!
+      .run(args, {
+        chat: at,
+        principal: { adapterId: at.adapterId, userId },
+        signal: new AbortController().signal,
+        taskId: 'task-1',
+      }) as Promise<Record<string, unknown>>;
+  const start = async (at: typeof chat, ticketId?: number) => {
+    const { jobs } = (await call(at, 'job.start', {
+      jobs: [
+        {
+          label: 'q',
+          prompt: 'Why?',
+          query: true,
+          ...(ticketId !== undefined && { ticket: ticketId }),
+        },
+      ],
+    })) as { jobs: Started[] };
+    return jobs[0]!.jobId!;
+  };
+  // A turn on the ticket's conversation, and a main chat turn naming the ticket.
+  const inWork = await start(work(mine));
+  const inMain = await start(chat, mine);
+  const elsewhere = await start(other, theirs);
+  const elsewhereWork = await start(work(theirs));
+  assert.equal(f.store.getJob(inWork)!.adapterId, workAdapterId);
+  assert.equal(f.store.getJob(inMain)!.chatId, chat.chatId);
+  const listed = async (at: typeof chat, userId = 'owner') =>
+    (
+      (await call(at, 'job.list', {}, userId)) as { jobs: { jobId: string }[] }
+    ).jobs
+      .map(({ jobId }) => jobId)
+      .sort();
+  const notFound = /No background job/u;
+
+  // The main chat reaches the job started in the ticket's conversation.
+  assert.equal((await call(chat, 'job.get', { jobId: inWork })).jobId, inWork);
+  assert.equal(
+    (await call(chat, 'job.get', { jobId: shortJobId(inWork) })).jobId,
+    inWork,
+  );
+  assert.deepEqual(await listed(chat), [inMain, inWork].sort());
+  // The ticket's conversation reaches the job the main chat started.
+  assert.equal(
+    (await call(work(mine), 'job.get', { jobId: inMain })).jobId,
+    inMain,
+  );
+  assert.deepEqual(await listed(work(mine)), [inMain, inWork].sort());
+
+  // Other chats and their tickets' conversations reach neither.
+  for (const at of [other, work(theirs)]) {
+    for (const jobId of [inWork, inMain, shortJobId(inWork)])
+      await assert.rejects(call(at, 'job.get', { jobId }), notFound);
+    assert.deepEqual(await listed(at), [elsewhere, elsewhereWork].sort());
+  }
+  await assert.rejects(
+    call(chat, 'job.get', { jobId: elsewhereWork }),
+    notFound,
+  );
+  await assert.rejects(
+    call(work(mine), 'job.get', { jobId: elsewhere }),
+    notFound,
+  );
+  // Members reach only their chat's own jobs, and no runner job at all.
+  await assert.rejects(
+    call(chat, 'job.get', { jobId: inWork }, 'member'),
+    notFound,
+  );
+  await assert.rejects(
+    call(chat, 'job.get', { jobId: inMain }, 'member'),
+    /owner/u,
+  );
+  assert.deepEqual(await listed(chat, 'member'), [inMain]);
+  await assert.rejects(call(work(mine), 'job.list', {}, 'member'), /owner/u);
+
+  // The runner job tools share the lookup: cancel and continue across sides.
+  assert.equal(
+    (await call(chat, 'job.cancel', { jobId: inWork })).cancelled,
+    true,
+  );
+  const { jobs } = (await call(chat, 'job.start', {
+    jobs: [{ label: 'more', prompt: 'More', continue: inWork }],
+  })) as { jobs: Started[] };
+  const follow = f.store.getJob(jobs[0]!.jobId!)!;
+  assert.equal(follow.request?.continue?.jobId, inWork);
+  assert.equal(follow.ticketId, mine);
+  // A job keeps the chat that started it, which its wake-ups go to.
+  assert.equal(f.store.getJob(inWork)!.adapterId, workAdapterId);
+  await assert.rejects(
+    call(other, 'job.start', {
+      jobs: [{ label: 'more', prompt: 'More', continue: inMain }],
+    }).then(({ jobs }) => {
+      throw new Error((jobs as Started[])[0]!.error);
+    }),
+    notFound,
+  );
 });
 
 test('job.start refuses a second unfinished change job on the same repo and branch', async (t) => {

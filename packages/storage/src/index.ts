@@ -1096,8 +1096,13 @@ export interface Store {
   listChats(): ChatRecord[];
   listChatTasks(ref: ChatRef): TaskRecord[];
   listGrants(): StoredGrant[];
-  /** Newest first. */
-  listJobs(ref: ChatRef, limit: number): JobRecord[];
+  /**
+   * Newest first. `linked` adds the jobs on the other side of a ticket: in a
+   * ticket work chat, the jobs for its ticket started in the ticket's origin
+   * chat; in a platform chat, the jobs of the work chats of the tickets that
+   * opened there.
+   */
+  listJobs(ref: ChatRef, limit: number, linked?: boolean): JobRecord[];
   listMigratedApprovalPrompts(adapterId: string, now: number): ApprovalRecord[];
   listOperatorSchedules(ref?: ChatRef): ScheduleRecord[];
   listPendingApprovals(ref: ChatRef): ApprovalRecord[];

@@ -399,27 +399,67 @@ export class Jobs {
       );
   }
 
-  list(chat: ChatRef, limit = 20) {
-    return this.#deps.store.listJobs(this.#deps.store.resolveChat(chat), limit);
+  /** With `linked`, also the jobs on the other side of a ticket: see {@link Jobs.reach}. */
+  list(chat: ChatRef, limit = 20, linked = false) {
+    return this.#deps.store.listJobs(
+      this.#deps.store.resolveChat(chat),
+      limit,
+      linked,
+    );
   }
 
   get(id: string) {
     return this.#deps.store.getJob(id);
   }
 
-  /** Returns the job when it belongs to the chat. */
-  find(chat: ChatRef, id: string) {
+  /**
+   * Returns the job when it belongs to the chat, or with `linked` when it is
+   * on the other side of a ticket: see {@link Jobs.reach}.
+   */
+  find(chat: ChatRef, id: string, linked = false) {
     const resolved = this.#deps.store.resolveChat(chat);
     const job =
       this.get(id) ??
       (/^[0-9a-f]{4,}$/u.test(id)
-        ? this.list(resolved, 100).find((job) => job.id.startsWith(id))
+        ? this.list(resolved, 100, linked).find((job) => job.id.startsWith(id))
         : undefined);
-    return job &&
-      job.adapterId === resolved.adapterId &&
-      job.chatId === resolved.chatId
-      ? job
-      : undefined;
+    if (!job) return;
+    if (job.adapterId === resolved.adapterId && job.chatId === resolved.chatId)
+      return job;
+    return linked && this.#linked(resolved, job) ? job : undefined;
+  }
+
+  /**
+   * The job a tool call names. A ticket's work chat and the ticket's origin
+   * chat are one conversation, so the owner also reaches the jobs a turn on
+   * the other side started: in the work chat, the ticket's jobs started in
+   * its origin chat; in a platform chat, the jobs of the work chats whose
+   * ticket opened there. The job still belongs to, and wakes, the chat that
+   * started it.
+   */
+  reach(task: ToolContext, id: string) {
+    return this.find(task.chat, id, this.#ownerCall(task));
+  }
+
+  #ownerCall(task: ToolContext) {
+    return this.#runners?.isOwner(task.principal) === true;
+  }
+
+  /** Whether a job of another chat is on the other side of a ticket from `chat`. */
+  #linked(chat: ChatRef, job: JobRecord) {
+    const { store } = this.#deps;
+    const origin = (ticketId: number | undefined, of: ChatRef) => {
+      const ticket =
+        ticketId === undefined ? undefined : store.getTicket(ticketId);
+      return (
+        ticket?.originAdapterId === of.adapterId &&
+        ticket.originChatId === of.chatId
+      );
+    };
+    const ticketId = ticketOfWorkChat(chat);
+    return ticketId === undefined
+      ? origin(ticketOfWorkChat(job), chat)
+      : job.ticketId === ticketId && origin(ticketId, job);
   }
 
   threadId(chat: ChatRef, taskId?: string) {
@@ -1007,7 +1047,7 @@ export class Jobs {
     const id = { type: 'string', minLength: 1, maxLength: 64 };
     const owned = (task: ToolContext, jobId: string) => {
       this.#checkTicketOwner(task.chat, task.principal.userId);
-      const job = this.find(task.chat, jobId);
+      const job = this.reach(task, jobId);
       const m = systemMessages(this.#deps.locale()).jobs;
       if (!job) throw new ToolFailure(m.notFound(jobId));
       if (
@@ -1038,7 +1078,9 @@ export class Jobs {
             ? this.#runners.summaries()
             : [];
           return Promise.resolve({
-            jobs: this.list(task.chat).map((job) => this.view(job)),
+            jobs: this.list(task.chat, 20, this.#ownerCall(task)).map((job) =>
+              this.view(job),
+            ),
             ...(runners.length && { runners }),
           });
         },
