@@ -2,6 +2,7 @@ import type {
   GatewayMessage,
   GitIdentity,
   RunnerCapabilities,
+  RunnerJobActivity,
   RunnerJobEvent,
   RunnerMessage,
   RunnerQueuedReason,
@@ -36,6 +37,18 @@ import { runnerMessages } from './messages.ts';
 import { Outbox } from './outbox.ts';
 import { proxyAgent, proxySettings } from './proxy.ts';
 import { errorDetail, logLine } from './redact.ts';
+
+/**
+ * Characters of a background task's command that `activity` carries. Kept
+ * whole, then `…`, so the status message clips it as it did the longer text.
+ */
+export const runnerBackgroundCommandChars = 60;
+
+function clipBackgroundCommand(chars: string[]) {
+  return chars.length > runnerBackgroundCommandChars
+    ? `${chars.slice(0, runnerBackgroundCommandChars).join('').trimEnd()}…`
+    : chars.join('');
+}
 
 export const loopLimits = {
   backoffStartMs: 1_000,
@@ -374,16 +387,19 @@ export class RunnerLoop {
     const now = this.#now();
     const redact = this.#deps.redactor.redact;
     const jobs = this.#activeJobs().flatMap((job) => {
-      const activity = job.activity(now);
-      if (!activity) return [];
-      const { command } = activity;
+      const reported = job.activity(now);
+      if (!reported) return [];
+      const { command, ...rest } = reported;
+      const activity: RunnerJobActivity = rest;
       if (command) {
         // Redacted before it is clipped, so no part of a secret is left.
         const chars = [...redact(command.text)];
-        command.text =
-          chars.length > runnerActivityCommandChars
+        const text = command.background
+          ? clipBackgroundCommand(chars)
+          : chars.length > runnerActivityCommandChars
             ? `${chars.slice(0, runnerActivityCommandChars - 1).join('')}…`
             : chars.join('');
+        activity.command = { runningMs: command.runningMs, text };
       }
       return [activity];
     });

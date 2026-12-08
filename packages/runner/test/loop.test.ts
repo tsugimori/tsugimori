@@ -746,6 +746,67 @@ test('activity reports running jobs with the command redacted before it is clipp
     assert.equal(activity?.command?.text, `${'x'.repeat(190)} [REDACTE…`);
     assert.equal([...(activity?.command?.text ?? '')].length, 200);
     assert.doesNotMatch(JSON.stringify(sent), /env-value/);
+    // A background task's command is clipped to 60 characters, also after
+    // redaction, and the frame carries only the protocol's fields.
+    const background = `cd /work && ${'z'.repeat(50)} env-value-to-hide ${'w'.repeat(20)}`;
+    await appendFile(
+      join(job.dir, 'agent.jsonl'),
+      [
+        {
+          type: 'assistant',
+          message: {
+            content: [
+              {
+                type: 'tool_use',
+                id: 'bg',
+                name: 'Bash',
+                input: {
+                  command: background,
+                  description: 'Hide it',
+                  run_in_background: true,
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'system',
+          subtype: 'background_tasks_changed',
+          tasks: [{ task_id: 'b9', description: 'Hide it' }],
+        },
+        {
+          type: 'system',
+          subtype: 'task_started',
+          task_id: 'b9',
+          tool_use_id: 'bg',
+          description: 'Hide it',
+        },
+        {
+          type: 'user',
+          message: {
+            content: ['t', 'b1', 'bg'].map((id) => ({
+              type: 'tool_result',
+              tool_use_id: id,
+              content: 'ok',
+            })),
+          },
+        },
+      ]
+        .map((line) => JSON.stringify(line) + '\n')
+        .join(''),
+    );
+    await until(() => job.meta.activity?.calls.length === 0);
+    const before = gw.received.length;
+    loop.reportActivity();
+    await until(() => gw.received.length > before);
+    const later = gw.received.at(-1);
+    assert.ok(later?.type === 'activity');
+    assert.deepEqual(Object.keys(later.jobs[0]?.command ?? {}).sort(), [
+      'runningMs',
+      'text',
+    ]);
+    assert.equal(later.jobs[0]?.command?.text, `${'z'.repeat(50)} [REDACTED…`);
+    assert.doesNotMatch(JSON.stringify(later), /env-valu|Hide it/);
     // Activity is not a job event: nothing waits for an acknowledgement.
     const { Outbox } = await import('../src/outbox.ts');
     assert.ok(

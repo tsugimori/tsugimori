@@ -7,7 +7,12 @@ import { test } from 'node:test';
 
 import type { DriverDeps } from '../src/driver-claude.ts';
 
-import { ClaudeJob, driverLimits, isFinalState } from '../src/driver-claude.ts';
+import {
+  ClaudeJob,
+  driverLimits,
+  isFinalState,
+  withoutCd,
+} from '../src/driver-claude.ts';
 import { driverDeps, runnerFixture, until } from './helpers.ts';
 
 type Event = Parameters<DriverDeps['emit']>[0];
@@ -206,7 +211,11 @@ test('background tasks count once the turn ended; the oldest is the one shown', 
     jobId: 'bg',
     quietMs: 17 * minute,
     stallId: activity?.stallId,
-    command: { text: 'corepack pnpm check', runningMs: 19 * minute },
+    command: {
+      text: 'corepack pnpm check',
+      runningMs: 19 * minute,
+      background: true,
+    },
     turnEnded: true,
   });
   // Once they end, nothing runs.
@@ -225,6 +234,132 @@ test('background tasks count once the turn ended; the oldest is the one shown', 
     message: { content: [{ type: 'text', text: 'Back.' }] },
   });
   assert.equal((await at(22))?.turnEnded, false);
+});
+
+const taskStarted = (
+  taskId: string,
+  toolUseId: string,
+  description: string,
+) => ({
+  type: 'system',
+  subtype: 'task_started',
+  task_id: taskId,
+  tool_use_id: toolUseId,
+  description,
+  is_backgrounded: true,
+  task_type: 'local_bash',
+});
+
+const backgroundTasks = (...tasks: { description: string; id: string }[]) => ({
+  type: 'system',
+  subtype: 'background_tasks_changed',
+  tasks: tasks.map(({ description, id }) => ({
+    task_id: id,
+    task_type: 'local_bash',
+    description,
+  })),
+});
+
+test('a background task shows the command it runs, not the description the lead gave it', async () => {
+  const { at, deps, job, write } = await runningJob('described');
+  // The order the Claude CLI writes them in.
+  await write(
+    toolUse(1, 'bash-sleep', 'Bash', {
+      command: 'sleep 1080',
+      description: 'Wait 18 minutes in background',
+      run_in_background: true,
+    }),
+    backgroundTasks({ id: 'b1', description: 'Wait 18 minutes in background' }),
+    taskStarted('b1', 'bash-sleep', 'Wait 18 minutes in background'),
+    toolResult(1, 'bash-sleep'),
+    { type: 'result', subtype: 'success', result: 'Waiting.' },
+  );
+  const activity = await at(4);
+  assert.deepEqual(activity?.command, {
+    text: 'sleep 1080',
+    runningMs: 0,
+    background: true,
+  });
+  // A later change of the task list keeps it, and so does a restart.
+  await write(
+    backgroundTasks(
+      { id: 'b1', description: 'Wait 18 minutes in background' },
+      { id: 'b2', description: 'Wait more' },
+    ),
+  );
+  await at(5);
+  const loaded = await ClaudeJob.load(deps, job.id);
+  assert.equal(
+    loaded.activity(start + 20 * minute)?.command?.text,
+    'sleep 1080',
+  );
+});
+
+test('a background command without a description or cd shows as before', async () => {
+  const { at, write } = await runningJob('plain');
+  // Without a description the CLI gives the command as one.
+  await write(
+    toolUse(1, 'bash-check', 'Bash', {
+      command: 'corepack pnpm check',
+      run_in_background: true,
+    }),
+    backgroundTasks({ id: 'b1', description: 'corepack pnpm check' }),
+    taskStarted('b1', 'bash-check', 'corepack pnpm check'),
+    toolResult(1, 'bash-check'),
+  );
+  assert.equal((await at(3))?.command?.text, 'corepack pnpm check');
+});
+
+test('a background task without its command shows its description', async () => {
+  const { at, write } = await runningJob('unmatched');
+  // A task whose call the runner did not read, such as one from before it
+  // restarted, and one started by another tool.
+  await write(
+    backgroundTasks({ id: 'b1', description: 'Wait 18 minutes in background' }),
+    taskStarted('b1', 'unknown-call', 'Wait 18 minutes in background'),
+    toolUse(2, 'agent-1', 'Agent', { prompt: 'Look' }),
+    taskStarted('a2', 'agent-1', 'Look around'),
+    { type: 'result', subtype: 'success', result: 'Waiting.' },
+  );
+  assert.deepEqual((await at(4))?.command, {
+    text: 'Wait 18 minutes in background',
+    runningMs: 0,
+    background: true,
+  });
+});
+
+test('a background command drops its leading cd steps', async () => {
+  const { at, write } = await runningJob('cd');
+  const command =
+    'cd /x/y && cd "a b" && timeout 1500 corepack pnpm check > log 2>&1';
+  await write(
+    toolUse(1, 'bash-cd', 'Bash', {
+      command,
+      description: 'Run the checks',
+      run_in_background: true,
+    }),
+    taskStarted('b1', 'bash-cd', 'Run the checks'),
+    backgroundTasks({ id: 'b1', description: 'Run the checks' }),
+    toolResult(1, 'bash-cd'),
+    // Without a description the CLI uses the command, which drops them too.
+    backgroundTasks(
+      { id: 'b1', description: 'Run the checks' },
+      { id: 'b2', description: 'cd /x && sleep 5' },
+    ),
+  );
+  const activity = await at(2);
+  assert.equal(
+    activity?.command?.text,
+    'timeout 1500 corepack pnpm check > log 2>&1',
+  );
+  assert.equal(withoutCd('cd /x && sleep 5'), 'sleep 5');
+  // Only leading steps, and a foreground command keeps them.
+  assert.equal(withoutCd('make && cd /x && ls'), 'make && cd /x && ls');
+  await write(toolUse(3, 'bash-fg', 'Bash', { command: 'cd /x && make' }));
+  assert.deepEqual((await at(3))?.command, {
+    text: 'cd /x && make',
+    runningMs: 0,
+  });
 });
 
 test('subagent output and tool results are output; the innermost open call is shown', async () => {
@@ -297,7 +432,7 @@ test('a restarted runner continues the stall it was timing', async () => {
     ...before,
     // Lines without their own time count from when they were read.
     quietMs: 17 * minute,
-    command: { text: 'sleep 3600', runningMs: 17 * minute },
+    command: { text: 'sleep 3600', runningMs: 17 * minute, background: true },
   });
   assert.equal(later?.stallId, before.stallId);
 });
