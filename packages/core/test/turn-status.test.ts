@@ -393,7 +393,10 @@ test('after the agent’s own status fails to send, its later statuses are skipp
   };
   await ask();
   await until(t, () => failed);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The next status follows only once the failure has been handled.
+  await until(t, () =>
+    f.logs.some(({ event }) => event === 'outbound.progress_send_failed'),
+  );
   pause.wait.resolve();
   await f.gateway.idle();
   assert.deepEqual(progressResults, [{ queued: true }, { skipped: true }]);
@@ -402,7 +405,7 @@ test('after the agent’s own status fails to send, its later statuses are skipp
 
 test('after a rate limit the status waits out the retry delay and holds no edit ahead of the reply', async (t) => {
   const retryAfterMs = 150;
-  const run = async (finish: boolean) => {
+  const run = async (finish: boolean, editIntervalMs: number) => {
     const pause = gate();
     const { f, clock, calls, ask } = await statusFixture(
       t,
@@ -410,17 +413,18 @@ test('after a rate limit the status waits out the retry delay and holds no edit 
       { locale: 'en' },
     );
     const { platform } = f.platform;
-    platform.capabilities.outboundRate = {
-      minIntervalMs: 0,
-      editIntervalMs: 60,
-    };
+    const rate = { minIntervalMs: 0, editIntervalMs: 60 };
+    platform.capabilities.outboundRate = rate;
     const at: number[] = [];
     let edits = 0;
     platform.editMessage = async (target, { text }) => {
       at.push(performance.now());
       calls.push(`edit ${target.messageId} ${text}`);
-      if (++edits === 1)
+      if (++edits === 1) {
+        // Only the wait after the rate limit follows the given interval.
+        rate.editIntervalMs = editIntervalMs;
         throw Object.assign(new Error('Too Many Requests'), { retryAfterMs });
+      }
     };
     const send = platform.send.bind(platform);
     platform.send = (message, options) => {
@@ -443,7 +447,7 @@ test('after a rate limit the status waits out the retry delay and holds no edit 
     return { at, calls };
   };
 
-  const waited = await run(false);
+  const waited = await run(false, 60);
   assert.deepEqual(waited.calls.slice(0, 3), [
     'send Thinking… 0:10',
     'edit bot-1 Thinking… 0:15',
@@ -453,7 +457,9 @@ test('after a rate limit the status waits out the retry delay and holds no edit 
   assert.ok(waited.at[2]! - waited.at[1]! >= retryAfterMs + 50);
 
   // A reply that is ready meanwhile goes out without a status edit before it.
-  const replied = await run(true);
+  // The reply waits only for the retry delay; the status edit, due after the
+  // retry delay plus a long edit interval, cannot come first on a slow host.
+  const replied = await run(true, 60_000);
   assert.deepEqual(replied.calls, [
     'send Thinking… 0:10',
     'edit bot-1 Thinking… 0:15',
