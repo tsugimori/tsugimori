@@ -133,6 +133,7 @@ export interface TicketDependencies {
   /** Every running platform adapter. */
   adapters(): readonly PlatformAdapter[];
   auth: Auth;
+  /** Cancels a job that new requirements voided, without waking its chat. */
   cancelJob(id: string): Promise<boolean>;
   config(): Config;
   /** Keeps running turns of a chat from saving a session that missed older messages. */

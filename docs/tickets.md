@@ -154,7 +154,7 @@ Every review is logged (`ticket.decision_review`) and traced in full: the action
 
 ## Requirement changes
 
-A new `requirements` version cancels the ticket's running background jobs, because they were started against the old version. The ticket records a `jobs_voided` event with the cancelled job IDs, and the tool result tells the agent to re-plan.
+A new `requirements` version cancels the ticket's running background jobs, because they were started against the old version. The ticket records a `jobs_voided` event with the cancelled job IDs, and the tool result tells the agent to re-plan. A voided job does not wake the chat, neither when it is cancelled nor when its result arrives later.
 
 ## Runner jobs
 

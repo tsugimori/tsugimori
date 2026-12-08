@@ -781,7 +781,9 @@ export class Gateway {
           return adapter && id !== workAdapterId ? [adapter] : [];
         }),
       auth: this.#auth,
-      cancelJob: (id) => this.#jobs.cancel(id),
+      // A job voided by new requirements does not wake the chat: the agent
+      // that wrote them gets the job in the tool result.
+      cancelJob: (id) => this.#jobs.cancel(id, { wake: false }),
       invalidateSessions: (chat) => this.#tasks.invalidateSession(chat),
       config: () => this.#runtime.config,
       log,

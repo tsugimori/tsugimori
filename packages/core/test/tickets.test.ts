@@ -4566,6 +4566,41 @@ const savedRunner = (id: string) => ({
   capabilities: null,
 });
 
+test('a job voided by new requirements ends without waking the chat', async (t) => {
+  const f = await ticketsFixture(t);
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
+  await f.settled();
+  const reply = f.sent('m1').at(-1)!;
+  const inTicket = { replyTo: { id: reply.messageId }, repliesToBot: true };
+  await f.call(
+    'm2',
+    'ticket.artifact',
+    { ticket: 1, kind: 'requirements', title: 'Scope', body: '- one' },
+    inTicket,
+  );
+  const result = (await f.call(
+    'm3',
+    'job.start',
+    { jobs: [{ label: 'deploy', prompt: 'Check the deploy', query: true }] },
+    inTicket,
+  )) as { jobs: { jobId?: string }[] };
+  const jobId = result.jobs[0]!.jobId!;
+  const voided = (await f.call(
+    'm4',
+    'ticket.artifact',
+    { ticket: 1, kind: 'requirements', title: 'Scope', body: '- two' },
+    inTicket,
+  )) as { voidedJobs?: string[] };
+  assert.deepEqual(voided.voidedJobs, [jobId]);
+  await until(t, () => f.store.getJob(jobId)?.status === 'cancelled');
+  // The end is recorded as silent, so a late result does not wake either.
+  assert.equal(
+    f.store.jobEvents(jobId, { kinds: ['state'] }).at(-1)?.data?.silent,
+    true,
+  );
+});
+
 test('a runner job started for a ticket is reviewed once, before it is dispatched', async (t) => {
   const f = await ticketsFixture(t);
   f.store.saveRunner(savedRunner('box'));
