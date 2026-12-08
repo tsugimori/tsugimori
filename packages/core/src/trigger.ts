@@ -5,6 +5,27 @@ type Decision = Pick<TriggerDecision, 'reason' | 'triggered'>;
 
 export const triggerModes = ['always', 'mention', 'off'] as const;
 
+/**
+ * Whether the message is a forward in a group. Its text was written by
+ * another author, so its tags, the bot's name and commands in it do not
+ * address the bot. A forward in a DM is sent for the bot to read and still
+ * counts.
+ */
+export function forwardedIntoGroup(
+  message: Pick<InboundMessage, 'chatKind' | 'forwarded'>,
+) {
+  return message.forwarded === true && message.chatKind !== 'dm';
+}
+
+/** The message without a mention of the bot when it is a forward in a group. */
+export function withoutForwardedMention<T extends InboundMessage>(
+  message: T,
+): T {
+  return forwardedIntoGroup(message) && message.mentionsBot
+    ? { ...message, mentionsBot: false }
+    : message;
+}
+
 export function shouldTrigger(
   message: InboundMessage,
   owner: boolean,
@@ -38,7 +59,9 @@ export function shouldTrigger(
     reason:
       message.mentionsBot || message.repliesToBot
         ? 'not-allowlisted'
-        : 'not-addressed',
+        : forwardedIntoGroup(message)
+          ? 'forwarded'
+          : 'not-addressed',
   };
 }
 

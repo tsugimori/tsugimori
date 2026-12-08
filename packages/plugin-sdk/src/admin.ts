@@ -169,6 +169,8 @@ export type TriggerReason =
   | 'not-addressed'
   | 'not-allowlisted'
   | 'addressed-to-other'
+  /** A forward in a group: its text was written by another author and does not address the bot. */
+  | 'forwarded'
   | 'deleted'
   | 'duplicate'
   /** The message would trigger, but the gateway is shutting down. */

@@ -223,6 +223,11 @@ export interface InboundMessage extends InboundBase {
   chatKind: 'dm' | 'group' | 'supergroup';
   chatTitle?: string;
   edited?: boolean;
+  /**
+   * Set when the platform marks the message as forwarded. Report
+   * `mentionsBot` from the text as usual: in groups the gateway does not let
+   * a forward's text address the bot.
+   */
   forwarded?: boolean;
   /** Original sender, chat and time of a forwarded message, when the platform reports them. */
   forwardOrigin?: ForwardOrigin;

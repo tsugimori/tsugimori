@@ -196,8 +196,10 @@ import { openTicketStatuses, Tickets } from './tickets.ts';
 import { ToolDetails } from './tool-details.ts';
 import {
   shouldTrigger as decideTrigger,
+  forwardedIntoGroup,
   canTrigger as shouldTrigger,
   triggerModes,
+  withoutForwardedMention,
 } from './trigger.ts';
 import { gatewayBuild } from './version.ts';
 import {
@@ -2855,9 +2857,14 @@ export class Gateway {
     const { store } = this.#deps;
     if (inbound.type === 'chat-migrated')
       this.#commandMenus.migrateChat(adapter, inbound);
-    const original =
+    const incoming =
       inbound.type === 'chat-migrated' ? inbound.message : inbound;
-    if (!original) return;
+    if (!incoming) return;
+    // From here on a forward in a group does not mention the bot.
+    const original =
+      incoming.type === 'message'
+        ? withoutForwardedMention(incoming)
+        : incoming;
     const { chatId } = store.resolveChat({
       adapterId: adapter.id,
       chatId: original.chatId,
@@ -2991,7 +2998,10 @@ export class Gateway {
       display: event.userDisplay ?? null,
       username: event.userUsername,
     };
-    const parsed = parseCommand(event.text, adapter.botIdentity?.username);
+    // A command in a forward in a group was written by another author.
+    const parsed = forwardedIntoGroup(event)
+      ? undefined
+      : parseCommand(event.text, adapter.botIdentity?.username);
     const command = parsed === 'other-bot' ? undefined : parsed;
     if (
       inbound.type !== 'chat-migrated' &&
@@ -3360,7 +3370,7 @@ export class Gateway {
           );
     if (
       !triggered &&
-      reason === 'not-addressed' &&
+      (reason === 'not-addressed' || reason === 'forwarded') &&
       event.chatKind !== 'dm' &&
       incognitoThreadId === undefined &&
       (!replyId || message.replyTo) &&

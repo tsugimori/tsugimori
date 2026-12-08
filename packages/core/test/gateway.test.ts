@@ -3,6 +3,7 @@ import type {
   AdminEvent,
   AgentConnector,
   AgentRequest,
+  ChatRef,
   ChoiceUpdate,
   ContextBlock,
   ImageUpload,
@@ -11455,6 +11456,143 @@ test('a Telegram owner reply carries repliesToYou without a mention', async (t) 
   assert.equal('mentionsYou' in current.message, false);
 });
 
+test('a forward in a group does not address the bot through its text', async (t) => {
+  const requests: AgentRequest[] = [];
+  const f = await fixture(t, async function* (request) {
+    requests.push(request);
+    yield { type: 'text.final', text: 'Done' };
+  });
+  const bot = { id: '42', username: 'testbot', displayName: 'Test Bot' };
+  const tagged = '@testbot 查一下這個';
+  const forwardOrigin = {
+    type: 'user',
+    sender_user: { id: 9, first_name: '日太' },
+    date: 1796701101,
+  };
+  const telegram = (
+    messageId: number,
+    text: string,
+    extra: Record<string, unknown> = {},
+    room: Record<string, unknown> = { id: -1001, type: 'supergroup' },
+  ) => {
+    const update = mapUpdate(
+      {
+        message: {
+          chat: room,
+          from: { id: 79 },
+          message_id: messageId,
+          text,
+          entities: text.startsWith('@testbot')
+            ? [{ type: 'mention', offset: 0, length: 8 }]
+            : [{ type: 'bot_command', offset: 0, length: text.indexOf(' ') }],
+          ...extra,
+        },
+      },
+      bot,
+    );
+    assert.equal(update?.type, 'message');
+    return { ...update, userId: 'owner' };
+  };
+  const group = { adapterId, chatId: '-1001' };
+  const decision = (room: ChatRef, messageId: string) => {
+    const seq = f.store.getMessage(room, messageId)!.seq;
+    return f.store.triggersForMessages([seq]).get(seq);
+  };
+  const current = (messageId: string) =>
+    requests
+      .flatMap(({ context }) => context)
+      .find(({ message }) => message?.id === messageId)?.message;
+
+  // A forward that tags the bot in a group: no task, stored as a forward.
+  await f.platform.emit(telegram(1, tagged, { forward_origin: forwardOrigin }));
+  await f.gateway.idle();
+  assert.equal(requests.length, 0);
+  assert.equal(decision(group, '1')?.reason, 'forwarded');
+  assert.equal(decision(group, '1')?.triggered, false);
+  const stored = f.store.getMessage(group, '1');
+  assert.equal(stored?.text, tagged);
+  assert.equal(stored?.metadata?.forwarded, true);
+  assert.equal(stored?.metadata?.forwardOrigin?.sender?.name, '日太');
+  assert.equal(stored?.metadata?.mentionsBot, undefined);
+
+  // Commands in a group forward do not run, with or without the bot's name.
+  await f.platform.emit(
+    telegram(2, '/trigger always', { forward_origin: forwardOrigin }),
+  );
+  await f.platform.emit(
+    telegram(3, '/trigger@testbot always', { forward_origin: forwardOrigin }),
+  );
+  await f.gateway.idle();
+  assert.equal(f.store.getChat(group)?.triggerMode ?? null, null);
+  assert.equal(decision(group, '2')?.reason, 'forwarded');
+  assert.equal(decision(group, '3')?.reason, 'forwarded');
+  assert.equal(
+    f.platform.sent.filter(({ chatId }) => chatId === '-1001').length,
+    0,
+  );
+  assert.equal(requests.length, 0);
+
+  // The same text sent, not forwarded, still mentions the bot.
+  await f.platform.emit(telegram(4, tagged));
+  await f.gateway.idle();
+  assert.equal(decision(group, '4')?.reason, 'mention');
+  assert.equal(current('4')?.mentionsYou, true);
+
+  // A reply that tags the bot on the forward triggers and reads it; the
+  // forward in its history still does not mention the bot.
+  await f.platform.emit(
+    telegram(5, '@testbot 這是什麼', {
+      reply_to_message: {
+        message_id: 1,
+        from: { id: 79 },
+        forward_origin: forwardOrigin,
+        text: tagged,
+      },
+    }),
+  );
+  await f.gateway.idle();
+  assert.equal(decision(group, '5')?.reason, 'mention');
+  assert.equal(current('5')?.mentionsYou, true);
+  assert.equal(current('5')?.replyTo?.text, tagged);
+  const forward = requests
+    .at(-1)
+    ?.context.find(({ message }) => message?.id === '1')?.message;
+  assert.equal(forward?.forwarded && typeof forward.forwarded, 'object');
+  assert.equal(forward && 'mentionsYou' in forward, false);
+
+  // A forward in a DM is sent for the bot to read and keeps its mention.
+  await f.platform.emit(
+    telegram(
+      6,
+      tagged,
+      { forward_origin: forwardOrigin },
+      { id: 79, type: 'private' },
+    ),
+  );
+  await f.gateway.idle();
+  assert.equal(decision({ adapterId, chatId: '79' }, '6')?.triggered, true);
+  assert.equal(current('6')?.mentionsYou, true);
+});
+
+test('a forward in a group triggers only by the chat setting', () => {
+  const forward = inbound('f', '@testbot /status', {
+    chatKind: 'group',
+    forwarded: true,
+  });
+  assert.deepEqual(decideTrigger(forward, true, true), {
+    triggered: false,
+    reason: 'forwarded',
+  });
+  assert.deepEqual(decideTrigger(forward, true, true, false, 'always'), {
+    triggered: true,
+    reason: 'always',
+  });
+  assert.deepEqual(decideTrigger(forward, true, true, false, 'off'), {
+    triggered: false,
+    reason: 'off',
+  });
+});
+
 test('records and redacts framework and external tool details without changing agent history', async (t) => {
   const savedValue = 'fixture saved phrase';
   const processValue = 'fixture process phrase';
@@ -18482,6 +18620,8 @@ test('addressed chat memory has source attribution, forgets entries, and separat
       at: Date.UTC(2026, 11, 2),
     }),
   );
+  // A forward in a group triggers only when the chat handles every message.
+  await say('forward-always', '/trigger always', 'owner');
   await f.platform.emit(
     inbound('forwarded-memory', 'Remember this forwarded note', {
       forwarded: true,
@@ -18492,6 +18632,7 @@ test('addressed chat memory has source attribution, forgets entries, and separat
     }),
   );
   await f.gateway.idle();
+  await say('forward-mention', '/trigger mention', 'owner');
   assert.deepEqual(handled.sort(), ['bot-memory', 'forwarded-memory']);
   for (const id of ['bot-memory', 'forwarded-memory'])
     assert.equal(
