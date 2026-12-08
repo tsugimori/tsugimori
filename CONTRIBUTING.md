@@ -76,6 +76,8 @@ corepack pnpm lint:commits
 
 Tests live in the `test/` directory of each package and plugin and run under `node --test`. Keep tests deterministic and offline: inject dependencies and replace external systems with fakes.
 
+Tests that create git repositories must not depend on the git environment they run in, such as a runner job's `GIT_CONFIG_*` with a `core.hooksPath` that adds trailers. The runner's `test/helpers.ts` clears every `GIT_*` variable and the job hooks' inputs from `process.env` and turns off the global and system git configuration for the tests that import it.
+
 | To test                             | Use                                                                                                                   |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Platform adapters                   | `checkAdapterContract` from `@tsugimori/plugin-sdk/contract-test`, with a fake platform API.                          |

@@ -11,6 +11,30 @@ import { gitEnv } from '../src/git.ts';
 
 const fixture = resolve(import.meta.dirname, '..', 'fixtures', 'claude.mjs');
 
+/**
+ * Keeps the git environment the tests run in out of the repositories they
+ * create. A runner job, for example, sets `GIT_CONFIG_COUNT` with a
+ * `core.hooksPath` whose hooks add a Co-authored-by trailer, and the identity
+ * and `TSUGIMORI_CO_AUTHOR` those hooks read. The tests and the runner code
+ * they drive start git from `process.env`, so it is cleaned once here: every
+ * `GIT_*` variable and the hooks' inputs go, and the global and system
+ * configuration are not read.
+ */
+function isolateGit(env: NodeJS.ProcessEnv) {
+  for (const name of Object.keys(env)) {
+    if (
+      name.startsWith('GIT_') ||
+      name === 'TSUGIMORI_CO_AUTHOR' ||
+      name === 'TSUGIMORI_BASE_REF'
+    )
+      delete env[name];
+  }
+  env.GIT_CONFIG_GLOBAL = '/dev/null';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+}
+
+isolateGit(process.env);
+
 export const identity = {
   GIT_AUTHOR_NAME: 'Runner Test',
   GIT_AUTHOR_EMAIL: 'runner@example.com',
