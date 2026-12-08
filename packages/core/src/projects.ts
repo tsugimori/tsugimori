@@ -232,6 +232,9 @@ export function resolveDelivery({
   return requested ?? continued ?? project?.delivery ?? defaultDelivery;
 }
 
+/** The agent guidance files of a project repository, in the order they are read. */
+export const agentGuidanceFiles = ['AGENTS.md', 'CLAUDE.md'] as const;
+
 export interface ProjectDependencies {
   /** Directory for fetched copies of project repositories. */
   cacheDirectory: string;
@@ -435,26 +438,7 @@ export class Projects {
       );
     if (head === project.lastHead) return [];
     const directory = this.#cache(project.name);
-    const exists = await stat(directory).then(
-      () => true,
-      () => false,
-    );
-    if (!exists) {
-      await mkdir(this.#deps.cacheDirectory, { recursive: true });
-      await git(['init', '--bare', '--quiet', directory]);
-    }
-    await git(
-      [
-        `--git-dir=${directory}`,
-        'fetch',
-        '--no-tags',
-        '--quiet',
-        '--',
-        project.remoteUrl,
-        `+refs/heads/${project.defaultBranch}:refs/heads/${project.defaultBranch}`,
-      ],
-      { timeoutMs: 300_000 },
-    );
+    await this.#fetch(project);
     // After a head move only the new commits are read. Without the previous
     // head in the copy, such as after a force push into a fresh copy, the
     // whole branch is read; a commit is still recorded once.
@@ -498,6 +482,79 @@ export class Projects {
       commits: commits.length,
     });
     return commits;
+  }
+
+  /**
+   * The project's agent guidance files on its default branch, such as
+   * AGENTS.md, read from the local copy as the last `check` left it, without
+   * asking the remote. Only when there is no copy of the branch yet is it
+   * fetched once. Missing files are left out; a copy that cannot be read
+   * fails.
+   */
+  async agentGuidance(name: string) {
+    const project = this.get(name);
+    if (!project) throw new Error(`Project "${name}" is not registered`);
+    const directory = `--git-dir=${this.#cache(project.name)}`;
+    const ref = `refs/heads/${project.defaultBranch}`;
+    const copied = await this.#deps
+      .git([directory, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!copied) await this.#fetch(project);
+    const present = new Set(
+      (
+        await this.#deps.git([
+          directory,
+          'ls-tree',
+          '--name-only',
+          ref,
+          '--',
+          ...agentGuidanceFiles,
+        ])
+      )
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+    const files: { path: string; text: string }[] = [];
+    for (const path of agentGuidanceFiles)
+      if (present.has(path))
+        files.push({
+          path,
+          text: await this.#deps.git([directory, 'show', `${ref}:${path}`]),
+        });
+    return files;
+  }
+
+  /**
+   * Fetches the project's default branch into its local copy, creating the
+   * copy when there is none.
+   */
+  async #fetch(project: ProjectRecord) {
+    const { git } = this.#deps;
+    const directory = this.#cache(project.name);
+    const exists = await stat(directory).then(
+      () => true,
+      () => false,
+    );
+    if (!exists) {
+      await mkdir(this.#deps.cacheDirectory, { recursive: true });
+      await git(['init', '--bare', '--quiet', directory]);
+    }
+    await git(
+      [
+        `--git-dir=${directory}`,
+        'fetch',
+        '--no-tags',
+        '--quiet',
+        '--',
+        project.remoteUrl,
+        `+refs/heads/${project.defaultBranch}:refs/heads/${project.defaultBranch}`,
+      ],
+      { timeoutMs: 300_000 },
+    );
   }
 
   /** The gateway's own repository, named after its `origin` remote. */

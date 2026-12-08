@@ -228,9 +228,6 @@ export interface TicketEvent {
    */
   deliveredTo: string | null;
   kind: TicketEventKind;
-  /** An autonomous decision waiting for the owner to acknowledge it. */
-  needsReview: boolean;
-  reviewedAt: number | null;
   seq: number;
   text: string;
   ticketId: number;
@@ -240,10 +237,28 @@ export interface TicketEvent {
 export type TicketQuestionStatus =
   'open' | 'answered' | 'accepted' | 'changed' | 'deferred';
 
+/**
+ * Why a question goes to the owner instead of being decided by the agent:
+ * an irreversible action, cost, permissions and security, a deviation from an
+ * earlier owner decision, a user-visible choice the owner's goal does not
+ * settle, or information or an action only the owner has.
+ */
+export type TicketQuestionCategory =
+  | 'irreversible'
+  | 'cost'
+  | 'security'
+  | 'deviation'
+  | 'no_direction'
+  | 'missing_info';
+
 export interface TicketQuestion {
   answer: string | null;
   /** The message that closed the question. */
   answerRef: string | null;
+  /** Null for questions asked before categories existed. */
+  category: null | TicketQuestionCategory;
+  /** What was checked before a `missing_info` question. */
+  checked: null | string;
   closedAt: number | null;
   createdAt: number;
   /** The chat message that carries the question. */
@@ -751,11 +766,14 @@ export interface Store {
     artifact: Omit<TicketArtifact, 'version'>,
   ): TicketArtifact | undefined;
   addTicketEvent(
-    event: Omit<TicketEvent, 'deliveredTo' | 'reviewedAt' | 'seq'>,
+    event: Omit<TicketEvent, 'deliveredTo' | 'seq'>,
   ): TicketEvent | undefined;
   addTicketQuestions(
     ticketId: number,
-    questions: readonly Pick<TicketQuestion, 'proposal' | 'text'>[],
+    questions: readonly Pick<
+      TicketQuestion,
+      'category' | 'checked' | 'proposal' | 'text'
+    >[],
     createdAt: number,
   ): TicketQuestion[];
   addTicketRelation(relation: TicketRelation): boolean;
@@ -1243,8 +1261,6 @@ export interface Store {
    */
   reportedTickets(ref: ChatRef, userId: string, limit: number): TicketRecord[];
   resolveChat(ref: ChatRef): ChatRef;
-  /** Marks a ticket's autonomous decisions as reviewed. */
-  reviewTicketEvents(ticketId: number, at: number): number;
   /**
    * Older messages entered a conversation: drop its stored session and the
    * summary that covers `seq`, so the next turn loads them from history.
@@ -1286,8 +1302,6 @@ export interface Store {
     query: string,
     limit: number,
   ): { description: string; emoji?: string; fileId: string }[];
-  /** A sender's live inbound messages in a chat, newest first. */
-  senderMessages(ref: ChatRef, userId: string, limit: number): MessageRecord[];
   sessionHistory(scope: string): SessionHistory;
   setAllowlisted(ref: ChatRef, allowlisted: boolean): void;
   setAutoUpdate(enabled: boolean): void;
@@ -1335,7 +1349,6 @@ export interface Store {
     kind?: TicketEventKind;
     /** The newest events to return; every matching event when omitted. */
     limit?: number;
-    needsReview?: boolean;
     /** Only events that no turn has taken yet, or that this turn took. */
     pendingFor?: string;
     since?: number;

@@ -1645,24 +1645,6 @@ export class SqliteStore implements Store {
     );
   }
 
-  senderMessages(ref: ChatRef, userId: string, limit: number) {
-    return this.#db
-      .select()
-      .from(messages)
-      .where(
-        and(
-          chatScope(messages, this.resolveChat(ref)),
-          eq(messages.direction, 'inbound'),
-          eq(messages.userId, userId),
-          eq(messages.deleted, false),
-        ),
-      )
-      .orderBy(desc(messages.seq))
-      .limit(limit)
-      .all()
-      .map((row) => readMessage(row));
-  }
-
   getChatUserIdByUsername(ref: ChatRef, username: string) {
     const matches = this.#db
       .selectDistinct({ userId: messages.userId })
@@ -3088,9 +3070,7 @@ export class SqliteStore implements Store {
       .all();
   }
 
-  addTicketEvent(
-    event: Omit<TicketEvent, 'deliveredTo' | 'reviewedAt' | 'seq'>,
-  ) {
+  addTicketEvent(event: Omit<TicketEvent, 'deliveredTo' | 'seq'>) {
     return this.#db.insert(ticketEvents).values(event).returning().get();
   }
 
@@ -3116,14 +3096,6 @@ export class SqliteStore implements Store {
                   isNull(ticketEvents.deliveredTo),
                   eq(ticketEvents.deliveredTo, query.pendingFor),
                 ),
-            query.needsReview === undefined
-              ? undefined
-              : and(
-                  eq(ticketEvents.needsReview, query.needsReview),
-                  query.needsReview
-                    ? isNull(ticketEvents.reviewedAt)
-                    : undefined,
-                ),
           ),
         )
         .orderBy(desc(ticketEvents.seq))
@@ -3148,25 +3120,12 @@ export class SqliteStore implements Store {
       .run();
   }
 
-  reviewTicketEvents(ticketId: number, at: number) {
-    return Number(
-      this.#db
-        .update(ticketEvents)
-        .set({ reviewedAt: at })
-        .where(
-          and(
-            eq(ticketEvents.ticketId, ticketId),
-            eq(ticketEvents.needsReview, true),
-            isNull(ticketEvents.reviewedAt),
-          ),
-        )
-        .run().changes,
-    );
-  }
-
   addTicketQuestions(
     ticketId: number,
-    questions: readonly Pick<TicketQuestion, 'proposal' | 'text'>[],
+    questions: readonly Pick<
+      TicketQuestion,
+      'category' | 'checked' | 'proposal' | 'text'
+    >[],
     createdAt: number,
   ) {
     return this.#db.transaction(
@@ -3185,6 +3144,8 @@ export class SqliteStore implements Store {
               n: ++n,
               text: question.text,
               proposal: question.proposal,
+              category: question.category,
+              checked: question.checked,
               status: 'open',
               createdAt,
             })

@@ -800,8 +800,9 @@ export class Gateway {
       ownerRoute: (origin) => this.#ownerRoute(origin),
       projects: this.#projects,
       // The default agent's main model, in a fresh context without tools.
-      reviewDecision: (input, signal) =>
+      reviewDecision: (input, signal, timeoutMs) =>
         reviewDecision(input, {
+          timeoutMs,
           locale: this.#runtime.config.locale,
           log,
           redact: (text) => toolDetails.redactor()(text),
@@ -1459,6 +1460,7 @@ export class Gateway {
           relay: this.#runnerRelay,
           store,
           target: (job) => this.#jobAddress(job),
+          reviews: this.#tickets,
           ticketAvailable: (ticket, task) =>
             this.#tickets.available(ticket, task),
           trace: this.#trace,

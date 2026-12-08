@@ -5,6 +5,7 @@ import type {
   TicketEvent,
   TicketKind,
   TicketQuestion,
+  TicketQuestionCategory,
   TicketQuestionStatus,
   TicketRelationKind,
   TicketStatus,
@@ -30,10 +31,11 @@ interface EventTemplates {
   mergedInto(id: number): string;
   moved(from: number | null, to: number | null): string;
   opened(title: string, kind: string): string;
+  override(text: string, reason: string): string;
   plan(done: number, items: number): string;
-  question(id: string, text: string): string;
+  question(id: string, text: string, category?: string): string;
   relation(kind: string, id: number): string;
-  review(action: string, count: number): string;
+  review(action: string, count: number, skipped?: string): string;
   reviewFailed(action: string): string;
   splitChild(id: number, title: string): string;
   splitParent(id: number): string;
@@ -51,6 +53,14 @@ const messages = {
       dropped: 'dropped',
     } satisfies Record<TicketStatus, string>,
     kind: { dev: 'dev', ops: 'ops' } satisfies Record<TicketKind, string>,
+    questionCategory: {
+      irreversible: 'irreversible',
+      cost: 'costs money',
+      security: 'permissions and security',
+      deviation: 'deviates from a decision',
+      no_direction: 'no direction from the goal',
+      missing_info: 'missing information or needs the owner',
+    } satisfies Record<TicketQuestionCategory, string>,
     questionStatus: {
       open: 'open',
       answered: 'answered',
@@ -91,7 +101,9 @@ const messages = {
       attached: (count) =>
         `${count} ${count === 1 ? 'message' : 'messages'} attached`,
       decision: (text, autonomous) =>
-        `${autonomous ? 'Decided while you were away' : 'Decision'}: ${text}`,
+        `${autonomous ? 'Decided by the agent' : 'Decision'}: ${text}`,
+      override: (text, reason) =>
+        `You overrode the agent’s decision: ${text} (reason: ${reason})`,
       delivery: (stage, sha) =>
         `${stage === 'merged' ? 'Merged' : 'Deployed'} ${sha}`,
       home: (chat) => `Now discussed in ${chat}`,
@@ -105,10 +117,11 @@ const messages = {
         `Message moved ${from === null ? 'in' : `from #${from}`} ${to === null ? 'out of tickets' : `to #${to}`}`,
       opened: (title, kind) => `Opened (${kind}): ${title}`,
       plan: (done, items) => `Plan updated: ${done}/${items} done`,
-      question: (id, text) => `Asked ${id}: ${text}`,
+      question: (id, text, category) =>
+        `Asked ${id}${category ? ` (${category})` : ''}: ${text}`,
       relation: (kind, id) => `${kind} #${id}`,
-      review: (action, count) =>
-        `Review of ${action}: ${count} ${count === 1 ? 'finding' : 'findings'}`,
+      review: (action, count, skipped) =>
+        `Review of ${action}: ${count} ${count === 1 ? 'finding' : 'findings'}${skipped ? ` (principles not checked: ${skipped})` : ''}`,
       reviewFailed: (action) => `Review of ${action} failed`,
       splitChild: (id, title) => `Split into #${id}: ${title}`,
       splitParent: (id) => `Split from #${id}`,
@@ -128,6 +141,19 @@ const messages = {
       allAnswered: 'All questions are answered.',
       replaced: (id: number) =>
         `#${id}: the open questions are in a newer message below.`,
+    },
+    requirements: {
+      pain: 'Pain point',
+      outcome: 'After this ships',
+      adds: 'Adds',
+      addsNothing: 'Adds nothing',
+      notDoing: 'Not doing',
+      existing: 'Can what exists do it?',
+      untouched: 'Behavior that must not change',
+      premises: 'Premises for the lead to check',
+      selfDecided: 'Decided by me, visible to users',
+      line: (label: string, text: string) => `**${label}:** ${text}`,
+      separator: '; ',
     },
     remaining: 'Open tickets',
     waiting: 'Waiting on you',
@@ -158,8 +184,6 @@ const messages = {
       `${id} ${text} · answered, waiting for your decision`,
     pendingApproval: (id: number, count: number) =>
       `#${id}: ${count} pending ${count === 1 ? 'approval' : 'approvals'}`,
-    decisionToReview: (id: number, text: string) =>
-      `#${id}: decision made while you were away · ${text}`,
     eventLine: (time: string, id: number, text: string) =>
       `${time} #${id} ${text}`,
     usage: `Usage: ${c('/tickets')} [remaining|waiting|today|stale] or ${c('/tickets home')} <number>`,
@@ -215,6 +239,14 @@ const messages = {
       dropped: '不做',
     } satisfies Record<TicketStatus, string>,
     kind: { dev: '開發', ops: '維運' } satisfies Record<TicketKind, string>,
+    questionCategory: {
+      irreversible: '不可逆',
+      cost: '花錢',
+      security: '權限和安全',
+      deviation: '偏離決定',
+      no_direction: '推不出方向',
+      missing_info: '缺資訊或要本人動手',
+    } satisfies Record<TicketQuestionCategory, string>,
     questionStatus: {
       open: '待回答',
       answered: '已回覆，待確認',
@@ -254,7 +286,9 @@ const messages = {
       artifact: (kind, version, title) => `${kind} v${version}：${title}`,
       attached: (count) => `加入 ${count} 則訊息`,
       decision: (text, autonomous) =>
-        `${autonomous ? '你不在時做的決定' : '決定'}：${text}`,
+        `${autonomous ? 'agent 自己定的' : '決定'}：${text}`,
+      override: (text, reason) =>
+        `你推翻了 agent 的決定：${text}（原因：${reason}）`,
       delivery: (stage, sha) =>
         `${stage === 'merged' ? '已合併' : '已部署'} ${sha}`,
       home: (chat) => `改在 ${chat} 討論`,
@@ -268,9 +302,11 @@ const messages = {
         `訊息${from === null ? '移入' : `從 #${from} 移出`}${to === null ? '，不屬於任何工單' : `，移到 #${to}`}`,
       opened: (title, kind) => `開單（${kind}）：${title}`,
       plan: (done, items) => `更新計畫：完成 ${done}/${items}`,
-      question: (id, text) => `提問 ${id}：${text}`,
+      question: (id, text, category) =>
+        `提問 ${id}${category ? `（${category}）` : ''}：${text}`,
       relation: (kind, id) => `${kind} #${id}`,
-      review: (action, count) => `審查${action}：${count} 個問題`,
+      review: (action, count, skipped) =>
+        `審查${action}：${count} 個問題${skipped ? `（沒有對照原則：${skipped}）` : ''}`,
       reviewFailed: (action) => `審查${action}失敗`,
       splitChild: (id, title) => `拆出 #${id}：${title}`,
       splitParent: (id) => `從 #${id} 拆出`,
@@ -287,6 +323,19 @@ const messages = {
       reply: '回覆這則訊息即可回答，可以一次回答多題，例如「Q1 a，Q2 ok」。',
       allAnswered: '所有問題都已回答。',
       replaced: (id: number) => `#${id}：待回答的問題已移到下方較新的訊息。`,
+    },
+    requirements: {
+      pain: '痛點',
+      outcome: '做完之後',
+      adds: '會新增',
+      addsNothing: '不新增',
+      notDoing: '不做',
+      existing: '用現有的東西能不能做到',
+      untouched: '不能被動到的行為',
+      premises: '給 lead 先查的前提',
+      selfDecided: '自己定、會改變使用者看到什麼的項目',
+      line: (label: string, text: string) => `**${label}**：${text}`,
+      separator: '；',
     },
     remaining: '未完成的工單',
     waiting: '等你處理',
@@ -315,8 +364,6 @@ const messages = {
       `${id} ${text} · 已回覆，等你決定`,
     pendingApproval: (id: number, count: number) =>
       `#${id}：${count} 個待核准項目`,
-    decisionToReview: (id: number, text: string) =>
-      `#${id}：你不在時做的決定 · ${text}`,
     eventLine: (time: string, id: number, text: string) =>
       `${time} #${id} ${text}`,
     usage: `用法：${c('/tickets')} [remaining|waiting|today|stale] 或 ${c('/tickets home')} <編號>`,
@@ -366,6 +413,65 @@ const messages = {
 
 type Messages = (typeof messages)['en'];
 
+/** The fields of a requirements version's opening section and fixed parts. */
+export interface RequirementsOpening {
+  /** Empty when the version adds nothing. */
+  adds: readonly string[];
+  notDoing?: string;
+  outcome: string;
+  pain: string;
+  /** The agent's own decisions in this version that change what users see. */
+  selfDecided: readonly string[];
+  /** Why what exists is not enough; only when `adds` lists something. */
+  whyNotExisting?: string;
+}
+
+/** The fixed body headings of requirements in every workspace language. */
+export function requirementsHeadings() {
+  return Object.values(messages).map(({ requirements: r }) => ({
+    existing: r.existing,
+    premises: r.premises,
+    untouched: r.untouched,
+  }));
+}
+
+/**
+ * A requirements body with its opening section first, one line per item in
+ * the workspace language (pain point, after this ships, adds, not doing),
+ * then the answer to "can what exists do it?" when it adds something, then
+ * the agent's body.
+ */
+export function requirementsBody(
+  locale: Config['locale'],
+  opening: RequirementsOpening,
+  body: string,
+) {
+  const r = messages[locale].requirements;
+  const line = (text: string) => text.replace(/\s+/gu, ' ').trim();
+  const adds = opening.adds.map(line).filter(Boolean);
+  return [
+    [
+      r.line(r.pain, line(opening.pain)),
+      r.line(r.outcome, line(opening.outcome)),
+      r.line(r.adds, adds.length ? adds.join(r.separator) : r.addsNothing),
+      ...(opening.notDoing?.trim()
+        ? [r.line(r.notDoing, line(opening.notDoing))]
+        : []),
+    ].join('\n'),
+    ...(adds.length && opening.whyNotExisting?.trim()
+      ? [`## ${r.existing}\n\n${opening.whyNotExisting.trim()}`]
+      : []),
+    ...(opening.selfDecided.length
+      ? [
+          `## ${r.selfDecided}\n\n${opening.selfDecided.map((entry) => `- ${line(entry)}`).join('\n')}`,
+        ]
+      : []),
+    body.trim(),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 const number = (value: unknown) =>
   typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
 const string = (value: unknown) => (typeof value === 'string' ? value : '');
@@ -389,7 +495,9 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
         string(data.note) || undefined,
       );
     case 'decision':
-      return e.decision(event.text, data.autonomous === true);
+      return typeof data.overrides === 'number'
+        ? e.override(event.text, string(data.reason))
+        : e.decision(event.text, data.autonomous === true);
     case 'artifact': {
       const kind = string(data.kind) as TicketArtifactKind;
       return e.artifact(
@@ -398,11 +506,14 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
         string(data.title),
       );
     }
-    case 'question':
+    case 'question': {
+      const category = string(data.category) as TicketQuestionCategory;
       return e.question(
         `#${ticketId}-Q${number(data.n)}`,
         string(data.text) || event.text,
+        m.questionCategory[category],
       );
+    }
     case 'answer': {
       const questions = Array.isArray(data.questions)
         ? data.questions.map((n) => `#${ticketId}-Q${number(n)}`).join(', ')
@@ -466,6 +577,7 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
         : e.review(
             name,
             Array.isArray(data.findings) ? data.findings.length : 0,
+            string(data.principlesSkipped) || undefined,
           );
     }
   }

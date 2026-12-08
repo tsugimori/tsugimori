@@ -24,6 +24,7 @@ import type { Jobs } from './jobs.ts';
 import type { RunnerMessage } from './runner-protocol.ts';
 import type { RunnerRelay } from './runner-relay.ts';
 import type { RunnerHub } from './runners.ts';
+import type { Tickets } from './tickets.ts';
 
 import { describeErrorForModel } from './errors.ts';
 import { jobQuestion, runnerJobProvider, shortJobId } from './jobs.ts';
@@ -35,6 +36,11 @@ import {
 } from './runner-protocol.ts';
 import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
+import {
+  decisionLog,
+  questionCategory,
+  questionCategorySchema,
+} from './tickets.ts';
 import { ticketOfWorkChat } from './work-adapter.ts';
 
 /** An SSH (`git@host:path`) or URL-style git remote. */
@@ -51,6 +57,11 @@ interface Dependencies {
   locale(): Config['locale'];
   redact(text: string): string;
   relay: RunnerRelay;
+  /**
+   * The review findings of a ticket that block change jobs and were not
+   * handled yet; `settleReviews` waits for reviews in flight first.
+   */
+  reviews: Pick<Tickets, 'blockingFindings' | 'settleReviews'>;
   store: Store;
   /**
    * Where a job's escalated question is posted: the job's chat without a reply
@@ -109,10 +120,7 @@ export function ticketJobContext(store: Store, ticket: TicketRecord) {
   const requirements = store
     .ticketArtifacts(ticket.id, true)
     .find(({ kind }) => kind === 'requirements');
-  const decisions = store.ticketEvents({
-    ticketId: ticket.id,
-    kind: 'decision',
-  });
+  const decisions = decisionLog(store, ticket.id);
   const lines = [
     `# Ticket #${ticket.id}: ${ticket.title}`,
     `Kind ${ticket.kind}, status ${ticket.status}${ticket.project ? `, project ${ticket.project}` : ''}.`,
@@ -124,13 +132,43 @@ export function ticketJobContext(store: Store, ticket: TicketRecord) {
     '## Decision log',
     '',
     ...(decisions.length
-      ? decisions.map(
-          (event) =>
-            `- ${new Date(event.at).toISOString().slice(0, 16).replace('T', ' ')} ${event.text.replace(/\s+/gu, ' ')}`,
-        )
+      ? decisions.map(({ autonomous, event, overriddenBy }) => {
+          const by = autonomous
+            ? overriddenBy
+              ? `(by the agent, overridden by the owner: ${overriddenBy.reason.replace(/\s+/gu, ' ')}) `
+              : '(by the agent) '
+            : '';
+          return `- ${new Date(event.at).toISOString().slice(0, 16).replace('T', ' ')} ${by}${event.text.replace(/\s+/gu, ' ')}`;
+        })
       : ['None recorded.']),
   ];
   return headText(lines.join('\n'), ticketContextBytes);
+}
+
+/**
+ * The ticket context of a job whose ticket has a requirements version newer
+ * than the one its lead got, in its prompt or in an earlier answer.
+ */
+function newerRequirements(store: Store, job: JobRecord) {
+  const ticket =
+    job.ticketId === null ? undefined : store.getTicket(job.ticketId);
+  if (!ticket) return;
+  const current = store
+    .ticketArtifacts(ticket.id, true)
+    .find(({ kind }) => kind === 'requirements');
+  if (!current) return;
+  const given = Math.max(
+    0,
+    ...[
+      ...(job.request?.prompt ?? '').matchAll(/^## Requirements v(\d+):/gmu),
+    ].map(([, version]) => Number(version)),
+    ...store
+      .jobEvents(job.id, { kinds: ['reply'] })
+      .map(({ data }) => Number(data?.requirements ?? 0)),
+  );
+  return current.version > given
+    ? { version: current.version, context: ticketJobContext(store, ticket) }
+    : undefined;
 }
 
 /**
@@ -242,6 +280,16 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     // Implementation waits for decided requirements (tickets: dev gate).
     if (!query && ticket?.kind === 'dev' && ticket.status === 'discussing')
       throw new ToolFailure(m().ticketDiscussing(ticket.id));
+    // ... and for the findings of a review the agent waited for.
+    const blocking =
+      query || !ticket ? [] : deps.reviews.blockingFindings(ticket.id);
+    if (blocking.length)
+      throw new ToolFailure(
+        m().reviewFindingsOpen(
+          ticket!.id,
+          blocking.map(({ id, problem }) => `${id}: ${problem}`),
+        ),
+      );
     const minutes =
       item.timeoutMinutes ?? runnerLimits.defaultTimeoutMs / 60_000;
     if (minutes > runnerLimits.maxTimeoutMs / 60_000)
@@ -390,7 +438,21 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
       },
       run: async (args, task) => {
         ensureOwner(task);
-        const results = (args as { jobs: StartItem[] }).jobs.map((item) => {
+        const items = (args as { jobs: StartItem[] }).jobs;
+        // Change jobs wait for reviews in flight on their tickets.
+        const chatTicket = ticketOfWorkChat(deps.store.resolveChat(task.chat));
+        await deps.reviews.settleReviews(
+          items.flatMap((item) => {
+            if (item.query) return [];
+            const earlier =
+              item.continue === undefined
+                ? undefined
+                : deps.jobs.find(task.chat, item.continue);
+            const id = earlier ? earlier.ticketId : (item.ticket ?? chatTicket);
+            return id === null || id === undefined ? [] : [id];
+          }),
+        );
+        const results = items.map((item) => {
           try {
             return startOne(task, item);
           } catch (error) {
@@ -405,7 +467,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.reply',
       description:
-        'Answer the open question of runner jobs that wait for input (owner only), when the ticket’s decision log or earlier owner decisions settle it. The lead resumes with the answer. Batch form: replies.',
+        'Answer the open question of runner jobs that wait for input (owner only). You decide a lead’s questions as the owner’s decider, so this is the usual answer; log the decision with ticket.decide. The lead resumes with the answer. Batch form: replies.',
       schema: {
         type: 'object',
         additionalProperties: false,
@@ -440,11 +502,26 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
                 throw new ToolFailure(
                   m().notWaiting(shortJobId(job.id), job.status),
                 );
+              // Requirements rewritten since the lead got them go with the
+              // answer, once their review findings are handled.
+              const update = newerRequirements(deps.store, job);
+              if (update && job.ticketId !== null && !job.request?.query) {
+                await deps.reviews.settleReviews([job.ticketId]);
+                const blocking = deps.reviews.blockingFindings(job.ticketId);
+                if (blocking.length)
+                  throw new ToolFailure(
+                    m().reviewFindingsOpen(
+                      job.ticketId,
+                      blocking.map(({ id, problem }) => `${id}: ${problem}`),
+                    ),
+                  );
+              }
+              const answer = update ? `${text}\n\n${update.context}` : text;
               try {
                 await deps.hub.reply(job, {
                   by: 'lead',
                   questionId: question.questionId,
-                  text,
+                  text: answer,
                 });
               } catch (error) {
                 throw offline(error, job.runnerId ?? '—');
@@ -452,6 +529,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
               deps.jobs.event(job.id, 'reply', text, {
                 questionId: question.questionId,
                 by: 'lead',
+                ...(update && { requirements: update.version }),
               });
               deps.trace.record('job.reply', { jobId: job.id, by: 'lead' });
               return { jobId: job.id, replied: true };
@@ -478,20 +556,40 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.escalate',
       description:
-        'Forward a runner job’s open question to the owner (owner only) when the decision log and earlier decisions do not settle it: it is posted in this chat, or in a ticket’s home chat when the owner set one, as a separate message that leads with your proposal, followed by the lead’s question, and the owner’s reply goes straight to the job. Write proposal for the owner in the workspace language: the decision needed in a sentence or two, the options, and the one you recommend. In a ticket chat the question is also listed among the ticket’s open questions.',
+        'Forward a runner job’s open question to the owner (owner only), only in a category that holds up the work (irreversible, cost, security, deviation) or for missing_info with what you checked; the job waits for the answer. no_direction is refused because the work must not stop for it: answer with job.reply to go on with your proposal, then ask the owner with ticket.ask. Any other question is yours to decide with job.reply. The question is posted in this chat, or in a ticket’s home chat when the owner set one, as a separate message that leads with your proposal, followed by the lead’s question, and the owner’s reply goes straight to the job. Write proposal for the owner in the workspace language: the decision needed in a sentence or two, the options, and the one you recommend. In a ticket chat the question is also listed among the ticket’s open questions.',
       schema: {
         type: 'object',
         additionalProperties: false,
-        properties: { jobId, proposal: string(4000) },
+        properties: {
+          jobId,
+          proposal: string(4000),
+          ...questionCategorySchema,
+        },
         required: ['jobId', 'proposal'],
       },
       run: async (args, task) => {
         ensureOwner(task);
-        const { jobId: id, proposal } = args as {
+        const {
+          jobId: id,
+          proposal,
+          ...rest
+        } = args as {
+          category?: string;
+          checked?: string;
           jobId: string;
           proposal: string;
         };
         const job = runnerJob(task, id);
+        // A question that is the agent's to decide goes back to the lead.
+        const { category, checked } = questionCategory(
+          rest,
+          'The question',
+          job.ticketId === null
+            ? 'decide it yourself, without asking the owner, and answer the lead with job.reply; the job belongs to no ticket, so there is no decision log to record it in'
+            : `decide it yourself, without asking the owner, answer the lead with job.reply, and log the decision in the decision log of #${job.ticketId} with ticket.decide with autonomous: true`,
+        );
+        if (category === 'no_direction')
+          throw new ToolFailure(m().escalateNoDirection);
         const question =
           job.status === 'waiting_input'
             ? jobQuestion(deps.store, job.id)
@@ -509,11 +607,16 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
                   {
                     text: deps.redact(question.text),
                     proposal: deps.redact(proposal),
+                    category,
+                    checked: checked && deps.redact(checked),
                   },
                 ],
                 Date.now(),
               );
-        await deps.relay.escalate(job, proposal, target, ticketQuestion?.n);
+        await deps.relay.escalate(job, proposal, target, {
+          category,
+          ...(ticketQuestion && { ticketQuestion: ticketQuestion.n }),
+        });
         return {
           jobId: job.id,
           escalated: true,

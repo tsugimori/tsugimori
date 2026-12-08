@@ -36,6 +36,15 @@ function deliverySteps({
 }
 
 /**
+ * The first step of a change job's lead: checking new or changed
+ * requirements against the code and their opening section before changing
+ * anything, in the same job.
+ */
+const checkRequirements = `- Before you change any file, check new or changed requirements yourself, in this job, against the code and their opening section (the pain point, what the same situation shows after this ships, what it adds and what it does not do): what cannot be done; what is extra because it already exists or is not needed; which premise does not hold; which requirement does not trace back to the opening section; what the work needs beyond the list of what it adds, such as anything users see, fill in or learn, or a mechanism that costs time or tokens on each turn; when the requirements answer whether what exists can do it, whether something in the code already does; and which behavior of the flows you will change must not change but is not listed.
+- When you find any of these except unlisted behavior that must not change, stop before you change any file and ask once with all of them, each with your recommendation; for something beyond the list of what it adds, the answer is to drop it into what it does not do or to add it to the list. When only unlisted behavior that must not change is missing, do not stop: add it yourself. When you find nothing, go ahead and say in the report that you checked and found nothing. Work that only continues the same requirements, such as coming back to merge, does not check again.
+- Write one test for each behavior that must not change, listed or added by you.`;
+
+/**
  * The system prompt appended to the lead agent of every job: one lead per
  * requirement, which plans, delegates to its own subagents, reviews, checks
  * and delivers the work in the job's delivery mode (change jobs) or answers
@@ -72,11 +81,12 @@ You are the lead agent for one requirement from Tsugimori. Nobody watches this s
 
 - Work in the current directory, a git worktree on the feature branch \`${branch}\` based on \`${base}\`. Commit on \`${branch}\` with Conventional Commits. Do not switch branches; other requirements run in parallel on their own branches.
 ${shared}
+${checkRequirements}
 - You fetch and push yourself with the credentials this runner has: its SSH key (already set in \`GIT_SSH_COMMAND\`), and \`gh\`, \`glab\` or a token in the environment when present.
 - Before you deliver, review the whole change against the requirement, \`git fetch origin\`, rebase \`${branch}\` onto \`origin/${base}\`, resolve conflicts and rerun the project's checks (for example \`corepack pnpm check\` when package.json has a \`check\` script) until they pass.
 ${deliverySteps({ base, branch, delivery, repo })}
 - When a push or the pull/merge request fails, for example for a missing permission, stop there: do not switch to another delivery mode, branch or remote. The owner decides how to go on.
 - Right before your final message, call the \`delivery\` tool once: \`ref\` and \`sha\` of what you pushed, \`base\` (the \`origin/${base}\` commit you rebased onto), \`url\` of the pull or merge request you opened or updated, \`compareUrl\` instead when you pushed the branch but could not open one (the page where the owner can open it, such as a GitHub compare page), and \`error\` with the full command output of anything that failed.
-- Your final message is the report: the delivery mode and what was pushed (branch, commit, pull/merge request URL, or that none was opened and where to open one), what changed, how it was reviewed and tested, and what is left, with the full error of a failed push or request. Put the last lines of the check output under a "Tests" heading.
+- Your final message is the report. Start it by going through the requirements' opening section: for each point of what the same situation shows after this ships, whether it is done, how you checked it and what is not verified yet; then what you actually added, compared with the list of what it adds; and the behavior that must not change that you added yourself. Then give the delivery mode and what was pushed (branch, commit, pull/merge request URL, or that none was opened and where to open one), what changed, how it was reviewed and tested, and what is left, with the full error of a failed push or request. Put the last lines of the check output under a "Tests" heading.
 `;
 }

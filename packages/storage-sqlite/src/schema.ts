@@ -27,6 +27,7 @@ import type {
   TicketEventKind,
   TicketKind,
   TicketPlanStatus,
+  TicketQuestionCategory,
   TicketQuestionStatus,
   TicketRelationKind,
   TicketStatus,
@@ -832,18 +833,11 @@ export const ticketEvents = sqliteTable(
     kind: text('kind').$type<TicketEventKind>().notNull(),
     text: text('text').notNull(),
     data: text('data', { mode: 'json' }).$type<Record<string, unknown>>(),
-    needsReview: integer('needs_review', { mode: 'boolean' })
-      .notNull()
-      .default(false),
-    reviewedAt: integer('reviewed_at'),
     deliveredTo: text('delivered_to'),
   },
   (table) => [
     index('ticket_events_ticket').on(table.ticketId, table.seq),
     index('ticket_events_at').on(table.at),
-    index('ticket_events_review')
-      .on(table.ticketId)
-      .where(sql`${table.needsReview} = 1`),
   ],
 );
 
@@ -854,6 +848,8 @@ export const ticketQuestions = sqliteTable(
     n: integer('n').notNull(),
     text: text('text').notNull(),
     proposal: text('proposal'),
+    category: text('category').$type<TicketQuestionCategory>(),
+    checked: text('checked'),
     status: text('status').$type<TicketQuestionStatus>().notNull(),
     answer: text('answer'),
     messageRef: text('message_ref'),
