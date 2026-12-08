@@ -1,4 +1,4 @@
-import { errorDetail } from '@tsugimori/plugin-sdk';
+import { errorDetail, plainSetupText } from '@tsugimori/plugin-sdk';
 
 import { redactPairingCodes } from './inbound-message.ts';
 
@@ -16,8 +16,9 @@ export function describeError(error: unknown, redact = (text: string) => text) {
  * The error text that a failed tool call or job returns to the model: the
  * message followed by each cause's message and code, such as
  * `Web page download failed — caused by: getaddrinfo ENOTFOUND example.invalid (ENOTFOUND)`.
- * Secrets are removed as in `describeError`. The stack stays in logs, tool
- * records and traces.
+ * Secrets are removed as in `describeError`, and setupCode() marks from chat
+ * message catalogs become plain text, since the model reads the text as is.
+ * The stack stays in logs, tool records and traces.
  */
 export function describeErrorForModel(
   error: Error,
@@ -47,7 +48,7 @@ export function describeErrorForModel(
     error.cause === undefined
       ? error.message
       : `${error.message} — caused by: ${describe(error.cause, 1)}`;
-  return redactErrorText(text, redact);
+  return redactErrorText(plainSetupText(text), redact);
 }
 
 const maxCauseDepth = 8;

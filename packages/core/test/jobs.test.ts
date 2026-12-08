@@ -1,13 +1,15 @@
 import type { JobRecord } from '@tsugimori/plugin-sdk';
 
+import { renderCodeMarks, ToolFailure } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
-import type { Logger } from '../src/hooks.ts';
+import type { HookRunner, Logger } from '../src/hooks.ts';
 import type { JobWake, RunningJobWake } from '../src/jobs.ts';
 
+import { protectTools } from '../src/agent-run.ts';
 import {
   interruptedJobOutput,
   jobLimits,
@@ -683,4 +685,47 @@ test('output keeps the last 16 KiB without splitting characters', () => {
     jobWakeText(job, { fence: Buffer.alloc(6) }),
     /^\[Background job finished\] l \(job 01234567\) status=failed exit=none duration=1:01\n/,
   );
+});
+
+test('a missing job ID reaches the model as plain text, and chats keep its inline code', async (t) => {
+  const f = setup(t);
+  const missing = 'nojob-42';
+  const signal = new AbortController().signal;
+  const task = {
+    chat,
+    principal: { adapterId: chat.adapterId, userId: 'alice' },
+    taskId: 'task-1',
+    signal,
+  };
+  const tools = protectTools(
+    {
+      hooks: { emit: async () => {} } as unknown as HookRunner,
+      trace: { begin: () => () => {} } as unknown as Tracer,
+      task,
+      requestApproval: async () => true,
+    },
+    f.jobs.tools(),
+  );
+  for (const name of ['job.get', 'job.cancel']) {
+    const tool = tools.find((tool) => tool.name === name)!;
+    // Both agents return a ToolFailure's message to the model as the tool result.
+    const error: unknown = await tool.run({ jobId: missing }).then(
+      () => assert.fail(`${name} should fail`),
+      (error: unknown) => error,
+    );
+    assert.ok(error instanceof ToolFailure);
+    assert.doesNotMatch(error.message, /[\uE000\uE001]/u);
+    assert.equal(error.message, `No background job ${missing} in this chat.`);
+  }
+  // The same catalog message sent to a chat still shows the ID as inline code.
+  const [tool] = f.jobs.tools().filter(({ name }) => name === 'job.get');
+  const original: unknown = await (async () =>
+    tool!.run({ jobId: missing }, task as never))().catch(
+    (error: unknown) => error,
+  );
+  assert.ok(original instanceof ToolFailure);
+  assert.deepEqual(renderCodeMarks({ text: original.message }), {
+    format: 'markdown',
+    text: `No background job \`${missing}\` in this chat\\.`,
+  });
 });
