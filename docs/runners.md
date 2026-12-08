@@ -121,6 +121,9 @@ parallel. The delivery mode only decides how the lead hands the finished branch 
 | `branch` | Pushes the feature branch only.                                                                                                                                                                                                                                                                                                                                                                 |
 | `direct` | Rebases onto the latest base, reruns the checks and pushes to the base branch. When the push is rejected because the base moved, it fetches, rebases and checks again; a conflict it cannot resolve is reported instead of pushed. Once the runner finds the commit on the remote base, a ticket's job records the ticket as [merged](tickets.md#projects-and-merge-tracking) with that commit. |
 
+In every mode, the commits and the pull or merge request description carry no Claude attribution: the runner turns off
+Claude Code's `attribution` setting for the lead and its subagents. See [Jobs](../packages/runner/README.md#jobs).
+
 The mode of a job is, in order:
 
 1. `delivery` of the `job.start` item. The gateway agent sets it only when the owner named a mode for this
