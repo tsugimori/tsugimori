@@ -1134,7 +1134,7 @@ export class Tasks {
     const typingOnly = () =>
       feedback.record(adapter.typing ? 'typing' : 'none');
     const showText = () => {
-      const target = this.#progressTarget(
+      const target = this.progressTarget(
         adapter,
         chat,
         reply(input.message, ''),
@@ -2928,7 +2928,7 @@ export class Tasks {
       );
     // Keep the closed progress slot on a source-edit rerun.
     if (!work.progressMessage) {
-      const target = this.#progressTarget(
+      const target = this.progressTarget(
         adapter,
         work.chat,
         scheduled?.target ?? reply(message, ''),
@@ -2954,11 +2954,12 @@ export class Tasks {
   }
 
   /**
-   * Where a task's progress message goes: the platform chat its replies go
-   * to. A ticket work chat has no messages of its own, so its progress goes
-   * straight to the platform chat the work adapter would relay the reply to.
+   * Where a task's or job's progress message goes: the platform chat its
+   * replies go to. A ticket work chat has no messages of its own, so its
+   * progress goes straight to the platform chat the work adapter would relay
+   * the reply to.
    */
-  #progressTarget(
+  progressTarget(
     adapter: PlatformAdapter,
     chat: ChatRef,
     address: Omit<OutboundMessage, 'text'>,

@@ -5265,3 +5265,75 @@ test(
     assert.equal(f.store.getTask(task!.id)?.status, 'cancelled');
   },
 );
+
+test(
+  'a runner job from a ticket turn shows its progress where its wake-up replies, like one from an ordinary chat',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await ticketsFixture(t);
+    const progress = trackProgress(f);
+    f.store.saveRunner(savedRunner('box'));
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
+    await f.settled();
+    const reply = f.sent('m1').at(-1)!;
+    const start = async (id: string, overrides: Partial<InboundMessage>) => {
+      const result = (await f.call(
+        id,
+        'job.start',
+        {
+          jobs: [{ label: id, prompt: 'Check', query: true, ticket: 1 }],
+        },
+        overrides,
+      )) as { jobs: { jobId?: string; status?: string }[] };
+      await f.settled();
+      const job = f.store.getJob(result.jobs[0]!.jobId!)!;
+      assert.equal(job.status, 'queued');
+      const shown = () =>
+        f.platform.sent.find(({ text }) => text.includes(job.id.slice(0, 8)));
+      await until(t, () => shown() !== undefined);
+      await until(
+        t,
+        () =>
+          (f.store.getJob(job.id)?.display?.progressMessageIds.length ?? 0) > 0,
+      );
+      return { job, shown: shown()! };
+    };
+    // From the ticket turn: in the ticket's origin chat, replying to the
+    // message that opened it, where the job's wake-up turn replies too.
+    const ticketJob = await start('m2', {
+      replyTo: { id: reply.messageId },
+      repliesToBot: true,
+    });
+    assert.equal(ticketJob.job.adapterId, workAdapterId);
+    assert.deepEqual(
+      [ticketJob.shown.chatId, ticketJob.shown.replyTo],
+      [chat.chatId, 'm1'],
+    );
+    // From an ordinary chat: replying to the task's source message.
+    const ordinaryJob = await start('m3', {});
+    assert.equal(ordinaryJob.job.adapterId, adapterId);
+    assert.deepEqual(
+      [ordinaryJob.shown.chatId, ordinaryJob.shown.replyTo],
+      [chat.chatId, 'm3'],
+    );
+    // Both end the same way: cancelled, and their message deleted.
+    const inTicket = { replyTo: { id: reply.messageId }, repliesToBot: true };
+    for (const [id, { job, shown }, overrides] of [
+      ['m4', ticketJob, inTicket],
+      ['m5', ordinaryJob, {}],
+    ] as const) {
+      assert.deepEqual(
+        await f.call(id, 'job.cancel', { jobId: job.id }, overrides),
+        { jobId: job.id, cancelled: true, status: 'cancelled' },
+      );
+      await f.settled();
+      await until(t, () =>
+        progress.calls.some(
+          ([kind, messageId]) =>
+            kind === 'delete' && messageId === shown.messageId,
+        ),
+      );
+    }
+    await until(t, () => f.reviews.length === 2);
+  },
+);
