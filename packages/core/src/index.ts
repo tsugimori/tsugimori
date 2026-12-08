@@ -3409,14 +3409,14 @@ export class Gateway {
       // A message that cannot be mirrored still gets its ordinary turn.
       if (
         inherited &&
-        (inherited.question !== undefined || !this.#tickets.devMode(chat)) &&
+        (inherited.questions !== undefined || !this.#tickets.devMode(chat)) &&
         this.#joinTicket(
           adapter,
           message,
           stored,
           inherited.ticket.id,
           routing,
-          inherited.question,
+          inherited.questions,
         )
       )
         return;
@@ -3556,7 +3556,8 @@ export class Gateway {
     stored: MessageRecord,
     ticketId: number,
     { at, owner, reason, recordDecision, triggered }: TicketRouting,
-    question?: TicketQuestion,
+    /** The questions of the questions message the message replies to. */
+    questions?: readonly TicketQuestion[],
   ) {
     const tickets = this.#tickets;
     const { store } = this.#deps;
@@ -3593,7 +3594,7 @@ export class Gateway {
       return false;
     }
     // Only database updates happen before the turn starts.
-    if (question) tickets.answer(question, stored, owner);
+    if (questions) tickets.replied(questions, stored, owner);
     else tickets.blanket(ticketId, stored, owner);
     if (!starts) {
       recordDecision(reason, triggered, stored.seq);

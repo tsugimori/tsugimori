@@ -3207,12 +3207,13 @@ export class SqliteStore implements Store {
       .all();
   }
 
-  ticketQuestionByMessage(messageRef: string) {
+  ticketQuestionsByMessage(messageRef: string) {
     return this.#db
       .select()
       .from(ticketQuestions)
       .where(eq(ticketQuestions.messageRef, messageRef))
-      .get();
+      .orderBy(asc(ticketQuestions.ticketId), asc(ticketQuestions.n))
+      .all();
   }
 
   addTicketArtifact(artifact: Omit<TicketArtifact, 'version'>) {

@@ -4,6 +4,7 @@ import type {
   TicketArtifactKind,
   TicketEvent,
   TicketKind,
+  TicketQuestion,
   TicketQuestionStatus,
   TicketRelationKind,
   TicketStatus,
@@ -116,6 +117,18 @@ const messages = {
     } satisfies EventTemplates,
     question: (id: string, text: string, proposal: string | null) =>
       `${id} ${text}` + (proposal ? `\nProposal: ${proposal}` : ''),
+    questions: {
+      header: (id: number, title: string) =>
+        `#${id} ${title} needs your decision`,
+      answered: (answer: string) => `Answered: ${answer}`,
+      asProposed: 'as proposed',
+      deferred: (to: string | null) => `deferred${to ? `, ${to}` : ''}`,
+      reply:
+        'Reply to this message to answer. You can answer several at once, for example “Q1 a, Q2 ok”.',
+      allAnswered: 'All questions are answered.',
+      replaced: (id: number) =>
+        `#${id}: the open questions are in a newer message below.`,
+    },
     remaining: 'Open tickets',
     waiting: 'Waiting on you',
     today: 'Changed today',
@@ -256,6 +269,15 @@ const messages = {
     } satisfies EventTemplates,
     question: (id: string, text: string, proposal: string | null) =>
       `${id} ${text}` + (proposal ? `\n建議：${proposal}` : ''),
+    questions: {
+      header: (id: number, title: string) => `#${id} ${title} 需要你決定`,
+      answered: (answer: string) => `已回答：${answer}`,
+      asProposed: '照建議',
+      deferred: (to: string | null) => `延後${to ? `，${to}` : ''}`,
+      reply: '回覆這則訊息即可回答，可以一次回答多題，例如「Q1 a，Q2 ok」。',
+      allAnswered: '所有問題都已回答。',
+      replaced: (id: number) => `#${id}：待回答的問題已移到下方較新的訊息。`,
+    },
     remaining: '未完成的工單',
     waiting: '等你處理',
     today: '今天的變更',
@@ -427,6 +449,45 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
           );
     }
   }
+}
+
+/**
+ * The open-questions message of a ticket: a header naming the ticket, each
+ * question with its ID, text and proposal, a recorded answer after
+ * "Answered:", and a last line that says how to answer, or that every
+ * question is answered.
+ */
+export function questionsMessage(
+  locale: Config['locale'],
+  ticket: { id: number; title: string },
+  questions: readonly TicketQuestion[],
+) {
+  const m = messages[locale];
+  const answer = ({ answer, status }: TicketQuestion) =>
+    status === 'open'
+      ? undefined
+      : status === 'accepted'
+        ? m.questions.asProposed
+        : status === 'deferred'
+          ? m.questions.deferred(answer)
+          : (answer ?? '');
+  return [
+    m.questions.header(ticket.id, ticket.title),
+    ...questions.map((question) => {
+      const recorded = answer(question);
+      return (
+        m.question(
+          `#${question.ticketId}-Q${question.n}`,
+          question.text,
+          question.proposal,
+        ) +
+        (recorded === undefined ? '' : `\n${m.questions.answered(recorded)}`)
+      );
+    }),
+    questions.some(({ status }) => status === 'open')
+      ? m.questions.reply
+      : m.questions.allAnswered,
+  ].join('\n\n');
 }
 
 export function ticketMessages(locale: Config['locale']) {

@@ -1338,12 +1338,13 @@ export interface Store {
   /** Ticket copies of one platform message in every work chat. */
   ticketMirrors(mirrorId: string): MessageRecord[];
   ticketPlan(ticketId: number): TicketPlanItem[];
-  ticketQuestionByMessage(messageRef: string): TicketQuestion | undefined;
   ticketQuestions(filter: {
     status?: TicketQuestionStatus;
     ticketId?: number;
   }): TicketQuestion[];
   /** Relations in either direction. */
+  /** The questions listed in one questions message, by ticket and number. */
+  ticketQuestionsByMessage(messageRef: string): TicketQuestion[];
   ticketRelations(ticketId: number): TicketRelation[];
   triggerForTask(task: TaskRecord): TriggerDecision | undefined;
   triggersForMessages(

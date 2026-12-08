@@ -43,7 +43,7 @@ import type { OriginRef } from './work-adapter.ts';
 
 import { describeError } from './errors.ts';
 import { conversationId } from './outbound.ts';
-import { ticketMessages } from './ticket-messages.ts';
+import { questionsMessage, ticketMessages } from './ticket-messages.ts';
 import {
   mirrorAttachment,
   mirrorId,
@@ -328,6 +328,8 @@ export class Tickets {
   >();
   /** Decision reviews in flight, which `stop` cancels and waits for. */
   readonly #reviews = new Set<Promise<void>>();
+  /** The latest pending edit of each questions message, by message ID. */
+  readonly #questionEdits = new Map<string, Promise<void>>();
   readonly #stopped = new AbortController();
 
   constructor(deps: TicketDependencies) {
@@ -967,43 +969,57 @@ export class Tickets {
     const ticket = ticketId === undefined ? undefined : this.get(ticketId);
     // A ticket that is not visible in this chat never takes its messages.
     if (!ticket || !target || !this.visible(ticket, chat)) return;
-    const question = store.ticketQuestionByMessage(mirrorId(target));
-    return {
-      ticket,
-      question: question?.ticketId === ticket.id ? question : undefined,
-    };
+    // The questions the replied message lists, when it is a questions message.
+    const questions = store
+      .ticketQuestionsByMessage(mirrorId(target))
+      .filter(({ ticketId }) => ticketId === ticket.id);
+    return { ticket, questions: questions.length ? questions : undefined };
   }
 
   /**
-   * Records a reply to a question message. The owner's clear agreement or
-   * explicit blanket answer closes it as accepted; any other reply, including
-   * every reply from someone else, leaves it `answered` for the agent.
+   * Records a reply to a questions message. With one open question on it, the
+   * owner's clear agreement or explicit blanket answer closes that question
+   * as accepted, and any other reply, including every reply from someone
+   * else, leaves it `answered` for the agent. With several open questions,
+   * the owner's reply may answer any of them: an explicit blanket answer
+   * closes the ticket's open questions, and anything else stays for the
+   * agent, which maps the reply to the questions in the turn it starts.
+   * Someone else's reply is recorded as the answer of each open question,
+   * for the owner to decide.
    */
-  answer(
-    question: TicketQuestion,
+  replied(
+    questions: readonly TicketQuestion[],
     answer: MessageRecord,
     owner: boolean,
-  ): TicketQuestion | undefined {
-    if (question.status !== 'open') return;
+  ) {
+    const { store } = this.#deps;
+    const open = questions.filter(({ status }) => status === 'open');
+    const [first] = open;
+    if (!first) return [];
     const text = answer.text.trim();
-    const accepted = owner && (isAck(text) || isBlanketAnswer(text));
-    const updated = this.#deps.store.updateTicketQuestion(
-      question.ticketId,
-      question.n,
-      {
-        status: accepted ? 'accepted' : 'answered',
-        answer: accepted ? null : text,
-        answerRef: mirrorId(answer),
-        closedAt: accepted ? this.#now() : null,
-      },
+    if (owner && open.length > 1)
+      return this.blanket(first.ticketId, answer, owner);
+    const accepted =
+      owner && open.length === 1 && (isAck(text) || isBlanketAnswer(text));
+    const updated = open.flatMap(
+      (question) =>
+        store.updateTicketQuestion(question.ticketId, question.n, {
+          status: accepted ? 'accepted' : 'answered',
+          answer: accepted ? null : text,
+          answerRef: mirrorId(answer),
+          closedAt: accepted ? this.#now() : null,
+        }) ?? [],
     );
-    if (updated)
+    const [recorded] = updated;
+    if (recorded) {
       this.#event(
-        question.ticketId,
+        recorded.ticketId,
         'answer',
-        `${questionId(question.ticketId, question.n)} ${updated.status}`,
-        { questions: [question.n], status: updated.status },
+        `${updated.map(({ ticketId, n }) => questionId(ticketId, n)).join(', ')} ${recorded.status}`,
+        { questions: updated.map(({ n }) => n), status: recorded.status },
       );
+      this.#refreshQuestions(updated);
+    }
     return updated;
   }
 
@@ -1036,7 +1052,112 @@ export class Tickets {
         status: 'accepted',
       },
     );
+    this.#refreshQuestions(closed);
     return closed;
+  }
+
+  /** Whether the platform that holds a questions message can edit it. */
+  #editable(messageRef: string) {
+    const origin = parseMirrorId(messageRef);
+    return (
+      origin !== undefined &&
+      this.#deps.adapter(origin.adapterId)?.editMessage !== undefined
+    );
+  }
+
+  /**
+   * Edits the questions messages of the given questions in place, so each
+   * shows the answers recorded so far. It does not wait: edits of one message
+   * run one after another and render the questions as they are by then. A
+   * platform that cannot edit keeps its message, and a failed edit is logged
+   * in full.
+   */
+  #refreshQuestions(questions: readonly Pick<TicketQuestion, 'messageRef'>[]) {
+    const { store, outbound } = this.#deps;
+    const refs = new Set(
+      questions.flatMap(({ messageRef }) => (messageRef ? [messageRef] : [])),
+    );
+    for (const ref of refs) {
+      if (!this.#editable(ref)) continue;
+      const edit = (this.#questionEdits.get(ref) ?? Promise.resolve())
+        .then(async () => {
+          if (this.#stopped.signal.aborted) return;
+          const listed = store.ticketQuestionsByMessage(ref);
+          const ticket = listed[0] && this.get(listed[0].ticketId);
+          if (!ticket) return;
+          await outbound.edit(
+            this.workAdapter,
+            { chatId: String(ticket.id), messageId: ref },
+            questionsMessage(this.#deps.config().locale, ticket, listed),
+            this.#stopped.signal,
+          );
+        })
+        .catch((error: unknown) =>
+          this.#deps.log({
+            level: 'warn',
+            event: 'ticket.questions_edit_failed',
+            target: ref,
+            error: describeError(error),
+          }),
+        )
+        .finally(() => {
+          if (this.#questionEdits.get(ref) === edit)
+            this.#questionEdits.delete(ref);
+        });
+      this.#questionEdits.set(ref, edit);
+    }
+  }
+
+  /**
+   * Takes a replaced questions message out of the chat: deletes it, or,
+   * where the platform cannot delete, edits it to one line that points to
+   * the new message. A message that can be neither stays as it is.
+   */
+  async #retireQuestions(ticket: TicketRecord, messageRef: string) {
+    const { store, outbound } = this.#deps;
+    const origin = parseMirrorId(messageRef);
+    const adapter = origin && this.#deps.adapter(origin.adapterId);
+    if (!origin || !adapter) return;
+    const target = { chatId: String(ticket.id), messageId: messageRef };
+    // Pending edits of the old message end before it goes.
+    await this.#questionEdits.get(messageRef);
+    try {
+      if (adapter.deleteMessage) {
+        await this.workAdapter.deleteMessage(target, this.#stopped.signal);
+        const record = store.getMessage(
+          store.resolveChat(origin),
+          origin.messageId,
+        );
+        if (record) {
+          store.setMessageDeleted(record.seq, true);
+          this.deleted(record);
+        }
+        return;
+      }
+    } catch (error) {
+      this.#deps.log({
+        level: 'warn',
+        event: 'ticket.questions_delete_failed',
+        target: messageRef,
+        error: describeError(error),
+      });
+    }
+    if (!adapter.editMessage) return;
+    try {
+      await outbound.edit(
+        this.workAdapter,
+        target,
+        this.#m.questions.replaced(ticket.id),
+        this.#stopped.signal,
+      );
+    } catch (error) {
+      this.#deps.log({
+        level: 'warn',
+        event: 'ticket.questions_replace_failed',
+        target: messageRef,
+        error: describeError(error),
+      });
+    }
   }
 
   /** Records tickets that a task's replies belong to. */
@@ -1437,10 +1558,16 @@ export class Tickets {
     ];
   }
 
-  /** Cancels decision reviews in flight and waits for them to end. */
+  /**
+   * Cancels decision reviews and questions message edits in flight and waits
+   * for them to end.
+   */
   async stop() {
     this.#stopped.abort();
-    await Promise.allSettled(this.#reviews);
+    await Promise.allSettled([
+      ...this.#reviews,
+      ...this.#questionEdits.values(),
+    ]);
   }
 
   /** Records the start and result of a job started from a ticket. */
@@ -1836,6 +1963,13 @@ export class Tickets {
       ({ status }) => status !== 'open' && status !== 'answered',
     );
     const closedNow = decided.filter(({ answerRef }) => answerRef === trigger);
+    // The latest message replies to a questions message that still lists
+    // open questions, and the gateway recorded none of them from it.
+    const repliedTo = store.getMessage(workChat(ticket.id), trigger)?.replyTo;
+    const mapReply =
+      repliedTo != null &&
+      !questions.some(({ answerRef }) => answerRef === trigger) &&
+      open.some(({ messageRef }) => messageRef === repliedTo);
     const artifacts = store.ticketArtifacts(ticket.id, true);
     const parent =
       ticket.parentId === null ? undefined : this.get(ticket.parentId);
@@ -1868,6 +2002,11 @@ export class Tickets {
       ...(answered.length
         ? [
             `Answered questions wait for you (${answered.map(({ n }) => id(n)).join(', ')}): record each as accepted or changed with ticket.decide, or reopen it with status open if the reply was a follow-up question.`,
+          ]
+        : []),
+      ...(mapReply
+        ? [
+            'The latest message replies to the open-questions message and may answer several questions at once, such as “Q1 a, Q2 ok”. Map it to the open questions and record each answer it gives with ticket.decide. A short ack that fits several open questions is not an answer to all of them: ask which ones.',
           ]
         : []),
       ...(closedNow.length
@@ -1976,12 +2115,21 @@ export class Tickets {
     return updated ?? ticket;
   }
 
-  /** Sends one message per question in the ticket's thread. */
+  /**
+   * Adds open questions to a ticket and lists them in its one questions
+   * message. Open questions asked before move into the new message, and the
+   * messages that listed them are deleted, or edited to point to the new
+   * one, so the owner is notified once and one message is live. Questions
+   * forwarded from runner jobs have their own messages and stay there.
+   */
   async ask(
     ticket: TicketRecord,
     items: readonly { proposal?: string; text: string }[],
   ) {
     const { store, outbound } = this.#deps;
+    const carried = store
+      .ticketQuestions({ ticketId: ticket.id, status: 'open' })
+      .filter(({ messageRef }) => messageRef !== null);
     const created = store.addTicketQuestions(
       ticket.id,
       items.map(({ proposal, text }) => ({
@@ -1990,48 +2138,45 @@ export class Tickets {
       })),
       this.#now(),
     );
-    const sent: { id: string; messageId: string }[] = [];
-    for (const [index, question] of created.entries()) {
-      const id = questionId(ticket.id, question.n);
-      let messageId: string;
-      try {
-        ({ messageId } = await outbound.send(this.workAdapter, {
-          chatId: String(ticket.id),
-          text: this.#m.question(id, question.text, question.proposal),
-        }));
-      } catch (error) {
-        // An undelivered question would wait for an answer nobody can give.
-        for (const rest of created.slice(index))
-          store.deleteTicketQuestion(ticket.id, rest.n);
-        const cause = error instanceof Error ? error.cause : undefined;
-        this.#deps.log({
-          level: 'warn',
-          event: 'ticket.question_send_failed',
-          target: id,
-          error: describeError(error),
-        });
-        const reason =
-          cause instanceof Error
-            ? cause.message
-            : error instanceof Error
-              ? error.message
-              : String(error);
-        throw new ToolFailure(
-          `Question ${id} could not be delivered (${reason}), so it and the questions after it were not created.` +
-            (sent.length
-              ? ` Delivered: ${sent.map((entry) => entry.id).join(', ')}.`
-              : ''),
-          { cause: error },
-        );
-      }
-      store.setTicketQuestionMessage(ticket.id, question.n, messageId);
-      this.#event(ticket.id, 'question', `${id} ${question.text}`, {
-        n: question.n,
-        text: question.text,
+    const listed = [...carried, ...created];
+    let messageId: string;
+    try {
+      ({ messageId } = await outbound.send(this.workAdapter, {
+        chatId: String(ticket.id),
+        text: questionsMessage(this.#deps.config().locale, ticket, listed),
+      }));
+    } catch (error) {
+      // An undelivered question would wait for an answer nobody can give.
+      for (const question of created)
+        store.deleteTicketQuestion(ticket.id, question.n);
+      this.#deps.log({
+        level: 'warn',
+        event: 'ticket.question_send_failed',
+        target: `#${ticket.id}`,
+        error: describeError(error),
       });
-      sent.push({ id, messageId });
+      throw new ToolFailure(
+        `The questions could not be delivered (${errorText(error)}), so they were not created.`,
+        { cause: error },
+      );
     }
-    return sent;
+    for (const question of listed)
+      store.setTicketQuestionMessage(ticket.id, question.n, messageId);
+    for (const question of created)
+      this.#event(
+        ticket.id,
+        'question',
+        `${questionId(ticket.id, question.n)} ${question.text}`,
+        { n: question.n, text: question.text },
+      );
+    const replaced = new Set(
+      carried.flatMap(({ messageRef }) => (messageRef ? [messageRef] : [])),
+    );
+    for (const old of replaced) await this.#retireQuestions(ticket, old);
+    return {
+      messageId,
+      questions: created.map(({ n }) => ({ id: questionId(ticket.id, n) })),
+    };
   }
 
   /**
@@ -2703,6 +2848,7 @@ export class Tickets {
               answerRef: null,
               closedAt: this.#now(),
             });
+            this.#refreshQuestions([question]);
           }
           this.#event(parent.id, 'split', `#${child.id} ${child.title}`, {
             child: child.id,
@@ -2742,7 +2888,10 @@ export class Tickets {
               this.#originPrefix(workChat(into.id))
           )
             this.#markMixed(into.id);
+          const asked = store.ticketQuestions({ ticketId: from.id });
           const moved = store.mergeTickets(from.id, into.id);
+          // Moved questions have new IDs, which their message shows.
+          this.#refreshQuestions(asked);
           this.#rewind(into.id, 0);
           const at = this.#now();
           store.updateTicket(from.id, {
@@ -2951,7 +3100,7 @@ export class Tickets {
       {
         name: 'ticket.ask',
         description:
-          'Create open questions for decisions the owner must make, one per point. Each is sent as its own message in the ticket thread, starting with its ID such as #7-Q3 and stating your proposal. A reply to that message answers it.',
+          'Create open questions for decisions the owner must make, one per point, each with your proposal. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.',
         schema: {
           type: 'object',
           additionalProperties: false,
@@ -2978,10 +3127,7 @@ export class Tickets {
           };
           this.#ownerOnly(ctx, 'ticket.ask');
           const ticket = this.#ticket(ctx, ref, true);
-          return {
-            ticket: ticket.id,
-            questions: await this.ask(ticket, questions),
-          };
+          return { ticket: ticket.id, ...(await this.ask(ticket, questions)) };
         },
       },
       {
@@ -3125,7 +3271,7 @@ export class Tickets {
       {
         name: 'ticket.decide',
         description:
-          'Log a decision on a ticket. Set autonomous when you decided while the owner was away; it waits for the owner to acknowledge it. Use questions to record answers: accepted as proposed, changed with the owner’s answer (defaults to their recorded reply), deferred, or open to reopen a question whose reply was a follow-up rather than an answer. Record every question the header lists as answered. A short ack that fits several open questions is not an answer: ask which ones. Set acknowledge when the owner has reviewed the autonomous decisions. Batch form: items.',
+          'Log a decision on a ticket. Set autonomous when you decided while the owner was away; it waits for the owner to acknowledge it. Use questions to record answers: accepted as proposed, changed with the owner’s answer (defaults to their recorded reply), deferred, or open to reopen a question whose reply was a follow-up rather than an answer. Record every question the header lists as answered. A short ack that fits several open questions is not an answer: ask which ones. The open-questions message is edited to show each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say; answersShown: false in the result means the chat could not show it, so confirm it in your reply. Set acknowledge when the owner has reviewed the autonomous decisions. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
@@ -3183,6 +3329,7 @@ export class Tickets {
             ctx.taskId,
           );
           const closed: string[] = [];
+          const recorded: TicketQuestion[] = [];
           const at = this.#now();
           const questions = store.ticketQuestions({ ticketId: ticket.id });
           // The message a decision or answer came from, for the record.
@@ -3210,7 +3357,13 @@ export class Tickets {
               closedAt: reopen ? null : at,
             });
             closed.push(questionId(ticket.id, answer.n));
+            recorded.push(current);
           }
+          this.#refreshQuestions(recorded);
+          // Answers the owner cannot see in the questions message.
+          const unseen = recorded.some(
+            ({ messageRef }) => !messageRef || !this.#editable(messageRef),
+          );
           const reviewed = item.acknowledge
             ? store.reviewTicketEvents(ticket.id, at)
             : 0;
@@ -3230,6 +3383,7 @@ export class Tickets {
             ticket: ticket.id,
             decision: event && this.#eventView(event),
             ...(closed.length && { closed }),
+            ...(unseen && { answersShown: false }),
             ...(item.acknowledge && { acknowledged: reviewed }),
           };
         }),
@@ -3389,7 +3543,7 @@ const memberTicketAccess =
 export const ticketWorkGuidance = [
   'This conversation is a ticket work chat. You are working on the ticket described in the ticket header of the turn; its messages come from the chats where the owner discussed it, and your replies go back to the triggering message there.',
   'Keep the ticket record current with the ticket.* tools: write artifacts (requirements, design, notes, test reports, deploy records) as new versions, maintain the plan, log decisions with ticket.decide, and move the status as work progresses.',
-  'When you need owner decisions, use ticket.ask with one question per point and your proposal; do not repeat the questions in your reply. The framework closes a question when the owner agrees with a short reply, or closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies to a question message are listed as answered in the owner’s header, for you to record with ticket.decide.',
+  'When you need owner decisions, use ticket.ask with one question per point and your proposal; do not repeat the questions in your reply. They are listed in one open-questions message that the owner replies to, also to answer several at once; the header then tells you to map the reply to the questions and record each answer with ticket.decide. When one question is open, the framework closes it when the owner agrees with a short reply, and it closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies are listed as answered in the owner’s header, for you to record with ticket.decide.',
   'dev tickets need approved requirements before implementation. ops tickets can act directly, but security and critical configuration changes still need the owner’s explicit approval; a code fix found during ops becomes a child dev ticket.',
   'Hand the ticket’s implementation, and every question about the project’s code, prod logs or database, to a lead agent on a runner with job.start: one job per requirement, query: true for read-only questions, and continue: <jobId> for follow-up work on the same requirement. The lead reviews, checks and delivers its own work in the job’s delivery mode (pr, branch or direct); you follow its jobs, answer its questions with job.reply when the decision log settles them, and otherwise forward them with job.escalate.',
   'If a message covers more than one ticket, handle each ticket separately, one message per ticket. If the latest message does not belong to this ticket, move it with ticket.move and say so in your reply.',
