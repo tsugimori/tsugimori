@@ -73,9 +73,10 @@ key, which must replace the old deploy key.
 2. The gateway dispatches the job when the runner has a free slot. Jobs wait as `queued` with a reason:
    `runner_offline`, `runner_busy`, `resources`, `agent_login` or `updating`.
 3. The lead works in its own worktree and reports progress, which the gateway shows as one progress message in the
-   chat that is edited in place. Its header names the job: `job <id> · #13 <label> · <runner> · <state> · <elapsed>`,
-   with the label clipped to 60 characters and the ticket number left out when the job has no ticket or the label
-   already starts with it.
+   chat that is edited in place; for a job started in a ticket work chat, it appears where the job's wake-up turn
+   replies. Its header names the job: `job <id> · #13 <label> · <runner> · <state> · <elapsed>`, with the label
+   clipped to 60 characters and the ticket number left out when the job has no ticket or the label already starts
+   with it.
 4. When the lead needs a decision it asks. The job waits (`waiting_input`) and the gateway agent is woken in the
    chat. It answers with `job.reply` when the ticket's decision log or earlier owner decisions settle the question,
    otherwise it forwards the question with `job.escalate`: its own message in the chat leads with the agent's

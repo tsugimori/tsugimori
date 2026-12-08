@@ -171,7 +171,7 @@ import {
   finishMediaDirectories,
 } from './web-media-storage.ts';
 import { webMediaTool } from './web-media.ts';
-import { ticketOfWorkChat } from './work-adapter.ts';
+import { ticketOfWorkChat, WorkAdapter } from './work-adapter.ts';
 import {
   prepareWorkspaceEdit,
   workspaceEditAction,
@@ -1134,7 +1134,12 @@ export class Tasks {
     const typingOnly = () =>
       feedback.record(adapter.typing ? 'typing' : 'none');
     const showText = () => {
-      if (!canShowProgress(adapter)) return typingOnly();
+      const target = this.progressTarget(
+        adapter,
+        chat,
+        reply(input.message, ''),
+      );
+      if ('reason' in target) return typingOnly();
       // The task's progress message, so a reply to it can stop the task.
       const progress = new TaskProgress(
         {
@@ -1142,11 +1147,11 @@ export class Tasks {
           outbound,
           redact: (text) => this.#deps.toolDetails.redactor()(text),
         },
-        adapter,
-        reply(input.message, ''),
+        target.adapter,
+        target.address,
         work.id,
         work.cancel.signal,
-        runtime.adapterSignal(adapter) ?? AbortSignal.abort(),
+        runtime.adapterSignal(target.adapter) ?? AbortSignal.abort(),
         () => feedback.record('progress'),
       );
       feedback.progress = progress;
@@ -2922,21 +2927,74 @@ export class Tasks {
         'Scheduled response contains an unapproved mention',
       );
     // Keep the closed progress slot on a source-edit rerun.
-    work.progressMessage ??= new TaskProgress(
-      {
-        log: this.#deps.log,
-        outbound: this.#deps.outbound,
-        redact: (text) => this.#deps.toolDetails.redactor()(text),
-      },
-      adapter,
-      scheduled?.target ?? reply(message, ''),
-      work.id,
-      work.abort.signal,
-      this.#deps.runtime.adapterSignal(adapter) ?? AbortSignal.abort(),
-      (text, messageId) => work.recorder?.progress(text, messageId),
-      this.progressKeep(work.chat) === 'keep',
-    );
+    if (!work.progressMessage) {
+      const target = this.progressTarget(
+        adapter,
+        work.chat,
+        scheduled?.target ?? reply(message, ''),
+      );
+      if ('reason' in target)
+        return Promise.resolve({ skipped: true, reason: target.reason });
+      work.progressMessage = new TaskProgress(
+        {
+          log: this.#deps.log,
+          outbound: this.#deps.outbound,
+          redact: (text) => this.#deps.toolDetails.redactor()(text),
+        },
+        target.adapter,
+        target.address,
+        work.id,
+        work.abort.signal,
+        this.#deps.runtime.adapterSignal(target.adapter) ?? AbortSignal.abort(),
+        (text, messageId) => work.recorder?.progress(text, messageId),
+        this.progressKeep(target.chat) === 'keep',
+      );
+    }
     return work.progressMessage.update(text, signal);
+  }
+
+  /**
+   * Where a task's or job's progress message goes: the platform chat its
+   * replies go to. A ticket work chat has no messages of its own, so its
+   * progress goes straight to the platform chat the work adapter would relay
+   * the reply to.
+   */
+  progressTarget(
+    adapter: PlatformAdapter,
+    chat: ChatRef,
+    address: Omit<OutboundMessage, 'text'>,
+  ):
+    | {
+        adapter: PlatformAdapter;
+        address: Omit<OutboundMessage, 'text'>;
+        chat: ChatRef;
+      }
+    | { reason: string } {
+    if (adapter instanceof WorkAdapter) {
+      const relayed = adapter.relayTarget(address);
+      if ('reason' in relayed) return relayed;
+      ({ adapter, chat } = relayed);
+      address = { ...address, ...relayed.address };
+    }
+    if (!canShowProgress(adapter))
+      return {
+        reason: `${adapter.id} cannot edit and delete messages, so it shows no progress message`,
+      };
+    return { adapter, address, chat };
+  }
+
+  /**
+   * The work chat of a running ticket turn whose progress message is
+   * `messageId` in the platform conversation `chatId`.
+   */
+  ticketProgressChat(adapterId: string, chatId: string, messageId: string) {
+    for (const work of this.#work.values())
+      if (
+        ticketOfWorkChat(work.chat) !== undefined &&
+        work.progressMessage?.adapterId === adapterId &&
+        work.progressMessage.hasMessage(chatId, messageId)
+      )
+        return work.chat;
   }
 
   /**

@@ -80,6 +80,11 @@ export class TaskProgress {
     this.#signal = AbortSignal.any([signal, session, this.#updates.signal]);
   }
 
+  /** The platform adapter that shows the message. */
+  get adapterId() {
+    return this.#adapter.id;
+  }
+
   hasMessage(chatId: string, messageId: string) {
     return this.#slots.some(({ targets }) =>
       targets.some(

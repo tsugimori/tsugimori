@@ -80,6 +80,8 @@ async function ticketsFixture(
     review: '{"findings":[]}' as Error | string,
     /** A tool and its arguments the next job wake-up turn runs. */
     wakeCall: undefined as [string, unknown] | undefined,
+    /** Holds every turn after its tool calls while set. */
+    hold: undefined as Promise<void> | undefined,
   };
   state.gate.resolve();
   const f = await fixture(
@@ -121,6 +123,14 @@ async function ticketsFixture(
           results.push({ error: (error as Error).message });
         }
       }
+      // A stopped turn ends its hold.
+      if (state.hold)
+        await Promise.race([
+          state.hold,
+          new Promise((resolve) =>
+            request.signal.addEventListener('abort', resolve),
+          ),
+        ]);
       if (prompt.startsWith('wait') || prompt.startsWith('Error')) {
         const added = io.contextSupplements?.(request.signal);
         const reading = (async () => {
@@ -5012,3 +5022,318 @@ test('a ticket homed in a group is visible there, and the origin gets no notice 
     !f.platform.sent.slice(sent).some(({ text }) => text.includes('moved to')),
   );
 });
+
+/** Records progress edits and deletions on the fake platform, which can then show progress. */
+function trackProgress(f: Awaited<ReturnType<typeof ticketsFixture>>) {
+  const calls: [string, string][] = [];
+  const edited = Promise.withResolvers<void>();
+  const { platform } = f.platform;
+  platform.capabilities.outboundRate = { minIntervalMs: 0, editIntervalMs: 0 };
+  platform.editMessage = async ({ messageId }, { text }) => {
+    calls.push(['edit', `${messageId}: ${text}`]);
+    edited.resolve();
+  };
+  platform.deleteMessage = async ({ messageId }) => {
+    calls.push(['delete', messageId]);
+  };
+  return { calls, edited: edited.promise };
+}
+
+const progressCalls = (texts: string[]) =>
+  `calls ${JSON.stringify(texts.map((text) => ['send.progress', { text }]))}`;
+
+test(
+  'a ticket turn shows progress in the chat and topic its reply goes to, edits it and deletes it',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await ticketsFixture(t);
+    const progress = trackProgress(f);
+    const topic = group({ threadId: 'topic', userId: 'owner' });
+    await f.platform.emit(
+      inbound('g0', 'hello', group({ mentionsBot: false })),
+    );
+    f.store.setAllowlisted(groupChat, true);
+    await f.call(
+      't1',
+      'ticket.open',
+      { kind: 'dev', title: 'Topic work' },
+      topic,
+    );
+    await f.settled();
+    const opened = f.sent('t1').at(-1)!;
+    const before = f.results.length;
+    const held = Promise.withResolvers<void>();
+    f.state.hold = held.promise;
+    await f.send(
+      't2',
+      progressCalls(['Reading the logs', 'Checking the fix']),
+      {
+        ...topic,
+        replyTo: { id: opened.messageId },
+        repliesToBot: true,
+      },
+    );
+    try {
+      await until(t, () => f.results.length === before + 2);
+      assert.deepEqual(f.results.slice(before), [
+        { queued: true },
+        { queued: true },
+      ]);
+      // The turn ends only after the second line edited the message.
+      await progress.edited;
+    } finally {
+      f.state.hold = undefined;
+      held.resolve();
+    }
+    await f.settled();
+    assert.equal(f.store.listChatTasks(work(1)).length, 1);
+    const shown = f.platform.sent.find(
+      ({ text }) => text === 'Reading the logs',
+    )!;
+    assert.deepEqual(
+      [shown.chatId, shown.threadId, shown.replyTo],
+      ['group', 'topic', 't2'],
+    );
+    // The reply goes to the same place.
+    const answer = f.sent('t2').at(-1)!;
+    assert.deepEqual([answer.text, answer.threadId], ['Done', 'topic']);
+    assert.deepEqual(progress.calls, [
+      ['edit', `${shown.messageId}: Checking the fix`],
+      ['delete', shown.messageId],
+    ]);
+    // Progress is not a ticket message.
+    assert.equal(f.store.getMessage(work(1), ref2(shown.messageId)), undefined);
+    // An ordinary turn in the same chat still shows progress the same way.
+    const ordinary = f.results.length;
+    await f.send(
+      'g9',
+      progressCalls(['Looking it up']),
+      group({ userId: 'owner' }),
+    );
+    await until(t, () => f.results.length > ordinary);
+    await f.settled();
+    assert.deepEqual(f.results.at(-1), { queued: true });
+    const plain = f.platform.sent.find(({ text }) => text === 'Looking it up')!;
+    assert.deepEqual([plain.chatId, plain.replyTo], ['group', 'g9']);
+    assert.deepEqual(progress.calls.at(-1), ['delete', plain.messageId]);
+  },
+);
+
+test(
+  'a ticket turn follows the progress setting of the chat that shows it',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await ticketsFixture(t, {
+      beforeStart: (store) =>
+        store.setWorkspaceSettings(chat, {
+          tasks: { progress: { keep: 'keep' } },
+        }),
+    });
+    const progress = trackProgress(f);
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Keep' });
+    await f.settled();
+    const opened = f.sent('m1').at(-1)!;
+    const before = f.results.length;
+    await f.send('m2', progressCalls(['Reading']), {
+      replyTo: { id: opened.messageId },
+      repliesToBot: true,
+    });
+    await until(t, () => f.results.length > before);
+    await f.settled();
+    assert.deepEqual(f.results.at(-1), { queued: true });
+    assert.ok(f.platform.sent.some(({ text }) => text === 'Reading'));
+    assert.deepEqual(progress.calls, []);
+  },
+);
+
+test(
+  'a job wake-up turn in a ticket work chat shows progress where its reply goes',
+  { timeout: 10_000 },
+  async (t) => {
+    let jobs: TaskJobs | undefined;
+    const f = await groupFixture(t, {
+      plugins: [
+        {
+          name: 'fake-runner',
+          createTaskTools(ctx) {
+            jobs = ctx.jobs;
+            return {
+              tools: [
+                {
+                  name: 'runner.start',
+                  description: 'Start a remote job',
+                  schema: { type: 'object' },
+                  run: () =>
+                    Promise.resolve(
+                      ctx.jobs.start({ provider: 'remote', label: 'check' }),
+                    ),
+                },
+              ],
+            };
+          },
+        },
+      ],
+    });
+    const progress = trackProgress(f);
+    const job = (await f.call(
+      'g2',
+      'runner.start',
+      {},
+      f.inThread({ userId: 'owner' }),
+    )) as { id: string };
+    await f.settled();
+    f.state.wakeCall = ['send.progress', { text: 'Reviewing the result' }];
+    const turns = f.turns.length;
+    await jobs!.complete(job.id, { status: 'done', output: 'all good' });
+    await until(t, () => f.turns.length > turns);
+    await f.settled();
+    assert.match(
+      lastMessage(f.turns.at(-1)!) ?? '',
+      /Background job finished/u,
+    );
+    assert.deepEqual(f.results.at(-1), { queued: true });
+    const shown = f.platform.sent.find(
+      ({ text }) => text === 'Reviewing the result',
+    )!;
+    // The ticket's origin chat, as a reply to the message that opened it,
+    // where the wake-up turn's answer goes too.
+    assert.deepEqual([shown.chatId, shown.replyTo], ['group', 'g1']);
+    const answer = f.platform.sent.at(-1)!;
+    assert.deepEqual(
+      [answer.text, answer.chatId, answer.replyTo],
+      ['Done', 'group', 'g1'],
+    );
+    assert.deepEqual(progress.calls, [['delete', shown.messageId]]);
+  },
+);
+
+test(
+  'a ticket turn whose chat cannot show progress is told why',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await ticketsFixture(t);
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'No edits' });
+    await f.settled();
+    const opened = f.sent('m1').at(-1)!;
+    const result = await f.call(
+      'm2',
+      'send.progress',
+      { text: 'Reading' },
+      { replyTo: { id: opened.messageId }, repliesToBot: true },
+    );
+    await f.settled();
+    assert.equal(result.skipped, true);
+    assert.match(String(result.reason), /cannot edit and delete messages/u);
+    assert.ok(!f.platform.sent.some(({ text }) => text === 'Reading'));
+  },
+);
+
+test(
+  'a reply /stop to a ticket turn’s progress message stops that turn',
+  { timeout: 10_000 },
+  async (t) => {
+    // Released before the fixture stops the gateway, so a failure cannot hang.
+    const held = Promise.withResolvers<void>();
+    t.after(() => held.resolve());
+    const f = await ticketsFixture(t);
+    trackProgress(f);
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Stop me' });
+    await f.settled();
+    const opened = f.sent('m1').at(-1)!;
+    f.state.hold = held.promise;
+    const before = f.results.length;
+    await f.send('m2', progressCalls(['Dispatching the job']), {
+      replyTo: { id: opened.messageId },
+      repliesToBot: true,
+    });
+    await until(t, () => f.results.length > before);
+    assert.deepEqual(f.results.at(-1), { queued: true });
+    const progress = () =>
+      f.platform.sent.find(({ text }) => text === 'Dispatching the job');
+    await until(t, () => progress() !== undefined);
+    const [task] = f.store.listChatTasks(work(1));
+    assert.equal(task?.status, 'running');
+    await f.platform.emit(
+      inbound('stop', '/stop', { replyTo: { id: progress()!.messageId } }),
+    );
+    await until(t, () => f.sent('stop').length > 0);
+    assert.equal(
+      f.sent('stop').at(-1)!.text,
+      'Stopped 1 running task and cleared 0 queued tasks for the replied-to message only.',
+    );
+    await f.settled();
+    assert.equal(f.store.getTask(task!.id)?.status, 'cancelled');
+  },
+);
+
+test(
+  'a runner job from a ticket turn shows its progress where its wake-up replies, like one from an ordinary chat',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await ticketsFixture(t);
+    const progress = trackProgress(f);
+    f.store.saveRunner(savedRunner('box'));
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
+    await f.settled();
+    const reply = f.sent('m1').at(-1)!;
+    const start = async (id: string, overrides: Partial<InboundMessage>) => {
+      const result = (await f.call(
+        id,
+        'job.start',
+        {
+          jobs: [{ label: id, prompt: 'Check', query: true, ticket: 1 }],
+        },
+        overrides,
+      )) as { jobs: { jobId?: string; status?: string }[] };
+      await f.settled();
+      const job = f.store.getJob(result.jobs[0]!.jobId!)!;
+      assert.equal(job.status, 'queued');
+      const shown = () =>
+        f.platform.sent.find(({ text }) => text.includes(job.id.slice(0, 8)));
+      await until(t, () => shown() !== undefined);
+      await until(
+        t,
+        () =>
+          (f.store.getJob(job.id)?.display?.progressMessageIds.length ?? 0) > 0,
+      );
+      return { job, shown: shown()! };
+    };
+    // From the ticket turn: in the ticket's origin chat, replying to the
+    // message that opened it, where the job's wake-up turn replies too.
+    const ticketJob = await start('m2', {
+      replyTo: { id: reply.messageId },
+      repliesToBot: true,
+    });
+    assert.equal(ticketJob.job.adapterId, workAdapterId);
+    assert.deepEqual(
+      [ticketJob.shown.chatId, ticketJob.shown.replyTo],
+      [chat.chatId, 'm1'],
+    );
+    // From an ordinary chat: replying to the task's source message.
+    const ordinaryJob = await start('m3', {});
+    assert.equal(ordinaryJob.job.adapterId, adapterId);
+    assert.deepEqual(
+      [ordinaryJob.shown.chatId, ordinaryJob.shown.replyTo],
+      [chat.chatId, 'm3'],
+    );
+    // Both end the same way: cancelled, and their message deleted.
+    const inTicket = { replyTo: { id: reply.messageId }, repliesToBot: true };
+    for (const [id, { job, shown }, overrides] of [
+      ['m4', ticketJob, inTicket],
+      ['m5', ordinaryJob, {}],
+    ] as const) {
+      assert.deepEqual(
+        await f.call(id, 'job.cancel', { jobId: job.id }, overrides),
+        { jobId: job.id, cancelled: true, status: 'cancelled' },
+      );
+      await f.settled();
+      await until(t, () =>
+        progress.calls.some(
+          ([kind, messageId]) =>
+            kind === 'delete' && messageId === shown.messageId,
+        ),
+      );
+    }
+    await until(t, () => f.reviews.length === 2);
+  },
+);

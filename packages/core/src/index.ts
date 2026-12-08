@@ -948,11 +948,14 @@ export class Gateway {
     const progressDeps = {
       adapterSignal: (adapter: PlatformAdapter) =>
         this.#runtime.adapterSignal(adapter),
+      // The setting of the chat that shows the progress.
       keep: (job: JobRecord) =>
-        this.#tasks.progressKeep({
-          adapterId: job.adapterId,
-          chatId: job.chatId,
-        }) === 'keep',
+        this.#tasks.progressKeep(
+          this.#jobProgressTarget(job)?.chat ?? {
+            adapterId: job.adapterId,
+            chatId: job.chatId,
+          },
+        ) === 'keep',
       locale: () => this.#runtime.config.locale,
       log,
       outbound: this.#outbound,
@@ -3813,22 +3816,23 @@ export class Gateway {
   }
 
   /**
-   * Where a job's progress appears: its chat (a ticket work chat forwards to
-   * the ticket's home chat, else its origin), replying to the task's source
-   * message like the task's own progress.
+   * Where a job's progress appears: the platform chat its wake-up turn
+   * replies to. In an ordinary chat it replies to the task's source message
+   * like the task's own progress; a ticket work chat's wake-up turn replies
+   * in the ticket's home chat, else its origin.
    */
   #jobProgressTarget(job: JobRecord) {
     const target = this.#jobAddress(job);
+    if (!target) return;
     const replyTo =
-      target && job.taskId
+      job.taskId && !(target.adapter instanceof WorkAdapter)
         ? this.#tasks.sourceReplyTo(job.taskId, target.address)
         : undefined;
-    return (
-      target && {
-        ...target,
-        address: { ...target.address, ...(replyTo && { replyTo }) },
-      }
-    );
+    const shown = this.#tasks.progressTarget(target.adapter, target.chat, {
+      ...target.address,
+      ...(replyTo && { replyTo }),
+    });
+    return 'reason' in shown ? undefined : shown;
   }
 
   /** Relays a runner's login prompt to the owner's DM. */
@@ -3879,6 +3883,7 @@ export class Gateway {
     return {
       adapter,
       address: { chatId: platformChatId(chat, threadId), threadId },
+      chat,
     };
   }
 
@@ -6558,21 +6563,43 @@ export class Gateway {
                 : target?.ticketId != null
                   ? [target.ticketId]
                   : [];
-            for (const ticketId of ticketIds) {
+            const workStops: [
+              ChatRef,
+              { chatId: string; messageId: string; seq?: number } | undefined,
+            ][] = ticketIds.map((ticketId) => {
               const work = workChat(ticketId);
               const mirror =
                 target && store.getMessage(work, mirrorId(target), '', false);
+              return [
+                work,
+                target && {
+                  chatId: work.chatId,
+                  messageId: mirrorId(target),
+                  seq: mirror?.seq,
+                },
+              ];
+            });
+            // A ticket turn's progress message is shown in this chat but not
+            // stored, so a reply to it finds the turn through its progress.
+            const progressTurn =
+              targetId !== undefined && target?.ticketId == null
+                ? this.#tasks.ticketProgressChat(
+                    adapter.id,
+                    migratedFrom || chat.chatId,
+                    targetId,
+                  )
+                : undefined;
+            if (progressTurn)
+              workStops.push([
+                progressTurn,
+                { chatId: migratedFrom || chat.chatId, messageId: targetId! },
+              ]);
+            for (const [work, workTarget] of workStops) {
               const stopped = this.#tasks.stop(
                 work,
                 workPrincipal,
                 canStopAny,
-                target
-                  ? {
-                      chatId: work.chatId,
-                      messageId: mirrorId(target),
-                      seq: mirror?.seq,
-                    }
-                  : undefined,
+                workTarget,
               );
               if (typeof stopped === 'object')
                 result = {
