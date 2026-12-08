@@ -4602,6 +4602,16 @@ async function sandboxFixture(
     packages: object,
     overrides?: Partial<InboundMessage>,
   ) => openCard(() => install(id, packages, overrides));
+  const reloads = () =>
+    f.logs.filter(({ event }) => event === 'config.reloaded').length;
+  // The config watcher also reloads once at startup and logs `config.reloaded`,
+  // so count reloads only after that run and wait for the one this write causes.
+  const reconfigure = async (exec: Config['exec']) => {
+    await until(t, () => reloads() > 0);
+    const loaded = reloads();
+    await f.configure(true, { exec });
+    await until(t, () => reloads() > loaded);
+  };
   const press = (
     card: Awaited<ReturnType<typeof open>>,
     userId: string,
@@ -4631,6 +4641,7 @@ async function sandboxFixture(
     replies,
     open,
     press,
+    reconfigure,
     request,
   };
 }
@@ -4981,10 +4992,10 @@ test('sandbox network overrides take precedence and owners or sandbox operators 
     await say('/sandbox network'),
     '網路模式：allowlist（內建預設）',
   );
-  await f.configure(true, {
-    exec: { kind: ['local-sandbox'], network: { mode: 'open' } },
+  await f.reconfigure({
+    kind: ['local-sandbox'],
+    network: { mode: 'open' },
   });
-  await until(t, () => f.logs.some(({ event }) => event === 'config.reloaded'));
   assert.equal(await say('/sandbox network'), '網路模式：open（工作區預設）');
   assert.equal(
     await say('/sandbox network strict'),
@@ -5058,12 +5069,10 @@ for (const setting of ['chat', 'global'] as const) {
           inbound('change-mode', '/sandbox network strict'),
         );
       } else {
-        await f.configure(true, {
-          exec: { kind: ['local-sandbox'], network: { mode: 'strict' } },
+        await f.reconfigure({
+          kind: ['local-sandbox'],
+          network: { mode: 'strict' },
         });
-        await until(t, () =>
-          f.logs.some(({ event }) => event === 'config.reloaded'),
-        );
       }
       assert.equal(
         f.store.findApprovalByPrompt(chat, card.messageId)?.status,
