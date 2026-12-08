@@ -192,6 +192,7 @@ import {
   updatePrompt,
   updateReportText,
 } from './system-messages.ts';
+import { sourceReplyTo, startedByGateway } from './task-source.ts';
 import { reply, Tasks } from './tasks.ts';
 import { ticketMessages } from './ticket-messages.ts';
 import { openTicketStatuses, Tickets } from './tickets.ts';
@@ -2013,7 +2014,24 @@ export class Gateway {
       approval: ({ id }) => this.#updateApproval(id),
       drain: ({ id, sha }) => this.#drainUpdate(id, sha),
       report: ({ requesterTask, report, approvalId }) =>
-        this.#reportUpdate(report, requesterTask, approvalId),
+        this.#reportUpdate(report, requesterTask, approvalId).catch(
+          (error: unknown) => {
+            // The launcher only receives the message, so the full error stays here.
+            const attrs = {
+              kind: report.kind,
+              ...(requesterTask && { taskId: requesterTask }),
+              ...(approvalId && { approvalId }),
+              error: this.#describe(error),
+            };
+            this.#deps.log({
+              level: 'error',
+              event: 'update.report_failed',
+              ...attrs,
+            });
+            this.#trace.record('update.report_failed', attrs, 0, 'error');
+            throw error;
+          },
+        ),
       resume: () => this.#releaseStartupHold(),
     };
   }
@@ -2402,7 +2420,7 @@ export class Gateway {
     await this.#outbound.send(adapter, {
       chatId: address.chatId,
       threadId: address.threadId,
-      replyTo: source.sourceChatId ? undefined : source.sourceMessageId,
+      replyTo: sourceReplyTo(store, source),
       parseTextMentions: false,
       text,
     });
@@ -4624,7 +4642,7 @@ export class Gateway {
             continuation?.kind === 'schedule'
               ? m.scheduleExpired(continuation.change.schedule.id.slice(0, 6))
               : m.expired;
-          await this.#notifyApproval(sourceAdapter, source, text);
+          await this.#notifyApproval(sourceAdapter, source, text, record);
         },
       );
     }
@@ -4714,6 +4732,7 @@ export class Gateway {
           : 'stale' in outcome
             ? m.workspaceEditStale(outcome.stale)
             : m.applied('paths' in outcome ? outcome.paths : [outcome.path]),
+        record,
         message,
       );
       return;
@@ -4758,6 +4777,7 @@ export class Gateway {
       adapter,
       source,
       text,
+      record,
       !approved && (adapter.capabilities.outboundPush ?? 'free') !== 'free'
         ? message
         : undefined,
@@ -4768,6 +4788,7 @@ export class Gateway {
     adapter: PlatformAdapter,
     source: TaskRecord,
     text: string,
+    card: ApprovalRecord,
     responseTo?: InboundMessage,
   ) {
     const { store, log } = this.#deps;
@@ -4788,6 +4809,16 @@ export class Gateway {
     );
     const address = responseTo ?? store.deliveryAddress(source);
     if (!address) return;
+    // A turn the gateway started has no platform message, so the outcome answers its card.
+    const replyTo = startedByGateway(store, source)
+      ? card.promptMessageId &&
+        card.adapterId === adapter.id &&
+        store.resolveChat(card).chatId === chat.chatId
+        ? card.promptMessageId
+        : undefined
+      : message && !message.deleted
+        ? sourceReplyTo(store, source)
+        : undefined;
     try {
       await this.#outbound.send(
         adapter,
@@ -4797,10 +4828,7 @@ export class Gateway {
             : {
                 chatId: address.chatId,
                 threadId: address.threadId,
-                replyTo:
-                  message && !message.deleted && !source.sourceChatId
-                    ? source.sourceMessageId
-                    : undefined,
+                replyTo,
               }),
           ...chatSetupText(text),
         },

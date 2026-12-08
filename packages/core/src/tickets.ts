@@ -52,6 +52,7 @@ import { waitedReviewTimeoutMs } from './decision-review.ts';
 import { describeError } from './errors.ts';
 import { conversationId } from './outbound.ts';
 import { agentGuidanceFiles } from './projects.ts';
+import { startedByGateway } from './task-source.ts';
 import {
   questionsMessage,
   requirementsBody,
@@ -1530,8 +1531,7 @@ export class Tickets {
     const { auth, store } = this.#deps;
     const task = store.getTask(taskId);
     if (!task) return;
-    const reason = store.triggerForTask(task)?.reason;
-    if (reason === 'job' || reason === 'scheduled') return;
+    if (startedByGateway(store, task)) return;
     const message = store.getMessage(
       store.resolveChat(task),
       task.sourceMessageId,

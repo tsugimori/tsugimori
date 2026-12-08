@@ -7,7 +7,7 @@ import type {
   TaskJobs,
 } from '@tsugimori/plugin-sdk';
 
-import { Auth } from '@tsugimori/auth';
+import { approvalCallbackId, Auth } from '@tsugimori/auth';
 import {
   connectToGateway,
   connectToLauncher,
@@ -15,6 +15,7 @@ import {
 } from '@tsugimori/launcher/protocol';
 import { chatSetupText, SendFailure } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
+import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
@@ -23,7 +24,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
 import { Gateway, type Logger, PluginRegistry } from '../src/index.ts';
-import { systemMessages } from '../src/system-messages.ts';
+import { systemMessages, updateReportText } from '../src/system-messages.ts';
 
 const owner = '79';
 const fallback = 'fake-owner';
@@ -47,6 +48,8 @@ async function fixture(
   sha?: string,
   inlineButtons = false,
   plugins: PluginDefinition[] = [],
+  /** Runs before the fake Telegram platform sends, so a test can reject a message. */
+  beforeSend?: (message: OutboundMessage) => void,
 ) {
   const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-startup-notice-'));
   const marker = join(workspace, 'data', 'gateway', 'clean-shutdown');
@@ -54,6 +57,7 @@ async function fixture(
   const outbound: OutboundMessage[] = [];
   let ownerContext: AdapterContext | undefined;
   const gateways: Gateway[] = [];
+  const trace = new Tracer(store, { ringSize: 100 });
   const logs: Parameters<Logger>[0][] = [];
   const sent: { adapterId: string; chatId: string; text: string }[] = [];
   const scheduled: number[] = [];
@@ -74,6 +78,7 @@ async function fixture(
     },
     async stop() {},
     async send(message: OutboundMessage) {
+      if (id === telegram) beforeSend?.(message);
       outbound.push(message);
       sent.push({ adapterId: id, chatId: message.chatId, text: message.text });
       return { messageId: `sent-${sent.length}` };
@@ -193,6 +198,7 @@ async function fixture(
       );
     },
     sent,
+    trace,
     async start({
       boot = false,
       outdated = false,
@@ -237,6 +243,7 @@ async function fixture(
         workspace,
         registry,
         store,
+        trace,
         updates: connection ? { connection, startupHoldMs } : undefined,
         log: (entry) => {
           logs.push(entry);
@@ -960,3 +967,234 @@ test('update drain reports busy while a background job runs', async (t) => {
     'database' in (await f.ipc.request('drain', { id: approved.id, sha })),
   );
 });
+
+const group = '-1001';
+const running = 'a'.repeat(40);
+async function until(ready: () => boolean) {
+  const deadline = Date.now() + 2_000;
+  while (!ready()) {
+    if (Date.now() > deadline) assert.fail('timed out');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+const deniedText =
+  'Not going ahead this time — feel free to adjust it and ask me again.';
+
+/** Rejects a reply to an ID that is not a Telegram message ID, as Telegram does. */
+function rejectInvalidReply(message: OutboundMessage) {
+  if (message.replyTo !== undefined && !/^\d+$/u.test(message.replyTo))
+    throw new SendFailure(
+      { deliveryUnknown: false, parts: [] },
+      new Error('Bad Request: invalid reply message'),
+    );
+}
+
+/** A running task in the group, started by a platform message or by the gateway. */
+function startTask(
+  f: Awaited<ReturnType<typeof fixture>>,
+  id: string,
+  sourceMessageId: string,
+  reason: 'job' | 'scheduled' | 'mention',
+) {
+  const chat = { adapterId: telegram, chatId: group };
+  const stored = f.store.recordInbound(
+    { ...chat, kind: 'group', title: null },
+    { adapterId: telegram, userId: owner, display: null },
+    {
+      ...chat,
+      direction: 'inbound',
+      messageId: sourceMessageId,
+      userId: owner,
+      replyTo: null,
+      threadId: null,
+      text: 'start',
+      raw: null,
+    },
+  )!;
+  const now = Date.now();
+  f.store.createTask({
+    ...chat,
+    id,
+    sourceMessageId,
+    agentId: 'test',
+    model: 'fixture',
+    status: 'running',
+    createdAt: now,
+    startedAt: now,
+    finishedAt: null,
+  });
+  f.store.saveTrigger(
+    {
+      ...chat,
+      messageId: sourceMessageId,
+      at: now,
+      triggered: true,
+      reason,
+      taskId: id,
+    },
+    stored.seq,
+  );
+}
+
+/** A pending tool approval for the task, with its card at `card` in the group. */
+function requestApproval(
+  f: Awaited<ReturnType<typeof fixture>>,
+  taskId: string,
+  card: string,
+) {
+  const id = `approval-${taskId}`;
+  f.store.createApproval({
+    adapterId: telegram,
+    chatId: group,
+    id,
+    taskId,
+    action: 'tool',
+    requester: owner,
+    resource: { type: 'global' },
+    status: 'pending',
+    requestedAt: Date.now(),
+    approverId: null,
+    continuation: null,
+    expiresAt: Date.now() + 60_000,
+    decidedAt: null,
+    decidedBy: null,
+    promptFormat: null,
+    promptMessageId: null,
+  });
+  f.store.linkApproval(id, card);
+  return id;
+}
+
+for (const [reason, source] of [
+  ['job', 'job:0be7cff3:-3'],
+  ['scheduled', 'schedule:abc:1796730568488'],
+] as const)
+  test(`an update report about a ${reason} turn goes to its chat without replying to the gateway's message`, async (t) => {
+    const f = await fixture(t, running, false, [], rejectInvalidReply);
+    f.record(telegram, owner);
+    await f.configure();
+    await f.start();
+    startTask(f, 'task', source, reason);
+    const before = f.outbound.length;
+    await f.ipc.request('report', {
+      requesterTask: 'task',
+      report: { kind: 'check_in_progress' },
+    });
+    assert.deepEqual(
+      f.outbound
+        .slice(before)
+        .map(({ chatId, replyTo, text }) => ({ chatId, replyTo, text })),
+      [
+        {
+          chatId: group,
+          replyTo: undefined,
+          text: updateReportText('en', { kind: 'check_in_progress' }),
+        },
+      ],
+    );
+    assert.ok(!f.logs.some(({ event }) => event === 'update.report_failed'));
+  });
+
+test('an update report about a turn from a platform message still replies to it', async (t) => {
+  const f = await fixture(t, running, false, [], rejectInvalidReply);
+  f.record(telegram, owner);
+  await f.configure();
+  await f.start();
+  startTask(f, 'task', '1719', 'mention');
+  const before = f.outbound.length;
+  await f.ipc.request('report', {
+    requesterTask: 'task',
+    report: { kind: 'up_to_date', sha: running },
+  });
+  assert.deepEqual(
+    f.outbound
+      .slice(before)
+      .map(({ chatId, replyTo, text }) => ({ chatId, replyTo, text })),
+    [
+      {
+        chatId: group,
+        replyTo: '1719',
+        text: updateReportText('en', { kind: 'up_to_date', sha: running }),
+      },
+    ],
+  );
+});
+
+test('a failed update report is sent once, fails at once, and logs and traces the full error', async (t) => {
+  const secret = '123456:failed-report-secret';
+  process.env.TEST_STARTUP_NOTICE_TOKEN = secret;
+  t.after(() => delete process.env.TEST_STARTUP_NOTICE_TOKEN);
+  let attempts = 0;
+  const f = await fixture(t, running, false, [], (message) => {
+    if (message.chatId !== group) return;
+    attempts++;
+    // A platform reports a rejected send as a SendFailure carrying its error.
+    throw new SendFailure(
+      { deliveryUnknown: false, parts: [] },
+      new Error('Bad Request: chat not found', {
+        cause: new Error(`Request with ${secret} failed`),
+      }),
+    );
+  });
+  f.record(telegram, owner);
+  await f.configure();
+  await f.start();
+  startTask(f, 'task', '1719', 'mention');
+  const started = Date.now();
+  await assert.rejects(
+    f.ipc.request('report', {
+      requesterTask: 'task',
+      report: { kind: 'check_in_progress' },
+    }),
+    { message: 'Platform send failed' },
+  );
+  assert.ok(Date.now() - started < 1_000, 'the report is not retried');
+  assert.equal(attempts, 1);
+  const logged = f.logs.find(({ event }) => event === 'update.report_failed');
+  assert.equal(logged?.level, 'error');
+  assert.equal(logged?.kind, 'check_in_progress');
+  assert.equal(logged?.taskId, 'task');
+  const error = String(logged?.error);
+  assert.match(
+    error,
+    /^Error: Platform send failed\n {4}at [^]*\nCaused by: Error: Bad Request: chat not found\n {4}at [^]*\nCaused by: Error: Request with \[redacted\] failed\n {4}at /u,
+  );
+  assert.ok(!error.includes(secret));
+  const span = f.trace.recent.find(
+    ({ name }) => name === 'update.report_failed',
+  );
+  assert.equal(span?.status, 'error');
+  assert.equal(span?.attrs.error, error);
+});
+
+for (const [reason, source] of [
+  ['job', 'job:0be7cff3:-3'],
+  ['scheduled', 'schedule:abc:1796730568488'],
+  ['mention', '1719'],
+] as const)
+  test(`an approval outcome for a ${reason} turn replies to ${reason === 'mention' ? 'its source message' : 'the approval card'}`, async (t) => {
+    const f = await fixture(t, running, true, [], rejectInvalidReply);
+    f.record(telegram, owner);
+    await f.configure();
+    await f.start();
+    startTask(f, 'task', source, reason);
+    const id = requestApproval(f, 'task', '500');
+    const before = f.outbound.length;
+    await f.emit({
+      type: 'callback',
+      chatId: group,
+      userId: owner,
+      messageId: '500',
+      callbackId: approvalCallbackId(id, 'deny'),
+    });
+    await until(() => f.outbound.some(({ text }) => text === deniedText));
+    assert.equal(f.store.getApproval(id)?.status, 'denied');
+    const outcome = f.outbound
+      .slice(before)
+      .filter(({ text }) => text === deniedText);
+    assert.deepEqual(
+      outcome.map(({ chatId, replyTo }) => ({ chatId, replyTo })),
+      [{ chatId: group, replyTo: reason === 'mention' ? '1719' : '500' }],
+    );
+  });
