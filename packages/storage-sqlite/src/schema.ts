@@ -833,6 +833,7 @@ export const ticketEvents = sqliteTable(
       .notNull()
       .default(false),
     reviewedAt: integer('reviewed_at'),
+    deliveredTo: text('delivered_to'),
   },
   (table) => [
     index('ticket_events_ticket').on(table.ticketId, table.seq),

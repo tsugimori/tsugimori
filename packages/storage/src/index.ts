@@ -219,6 +219,11 @@ export interface ProjectRecord {
 export interface TicketEvent {
   at: number;
   data: Record<string, unknown> | null;
+  /**
+   * The turn a decision review (`review` event) was given to, so its findings
+   * are shown to the agent once; null until a turn takes it.
+   */
+  deliveredTo: string | null;
   kind: TicketEventKind;
   /** An autonomous decision waiting for the owner to acknowledge it. */
   needsReview: boolean;
@@ -743,7 +748,7 @@ export interface Store {
     artifact: Omit<TicketArtifact, 'version'>,
   ): TicketArtifact | undefined;
   addTicketEvent(
-    event: Omit<TicketEvent, 'reviewedAt' | 'seq'>,
+    event: Omit<TicketEvent, 'deliveredTo' | 'reviewedAt' | 'seq'>,
   ): TicketEvent | undefined;
   addTicketQuestions(
     ticketId: number,
@@ -935,6 +940,8 @@ export interface Store {
   deleteTicketQuestion(ticketId: number, n: number): void;
   /** The recent task in this chat that delivered the message, if any. */
   deliveringTask(ref: ChatRef, messageId: string): TaskRecord | undefined;
+  /** Gives ticket events that no turn has taken yet to the turn `to`. */
+  deliverTicketEvents(seqs: readonly number[], to: string): void;
   deliveryAddress(
     ref: ChatRef,
   ):
@@ -1323,6 +1330,8 @@ export interface Store {
     /** The newest events to return; every matching event when omitted. */
     limit?: number;
     needsReview?: boolean;
+    /** Only events that no turn has taken yet, or that this turn took. */
+    pendingFor?: string;
     since?: number;
     ticketId?: number;
   }): TicketEvent[];

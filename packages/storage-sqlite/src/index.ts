@@ -3056,7 +3056,9 @@ export class SqliteStore implements Store {
       .all();
   }
 
-  addTicketEvent(event: Omit<TicketEvent, 'reviewedAt' | 'seq'>) {
+  addTicketEvent(
+    event: Omit<TicketEvent, 'deliveredTo' | 'reviewedAt' | 'seq'>,
+  ) {
     return this.#db.insert(ticketEvents).values(event).returning().get();
   }
 
@@ -3076,6 +3078,12 @@ export class SqliteStore implements Store {
             query.since === undefined
               ? undefined
               : gte(ticketEvents.at, query.since),
+            query.pendingFor === undefined
+              ? undefined
+              : or(
+                  isNull(ticketEvents.deliveredTo),
+                  eq(ticketEvents.deliveredTo, query.pendingFor),
+                ),
             query.needsReview === undefined
               ? undefined
               : and(
@@ -3092,6 +3100,20 @@ export class SqliteStore implements Store {
         .all()
         .reverse()
     );
+  }
+
+  deliverTicketEvents(seqs: readonly number[], to: string) {
+    if (!seqs.length) return;
+    this.#db
+      .update(ticketEvents)
+      .set({ deliveredTo: to })
+      .where(
+        and(
+          inArray(ticketEvents.seq, [...seqs]),
+          isNull(ticketEvents.deliveredTo),
+        ),
+      )
+      .run();
   }
 
   reviewTicketEvents(ticketId: number, at: number) {

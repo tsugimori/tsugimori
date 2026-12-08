@@ -17,7 +17,7 @@ import type { GitRunner } from '../src/projects.ts';
 
 import { newJobRecord } from '../src/jobs.ts';
 import { repositoryName, ticketTrailers } from '../src/projects.ts';
-import { reviewReport, ticketMessages } from '../src/ticket-messages.ts';
+import { ticketMessages } from '../src/ticket-messages.ts';
 import { isAck, isBlanketAnswer, startOfLocalDay } from '../src/tickets.ts';
 import { mirrorId, parseMirrorId } from '../src/work-adapter.ts';
 import {
@@ -229,37 +229,31 @@ test('mirror IDs round-trip platform message references', () => {
   });
 });
 
-test('a review report lists one line per finding without its fix', () => {
-  const findings = [
-    {
-      type: 'extra',
-      problem: 'Adds a cache.\nNot asked for.',
-      fix: 'Drop it.',
-    },
-    { type: 'undecided', problem: 'The limit is open.', fix: 'Ask.' },
-  ] as const;
+test('a review event is one line, also for a failed review', () => {
+  const event = (data: Record<string, unknown>) => ({
+    at: 0,
+    data,
+    deliveredTo: null,
+    kind: 'review' as const,
+    needsReview: false,
+    reviewedAt: null,
+    seq: 1,
+    text: '',
+    ticketId: 3,
+  });
+  const action = { kind: 'requirements', title: 'v2' };
+  const findings = [{ type: 'extra', problem: 'Adds a cache.', fix: 'Drop.' }];
   assert.equal(
-    reviewReport(
-      'en',
-      3,
-      { kind: 'requirements', title: 'v2', body: '' },
-      findings,
-    ),
-    '#3 review of the new requirements: 2 points found. Reply if you disagree.\n1. Not discussed: Adds a cache. Not asked for.\n2. Not decided yet: The limit is open.',
+    ticketMessages('en').event(event({ action, findings })),
+    'Review of the new requirements: 1 finding',
   );
   assert.equal(
-    reviewReport(
-      'zh-TW',
-      3,
-      {
-        kind: 'decision',
-        autonomous: false,
-        questions: [],
-        text: 'x',
-      },
-      findings.slice(1),
-    ),
-    '#3 這項決定的審查發現 1 點，有不同意見請直接回覆。\n1. 尚未決定：The limit is open.',
+    ticketMessages('en').event(event({ action, error: 'boom' })),
+    'Review of the new requirements failed',
+  );
+  assert.equal(
+    ticketMessages('zh-TW').event(event({ action, error: 'boom' })),
+    '審查新版需求失敗',
   );
 });
 
@@ -1998,6 +1992,7 @@ test('review2 #9: the zh-TW merge event names the merged ticket correctly', () =
   const event = {
     at: 0,
     data: { from: 5 },
+    deliveredTo: null,
     kind: 'merged' as const,
     needsReview: false,
     reviewedAt: null,
@@ -3437,6 +3432,10 @@ function reviewed(request: AgentRequest) {
       decisions: { source?: { text: string }; text: string }[];
       questions: { answeredBy?: { text: string }; id: string }[];
     };
+    ownerChatMessages: {
+      messages: { at?: string; id: string; text: string; truncated?: true }[];
+      olderOmitted: boolean;
+    };
     ownerMessages: {
       messages: {
         actionRespondsTo?: true;
@@ -3455,7 +3454,7 @@ function reviewed(request: AgentRequest) {
 const reviewSpans = (f: { trace: { recent: readonly { name: string }[] } }) =>
   f.trace.recent.filter(({ name }) => name === 'ticket.decision_review');
 
-test('decisions and requirements are reviewed without blocking, and findings reach the chat and the next turn', async (t) => {
+test('decisions and requirements are reviewed without blocking, and findings reach the next ticket turn, not the chat', async (t) => {
   const f = await ticketsFixture(t);
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Login' });
   await f.settled();
@@ -3472,8 +3471,9 @@ test('decisions and requirements are reviewed without blocking, and findings rea
     repliesToBot: true,
   });
   await f.settled();
+  const thread = f.sent('m3').at(-1)!;
 
-  // A decision with findings: the action goes ahead and the report follows.
+  // A decision with findings: the action goes ahead and nothing is posted.
   f.state.review = JSON.stringify({
     findings: [
       {
@@ -3483,15 +3483,23 @@ test('decisions and requirements are reviewed without blocking, and findings rea
       },
     ],
   });
-  const decided = await f.call('m4', 'ticket.decide', {
-    ticket: 1,
-    text: 'Use GitHub sign-in',
-    questions: [{ n: 1, status: 'accepted' }],
-  });
-  assert.ok(decided.decision);
-  await until(t, () =>
-    f.platform.sent.some(({ text }) => text.startsWith('#1 review of')),
+  const before = f.platform.sent.length;
+  const decided = await f.call(
+    'm4',
+    'ticket.decide',
+    {
+      ticket: 1,
+      text: 'Use GitHub sign-in',
+      questions: [{ n: 1, status: 'accepted' }],
+    },
+    { replyTo: { id: thread.messageId }, repliesToBot: true },
   );
+  assert.ok(decided.decision);
+  await until(
+    t,
+    () => f.store.ticketEvents({ ticketId: 1, kind: 'review' }).length === 1,
+  );
+  await f.settled();
   const review = f.reviews[0]!;
   assert.equal(review.purpose, 'decision-review');
   assert.deepEqual(review.tools, []);
@@ -3513,18 +3521,11 @@ test('decisions and requirements are reviewed without blocking, and findings rea
     'Use Google instead',
   );
   assert.equal(input.requirements, null);
-  const report = f.platform.sent.find(({ text }) =>
-    text.startsWith('#1 review of'),
-  )!;
-  assert.equal(report.chatId, 'room');
-  // The chat report lists the problems only; the fixes stay in the event
-  // and the ticket header.
-  assert.equal(
-    report.text,
-    '#1 review of the decision: 1 point found. Reply if you disagree.\n1. Conflicts with an earlier decision: The owner chose Google, not GitHub.',
+  // The chat gets the turn's reply and no report of the review.
+  assert.deepEqual(
+    f.platform.sent.slice(before).map(({ text, replyTo }) => [text, replyTo]),
+    [['Done', 'm4']],
   );
-  // The report is a ticket message, recorded in the work chat.
-  assert.equal(f.store.getMessage(chat, report.messageId)?.ticketId, 1);
   await until(t, () => reviewSpans(f).length === 1);
   const traced = f.trace.recent.find(
     ({ name }) => name === 'ticket.decision_review',
@@ -3535,16 +3536,21 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   assert.equal(traced?.attrs.findingCount, 1);
   assert.match(String(traced?.attrs.findings), /Record #1-Q1/u);
   assert.match(String(traced?.attrs.content), /Use GitHub sign-in/u);
-  assert.equal(f.store.ticketEvents({ ticketId: 1, kind: 'review' }).length, 1);
+  assert.equal(
+    f.store.ticketEvents({ ticketId: 1, kind: 'review' })[0]?.deliveredTo,
+    null,
+  );
 
   // The next owner turn on the ticket sees the findings and fixes.
   await f.send('m5', 'ok, go on', {
-    replyTo: { id: report.messageId },
+    replyTo: { id: thread.messageId },
     repliesToBot: true,
   });
   await f.settled();
   const next = f.turns.at(-1)!;
   assert.ok(hasBlock(next, 'A separate reviewer checked recent actions'));
+  assert.ok(hasBlock(next, 'Handle each finding yourself in this turn'));
+  assert.ok(hasBlock(next, 'Do not repeat the findings in the chat'));
   const reviews = header(next)?.decisionReviews as {
     findings: { fix: string }[];
   }[];
@@ -3552,9 +3558,12 @@ test('decisions and requirements are reviewed without blocking, and findings rea
     reviews[0]?.findings[0]?.fix,
     'Record #1-Q1 as changed to Google.',
   );
+  assert.ok(
+    f.store.ticketEvents({ ticketId: 1, kind: 'review' })[0]?.deliveredTo,
+  );
   // A turn after that no longer carries them.
   await f.send('m6', 'and now?', {
-    replyTo: { id: report.messageId },
+    replyTo: { id: thread.messageId },
     repliesToBot: true,
   });
   await f.settled();
@@ -3585,8 +3594,9 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   assert.equal(second.requirements?.body, 'Sign in with Google.');
   assert.equal(second.decisionLog.decisions[0]?.text, 'Use GitHub sign-in');
   assert.ok(
-    !f.platform.sent.slice(sent).some(({ text }) => text.includes('review of')),
+    !f.platform.sent.slice(sent).some(({ text }) => /review/iu.test(text)),
   );
+  assert.equal(f.store.ticketEvents({ ticketId: 1, kind: 'review' }).length, 1);
   // Other artifact kinds are not reviewed.
   await f.call('m9', 'ticket.artifact', {
     ticket: 1,
@@ -3640,7 +3650,7 @@ test('the decision review reads the owner’s messages of the ticket, not member
   const first = f.reviews[0]!;
   assert.match(
     first.context[0]!.content,
-    /A point the owner states there is decided, and an action that restates it is not an extra/u,
+    /A point the owner states in either is decided, and an action that restates it is not an extra/u,
   );
   // The member's message and the agent's reply are in the ticket, but only
   // the owner's messages reach the reviewer: the origin and the one the
@@ -3763,6 +3773,253 @@ test('the decision review reads the owner’s message the action responds to, al
   );
 });
 
+const finding = (problem: string) =>
+  JSON.stringify({
+    findings: [{ type: 'extra', problem, fix: `Fix: ${problem}` }],
+  });
+
+const reviewEvents = (
+  f: Awaited<ReturnType<typeof ticketsFixture>>,
+  ticketId: number,
+) => f.store.ticketEvents({ ticketId, kind: 'review' });
+
+test('review findings reach the owner’s next ordinary turn in the ticket’s chat once, in chat mode and dev mode', async (t) => {
+  const f = await groupFixture(t);
+  // #1 belongs to the owner's DM. The decision is taken in an ordinary turn.
+  f.state.review = finding('Adds a cache.');
+  const before = f.platform.sent.length;
+  await f.call('m2', 'ticket.decide', { ticket: 1, text: 'Cache results' });
+  await until(t, () => reviewEvents(f, 1).length === 1);
+  await f.settled();
+  f.state.review = '{"findings":[]}';
+  assert.deepEqual(
+    f.platform.sent.slice(before).map(({ text }) => text),
+    ['Done'],
+  );
+  // Another chat's turn does not get them, and neither does a member's.
+  await f.send('g2', 'hello', group({ userId: 'owner' }));
+  await f.send('g3', 'hello', group());
+  await f.settled();
+  for (const turn of f.turns.slice(-2))
+    assert.equal(data(turn, 'Decision review'), undefined);
+  // The owner's next ordinary turn in the DM gets one block with them.
+  await f.send('m3', 'what is next?');
+  await f.settled();
+  const turn = f.turns.at(-1)!;
+  assert.deepEqual(data(turn, 'Decision review'), [
+    {
+      ticket: 1,
+      action: {
+        kind: 'decision',
+        text: 'Cache results',
+        autonomous: false,
+        questions: [],
+      },
+      findings: [
+        { type: 'extra', problem: 'Adds a cache.', fix: 'Fix: Adds a cache.' },
+      ],
+    },
+  ]);
+  const instructions = turn.context.filter(
+    ({ source, trust, content }) =>
+      source === 'system' &&
+      trust === 'trusted' &&
+      content.includes('A separate reviewer checked recent actions'),
+  );
+  assert.equal(instructions.length, 1);
+  assert.match(
+    instructions[0]!.content,
+    /Handle each finding yourself in this turn: correct the requirements or the decision\. Only when a finding is a product decision that the owner must make, add it to the ticket’s open questions with ticket\.ask\. Do not repeat the findings in the chat\./u,
+  );
+  // Shown once: neither a later ordinary turn nor the ticket's turn repeats it.
+  await f.send('m4', 'and then?');
+  await f.settled();
+  assert.equal(data(f.turns.at(-1)!, 'Decision review'), undefined);
+  assert.ok(!hasBlock(f.turns.at(-1)!, 'A separate reviewer'));
+  await f.send('m5', 'continue', {
+    replyTo: { id: f.sent('m1').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.equal(header(f.turns.at(-1)!)?.id, 1);
+  assert.equal(header(f.turns.at(-1)!)?.decisionReviews, undefined);
+
+  // Dev mode gets the same block.
+  await f.dev();
+  f.state.review = finding('Adds a queue.');
+  await f.call('m6', 'ticket.decide', { ticket: 1, text: 'Queue jobs' });
+  await until(t, () => reviewEvents(f, 1).length === 2);
+  await f.settled();
+  f.state.review = '{"findings":[]}';
+  await f.send('m7', 'status?');
+  await f.settled();
+  assert.deepEqual(
+    (
+      data(f.turns.at(-1)!, 'Decision review') as unknown as {
+        findings: { problem: string }[];
+      }[]
+    ).map(({ findings }) => findings[0]?.problem),
+    ['Adds a queue.'],
+  );
+  await f.send('m8', 'ok');
+  await f.settled();
+  assert.equal(data(f.turns.at(-1)!, 'Decision review'), undefined);
+});
+
+test('review findings reach a job wake-up turn in the ticket’s origin chat', async (t) => {
+  let jobs: TaskJobs | undefined;
+  const f = await ticketsFixture(t, {
+    plugins: [
+      {
+        name: 'fake-runner',
+        createTaskTools(ctx) {
+          jobs = ctx.jobs;
+          return {
+            tools: [
+              {
+                name: 'runner.start',
+                description: 'Start a remote job',
+                schema: { type: 'object' },
+                run: () =>
+                  Promise.resolve(
+                    ctx.jobs.start({ provider: 'remote', label: 'check' }),
+                  ),
+              },
+            ],
+          };
+        },
+      },
+    ],
+  });
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Login' });
+  await f.settled();
+  // The job runs in the ordinary chat, which is the ticket's origin chat.
+  const job = (await f.call('m2', 'runner.start', {})) as { id: string };
+  await f.settled();
+  f.state.review = finding('Adds a cache.');
+  await f.call('m3', 'ticket.decide', { ticket: 1, text: 'Cache results' });
+  await until(t, () => reviewEvents(f, 1).length === 1);
+  await f.settled();
+  f.state.review = '{"findings":[]}';
+  const before = f.turns.length;
+  await jobs!.complete(job.id, { status: 'done', output: 'all good' });
+  await until(t, () => f.turns.length > before);
+  await f.settled();
+  const wake = f.turns.at(-1)!;
+  assert.match(lastMessage(wake) ?? '', /Background job finished/u);
+  assert.equal(header(wake), undefined);
+  assert.deepEqual(
+    (
+      data(wake, 'Decision review') as unknown as {
+        findings: { problem: string }[];
+        ticket: number;
+      }[]
+    ).map(({ ticket, findings }) => [ticket, findings[0]?.problem]),
+    [[1, 'Adds a cache.']],
+  );
+  assert.ok(hasBlock(wake, 'Handle each finding yourself in this turn'));
+  await f.send('m4', 'and then?');
+  await f.settled();
+  assert.equal(data(f.turns.at(-1)!, 'Decision review'), undefined);
+});
+
+test('the decision review reads the owner’s recent messages in the ticket’s origin and home chat', async (t) => {
+  const f = await ticketsFixture(t);
+  f.store.setAllowlisted(groupChat, true);
+  const owner = (overrides: Partial<InboundMessage> = {}) =>
+    group({ userId: 'owner', mentionsBot: false, ...overrides });
+  const quiet = async (
+    id: string,
+    text: string,
+    from: Partial<InboundMessage>,
+  ) => {
+    await f.platform.emit(inbound(id, text, from));
+    await until(t, () => f.store.getMessage(groupChat, id) !== undefined);
+  };
+  // More than ten minutes before the ticket is opened: out of range.
+  await quiet(
+    'old',
+    'Last week went well.',
+    owner({ at: Date.now() - 20 * 60_000 }),
+  );
+  await quiet('o1', 'Make the export button blue.', owner());
+  await f.call(
+    'm1',
+    'ticket.open',
+    { kind: 'dev', title: 'Export' },
+    owner({ mentionsBot: true }),
+  );
+  await f.settled();
+  // Decided in the ordinary chat, not in the ticket; a member speaks too.
+  await quiet('c1', 'And use CSV, not JSON.', owner());
+  await quiet('x1', 'Please add dark mode.', group({ mentionsBot: false }));
+  await quiet('c2', `Long ${'y'.repeat(3_000)}`, owner());
+  // The action is taken from the owner's DM, outside both chats.
+  await f.call('d1', 'ticket.decide', { ticket: 1, text: 'Blue CSV export' });
+  await until(t, () => reviewSpans(f).length === 1);
+  await f.settled();
+  const first = reviewed(f.reviews[0]!);
+  assert.deepEqual(
+    first.ownerChatMessages.messages.map(({ id, text, truncated }) => ({
+      id,
+      text: text.slice(0, 30),
+      length: text.length,
+      truncated,
+    })),
+    [
+      {
+        id: ref2('o1'),
+        text: 'Make the export button blue.',
+        length: 28,
+        truncated: undefined,
+      },
+      {
+        id: ref2('c1'),
+        text: 'And use CSV, not JSON.',
+        length: 22,
+        truncated: undefined,
+      },
+      {
+        id: ref2('c2'),
+        text: `Long ${'y'.repeat(25)}`,
+        length: 2_000,
+        truncated: true,
+      },
+    ],
+  );
+  assert.equal(first.ownerChatMessages.olderOmitted, false);
+  // The message the ticket was opened from is among the ticket's messages
+  // and is not repeated.
+  assert.ok(first.ownerMessages.messages.some(({ id }) => id === ref2('m1')));
+
+  // With a home chat, the owner's messages there are read too, without the
+  // one the action responds to; the newest are kept within the total.
+  await f.command('/tickets home 1');
+  for (let i = 0; i < 5; i++)
+    await quiet(`l${i}`, `L${i} ${'x'.repeat(3_000)}`, owner());
+  await f.call('d2', 'ticket.decide', { ticket: 1, text: 'Ship the export' });
+  await until(t, () => reviewSpans(f).length === 2);
+  await f.settled();
+  const second = reviewed(f.reviews[1]!);
+  const ids = second.ownerChatMessages.messages.map(({ id }) => id);
+  assert.ok(ids.includes(ref('d1')));
+  assert.ok(!ids.includes(ref('d2')));
+  assert.ok(
+    second.ownerMessages.messages.some(
+      ({ id, actionRespondsTo }) => id === ref('d2') && actionRespondsTo,
+    ),
+  );
+  assert.ok(ids.includes(ref2('l4')));
+  assert.ok(!ids.includes(ref2('o1')));
+  assert.equal(second.ownerChatMessages.olderOmitted, true);
+  assert.ok(
+    second.ownerChatMessages.messages.reduce(
+      (sum, { text }) => sum + text.length,
+      0,
+    ) <= 12_000,
+  );
+});
+
 test('the decision review gets no responded-to message for a job wake-up turn', async (t) => {
   let jobs: TaskJobs | undefined;
   const f = await groupFixture(t, {
@@ -3811,26 +4068,41 @@ test('the decision review gets no responded-to message for a job wake-up turn', 
   await f.settled();
 });
 
-test('a failed decision review is logged in full and said briefly in the ticket chat; the action goes ahead', async (t) => {
+test('a failed decision review is logged and recorded in full without a chat message; the action goes ahead', async (t) => {
   const f = await ticketsFixture(t, { locale: 'zh-TW' });
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Login' });
   await f.settled();
+  const thread = f.sent('m1').at(-1)!;
   f.state.review = new Error('reviewer exploded');
+  const before = f.platform.sent.length;
   await f.call('m2', 'ticket.decide', { ticket: 1, text: 'Ship it' });
-  await until(t, () =>
-    f.platform.sent.some(({ text }) => text.includes('自動審查失敗')),
+  await until(
+    t,
+    () => f.store.ticketEvents({ ticketId: 1, kind: 'review' }).length === 1,
   );
+  await f.settled();
   assert.equal(
     f.store.ticketEvents({ ticketId: 1, kind: 'decision' }).length,
     1,
   );
-  const failure = f.platform.sent.find(({ text }) =>
-    text.includes('自動審查失敗'),
-  )!;
-  assert.equal(
-    failure.text,
-    '#1：這項決定的自動審查失敗，動作已照常進行、未經審查。錯誤已記錄在日誌。',
+  // The failure is a ticket event with the full error, and the chat gets
+  // only the turn's reply.
+  const [failure] = f.store.ticketEvents({ ticketId: 1, kind: 'review' });
+  assert.match(String(failure?.data?.error), /reviewer exploded/u);
+  assert.match(String(failure?.data?.error), /\n\s+at /u);
+  assert.equal(ticketMessages('zh-TW').event(failure!), '審查這項決定失敗');
+  assert.deepEqual(
+    f.platform.sent.slice(before).map(({ text }) => text),
+    ['Done'],
   );
+  // A failed review has no findings for the next turn.
+  await f.send('m2b', 'go on', {
+    replyTo: { id: thread.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.equal(header(f.turns.at(-1)!)?.decisionReviews, undefined);
+  assert.ok(!hasBlock(f.turns.at(-1)!, 'A separate reviewer'));
   const logged = f.logs.find(({ event }) => event === 'ticket.decision_review');
   assert.equal(logged?.level, 'error');
   assert.match(logged?.error ?? '', /reviewer exploded/u);
@@ -3894,18 +4166,22 @@ test('a runner job started for a ticket is reviewed once, before it is dispatche
   const started = result.jobs[0]!;
   // The runner is not connected: the job waits as queued, already reviewed.
   assert.equal(started.status, 'queued');
-  await until(t, () =>
-    f.platform.sent.some(({ text }) => text.startsWith('#1 review of')),
+  await until(
+    t,
+    () => f.store.ticketEvents({ ticketId: 1, kind: 'review' }).length === 1,
   );
   assert.deepEqual(reviewed(f.reviews[0]!).action, {
     kind: 'job',
     label: 'deploy',
     provider: 'runner',
   });
-  assert.match(
-    f.platform.sent.find(({ text }) => text.startsWith('#1 review of'))!.text,
-    /review of the job “deploy”: 1 point found/u,
+  assert.equal(
+    ticketMessages('en').event(
+      f.store.ticketEvents({ ticketId: 1, kind: 'review' })[0]!,
+    ),
+    'Review of the job “deploy”: 1 finding',
   );
+  assert.ok(!f.platform.sent.some(({ text }) => /review/iu.test(text)));
   const job = f.store.getJob(started.jobId!)!;
   assert.equal(job.ticketId, 1);
   assert.equal(job.runnerId, 'box');
@@ -4080,7 +4356,7 @@ test('/tickets home moves a ticket’s discussion to the chat where the owner ru
   );
   assert.equal(f.store.ticketEvents({ ticketId: 2, kind: 'home' }).length, 1);
 
-  // Questions and review reports go to the home chat.
+  // Questions go to the home chat.
   await f.call('m5', 'ticket.ask', {
     ticket: 2,
     questions: [{ text: 'Which day?', proposal: 'Friday' }],
@@ -4090,17 +4366,32 @@ test('/tickets home moves a ticket’s discussion to the chat where the owner ru
     text.startsWith('#2-Q1 Which day?'),
   )!;
   assert.equal(question.chatId, 'room');
+  // Review findings of a ticket homed here reach the owner's next ordinary
+  // turn in the home chat.
   f.state.review = JSON.stringify({
     findings: [{ type: 'extra', problem: 'Not discussed.', fix: 'Drop it.' }],
   });
   await f.call('m6', 'ticket.decide', { ticket: 2, text: 'Add a banner' });
-  await until(t, () =>
-    f.platform.sent.some(({ text }) => text.startsWith('#2 review of')),
+  await until(
+    t,
+    () => f.store.ticketEvents({ ticketId: 2, kind: 'review' }).length === 1,
   );
-  assert.equal(
-    f.platform.sent.find(({ text }) => text.startsWith('#2 review of'))!.chatId,
-    'room',
-  );
+  await f.settled();
+  f.state.review = '{"findings":[]}';
+  await f.send('m6b', 'anything new?');
+  await f.settled();
+  assert.deepEqual(data(f.turns.at(-1)!, 'Decision review'), [
+    {
+      ticket: 2,
+      action: {
+        kind: 'decision',
+        text: 'Add a banner',
+        autonomous: false,
+        questions: [],
+      },
+      findings: [{ type: 'extra', problem: 'Not discussed.', fix: 'Drop it.' }],
+    },
+  ]);
 
   // A reply in the home chat continues the ticket there.
   const before = f.store.listChatTasks(work(2)).length;

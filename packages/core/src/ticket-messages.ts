@@ -11,11 +11,7 @@ import type {
 
 import { setupCode as c } from '@tsugimori/plugin-sdk';
 
-import type {
-  DecisionFinding,
-  FindingType,
-  ReviewedAction,
-} from './decision-review.ts';
+import type { ReviewedAction } from './decision-review.ts';
 
 type DeliveryStage = 'deployed' | 'merged';
 
@@ -37,6 +33,7 @@ interface EventTemplates {
   question(id: string, text: string): string;
   relation(kind: string, id: number): string;
   review(action: string, count: number): string;
+  reviewFailed(action: string): string;
   splitChild(id: number, title: string): string;
   splitParent(id: number): string;
   status(from: string, to: string, note?: string): string;
@@ -111,6 +108,7 @@ const messages = {
       relation: (kind, id) => `${kind} #${id}`,
       review: (action, count) =>
         `Review of ${action}: ${count} ${count === 1 ? 'finding' : 'findings'}`,
+      reviewFailed: (action) => `Review of ${action} failed`,
       splitChild: (id, title) => `Split into #${id}: ${title}`,
       splitParent: (id) => `Split from #${id}`,
       status: (from, to, note) =>
@@ -171,21 +169,6 @@ const messages = {
           : action.kind === 'requirements'
             ? 'the new requirements'
             : `the job “${action.label}”`,
-      type: {
-        extra: 'Not discussed',
-        dropped: 'Earlier decision dropped',
-        conflict: 'Conflicts with an earlier decision',
-        undecided: 'Not decided yet',
-      } satisfies Record<FindingType, string>,
-      report: (id: number, action: string, findings: readonly string[]) =>
-        [
-          `#${id} review of ${action}: ${findings.length} ${findings.length === 1 ? 'point' : 'points'} found. Reply if you disagree.`,
-          ...findings,
-        ].join('\n'),
-      finding: (n: number, type: string, problem: string) =>
-        `${n}. ${type}: ${problem}`,
-      failed: (id: number, action: string) =>
-        `#${id}: the automatic review of ${action} failed, so it went ahead unreviewed. The error is in the log.`,
     },
     dev: {
       on: 'Dev mode is on in this chat: my turns list the open tickets and the ticket state, and I file messages into tickets myself.',
@@ -265,6 +248,7 @@ const messages = {
       question: (id, text) => `提問 ${id}：${text}`,
       relation: (kind, id) => `${kind} #${id}`,
       review: (action, count) => `審查${action}：${count} 個問題`,
+      reviewFailed: (action) => `審查${action}失敗`,
       splitChild: (id, title) => `拆出 #${id}：${title}`,
       splitParent: (id) => `從 #${id} 拆出`,
       status: (from, to, note) =>
@@ -323,21 +307,6 @@ const messages = {
           : action.kind === 'requirements'
             ? '新版需求'
             : `背景工作「${action.label}」`,
-      type: {
-        extra: '沒討論過的新增',
-        dropped: '漏掉先前的決定',
-        conflict: '與先前的決定衝突',
-        undecided: '尚未決定',
-      } satisfies Record<FindingType, string>,
-      report: (id: number, action: string, findings: readonly string[]) =>
-        [
-          `#${id} ${action}的審查發現 ${findings.length} 點，有不同意見請直接回覆。`,
-          ...findings,
-        ].join('\n'),
-      finding: (n: number, type: string, problem: string) =>
-        `${n}. ${type}：${problem}`,
-      failed: (id: number, action: string) =>
-        `#${id}：${action}的自動審查失敗，動作已照常進行、未經審查。錯誤已記錄在日誌。`,
     },
     dev: {
       on: '這個聊天室已開啟開發模式：我每次回應都會看到未完成的工單和工單狀態，並自己把訊息歸到工單。',
@@ -449,37 +418,15 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
       return e.home(string(data.chat) || event.text);
     case 'review': {
       const action = data.action as ReviewedAction | undefined;
-      return e.review(
-        action ? m.review.action(action) : event.text,
-        Array.isArray(data.findings) ? data.findings.length : 0,
-      );
+      const name = action ? m.review.action(action) : event.text;
+      return typeof data.error === 'string'
+        ? e.reviewFailed(name)
+        : e.review(
+            name,
+            Array.isArray(data.findings) ? data.findings.length : 0,
+          );
     }
   }
-}
-
-/**
- * A decision review report for the chat: one numbered line per finding with
- * its type and problem. The proposed fixes stay in the recorded `review`
- * event and the ticket header the agent sees.
- */
-export function reviewReport(
-  locale: Config['locale'],
-  ticketId: number,
-  action: ReviewedAction,
-  findings: readonly DecisionFinding[],
-) {
-  const m = messages[locale].review;
-  return m.report(
-    ticketId,
-    m.action(action),
-    findings.map((finding, index) =>
-      m.finding(
-        index + 1,
-        m.type[finding.type],
-        finding.problem.replace(/\s+/gu, ' ').trim(),
-      ),
-    ),
-  );
 }
 
 export function ticketMessages(locale: Config['locale']) {
