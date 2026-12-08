@@ -9,7 +9,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { setImmediate as flush } from 'node:timers/promises';
+import {
+  setImmediate as flush,
+  setTimeout as sleep,
+} from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 
 import type { Socket } from '../src/trouter.ts';
@@ -20,10 +23,14 @@ import { createTeamsPersonalAdapter } from '../src/index.ts';
 import { listen } from '../src/trouter.ts';
 import { prepareImage } from '../src/upload.ts';
 
-// Waits for token refreshes and people lookups, which read saved credentials.
+// Waits for token refreshes, people lookups, and the receiver's 250 ms
+// credential poll, which read saved credentials. The deadline uses
+// performance.now() because tests here mock Date, which would leave it
+// unreachable, and each check sleeps instead of spinning on setImmediate so
+// the wait leaves the CPU to the file reads and timers it is waiting for.
 async function settle(done: () => boolean) {
-  const deadline = Date.now() + 2_000;
-  while (!done() && Date.now() < deadline) await flush();
+  const deadline = performance.now() + 2_000;
+  while (!done() && performance.now() < deadline) await sleep(5);
 }
 
 const peopleFetch = '/api/mt/beta/users/fetch';
