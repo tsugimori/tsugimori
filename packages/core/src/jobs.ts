@@ -59,6 +59,10 @@ export interface RunnerSummary {
   free: number;
   id: string;
   maxJobs: number;
+  /** The revision the runner reported when it last connected. */
+  revision: null | string;
+  /** Installed forge CLIs, each with whether it is logged in. */
+  tools: string[];
 }
 
 /** The runner hub's side of jobs that run on a runner. */
@@ -1026,7 +1030,7 @@ export class Jobs {
       {
         name: 'job.list',
         description:
-          'List this chat’s background jobs, newest first (last 20), and the registered runners. Jobs belong to the chat that started them.',
+          'List this chat’s background jobs, newest first (last 20), and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
         schema: object({}, []),
         run: (_args, task) => {
           this.#checkTicketOwner(task.chat, task.principal.userId);

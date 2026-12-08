@@ -1272,3 +1272,14 @@ test('job.reply answers only open questions; job.escalate and job.diff reach the
     nextOffset: 20,
   });
 });
+
+test('runner summaries for job.list carry the revision and tool logins', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  await f.connect(token, {
+    capabilities: { ...capabilities, tools: ['gh', 'glab'] },
+  });
+  const [runner] = f.hub.summaries();
+  assert.equal(runner?.revision, 'sha-1');
+  assert.deepEqual(runner?.tools, ['gh logged in', 'glab not logged in']);
+});

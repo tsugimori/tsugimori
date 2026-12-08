@@ -1441,6 +1441,11 @@ export class RunnerHub {
         agents: (capabilities?.agents ?? []).map(
           (agent) => `${agent.kind} ${agent.login}`,
         ),
+        revision: runner.sha,
+        tools: (capabilities?.tools ?? []).map(
+          (tool) =>
+            `${tool} ${capabilities!.loggedInTools.includes(tool) ? 'logged in' : 'not logged in'}`,
+        ),
       };
     });
   }
