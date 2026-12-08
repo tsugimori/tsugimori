@@ -1746,6 +1746,164 @@ test('platform /login keeps the receiver running through confirmation and restor
   assert.equal(state(), 'running');
 });
 
+/**
+ * A platform /login whose staged login swaps a credential, with hooks inside
+ * the flow: `beforeWrite` runs after the swap and before the config write,
+ * `afterUndo` after the rollback restored the credential.
+ */
+async function loginFlow(
+  t: TestContext,
+  {
+    afterUndo,
+    beforeWrite,
+    failStart,
+  }: {
+    afterUndo?(): Promise<void>;
+    beforeWrite?(
+      holdConfigUpdates: () => Promise<() => Promise<void>>,
+    ): Promise<void>;
+    failStart: boolean;
+  },
+) {
+  const origin = fixturePlatform();
+  let hold: PromiseWithResolvers<void> | undefined;
+  const held = Promise.withResolvers<void>();
+  const blocker = fixturePlatform({
+    kind: 'blocker',
+    async onStop() {
+      if (!hold) return;
+      held.resolve();
+      await hold.promise;
+    },
+  });
+  const flow = { credential: 'old', starts: 0 };
+  /** Holds the config update queue in a reload that stops `blocker-target`. */
+  const holdConfigUpdates = async () => {
+    hold = Promise.withResolvers<void>();
+    const reload = gateway.activateLogin({
+      category: 'platform',
+      id: 'blocker-target',
+    });
+    await held.promise;
+    const release = hold.resolve;
+    return async () => {
+      release();
+      await reload;
+    };
+  };
+  const target = fixturePlatform({
+    kind: 'login-platform',
+    onStart() {
+      flow.starts++;
+      if (flow.credential === 'new' && failStart)
+        throw new Error('Receiver rejected new login');
+    },
+    setupSteps: [
+      {
+        id: 'login',
+        title: 'Confirm login',
+        async run(ctx) {
+          await ctx.prompt({ text: 'Confirm this platform account' });
+          ctx.stageLogin({
+            async activate(authorize) {
+              await authorize();
+              const previous = flow.credential;
+              flow.credential = 'new';
+              await beforeWrite?.(holdConfigUpdates);
+              return async () => {
+                flow.credential = previous;
+                await afterUndo?.();
+              };
+            },
+          });
+          ctx.writeConfig({ entry: { options: { account: 'new' } } });
+        },
+      },
+    ],
+  });
+  const registry = new PluginRegistry([
+    origin.plugin,
+    target.plugin,
+    blocker.plugin,
+  ]);
+  const { gateway, logs, workspace } = await fixture(t, registry, {
+    owner: { [adapterId]: ownerId, 'login-platform-target': ownerId },
+    platforms: [
+      { id: adapterId, kind: 'chat' },
+      {
+        id: 'login-platform-target',
+        kind: 'login-platform',
+        options: { account: 'old' },
+      },
+      { id: 'blocker-target', kind: 'blocker' },
+    ],
+  });
+  return {
+    flow,
+    logs,
+    configPath: join(workspace, 'tsugimori.json'),
+    account: async () =>
+      (await loadSettings(workspace, registry)).platforms[1]?.options?.account,
+    state: () => gateway.admin.overview(Date.now()).platforms?.[1]?.state,
+    async confirm(done: string) {
+      await origin.receive('login', '/setup login login-platform-target');
+      const prompt = await until(() =>
+        origin.sent.find(({ text }) =>
+          text.includes('Confirm this platform account'),
+        ),
+      );
+      await origin.receive('confirm', 'yes', {
+        replyTo: { id: prompt.messageId },
+      });
+      await until(() => origin.sent.find(({ text }) => text.includes(done)));
+    },
+  };
+}
+
+test('platform /login starts the new receiver once although a config watcher reload is queued before its write', async (t) => {
+  let configPath = '';
+  let release: (() => Promise<void>) | undefined;
+  const f = await loginFlow(t, {
+    failStart: false,
+    async beforeWrite(holdConfigUpdates) {
+      // A watcher reload queues behind a held config update before the login
+      // writes its entry, so it reads the config only after that write.
+      release = await holdConfigUpdates();
+      await writeFile(configPath, await readFile(configPath));
+      await delay(300);
+      setTimeout(() => void release?.(), 300);
+    },
+  });
+  configPath = f.configPath;
+  await f.confirm('login-platform-target is attached');
+  await release?.();
+  assert.equal(f.flow.starts, 2);
+  assert.equal(f.flow.credential, 'new');
+  assert.equal(await f.account(), 'new');
+  assert.equal(f.state(), 'running');
+
+  // The watcher still applies a manual edit after the login.
+  const config = JSON.parse(await readFile(f.configPath, 'utf8'));
+  config.platforms[1].options.account = 'manual';
+  await writeFile(f.configPath, JSON.stringify(config));
+  await until(() => (f.flow.starts === 3 ? true : undefined));
+  await until(() => (f.state() === 'running' ? true : undefined));
+});
+
+test('platform /login restarts the previous receiver once when the config watcher fires during the rollback', async (t) => {
+  const f = await loginFlow(t, {
+    failStart: true,
+    // Longer than the watcher's debounce, between the restored config and the
+    // rollback's reload.
+    afterUndo: () => delay(200),
+  });
+  await f.confirm('replacement could not start');
+  assert.equal(f.flow.starts, 3);
+  assert.equal(f.flow.credential, 'old');
+  assert.equal(await f.account(), 'old');
+  assert.equal(f.state(), 'running');
+});
+
 test('platform and agent IDs are ambiguous for /login', async (t) => {
   const platform = fixturePlatform();
   const registry = new PluginRegistry([

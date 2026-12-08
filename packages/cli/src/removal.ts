@@ -25,7 +25,12 @@ type DoctorReport = Awaited<ReturnType<Gateway['doctor']>>;
 type SpeedReport = ReturnType<Gateway['speedReport']>;
 
 interface Controller {
-  activateLogin?(target: RemovalTarget, restoring: boolean): Promise<void>;
+  /** Runs the requester's `write` and the reload as one config update. */
+  activateLogin?(
+    target: RemovalTarget,
+    restoring: boolean,
+    write: () => Promise<boolean>,
+  ): Promise<void>;
   doctor?(): Promise<DoctorReport>;
   execute(plan: RemovalPlan): Promise<string>;
   /** Logs an unexpected request failure in full; the requester sees a short message. */
@@ -53,7 +58,9 @@ type Response =
   | { runnerPairing: RunnerPairing }
   | { result: string }
   | { webhook: WebhookInfo }
-  | { activated: true };
+  | { activated: true }
+  /** Asks the requester to write its login; it answers `written` or `error`. */
+  | { write: true };
 
 type SocketClaim =
   | { close?: never; socket: Socket }
@@ -216,6 +223,23 @@ async function serve(socket: Socket, controller: Controller) {
       await controller.activateLogin(
         removeTarget(payload.target),
         'restoring' in payload && payload.restoring === true,
+        async () => {
+          socket.write(JSON.stringify({ write: true }) + '\n');
+          const reply = await lines.next();
+          if (reply.done)
+            throw new SetupError('The setup closed the login connection.');
+          const answer: unknown = JSON.parse(reply.value);
+          if (answer && typeof answer === 'object' && 'written' in answer)
+            return answer.written === true;
+          throw new SetupError(
+            answer &&
+              typeof answer === 'object' &&
+              'error' in answer &&
+              typeof answer.error === 'string'
+              ? answer.error
+              : 'The setup could not save the login.',
+          );
+        },
       );
       socket.end(JSON.stringify({ activated: true }) + '\n');
       return;
@@ -350,17 +374,12 @@ export async function listenForRemoval(
   return claimed.close;
 }
 
-async function requestGateway(
-  workspace: string,
-  payload: object,
-  timeout: number,
-  signal?: AbortSignal,
-): Promise<Response | undefined> {
-  let socket: Socket;
+/** Connects to the running gateway; undefined when none runs. */
+async function connectGateway(workspace: string) {
   try {
     const { directoryHandle, path } = await endpoint(workspace, false);
     try {
-      socket = await open(path);
+      return await open(path);
     } finally {
       await directoryHandle?.close();
     }
@@ -368,6 +387,16 @@ async function requestGateway(
     if (errorCode(error, 'ENOENT') || errorCode(error, 'ECONNREFUSED')) return;
     throw error;
   }
+}
+
+async function requestGateway(
+  workspace: string,
+  payload: object,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<Response | undefined> {
+  const socket = await connectGateway(workspace);
+  if (!socket) return;
   const input = createInterface({ input: socket, crlfDelay: Infinity });
   socket.setTimeout(timeout, () => socket.destroy());
   const abort = () => socket.destroy();
@@ -483,25 +512,64 @@ export async function requestRunnerPairing(
   }
 }
 
+/**
+ * Lets the running gateway run `write` and its reload as one config update, so
+ * its config watcher never applies the files in between. Without a gateway,
+ * `write` runs here and the result is false.
+ */
 export async function activateGatewayLogin(
   workspace: string,
   target: RemovalTarget,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  write: () => Promise<boolean>,
 ) {
-  const response = await requestGateway(
-    workspace,
-    { action: 'activate-login', target, restoring: !signal },
-    30_000,
-    signal,
-  );
-  if (!response) return false;
-  if (!('activated' in response))
-    throw new SetupError(
-      'error' in response
-        ? response.error
-        : 'Could not activate the login in the running gateway.',
+  const socket = await connectGateway(workspace);
+  if (!socket) {
+    await write();
+    return false;
+  }
+  const input = createInterface({ input: socket, crlfDelay: Infinity });
+  const lines = input[Symbol.asyncIterator]();
+  socket.setTimeout(30_000, () => socket.destroy());
+  const abort = () => socket.destroy();
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    signal?.throwIfAborted();
+    socket.write(
+      JSON.stringify({ action: 'activate-login', target, restoring: !signal }) +
+        '\n',
     );
-  return true;
+    for (;;) {
+      const line = await lines.next();
+      signal?.throwIfAborted();
+      if (line.done) throw new SetupError('Gateway did not respond');
+      const response: Response = JSON.parse(line.value);
+      if ('activated' in response) return true;
+      if (!('write' in response))
+        throw new SetupError(
+          'error' in response
+            ? response.error
+            : 'Could not activate the login in the running gateway.',
+        );
+      let written: boolean;
+      try {
+        written = await write();
+      } catch (error) {
+        // Wait until the gateway ends its config update before rolling back.
+        socket.write(
+          JSON.stringify({ error: 'The setup could not save the login.' }) +
+            '\n',
+        );
+        await lines.next();
+        throw error;
+      }
+      socket.write(JSON.stringify({ written }) + '\n');
+    }
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    input.close();
+    socket.destroy();
+  }
 }
 
 async function confirm(locale: RemovalPlan['locale'], yes: boolean) {

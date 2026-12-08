@@ -89,6 +89,8 @@ Run a platform's sign-in from a different platform or the terminal, so the resul
 
 During sign-in, the instance keeps its current credentials while sign-in and approval are pending. Setup installs the confirmed candidate in the instance's private home, tests it, and restores the previous file if validation or startup fails. The confirmation shows both accounts when setup can identify them and they differ.
 
+The running gateway saves the new settings and restarts the instance in one configuration update, and does the same when it restores the previous login. The configuration watcher applies other edits of `tsugimori.json` only before or after that update, so it never restarts the instance with half-saved settings. A terminal sign-in asks the running gateway to do this through its control socket; without a running gateway it only saves the settings.
+
 ## Delegated setup
 
 An operator with the `setup` system grant can run `/setup add`, `/setup login` and `/setup remove`, including signing in and entering credentials in a direct message. Setup stages their credentials and settings, then saves or activates them after every step and check passes, without a separate owner approval.

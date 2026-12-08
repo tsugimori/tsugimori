@@ -843,7 +843,8 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#chatSetup = new ChatSetup({
-      activateLogin: (target, signal) => this.activateLogin(target, signal),
+      activateLogin: (target, signal, write) =>
+        this.activateLogin(target, signal, write),
       auth: this.#auth,
       canCancel: (chat, userId) =>
         this.#operators.has(chat, userId, '/cancel') ||
@@ -1657,10 +1658,32 @@ export class Gateway {
     return this.#runtime.waitForPlatformDetach(id);
   }
 
-  async activateLogin(target: RemovalTarget, signal?: AbortSignal) {
+  /**
+   * Reloads the configuration and restarts the login target. `write` runs
+   * first in the same queued config update, so the config watcher never
+   * applies the files between the login's write and its reload; when it
+   * returns false nothing changed and the target is not restarted.
+   */
+  async activateLogin(
+    target: RemovalTarget,
+    signal?: AbortSignal,
+    write?: () => Promise<boolean>,
+  ) {
     if (this.#updatesBlocked())
       throw new SetupError('A framework update is in progress.');
-    if (!(await this.#reload(undefined, { target, signal })))
+    let changed = true;
+    const reloaded = await this.#reload(undefined, {
+      target,
+      signal,
+      write:
+        write &&
+        (async () => {
+          changed = await write();
+          return changed;
+        }),
+    });
+    if (!changed) return;
+    if (!reloaded)
       throw new SetupError(
         systemMessages(this.#runtime.config.locale).setup.loginActivationFailed,
       );
@@ -1684,10 +1707,16 @@ export class Gateway {
 
   #reload(
     removal?: { current: Config; next: Config; plan: RemovalPlan },
-    login?: { signal?: AbortSignal; target: RemovalTarget },
+    login?: {
+      signal?: AbortSignal;
+      target: RemovalTarget;
+      write?: () => Promise<boolean>;
+    },
   ) {
     const work = this.#configUpdates.then(() =>
       this.#trace.span('config.reload', {}, async () => {
+        // Nothing changed, so nothing needs a reload.
+        if (login?.write && !(await login.write())) return true;
         if (!removal && this.#activeRemoval) {
           this.#reloadPending = true;
           return false;

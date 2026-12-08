@@ -47,9 +47,16 @@ import { systemMessages } from './system-messages.ts';
 type Category = SetupRun['category'];
 
 export interface SetupIO {
+  /**
+   * Runs `write` and then reloads the running gateway's configuration as one
+   * config update, so the gateway never applies the files in between. `write`
+   * returns false when nothing changed; the target is then not restarted.
+   * Returns false when no gateway runs; `write` has still run then.
+   */
   activateLogin?(
     target: { category: 'agent' | 'platform'; id: string },
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    write: () => Promise<boolean>,
   ): Promise<boolean | void>;
   actor?: NonNullable<SetupRun['draft']['startedBy']>;
   authorize?(): void;
@@ -835,87 +842,118 @@ export class GuidedSetup {
         installation = undefined;
       }
       let ownedPlatform = false;
-      if (singleton) {
-        const options = run.draft.entry.options ?? {};
-        await updateSettings(workspace, registry, (current) => {
-          authorize(signal);
-          if (!isDeepStrictEqual(current.plugins?.[kind], initialOptions))
-            throw new SetupError(m.changedConfig);
-          current.plugins = { ...current.plugins, [kind]: options };
-        });
-        rollback.push(() =>
-          updateSettings(workspace, registry, (current) => {
-            const plugins = current.plugins;
-            if (!plugins || !isDeepStrictEqual(plugins[kind], options)) return;
-            if (initialOptions) plugins[kind] = initialOptions;
-            else delete plugins[kind];
-          }),
-        );
-      } else if (
-        mode === 'add' ||
-        !isDeepStrictEqual(existing, run.draft.entry) ||
-        run.draft.ownerId !== undefined
-      ) {
-        let previousOwner: string[] | undefined;
-        await updateSettings(workspace, registry, (config) => {
-          authorize(signal);
-          const list = entries(config, category);
-          const index = list.findIndex((item) => item.id === id);
-          if (mode === 'login') {
-            const current = loginTarget(config, id, locale);
-            if (
-              current.category !== category ||
-              !isDeepStrictEqual(list[index], existing)
-            )
+      const saveConfig = async () => {
+        if (singleton) {
+          const options = run.draft.entry.options ?? {};
+          await updateSettings(workspace, registry, (current) => {
+            authorize(signal);
+            if (!isDeepStrictEqual(current.plugins?.[kind], initialOptions))
               throw new SetupError(m.changedConfig);
-          }
-          if (index < 0 && mode === 'add') list.push(run.draft.entry);
-          else if (
-            index >= 0 &&
-            list[index]?.kind === kind &&
-            (mode === 'login' || existing)
-          )
-            list[index] = run.draft.entry;
-          else throw new SetupError(m.changedConfig);
-          if (run.draft.ownerId !== undefined) {
-            previousOwner = config.owner[id];
-            Object.defineProperty(config.owner, id, {
-              value: [run.draft.ownerId],
-              enumerable: true,
-              configurable: true,
-              writable: true,
-            });
-          }
-          ownedPlatform =
-            category === 'platform' &&
-            configuredOwners(config, id, kind) !== undefined;
-        });
-        if (mode === 'login' || io.delegated || rollback.length) {
+            current.plugins = { ...current.plugins, [kind]: options };
+          });
           rollback.push(() =>
-            updateSettings(workspace, registry, (config) => {
-              const list = entries(config, category);
-              const index = list.findIndex((entry) => entry.id === id);
-              if (!isDeepStrictEqual(list[index], run.draft.entry)) return;
-              if (existing) list[index] = existing;
-              else list.splice(index, 1);
-              if (
-                run.draft.ownerId !== undefined &&
-                isDeepStrictEqual(config.owner[id], [run.draft.ownerId])
-              ) {
-                if (previousOwner === undefined) delete config.owner[id];
-                else config.owner[id] = previousOwner;
-              }
+            updateSettings(workspace, registry, (current) => {
+              const plugins = current.plugins;
+              if (!plugins || !isDeepStrictEqual(plugins[kind], options))
+                return;
+              if (initialOptions) plugins[kind] = initialOptions;
+              else delete plugins[kind];
             }),
           );
+        } else if (
+          mode === 'add' ||
+          !isDeepStrictEqual(existing, run.draft.entry) ||
+          run.draft.ownerId !== undefined
+        ) {
+          let previousOwner: string[] | undefined;
+          await updateSettings(workspace, registry, (config) => {
+            authorize(signal);
+            const list = entries(config, category);
+            const index = list.findIndex((item) => item.id === id);
+            if (mode === 'login') {
+              const current = loginTarget(config, id, locale);
+              if (
+                current.category !== category ||
+                !isDeepStrictEqual(list[index], existing)
+              )
+                throw new SetupError(m.changedConfig);
+            }
+            if (index < 0 && mode === 'add') list.push(run.draft.entry);
+            else if (
+              index >= 0 &&
+              list[index]?.kind === kind &&
+              (mode === 'login' || existing)
+            )
+              list[index] = run.draft.entry;
+            else throw new SetupError(m.changedConfig);
+            if (run.draft.ownerId !== undefined) {
+              previousOwner = config.owner[id];
+              Object.defineProperty(config.owner, id, {
+                value: [run.draft.ownerId],
+                enumerable: true,
+                configurable: true,
+                writable: true,
+              });
+            }
+            ownedPlatform =
+              category === 'platform' &&
+              configuredOwners(config, id, kind) !== undefined;
+          });
+          if (mode === 'login' || io.delegated || rollback.length) {
+            rollback.push(() =>
+              updateSettings(workspace, registry, (config) => {
+                const list = entries(config, category);
+                const index = list.findIndex((entry) => entry.id === id);
+                if (!isDeepStrictEqual(list[index], run.draft.entry)) return;
+                if (existing) list[index] = existing;
+                else list.splice(index, 1);
+                if (
+                  run.draft.ownerId !== undefined &&
+                  isDeepStrictEqual(config.owner[id], [run.draft.ownerId])
+                ) {
+                  if (previousOwner === undefined) delete config.owner[id];
+                  else config.owner[id] = previousOwner;
+                }
+              }),
+            );
+          }
         }
-      }
-      authorize(signal);
-      if (activation && rollback.length) {
-        activating = Boolean(io.activateLogin);
-        const attached = await io.activateLogin?.(activation, signal);
-        if (attached === false) activating = false;
+        authorize(signal);
+      };
+      if (activation && io.activateLogin) {
+        // The gateway writes and reloads in one config update, so its config
+        // watcher cannot apply the new entry before this login's reload.
+        const attached = await io.activateLogin(
+          activation,
+          signal,
+          async () => {
+            await saveConfig();
+            activating = rollback.length > 0;
+            return activating;
+          },
+        );
+        // No gateway runs, so `write` saved the login without a reload.
+        if (attached === false) {
+          const changed = activating;
+          activating = false;
+          if (
+            changed &&
+            activation.category === 'platform' &&
+            run.draft.entry.enabled !== false
+          )
+            await this.#testReceiver(
+              run.draft.entry,
+              await snapshot(),
+              signal,
+              m.loginActivationFailed,
+            );
+        }
+        authorize(signal);
+      } else {
+        await saveConfig();
         if (
-          (attached === false || !io.activateLogin) &&
+          activation &&
+          rollback.length &&
           activation.category === 'platform' &&
           run.draft.entry.enabled !== false
         ) {
@@ -925,8 +963,8 @@ export class GuidedSetup {
             signal,
             m.loginActivationFailed,
           );
+          authorize(signal);
         }
-        authorize(signal);
       }
       if (ownedPlatform) store.deletePairingCode(id);
       run.status = 'complete';
@@ -975,21 +1013,25 @@ export class GuidedSetup {
           throw new SetupCancelled(m.completeCancelled(id));
         throw new SetupError(m.completeFailed(id), { cause: error });
       }
-      const rollbackErrors = [];
-      for (const undo of rollback.reverse()) {
+      const rollbackErrors: unknown[] = [];
+      const undoAll = async () => {
+        for (const undo of rollback.reverse()) {
+          try {
+            await undo();
+          } catch (failure) {
+            rollbackErrors.push(failure);
+          }
+        }
+        return true;
+      };
+      if (activating && activation && io.activateLogin) {
+        // Restore and reload in one config update, like the activation.
         try {
-          await undo();
+          await io.activateLogin(activation, undefined, undoAll);
         } catch (failure) {
           rollbackErrors.push(failure);
         }
-      }
-      if (activating && activation) {
-        try {
-          await io.activateLogin?.(activation);
-        } catch (failure) {
-          rollbackErrors.push(failure);
-        }
-      }
+      } else await undoAll();
       if (rollbackErrors.length)
         throw new AggregateError(
           [error, ...rollbackErrors],
