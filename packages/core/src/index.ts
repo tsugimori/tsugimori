@@ -3753,6 +3753,10 @@ export class Gateway {
 
   /** Shows a runner job's state and progress in its chat. */
   #runnerProgress(job: JobRecord, text?: string) {
+    // The hub marks unfinished jobs offline while the gateway starts, before
+    // the configuration that the progress display reads is loaded. The display
+    // follows when the runner reconnects or the job changes.
+    if (!this.#runtime.started) return;
     this.#runnerJobProgress.update(job, text);
   }
 

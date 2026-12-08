@@ -1050,3 +1050,45 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
   assert.equal(f.platform.sent.length, before + 1);
   assert.equal(plain(), 'Only the owner can view runners.');
 });
+
+test('the gateway starts while a runner job of an earlier process is unfinished', async (t) => {
+  let jobId = '';
+  const f = await jobsFixture(t, {
+    beforeStart(store) {
+      store.ensureChat({ ...chat, kind: 'dm', title: null }, true);
+      store.saveRunner({
+        id: 'box',
+        tokenHash: 'hash',
+        pairingDigest: null,
+        pairingExpiresAt: null,
+        local: false,
+        createdByAdapterId: chat.adapterId,
+        createdByUserId: 'owner',
+        setupChat: null,
+        createdAt: 0,
+        pairedAt: 0,
+        lastConnectedAt: 0,
+        lastSeenAt: 0,
+        sha: 'abc',
+        protocol: 1,
+        capabilities: null,
+      });
+      // A ticket's work chat has its adapter before the configuration loads.
+      const job = newJobRecord({
+        adapterId: '~work',
+        chatId: '1',
+        label: 'left running',
+        provider: 'runner',
+        runnerId: 'box',
+        startedAt: 1_000,
+        status: 'running',
+        userId: 'owner',
+      });
+      jobId = job.id;
+      store.createJob(job, { chat: 50, total: 50 });
+    },
+  });
+  // Starting used to fail here: marking the runner offline updated the job's
+  // progress display, which read the configuration before it was loaded.
+  assert.equal(f.store.getJob(jobId)?.status, 'running');
+});

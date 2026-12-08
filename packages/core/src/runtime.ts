@@ -119,6 +119,11 @@ export class Runtime {
     this.#deps = deps;
   }
 
+  /** Whether the configuration is loaded; `snapshot` and `config` throw before that. */
+  get started() {
+    return this.#snapshot !== undefined;
+  }
+
   get snapshot() {
     if (!this.#snapshot) throw new Error('Gateway has not started');
     return this.#snapshot;
