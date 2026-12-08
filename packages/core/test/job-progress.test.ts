@@ -10,7 +10,7 @@ import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
-import { RunnerJobProgress } from '../src/job-progress.ts';
+import { progressTitle, RunnerJobProgress } from '../src/job-progress.ts';
 import { newJobRecord, runnerJobProvider } from '../src/jobs.ts';
 import { Outbound } from '../src/outbound.ts';
 
@@ -86,13 +86,19 @@ test('a runner job’s progress shows its ID as inline code when sent and when e
   progress.update(job);
   await t.waitFor(() => assert.equal(sent.length, 1));
   assert.equal(sent[0]!.format, 'markdown');
-  assert.match(sent[0]!.text, new RegExp(`^job \`${id}\` · runner · `));
+  assert.match(
+    sent[0]!.text,
+    new RegExp(`^job \`${id}\` · fix \\\\#15 · runner · `),
+  );
   assert.doesNotMatch(sent[0]!.text, codeMarks);
 
   progress.update(job, 'Cloning');
   await nextEdit();
   assert.equal(edits[0]!.format, 'markdown');
-  assert.match(edits[0]!.text, new RegExp(`^job \`${id}\` · runner · `));
+  assert.match(
+    edits[0]!.text,
+    new RegExp(`^job \`${id}\` · fix \\\\#15 · runner · `),
+  );
   assert.match(edits[0]!.text, /\nCloning$/);
   assert.doesNotMatch(edits[0]!.text, codeMarks);
 });
@@ -113,4 +119,22 @@ test('code marks become Markdown only in plain text', () => {
   );
   const plain = { text: 'job b9b707ac' };
   assert.equal(renderCodeMarks(plain), plain);
+});
+
+test('a runner job’s progress header names its ticket and clipped label once', () => {
+  const long = 'a'.repeat(70);
+  assert.equal(progressTitle({ label: 'fix  it', ticketId: null }), 'fix it');
+  assert.equal(progressTitle({ label: 'fix it', ticketId: 13 }), '#13 fix it');
+  assert.equal(
+    progressTitle({ label: '#13 fix it', ticketId: 13 }),
+    '#13 fix it',
+  );
+  assert.equal(
+    progressTitle({ label: '#130 fix it', ticketId: 13 }),
+    '#13 #130 fix it',
+  );
+  assert.equal(
+    progressTitle({ label: long, ticketId: 13 }),
+    `#13 ${'a'.repeat(59)}…`,
+  );
 });

@@ -1431,6 +1431,8 @@ export class Gateway {
           relay: this.#runnerRelay,
           store,
           target: (job) => this.#jobAddress(job),
+          ticketAvailable: (ticket, task) =>
+            this.#tickets.available(ticket, task),
           trace: this.#trace,
         }),
         ...this.#tickets.tools(),

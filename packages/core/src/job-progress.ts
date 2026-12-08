@@ -42,6 +42,27 @@ export function runnerJobState(job: JobRecord, locale: Config['locale']) {
   return state;
 }
 
+/** Label characters a runner job's progress header shows. */
+const titleChars = 60;
+
+/**
+ * What a runner job's progress header names it by: its label, clipped, after
+ * its ticket number unless the label already starts with it.
+ */
+export function progressTitle(job: Pick<JobRecord, 'label' | 'ticketId'>) {
+  const label = job.label.replace(/\s+/gu, ' ').trim();
+  const chars = [...label];
+  const clipped =
+    chars.length > titleChars
+      ? `${chars.slice(0, titleChars - 1).join('')}…`
+      : label;
+  if (job.ticketId === null) return clipped;
+  const ticket = `#${job.ticketId}`;
+  const named =
+    label.startsWith(ticket) && !/^\d/u.test(label.slice(ticket.length));
+  return named ? clipped : `${ticket} ${clipped}`;
+}
+
 /** A background exec job's progress message changes at most this often. */
 export const jobProgressIntervalMs = 60_000;
 
@@ -149,6 +170,7 @@ export class RunnerJobProgress {
       state = `${state} · ${m.offline}`;
     return m.progressHeader(
       shortJobId(job.id),
+      progressTitle(job),
       runner,
       state,
       jobDuration(job),

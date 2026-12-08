@@ -756,6 +756,7 @@ function toolsFixture(
       adapter: {} as never,
       address: { chatId: chat.chatId },
     }),
+    ticketAvailable: (ticket) => ticket.title !== 'hidden',
     trace: f.trace,
   });
   const context = (userId: string) => ({
@@ -835,6 +836,54 @@ test('runner job tools are owner-only and job.start validates each item of a bat
   assert.equal(follow.request?.branch, fix!.branch);
   assert.equal(follow.request?.repo, 'git@example.com:o/r.git');
   assert.equal(follow.request?.continue?.jobId, fix!.jobId);
+});
+
+test('job.start refuses a ticket that does not exist or is not available here', async (t) => {
+  const f = await hubFixture(t);
+  await f.register();
+  const ticket = (title: string) =>
+    f.store.createTicket({
+      kind: 'dev',
+      title,
+      status: 'todo',
+      visibility: 'chat',
+      originAdapterId: chat.adapterId,
+      originChatId: chat.chatId,
+      originMessageId: null,
+      homeAdapterId: null,
+      homeChatId: null,
+      mixed: false,
+      parentId: null,
+      project: null,
+      closedAt: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }).id;
+  const hidden = ticket('hidden');
+  const shown = ticket('shown');
+  for (const locale of ['en', 'zh-TW'] as const) {
+    const { call } = toolsFixture(f, locale);
+    const { jobs } = (await call('job.start', {
+      jobs: [
+        { label: 'a', prompt: 'x', query: true, ticket: hidden },
+        { label: 'b', prompt: 'x', query: true, ticket: 99 },
+      ],
+    })) as { jobs: Started[] };
+    assert.deepEqual(
+      jobs.map(({ error }) => error),
+      locale === 'en'
+        ? [
+            `Ticket #${hidden} is not available in this chat.`,
+            'There is no ticket #99.',
+          ]
+        : [`工單 #${hidden} 在這個聊天室無法使用。`, '沒有工單 #99。'],
+    );
+  }
+  const { call } = toolsFixture(f);
+  const { jobs } = (await call('job.start', {
+    jobs: [{ label: 'c', prompt: 'x', query: true, ticket: shown }],
+  })) as { jobs: Started[] };
+  assert.equal(f.store.getJob(jobs[0]!.jobId!)!.ticketId, shown);
 });
 
 test('job.start refuses a second unfinished change job on the same repo and branch', async (t) => {

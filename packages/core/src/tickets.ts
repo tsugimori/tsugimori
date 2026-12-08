@@ -604,6 +604,14 @@ export class Tickets {
   }
 
   /**
+   * Whether a tool call may act on the ticket: it is visible in the call's
+   * chat, or the caller is the owner. The ticket tools and `job.start` share it.
+   */
+  available(ticket: TicketRecord, ctx: ToolContext) {
+    return this.visible(ticket, ctx.chat) || this.#isOwner(ctx);
+  }
+
+  /**
    * Opens a ticket. The origin message gives its chat; it joins the ticket
    * unless it already belongs to another one, or, with `also` (dev mode), in
    * addition to its other tickets.
@@ -2331,7 +2339,7 @@ export class Tickets {
             return this.#require(id);
           })()
         : this.#require(value);
-    if (!this.visible(ticket, ctx.chat) && !this.#isOwner(ctx))
+    if (!this.available(ticket, ctx))
       throw new ToolFailure(
         `Ticket #${ticket.id} is not available in this chat`,
       );

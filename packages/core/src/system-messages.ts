@@ -291,10 +291,11 @@ const messages = {
       offline: 'runner offline',
       progressHeader: (
         id: string,
+        title: string,
         runner: string,
         state: string,
         elapsed: string,
-      ) => `job ${c(id)} · ${runner} · ${state} · ${elapsed}`,
+      ) => `job ${c(id)} · ${title} · ${runner} · ${state} · ${elapsed}`,
       runnerLine: (
         id: string,
         status: string,
@@ -339,6 +340,13 @@ const messages = {
         `There is no runner job ${c(id)} in this chat to continue.`,
       ticketDiscussing: (ticket: number) =>
         `Ticket #${ticket} is still being discussed. Decide the requirements first, or split the decided parts into a child ticket.`,
+      unknownTicket: (ticket: number) => `There is no ticket #${ticket}.`,
+      ticketUnavailable: (ticket: number) =>
+        `Ticket #${ticket} is not available in this chat.`,
+      continueTicket: (id: string, ticket: null | number) =>
+        ticket === null
+          ? `Job ${c(id)} belongs to no ticket, and a continue job stays that way. Leave out ticket, or start a new job for the ticket.`
+          : `Job ${c(id)} belongs to ticket #${ticket}, and a continue job stays on it. Leave out ticket, or start a new job for the other ticket.`,
       notWaiting: (id: string, status: string) =>
         `Job ${c(id)} has no open question (status ${status}).`,
       notRunnerJob: (id: string) => `Job ${c(id)} is not a runner job.`,
@@ -1003,10 +1011,11 @@ const messages = {
       offline: '執行器離線',
       progressHeader: (
         id: string,
+        title: string,
         runner: string,
         state: string,
         elapsed: string,
-      ) => `工作 ${c(id)} · ${runner} · ${state} · ${elapsed}`,
+      ) => `工作 ${c(id)} · ${title} · ${runner} · ${state} · ${elapsed}`,
       runnerLine: (
         id: string,
         status: string,
@@ -1049,6 +1058,13 @@ const messages = {
         `這個聊天室沒有可接續的執行器工作 ${c(id)}。`,
       ticketDiscussing: (ticket: number) =>
         `工單 #${ticket} 還在討論中。請先決定需求，或把已決定的部分拆成子工單。`,
+      unknownTicket: (ticket: number) => `沒有工單 #${ticket}。`,
+      ticketUnavailable: (ticket: number) =>
+        `工單 #${ticket} 在這個聊天室無法使用。`,
+      continueTicket: (id: string, ticket: null | number) =>
+        ticket === null
+          ? `工作 ${c(id)} 不屬於任何工單，接續的工作也一樣。請拿掉 ticket，或為該工單開新的工作。`
+          : `工作 ${c(id)} 屬於工單 #${ticket}，接續的工作也留在這張工單。請拿掉 ticket，或為另一張工單開新的工作。`,
       notWaiting: (id: string, status: string) =>
         `工作 ${c(id)} 沒有待回答的問題（狀態 ${status}）。`,
       notRunnerJob: (id: string) => `工作 ${c(id)} 不是執行器工作。`,

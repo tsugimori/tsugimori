@@ -3929,6 +3929,74 @@ test('a runner job started for a ticket is reviewed once, before it is dispatche
   assert.equal(f.reviews.length, 1);
 });
 
+test('job.start in an ordinary chat names the ticket a job belongs to', async (t) => {
+  const f = await ticketsFixture(t);
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
+  await f.call('m2', 'ticket.artifact', {
+    ticket: 1,
+    items: [{ kind: 'requirements', title: 'Scope', body: '- ship it' }],
+  });
+  await f.settled();
+  const reviews = f.reviews.length;
+  // No reply target: these are ordinary turns of the chat, not ticket turns.
+  const start = async (id: string, ...items: Record<string, unknown>[]) =>
+    (
+      (await f.call(id, 'job.start', {
+        jobs: items.map((item) => ({ prompt: 'Check it', ...item })),
+      })) as { jobs: { branch?: string; error?: string; jobId?: string }[] }
+    ).jobs;
+  const [query, change, missing] = await start(
+    'm3',
+    { label: 'deploy', query: true, ticket: 1 },
+    { label: 'fix', repo: 'git@example.com:o/r.git', ticket: 1 },
+    { label: 'other', query: true, ticket: 9 },
+  );
+  // The dev gate holds as in the ticket's work chat.
+  assert.match(change!.error ?? '', /#1 is still being discussed/u);
+  assert.equal(missing!.error, 'There is no ticket #9.');
+  const job = f.store.getJob(query!.jobId!)!;
+  assert.equal(job.ticketId, 1);
+  assert.deepEqual([job.adapterId, job.chatId], [chat.adapterId, chat.chatId]);
+  assert.match(job.request!.prompt, /^Check it\n\n# Ticket #1: Deploy\n/u);
+  assert.match(job.request!.prompt, /## Requirements v1: Scope\n\n- ship it/u);
+  await until(t, () => f.reviews.length === reviews + 1);
+  assert.deepEqual(reviewed(f.reviews.at(-1)!).action, {
+    kind: 'job',
+    label: 'deploy',
+    provider: 'runner',
+  });
+  assert.equal(
+    f.store.ticketEvents({ ticketId: 1, kind: 'job_started' }).length,
+    1,
+  );
+
+  // Once decided, a change job gets the ticket's branch.
+  await f.call('m4', 'ticket.status', { ticket: 1, status: 'todo' });
+  const [fix] = await start('m5', {
+    label: 'fix',
+    repo: 'git@example.com:o/r.git',
+    ticket: 1,
+  });
+  assert.equal(fix!.branch, `tsugimori/1-${fix!.jobId!.slice(0, 8)}`);
+
+  // A continue job stays on its job's ticket.
+  await f.call('m6', 'ticket.open', { kind: 'dev', title: 'Other' });
+  await f.call('m7', 'job.cancel', { jobId: fix!.jobId });
+  await until(
+    t,
+    () =>
+      f.store.ticketEvents({ ticketId: 1, kind: 'job_finished' }).length === 1,
+  );
+  const [moved, kept] = await start(
+    'm8',
+    { label: 'more', continue: fix!.jobId, ticket: 2 },
+    { label: 'more', continue: fix!.jobId },
+  );
+  assert.match(moved!.error ?? '', /belongs to ticket #1/u);
+  assert.equal(f.store.getJob(kept!.jobId!)!.ticketId, 1);
+});
+
 test('a ticket job that delivered directly to the base records the ticket as merged', async (t) => {
   const f = await ticketsFixture(t);
   f.store.saveRunner(savedRunner('box'));
