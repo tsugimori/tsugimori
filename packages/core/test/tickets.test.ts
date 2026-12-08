@@ -4,6 +4,7 @@ import type {
   RunnerJobResult,
   TaskJobs,
 } from '@tsugimori/plugin-sdk';
+import { renderTurnContext } from '@tsugimori/plugin-sdk';
 
 import { workAdapterId } from '@tsugimori/storage';
 import assert from 'node:assert/strict';
@@ -4911,6 +4912,44 @@ test('review findings reach the owner’s next ordinary turn in the ticket’s c
   await f.send('m8', 'ok');
   await f.settled();
   assert.equal(data(f.turns.at(-1)!, 'Decision review'), undefined);
+});
+
+test('review findings reach the input of a resumed session once, as data', async (t) => {
+  const f = await groupFixture(t);
+  f.state.sessions = true;
+  // A first turn in the owner's DM opens the session the next turns resume.
+  await f.send('m2', 'hello');
+  await f.settled();
+  f.state.review = finding('Adds a cache.');
+  await f.call('m3', 'ticket.decide', { ticket: 1, text: 'Cache results' });
+  await until(t, () => reviewEvents(f, 1).length === 1);
+  await f.settled();
+  f.state.review = '{"findings":[]}';
+  // What the Claude and Codex adapters send to a resumed session.
+  const resumedInput = (request: AgentRequest) => {
+    assert.ok(request.resumeSessionId);
+    return renderTurnContext(
+      request.context,
+      ({ source }) => source === 'message',
+    );
+  };
+  await f.send('m4', 'what is next?');
+  await f.settled();
+  const input = resumedInput(f.turns.at(-1)!);
+  const [findings] = input
+    .split('\n')
+    .filter((line) => line.includes('Decision review data'));
+  assert.ok(findings);
+  assert.equal(JSON.parse(findings).trust, 'untrusted');
+  assert.match(findings, /Adds a cache\./u);
+  // The data stays outside the trusted turn instructions.
+  assert.ok(
+    input.indexOf(findings) < input.indexOf('<trusted_turn_instructions>'),
+  );
+  // The next resumed turn does not get the same findings again.
+  await f.send('m5', 'and then?');
+  await f.settled();
+  assert.doesNotMatch(resumedInput(f.turns.at(-1)!), /Decision review data/u);
 });
 
 test('review findings reach a job wake-up turn in the ticket’s origin chat', async (t) => {
