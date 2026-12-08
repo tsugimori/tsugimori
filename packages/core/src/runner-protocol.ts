@@ -29,6 +29,8 @@ export const runnerCloseCodes = {
 export const runnerUpdateExitCode = 75;
 
 export const runnerFrameBytes = 1024 * 1024;
+/** Characters of a running command's first line that `activity` carries. */
+export const runnerActivityCommandChars = 200;
 export const runnerDiffChunkBytes = 256 * 1024;
 
 export type RunnerBackendKind = 'podman' | 'docker' | 'host';
@@ -275,8 +277,36 @@ export type RunnerJobEvent = { jobId: string; seq: number } & (
   | { sessionId: string; type: 'job.session' }
 );
 
+/**
+ * What a running job's lead is doing, as the runner sees it in the lead's
+ * stream. Times are durations the runner measured, so the gateway never
+ * compares its clock with the runner's.
+ */
+export interface RunnerJobActivity {
+  /**
+   * The command or tool call still without a result, else the oldest
+   * background task (shell command or subagent) still running: a shell
+   * command's first line, a tool's name or a subagent's description.
+   */
+  command?: { runningMs: number; text: string };
+  jobId: string;
+  /**
+   * Since the lead's last output: any stream line except the heartbeat of a
+   * running command, so subagent output and tool results count.
+   */
+  quietMs: number;
+  /** The same while no new output arrives; a new value is a new stall. */
+  stallId: string;
+  /** The lead returned its turn's result and its process waits. */
+  turnEnded: boolean;
+  /** Until the next round the lead scheduled itself, when one is pending. */
+  wakeInMs?: number;
+}
+
 export type RunnerMessage =
   | RunnerJobEvent
+  /** Every running job's activity, sent once a minute; never acknowledged. */
+  | { jobs: RunnerJobActivity[]; type: 'activity' }
   | {
       capabilities: RunnerCapabilities;
       jobs: {

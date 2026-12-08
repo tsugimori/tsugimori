@@ -25,7 +25,12 @@ import type {
 } from './runner-protocol.ts';
 
 import { describeError } from './errors.ts';
-import { newJobRecord, outputTail, runnerJobProvider } from './jobs.ts';
+import {
+  jobStallLimits,
+  newJobRecord,
+  outputTail,
+  runnerJobProvider,
+} from './jobs.ts';
 export { runnerCleanupCommands } from './runner-protocol.ts';
 import {
   minRunnerProtocol,
@@ -148,6 +153,8 @@ export interface RunnerNotices {
 }
 
 interface Dependencies {
+  /** Shows a running job's new activity in its chat. */
+  activity?(job: JobRecord): void;
   jobs: Jobs;
   /** Overrides for tests. */
   limits?: Partial<RunnerLimits>;
@@ -660,6 +667,9 @@ export class RunnerHub {
       return;
     }
     switch (message.type) {
+      case 'activity':
+        this.#activity(connection, message);
+        return;
       case 'capacity':
         connection.capacity = message;
         connection.dispatched = 0;
@@ -910,6 +920,45 @@ export class RunnerHub {
     });
   }
 
+  /**
+   * Keeps what the leads of the runner's running jobs are doing, shows it and
+   * wakes a job's chat once a stall lasts `jobStallLimits.wakeAfterMs`.
+   */
+  #activity(
+    connection: Connection,
+    message: Extract<RunnerMessage, { type: 'activity' }>,
+  ) {
+    const { jobs, store } = this.#deps;
+    if (!Array.isArray(message.jobs)) return;
+    for (const item of message.jobs) {
+      if (
+        typeof item?.jobId !== 'string' ||
+        typeof item.quietMs !== 'number' ||
+        typeof item.stallId !== 'string'
+      )
+        continue;
+      const job = store.getJob(item.jobId);
+      if (job?.runnerId !== connection.runnerId || job.status !== 'running')
+        continue;
+      jobs.recordActivity(item);
+      if (item.quietMs >= jobStallLimits.showAfterMs)
+        this.#deps.trace.record('runner.activity', {
+          runnerId: connection.runnerId,
+          jobId: job.id,
+          quietMs: item.quietMs,
+          stallId: item.stallId,
+          turnEnded: item.turnEnded,
+          ...(item.command && {
+            command: this.#deps.redact(item.command.text),
+            runningMs: item.command.runningMs,
+          }),
+          ...(item.wakeInMs !== undefined && { wakeInMs: item.wakeInMs }),
+        });
+      this.#deps.activity?.(job);
+      void jobs.wakeStalled(job.id);
+    }
+  }
+
   /** Stores a job event once, acknowledges it and applies its effect. */
   async #jobEvent(connection: Connection, event: RunnerJobEvent) {
     const { store } = this.#deps;
@@ -1059,6 +1108,8 @@ export class RunnerHub {
         jobs.update(job.id, { sessionId: event.sessionId });
         break;
       case 'job.progress':
+        // A progress line is the lead's output: the stall it ends goes too.
+        jobs.clearActivity(job.id);
         this.#deps.progress(job, event.text);
         break;
       case 'job.question': {

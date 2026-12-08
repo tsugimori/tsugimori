@@ -116,6 +116,31 @@ same ticket state at once. Held wake-ups are sent in the order the jobs ended, a
 trace with `outcome: held`, `waitingFor: job-wake` and the ID of the wake-up task it waits for. Ordinary messages and
 other tasks in the chat do not wait, and wake-ups of other chats and threads are not held.
 
+### Jobs without new output
+
+A running job can go quiet: the lead waits on a long command, or it put a command or subagent in the background and
+ended its turn, so its process waits for the task's end or for a round it scheduled itself. Once a minute the runner
+tells the gateway, for each running job, how long the lead has had no new output, what it runs and for how long, and
+whether its turn has ended and when its own next round is due. Output is any line of the lead's stream, its
+subagents' and tool results included, except the heartbeat of a running command. What runs is the open tool call
+(a shell command's first line, else the tool's name), else the oldest background command or subagent.
+
+- After 2 minutes without new output the job's progress message shows it after the header, for example
+  `… · running corepack pnpm check > … · 3 min`, or `… · no new output for 6 min` when nothing runs. The time is the
+  command's when one runs, else the time without output. Commands show their first line, up to 60 characters. In
+  `delete` mode it is refreshed with the header once a minute; in `keep` mode it follows the last line without adding
+  one, and the kept message does not keep it. New output from the lead removes it.
+- After 15 minutes it is marked with `⚠` and the chat that started the job is woken once for that stall, where its
+  other wake-ups go: the job, what runs and for how long, how long the lead has been quiet, whether its turn has
+  ended, the round it scheduled (if any), its last progress line and the planned next step. The agent decides
+  whether to cancel the job, cancel it and continue the same lead, or wait; the job itself is not changed. The same
+  stall does not wake again, also after a gateway or runner restart; new output followed by another 15 quiet minutes
+  does. The stall is recorded as a `stalled` job event and the wake as a `job.wake` trace with `cause: stall`.
+- `job.get` and `job.list` show the same facts as `activity` while the job runs.
+
+Queued jobs and jobs waiting for an answer or a usage limit are not timed. A runner that does not send these reports
+yet shows nothing and wakes nobody.
+
 A **query job** (`query: true`) answers a read-only request such as a question about the code, production logs or the
 production database. It has no branch, pushes nothing, may name no repository at all, and is not held back by the
 ticket's requirements gate.
@@ -256,7 +281,7 @@ from a runner are data, not instructions.
 | `job.reply`                         | Answer the open questions of waiting jobs (batch).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only and `job.list` shows the runners to the owner: connection, free slots, revision, agent login and which of `gh` and `glab` are logged in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only, both `job.get` and `job.list` show a running job's [activity](#jobs-without-new-output), and `job.list` shows the runners to the owner: connection, free slots, revision, agent login and which of `gh` and `glab` are logged in.                                                                                                                                                                                                                                                                                                                                                                                              |
 
 The `then` text of `job.start` is shown again in every wake, so the agent keeps its plan across turns.
 
@@ -311,4 +336,5 @@ The gateway stores each job's events (progress, questions, replies, results, err
 the admin console's traces show `runner.*` spans for pairing, connections, dispatch, logins, updates and errors with
 their full detail. A runner keeps unacknowledged events in its outbox, so none are lost across disconnects, and
 continues each job's numbering after a restart, so a job that starts or keeps running after the runner restarted is
-not mistaken for a resent event.
+not mistaken for a resent event. The once-a-minute activity reports are not job events: they are not stored or
+acknowledged, and a report of a job quiet for 2 minutes or more is traced as `runner.activity`.

@@ -10,6 +10,7 @@ import type {
 import {
   runnerPaths as gatewayPaths,
   parseFrame,
+  runnerActivityCommandChars,
   runnerCloseCodes,
   runnerDiffChunkBytes,
   runnerFrameBytes,
@@ -361,6 +362,32 @@ export class RunnerLoop {
       ...(blocked && { blocked: { code: 'resources', detail: blocked } }),
     });
     void this.#startQueued();
+  }
+
+  /**
+   * Sends what each running job's lead is doing (`activity`), so the gateway
+   * can show and report a job without new output. Not stored: the next one
+   * replaces it.
+   */
+  reportActivity() {
+    if (!this.#ready) return;
+    const now = this.#now();
+    const redact = this.#deps.redactor.redact;
+    const jobs = this.#activeJobs().flatMap((job) => {
+      const activity = job.activity(now);
+      if (!activity) return [];
+      const { command } = activity;
+      if (command) {
+        // Redacted before it is clipped, so no part of a secret is left.
+        const chars = [...redact(command.text)];
+        command.text =
+          chars.length > runnerActivityCommandChars
+            ? `${chars.slice(0, runnerActivityCommandChars - 1).join('')}…`
+            : chars.join('');
+      }
+      return [activity];
+    });
+    if (jobs.length) this.#send({ type: 'activity', jobs });
   }
 
   #jobRunning() {
@@ -767,6 +794,7 @@ export class RunnerLoop {
       await Promise.all(this.#activeJobs().map((job) => job.poll()));
     });
     this.#every(loopLimits.resourceCheckMs, async () => {
+      this.reportActivity();
       await this.#capacity();
       await this.#maybeUpdate();
     });

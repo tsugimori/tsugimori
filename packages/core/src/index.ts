@@ -684,6 +684,9 @@ export class Gateway {
       wake: (job, text, messageId) => this.#wakeJob(job, text, messageId),
     });
     this.#runners = new RunnerHub({
+      activity: (job) => {
+        if (this.#runtime.started) this.#runnerJobProgress.activity(job);
+      },
       jobs: this.#jobs,
       locale: () => this.#runtime.config.locale,
       log,
@@ -971,6 +974,7 @@ export class Gateway {
     const jobProgress = new JobProgress(progressDeps);
     this.#runnerJobProgress = new RunnerJobProgress({
       ...progressDeps,
+      activity: (job) => this.#jobs.activity(job),
       connected: (job) => this.#runners.connected(job.runnerId ?? ''),
       get: (id) => store.getJob(id),
       remember: (jobId, messageId) => {

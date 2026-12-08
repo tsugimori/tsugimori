@@ -302,6 +302,11 @@ const messages = {
       } as Record<string, (id: string, detail: string) => string>,
       quotaUntil: (time: string) => `resumes at ${time}`,
       offline: 'runner offline',
+      minutes: (hours: number, minutes: number) =>
+        hours ? `${hours} h ${minutes} min` : `${minutes} min`,
+      stallCommand: (command: string, running: string) =>
+        `running ${command} · ${running}`,
+      stallQuiet: (quiet: string) => `no new output for ${quiet}`,
       progressHeader: (
         id: string,
         title: string,
@@ -1055,6 +1060,11 @@ const messages = {
       } as Record<string, (id: string, detail: string) => string>,
       quotaUntil: (time: string) => `${time} 繼續`,
       offline: '執行器離線',
+      minutes: (hours: number, minutes: number) =>
+        hours ? `${hours} 小時 ${minutes} 分` : `${minutes} 分`,
+      stallCommand: (command: string, running: string) =>
+        `正在跑 ${command} · 已 ${running}`,
+      stallQuiet: (quiet: string) => `已 ${quiet}沒有新輸出`,
       progressHeader: (
         id: string,
         title: string,

@@ -137,6 +137,15 @@ not check again.
   setting is passed inline, so a running job picks it up on its next turn after a runner update.
 - The job's MCP server `tsugimori` offers `progress`, `ask` and `delivery`. Commentary before tool calls becomes progress until
   the agent uses `progress`; at most one progress event is sent every 3 s.
+- The runner follows what the lead does in its stream and keeps it in `meta.json`, so a restart continues it: when
+  its last output came (any line except a running command's `tool_progress` heartbeat, using the line's own
+  `timestamp` when it has one), its open tool calls, its background tasks (`background_tasks_changed`), whether the
+  turn's `result` came while the process still runs, and the round it scheduled with `ScheduleWakeup`. Once a minute,
+  on the resource check, it sends the gateway an `activity` message with each running job's quiet time, what runs and
+  for how long, and a stall ID that changes with every output and every new turn. Commands are redacted, then cut to
+  their first 200 characters. `activity` is not a job event and does not go through the outbox. See
+  [Jobs without new output](../../docs/runners.md#jobs-without-new-output). The liveness check still counts every
+  line, heartbeats included.
 - A question pauses the job (`waiting_input`) until the reply resumes the session. A usage limit pauses it
   (`waiting_quota`) and resumes 60 s after the reset.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a

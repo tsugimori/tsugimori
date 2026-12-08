@@ -14,6 +14,7 @@ import { WebSocket } from 'ws';
 import type {
   GatewayMessage,
   RunnerCapabilities,
+  RunnerJobActivity,
   RunnerMessage,
 } from '../src/runner-protocol.ts';
 import type { RunnerRelay } from '../src/runner-relay.ts';
@@ -57,17 +58,24 @@ export async function hubFixture(
   t: TestContext,
   {
     limits,
+    now,
     revision = 'sha-1',
-  }: { limits?: Partial<RunnerLimits>; revision?: string } = {},
+  }: {
+    limits?: Partial<RunnerLimits>;
+    now?: () => number;
+    revision?: string;
+  } = {},
 ) {
   const store = new SqliteStore(':memory:');
   const trace = new Tracer(store, { ringSize: 1000 });
   const woken: { job: JobRecord; messageId: string; text: string }[] = [];
   const notices: { kind: string; value: unknown }[] = [];
   const progress: { job: JobRecord; text?: string }[] = [];
+  const shownActivity: JobRecord[] = [];
   const jobs = new Jobs({
     locale: () => 'en',
     log: () => {},
+    ...(now && { now }),
     redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
     store,
     trace,
@@ -77,8 +85,10 @@ export async function hubFixture(
     },
   });
   const hub = new RunnerHub({
+    activity: (job) => shownActivity.push(job),
     jobs,
     limits,
+    ...(now && { now }),
     locale: () => 'en',
     log: () => {},
     notices: {
@@ -243,6 +253,7 @@ export async function hubFixture(
     pair,
     progress,
     register,
+    shownActivity,
     startJob,
     store,
     trace,
@@ -1908,4 +1919,310 @@ test('runner summaries for job.list carry the revision and tool logins', async (
   const [runner] = f.hub.summaries();
   assert.equal(runner?.revision, 'sha-1');
   assert.deepEqual(runner?.tools, ['gh logged in', 'glab not logged in']);
+});
+
+const minute = 60_000;
+
+/** A hub on a clock the test moves, with one running job on runner `box`. */
+async function stallFixture(t: TestContext) {
+  const clock = { now: Date.parse('2026-01-05T10:00:00.000Z') };
+  const f = await hubFixture(t, { now: () => clock.now });
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob({ ticketId: 34 });
+  await runner.next('job.dispatch');
+  let seq = 0;
+  const event = (message: Record<string, unknown> & { type: string }) => {
+    seq += 1;
+    runner.send({ jobId: job.id, seq, ...message } as RunnerMessage);
+    return seq;
+  };
+  event({
+    type: 'job.started',
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  let markers = 0;
+  /** Sends one activity report and waits until the hub handled it. */
+  const report = async (
+    activity: Omit<RunnerJobActivity, 'jobId'>,
+    socket = runner,
+  ) => {
+    socket.send({ type: 'activity', jobs: [{ jobId: job.id, ...activity }] });
+    // Frames are handled in order: a log after it is traced once it is done.
+    markers += 1;
+    const marker = `runner.marker-${markers}`;
+    socket.send({ type: 'log', level: 'info', event: `marker-${markers}` });
+    await f.until(() => f.trace.recent.some(({ name }) => name === marker));
+    // Let a wake the report started settle.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const stallWakes = () =>
+    f.woken.filter(({ messageId }) => messageId.includes(':stall:'));
+  return { clock, event, f, job, report, runner, stallWakes };
+}
+
+test('a running job without new output wakes its chat once per stall with the facts and keeps running', async (t) => {
+  const { clock, event, f, job, report, stallWakes } = await stallFixture(t);
+  event({ type: 'job.progress', at: clock.now, text: 'Running the checks' });
+  await f.until(() =>
+    f.progress.some(({ text }) => text === 'Running the checks'),
+  );
+  // Under 15 minutes nothing wakes, and under 2 minutes nothing is traced.
+  await report({ quietMs: minute, stallId: '5', turnEnded: false });
+  assert.ok(!f.trace.recent.some(({ name }) => name === 'runner.activity'));
+  await report({ quietMs: 14 * minute, stallId: '5', turnEnded: false });
+  assert.equal(stallWakes().length, 0);
+  assert.ok(f.trace.recent.some(({ name }) => name === 'runner.activity'));
+  await report({
+    quietMs: 15 * minute,
+    stallId: '5',
+    turnEnded: true,
+    command: {
+      text: 'corepack pnpm check --token hunter2',
+      runningMs: 32 * minute,
+    },
+    wakeInMs: 9 * minute,
+  });
+  await f.until(() => stallWakes().length === 1);
+  const [wake] = stallWakes();
+  assert.equal(wake!.messageId, `job:${job.id}:stall:5`);
+  const text = wake!.text;
+  assert.match(
+    text,
+    /^\[Runner job without new output\] fix it \(job [0-9a-f]{8}, runner box, ticket #34\) status=running no new output for 15:00/u,
+  );
+  assert.match(
+    text,
+    /Running: the command between the JOB_ACTIVITY_\w+ lines, for 32:00\./u,
+  );
+  assert.match(text, /Command: corepack pnpm check --token \[REDACTED\]/u);
+  assert.doesNotMatch(text, /hunter2/u);
+  assert.match(text, /The lead has ended its turn/u);
+  assert.match(
+    text,
+    /The lead scheduled its next round for 2026-01-05T10:09:00\.000Z \(in 9:00\)\./u,
+  );
+  assert.match(text, /Last progress line: Running the checks/u);
+  assert.match(text, /Planned next step: Review, then merge\./u);
+  assert.match(text, /job\.cancel/u);
+  assert.match(text, new RegExp(`job\\.start continue: ${job.id}`, 'u'));
+  assert.match(text, /leave it and wait/u);
+  // The job keeps running and its own wake marker is untouched.
+  const running = f.store.getJob(job.id)!;
+  assert.equal(running.status, 'running');
+  assert.equal(running.notifiedAt, null);
+  const stalled = f.store.jobEvents(job.id, { kinds: ['stalled'] });
+  assert.equal(stalled.length, 1);
+  assert.equal(stalled[0]!.data?.stallId, '5');
+  // The same stall does not wake again.
+  clock.now += 5 * minute;
+  await report({ quietMs: 20 * minute, stallId: '5', turnEnded: true });
+  assert.equal(stallWakes().length, 1);
+  // New output, then another 15 minutes without: a new stall wakes again.
+  event({ type: 'job.progress', at: clock.now, text: 'Fixing a test' });
+  await f.until(() => f.progress.some(({ text }) => text === 'Fixing a test'));
+  assert.equal(f.jobs.activity(f.store.getJob(job.id)!), undefined);
+  await report({ quietMs: 15 * minute, stallId: '9', turnEnded: false });
+  await f.until(() => stallWakes().length === 2);
+  assert.match(
+    stallWakes()[1]!.text,
+    /Running: no command, tool call or subagent\./u,
+  );
+  assert.match(stallWakes()[1]!.text, /The lead has not ended its turn\./u);
+  assert.doesNotMatch(stallWakes()[1]!.text, /scheduled its next round/u);
+  // The job's end wakes as before, once.
+  event({
+    type: 'job.result',
+    status: 'done',
+    summary: 'All done',
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    headSha: 'head',
+    pushed: true,
+    delivery: {
+      mode: 'pr',
+      ref: 'tsugimori/x',
+      sha: 'head',
+      url: 'https://github.com/o/r/pull/1',
+    },
+    commits: [{ sha: 'head', subject: 'fix: it' }],
+    diffstat: { files: 1, insertions: 1, deletions: 0, perFile: [] },
+    testTail: 'ok',
+  });
+  await f.until(() => f.woken.length === 3);
+  assert.match(f.woken[2]!.text, /^\[Runner job finished\]/u);
+  assert.equal(f.store.getJob(job.id)?.status, 'done');
+  // A finished job takes no activity.
+  await report({ quietMs: 30 * minute, stallId: '11', turnEnded: true });
+  assert.equal(f.woken.length, 3);
+  assert.equal(f.jobs.activity(f.store.getJob(job.id)!), undefined);
+});
+
+test('a stall that already woke does not wake again after a gateway or runner restart', async (t) => {
+  const { f, job, report, stallWakes } = await stallFixture(t);
+  await report({ quietMs: 16 * minute, stallId: '3', turnEnded: true });
+  await f.until(() => stallWakes().length === 1);
+  // A new gateway process: the stall's event is in the store.
+  const woken: string[] = [];
+  const restarted = new Jobs({
+    locale: () => 'en',
+    log: () => {},
+    redact: (text) => text,
+    store: f.store,
+    trace: f.trace,
+    wake: async (_job, _text, messageId) => {
+      woken.push(messageId);
+      return 'dispatched';
+    },
+  });
+  t.after(() => restarted.close());
+  restarted.recordActivity({
+    jobId: job.id,
+    quietMs: 17 * minute,
+    stallId: '3',
+    turnEnded: true,
+  });
+  await restarted.wakeStalled(job.id);
+  assert.deepEqual(woken, []);
+  // A restarted runner reports the same stall, timed on from its record.
+  const token = await f.register('box');
+  const again = await f.connect(token, {
+    jobs: [
+      {
+        jobId: job.id,
+        state: 'running',
+        seq: 1,
+        branch: 'tsugimori/x',
+        sessionId: 's',
+      },
+    ],
+  });
+  await report({ quietMs: 18 * minute, stallId: '3', turnEnded: true }, again);
+  assert.equal(stallWakes().length, 1);
+  assert.equal(f.store.jobEvents(job.id, { kinds: ['stalled'] }).length, 1);
+  // A wake the gateway dispatched but did not record yet is not repeated:
+  // the chat already holds its message, so it counts as woken.
+  const duplicate = new Jobs({
+    locale: () => 'en',
+    log: () => {},
+    redact: (text) => text,
+    store: f.store,
+    trace: f.trace,
+    wake: async () => ({ skipped: 'duplicate' }),
+  });
+  t.after(() => duplicate.close());
+  duplicate.recordActivity({
+    jobId: job.id,
+    quietMs: 15 * minute,
+    stallId: '4',
+    turnEnded: false,
+  });
+  await duplicate.wakeStalled(job.id);
+  const events = f.store.jobEvents(job.id, { kinds: ['stalled'] });
+  assert.deepEqual(
+    events.map(({ data }) => [data?.stallId, data?.skipped]),
+    [
+      ['3', undefined],
+      ['4', 'duplicate'],
+    ],
+  );
+});
+
+test('queued and waiting jobs ignore activity; an answered job that stalls again wakes', async (t) => {
+  const { clock, event, f, job, report, runner, stallWakes } =
+    await stallFixture(t);
+  event({ type: 'job.question', questionId: 'q1', text: 'Which API?' });
+  await f.until(() => f.woken.length === 1);
+  assert.equal(f.store.getJob(job.id)?.status, 'waiting_input');
+  await report({ quietMs: 20 * minute, stallId: '2', turnEnded: true });
+  assert.equal(stallWakes().length, 0);
+  assert.equal(f.jobs.activity(f.store.getJob(job.id)!), undefined);
+  assert.equal('activity' in f.jobs.view(f.store.getJob(job.id)!, true), false);
+  const reply = f.hub.reply(f.store.getJob(job.id)!, {
+    by: 'lead',
+    questionId: 'q1',
+    text: 'v2',
+  });
+  const sent = await runner.next('job.reply');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  await reply;
+  event({ type: 'job.resumed', cause: 'reply' });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  clock.now += minute;
+  await report({ quietMs: 15 * minute, stallId: '3', turnEnded: false });
+  await f.until(() => stallWakes().length === 1);
+  assert.equal(f.store.getJob(job.id)?.status, 'running');
+  // A queued job is not running: no activity, no wake.
+  const queued = f.startJob({
+    request: { ...f.store.getJob(job.id)!.request!, branch: 'tsugimori/y' },
+  });
+  runner.send({
+    type: 'activity',
+    jobs: [
+      {
+        jobId: queued.id,
+        quietMs: 30 * minute,
+        stallId: '1',
+        turnEnded: false,
+      },
+    ],
+  });
+  await report({ quietMs: 15 * minute, stallId: '3', turnEnded: false });
+  assert.equal(f.jobs.activity(f.store.getJob(queued.id)!), undefined);
+  assert.equal(stallWakes().length, 1);
+});
+
+test('job.get and job.list carry the activity of a running job; none without a report', async (t) => {
+  const { clock, f, job, report } = await stallFixture(t);
+  const context = {
+    chat,
+    principal: { adapterId: chat.adapterId, userId: 'owner' },
+  } as never;
+  const tool = (name: string) =>
+    f.jobs.tools().find((item) => item.name === name)!;
+  const get = async () =>
+    (await tool('job.get').run({ jobId: job.id }, context)) as {
+      activity?: unknown;
+    };
+  const list = async () =>
+    (
+      (await tool('job.list').run({}, context)) as {
+        jobs: { activity?: unknown; jobId: string }[];
+      }
+    ).jobs.find(({ jobId }) => jobId === job.id);
+  // A runner that does not report yet: nothing.
+  assert.equal((await get()).activity, undefined);
+  assert.equal((await list())?.activity, undefined);
+  await report({
+    quietMs: 6 * minute,
+    stallId: '4',
+    turnEnded: true,
+    command: { text: 'corepack pnpm check', runningMs: 7 * minute },
+    wakeInMs: 20 * minute,
+  });
+  // Aged by the time since the report arrived.
+  clock.now += minute;
+  const expected = {
+    noOutputFor: '7:00',
+    stalled: false,
+    running: 'corepack pnpm check',
+    runningFor: '8:00',
+    turnEnded: true,
+    nextRoundAt: '2026-01-05T10:20:00.000Z',
+  };
+  assert.deepEqual((await get()).activity, expected);
+  assert.deepEqual((await list())?.activity, expected);
+  clock.now += 9 * minute;
+  const late = (await get()).activity as typeof expected;
+  assert.equal(late.noOutputFor, '16:00');
+  assert.equal(late.stalled, true);
 });

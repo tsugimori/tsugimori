@@ -1839,7 +1839,9 @@ export type JobEventKind =
   | 'resumed'
   | 'state'
   | 'result'
-  | 'error';
+  | 'error'
+  /** The gateway woke the chat for one stall of a runner job (`data.stallId`). */
+  | 'stalled';
 
 /**
  * One step of a job. Runner events use the runner's sequence number; gateway
