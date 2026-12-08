@@ -173,11 +173,15 @@ fails still fails the commit or push.
 - `pre-push` refuses a push when a pushed commit that is not on `TSUGIMORI_BASE_REF` lacks the trailer, and names
   those commits and the `git rebase --exec 'git commit --amend --no-edit' <base>` that adds it.
 - Commits made without the hook (`git commit-tree`, `git rebase --apply`, or a push with `--no-verify`) are caught at
-  the end of the job: the runner lists the job's commits, from the base the lead reported (else `origin/<base>`) to
-  the delivered commit (else `HEAD`), that lack the trailer in the delivery error, in two groups: those only on the
+  the end of the job: the runner lists the job's own commits, from the base the lead reported (else `origin/<base>`)
+  to the delivered commit (else `HEAD`), that lack the trailer in the delivery error, in two groups: those only on the
   job branch, which the lead can still rewrite, and those already on `origin/<base>`, where rewriting needs a force
   push. Neither these lists nor the `pre-push` message names the co-author, because the job result is stored on the
-  gateway, which never keeps the machine's identity.
+  gateway, which never keeps the machine's identity. A commit is the job's own when the job's author identity
+  committed it at or after the job started (every commit, amend, rebase and cherry-pick in the job sets both), so a
+  newer base's commits, such as a platform's merge commits or someone else's pushes, are not listed even when the
+  reported base is older than the one the lead rebased onto. Commits that the same identity committed elsewhere while
+  the job ran cannot be told apart, and commits from an earlier job that this one continues are not checked again.
 - Without a co-author (`framework`, `host`, or both identities with the same email) no hooks are written and nothing
   is checked.
 - A project that needs the host identity on a machine without one fails the job at the start with the code

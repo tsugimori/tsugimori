@@ -77,6 +77,8 @@ export interface JobMeta {
   reason?: RunnerQueuedReason;
   sessionId: null | string;
   slot: number;
+  /** When the runner started the job; its own commits are from then on. */
+  startedAt?: number;
   state: RunnerJobState;
   tree?: string;
   turn: number;
@@ -312,6 +314,7 @@ export class ClaudeJob {
     this.#busy = true;
     try {
       const { dispatch } = this.meta;
+      this.meta.startedAt = this.#now();
       this.meta.identity = await this.#identity();
       if (dispatch.isolated && !this.#backend.remove)
         this.#backend = await this.#deps.backend.isolate(this.id);
@@ -952,15 +955,24 @@ export class ClaudeJob {
     result: RunnerJobResultMessage,
     from: string | undefined,
   ) {
-    const coAuthor = this.meta.identity?.coAuthor;
+    const { coAuthor, author } = this.meta.identity ?? {};
     const delivery = result.delivery;
-    if (!coAuthor || !delivery || (!result.pushed && result.status !== 'done'))
+    if (
+      !coAuthor ||
+      !author ||
+      !delivery ||
+      (!result.pushed && result.status !== 'done')
+    )
       return;
     try {
       const missing = await commitsWithoutCoAuthor(this.#deps.git, {
         base: this.meta.dispatch.base,
+        // Only the job's own commits: those its author identity committed
+        // since it started, so a newer base's commits are left out.
+        committer: author.email,
         email: coAuthor.email,
         head: result.pushed && delivery.sha ? delivery.sha : 'HEAD',
+        since: Math.floor((this.meta.startedAt ?? 0) / 1000),
         tree,
         ...(from && { from }),
       });

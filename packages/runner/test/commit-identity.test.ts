@@ -722,6 +722,8 @@ test('the trailer check starts at the reported base when it exists, else at orig
   const check = (from?: string) =>
     commitsWithoutCoAuthor(fixture.git, {
       base: 'main',
+      committer: identity.GIT_COMMITTER_EMAIL,
+      since: 0,
       email: 'host@example.com',
       head: 'HEAD',
       tree,
@@ -738,4 +740,96 @@ test('the trailer check starts at the reported base when it exists, else at orig
   ];
   assert.deepEqual(await check('f'.repeat(40)), all);
   assert.deepEqual(await check(), all);
+});
+
+test('a stale reported base does not pull in other people’s commits from the new base', async () => {
+  const fixture = await runnerFixture();
+  const { mirror } = await fetchMirror(fixture.git, fixture.repo);
+  const { baseSha: oldBase, tree } = await addWorktree(fixture.git, {
+    base: 'main',
+    branch: 'tsugimori/stale',
+    jobId: 'job-stale',
+    mirror,
+  });
+  // Meanwhile someone pushes a commit to main, and a pull request is merged
+  // there with a merge commit; neither has the trailer.
+  const other = join(fixture.root, 'other');
+  const someone = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Someone Else',
+    GIT_AUTHOR_EMAIL: 'someone@example.com',
+    GIT_COMMITTER_NAME: 'Someone Else',
+    GIT_COMMITTER_EMAIL: 'someone@example.com',
+  };
+  const inOther = (...args: string[]) =>
+    execFileSync('git', args, { cwd: other, env: someone, encoding: 'utf8' });
+  execFileSync('git', ['clone', '-q', fixture.origin, other]);
+  inOther(
+    'commit',
+    '-q',
+    '--allow-empty',
+    '-m',
+    'fix: pushed straight to main',
+  );
+  // An older commit by the same identity as the job, from before it started.
+  execFileSync(
+    'git',
+    ['commit', '-q', '--allow-empty', '-m', 'chore: earlier work'],
+    {
+      cwd: other,
+      env: {
+        ...process.env,
+        ...identity,
+        GIT_COMMITTER_DATE: '2001-01-01T00:00:00Z',
+      },
+    },
+  );
+  inOther('checkout', '-q', '-b', 'feature');
+  inOther('commit', '-q', '--allow-empty', '-m', 'feat: from a pull request');
+  inOther('checkout', '-q', 'main');
+  execFileSync(
+    'git',
+    ['merge', '-q', '--no-ff', '-m', 'Merge pull request #1', 'feature'],
+    {
+      cwd: other,
+      env: {
+        ...someone,
+        GIT_COMMITTER_NAME: 'GitHub',
+        GIT_COMMITTER_EMAIL: 'noreply@example.com',
+      },
+    },
+  );
+  inOther('push', '-q', 'origin', 'main');
+  // The job commits with the trailer, rebases onto the new main and reports
+  // the base it started from.
+  await fetchMirror(fixture.git, fixture.repo);
+  const job = { ...process.env, ...identity };
+  execFileSync(
+    'git',
+    ['commit', '-q', '--allow-empty', '-m', `feat: own\n\n${hostTrailer}`],
+    { cwd: tree, env: job },
+  );
+  // One of its own commits went around the hook.
+  execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'feat: bare'], {
+    cwd: tree,
+    env: job,
+  });
+  execFileSync('git', ['rebase', '-q', 'origin/main'], { cwd: tree, env: job });
+  const bare = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: tree,
+    encoding: 'utf8',
+  }).trim();
+  // Only the job's own commit without the trailer is listed.
+  assert.deepEqual(
+    await commitsWithoutCoAuthor(fixture.git, {
+      base: 'main',
+      committer: identity.GIT_COMMITTER_EMAIL.toUpperCase(),
+      email: 'host@example.com',
+      from: oldBase,
+      head: 'HEAD',
+      since: Math.floor(Date.now() / 1000) - 3_600,
+      tree,
+    }),
+    [{ sha: bare, subject: 'feat: bare', onBase: false }],
+  );
 });

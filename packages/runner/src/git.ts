@@ -432,39 +432,60 @@ export async function collectResult(
 }
 
 /**
- * The commits from `from` (else `origin/<base>`) to `head` whose
+ * The job's own commits from `from` (else `origin/<base>`) to `head` whose
  * `Co-authored-by` trailers do not name `email` (compared without case), and
  * whether each is already on `origin/<base>`, where rewriting it would need
- * a force push.
+ * a force push. A commit is the job's own when the job's identity committed
+ * it (`committer`, compared without case) at or after `since` (Unix
+ * seconds): every commit, amend, rebase or cherry-pick in the job sets both.
+ * So commits that a stale `from` lets in from a newer base, such as a
+ * platform's merge commit or someone else's push, are left out.
  */
 export async function commitsWithoutCoAuthor(
   ctx: GitContext,
   {
     base,
+    committer,
     email,
     from,
     head,
+    since,
     tree,
-  }: { base: string; email: string; from?: string; head: string; tree: string },
+  }: {
+    base: string;
+    committer: string;
+    email: string;
+    from?: string;
+    head: string;
+    since: number;
+    tree: string;
+  },
 ) {
   const start = await rangeStart(ctx, tree, base, from);
   const log = await git(ctx, tree, [
     'log',
-    '--format=%H%x09%(trailers:key=Co-authored-by,valueonly,separator=%x20)%x09%s',
+    '--format=%H%x09%ce%x09%ct%x09%(trailers:key=Co-authored-by,valueonly,separator=%x20)%x09%s',
     head,
     '--not',
     start,
     '--',
   ]);
   const wanted = `<${email.trim().toLowerCase()}>`;
+  const own = committer.trim().toLowerCase();
   const missing = log.stdout
     .split('\n')
     .filter(Boolean)
     .map((line) => {
-      const [sha = '', trailers = '', ...subject] = line.split('\t');
-      return { sha, trailers, subject: subject.join('\t') };
+      const [sha = '', by = '', time = '', trailers = '', ...subject] =
+        line.split('\t');
+      return { by, sha, subject: subject.join('\t'), time, trailers };
     })
-    .filter((commit) => !commit.trailers.toLowerCase().includes(wanted));
+    .filter(
+      (commit) =>
+        commit.by.toLowerCase() === own &&
+        Number(commit.time) >= since &&
+        !commit.trailers.toLowerCase().includes(wanted),
+    );
   return Promise.all(
     missing.map(async ({ sha, subject }) => {
       const onBase = await run(
