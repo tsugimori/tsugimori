@@ -932,7 +932,8 @@ test('a job that starts after a runner restart and ends without progress is fini
     baseSha: 'base',
     headSha: 'head',
     pushed: true,
-    delivery: { mode: 'pr', ref: 'tsugimori/x', sha: 'head' },
+    // The platform deleted the branch after the merge.
+    delivery: { mode: 'pr', ref: 'tsugimori/x', sha: 'head', merged: true },
     commits: [],
     diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
     testTail: '',
@@ -940,6 +941,7 @@ test('a job that starts after a runner restart and ends without progress is fini
   const done = f.store.getJob(job.id)!;
   assert.equal(done.status, 'done');
   assert.equal(done.result?.summary, 'Merged');
+  assert.equal(done.result?.delivery?.merged, true);
   assert.equal(started.status, 'running');
   assert.equal(started.sessionId, 'session-earlier');
   await f.until(() => f.woken.some((wake) => wake.job.id === job.id));

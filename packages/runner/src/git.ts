@@ -499,24 +499,48 @@ export async function commitsWithoutCoAuthor(
 }
 
 /**
- * Whether the remote branch `ref` contains `sha`, after fetching the mirror.
- * The lead pushes; this only checks what it reported. A later push by someone
- * else on top of `sha` still counts. Throws with git's full error when the
- * fetch fails.
+ * Where the remote has `sha`, after fetching the mirror: `ref` when the remote
+ * branch `ref` contains it, else `base` when it is the job's own commit
+ * (not on `startSha`, the base when the job started) already on the remote
+ * `base`, as after a merged pull request whose branch the platform deleted;
+ * else null. The lead pushes; this only checks what it reported. A later push
+ * by someone else on top of `sha` still counts. Throws with git's full error
+ * when the fetch fails.
  */
 export async function remoteContains(
   ctx: GitContext,
-  { ref, repo, sha }: { ref: string; repo: string; sha: string },
-) {
+  {
+    base,
+    ref,
+    repo,
+    sha,
+    startSha,
+  }: {
+    base: string;
+    ref: string;
+    repo: string;
+    sha: string;
+    startSha: null | string;
+  },
+): Promise<'base' | 'ref' | null> {
   const { mirror } = await fetchMirror(ctx, repo);
+  const isAncestor = async (tip: string) =>
+    (
+      await run('git', ['merge-base', '--is-ancestor', sha, tip], {
+        cwd: mirror,
+        env: ctx.env(null),
+      })
+    ).code === 0;
   const head = await refExists(ctx, mirror, `refs/remotes/origin/${ref}`);
-  if (!head) return false;
-  if (head === sha) return true;
-  const result = await run('git', ['merge-base', '--is-ancestor', sha, head], {
-    cwd: mirror,
-    env: ctx.env(null),
-  });
-  return result.code === 0;
+  if (head && (head === sha || (await isAncestor(head)))) return 'ref';
+  // Only now, so a branch that has the commit costs no further query.
+  if (
+    startSha &&
+    !(await isAncestor(startSha)) &&
+    (await isAncestor(`refs/remotes/origin/${base}`))
+  )
+    return 'base';
+  return null;
 }
 
 /** Commits uncommitted changes to the salvage ref, then removes the worktree. */

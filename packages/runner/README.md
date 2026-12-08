@@ -160,7 +160,11 @@ not check again.
   opened (or, when it pushed but could not open one, `compareUrl`: the page where the owner can open it) and the full
   error of anything that failed with the `delivery` tool. The runner then fetches and checks that the remote
   branch contains the reported commit; the result carries the report, the check and the commits counted from the
-  reported base. A missing report or a commit the remote does not have is added to the delivery error.
+  reported base. When the branch is gone or no longer has the commit, such as after a pull request merge that deleted
+  the branch, a commit of the job (one the base did not have when the job started) that the remote base branch has
+  counts as delivered and the result marks it `merged`. Only this case adds git queries (two ancestry checks); it
+  reuses the fetch the check already made.
+  A missing report or a commit the remote does not have is added to the delivery error.
 - Cancel sends `TERM` to the process group, `KILL` after 15 s, and kills processes whose working directory is inside
   the worktree. Unpushed work is saved to `refs/tsugimori/salvage/<jobId>` in the mirror before the worktree is
   removed. Salvage refs and finished job directories are kept for 14 days.
