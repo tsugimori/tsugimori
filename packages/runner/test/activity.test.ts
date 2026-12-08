@@ -1,0 +1,357 @@
+import type { RunnerDispatch } from '@tsugimori/core/runner-protocol';
+
+import assert from 'node:assert/strict';
+import { appendFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import type { DriverDeps } from '../src/driver-claude.ts';
+
+import { ClaudeJob, driverLimits, isFinalState } from '../src/driver-claude.ts';
+import { driverDeps, runnerFixture, until } from './helpers.ts';
+
+type Event = Parameters<DriverDeps['emit']>[0];
+
+const minute = 60_000;
+const start = Date.parse('2026-01-05T10:00:00.000Z');
+
+function dispatch(jobId: string): RunnerDispatch {
+  return {
+    type: 'job.dispatch',
+    requestId: `request-${jobId}`,
+    jobId,
+    label: 'test',
+    repo: null,
+    base: 'main',
+    branch: null,
+    prompt: 'Look',
+    agent: { kind: 'claude' },
+    timeoutMs: 60 * minute,
+    activeMs: 0,
+    isolated: false,
+    query: true,
+    delivery: null,
+    commitIdentity: null,
+  };
+}
+
+/**
+ * A job whose turn started at `start` and whose lead process is this test
+ * process (so it counts as alive), driven by a clock the test moves. Lines
+ * are written to the job's stream as the lead would.
+ */
+async function runningJob(jobId: string) {
+  const fixture = await runnerFixture();
+  const clock = { now: start };
+  const events: Event[] = [];
+  const execs: string[] = [];
+  const deps = driverDeps(fixture, events, { now: () => clock.now });
+  const backend = deps.backend;
+  deps.backend = {
+    ...backend,
+    exec: (command, options) => {
+      execs.push(command);
+      return backend.exec(command, options);
+    },
+  };
+  const meta = {
+    ...ClaudeJob.newMeta(dispatch(jobId), 0),
+    state: 'running' as const,
+    turn: 1,
+    activity: {
+      at: start,
+      background: [],
+      calls: [],
+      count: 1,
+      turnEnded: false,
+    },
+  };
+  const job = new ClaudeJob(deps, meta);
+  await job.save();
+  await writeFile(join(job.dir, 'pid'), `${process.pid}\n`);
+  const write = (...lines: Record<string, unknown>[]) =>
+    appendFile(
+      join(job.dir, 'agent.jsonl'),
+      lines.map((line) => JSON.stringify(line) + '\n').join(''),
+    );
+  /** Moves the clock to `minutes` after the turn started and reads the stream. */
+  const at = async (minutes: number) => {
+    clock.now = start + minutes * minute;
+    await job.poll();
+    return job.activity();
+  };
+  return { at, clock, deps, events, execs, fixture, job, write };
+}
+
+const stamp = (minutes: number) =>
+  new Date(start + minutes * minute).toISOString();
+
+const toolUse = (
+  minutes: number,
+  id: string,
+  name: string,
+  input: Record<string, unknown>,
+  parent: null | string = null,
+) => ({
+  type: 'assistant',
+  timestamp: stamp(minutes),
+  parent_tool_use_id: parent,
+  message: { content: [{ type: 'tool_use', id, name, input }] },
+});
+
+const toolResult = (
+  minutes: number,
+  id: string,
+  extra: Record<string, unknown> = {},
+) => ({
+  type: 'user',
+  timestamp: stamp(minutes),
+  message: {
+    content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }],
+  },
+  ...extra,
+});
+
+const heartbeat = (id: string, seconds: number) => ({
+  type: 'tool_progress',
+  tool_use_id: `${id}-heartbeat-${seconds}`,
+  tool_name: 'Bash',
+  parent_tool_use_id: id,
+  elapsed_time_seconds: seconds,
+  heartbeat: true,
+});
+
+test('a foreground command with only heartbeats is quiet; liveness still counts the heartbeats', async () => {
+  const { at, execs, job, write } = await runningJob('fg');
+  await write(
+    toolUse(1, 'bash-1', 'Bash', {
+      command: 'corepack pnpm check > $TMPDIR/check.log 2>&1\necho done',
+    }),
+  );
+  assert.deepEqual(await at(1), {
+    jobId: 'fg',
+    quietMs: 0,
+    stallId: '2',
+    command: {
+      text: 'corepack pnpm check > $TMPDIR/check.log 2>&1',
+      runningMs: 0,
+    },
+    turnEnded: false,
+  });
+  // A heartbeat every 30 seconds, read as it comes.
+  for (let second = 30; second <= 600; second += 30) {
+    await write(heartbeat('bash-1', second));
+    await at(1 + second / 60);
+  }
+  const activity = job.activity();
+  assert.equal(activity?.quietMs, 10 * minute);
+  assert.equal(activity?.stallId, '2');
+  assert.equal(activity?.command?.runningMs, 10 * minute);
+  // The liveness check never ran: each heartbeat showed the agent lives.
+  assert.ok(execs.every((command) => !command.startsWith('kill -0')));
+  // Without any line for longer, it does check.
+  await at(13);
+  assert.ok(execs.some((command) => command.startsWith('kill -0')));
+  assert.equal(job.meta.state, 'running');
+  // The result ends the stall and the command.
+  await write(toolResult(13, 'bash-1'));
+  const after = await at(14);
+  assert.equal(after?.quietMs, minute);
+  assert.equal(after?.command, undefined);
+  assert.equal(after?.stallId, '3');
+});
+
+test('background tasks count once the turn ended; the oldest is the one shown', async () => {
+  const { at, write } = await runningJob('bg');
+  await write(
+    toolUse(1, 'bash-bg', 'Bash', {
+      command: 'corepack pnpm check',
+      run_in_background: true,
+    }),
+    toolResult(1, 'bash-bg'),
+    {
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [
+        {
+          task_id: 'b1',
+          task_type: 'local_bash',
+          description: 'corepack pnpm check',
+        },
+      ],
+    },
+  );
+  await at(1);
+  await write({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [
+      {
+        task_id: 'b1',
+        task_type: 'local_bash',
+        description: 'corepack pnpm check',
+      },
+      {
+        task_id: 'a2',
+        task_type: 'local_agent',
+        description: 'Review the change',
+      },
+    ],
+  });
+  await at(2);
+  await write({ type: 'result', subtype: 'success', result: 'Waiting.' });
+  await at(3);
+  const activity = await at(20);
+  assert.deepEqual(activity, {
+    jobId: 'bg',
+    quietMs: 17 * minute,
+    stallId: activity?.stallId,
+    command: { text: 'corepack pnpm check', runningMs: 19 * minute },
+    turnEnded: true,
+  });
+  // Once they end, nothing runs.
+  await write({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [],
+  });
+  const ended = await at(21);
+  assert.equal(ended?.command, undefined);
+  assert.equal(ended?.quietMs, 0);
+  // A new round of the lead clears the turn end.
+  await write({
+    type: 'assistant',
+    timestamp: stamp(22),
+    message: { content: [{ type: 'text', text: 'Back.' }] },
+  });
+  assert.equal((await at(22))?.turnEnded, false);
+});
+
+test('subagent output and tool results are output; the innermost open call is shown', async () => {
+  const { at, write } = await runningJob('sub');
+  await write(toolUse(1, 'agent-1', 'Agent', { prompt: 'Look around' }));
+  await at(1);
+  await write(
+    toolUse(4, 'sub-bash', 'Bash', { command: 'grep -r foo .' }, 'agent-1'),
+  );
+  const activity = await at(5);
+  assert.equal(activity?.quietMs, minute);
+  assert.deepEqual(activity?.command, {
+    text: 'grep -r foo .',
+    runningMs: minute,
+  });
+  await write({
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: 'a1',
+    description: 'Look around',
+  });
+  assert.equal((await at(8))?.quietMs, 0);
+  await write(toolResult(9, 'sub-bash'));
+  const parent = await at(10);
+  assert.equal(parent?.quietMs, minute);
+  assert.deepEqual(parent?.command, { text: 'Agent', runningMs: 9 * minute });
+});
+
+test('a round the lead scheduled itself is reported until it is due or stopped', async () => {
+  const { at, write } = await runningJob('wake');
+  await write(
+    toolUse(1, 'w1', 'ScheduleWakeup', { delaySeconds: 1200, prompt: 'x' }),
+  );
+  assert.equal((await at(1))?.wakeInMs, 20 * minute);
+  // The tool's result has the time it actually scheduled.
+  await write(
+    toolResult(1, 'w1', {
+      tool_use_result: { scheduledFor: start + 25 * minute },
+    }),
+    { type: 'result', subtype: 'success', result: 'Later.' },
+  );
+  const waiting = await at(16);
+  assert.equal(waiting?.wakeInMs, 9 * minute);
+  assert.equal(waiting?.turnEnded, true);
+  assert.equal(waiting?.command, undefined);
+  assert.equal((await at(26))?.wakeInMs, undefined);
+  await write(toolUse(27, 'w2', 'ScheduleWakeup', { delaySeconds: 600 }));
+  assert.equal((await at(27))?.wakeInMs, 10 * minute);
+  await write(toolUse(28, 'w3', 'ScheduleWakeup', { stop: true }));
+  assert.equal((await at(28))?.wakeInMs, undefined);
+});
+
+test('a restarted runner continues the stall it was timing', async () => {
+  const { at, deps, job, write } = await runningJob('restart');
+  await write(
+    toolUse(1, 'bash-1', 'Bash', { command: 'sleep 3600' }),
+    toolResult(1, 'bash-1'),
+    {
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [{ task_id: 'b1', description: 'sleep 3600' }],
+    },
+    { type: 'result', subtype: 'success', result: 'Waiting.' },
+  );
+  const before = await at(3);
+  assert.ok(before);
+  const loaded = await ClaudeJob.load(deps, job.id);
+  const later = loaded.activity(start + 20 * minute);
+  assert.deepEqual(later, {
+    ...before,
+    // Lines without their own time count from when they were read.
+    quietMs: 17 * minute,
+    command: { text: 'sleep 3600', runningMs: 17 * minute },
+  });
+  assert.equal(later?.stallId, before.stallId);
+});
+
+test('only a running job reports activity', async () => {
+  const { job } = await runningJob('states');
+  assert.ok(job.activity());
+  for (const state of ['queued', 'waiting_input', 'waiting_quota'] as const) {
+    job.meta.state = state;
+    assert.equal(job.activity(), undefined);
+  }
+  // A job a runner before this change started has none until its next output.
+  job.meta.state = 'running';
+  delete job.meta.activity;
+  assert.equal(job.activity(), undefined);
+});
+
+test('long commands are kept to their first line', async () => {
+  const { at, write } = await runningJob('long');
+  await write(
+    toolUse(1, 'b', 'Bash', { command: `${'x'.repeat(5000)}\nsecond line` }),
+  );
+  const text = (await at(1))?.command?.text ?? '';
+  assert.equal([...text].length, driverLimits.activityTextChars);
+  assert.ok(text.endsWith('…'));
+});
+
+test('an answered question starts a new stall from the new turn', async () => {
+  const fixture = await runnerFixture();
+  const events: Event[] = [];
+  const job = new ClaudeJob(
+    driverDeps(fixture, events),
+    ClaudeJob.newMeta({ ...dispatch('asked'), prompt: 'ASK first' }, 0),
+  );
+  await job.save();
+  await job.start();
+  await until(
+    () => job.meta.state === 'waiting_input',
+    () => job.poll(),
+  );
+  // Waiting for an answer is not a stall.
+  assert.equal(job.activity(), undefined);
+  const before = job.meta.activity!.count;
+  const question = events.find((event) => event.type === 'job.question');
+  assert.ok(question?.type === 'job.question');
+  await job.reply(question.questionId, 'blue');
+  const resumed = job.activity();
+  assert.ok(resumed);
+  assert.ok(Number(resumed.stallId) > before);
+  assert.ok(resumed.quietMs < 5_000);
+  assert.equal(resumed.turnEnded, false);
+  // The fake lead's second turn ends the job; how does not matter here.
+  await until(
+    () => isFinalState(job.meta.state),
+    () => job.poll(),
+  );
+});

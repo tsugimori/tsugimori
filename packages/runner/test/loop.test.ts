@@ -6,7 +6,9 @@ import type {
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
+import { appendFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
 
@@ -697,6 +699,70 @@ test('jobs continue their event numbers after the runner restarts for an update'
     second?.stop();
     await firstExit;
     await secondExit;
+    gw.close();
+  }
+});
+
+test('activity reports running jobs with the command redacted before it is clipped', async () => {
+  const gw = await gateway();
+  const { fixture, loop } = await loopFixture(gw.url);
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send(dispatch(fixture.repo, 'quiet', 'SLEEP'));
+    await until(() => jobEvent(gw.received, 'quiet', 'job.started'));
+    const job = loop.jobs.get('quiet')!;
+    // The secret sits across the point where the command is clipped.
+    const command = `${'x'.repeat(190)} env-value-to-hide ${'y'.repeat(50)}`;
+    await appendFile(
+      join(job.dir, 'agent.jsonl'),
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'b1', name: 'Bash', input: { command } },
+          ],
+        },
+      }) + '\n',
+    );
+    await until(
+      () => job.meta.activity?.calls.some(({ id }) => id === 'b1') === true,
+    );
+    loop.reportActivity();
+    await until(() => gw.received.some((m) => m.type === 'activity'));
+    const sent = gw.received.find((m) => m.type === 'activity');
+    assert.ok(sent?.type === 'activity');
+    assert.equal(sent.jobs.length, 1);
+    const [activity] = sent.jobs;
+    assert.equal(activity?.jobId, 'quiet');
+    assert.equal(activity?.turnEnded, false);
+    assert.equal(activity?.command?.text, `${'x'.repeat(190)} [REDACTE…`);
+    assert.equal([...(activity?.command?.text ?? '')].length, 200);
+    assert.doesNotMatch(JSON.stringify(sent), /env-value/);
+    // Activity is not a job event: nothing waits for an acknowledgement.
+    const { Outbox } = await import('../src/outbox.ts');
+    assert.ok(
+      (await new Outbox(fixture.paths.outbox).pending()).every(
+        (event) => (event.type as string) !== 'activity',
+      ),
+    );
+    gw.send({
+      type: 'job.cancel',
+      requestId: 'cancel-quiet',
+      jobId: 'quiet',
+      reason: 'user',
+    });
+    await until(() => jobEvent(gw.received, 'quiet', 'job.result'));
+    // A finished job reports nothing.
+    const count = gw.received.length;
+    loop.reportActivity();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(gw.received.slice(count).every((m) => m.type !== 'activity'));
+  } finally {
+    loop.stop();
+    await exit;
     gw.close();
   }
 });

@@ -9,9 +9,10 @@ import { isFinalJobStatus } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
+import type { RunnerJobActivity } from './runner-protocol.ts';
 
 import { describeError } from './errors.ts';
-import { jobDuration, shortJobId } from './jobs.ts';
+import { jobDuration, jobStallLimits, shortJobId } from './jobs.ts';
 import { canShowProgress } from './send-tools.ts';
 import { systemMessages } from './system-messages.ts';
 import { TaskProgress } from './task-progress.ts';
@@ -61,6 +62,39 @@ export function progressTitle(job: Pick<JobRecord, 'label' | 'ticketId'>) {
   const named =
     label.startsWith(ticket) && !/^\d/u.test(label.slice(ticket.length));
   return named ? clipped : `${ticket} ${clipped}`;
+}
+
+/** Characters of a running command a stalled job's status shows. */
+const stallCommandChars = 60;
+
+/**
+ * The status segment of a running runner job without new output for
+ * `jobStallLimits.showAfterMs`: the command that runs and for how long, else
+ * how long the lead has been quiet; marked with ⚠ from `wakeAfterMs` on.
+ */
+export function stallSegment(
+  activity: Omit<RunnerJobActivity, 'jobId'> | undefined,
+  locale: Config['locale'],
+) {
+  if (!activity || activity.quietMs < jobStallLimits.showAfterMs) return;
+  const m = systemMessages(locale).jobs;
+  const minutes = (ms: number) => {
+    const total = Math.floor(ms / 60_000);
+    return m.minutes(Math.floor(total / 60), total % 60);
+  };
+  const { command } = activity;
+  let text: string;
+  if (command) {
+    const line = command.text.trim().split('\n')[0]?.trim() ?? '';
+    const chars = [...line];
+    text = m.stallCommand(
+      chars.length > stallCommandChars
+        ? `${chars.slice(0, stallCommandChars).join('').trimEnd()}…`
+        : line,
+      minutes(command.runningMs),
+    );
+  } else text = m.stallQuiet(minutes(activity.quietMs));
+  return activity.quietMs >= jobStallLimits.wakeAfterMs ? `⚠ ${text}` : text;
 }
 
 /** A background exec job's progress message changes at most this often. */
@@ -128,6 +162,8 @@ export class JobProgress {
 }
 
 interface RunnerDependencies extends Dependencies {
+  /** What the running job's lead is doing, from its runner (`Jobs.activity`). */
+  activity(job: JobRecord): Omit<RunnerJobActivity, 'jobId'> | undefined;
   /** Whether the job's runner is connected. */
   connected(job: JobRecord): boolean;
   /** The current row, so the header shows the latest state. */
@@ -153,6 +189,11 @@ interface Shown {
  * header and the latest line are overwritten and the message is deleted at
  * the end; in `keep` mode lines and state changes are appended and the final
  * state stays. The elapsed time refreshes at most once a minute.
+ *
+ * A running job without new output shows what runs (`stallSegment`): after
+ * the header in `delete` mode, refreshed with it, and in `keep` mode as the
+ * progress note after the last line, which a new line removes and the kept
+ * message does not show.
  */
 export class RunnerJobProgress {
   readonly #deps: RunnerDependencies;
@@ -168,13 +209,31 @@ export class RunnerJobProgress {
     let state = runnerJobState(job, this.#deps.locale());
     if (!isFinalJobStatus(job.status) && !this.#deps.connected(job))
       state = `${state} · ${m.offline}`;
-    return m.progressHeader(
+    const header = m.progressHeader(
       shortJobId(job.id),
       progressTitle(job),
       runner,
       state,
       jobDuration(job),
     );
+    const segment = this.#deps.keep(job) ? undefined : this.#segment(job);
+    return segment ? `${header} · ${segment}` : header;
+  }
+
+  #segment(job: JobRecord) {
+    return stallSegment(this.#deps.activity(job), this.#deps.locale());
+  }
+
+  /**
+   * Shows the job's new activity. `keep` mode sets the note, which changes
+   * only with an activity report (once a minute); `delete` mode waits for
+   * the header's own refresh.
+   */
+  activity(job: JobRecord) {
+    const shown = this.#shown.get(job.id);
+    if (!shown || !this.#deps.keep(job)) return;
+    const segment = this.#segment(job);
+    shown.progress.note(segment && ` · ${segment}`);
   }
 
   /** Shows the job's current state, with a new progress line when given. */

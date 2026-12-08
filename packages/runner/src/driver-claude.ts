@@ -2,6 +2,7 @@ import type {
   GitIdentity,
   RunnerDispatch,
   RunnerError,
+  RunnerJobActivity,
   RunnerJobEvent,
   RunnerJobResultMessage,
   RunnerJobState,
@@ -53,8 +54,28 @@ export const leadSettings = {
   attribution: { commit: '', pr: '', sessionUrl: false },
 };
 
+/**
+ * What the lead is doing, read from its stream for `activity`. Kept in
+ * `meta.json`, so a restarted runner continues the stall it was timing.
+ */
+export interface LeadActivity {
+  /** When the lead's last output came: the line's own time, else when read. */
+  at: number;
+  /** Background tasks still running, from `background_tasks_changed`. */
+  background: { at: number; id: string; text: string }[];
+  /** Tool calls without a result yet, oldest first. */
+  calls: { at: number; id: string; name: string; text: string }[];
+  /** Counts outputs and turn starts; the current value names the stall. */
+  count: number;
+  /** The stream had the turn's result and nothing of a new round since. */
+  turnEnded: boolean;
+  /** When the next round the lead scheduled itself (`ScheduleWakeup`) runs. */
+  wakeAt?: number;
+}
+
 /** `jobs/<jobId>/meta.json`: everything needed to re-attach after a restart. */
 export interface JobMeta {
+  activity?: LeadActivity;
   baseSha: null | string;
   /** The lead's last `delivery` report. */
   delivery?: JobMcpDelivery;
@@ -134,6 +155,10 @@ export const driverLimits = {
   quotaFallbackMs: 30 * 60_000,
   /** How long without output before checking that the agent still lives. */
   livenessAfterMs: 60_000,
+  /** Characters of a command's first line kept in `meta.activity`. */
+  activityTextChars: 1_000,
+  /** Open tool calls kept in `meta.activity`; older ones are dropped. */
+  activityCalls: 50,
 };
 
 export const resumePrompt = 'Continue where you stopped.';
@@ -147,6 +172,31 @@ const finalStates = new Set<RunnerJobState>([
 
 export function isFinalState(state: RunnerJobState) {
   return finalStates.has(state);
+}
+
+/** The time a stream line carries (`timestamp`), never later than `now`. */
+function lineTime(line: Record<string, unknown>, now: number) {
+  const at =
+    typeof line.timestamp === 'string' ? Date.parse(line.timestamp) : NaN;
+  return Number.isFinite(at) ? Math.min(at, now) : now;
+}
+
+type ContentBlock = {
+  id?: unknown;
+  input?: unknown;
+  name?: unknown;
+  tool_use_id?: unknown;
+  type?: unknown;
+};
+
+function contentBlocks(line: Record<string, unknown>): ContentBlock[] {
+  const content = (line.message as { content?: unknown } | undefined)?.content;
+  return Array.isArray(content)
+    ? content.filter(
+        (block): block is ContentBlock =>
+          typeof block === 'object' && block !== null,
+      )
+    : [];
 }
 
 function firstLine(text: string, max: number) {
@@ -505,6 +555,14 @@ export class ClaudeJob {
       `mv ${dir}/exit-${turn}.tmp ${dir}/exit-${turn}`,
     ].join('\n');
     this.#lastOutputAt = this.#now();
+    // A new turn is a new process: nothing of the last one still runs.
+    this.meta.activity = {
+      at: this.#now(),
+      background: [],
+      calls: [],
+      count: (this.meta.activity?.count ?? 0) + 1,
+      turnEnded: false,
+    };
     await this.save();
     await this.#backend.execDetached(script, {
       cwd: this.meta.tree,
@@ -571,7 +629,9 @@ export class ClaudeJob {
       } catch {
         continue;
       }
+      // Every line shows the agent lives; only output ends a stall.
       this.#lastOutputAt = this.#now();
+      if (line.type !== 'tool_progress') this.#activity(line);
       if (
         line.type === 'system' &&
         line.subtype === 'init' &&
@@ -632,6 +692,121 @@ export class ClaudeJob {
         };
     }
     this.meta.mcpOffset = mcp.offset;
+  }
+
+  /**
+   * Follows the lead's output in `meta.activity`: open tool calls, background
+   * tasks, the end of the turn and the round the lead scheduled itself.
+   */
+  #activity(line: Record<string, unknown>) {
+    const now = this.#now();
+    const at = lineTime(line, now);
+    const activity = (this.meta.activity ??= {
+      at,
+      background: [],
+      calls: [],
+      count: 0,
+      turnEnded: false,
+    });
+    activity.at = at;
+    activity.count += 1;
+    const clip = (text: string) =>
+      firstLine(text, driverLimits.activityTextChars);
+    if (line.type === 'assistant') {
+      activity.turnEnded = false;
+      for (const block of contentBlocks(line)) {
+        if (block.type !== 'tool_use' || typeof block.id !== 'string') continue;
+        const name = typeof block.name === 'string' ? block.name : 'tool';
+        const input = (block.input ?? {}) as Record<string, unknown>;
+        activity.calls.push({
+          at,
+          id: block.id,
+          name,
+          text:
+            name === 'Bash' && typeof input.command === 'string'
+              ? clip(input.command) || name
+              : name,
+        });
+        if (name === 'ScheduleWakeup') {
+          if (input.stop === true) delete activity.wakeAt;
+          else if (typeof input.delaySeconds === 'number')
+            activity.wakeAt = at + input.delaySeconds * 1000;
+        }
+      }
+      activity.calls = activity.calls.slice(-driverLimits.activityCalls);
+    } else if (line.type === 'user') {
+      for (const block of contentBlocks(line)) {
+        if (block.type !== 'tool_result') continue;
+        const call = activity.calls.find(({ id }) => id === block.tool_use_id);
+        if (!call) continue;
+        activity.calls = activity.calls.filter((other) => other !== call);
+        // The tool's result has the time it actually scheduled.
+        const scheduled = (
+          line.tool_use_result as { scheduledFor?: unknown } | undefined
+        )?.scheduledFor;
+        if (call.name === 'ScheduleWakeup' && typeof scheduled === 'number')
+          activity.wakeAt = scheduled;
+      }
+    } else if (
+      line.type === 'system' &&
+      line.subtype === 'background_tasks_changed' &&
+      Array.isArray(line.tasks)
+    ) {
+      const before = new Map(
+        activity.background.map((task) => [task.id, task]),
+      );
+      activity.background = (
+        line.tasks as {
+          description?: unknown;
+          task_id?: unknown;
+          task_type?: unknown;
+        }[]
+      )
+        .filter((task) => typeof task?.task_id === 'string')
+        .map((task) => {
+          const id = task.task_id as string;
+          const text =
+            typeof task.description === 'string' && task.description.trim()
+              ? clip(task.description)
+              : String(task.task_type ?? 'task');
+          return { at: before.get(id)?.at ?? at, id, text };
+        });
+    } else if (line.type === 'result') {
+      activity.calls = [];
+      activity.turnEnded = true;
+    }
+  }
+
+  /**
+   * The lead's activity for the gateway while the job runs: how long it has
+   * been quiet, the command it waits on (an open tool call, else the oldest
+   * background task) and whether its turn has ended.
+   */
+  activity(now = this.#now()): RunnerJobActivity | undefined {
+    const activity = this.meta.activity;
+    if (this.meta.state !== 'running' || !activity) return;
+    const running =
+      activity.calls.at(-1) ??
+      activity.background.reduce<
+        LeadActivity['background'][number] | undefined
+      >(
+        (oldest, task) => (oldest && oldest.at <= task.at ? oldest : task),
+        undefined,
+      );
+    return {
+      jobId: this.id,
+      quietMs: Math.max(0, now - activity.at),
+      stallId: String(activity.count),
+      ...(running && {
+        command: {
+          text: running.text,
+          runningMs: Math.max(0, now - running.at),
+        },
+      }),
+      turnEnded: activity.turnEnded,
+      ...(activity.wakeAt !== undefined &&
+        activity.wakeAt > now && { wakeInMs: activity.wakeAt - now }),
+    };
   }
 
   async #exitCode() {
