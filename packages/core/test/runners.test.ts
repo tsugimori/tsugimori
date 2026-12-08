@@ -352,15 +352,94 @@ test('an incompatible protocol is told to update and closed with 4426; a differe
   assert.equal((await old.closed).code, runnerCloseCodes.updateRequired);
   const current = await f.connect(token);
   assert.deepEqual(current.welcome.update, { sha: 'sha-2', required: false });
-  // While the update is pending, new jobs wait as updating.
   current.send({
     type: 'capacity',
-    free: 2,
-    maxJobs: 2,
+    free: 10,
+    maxJobs: 10,
     resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
   });
-  const job = f.startJob();
-  await f.until(() => f.store.getJob(job.id)?.stateReason?.code === 'updating');
+  const started = (jobId: string, seq: number) =>
+    current.send({
+      type: 'job.started',
+      jobId,
+      seq,
+      branch: 'tsugimori/x',
+      baseSha: 'base',
+      sessionId: `session-${jobId}`,
+    });
+  // The runner waits for its running job to end before it updates; until
+  // then the gateway still dispatches new jobs, queries included, and the
+  // runner starts them beside the running one.
+  const running = f.startJob();
+  await f.until(() =>
+    current.received.some(
+      (message) =>
+        message.type === 'job.dispatch' && message.jobId === running.id,
+    ),
+  );
+  started(running.id, 1);
+  await f.until(() => f.store.getJob(running.id)?.status === 'running');
+  const beside = f.startJob();
+  const query = f.startJob({
+    request: {
+      agent: 'claude',
+      base: 'main',
+      branch: null,
+      continue: null,
+      delivery: 'pr',
+      isolated: false,
+      model: null,
+      prompt: 'What runs?',
+      query: true,
+      repo: 'git@example.com:o/r.git',
+    },
+  });
+  for (const job of [beside, query])
+    await f.until(() =>
+      current.received.some(
+        (message) =>
+          message.type === 'job.dispatch' && message.jobId === job.id,
+      ),
+    );
+  assert.notEqual(f.store.getJob(beside.id)?.stateReason?.code, 'updating');
+  started(beside.id, 1);
+  await f.until(() => f.store.getJob(beside.id)?.status === 'running');
+  // Once the update runs, the runner holds new jobs as updating and starts
+  // them when it is back on the new revision.
+  const during = f.startJob();
+  await f.until(() =>
+    current.received.some(
+      (message) =>
+        message.type === 'job.dispatch' && message.jobId === during.id,
+    ),
+  );
+  current.send({ type: 'job.accepted', jobId: during.id, seq: 1 });
+  current.send({
+    type: 'job.queued',
+    jobId: during.id,
+    seq: 2,
+    reason: { code: 'updating', detail: 'sha-2' },
+  });
+  await f.until(
+    () => f.store.getJob(during.id)?.stateReason?.code === 'updating',
+  );
+  current.socket.terminate();
+  await f.until(() => !f.hub.connected('box'));
+  const updated = await f.connect(token, {
+    sha: 'sha-2',
+    jobs: [{ jobId: during.id, state: 'queued', seq: 2 }],
+  });
+  assert.equal(updated.welcome.update, undefined);
+  assert.deepEqual(updated.welcome.reconcile.keep, [during.id]);
+  updated.send({
+    type: 'job.started',
+    jobId: during.id,
+    seq: 3,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 'session-during',
+  });
+  await f.until(() => f.store.getJob(during.id)?.status === 'running');
 });
 
 test('a runner without a Claude login is asked to log in once until it succeeds', async (t) => {

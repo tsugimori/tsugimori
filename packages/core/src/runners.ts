@@ -122,8 +122,6 @@ interface Connection {
   ready: boolean;
   runnerId: string;
   socket: WebSocket;
-  /** A self-update is pending; the runner takes no new jobs. */
-  updating: boolean;
 }
 
 export interface RunnerNotices {
@@ -518,7 +516,6 @@ export class RunnerHub {
       ready: false,
       runnerId,
       socket,
-      updating: false,
     };
     this.#connections.set(runnerId, connection);
     const helloTimer = setTimeout(() => {
@@ -867,7 +864,6 @@ export class RunnerHub {
       );
       return;
     }
-    connection.updating = update !== undefined;
     connection.ready = true;
     // Kept jobs that the runner still runs restart their active clocks.
     for (const item of hello.jobs) {
@@ -1207,11 +1203,6 @@ export class RunnerHub {
     if (!queued.length) return;
     if (!connection?.ready) {
       for (const job of queued) this.#queue(job, 'runner_offline');
-      return;
-    }
-    if (connection.updating) {
-      for (const job of queued)
-        this.#queue(job, 'updating', undefined, connection);
       return;
     }
     for (const job of queued) {
