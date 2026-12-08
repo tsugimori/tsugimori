@@ -25,6 +25,7 @@ import {
   chat,
   fixture,
   inbound,
+  manualClock,
   until,
 } from './fixtures/gateway.ts';
 
@@ -5335,5 +5336,110 @@ test(
       );
     }
     await until(t, () => f.reviews.length === 2);
+  },
+);
+
+test(
+  'a ticket turn shows the gateway status where its reply goes and deletes it',
+  { timeout: 10_000 },
+  async (t) => {
+    const clock = manualClock();
+    const f = await ticketsFixture(t, {
+      locale: 'en',
+      now: clock.now,
+      schedule: clock.schedule,
+    });
+    const progress = trackProgress(f);
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Status' });
+    await f.settled();
+    const opened = f.sent('m1').at(-1)!;
+    const held = Promise.withResolvers<void>();
+    f.state.hold = held.promise;
+    await f.send('m2', 'Look into it', {
+      replyTo: { id: opened.messageId },
+      repliesToBot: true,
+    });
+    const status = () =>
+      f.platform.sent.find(({ text }) => text === 'Thinking… 0:10');
+    try {
+      await clock.advance(10_000);
+      await until(t, () => status() !== undefined);
+    } finally {
+      f.state.hold = undefined;
+      held.resolve();
+    }
+    await f.settled();
+    assert.equal(f.store.listChatTasks(work(1)).length, 1);
+    // The platform chat the ticket turn's reply goes to.
+    assert.deepEqual(
+      [status()!.chatId, status()!.replyTo],
+      [chat.chatId, 'm2'],
+    );
+    assert.equal(f.sent('m2').at(-1)?.text, 'Done');
+    assert.deepEqual(progress.calls, [['delete', status()!.messageId]]);
+  },
+);
+
+test(
+  'a ticket turn shares the status edits of the chat that shows its status with the chat’s own turns',
+  { timeout: 10_000 },
+  async (t) => {
+    const clock = manualClock();
+    const start = clock.now();
+    const f = await ticketsFixture(t, {
+      locale: 'en',
+      now: clock.now,
+      schedule: clock.schedule,
+    });
+    const progress = trackProgress(f);
+    const edits: { at: number; messageId: string }[] = [];
+    const { platform } = f.platform;
+    platform.editMessage = async ({ messageId }, { text }) => {
+      progress.calls.push(['edit', `${messageId}: ${text}`]);
+      edits.push({ at: clock.now() - start, messageId });
+    };
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Shared' });
+    await f.settled();
+    const opened = f.sent('m1').at(-1)!;
+    const held = Promise.withResolvers<void>();
+    f.state.hold = held.promise;
+    try {
+      await f.send('m2', 'Look into it', {
+        replyTo: { id: opened.messageId },
+        repliesToBot: true,
+      });
+      await f.send('m3', 'Something else');
+      // The two turns run side by side: one in the work chat, one in the
+      // platform chat that shows both statuses.
+      assert.equal(f.store.listChatTasks(work(1)).length, 1);
+      await clock.advance(10_000);
+      const statuses = () =>
+        f.platform.sent.filter(({ text }) => text === 'Thinking… 0:10');
+      await until(t, () => statuses().length === 2);
+      assert.deepEqual(
+        statuses().map(({ chatId }) => chatId),
+        [chat.chatId, chat.chatId],
+      );
+      // Both are due every 5 seconds; the chat allows 3 edits at once and
+      // one every 4 seconds after that.
+      for (const count of [2, 4, 5, 6, 8, 9, 10, 11, 13, 14, 15, 16]) {
+        await clock.advance(5_000);
+        await until(t, () => edits.length >= count);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(edits.length, 16);
+      for (const [i, from] of edits.entries())
+        for (const [j, to] of edits.entries())
+          if (j > i) assert.ok(j - i + 1 <= 3 + (to.at - from.at) / 4_000);
+      // Neither turn is left without updates.
+      assert.equal(
+        new Set(edits.slice(-4).map(({ messageId }) => messageId)).size,
+        2,
+      );
+    } finally {
+      f.state.hold = undefined;
+      held.resolve();
+    }
+    await f.settled();
   },
 );

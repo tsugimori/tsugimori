@@ -3006,12 +3006,11 @@ export class Tasks {
       startedAt: work.runStartedAt ?? now(),
       show: (note) => {
         if (note === undefined && !work.progressMessage) return;
-        const { chatId } = work.input.scheduled?.target ?? reply(message, '');
         const progress = this.#progressMessage(work, adapter, message);
-        if (!('reason' in progress))
-          progress.note(note, () =>
-            this.#statusEdits.take(JSON.stringify([adapter.id, chatId]), work),
-          );
+        if ('reason' in progress) return;
+        // The chat that shows the message, also for a ticket turn.
+        const chat = JSON.stringify([progress.adapterId, progress.chatId]);
+        progress.note(note, () => this.#statusEdits.take(chat, work));
       },
       text: { preparing: text.taskPreparingTool, thinking: text.taskThinking },
     });

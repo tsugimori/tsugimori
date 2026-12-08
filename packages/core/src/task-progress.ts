@@ -95,6 +95,11 @@ export class TaskProgress {
     return this.#adapter.id;
   }
 
+  /** The platform conversation that shows the message. */
+  get chatId() {
+    return this.#address.chatId;
+  }
+
   hasMessage(chatId: string, messageId: string) {
     return this.#slots.some(({ targets }) =>
       targets.some(
