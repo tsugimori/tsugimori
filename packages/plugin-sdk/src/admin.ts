@@ -166,6 +166,8 @@ export type TriggerReason =
   | 'command'
   | 'scheduled'
   | 'job'
+  /** A cross-chat post: an answer that wakes the post's origin, or the origin's wake turn. */
+  | 'chat-post'
   | 'not-addressed'
   | 'not-allowlisted'
   | 'addressed-to-other'

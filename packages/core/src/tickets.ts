@@ -1359,14 +1359,15 @@ export class Tickets {
   /**
    * The message that started a task's turn, as the decision review lists it,
    * when the owner wrote it: a work chat message under its own ID, another
-   * chat's under its mirror ID. Job wakes and scheduled runs have none.
+   * chat's under its mirror ID. Job and post wakes and scheduled runs have none.
    */
   #ownerTrigger(taskId: string) {
     const { auth, store } = this.#deps;
     const task = store.getTask(taskId);
     if (!task) return;
     const reason = store.triggerForTask(task)?.reason;
-    if (reason === 'job' || reason === 'scheduled') return;
+    if (reason === 'job' || reason === 'scheduled' || reason === 'chat-post')
+      return;
     const message = store.getMessage(
       store.resolveChat(task),
       task.sourceMessageId,

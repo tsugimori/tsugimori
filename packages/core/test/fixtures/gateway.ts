@@ -143,6 +143,7 @@ export async function fixture(
     agentSettings?(id: string): AgentConnector['settings'];
     approvals?: Config['approvals'];
     beforeStart?(store: SqliteStore): void;
+    chatPostAnswerWindowMs?: number;
     /** Answers task classifier requests; by default every message runs in parallel. */
     classifier?: AgentConnector['run'];
     classifierTimeoutMs?: number;
@@ -303,6 +304,7 @@ export async function fixture(
   const logs: Parameters<Logger>[0][] = [];
   const gateway = new Gateway({
     classifierTimeoutMs: options.classifierTimeoutMs,
+    chatPostAnswerWindowMs: options.chatPostAnswerWindowMs,
     git: options.git,
     now: options.now,
     store,

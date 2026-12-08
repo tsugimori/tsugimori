@@ -93,6 +93,8 @@ export type MessageMetadata = Pick<
 
 export interface MessageRecord extends ChatRef {
   albumId?: string | null;
+  /** The cross-chat post whose reply thread this message belongs to. */
+  chatPostId?: number | null;
   deleted: boolean;
   direction: 'inbound' | 'outbound';
   displayName?: string | null;
@@ -202,6 +204,52 @@ export interface RunnerRecord {
   setupChat: null | { adapterId: string; chatId: string; threadId?: string };
   sha: null | string;
   tokenHash: null | string;
+}
+
+/**
+ * `sent`: a post that waits for no answer. `open`: answers from the responders
+ * wake the origin conversation. `closed`: ended or expired.
+ */
+export type ChatPostStatus = 'sent' | 'open' | 'closed';
+
+export type ChatPostClosedReason = 'ended' | 'expired';
+
+/**
+ * A message the agent posted in another chat for the owner. The post and the
+ * replies under it form its thread; `open` posts wake the origin conversation
+ * with the responders' answers.
+ */
+export interface ChatPostRecord extends ChatRef {
+  /** A responder answered after the origin's last post in the thread. */
+  answered: boolean;
+  closedReason: ChatPostClosedReason | null;
+  createdAt: number;
+  /** Answers up to this message sequence were delivered to the origin. */
+  deliveredSeq: number;
+  expiresAt: number | null;
+  /** How long the thread stays open after the origin's last post. */
+  expiresMs: number;
+  /** The origin chat's name as shown in the target chat; null for a direct chat. */
+  fromChat: string | null;
+  id: number;
+  lastPostAt: number;
+  /** The platform message ID of the post in the target chat. */
+  messageId: string;
+  onBehalfOf: string;
+  purpose: string;
+  /** The user IDs in the target chat whose replies count as answers. */
+  responders: string[];
+  roundsLeft: number;
+  status: ChatPostStatus;
+  targetAdapterId: string;
+  /** The stored conversation ID of the target chat, with a thread suffix. */
+  targetChatId: string;
+  /** The task that created the post; its reply comes before the first wake. */
+  taskId: string | null;
+  then: string | null;
+  threadId: string | null;
+  /** The owner who started the post; wake turns run as this user. */
+  userId: string;
 }
 
 /** A project whose repository holds ticket work, referenced by `TicketRecord.project`. */
@@ -830,6 +878,8 @@ export interface Store {
     sourceMessageId?: string,
     sourceChatId?: string,
   ): string[];
+  /** Inbound messages of a post's thread after `afterSeq`, oldest first, deleted ones left out. */
+  chatPostAnswers(postId: number, afterSeq: number): MessageRecord[];
   /**
    * Tickets with messages in this conversation, opened in it, or with it as
    * their home, most recently updated first. `openedIn` keeps only
@@ -847,8 +897,8 @@ export interface Store {
     ref: ChatRef,
     name: string,
   ): Pick<ToolCallRecord, 'args' | 'result'>[];
-
   claimPairing(principal: PrincipalRef, digest: string, now: number): boolean;
+
   claimScheduleRun(
     schedule: ScheduleRecord,
     run: ScheduleRun,
@@ -897,6 +947,7 @@ export interface Store {
   countPendingApprovals(now: number): number;
   countStickerDescriptions(): number;
   createApproval(approval: ApprovalRecord): void;
+  createChatPost(post: Omit<ChatPostRecord, 'id'>): ChatPostRecord;
   /**
    * Inserts a job unless a limit is reached. Exec jobs count running jobs of
    * the chat and the gateway; runner jobs count unfinished runner jobs of the
@@ -1007,6 +1058,7 @@ export interface Store {
   forgetSelection(ref: ChatRef, query: ForgetQuery): ForgetMessage[];
   getApproval(id: string): ApprovalRecord | undefined;
   getChat(ref: ChatRef): ChatRecord | undefined;
+  getChatPost(id: number): ChatPostRecord | undefined;
   /** Resolve a username only when chat history associates it with one user. */
   getChatUserIdByUsername(ref: ChatRef, username: string): string | undefined;
   getCursor(adapterId: string, stream: string): AdapterCursor | undefined;
@@ -1093,6 +1145,8 @@ export interface Store {
     ref: ChatRef,
     before?: number,
   ): (Omit<MessageRecord, 'raw'> & { displayName: string | null })[];
+  /** Posts with this status, optionally only those sent to one target conversation. */
+  listChatPosts(status: ChatPostStatus, target?: ChatRef): ChatPostRecord[];
   listChats(): ChatRecord[];
   listChatTasks(ref: ChatRef): TaskRecord[];
   listGrants(): StoredGrant[];
@@ -1292,6 +1346,7 @@ export interface Store {
   setMemoryCursor(ref: ChatRef, throughSeq: number): void;
   setMemoryEnabled(ref: ChatRef, enabled: boolean): void;
   setMemoryForget(ref: ChatRef, key: string, throughSeq: number): void;
+  setMessageChatPost(seq: number, postId: number): void;
   setMessageDeleted(seq: number, deleted: boolean): void;
   setMessageTicket(seq: number, ticketId: number | null): void;
   setParallelLimit(ref: ChatRef, limit: number | null): void;
@@ -1354,6 +1409,10 @@ export interface Store {
   unnotifiedJobs(): JobRecord[];
   /** Distinct `tickets.project` values that name no registered project. */
   unregisteredTicketProjects(): { ids: number[]; project: string }[];
+  updateChatPost(
+    id: number,
+    patch: Partial<Omit<ChatPostRecord, 'id'>>,
+  ): ChatPostRecord | undefined;
   /**
    * Updates a job when its status is one of `from` (any status when omitted)
    * and returns the updated job.

@@ -10,6 +10,8 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type {
   ApprovalRecord,
+  ChatPostClosedReason,
+  ChatPostStatus,
   ChatRecord,
   IndexedSticker,
   MessageRecord,
@@ -149,6 +151,8 @@ export const messages = sqliteTable(
       NonNullable<MessageRecord['metadata']>
     >(),
     ticketId: integer('ticket_id'),
+    /** The cross-chat post whose reply thread this message belongs to. */
+    chatPostId: integer('chat_post_id'),
   },
   (table) => [
     uniqueIndex('messages_platform_id').on(
@@ -187,6 +191,9 @@ export const messages = sqliteTable(
     index('messages_chat_ticket')
       .on(table.adapterId, table.chatId, table.ticketId)
       .where(sql`${table.ticketId} is not null`),
+    index('messages_chat_post')
+      .on(table.chatPostId, table.seq)
+      .where(sql`${table.chatPostId} is not null`),
     // Every ticket copy of one platform message, for edits and deletions.
     index('messages_ticket_mirror')
       .on(table.messageId)
@@ -792,6 +799,50 @@ export const tickets = sqliteTable(
     index('tickets_home')
       .on(table.homeAdapterId, table.homeChatId)
       .where(sql`${table.homeChatId} is not null`),
+  ],
+);
+
+export const chatPosts = sqliteTable(
+  'chat_posts',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    /** The conversation that sent the post and gets woken by its answers. */
+    ...chatScope(),
+    threadId: text('thread_id'),
+    /** The owner who started the post; wake turns run as this user. */
+    userId: text('user_id').notNull(),
+    taskId: text('task_id'),
+    targetAdapterId: text('target_adapter_id').notNull(),
+    targetChatId: text('target_chat_id').notNull(),
+    /** The platform message ID of the post in the target chat. */
+    messageId: text('message_id').notNull(),
+    /** The origin chat's name, null for a direct chat. */
+    fromChat: text('from_chat'),
+    onBehalfOf: text('on_behalf_of').notNull(),
+    purpose: text('purpose').notNull(),
+    status: text('status').$type<ChatPostStatus>().notNull(),
+    closedReason: text('closed_reason').$type<ChatPostClosedReason>(),
+    responders: text('responders', { mode: 'json' })
+      .$type<string[]>()
+      .notNull(),
+    roundsLeft: integer('rounds_left').notNull().default(0),
+    expiresMs: integer('expires_ms').notNull().default(0),
+    expiresAt: integer('expires_at'),
+    then: text('then'),
+    /** A responder answered after the origin's last post. */
+    answered: integer('answered', { mode: 'boolean' }).notNull().default(false),
+    /** Answers up to this message sequence were delivered to the origin. */
+    deliveredSeq: integer('delivered_seq').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+    lastPostAt: integer('last_post_at').notNull(),
+  },
+  (table) => [
+    index('chat_posts_status').on(table.status),
+    index('chat_posts_target').on(
+      table.targetAdapterId,
+      table.targetChatId,
+      table.status,
+    ),
   ],
 );
 

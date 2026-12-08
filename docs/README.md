@@ -15,6 +15,7 @@ These guides cover topics that span several packages and plugins. Each package a
 | [Web tools](web-tools.md)                   | Agent web policy, native search, `web.fetch`, `web.download`, and `web.media`.                                                              |
 | [Tickets](tickets.md)                       | Ticket work chats, how chat messages join tickets, open questions, forwarded evidence, member access, `/tickets`, and the `ticket.*` tools. |
 | [Runners](runners.md)                       | Adding runners, how a lead agent works on a requirement, query jobs, the `job.*` tools, `/jobs`, the Claude login, updates, and removal.    |
+| [Cross-chat posts](cross-chat-posts.md)     | Posting in another chat for the owner, threads that wake the origin with the answers, rounds, expiry, and the `chat.*` tools.               |
 | [Chat replay](replay.md)                    | Developer harness that replays an exported thread through the real pipeline and measures ticket routing, ticket context size, and latency.  |
 
 ## Where to start

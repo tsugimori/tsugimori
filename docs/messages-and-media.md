@@ -27,6 +27,7 @@ On those platforms the agent also has `send.progress`, which shows or updates on
 | `send.message`    | Leave a separate message in the current turn, for example when asked for a message first. With free push it goes out immediately; otherwise it is delivered at the end of the turn. |
 | `send.reaction`   | React with an emoji to a message in this chat, by default the triggering message. Available on platforms with reactions, such as Telegram and Teams.                                |
 | `schedule.create` | Deliver something in the future. The agent mentions later delivery only when such a schedule exists.                                                                                |
+| `chat.send`       | Owner only: post one message in another chat, optionally waiting for answers that wake this conversation. See [Cross-chat posts](cross-chat-posts.md).                              |
 
 After a send tool, the agent adds text only if it adds something, and ends with `NO_REPLY` when the send completed the reply.
 

@@ -326,7 +326,7 @@ function readHistory(
 const storedChatId = ({ adapterId, chatId }: ChatRef) =>
   `${adapterId}:${chatId}`;
 
-function storedChats(store: HistoryStore) {
+export function storedChats(store: HistoryStore) {
   return (
     store
       .listChats()
@@ -361,7 +361,7 @@ type StoredChat = ReturnType<typeof storedChats>[number];
  * Finds chats by exact ID (`platform:chat`), native chat ID, or part of a chat
  * title, DM name, or username, case-insensitively.
  */
-function matchChats(chats: StoredChat[], selector: string) {
+export function matchChats(chats: StoredChat[], selector: string) {
   const exact = chats.filter(
     ({ ref, summary }) => summary.id === selector || ref.chatId === selector,
   );

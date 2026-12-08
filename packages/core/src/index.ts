@@ -118,6 +118,7 @@ import {
   parseCommand,
   systemCommandItem,
 } from './chat-commands.ts';
+import { ChatPosts } from './chat-posts.ts';
 import { ChatRemoval } from './chat-removal.ts';
 import { ChatSetup } from './chat-setup.ts';
 import { EnvironmentChecks, failureText } from './checks.ts';
@@ -241,6 +242,8 @@ interface TicketRouting {
 }
 
 interface GatewayDependencies {
+  /** How long answers to a cross-chat post are merged into one wake; tests shorten it. */
+  chatPostAnswerWindowMs?: number;
   /** How long the classifier for mentions during a running task may take; tests shorten it. */
   classifierTimeoutMs?: number;
   /** Runs git for project checks; tests replace it. */
@@ -370,6 +373,7 @@ export class Gateway {
   readonly #previews: Previews;
   readonly #execution: Executions;
   readonly #jobs: Jobs;
+  readonly #chatPosts: ChatPosts;
   /** The latest job wake-up task of each chat and thread while it has not ended. */
   readonly #jobWakes = new Map<string, RunningJobWake>();
   readonly #runners: RunnerHub;
@@ -437,6 +441,7 @@ export class Gateway {
     log = logToStderr,
     git = runGit,
     classifierTimeoutMs,
+    chatPostAnswerWindowMs,
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, setup, updates };
     this.#updateStartupHold = Boolean(updates?.connection.connected);
@@ -520,6 +525,7 @@ export class Gateway {
           void this.#reportFailures();
           void this.#reportStartupNotice();
           void this.#jobs.deliverPending();
+          this.#chatPosts.deliverPending();
         }
         this.#reportPlatformNotices();
       },
@@ -676,6 +682,28 @@ export class Gateway {
       taskEnded: (taskId) => this.#tasks.ended(taskId),
       trace: this.#trace,
       wake: (job, text, messageId) => this.#wakeJob(job, text, messageId),
+    });
+    this.#chatPosts = new ChatPosts({
+      adapter: (id) => this.#runtime.getAdapter(id),
+      answerWindowMs: chatPostAnswerWindowMs,
+      isOwner: (principal) => this.#auth.isOwner(principal),
+      locale: () => this.#runtime.config.locale,
+      log,
+      mentionSyntax: (adapterId) => this.#runtime.mentionSyntax(adapterId),
+      now,
+      outbound: this.#outbound,
+      runningWake: (post) => this.#jobWakes.get(this.#jobWakeKey(post)),
+      store,
+      taskEnded: (taskId) => this.#tasks.ended(taskId),
+      trace: this.#trace,
+      wake: (post, text, messageId) =>
+        this.#wakeChat(post, text, messageId, {
+          attrs: { postId: post.id },
+          raw: { chatPostId: post.id },
+          reason: 'chat-post',
+          span: 'inbound.chat_post',
+          failure: 'chat_post.wake_task_failed',
+        }),
     });
     this.#runners = new RunnerHub({
       jobs: this.#jobs,
@@ -1196,10 +1224,14 @@ export class Gateway {
           }
         );
       },
-      ticketContext: (chat, trigger, sender) =>
-        this.#tickets.context(chat, trigger, sender),
-      replyRecorded: (taskId, chat, seq) =>
-        this.#tickets.replyRecorded(taskId, chat, seq),
+      turnContext: (chat, trigger, sender) => [
+        ...this.#tickets.context(chat, trigger, sender),
+        ...this.#chatPosts.context(chat, trigger, sender),
+      ],
+      replyRecorded: (taskId, chat, seq) => {
+        this.#tickets.replyRecorded(taskId, chat, seq);
+        this.#chatPosts.replyRecorded(chat, seq);
+      },
       taskFinished: (taskId) => this.#tickets.taskFinished(taskId),
       stickers: this.#stickers,
       stopExec: (chat, taskId, taskOnly) =>
@@ -1428,6 +1460,7 @@ export class Gateway {
         ),
         ...this.#execution.workspaceTools(),
         ...this.#jobs.tools(),
+        ...this.#chatPosts.tools(),
         ...runnerTools({
           hub: this.#runners,
           isOwner: (principal) => this.#auth.isOwner(principal),
@@ -1572,6 +1605,7 @@ export class Gateway {
     this.#scheduleRecordPrune(60_000);
     this.#scheduler.start();
     void this.#jobs.deliverPending();
+    this.#chatPosts.start();
     // Free-text ticket projects become registered projects once; a failed
     // lookup is logged and retried at the next start.
     void this.#projects.migrateTicketProjects().catch((error: unknown) =>
@@ -1740,6 +1774,7 @@ export class Gateway {
       this.#notifyAdminReload();
       this.#scheduler.tick();
       void this.#jobs.deliverPending();
+      this.#chatPosts.deliverPending();
       this.#reportPlatformNotices();
       const { config } = this.#runtime;
       const checkMinutes = this.#updateCheckMinutes();
@@ -2128,6 +2163,7 @@ export class Gateway {
     }
     this.#scheduler.tick();
     void this.#jobs.deliverPending();
+    this.#chatPosts.deliverPending();
   }
 
   async #proposeUpdate({
@@ -2678,6 +2714,7 @@ export class Gateway {
     this.#runtime.cancelStarts();
     this.#commandMenus.stop();
     this.#scheduler.stop();
+    this.#chatPosts.stop();
     // Jobs still running stay recorded as running; the next start interrupts them.
     this.#jobs.close();
     this.#runnerRoutes.abort();
@@ -3343,6 +3380,17 @@ export class Gateway {
       return;
     }
 
+    // An addressee's reply under a waiting cross-chat post wakes the post's
+    // origin instead of starting a turn here; other replies join its thread.
+    if (
+      incognitoThreadId === undefined &&
+      stored.incognitoId == null &&
+      !this.#removingPlatform(adapter.id) &&
+      this.#chatPosts.receive(stored)
+    ) {
+      recordDecision('chat-post', false, stored.seq);
+      return;
+    }
     const isPriorAlbumItem = () =>
       event.albumId !== undefined &&
       store.messageAlbum(
@@ -3866,15 +3914,43 @@ export class Gateway {
     };
   }
 
-  async #wakeJob(
-    job: JobRecord,
+  #wakeJob(job: JobRecord, text: string, messageId: string) {
+    return this.#wakeChat(job, text, messageId, {
+      attrs: { jobId: job.id },
+      raw: { jobId: job.id },
+      reason: 'job',
+      span: 'inbound.job',
+      failure: 'job.wake_task_failed',
+    });
+  }
+
+  /**
+   * Starts a wake-up turn in a chat as the user who started the work: a job
+   * or a cross-chat post. The message ID makes the wake idempotent, and wakes
+   * of one chat and thread run one after another.
+   */
+  async #wakeChat(
+    origin: Pick<JobRecord, 'adapterId' | 'chatId' | 'threadId' | 'userId'>,
     text: string,
     messageId: string,
+    {
+      attrs: extra,
+      failure,
+      raw,
+      reason,
+      span,
+    }: {
+      attrs: Record<string, number | string>;
+      failure: string;
+      raw: Record<string, number | string>;
+      reason: 'chat-post' | 'job';
+      span: string;
+    },
   ): Promise<JobWake> {
     const { store } = this.#deps;
-    const { adapterId, userId: actor } = job;
-    const chat = store.resolveChat({ adapterId, chatId: job.chatId });
-    const attrs = { ...chat, jobId: job.id };
+    const { adapterId, userId: actor } = origin;
+    const chat = store.resolveChat({ adapterId, chatId: origin.chatId });
+    const attrs = { ...chat, ...extra };
     const adapter = this.#chatAdapter(chat);
     if (
       this.#state !== 'running' ||
@@ -3883,28 +3959,28 @@ export class Gateway {
       this.#removingPlatform(adapterId)
     )
       return 'deferred';
-    const origin = store.getChat(chat);
+    const stored = store.getChat(chat);
     const authorized = () =>
       !this.#removingAgentRoute(chat) &&
       (this.#auth.isAllowlisted(chat) ||
         this.#auth.isOwner({ adapterId, userId: actor }));
-    if (!origin) return { skipped: 'chat-missing' };
+    if (!stored) return { skipped: 'chat-missing' };
     if (this.#removingAgentRoute(chat)) return { skipped: 'agent-removing' };
     if (!authorized()) return { skipped: 'not-allowlisted' };
-    const threadId = job.threadId ?? undefined;
+    const threadId = origin.threadId ?? undefined;
     const parentChatId = platformChatId(chat, threadId);
     const message: InboundMessage = {
       type: 'message',
       chatId: parentChatId,
       ...(threadId !== undefined && { threadId }),
-      chatKind: origin.kind,
+      chatKind: stored.kind,
       userId: actor,
       messageId,
       text,
     };
-    const stored = this.#trace.span('inbound.job', attrs, () =>
+    const recorded = this.#trace.span(span, attrs, () =>
       store.recordInbound(
-        { ...chat, kind: origin.kind, title: origin.title },
+        { ...chat, kind: stored.kind, title: stored.title },
         { adapterId, userId: actor, display: null },
         {
           ...chat,
@@ -3914,11 +3990,11 @@ export class Gateway {
           replyTo: null,
           threadId: threadId ?? null,
           text,
-          raw: { jobId: job.id },
+          raw,
         },
       ),
     );
-    if (!stored) {
+    if (!recorded) {
       this.#recordTrigger({
         ...chat,
         messageId: message.messageId,
@@ -3936,8 +4012,8 @@ export class Gateway {
         chat,
         {
           message,
-          seq: stored.seq,
-          // Only the owner starts jobs in a ticket work chat, so wakes are never scoped.
+          seq: recorded.seq,
+          // Only the owner starts jobs and posts in a ticket work chat, so wakes are never scoped.
           scheduled: {
             authorized,
             memory: false,
@@ -3954,25 +4030,25 @@ export class Gateway {
               messageId: message.messageId,
               at: Date.now(),
               triggered: true,
-              reason: 'job',
+              reason,
               taskId,
             },
-            stored.seq,
+            recorded.seq,
           );
         },
       )
       ?.catch((error: unknown) =>
         this.#deps.log({
           level: 'error',
-          event: 'job.wake_task_failed',
-          jobId: job.id,
+          event: failure,
+          ...extra,
           error: this.#describe(error),
         }),
       );
     // The chat's next wake waits for this task. The entry is dropped before
     // `ended` resolves, so a wake released by it is never held on it again.
     if (wakeTask.id !== undefined) {
-      const key = this.#jobWakeKey(job);
+      const key = this.#jobWakeKey(origin);
       const running: RunningJobWake = {
         ended: Promise.resolve(done).then(() => {
           if (this.#jobWakes.get(key) === running) this.#jobWakes.delete(key);
@@ -3984,8 +4060,8 @@ export class Gateway {
     return 'dispatched';
   }
 
-  /** Job wakes of one adapter, chat and thread run one after another. */
-  #jobWakeKey(job: JobRecord) {
+  /** Wakes of one adapter, chat and thread run one after another. */
+  #jobWakeKey(job: Pick<JobRecord, 'adapterId' | 'chatId' | 'threadId'>) {
     const { adapterId, chatId } = this.#deps.store.resolveChat({
       adapterId: job.adapterId,
       chatId: job.chatId,

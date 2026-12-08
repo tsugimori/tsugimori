@@ -252,15 +252,18 @@ interface TaskDependencies {
   store: Store;
   summarize: BackgroundSummaries['enqueue'];
   taskFinished?(taskId: string): void;
-  /** Ticket context for a turn: the ticket header in work chats, open tickets elsewhere. */
-  ticketContext?(
+  toolDetails: ToolDetails;
+  tools: readonly ToolDefinition[];
+  trace: Tracer;
+  /**
+   * Per-turn context before the triggering message: the ticket header in work
+   * chats, open tickets elsewhere, and the source of cross-chat posts.
+   */
+  turnContext?(
     chat: ChatRef,
     trigger: string,
     sender: string,
   ): readonly ContextBlock[];
-  toolDetails: ToolDetails;
-  tools: readonly ToolDefinition[];
-  trace: Tracer;
   workspace: string;
 }
 
@@ -3967,7 +3970,7 @@ export class Tasks {
           );
         }
         if (!ephemeral && incognitoId === undefined) {
-          // Ticket context precedes the triggering message.
+          // Ticket and post context precedes the triggering message.
           const at = entries.findIndex(
             (entry) => entry.kind === 'new' && entry.seq === input.seq,
           );
@@ -3975,7 +3978,7 @@ export class Tasks {
             at < 0 ? entries.length : at,
             0,
             ...(
-              this.#deps.ticketContext?.(
+              this.#deps.turnContext?.(
                 chat,
                 input.message.messageId,
                 input.message.userId,
