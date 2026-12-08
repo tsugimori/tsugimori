@@ -8,6 +8,7 @@ import type {
   RunnerQueuedReason,
 } from '@tsugimori/core/runner-protocol';
 
+import { coAuthorMissing } from '@tsugimori/core/runner-protocol';
 import { randomUUID } from 'node:crypto';
 import {
   mkdir,
@@ -27,7 +28,6 @@ import type { JobMcpDelivery, JobMcpRecord } from './job-mcp.ts';
 
 import { shellQuote } from './backends.ts';
 import {
-  coAuthorTrailer,
   CommitIdentityError,
   resolveJobIdentity,
   writeJobHooks,
@@ -965,9 +965,28 @@ export class ClaudeJob {
         ...(from && { from }),
       });
       if (!missing.length) return;
+      // Neither the co-author's name nor email: the result is stored on the
+      // gateway, which never keeps the machine's identity.
+      const base = this.meta.dispatch.base;
+      const list = (onBase: boolean) =>
+        missing
+          .filter((commit) => commit.onBase === onBase)
+          .map((commit) => `- ${commit.sha} ${commit.subject}`);
+      const branchOnly = list(false);
+      const onBase = list(true);
       const text = [
-        `${missing.length === 1 ? 'This commit lacks' : 'These commits lack'} the trailer "${coAuthorTrailer(coAuthor)}"${result.pushed ? `, though ${missing.length === 1 ? 'it was' : 'they were'} pushed` : ''}:`,
-        ...missing.map((commit) => `- ${commit.sha} ${commit.subject}`),
+        ...(branchOnly.length
+          ? [
+              `${coAuthorMissing.branch}: rewrite them with git rebase --exec 'git commit --amend --no-edit' origin/${base} and push the job branch again.`,
+              ...branchOnly,
+            ]
+          : []),
+        ...(onBase.length
+          ? [
+              `${coAuthorMissing.base} ${base}: rewriting them would need a force push of ${base}.`,
+              ...onBase,
+            ]
+          : []),
       ].join('\n');
       delivery.error = [delivery.error, text].filter(Boolean).join('\n\n');
     } catch (checkError) {

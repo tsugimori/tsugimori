@@ -299,6 +299,20 @@ async function refExists(ctx: GitContext, cwd: string, ref: string) {
   return result.code === 0 ? result.stdout.trim() : undefined;
 }
 
+/**
+ * Where a job's own commits start: `from` (the base the lead reported) when
+ * that commit exists, else `origin/<base>`.
+ */
+async function rangeStart(
+  ctx: GitContext,
+  tree: string,
+  base: string,
+  from: string | undefined,
+) {
+  const reported = from ? await refExists(ctx, tree, from) : undefined;
+  return reported ?? `refs/remotes/origin/${base}`;
+}
+
 export function salvageRef(jobId: string) {
   return `refs/tsugimori/salvage/${jobId}`;
 }
@@ -376,9 +390,7 @@ export async function collectResult(
   ctx: GitContext,
   { base, from, tree }: { base: string; from?: string; tree: string },
 ): Promise<Pick<RunnerJobResultMessage, 'commits' | 'diffstat' | 'headSha'>> {
-  const start =
-    (from && (await refExists(ctx, tree, from))) ??
-    `refs/remotes/origin/${base}`;
+  const start = await rangeStart(ctx, tree, base, from);
   const range = `${start}..HEAD`;
   const head = (await git(ctx, tree, ['rev-parse', 'HEAD'])).stdout.trim();
   const log = await git(ctx, tree, [
@@ -421,7 +433,9 @@ export async function collectResult(
 
 /**
  * The commits from `from` (else `origin/<base>`) to `head` whose
- * `Co-authored-by` trailers do not name `email` (compared without case).
+ * `Co-authored-by` trailers do not name `email` (compared without case), and
+ * whether each is already on `origin/<base>`, where rewriting it would need
+ * a force push.
  */
 export async function commitsWithoutCoAuthor(
   ctx: GitContext,
@@ -433,9 +447,7 @@ export async function commitsWithoutCoAuthor(
     tree,
   }: { base: string; email: string; from?: string; head: string; tree: string },
 ) {
-  const start =
-    (from && (await refExists(ctx, tree, from))) ??
-    `refs/remotes/origin/${base}`;
+  const start = await rangeStart(ctx, tree, base, from);
   const log = await git(ctx, tree, [
     'log',
     '--format=%H%x09%(trailers:key=Co-authored-by,valueonly,separator=%x20)%x09%s',
@@ -445,15 +457,24 @@ export async function commitsWithoutCoAuthor(
     '--',
   ]);
   const wanted = `<${email.trim().toLowerCase()}>`;
-  return log.stdout
+  const missing = log.stdout
     .split('\n')
     .filter(Boolean)
     .map((line) => {
       const [sha = '', trailers = '', ...subject] = line.split('\t');
       return { sha, trailers, subject: subject.join('\t') };
     })
-    .filter((commit) => !commit.trailers.toLowerCase().includes(wanted))
-    .map(({ sha, subject }) => ({ sha, subject }));
+    .filter((commit) => !commit.trailers.toLowerCase().includes(wanted));
+  return Promise.all(
+    missing.map(async ({ sha, subject }) => {
+      const onBase = await run(
+        'git',
+        ['merge-base', '--is-ancestor', sha, `refs/remotes/origin/${base}`],
+        { cwd: tree, env: ctx.env(null) },
+      );
+      return { sha, subject, onBase: onBase.code === 0 };
+    }),
+  );
 }
 
 /**

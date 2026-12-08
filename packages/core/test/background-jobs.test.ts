@@ -1089,6 +1089,21 @@ test('/runner lists runners and shows one with its SSH key to the owner only', a
   });
   assert.equal(f.platform.sent.length, before + 1);
   assert.equal(plain(), 'Only the owner can view runners.');
+  // Nor can they see or change a runner's git identity.
+  for (const text of [
+    '/runner git box',
+    '/runner git box Example Bot <bot@example.com>',
+  ]) {
+    await f.ask(`member-git-${text.length}`, text, {
+      ...group,
+      userId: 'member',
+    });
+    assert.equal(plain(), 'Only the owner can view runners.');
+  }
+  assert.deepEqual(
+    (f.store.getRunner('box')?.capabilities as { git?: unknown }).git,
+    { email: 'bot@example.com', name: 'Bot' },
+  );
 });
 
 test('/runner list shows each runner’s version and a missing Claude login', async (t) => {

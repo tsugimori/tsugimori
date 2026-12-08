@@ -166,7 +166,10 @@ not a registered project uses the default. Query jobs commit nothing they delive
 
 The runner adds the trailer itself, so neither the lead nor the requirement has to mention it. How the hooks work, and
 how commits that went around them are caught, is described in [Jobs](../packages/runner/README.md#commit-identity). A
-push whose commits lack the trailer is refused, and the job result names those commits in the delivery error.
+push whose commits lack the trailer is refused, and the job result names those commits in the delivery error, without
+naming the co-author. The gateway agent has the lead rewrite commits that are only on the job branch (`job.start`
+`continue`) without asking the owner, and reports commits already on the base branch to the owner instead of
+rewriting them, since that would need a force push of the base branch.
 
 When the runner's machine has no global git identity, a project that names `host`, `framework+host` or
 `host+framework` fails at the start, and the error names the missing setting and the `git config --global` command

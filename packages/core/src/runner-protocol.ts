@@ -184,6 +184,16 @@ export interface GitIdentity {
   name: string;
 }
 
+/**
+ * Headings in a job result's delivery error for the job's commits without
+ * the `Co-authored-by` trailer, by where they are; the gateway tells the two
+ * apart by them. Neither names the co-author.
+ */
+export const coAuthorMissing = {
+  base: 'Commits without the Co-authored-by trailer, already on the base branch',
+  branch: 'Commits without the Co-authored-by trailer, only on the job branch',
+} as const;
+
 /** `Name <email>`, as git writes an identity. */
 export function formatGitIdentity({ email, name }: GitIdentity) {
   return `${name} <${email}>`;

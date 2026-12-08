@@ -96,10 +96,6 @@ export function resolveJobIdentity({
   };
 }
 
-export function coAuthorTrailer(identity: GitIdentity) {
-  return `Co-authored-by: ${identity.name} <${identity.email}>`;
-}
-
 /**
  * Hook names git runs from `core.hooksPath`. The job's hooks directory
  * replaces the repository's, so each one runs the repository's own hook.
@@ -187,7 +183,7 @@ $input
 EOF
     if [ -n "$missing" ]; then
       printf '%s\n' \
-        "Push stopped: these commits lack the trailer \"Co-authored-by: $co_author\":" \
+        "Push stopped: these commits lack the Co-authored-by trailer the runner adds:" \
         "$missing" \
         "Rewrite them to add it, for example: git rebase --exec 'git commit --amend --no-edit' $TSUGIMORI_BASE_REF" >&2
       exit 1

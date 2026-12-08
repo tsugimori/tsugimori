@@ -11,6 +11,7 @@ import {
   newJobRecord,
   runnerJobProvider,
 } from '../src/jobs.ts';
+import { coAuthorMissing } from '../src/runner-protocol.ts';
 
 const chat = { adapterId: 'fake-main', chatId: 'room' };
 
@@ -184,9 +185,59 @@ test('a refused push wakes the agent with the full error for the owner', async (
   assert.match(text, /\nDelivery direct: nothing pushed\n/u);
   assert.match(
     text,
-    /Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode \(job\.start continue with delivery\), or, for commits the runner names as lacking a Co-authored-by trailer, whether the lead should rewrite them \(job\.start continue\)\. Leave out file-by-file detail/u,
+    /Delivery failed or is incomplete: keep the report short and lead with that, tell the owner the full delivery error below and say what the owner has to decide: whether to add the missing permission or to deliver in another mode \(job\.start continue with delivery\)\. Leave out file-by-file detail/u,
   );
   assert.ok(text.includes(`Delivery error:\n${error}\nJOB_OUTPUT_`));
+});
+
+test('commits without the trailer are rewritten on the job branch and only reported on the base', async (t) => {
+  const f = setup(t);
+  const finish = async (error: string) => {
+    const job = f.create();
+    await f.jobs.transition(job.id, 'running');
+    await f.jobs.transition(job.id, 'done', {
+      patch: {
+        branch: 'tsugimori/7-abc',
+        headSha: '1a2b3c4bbbb',
+        result: {
+          summary: 'Done.',
+          commits: [{ sha: '1a2b3c4bbbb', subject: 'fix: x' }],
+          diffstat: { files: 1, insertions: 3, deletions: 1, perFile: [] },
+          testTail: '',
+          pushed: true,
+          delivery: {
+            mode: 'branch',
+            ref: 'tsugimori/7-abc',
+            sha: '1a2b3c4bbbb',
+            error,
+          },
+        },
+      },
+    });
+    return f.woken.at(-1)!.text;
+  };
+  const branch = await finish(
+    `${coAuthorMissing.branch}: rewrite them with git rebase --exec 'git commit --amend --no-edit' origin/main and push the job branch again.\n- 1a2b3c4bbbb fix: x`,
+  );
+  assert.match(
+    branch,
+    /have the lead rewrite and push them now with job\.start continue, without asking the owner/u,
+  );
+  assert.doesNotMatch(branch, /Delivery failed or is incomplete/u);
+  assert.doesNotMatch(branch, /already on the base branch: do not/u);
+  const base = await finish(
+    `${coAuthorMissing.base} main: rewriting them would need a force push of main.\n- 1a2b3c4bbbb fix: x`,
+  );
+  assert.match(
+    base,
+    /already on the base branch: do not have them rewritten, because that needs a force push of the base branch; tell the owner which commits they are/u,
+  );
+  assert.doesNotMatch(base, /without asking the owner/u);
+  // Another failure next to them is still reported to the owner.
+  const both = await finish(
+    `remote: Permission denied\n\n${coAuthorMissing.branch}: rewrite them.\n- 1a2b3c4bbbb fix: x`,
+  );
+  assert.match(both, /Anything else the delivery error names/u);
 });
 
 test('the runner’s notes reach the wake text', async (t) => {

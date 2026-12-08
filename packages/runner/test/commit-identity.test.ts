@@ -3,6 +3,7 @@ import type {
   RunnerDispatch,
 } from '@tsugimori/core/runner-protocol';
 
+import { coAuthorMissing } from '@tsugimori/core/runner-protocol';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
@@ -27,9 +28,15 @@ import {
 } from '../src/commit-identity.ts';
 import { ClaudeJob } from '../src/driver-claude.ts';
 import {
+  addWorktree,
+  commitsWithoutCoAuthor,
+  fetchMirror,
+} from '../src/git.ts';
+import {
   driverDeps,
   frameworkIdentity as framework,
   hostIdentity as host,
+  identity,
   runnerFixture,
   until,
 } from './helpers.ts';
@@ -365,8 +372,12 @@ test('pre-push refuses commits without the trailer and names them', async () => 
   const good = await repo.commit('feat: with trailer');
   const pushed = repo.run(['push', 'origin', 'feature']);
   assert.notEqual(pushed.status, 0);
-  assert.match(pushed.stderr, /Push stopped: these commits lack the trailer/);
-  assert.ok(pushed.stderr.includes(hostTrailer), pushed.stderr);
+  assert.match(
+    pushed.stderr,
+    /Push stopped: these commits lack the Co-authored-by trailer the runner adds/,
+  );
+  // The co-author's name and email stay out of the message.
+  assert.doesNotMatch(pushed.stderr, /Host Person|host@example\.com/);
   assert.ok(
     pushed.stderr.includes(`${lacking.slice(0, 12)} feat: no trailer`),
     pushed.stderr,
@@ -430,6 +441,7 @@ function dispatch(
   jobId: string,
   prompt: string,
   commitIdentity: CommitIdentity | null,
+  delivery: RunnerDispatch['delivery'] = 'branch',
 ): RunnerDispatch {
   return {
     type: 'job.dispatch',
@@ -445,7 +457,7 @@ function dispatch(
     activeMs: 0,
     isolated: false,
     query: false,
-    delivery: 'branch',
+    delivery,
     commitIdentity,
   };
 }
@@ -455,13 +467,18 @@ async function runJob(
   prompt: string,
   commitIdentity: CommitIdentity | null,
   {
+    delivery = 'branch',
     deps = {},
     query = false,
-  }: { deps?: Partial<DriverDeps>; query?: boolean } = {},
+  }: {
+    delivery?: RunnerDispatch['delivery'];
+    deps?: Partial<DriverDeps>;
+    query?: boolean;
+  } = {},
 ) {
   const fixture = await runnerFixture();
   const events: Event[] = [];
-  const base = dispatch(fixture.repo, jobId, prompt, commitIdentity);
+  const base = dispatch(fixture.repo, jobId, prompt, commitIdentity, delivery);
   const job = new ClaudeJob(
     driverDeps(fixture, events, deps),
     ClaudeJob.newMeta(
@@ -578,15 +595,16 @@ test('a push the pre-push hook refuses is reported with the commit lacking the t
   const head = job.result.headSha!;
   const error = job.result.delivery?.error ?? '';
   // The lead's report carries git's error, the runner adds its own check.
-  assert.match(error, /Push stopped: these commits lack the trailer/);
+  assert.match(error, /Push stopped: these commits lack the Co-authored-by/);
   assert.ok(error.includes(`${head.slice(0, 12)} feat: add the feature`));
   assert.ok(
     error.includes(
-      `This commit lacks the trailer "${hostTrailer}":\n- ${head} feat: add the feature`,
+      `${coAuthorMissing.branch}: rewrite them with git rebase --exec 'git commit --amend --no-edit' origin/main and push the job branch again.\n- ${head} feat: add the feature`,
     ),
     error,
   );
-  assert.doesNotMatch(error, /though/);
+  assert.ok(!error.includes(coAuthorMissing.base), error);
+  assert.doesNotMatch(error, /Host Person|host@example\.com/);
   assert.equal(
     execFileSync(
       'git',
@@ -610,9 +628,25 @@ test('a push with --no-verify is noted as lacking the trailer though pushed', as
   assert.equal(job.result.pushed, true);
   assert.deepEqual(job.pushed().trailers, []);
   const head = job.result.headSha!;
+  // Pushed to the job branch only: the lead can still rewrite it.
   assert.equal(
     job.result.delivery?.error,
-    `This commit lacks the trailer "${hostTrailer}", though it was pushed:\n- ${head} feat: add the feature`,
+    `${coAuthorMissing.branch}: rewrite them with git rebase --exec 'git commit --amend --no-edit' origin/main and push the job branch again.\n- ${head} feat: add the feature`,
+  );
+});
+
+test('a commit without the trailer pushed to the base is reported as on the base', async () => {
+  const job = await runJob(
+    'job-identity-noverify-direct',
+    'Add the feature NOVERIFY',
+    'framework+host',
+    { delivery: 'direct' },
+  );
+  assert.equal(job.result.pushed, true);
+  const head = job.result.headSha!;
+  assert.equal(
+    job.result.delivery?.error,
+    `${coAuthorMissing.base} main: rewriting them would need a force push of main.\n- ${head} feat: add the feature`,
   );
 });
 
@@ -662,4 +696,46 @@ test('a query job ignores the commit identity', async () => {
   assert.equal(job.result.notes, undefined);
   assert.equal(job.hooks, false);
   assert.equal(asked, 0);
+});
+
+test('the trailer check starts at the reported base when it exists, else at origin/<base>', async () => {
+  const fixture = await runnerFixture();
+  const { mirror } = await fetchMirror(fixture.git, fixture.repo);
+  const { tree } = await addWorktree(fixture.git, {
+    base: 'main',
+    branch: 'tsugimori/range',
+    jobId: 'job-range',
+    mirror,
+  });
+  const commit = (subject: string) => {
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', subject], {
+      cwd: tree,
+      env: { ...process.env, ...identity },
+    });
+    return execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: tree,
+      encoding: 'utf8',
+    }).trim();
+  };
+  const first = commit('feat: first');
+  const second = commit('feat: second');
+  const check = (from?: string) =>
+    commitsWithoutCoAuthor(fixture.git, {
+      base: 'main',
+      email: 'host@example.com',
+      head: 'HEAD',
+      tree,
+      ...(from !== undefined && { from }),
+    });
+  // A reported base that exists: only the commits after it.
+  assert.deepEqual(await check(first), [
+    { sha: second, subject: 'feat: second', onBase: false },
+  ]);
+  // One that does not exist (or none): everything not on origin/main.
+  const all = [
+    { sha: second, subject: 'feat: second', onBase: false },
+    { sha: first, subject: 'feat: first', onBase: false },
+  ];
+  assert.deepEqual(await check('f'.repeat(40)), all);
+  assert.deepEqual(await check(), all);
 });
