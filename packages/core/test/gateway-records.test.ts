@@ -997,6 +997,66 @@ test(
 );
 
 test(
+  'schedule.create asks approval for an agent task with mentions in its fields or instructions only',
+  { timeout: 5_000 },
+  async (t) => {
+    type Input = { mentions?: string[]; prompt: string };
+    const inputs = new Map<string, Input>();
+    const results = new Map<string, { status: string }>();
+    const f = await fixture(
+      t,
+      async function* (request) {
+        const command = request.context
+          .filter(({ source }) => source === 'message')
+          .at(-1)?.content;
+        const input = command && inputs.get(command);
+        if (!input) return;
+        const result = (await request.tools
+          .find(({ name }) => name === 'schedule.create')!
+          .run({
+            action: { kind: 'agent', prompt: input.prompt },
+            ...(input.mentions && { mentions: input.mentions }),
+            trigger: { kind: 'once', at: Date.now() + 60_000 },
+          })) as { status: string };
+        results.set(command, result);
+        yield { type: 'text.final', text: result.status };
+      },
+      true,
+      { platformDeclarations: { mentionSyntax: telegramMentionSyntax } },
+    );
+    const group = {
+      chatKind: 'group' as const,
+      chatTitle: 'Development',
+      mentionsBot: true,
+    };
+    await f.platform.emit(inbound('allow', '/allowlist add', group));
+    const cards = () =>
+      f.platform.sent.filter(({ buttons }) => buttons?.length).length;
+    const cases: [string, Input, boolean][] = [
+      ['plain', { prompt: 'Summarize the open tickets' }, false],
+      ['at name', { prompt: 'Summarize and ping @someone' }, true],
+      ['mentions field', { prompt: 'Summarize', mentions: ['79'] }, true],
+    ];
+    for (const [name, input, approval] of cases) {
+      const command = `Agent task ${name}`;
+      inputs.set(command, input);
+      const before = cards();
+      await f.platform.emit(
+        inbound(command, command, { ...group, userId: 'member' }),
+      );
+      if (approval) await until(t, () => cards() > before);
+      else await until(t, () => results.has(command));
+      assert.equal(cards() > before, approval, name);
+      assert.equal(
+        results.get(command)?.status,
+        approval ? undefined : 'scheduled',
+        name,
+      );
+    }
+  },
+);
+
+test(
   'a delayed legacy fixed reminder converts its link and keeps all other text',
   { timeout: 4_000 },
   async (t) => {
