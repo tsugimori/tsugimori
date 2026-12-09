@@ -147,7 +147,25 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const f = await fixture(t);
-    await f.switching(Date.now() + 400);
+    // The old launcher starts the switch right before it exits, as the real
+    // one does, so the deadline window covers only the new launcher's startup
+    // and not the bootloader's. A SIGTERM that lands before the new launcher
+    // installs its handler kills it without printing anything.
+    await f.write(
+      'a',
+      `
+    const fs = require('node:fs');
+    if (!fs.existsSync(${JSON.stringify(f.switchFile)})) {
+      fs.writeFileSync(
+        ${JSON.stringify(f.switchFile)},
+        JSON.stringify({ from: 'a', to: 'b', phase: 'switching', deadline: Date.now() + 1_000 }),
+      );
+      fs.symlinkSync('slots/b', ${JSON.stringify(f.current + '.new')});
+      fs.renameSync(${JSON.stringify(f.current + '.new')}, ${JSON.stringify(f.current)});
+      process.exitCode = 75;
+    }
+  `,
+    );
     await f.write(
       'b',
       `
