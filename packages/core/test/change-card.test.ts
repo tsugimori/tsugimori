@@ -1,12 +1,24 @@
 import type { ApprovalText } from '@tsugimori/plugin-sdk';
 
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import type { ChangeNoun, FileChange } from '../src/change-card.ts';
 
 import { approvalContentLimit } from '../src/approval-messages.ts';
-import { changeCard, changeHunks, changeUnits } from '../src/change-card.ts';
+import {
+  changeCard,
+  changeHunks,
+  changeUnits,
+  sentenceEdit,
+} from '../src/change-card.ts';
+import {
+  prepareWorkspaceEdit,
+  workspaceEditCard,
+} from '../src/workspace-edit.ts';
 
 const locales = ['en', 'zh-TW'] as const;
 type Locale = (typeof locales)[number];
@@ -292,19 +304,36 @@ function assertComplete(files: FileChange[], limit = false) {
         continue;
       }
       const prose = !path.endsWith('.ts');
-      places += changeHunks(before, after, prose).length;
-      const beforeUnits = changeUnits(before, prose);
-      const afterUnits = changeUnits(after, prose);
-      for (const [units, other] of [
-        [beforeUnits, afterUnits],
-        [afterUnits, beforeUnits],
-      ] as const)
-        for (const unit of units)
-          if (!other.includes(unit) && unit.trim())
-            assert.ok(
-              description.text.includes(unit.trim().replace(/^[-*] /, '')),
-              `missing ${JSON.stringify(unit)}`,
-            );
+      const hunks = changeHunks(before, after, prose);
+      places += hunks.length;
+      for (const hunk of hunks) {
+        const sentences = (text: string) =>
+          changeUnits(text, true).filter((unit) => unit.trim());
+        const removed = sentences(hunk.removed);
+        const added = sentences(hunk.added);
+        // A run inserted into or removed from one sentence shows that run.
+        const edit =
+          prose && removed.length === 1 && added.length === 1
+            ? sentenceEdit(
+                removed[0]!.replace(/^[-*] /, ''),
+                added[0]!.replace(/^[-*] /, ''),
+              )
+            : undefined;
+        if (edit) {
+          assert.ok(description.text.includes(edit.run), edit.run);
+          continue;
+        }
+        for (const [units, other] of [
+          [changeUnits(hunk.removed, prose), changeUnits(hunk.added, prose)],
+          [changeUnits(hunk.added, prose), changeUnits(hunk.removed, prose)],
+        ] as const)
+          for (const unit of units)
+            if (!other.includes(unit) && unit.trim())
+              assert.ok(
+                description.text.includes(unit.trim().replace(/^[-*] /, '')),
+                `missing ${JSON.stringify(unit)}`,
+              );
+      }
     }
     if (!preview) continue;
     const shown = preview.text
@@ -328,6 +357,9 @@ test('every changed place appears on the card or is counted and listed in the fu
     { path: 'a.md', before: prose, after: prose.replace(from, to) },
   ];
   assertComplete(change('Second one.', 'Middle.'));
+  assertComplete(change('Second one.', 'Second one, inserted.'));
+  assertComplete(change('Second one.', 'Second.'));
+  assertComplete(change('First one.', 'Now first one.'));
   assertComplete(change('Third one.', 'Third one. Fourth.'));
   assertComplete(change('Second one. ', ''));
   assertComplete(change('First one.', 'Opening. Then more.'));
@@ -374,4 +406,344 @@ test('a marker-only or whitespace-only change still shows as a place', () => {
     ]).description.text,
     '修改技能檔\na.md\n\n（只改空白或換行）',
   );
+});
+
+const note = {
+  en: '(full content in the .txt above)',
+  'zh-TW': '（完整內容見 .txt）',
+};
+// Room for the places on a shortened card, before the count line.
+const room = approvalContentLimit - 32;
+const sentences = (word: string, count: number) =>
+  Array.from(
+    { length: count },
+    (_, index) => `${word} ${index} ${'z'.repeat(90)}.`,
+  );
+// The most whole sentences, joined by spaces, that fit in `length`.
+const fitting = (units: string[], length: number) => {
+  let text = '';
+  for (const unit of units) {
+    const next = text ? text + ' ' + unit : unit;
+    if (next.length > length) break;
+    text = next;
+  }
+  return text;
+};
+
+test('a single new file longer than a card shows its start and points to the full content', () => {
+  const after = sentences('Step', 60).join(' ') + '\n';
+  for (const [locale, head] of [
+    ['en', 'Add file\nnotes.md (new file)\n\n'],
+    ['zh-TW', '新增檔案\nnotes.md（新檔案）\n\n'],
+  ] as const) {
+    const { description, preview } = card(
+      locale,
+      [{ path: 'notes.md', before: undefined, after }],
+      undefined,
+      'file',
+    );
+    assert.equal(description.text, head + after.trimEnd());
+    const start = fitting(
+      sentences('Step', 60),
+      room - head.length - note[locale].length - 1,
+    );
+    assert.deepEqual(preview, {
+      text: head + start + '\n' + note[locale],
+      code: [],
+    });
+    assert.doesNotMatch(preview.text, /more change|還有/);
+  }
+});
+
+test('a single long replacement shows the start of both sides and points to the full content', () => {
+  const before = sentences('Old', 30).join(' ') + '\n';
+  const after = sentences('New', 30).join(' ') + '\n';
+  for (const [locale, head, was, now] of [
+    ['en', 'Edit skill file: Rewrite\nSKILL.md\n\n', 'Before: ', 'After: '],
+    ['zh-TW', '修改技能檔：Rewrite\nSKILL.md\n\n', '原本：', '改成：'],
+  ] as const) {
+    const { description, preview } = card(
+      locale,
+      [{ path: 'SKILL.md', before, after }],
+      'Rewrite',
+    );
+    assert.equal(
+      description.text,
+      head + was + before.trimEnd() + '\n' + now + after.trimEnd(),
+    );
+    const each = Math.floor(
+      (room -
+        head.length -
+        note[locale].length -
+        1 -
+        was.length -
+        now.length -
+        1) /
+        2,
+    );
+    assert.deepEqual(preview, {
+      text:
+        head +
+        was +
+        fitting(sentences('Old', 30), each) +
+        '\n' +
+        now +
+        fitting(sentences('New', 30), each) +
+        '\n' +
+        note[locale],
+      code: [],
+    });
+    assert.doesNotMatch(preview.text, /more change|還有/);
+  }
+});
+
+test('a long place after the first is counted, not cut', () => {
+  const long = sentences('Long', 60).join(' ') + '\n';
+  for (const [locale, text] of [
+    ['en', 'Add file\na.md (new file)\n\nShort.\n\n1 more change'],
+    ['zh-TW', '新增檔案\na.md（新檔案）\n\nShort.\n\n還有 1 處'],
+  ] as const) {
+    const { preview } = card(
+      locale,
+      [
+        { path: 'a.md', before: undefined, after: 'Short.\n' },
+        { path: 'b.md', before: undefined, after: long },
+      ],
+      undefined,
+      'file',
+    );
+    assert.deepEqual(preview, { text, code: [] });
+  }
+});
+
+test('a long summary and path are shortened so the start of the first place still fits', () => {
+  const summary = 'Summary sentence. '.repeat(300).trim();
+  const path = 'references/' + 'deep/'.repeat(400) + 'guide.md';
+  for (const locale of locales) {
+    const { description, preview } = card(
+      locale,
+      [{ path, before: undefined, after: sentences('Step', 60).join(' ') }],
+      summary,
+      'reference',
+    );
+    // The full content keeps the whole summary and path.
+    assert.ok(description.text.includes(summary));
+    assert.ok(description.text.includes(path));
+    assert.ok(preview);
+    assert.ok(preview.text.length <= approvalContentLimit);
+    const [heading, label] = preview.text.split('\n');
+    assert.ok(heading!.endsWith('Summary sentence.…'), heading);
+    assert.ok(heading!.length <= 1600 + 32);
+    // A path has no spaces, so it is cut at the last character that fits.
+    assert.ok(label!.startsWith(path.slice(0, 1023) + '…'), label);
+    assert.ok(label!.length <= 1024 + 16);
+    assert.match(preview.text, /\n\nStep 0 z+\./);
+    assert.ok(preview.text.endsWith('\n' + note[locale]));
+  }
+});
+
+test('a first sentence longer than a card is cut at the last space that fits', () => {
+  const words = Array.from({ length: 800 }, (_, index) => `word${index}`);
+  const spaced = words.join(' ');
+  const solid = 'x'.repeat(5000);
+  for (const locale of locales) {
+    const head =
+      locale === 'en'
+        ? 'Add file\nlong.md (new file)\n\n'
+        : '新增檔案\nlong.md（新檔案）\n\n';
+    const budget = room - head.length - note[locale].length - 1;
+    const cut = card(
+      locale,
+      [{ path: 'long.md', before: undefined, after: spaced }],
+      undefined,
+      'file',
+    ).preview!;
+    const shown = spaced.slice(0, spaced.lastIndexOf(' ', budget));
+    assert.equal(cut.text, head + shown + '\n' + note[locale]);
+    // Without a space, the cut falls on the last character that fits.
+    const solidCut = card(
+      locale,
+      [{ path: 'long.md', before: undefined, after: solid }],
+      undefined,
+      'file',
+    ).preview!;
+    assert.equal(
+      solidCut.text,
+      head + solid.slice(0, budget) + '\n' + note[locale],
+    );
+  }
+});
+
+// The workspace.edit request of approval 42145bd4 (messages seq 8188).
+const approval42145bd4 = {
+  summary:
+    '開發技能：job.start 時自動附上本技能；派工寫明 commit 要帶 Ticket，以及等全套檢查的寫法',
+  changes: [
+    {
+      path: 'skills/developing-tsugimori/SKILL.md',
+      edits: [
+        {
+          old: 'description: 改 tsugimori 本身（程式、部署、實測、看板）前讀，要和 writing-code 一起讀：本部署的提交、/update、實測、看板與回報做法。\n---',
+          new: 'description: 改 tsugimori 本身（程式、部署、實測、看板）前讀，要和 writing-code 一起讀：本部署的提交、/update、實測、看板與回報做法。\ntools: job.start\n---',
+        },
+        {
+          old: '派工的需求裡不寫署名，也不叫 lead 手動加。',
+          new: '派工的需求裡不寫署名，也不叫 lead 手動加；但要寫明每個 commit 都帶 `Ticket: #N`。',
+        },
+        {
+          old: '建置或 coding agent 放背景跑，並確認 log 有在增加。',
+          new: '建置或 coding agent 放背景跑，並確認 log 有在增加。派工要等別的全套檢查跑完再跑時，寫明只算實際的 `node --test` 行程（`pgrep -f "pnpm check"` 會比對到 lead 自己的命令列，永遠等不完），最多等 10 分鐘，時間到就直接跑。',
+        },
+      ],
+    },
+  ],
+};
+
+test('approval 42145bd4 shows an insertion at the end of a sentence without repeating the sentence', (t) => {
+  const { path, edits } = approval42145bd4.changes[0]!;
+  const workspace = mkdtempSync(join(tmpdir(), 'change-card-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  mkdirSync(join(workspace, dirname(path)), { recursive: true });
+  writeFileSync(
+    join(workspace, path),
+    '---\nname: developing-tsugimori\n' +
+      edits[0]!.old +
+      '\n\n# 開發 tsugimori\n\n' +
+      '- 提交：runner 工作的 commit 作者、committer 和 `Co-authored-by` 由 runner 照專案的「提交身分」選項自動處理，' +
+      edits[1]!.old +
+      '審查時核對結果。\n' +
+      '- 長時間工作：互不相依的工作各開 worktree 同時進行；' +
+      edits[2]!.old +
+      '\n',
+  );
+  const { files } = prepareWorkspaceEdit(workspace, approval42145bd4);
+  const added =
+    '派工要等別的全套檢查跑完再跑時，寫明只算實際的 `node --test` 行程（`pgrep -f "pnpm check"` 會比對到 lead 自己的命令列，永遠等不完），最多等 10 分鐘，時間到就直接跑。';
+  assert.deepEqual(workspaceEditCard(approval42145bd4, files, 'zh-TW'), {
+    description: {
+      text:
+        '修改技能檔：' +
+        approval42145bd4.summary +
+        '\nskills/developing-tsugimori/SKILL.md\n\n' +
+        '在「…看板與回報做法。」後面加上：\ntools: job.start\n\n' +
+        '在「…需求裡不寫署名，也不叫 lead 手動加」後面加上：；但要寫明每個 commit 都帶 `Ticket: #N`\n\n' +
+        '在「…並確認 log 有在增加。」後面加上：\n' +
+        added,
+      code: [],
+    },
+  });
+  assert.deepEqual(workspaceEditCard(approval42145bd4, files, 'en'), {
+    description: {
+      text:
+        'Edit skill file: ' +
+        approval42145bd4.summary +
+        '\nskills/developing-tsugimori/SKILL.md\n\n' +
+        'After “…看板與回報做法。”, add:\ntools: job.start\n\n' +
+        'After “…需求裡不寫署名，也不叫 lead 手動加”, add: ；但要寫明每個 commit 都帶 `Ticket: #N`\n\n' +
+        'After “…並確認 log 有在增加。”, add:\n' +
+        added,
+      code: [],
+    },
+  });
+});
+
+const edited = (before: string, after: string, locale: Locale) =>
+  card(locale, [{ path: 'a.md', before, after }]).description.text.replace(
+    locale === 'en' ? 'Edit skill file\na.md\n\n' : '修改技能檔\na.md\n\n',
+    '',
+  );
+
+test('a run removed inside a sentence shows the run and the text before it', () => {
+  const before = '回報先講結果，再補需要對方做的事，細節等對方問再補。\n';
+  const after = '回報先講結果，細節等對方問再補。\n';
+  assert.equal(
+    edited(before, after, 'zh-TW'),
+    '刪掉：再補需要對方做的事，（在「回報先講結果，」後面）',
+  );
+  assert.equal(
+    edited(before, after, 'en'),
+    'Remove: 再補需要對方做的事， (after “回報先講結果，”)',
+  );
+});
+
+test('a run inserted at the start of a sentence shows the text after it', () => {
+  const sentence = '結果先講，細節等對方問再補，不要一次貼整份文件。';
+  assert.equal(
+    edited(sentence + '\n', '回報時' + sentence + '\n', 'zh-TW'),
+    '在「結果先講，細節等對方問再補，不要一次貼整…」前面加上：回報時',
+  );
+  assert.equal(
+    edited(sentence + '\n', '回報時' + sentence + '\n', 'en'),
+    'Before “結果先講，細節等對方問再補，不要一次貼整…”, add: 回報時',
+  );
+});
+
+test('a run removed at the start of a sentence shows the text that remains after it', () => {
+  const before = '如果可以，回報先講結果，細節等對方問再補。\n';
+  const after = '回報先講結果，細節等對方問再補。\n';
+  assert.equal(
+    edited(before, after, 'zh-TW'),
+    '刪掉：如果可以，（在「回報先講結果，細節等對方問再補。」前面）',
+  );
+  assert.equal(
+    edited(before, after, 'en'),
+    'Remove: 如果可以， (before “回報先講結果，細節等對方問再補。”)',
+  );
+});
+
+test('an anchor that occurs twice in the sentence grows away from the change until it is unique', () => {
+  // In the middle, the anchor grows backward.
+  const repeated =
+    'x'.repeat(5) + 'abcdefghijklmnopqrst' + 'Q' + 'abcdefghijklmnopqrst';
+  assert.equal(
+    edited(repeated + '。\n', repeated + '加上。\n', 'zh-TW'),
+    '在「…Qabcdefghijklmnopqrst」後面加上：加上',
+  );
+  // At the start, the anchor grows forward.
+  const start =
+    'abcdefghijklmnopqrst' + 'Q' + 'abcdefghijklmnopqrst' + 'y'.repeat(5);
+  assert.equal(
+    edited(start + '。\n', '加上' + start + '。\n', 'zh-TW'),
+    '在「abcdefghijklmnopqrstQ…」前面加上：加上',
+  );
+});
+
+test('two runs changed in one sentence keep the original and new text', () => {
+  assert.equal(
+    edited(
+      'Reply with the result first and keep it short.\n',
+      'Reply with the answer first and keep it brief.\n',
+      'en',
+    ),
+    'Before: Reply with the result first and keep it short.\n' +
+      'After: Reply with the answer first and keep it brief.',
+  );
+});
+
+test('a summary over 1,600 characters and an oversized first place still fit on the card', () => {
+  const summary = '這是摘要的一句話。'.repeat(250);
+  const after = sentences('Step', 60).join(' ') + '\n';
+  for (const [locale, title, label] of [
+    ['en', 'Add file: ', 'notes.md (new file)'],
+    ['zh-TW', '新增檔案：', 'notes.md（新檔案）'],
+  ] as const) {
+    const { description, preview } = card(
+      locale,
+      [{ path: 'notes.md', before: undefined, after }],
+      summary,
+      'file',
+    );
+    assert.ok(description.text.includes(summary));
+    const shownSummary = '這是摘要的一句話。'.repeat(177) + '…';
+    const head = title + shownSummary + '\n' + label + '\n\n';
+    const start = fitting(
+      sentences('Step', 60),
+      room - head.length - note[locale].length - 1,
+    );
+    assert.deepEqual(preview, {
+      text: head + start + '\n' + note[locale],
+      code: [],
+    });
+    assert.ok(preview.text.length <= approvalContentLimit);
+  }
 });

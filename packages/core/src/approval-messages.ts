@@ -180,6 +180,9 @@ const catalogs = {
       after: 'After',
       removed: 'Remove',
       addAfter: (anchor: string) => `After “${anchor}”, add:`,
+      addBefore: (anchor: string) => `Before “${anchor}”, add:`,
+      removedAfter: (anchor: string) => ` (after “${anchor}”)`,
+      removedBefore: (anchor: string) => ` (before “${anchor}”)`,
       addAtStart: 'At the start of the file, add:',
       newFile: ' (new file)',
       deletedFile: ' (delete this file)',
@@ -188,6 +191,7 @@ const catalogs = {
       notText: '(not text)',
       more: (count: number) =>
         count === 1 ? '1 more change' : `${count} more changes`,
+      fullInFile: '(full content in the .txt above)',
     },
   },
   'zh-TW': {
@@ -327,6 +331,9 @@ const catalogs = {
       after: '改成',
       removed: '刪掉',
       addAfter: (anchor: string) => `在「${anchor}」後面加上：`,
+      addBefore: (anchor: string) => `在「${anchor}」前面加上：`,
+      removedAfter: (anchor: string) => `（在「${anchor}」後面）`,
+      removedBefore: (anchor: string) => `（在「${anchor}」前面）`,
       addAtStart: '在檔案開頭加上：',
       newFile: '（新檔案）',
       deletedFile: '（刪除這個檔案）',
@@ -334,6 +341,7 @@ const catalogs = {
       whitespace: '（只改空白或換行）',
       notText: '（不是文字內容）',
       more: (count: number) => `還有 ${count} 處`,
+      fullInFile: '（完整內容見 .txt）',
     },
   },
 };
