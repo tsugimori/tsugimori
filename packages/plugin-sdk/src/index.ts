@@ -50,6 +50,7 @@ import type {
   MessageSender,
   PlatformSticker,
   QueuedMedia,
+  RenderedContextMessage,
   ReplyTarget,
   StickerChoice,
 } from './media.ts';
@@ -60,6 +61,8 @@ import type {
   SetupStep,
   StagedInstall,
 } from './setup.ts';
+
+import { compactContextReplies } from './media.ts';
 
 export type {
   CheckContext,
@@ -127,6 +130,8 @@ export {
   attachmentMetadata,
   attachmentMime,
   attachmentSize,
+  compactContextReplies,
+  compactReplies,
   imageLimits,
   sniffImageMime,
 } from './media.ts';
@@ -135,6 +140,7 @@ export type {
   AttachmentContent,
   AttachmentMetadata,
   ContextMessage,
+  ContextReplyReference,
   ContextSender,
   ForwardOrigin,
   HostedMediaReceipt,
@@ -151,6 +157,7 @@ export type {
   MessageSender,
   PlatformSticker,
   QueuedMedia,
+  RenderedContextMessage,
   ReplyChainPart,
   ReplyTarget,
   StickerChoice,
@@ -695,7 +702,10 @@ export interface ContextBlock {
   trust: 'trusted' | 'owner' | 'member' | 'untrusted';
 }
 
-export function isTrustedInstruction({ source, trust }: ContextBlock) {
+export function isTrustedInstruction({
+  source,
+  trust,
+}: Pick<ContextBlock, 'source' | 'trust'>) {
   return trust === 'trusted' && (source === 'system' || source === 'rule');
 }
 
@@ -711,7 +721,7 @@ export function renderContextLine({
   message,
   source,
   trust,
-}: ContextBlock) {
+}: Omit<ContextBlock, 'message'> & { message?: RenderedContextMessage }) {
   return JSON.stringify({ source, trust, ...message, content });
 }
 
@@ -723,7 +733,9 @@ export function renderStableInstructions(blocks: readonly ContextBlock[]) {
  * Renders the input of one turn. Blocks scoped to the turn or inline always
  * pass, whatever their trust, because the gateway builds them for this turn
  * only; `include` decides the rest, such as history a resumed session has.
- * Trusted turn instructions go last, in a delimited section.
+ * Trusted turn instructions go last, in a delimited section. A reply target
+ * whose full text the rendered blocks already hold is shown by ID and sender
+ * (see `compactReplies`).
  */
 export function renderTurnContext(
   blocks: readonly ContextBlock[],
@@ -731,10 +743,12 @@ export function renderTurnContext(
 ) {
   const context: string[] = [];
   const instructions: string[] = [];
-  for (const block of blocks) {
+  const included = blocks.filter(
+    (block) =>
+      block.scope === 'turn' || block.scope === 'inline' || include(block),
+  );
+  for (const block of compactContextReplies(included)) {
     const turn = block.scope === 'turn' && isTrustedInstruction(block);
-    if (block.scope !== 'turn' && block.scope !== 'inline' && !include(block))
-      continue;
     // Keep literal delimiters in context data inside their JSON strings.
     const line = renderContextLine(block).replaceAll(
       /<(?=\/?trusted_turn_instructions>)/g,

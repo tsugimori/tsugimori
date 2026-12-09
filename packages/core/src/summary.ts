@@ -1,9 +1,14 @@
 import type { SummaryProvider } from '@tsugimori/context';
-import type { ChatRef, SandboxSpec } from '@tsugimori/plugin-sdk';
+import type {
+  ChatRef,
+  RenderedContextMessage,
+  SandboxSpec,
+} from '@tsugimori/plugin-sdk';
 import type { MessageRecord, RemovalTarget, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import { messageAlbumLookup, messageContext } from '@tsugimori/context';
+import { compactReplies } from '@tsugimori/plugin-sdk';
 import { setImmediate } from 'node:timers/promises';
 
 import type { Logger } from './hooks.ts';
@@ -281,20 +286,26 @@ export class BackgroundSummaries implements SummaryProvider {
       MessageRecord,
       'direction' | 'seq' | 'text' | 'userId'
     > &
-      ReturnType<typeof messageContext>)[] = [];
+      RenderedContextMessage)[] = [];
     const album = messageAlbumLookup(store, chat);
     let throughSeq = afterSeq;
     let batchChars = previous?.text.length ?? 0;
     let charLimited = false;
+    const batchTexts = new Map<string, string>();
     for (const message of batch) {
       const { direction, seq, text, userId } = message;
       if (direction !== 'inbound' || text.trim()) {
         const shortened = excerpt(text, seq, maxMessageChars);
-        const details = messageContext(message, album);
+        // A reply target already in this batch is named by ID and sender only.
+        const details = compactReplies(
+          messageContext(message, album),
+          batchTexts,
+        );
         const { replyTo } = details;
         if (replyTo)
           for (const part of [replyTo, ...(replyTo.replyChain ?? [])]) {
-            if (part.text) part.text = excerpt(part.text, seq, maxMessageChars);
+            if ('text' in part && part.text)
+              part.text = excerpt(part.text, seq, maxMessageChars);
             if (part.quote)
               part.quote = excerpt(part.quote, seq, maxMessageChars);
           }
@@ -309,6 +320,7 @@ export class BackgroundSummaries implements SummaryProvider {
           break;
         }
         excerpts.push({ direction, seq, userId, ...details, text: shortened });
+        batchTexts.set(message.messageId, text);
         batchChars += chars;
       }
       throughSeq = seq;

@@ -189,6 +189,86 @@ export interface ContextMessage {
   };
 }
 
+/** A reply part whose full text is already in the same context: its ID and sender, and the sender's quote. */
+export interface ContextReplyReference {
+  from?: ContextSender;
+  id: string;
+  quote?: string;
+}
+
+type ContextReplyPart = (ContextReply & { id: string }) | ContextReplyReference;
+
+/** A context message as rendered for the agent, with repeated reply targets shortened. */
+export type RenderedContextMessage = Omit<ContextMessage, 'replyTo'> & {
+  replyTo?: (ContextReply | ContextReplyReference) & {
+    replyChain?: ContextReplyPart[];
+  };
+};
+
+/**
+ * Shortens the reply targets of `message` whose full text is already in the
+ * same context. `known` maps message IDs to the full text the context already
+ * holds: messages of the context, and reply targets shown earlier. A target is
+ * shortened to its ID, sender and quote only when that text contains its text;
+ * otherwise it stays whole and becomes known. The reply chain leaves out the
+ * immediate reply target, which `replyTo` itself already shows.
+ */
+export function compactReplies(
+  message: ContextMessage,
+  known: Map<string, string>,
+): RenderedContextMessage {
+  const { replyTo } = message;
+  if (!replyTo) return message;
+  const compact = <T extends ContextReply>(part: T, id = part.id) => {
+    // A part without text or attachments, such as a ticket work chat target, has nothing to drop.
+    if (
+      id === undefined ||
+      (part.text === undefined && !part.attachments?.length)
+    )
+      return part;
+    const full = known.get(id);
+    if (full !== undefined && full.startsWith(part.text ?? ''))
+      return {
+        id,
+        ...(part.from !== undefined && { from: part.from }),
+        ...(part.quote !== undefined && { quote: part.quote }),
+      };
+    if (full === undefined || (part.text ?? '').length > full.length)
+      known.set(id, part.text ?? '');
+    return part;
+  };
+  const { replyChain, ...head } = replyTo;
+  const chain = replyChain
+    ?.filter(({ id }) => id !== replyTo.id)
+    .map((part) => compact(part, part.id));
+  return {
+    ...message,
+    replyTo: {
+      ...compact(head),
+      ...(chain && chain.length > 0 && { replyChain: chain }),
+    },
+  };
+}
+
+/**
+ * Renders each message block with `compactReplies`, sharing what one block
+ * shows with the blocks after it. Every message block in `blocks` counts as
+ * shown with its full content, so pass only the blocks the agent receives.
+ * Other blocks and messages without a reply target keep their identity.
+ */
+export function compactContextReplies<
+  T extends { content: string; message?: ContextMessage },
+>(blocks: readonly T[]) {
+  const known = new Map<string, string>();
+  for (const { content, message } of blocks)
+    if (message) known.set(message.id, content);
+  return blocks.map((block) =>
+    block.message?.replyTo
+      ? { ...block, message: compactReplies(block.message, known) }
+      : block,
+  );
+}
+
 export function attachmentMetadata(
   attachment: InboundAttachment,
 ): AttachmentMetadata {
