@@ -470,11 +470,27 @@ test('a restarted runner takes the answer to a question asked before it', async 
     () => job.poll(),
   );
   const events: Event[] = [];
-  const loaded = await ClaudeJob.load(driverDeps(fixture, events), job.id);
+  const mcpHelper = () =>
+    readFile(join(job.dir, 'mcp.json'), 'utf8').then(
+      (text) =>
+        (
+          JSON.parse(text) as {
+            mcpServers: { tsugimori: { args: string[] } };
+          }
+        ).mcpServers.tsugimori.args[0],
+    );
+  assert.equal(await mcpHelper(), '/nonexistent/job-mcp.ts');
+  // The new runner, as after an update, runs from the other slot.
+  const loaded = await ClaudeJob.load(
+    driverDeps(fixture, events, { mcpHelper: '/slots/b/job-mcp.ts' }),
+    job.id,
+  );
   assert.equal(loaded.meta.state, 'waiting_input');
   await loaded.poll();
   assert.deepEqual(events, []);
   await loaded.reply(job.meta.question!.questionId, 'blue');
+  // Its turn uses the helper of the revision that starts it.
+  assert.equal(await mcpHelper(), '/slots/b/job-mcp.ts');
   await until(
     () => loaded.meta.state === 'done',
     () => loaded.poll(),

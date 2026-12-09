@@ -393,7 +393,7 @@ export class ClaudeJob {
     ) as JobMeta;
     const job = new ClaudeJob(deps, meta);
     if (meta.dispatch.isolated && !isFinalState(meta.state))
-      job.#backend = await deps.backend.isolate(jobId);
+      job.#backend = await deps.backend.isolate(jobId, () => job.#turnRuns);
     return job;
   }
 
@@ -439,7 +439,10 @@ export class ClaudeJob {
       this.meta.startedAt = this.#now();
       this.meta.identity = await this.#identity();
       if (dispatch.isolated && !this.#backend.remove)
-        this.#backend = await this.#deps.backend.isolate(this.id);
+        this.#backend = await this.#deps.backend.isolate(
+          this.id,
+          () => this.#turnRuns,
+        );
       await this.#backend.ensure();
       if (dispatch.repo === null) {
         // A query without a repository works in an empty directory.
@@ -510,6 +513,11 @@ export class ClaudeJob {
     });
   }
 
+  /** Whether a turn of this job runs (its agent process may be alive). */
+  get #turnRuns() {
+    return this.meta.state === 'running';
+  }
+
   get #hooks() {
     return join(this.#dir, 'hooks');
   }
@@ -519,6 +527,13 @@ export class ClaudeJob {
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
     if (this.meta.identity?.coAuthor) await writeJobHooks(this.#hooks);
     await writeFile(join(this.#dir, 'rules.md'), leadRules(dispatch));
+  }
+
+  /**
+   * Points the job's MCP server at this runner's helper before each turn, so
+   * a job that outlived an update uses the revision that now runs.
+   */
+  async #writeMcpConfig() {
     await writeFile(
       join(this.#dir, 'mcp.json'),
       JSON.stringify({
@@ -601,6 +616,7 @@ export class ClaudeJob {
     delete this.meta.earlierRounds;
     delete this.meta.rateLimitResetAt;
     const turn = this.meta.turn;
+    await this.#writeMcpConfig();
     const promptFile = join(this.#dir, `turn-${turn}.md`);
     await writeFile(promptFile, prompt);
     await rm(join(this.#dir, `exit-${turn}`), { force: true });

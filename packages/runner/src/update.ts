@@ -74,6 +74,16 @@ export async function installedApp(codeDir: string) {
   }
 }
 
+/**
+ * What the runner's container mounts for the helpers in `codeDir`: the
+ * installation's `app/slots`, the same for both slots, so switching slots in
+ * an update does not change the container's mounts; else `codeDir` itself.
+ */
+export async function codeMount(codeDir: string) {
+  const app = await installedApp(codeDir);
+  return app ? join(app, 'slots') : codeDir;
+}
+
 /** A path in the runner's slot as `app/current/…`, so a service follows switches. */
 export async function stablePath(path: string, codeDir: string) {
   const app = await installedApp(codeDir);

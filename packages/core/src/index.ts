@@ -4297,13 +4297,7 @@ export class Gateway {
         runners: store
           .listRunners()
           .filter(({ pairedAt }) => pairedAt !== null)
-          .map(({ id, sha }) => ({
-            id,
-            sha,
-            activeJobs: store
-              .activeRunnerJobs(id)
-              .filter(({ status }) => status !== 'queued').length,
-          })),
+          .map(({ id, sha }) => ({ id, sha })),
       });
       const attrs = {
         adapterId: watcher.adapterId,

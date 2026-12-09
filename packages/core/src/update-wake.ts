@@ -6,8 +6,6 @@ import { updateReportText } from './system-messages.ts';
 
 /** A runner's revision when the wake is written, as far as the gateway knows it. */
 export interface UpdateWakeRunner {
-  /** Jobs the runner still runs; a runner switches revisions only once they end. */
-  activeJobs: number;
   id: string;
   sha: string | null;
 }
@@ -55,12 +53,9 @@ export function updateWakeText({
 }) {
   const marker = `UPDATE_REPORT_${fence.toString('hex')}`;
   const versions = from && to ? ` from ${short(from)} to ${short(to)}` : '';
-  const runnerLines = runners.map(({ activeJobs, id, sha }) => {
+  const runnerLines = runners.map(({ id, sha }) => {
     if (sha === running) return `- ${id}: ${short(sha)}, same as the gateway`;
-    const at = sha ? short(sha) : 'unknown';
-    return activeJobs
-      ? `- ${id}: ${at}; switches to ${short(running)} after its ${activeJobs} running ${activeJobs === 1 ? 'job ends' : 'jobs end'}`
-      : `- ${id}: ${at}; not on ${short(running)} yet`;
+    return `- ${id}: ${sha ? short(sha) : 'unknown'}; not on ${short(running)} yet`;
   });
   return [
     `[Framework update result] ${outcomes[report.kind]}${versions}. The gateway runs ${short(running)}.`,

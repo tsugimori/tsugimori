@@ -41,7 +41,7 @@ async function setup(t: TestContext) {
   redactor.add('runner-secret-value');
   const pidFile = join(root, 'remote.pid');
   const runs = new DirectRuns({
-    backend: createBackend('host', { config, paths, binDir: '' }),
+    backend: createBackend('host', { config, paths, codeMount: '' }),
     env: async () => ({ FAKE_PID: pidFile }),
     // A run that times out ends sooner than after the protocol's 1 s, still
     // long enough for the fake ssh to start under load.

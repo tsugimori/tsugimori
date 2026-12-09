@@ -13,8 +13,10 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
@@ -64,6 +66,7 @@ import {
 } from '../src/proxy.ts';
 import { errorDetail, Redactor } from '../src/redact.ts';
 import { leadRules } from '../src/rules.ts';
+import { codeMount } from '../src/update.ts';
 import { runnerFixture } from './helpers.ts';
 
 const fix = { podman: 'fix podman', docker: 'fix docker', host: 'fix host' };
@@ -919,7 +922,7 @@ test('the container runs under an init that reaps orphaned processes', async (t)
   await createBackend('podman', {
     config,
     paths: runnerPaths(join(root, 'runner')),
-    binDir: join(root, 'app'),
+    codeMount: join(root, 'app'),
   }).ensure();
   const args = (await readFile(log, 'utf8')).trimEnd().split('\n');
   // The image's entrypoint stays PID 1 and runs `sleep` as its child.
@@ -1266,7 +1269,7 @@ function gatewayHostSetup(root: string) {
     claudeHome: join(workspace, 'agents', 'claude', 'home'),
     data: join(workspace, 'data'),
     paths,
-    setup: { config, paths, binDir: join(root, 'app') },
+    setup: { config, paths, codeMount: join(root, 'app') },
   };
 }
 
@@ -1301,11 +1304,102 @@ test('a container starts on a fresh machine: missing mount sources are created f
       git: { name: 'n', email: 'e' },
     }),
     paths: remotePaths,
-    binDir: join(remote, 'app'),
+    codeMount: join(remote, 'app'),
   }).ensure();
   assert.equal(await readFile(join(remote, 'missing'), 'utf8'), '');
   assert.ok((await stat(remotePaths.jobs)).isDirectory());
   await assert.rejects(stat(join(remote, 'ws')), { code: 'ENOENT' });
+});
+
+/** The engine calls since the last `reset`, as their first words. */
+async function engineCalls(root: string) {
+  return (await readFile(join(root, 'calls'), 'utf8'))
+    .trimEnd()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => line.split(' ')[0]);
+}
+
+async function containerLabel(root: string) {
+  return (await readFile(join(root, 'run.args'), 'utf8'))
+    .split('\n')
+    .find((arg) => arg.startsWith('tsugimori.image='))!
+    .slice('tsugimori.image='.length);
+}
+
+test('an update that switches slots keeps the container: its mounts stay the same', async (t) => {
+  const root = await fakeEngine(t);
+  const app = join(root, 'app');
+  await mkdir(join(app, 'repo.git'), { recursive: true });
+  for (const slot of ['a', 'b'])
+    await mkdir(join(app, 'slots', slot, 'packages', 'runner', 'src'), {
+      recursive: true,
+    });
+  await symlink(join('slots', 'a'), join(app, 'current'));
+  const code = (slot: string) =>
+    join(app, 'slots', slot, 'packages', 'runner', 'src');
+  const { setup } = gatewayHostSetup(root);
+  // Both slots mount the directory that holds them, so either revision's
+  // helpers are there.
+  assert.equal(await codeMount(code('a')), join(await realpath(app), 'slots'));
+  assert.equal(await codeMount(code('b')), await codeMount(code('a')));
+  await createBackend('podman', {
+    ...setup,
+    codeMount: await codeMount(code('a')),
+  }).ensure();
+  const label = await containerLabel(root);
+  await writeFile(join(root, 'inspect'), `${label} true\n`);
+  await writeFile(join(root, 'calls'), '');
+  // The runner restarted from slot b, with no turn running even.
+  await createBackend('podman', {
+    ...setup,
+    codeMount: await codeMount(code('b')),
+    turnRunning: () => false,
+  }).ensure();
+  assert.deepEqual(await engineCalls(root), ['image', 'inspect']);
+  // A checkout that is no installation mounts its own code directory.
+  assert.equal(await codeMount(root), root);
+});
+
+test('a new image waits to recreate the container until no turn runs in it', async (t) => {
+  const root = await fakeEngine(t);
+  await mkdir(join(root, 'app'));
+  const { setup } = gatewayHostSetup(root);
+  await createBackend('podman', setup).ensure();
+  const label = await containerLabel(root);
+  const mounts = label.split('@')[1];
+  // The container runs an older image with the same mounts.
+  await writeFile(
+    join(root, 'inspect'),
+    `tsugimori-runner:000000000000@${mounts} true\n`,
+  );
+  let turns = true;
+  const backend = createBackend('podman', {
+    ...setup,
+    turnRunning: () => turns,
+  });
+  await writeFile(join(root, 'calls'), '');
+  await backend.ensure();
+  assert.deepEqual(await engineCalls(root), ['image', 'inspect']);
+  // An isolated job's container asks its own job.
+  await writeFile(join(root, 'calls'), '');
+  await backend.isolate('job-1234-isolated', () => true);
+  assert.deepEqual(await engineCalls(root), ['image', 'inspect']);
+  // Once no turn runs, the next use recreates it on the new image.
+  turns = false;
+  await writeFile(join(root, 'calls'), '');
+  await backend.ensure();
+  assert.deepEqual(await engineCalls(root), ['image', 'inspect', 'rm', 'run']);
+  assert.equal(await containerLabel(root), label);
+  // New mounts recreate it at once, also while a turn runs.
+  turns = true;
+  await writeFile(
+    join(root, 'inspect'),
+    `${label.split('@')[0]}@000000000000 true\n`,
+  );
+  await writeFile(join(root, 'calls'), '');
+  await backend.ensure();
+  assert.deepEqual(await engineCalls(root), ['image', 'inspect', 'rm', 'run']);
 });
 
 test('existing mount sources keep their mode, owner and content', async (t) => {

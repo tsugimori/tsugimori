@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 
 import { containerfile } from './image.ts';
+import { logLine } from './redact.ts';
 
 export interface CommandResult {
   code: number;
@@ -128,8 +129,15 @@ export interface Backend {
     script: string,
     options?: Omit<ExecOptions, 'input' | 'timeoutMs'>,
   ): Promise<ChildProcessWithoutNullStreams>;
-  /** Starts a fresh container for one job (`isolated`), returning its backend. */
-  isolate(jobId: string): Promise<Backend & { remove(): Promise<void> }>;
+  /**
+   * Starts a fresh container for one job (`isolated`), returning its backend.
+   * `turnRunning` tells whether the job's turn runs in it, which keeps the
+   * container when the image changes.
+   */
+  isolate(
+    jobId: string,
+    turnRunning: () => boolean,
+  ): Promise<Backend & { remove(): Promise<void> }>;
   readonly kind: RunnerBackendKind;
   /**
    * Gives files the agent wrote back to the runner's user. Rootful Docker
@@ -142,10 +150,22 @@ export interface Backend {
 }
 
 export interface BackendSetup {
-  /** The directory holding the runner's code (`job-mcp`, helpers). */
-  binDir: string;
+  /**
+   * Mounted read-only at its own path so jobs reach the runner's helpers
+   * (`job-mcp`, `connect-proxy`): an installation's `app/slots`, which holds
+   * both revisions, so an update that switches slots keeps the container;
+   * otherwise the directory of the runner's code. See `codeMount`.
+   */
+  codeMount: string;
   config: RunnerConfig;
   paths: RunnerPaths;
+  /**
+   * Whether a job's turn runs in the shared container. While one does, a
+   * changed image does not recreate the container, which would end the
+   * turn: the container is recreated once no turn runs. Without it the
+   * container is recreated at once, as in `runner connect`.
+   */
+  turnRunning?(): boolean;
 }
 
 export const containerPaths = {
@@ -253,22 +273,27 @@ class ContainerBackend implements Backend {
   readonly #setup: BackendSetup;
   readonly #name: string;
   readonly #ephemeral: boolean;
+  readonly #turnRunning: () => boolean;
   #ready?: Promise<void>;
+  /** The spec the running container was kept on, logged once per spec. */
+  #kept?: string;
 
   constructor(
     kind: 'docker' | 'podman',
     setup: BackendSetup,
     name = `tsugimori-runner-${setup.config.gateway.runnerId}`,
     ephemeral = false,
+    turnRunning = () => setup.turnRunning?.() ?? false,
   ) {
     this.kind = kind;
     this.#setup = setup;
     this.#name = name;
     this.#ephemeral = ephemeral;
+    this.#turnRunning = turnRunning;
   }
 
   #mounts() {
-    const { config, paths, binDir } = this.#setup;
+    const { config, paths, codeMount } = this.#setup;
     const id = config.gateway.runnerId;
     // Work, jobs and the runner code keep their host paths, because git
     // worktrees record absolute paths and the runner process reads them too.
@@ -280,7 +305,7 @@ class ContainerBackend implements Backend {
       '-v',
       `${paths.jobs}:${paths.jobs}`,
       '-v',
-      `${binDir}:${binDir}:ro`,
+      `${codeMount}:${codeMount}:ro`,
       // The work key, so the lead can fetch and push itself, and the known
       // hosts, writable so a host the lead reaches first is recorded.
       '-v',
@@ -377,7 +402,22 @@ class ContainerBackend implements Backend {
         await this.#engine(['start', this.#name]);
         return;
       }
-      // A new image or new mounts: recreate. The home volume survives.
+      // A new image would end the turns running in the container: it is kept
+      // until none runs, and new jobs use the old image meanwhile. New mounts
+      // recreate it at once, since jobs may need what only they hold; they
+      // change only with the runner's configuration, not with an update.
+      const sameMounts = image?.split('@')[1] === spec.split('@')[1];
+      if (running === 'true' && sameMounts && this.#turnRunning()) {
+        if (this.#kept !== spec)
+          logLine((text) => text, 'info', 'runner.container_kept', {
+            container: this.#name,
+            current: image,
+            next: spec,
+          });
+        this.#kept = spec;
+        return;
+      }
+      // Recreate. The home volume survives.
       await this.#engine(['rm', '-f', this.#name]);
     }
     await createMountSources(this.#setup.config, this.#setup.paths);
@@ -468,12 +508,13 @@ class ContainerBackend implements Backend {
     if (result.code !== 0) throw new CommandError('docker exec chown', result);
   }
 
-  async isolate(jobId: string) {
+  async isolate(jobId: string, turnRunning: () => boolean) {
     const backend = new ContainerBackend(
       this.kind,
       this.#setup,
       `${this.#name}-${jobId.slice(0, 8)}`,
       true,
+      turnRunning,
     );
     await backend.ensure();
     return Object.assign(backend, {

@@ -436,9 +436,8 @@ test('an incompatible protocol is told to update and closed with 4426; a differe
       baseSha: 'base',
       sessionId: `session-${jobId}`,
     });
-  // The runner waits for its running job to end before it updates; until
-  // then the gateway still dispatches new jobs, queries included, and the
-  // runner starts them beside the running one.
+  // While an update is pending the gateway still dispatches new jobs,
+  // queries included, and the runner starts them beside the running one.
   const running = f.startJob();
   await f.until(() =>
     current.received.some(
