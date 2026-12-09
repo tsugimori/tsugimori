@@ -226,32 +226,98 @@ export interface GitContext {
 
 const gitTimeoutMs = 15 * 60_000;
 
+/**
+ * The waits before each retry of a git command that found a `.lock` file of
+ * the repository already there, about 6 seconds in all. Another process, such
+ * as a lead's own git in a worktree of the mirror, holds such a lock only for
+ * a moment. The runner never deletes a lock file.
+ */
+export const gitLockRetry = { delaysMs: [200, 400, 800, 1600, 3200] };
+
+/** Git's errors for a lock file that another process holds. */
+const lockHeld =
+  /could not lock config file .*: File exists|Unable to create '[^']*\.lock': File exists/;
+
+/**
+ * Runs git and retries it while it fails on a lock held elsewhere
+ * (`gitLockRetry`); after the last retry it throws git's own error.
+ */
+async function runGit(
+  args: readonly string[],
+  options: Parameters<typeof runChecked>[2],
+) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await runChecked('git', args, options);
+    } catch (error) {
+      const delay = gitLockRetry.delaysMs[attempt];
+      if (
+        delay === undefined ||
+        !(error instanceof CommandError) ||
+        !lockHeld.test(error.stderr)
+      )
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 async function git(ctx: GitContext, cwd: string, args: string[]) {
-  return runChecked('git', args, {
+  return runGit(args, {
     cwd,
     env: ctx.env(null),
     timeoutMs: gitTimeoutMs,
   });
 }
 
+/** The tail of each mirror's queue of `withMirror` calls. */
+const mirrorQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs `work` after every earlier `withMirror` call for the same mirror has
+ * settled, so jobs that start together do not change one mirror's
+ * configuration or fetch it at once. Different mirrors do not wait for each
+ * other. This holds only inside the runner process: a lead's git in a
+ * worktree would not take a lock of ours, so its locks are met by retrying
+ * (`gitLockRetry`) instead.
+ */
+async function withMirror<T>(mirror: string, work: () => Promise<T>) {
+  const previous = mirrorQueues.get(mirror) ?? Promise.resolve();
+  const current = previous.then(() => work());
+  const tail = current.catch(() => {});
+  mirrorQueues.set(mirror, tail);
+  try {
+    return await current;
+  } finally {
+    if (mirrorQueues.get(mirror) === tail) mirrorQueues.delete(mirror);
+  }
+}
+
 /**
  * Clones or fetches the bare mirror; remote branches land in `origin/*`. An
  * HTTPS remote is fetched anonymously first and, when that fails, over SSH
  * with the work key; `remote.fetchUrl` tells which worked. Throws with both
- * full errors when neither does.
+ * full errors when neither does. Calls for one mirror run one at a time
+ * (`withMirror`).
  */
 export async function fetchMirror(
   ctx: GitContext,
   repo: string,
 ): Promise<{ mirror: string; remote: GitRemote }> {
   const mirror = mirrorPath(ctx.paths, repo);
+  return withMirror(mirror, () => updateMirror(ctx, repo, mirror));
+}
+
+async function updateMirror(
+  ctx: GitContext,
+  repo: string,
+  mirror: string,
+): Promise<{ mirror: string; remote: GitRemote }> {
   try {
     await access(join(mirror, 'HEAD'));
   } catch {
     await mkdir(dirname(mirror), { recursive: true });
-    await runChecked('git', ['init', '-q', '--bare', mirror], {
-      env: ctx.env(null),
-    });
+    await runGit(['init', '-q', '--bare', mirror], { env: ctx.env(null) });
     await git(ctx, mirror, ['remote', 'add', 'origin', repo]);
     await git(ctx, mirror, [
       'config',
@@ -261,7 +327,7 @@ export async function fetchMirror(
   }
   await git(ctx, mirror, ['remote', 'set-url', 'origin', repo]);
   const fetch = async (remote: GitRemote, options: string[] = []) => {
-    await runChecked('git', [...options, 'fetch', '-q', '--prune', 'origin'], {
+    await runGit([...options, 'fetch', '-q', '--prune', 'origin'], {
       cwd: mirror,
       env: ctx.env(remote),
       timeoutMs: gitTimeoutMs,
@@ -620,15 +686,11 @@ export async function pushCheckNotes(
   // Its own ref, so parallel jobs on one mirror do not share it.
   const fetched = `${checksRef}-origin-${randomInt(2 ** 47)}`;
   try {
-    await runChecked(
-      'git',
-      ['fetch', '-q', 'origin', `+${checksRef}:${fetched}`],
-      {
-        cwd: mirror,
-        env,
-        timeoutMs: gitTimeoutMs,
-      },
-    );
+    await runGit(['fetch', '-q', 'origin', `+${checksRef}:${fetched}`], {
+      cwd: mirror,
+      env,
+      timeoutMs: gitTimeoutMs,
+    });
     await git(ctx, mirror, [
       '-c',
       `user.name=${identity.name}`,
