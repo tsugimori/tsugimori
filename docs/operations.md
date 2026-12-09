@@ -166,7 +166,7 @@ See the [CLI reference](../packages/cli/README.md) for every command.
 corepack pnpm exec tsugimori doctor [dir] [--json]
 ```
 
-`doctor` checks Node.js, the database path, Git, configured listener conflicts, ingress, enabled plugin capabilities, and each enabled platform and agent. Each line shows the status, target, title, and detail, followed by a fix command or hint when one applies. It exits with status 1 when any check fails. When the gateway is running in the workspace, `doctor` runs the checks inside the gateway so the results match what it sees.
+`doctor` checks Node.js, the database path, Git, configured listener conflicts, ingress, enabled plugin capabilities, and each enabled platform and agent. Each line shows the status, target, title, and detail, followed by a fix command or hint when one applies, and for a failed command its last output lines. It exits with status 1 when any check fails. When the gateway is running in the workspace, `doctor` runs the checks inside the gateway so the results match what it sees.
 
 At startup, the gateway logs each failed check as an `environment.check` event and disables the affected capabilities where it can. For example, without Git the gateway disables workspace version recording, and a plugin whose checks fail has its tools hidden. Startup failure notices go to the owner like other [owner notices](#owner-notices). `/status` also lists failed checks, and `/status`, `doctor`, and the admin overview show ingress health.
 

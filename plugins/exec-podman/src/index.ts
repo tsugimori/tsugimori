@@ -21,12 +21,14 @@ import {
   workerFile,
 } from '@tsugimori/plugin-sdk/sandbox-local';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 
 import { PodmanClient } from './client.ts';
 import {
+  ImageBuildFailure,
   imagePattern,
   nodePath,
   PodmanImages,
@@ -655,6 +657,26 @@ class Environment implements SandboxEnvironment {
 
 const backend = new PodmanSandbox();
 
+const userBusHint = {
+  en: 'The user D-Bus socket is missing, so Podman cannot reach systemd. Run `systemctl --user start dbus.socket`, then check again.',
+  'zh-TW':
+    '使用者 D-Bus socket 不存在，Podman 無法連上 systemd。請執行 `systemctl --user start dbus.socket` 後再檢查一次。',
+};
+
+/**
+ * Installing Podman can bring in the user D-Bus socket after the user's
+ * systemd manager started, and crun then fails with an authentication error.
+ */
+function userBusMissing() {
+  const runtime = process.env.XDG_RUNTIME_DIR;
+  return Boolean(runtime) && !existsSync(join(runtime!, 'bus'));
+}
+
+/** The end of a command's output for doctor; logs keep all of it. */
+function lastLines(text: string, count = 10) {
+  return text.trimEnd().split('\n').slice(-count).join('\n');
+}
+
 export default definePlugin({
   name: 'exec-podman',
   execBackends: [backend],
@@ -668,26 +690,47 @@ export default definePlugin({
       failure: string,
       zhFailure: string,
       action: () => Promise<boolean>,
+      hint?: { en: string; 'zh-TW': string },
     ): Promise<CheckItem> => {
       let ok = false;
+      let error: unknown;
       try {
         ok = await action();
-      } catch {
-        /* Report the failed prerequisite. */
+      } catch (caught) {
+        error = caught;
       }
+      if (ok)
+        return {
+          id,
+          title,
+          status: 'ok',
+          detail: success,
+          localized: {
+            'zh-TW': {
+              title: zhTitle,
+              hint: zhFailure + (hint?.['zh-TW'] ?? ''),
+            },
+          },
+        };
+      const fix = hint && (userBusMissing() ? userBusHint : hint);
+      const output =
+        error instanceof ImageBuildFailure && lastLines(error.output);
       return {
         id,
         title,
-        status: ok ? 'ok' : 'fail',
-        detail: ok ? success : failure,
+        status: 'fail',
+        detail: failure,
+        ...(fix && { fix: { hint: fix.en } }),
+        ...(error !== undefined && { error }),
+        ...(output && { output }),
         localized: {
           'zh-TW': {
             title: zhTitle,
-            hint: zhFailure,
-            ...(!ok && { detail: zhFailure }),
+            hint: fix?.['zh-TW'] ?? zhFailure,
+            detail: zhFailure,
           },
         },
-        ...(!ok && { capabilities: ['exec'] }),
+        capabilities: ['exec'],
       };
     };
     const version = await check(
@@ -723,12 +766,16 @@ export default definePlugin({
       'Podman base image',
       'Podman 基礎映像檔',
       'The sandbox base image is ready.',
-      'Podman could not build the Debian sandbox base image. Check the base manifest, mirror access, and Podman storage.',
-      'Podman 無法建置 Debian 沙箱基礎映像檔。請檢查基礎套件清單、鏡像站連線及 Podman 儲存空間。',
+      'Podman could not build the Debian sandbox base image.',
+      'Podman 無法建置 Debian 沙箱基礎映像檔。',
       async () => {
         if (!buildSandboxBase) return false;
         await buildSandboxBase(backend);
         return true;
+      },
+      {
+        en: 'Check the base manifest, mirror access, and Podman storage.',
+        'zh-TW': '請檢查基礎套件清單、鏡像站連線及 Podman 儲存空間。',
       },
     );
     return [version, rootless, image];

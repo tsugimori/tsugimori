@@ -28,7 +28,23 @@ export const proxyVariables = [
   'no_proxy=',
 ];
 
-export class ImageBuildFailure extends Error {}
+/**
+ * A failed image step. The message carries what Podman printed, the end of
+ * standard output and then standard error, so logs keep the actual reason.
+ */
+export class ImageBuildFailure extends Error {
+  readonly #output: string;
+
+  constructor(message: string, output = '') {
+    super(output ? message + '\n' + output : message);
+    this.#output = output;
+  }
+
+  /** What Podman printed, without the summary line. */
+  get output() {
+    return this.#output;
+  }
+}
 
 function hasPackages({ apt, pip }: SandboxPackages) {
   return apt.length > 0 || pip.length > 0;
@@ -102,9 +118,10 @@ function recipe(parent: string, { apt, pip }: SandboxPackages) {
 function check(result: Awaited<ReturnType<PodmanClient['run']>>) {
   if (result.exitCode !== 0)
     throw new ImageBuildFailure(
-      (result.stdout.toString('utf8') + '\n' + result.stderr)
-        .trim()
-        .slice(-16_384),
+      `Podman exited with code ${result.exitCode}.`,
+      [result.stdout.toString('utf8').trim(), result.stderr.trim()]
+        .filter(Boolean)
+        .join('\n'),
     );
 }
 

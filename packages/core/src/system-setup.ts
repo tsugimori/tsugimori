@@ -1,7 +1,9 @@
 import type { CheckContext } from '@tsugimori/plugin-sdk';
 
 import { execFile, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import type { CheckReport } from './checks.ts';
@@ -231,6 +233,24 @@ export async function systemInstallPlan(
   return { missing };
 }
 
+/**
+ * Starts the user's D-Bus socket when the systemd user manager runs without
+ * one. Installing Podman can bring in dbus-user-session after the manager
+ * started, and crun then cannot reach systemd until the next login.
+ * Returns whether it started the socket, or `failed` when the start failed.
+ */
+export async function startUserBus(
+  ctx: SystemContext,
+  runtimeDir = process.env.XDG_RUNTIME_DIR,
+) {
+  if (!runtimeDir || existsSync(join(runtimeDir, 'bus'))) return false;
+  if (!(await available(ctx, ['systemctl', '--user', 'cat', 'dbus.socket'])))
+    return false;
+  return (await available(ctx, ['systemctl', '--user', 'start', 'dbus.socket']))
+    ? true
+    : 'failed';
+}
+
 // The installer can import this file with private Node before Git and the app
 // dependencies are present. All imports other than Node built-ins are types.
 export async function installSystemPackages({
@@ -292,7 +312,10 @@ export async function installSystemPackages({
         ),
       )
     ).some(({ stdout }) => stdout.trim() !== 'yes');
-  if (!command && !needsSubids) return { names, subids: '' };
+  if (!command && !needsSubids) {
+    await userBus(ctx, podman);
+    return { names, subids: '' };
+  }
 
   const install = command?.slice(sudo ? 1 : 0) ?? [];
   // Recheck mappings after installing packages and immediately before usermod.
@@ -344,5 +367,17 @@ export async function installSystemPackages({
     throw new Error('System package or subordinate ID setup failed.', {
       cause: result.error,
     });
+  await userBus(ctx, podman);
   return { names, subids: result.stdout };
+}
+
+async function userBus(ctx: SystemContext, podman: boolean) {
+  if (!podman) return;
+  const started = await startUserBus(ctx);
+  if (started === true)
+    console.error('Started the user D-Bus socket (dbus.socket) for Podman.');
+  else if (started === 'failed')
+    console.error(
+      'Could not start the user D-Bus socket. Run systemctl --user start dbus.socket before using the Podman sandbox.',
+    );
 }

@@ -31,7 +31,7 @@ import { SandboxPackages } from './sandbox-packages.ts';
 import { systemMessages } from './system-messages.ts';
 import { Webhooks } from './webhooks.ts';
 
-export interface CheckReport extends CheckItem {
+export interface CheckReport extends Omit<CheckItem, 'error'> {
   /** The exec backend kind that the `exec-backend` check selected. */
   backend?: string;
   /**
@@ -199,8 +199,12 @@ export class EnvironmentChecks {
           ...context,
           runtimeDir: pluginRuntimeDir(this.#workspace, plugin.name),
         })) ?? []
-      ).map((item) => ({
+      ).map(({ error, output, ...item }) => ({
         ...item,
+        ...(error !== undefined && {
+          cause: describeError(error, this.#redact),
+        }),
+        ...(output && { output: describeError(output, this.#redact) }),
         target,
       }));
     } catch (error) {
@@ -341,6 +345,9 @@ export class EnvironmentChecks {
         return {
           kind,
           reports,
+          summary: failures.length
+            ? failures.map(({ detail }) => detail).join(' ')
+            : undefined,
           error: failures.length
             ? failures
                 .map(({ cause, detail }) =>
@@ -355,6 +362,9 @@ export class EnvironmentChecks {
     const title = 'Sandbox backend';
     const zhTitle = '沙箱後端';
     if (selected === -1) {
+      const summaries = results.map(
+        ({ kind, summary }) => `${kind}: ${summary}`,
+      );
       const errors = results.map(({ error, kind }) => `${kind}: ${error}`);
       return [
         ...results.flatMap(({ reports }) => reports),
@@ -363,13 +373,13 @@ export class EnvironmentChecks {
           id: 'exec-backend',
           status: 'fail',
           title,
-          detail: `No sandbox backend is usable. ${errors.join(' ')}`,
+          detail: `No sandbox backend is usable. ${summaries.join(' ')}`,
           cause: errors.join('\n'),
           fix: { hint: 'Fix one of the backends above, or change exec.kind.' },
           localized: {
             'zh-TW': {
               title: zhTitle,
-              detail: `沒有可用的沙箱後端。${errors.join(' ')}`,
+              detail: `沒有可用的沙箱後端。${summaries.join(' ')}`,
               hint: '請修正上列其中一個後端，或修改 exec.kind。',
             },
           },
@@ -379,6 +389,7 @@ export class EnvironmentChecks {
     }
     const { kind, reports } = results[selected]!;
     const skipped = results.slice(0, selected);
+    const summaries = skipped.map(({ kind, summary }) => `${kind}: ${summary}`);
     const errors = skipped.map(({ error, kind }) => `${kind}: ${error}`);
     return [
       ...skipped.flatMap(({ reports }) =>
@@ -396,14 +407,14 @@ export class EnvironmentChecks {
         status: skipped.length ? 'warn' : 'ok',
         title,
         detail: skipped.length
-          ? `Using ${kind}. Skipped unusable backends: ${errors.join(' ')}`
+          ? `Using ${kind}. Skipped unusable backends: ${summaries.join(' ')}`
           : `Using ${kind}.`,
         ...(skipped.length && { cause: errors.join('\n') }),
         localized: {
           'zh-TW': {
             title: zhTitle,
             detail: skipped.length
-              ? `使用 ${kind}。已略過無法使用的後端：${errors.join(' ')}`
+              ? `使用 ${kind}。已略過無法使用的後端：${summaries.join(' ')}`
               : `使用 ${kind}。`,
           },
         },

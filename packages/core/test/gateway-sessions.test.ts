@@ -224,6 +224,89 @@ test('a tool plugin startup failure appears in status and rechecks restore all i
   assert.deepEqual(offered, [[], [], tools, [], tools]);
 });
 
+test('an unusable sandbox backend logs its full check error and doctor keeps only the output lines', async (t) => {
+  const secret = 'fixture-sandbox-credential';
+  const stderr = [
+    'STEP 1/2: FROM docker.io/library/debian:trixie-slim',
+    `proxy token ${secret}`,
+    'Error: crun: sd-bus call: Interactive authentication required: Permission denied',
+  ].join('\n');
+  const failure = new Error('Podman exited with code 125.\n' + stderr, {
+    cause: new Error('Base image build stopped'),
+  });
+  const { gateway, logs } = await fixture(t, async function* () {}, true, {
+    credentials: { apiKey: secret },
+    exec: { kind: ['local-sandbox'] },
+    plugins: [
+      {
+        name: 'fixture-exec',
+        checks: () => [
+          {
+            id: 'image',
+            title: 'Base image',
+            status: 'fail',
+            detail: 'The base image could not be built.',
+            fix: { hint: 'Check the storage.' },
+            error: failure,
+            output: stderr.split('\n').slice(-2).join('\n'),
+            capabilities: ['exec'],
+          },
+        ],
+        execBackends: [
+          {
+            id: 'local-sandbox',
+            capabilities: () => ({
+              packages: false,
+              persistent: false,
+              fork: false,
+              network: 'proxy',
+              remote: false,
+            }),
+            async prepare() {
+              assert.fail('An unusable backend must stay disabled');
+            },
+            async run() {
+              assert.fail('An unusable backend must stay disabled');
+            },
+            async stop() {},
+            async discard() {},
+          },
+        ],
+      },
+    ],
+  });
+  const unavailable = logs.filter(
+    ({ event }) => event === 'exec.backend_unavailable',
+  );
+  assert.equal(unavailable.length, 1);
+  const error = String(unavailable[0]?.error);
+  // The log keeps the whole error: every output line, the cause, the stack.
+  assert.match(error, /^local-sandbox: The base image could not be built\.\n/);
+  assert.ok(error.includes('Podman exited with code 125.'), error);
+  assert.ok(error.includes('STEP 1/2: FROM'), error);
+  assert.ok(error.includes('sd-bus call: Interactive authentication'), error);
+  assert.ok(error.includes('Caused by: Error: Base image build stopped'));
+  assert.match(error, /\n {4}at /u);
+  assert.equal(JSON.stringify(logs).includes(secret), false);
+
+  const reports = await gateway.doctor();
+  const image = reports.find(({ id }) => id === 'image');
+  assert.equal(
+    image?.output,
+    'proxy token [redacted]\nError: crun: sd-bus call: Interactive authentication required: Permission denied',
+  );
+  assert.ok(image?.cause?.includes('Podman exited with code 125.'));
+  assert.equal('error' in image!, false);
+  const selection = reports.find(({ id }) => id === 'exec-backend');
+  // The summary names the failure; the full error stays in the cause.
+  assert.equal(
+    selection?.detail,
+    'No sandbox backend is usable. local-sandbox: The base image could not be built.',
+  );
+  assert.ok(selection?.cause?.includes('sd-bus call'));
+  assert.equal(JSON.stringify(reports).includes(secret), false);
+});
+
 for (const locale of ['en', 'zh-TW'] as const) {
   test(`an agent startup failure shows its redacted cause in ${locale}`, async (t) => {
     const secret = 'fixture-credential-value';
