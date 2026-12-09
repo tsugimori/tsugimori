@@ -14,6 +14,7 @@ import type {
   ChatRecord,
   MessageMetadata,
   MessageRecord,
+  OriginRef,
   Store,
   TicketArtifactKind,
   TicketEvent,
@@ -34,7 +35,7 @@ import {
   ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
-import { workAdapterId } from '@tsugimori/storage';
+import { parseMirrorId, workAdapterId } from '@tsugimori/storage';
 
 import type {
   DecisionFinding,
@@ -46,7 +47,6 @@ import type {
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
 import type { Projects, TicketCommit } from './projects.ts';
-import type { OriginRef } from './work-adapter.ts';
 
 import { waitedReviewTimeoutMs } from './decision-review.ts';
 import { describeError } from './errors.ts';
@@ -63,7 +63,6 @@ import {
   mirrorAttachment,
   mirrorId,
   mirrorPrefix,
-  parseMirrorId,
   ticketOfWorkChat,
   WorkAdapter,
   workChat,

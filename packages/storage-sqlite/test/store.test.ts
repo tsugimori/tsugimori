@@ -1257,3 +1257,107 @@ test('forgetting a bot reply also deletes the recorded text of its sends and edi
     store.close();
   }
 });
+
+test('a work chat keeps the quote of a reply whose target is visible only in its platform chat', () => {
+  const store = new SqliteStore(':memory:');
+  const origin = { adapterId: 'tg', chatId: 'group' };
+  const work = { adapterId: '~work', chatId: '1' };
+  const mirror = (messageId: string) => `tg/group/${messageId}`;
+  const user = { adapterId: 'tg', userId: 'owner', display: null };
+  const record = (
+    chat: typeof origin,
+    messageId: string,
+    {
+      incognitoId = null,
+      metadata = null,
+      replyTo = null,
+    }: Pick<
+      Partial<Parameters<SqliteStore['recordInbound']>[2]>,
+      'incognitoId' | 'metadata' | 'replyTo'
+    > = {},
+  ) =>
+    store.recordInbound({ ...chat, kind: 'group', title: null }, user, {
+      ...chat,
+      messageId,
+      direction: 'inbound',
+      userId: user.userId,
+      text: messageId,
+      threadId: null,
+      raw: null,
+      incognitoId,
+      metadata,
+      replyTo,
+    })!;
+  const replyMetadata = (target: string, quote?: string) => ({
+    id: target,
+    sender: { id: 'bot', name: 'Bot' },
+    text: `Full ${target}`,
+    ...(quote !== undefined && { quote }),
+    replyChain: [
+      { id: 'root', text: 'Root' },
+      {
+        id: target,
+        sender: { id: 'bot', name: 'Bot' },
+        text: `Full ${target}`,
+        ...(quote !== undefined && { quote }),
+      },
+    ],
+  });
+  /** A platform reply and its work chat mirror, which names the target by mirror ID. */
+  const reply = (messageId: string, target: string, quote?: string) => {
+    const metadata = { replyTo: replyMetadata(target, quote) };
+    record(origin, messageId, { replyTo: target, metadata });
+    record(work, mirror(messageId), {
+      replyTo: null,
+      metadata: { replyTo: { ...metadata.replyTo, id: mirror(target) } },
+    });
+  };
+  const replyIn = (chat: typeof origin, messageId: string) =>
+    store
+      .recentMessages(chat, { throughSeq: Number.MAX_SAFE_INTEGER })
+      .find((row) => row.messageId === messageId)?.metadata?.replyTo;
+
+  record(origin, 'root');
+  for (const id of ['shown', 'plain', 'deleted', 'secret', 'private'])
+    record(origin, id, {
+      replyTo: 'root',
+      ...(id === 'private' && { metadata: { privateReply: true } }),
+    });
+  record(origin, 'incognito', { replyTo: 'root', incognitoId: 1 });
+  store.markDeleted(origin, 'deleted');
+  store.markSetupSecret(origin, 'secret');
+
+  reply('quoted', 'shown', 'the part');
+  reply('unquoted', 'plain');
+  for (const target of ['deleted', 'secret', 'private', 'incognito'])
+    reply(`to-${target}`, target, 'hidden part');
+
+  // The quote stays; the target's text, sender and chain do not reach the work chat.
+  assert.deepEqual(replyIn(work, mirror('quoted')), {
+    id: mirror('shown'),
+    quote: 'the part',
+  });
+  // A reply without a quote keeps only the target ID.
+  assert.deepEqual(replyIn(work, mirror('unquoted')), { id: mirror('plain') });
+  // A target that cannot be shown in its platform chat drops the quote too.
+  for (const target of ['deleted', 'secret', 'private', 'incognito'])
+    assert.deepEqual(replyIn(work, mirror(`to-${target}`)), {
+      id: mirror(target),
+    });
+  // The platform chat keeps the whole reply.
+  assert.deepEqual(
+    replyIn(origin, 'quoted'),
+    replyMetadata('shown', 'the part'),
+  );
+  assert.deepEqual(replyIn(origin, 'unquoted'), replyMetadata('plain'));
+  // A platform chat that moved keeps its messages, so the quote stays.
+  assert.equal(store.migrateChat(origin, 'supergroup'), true);
+  assert.deepEqual(replyIn(work, mirror('quoted')), {
+    id: mirror('shown'),
+    quote: 'the part',
+  });
+  assert.deepEqual(replyIn(work, mirror('to-deleted')), {
+    id: mirror('deleted'),
+  });
+  store.close();
+});

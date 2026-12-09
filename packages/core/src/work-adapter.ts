@@ -18,19 +18,14 @@ import type {
   SendReceipt,
   StatusReaction,
 } from '@tsugimori/plugin-sdk';
-import type { Store, TicketRecord } from '@tsugimori/storage';
+import type { OriginRef, Store, TicketRecord } from '@tsugimori/storage';
 
 import { SendFailure } from '@tsugimori/plugin-sdk';
-import { workAdapterId } from '@tsugimori/storage';
+import { parseMirrorId, workAdapterId } from '@tsugimori/storage';
 
 import type { Outbound } from './outbound.ts';
 
 import { conversationId } from './outbound.ts';
-
-/** A message in a platform conversation, as referenced from a ticket work chat. */
-export interface OriginRef extends ChatRef {
-  messageId: string;
-}
 
 /**
  * The message ID a work chat uses for a message stored in a platform conversation.
@@ -56,23 +51,6 @@ export function inSource(messageId: string, prefix: string | undefined) {
     !messageId.includes('/') ||
     messageId.startsWith(prefix)
   );
-}
-
-export function parseMirrorId(id: string): OriginRef | undefined {
-  const parts = id.split('/');
-  if (parts.length !== 3 || parts.some((part) => !part)) return;
-  try {
-    const [adapterId, chatId, messageId] = parts.map(decodeURIComponent) as [
-      string,
-      string,
-      string,
-    ];
-    if (adapterId === workAdapterId) return;
-    return { adapterId, chatId, messageId };
-  } catch {
-    // A malformed escape is not one of our IDs; it is not an error to record.
-    return;
-  }
 }
 
 /** A mirrored attachment names its platform adapter in its file ID. */

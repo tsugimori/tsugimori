@@ -15,6 +15,7 @@ import type { TaskRecord, TraceSpan } from '@tsugimori/storage';
 
 import { loadConfig } from '@tsugimori/config';
 import { agentHome, renderContextLine } from '@tsugimori/plugin-sdk';
+import { parseMirrorId } from '@tsugimori/storage';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import {
@@ -34,7 +35,6 @@ import type { Logger } from '../src/index.ts';
 
 import { Gateway, PluginRegistry } from '../src/index.ts';
 import { Tickets } from '../src/tickets.ts';
-import { parseMirrorId } from '../src/work-adapter.ts';
 import { createPlatform } from '../test/fixtures/gateway.ts';
 
 /** One message of an exported thread. */

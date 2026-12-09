@@ -71,7 +71,11 @@ import {
   errorDetail,
   finalJobStatuses,
 } from '@tsugimori/plugin-sdk';
-import { taskTraceLimit, workAdapterId } from '@tsugimori/storage';
+import {
+  parseMirrorId,
+  taskTraceLimit,
+  workAdapterId,
+} from '@tsugimori/storage';
 import {
   and,
   asc,
@@ -4849,7 +4853,7 @@ export class SqliteStore implements Store {
         incognitoThreadId,
       })
         ? reply
-        : { id: reply.id };
+        : this.#hiddenReply(ref, reply);
     // Keep the original reply filters for history tools, summaries, and unscoped attachment lookups.
     const visibility: MessageVisibility =
       replyVisibility === 'explicit'
@@ -4861,8 +4865,33 @@ export class SqliteStore implements Store {
         !this.#messageVisible(ref, id, migratedFromChatId, visibility),
     );
     if (hidden === -1) return reply;
-    if (hidden === chain.length - 1) return { id: reply.id };
+    if (hidden === chain.length - 1) return this.#hiddenReply(ref, reply);
     return { ...reply, replyChain: chain.slice(hidden + 1) };
+  }
+
+  /**
+   * A reply whose target the chat cannot show keeps only its ID. A ticket
+   * work chat also keeps the quote, which is part of the sender's own message,
+   * when the target is only missing from the work chat but still visible in
+   * the platform chat the mirror came from.
+   */
+  #hiddenReply(ref: ChatRef, reply: ReplyTarget): ReplyTarget {
+    const origin =
+      reply.quote !== undefined && ref.adapterId === workAdapterId
+        ? parseMirrorId(reply.id)
+        : undefined;
+    if (!origin) return { id: reply.id };
+    // A group that became a supergroup keeps its messages under the old chat ID.
+    const chat = this.resolveChat(origin);
+    const migratedFrom = chat.chatId === origin.chatId ? '' : origin.chatId;
+    return this.#messageVisible(chat, origin.messageId, migratedFrom, {
+      reply: 'explicit',
+    }) &&
+      this.#messageVisible(chat, origin.messageId, migratedFrom, {
+        incognitoId: null,
+      })
+      ? { id: reply.id, quote: reply.quote }
+      : { id: reply.id };
   }
 
   #redactMessageReply<
