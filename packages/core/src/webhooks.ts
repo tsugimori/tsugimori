@@ -62,6 +62,7 @@ export class Webhooks implements WebhookIngress {
   #queue = Promise.resolve<unknown>(undefined);
   #timer?: NodeJS.Timeout;
   #interval?: NodeJS.Timeout;
+  #verifiedSaves = 0;
 
   constructor(deps: Dependencies) {
     this.#deps = deps;
@@ -240,8 +241,29 @@ export class Webhooks implements WebhookIngress {
     }
   }
 
-  async configure(snapshot: WorkspaceConfig, running = false) {
-    const changed = await this.#enqueue(() => this.#configure(snapshot));
+  /**
+   * How many ingress settings `verifySetup` has saved. A config reload reads
+   * this before it reads the workspace file and passes it to `configure`.
+   */
+  get verifiedSaves() {
+    return this.#verifiedSaves;
+  }
+
+  /**
+   * Applies a workspace snapshot. With `verifiedSaves`, a snapshot read before
+   * a later `verifySetup` save is stale and is skipped, so it cannot undo the
+   * verified ingress; that save triggers another reload with the new file.
+   */
+  async configure(
+    snapshot: WorkspaceConfig,
+    running = false,
+    verifiedSaves?: number,
+  ) {
+    const changed = await this.#enqueue(async () =>
+      verifiedSaves === undefined || verifiedSaves === this.#verifiedSaves
+        ? this.#configure(snapshot)
+        : false,
+    );
     if (changed && running) this.#checkInBackground();
   }
 
@@ -312,6 +334,7 @@ export class Webhooks implements WebhookIngress {
         );
         if (failures.length) throw new SetupError(failures.join('\n'));
         await save(config);
+        this.#verifiedSaves++;
       } catch (error) {
         const restoreFailures: string[] = [];
         const restoreErrors: unknown[] = [];

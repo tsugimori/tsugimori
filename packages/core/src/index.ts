@@ -1758,6 +1758,9 @@ export class Gateway {
           this.#reloadPending = true;
           return false;
         }
+        // Ingress setup saves its verified settings outside this queue; a
+        // snapshot read before such a save must not undo it.
+        const verifiedSaves = this.#webhooks.verifiedSaves;
         const snapshot = await loadConfig(this.#deps.workspace, this.#registry);
         if (removal && !isDeepStrictEqual(snapshot.config, removal.current))
           throw new SetupError(removalMessages(removal.plan.locale).changed);
@@ -1766,10 +1769,12 @@ export class Gateway {
           await this.#apply(
             { ...snapshot, config: removal.next },
             removal.plan,
+            undefined,
+            verifiedSaves,
           );
         } else {
           login?.signal?.throwIfAborted();
-          await this.#apply(snapshot, undefined, login);
+          await this.#apply(snapshot, undefined, login, verifiedSaves);
         }
         return true;
       }),
@@ -1786,6 +1791,7 @@ export class Gateway {
     snapshot: WorkspaceConfig,
     removal?: RemovalTarget,
     login?: { signal?: AbortSignal; target: RemovalTarget },
+    verifiedSaves?: number,
   ) {
     const previous =
       this.#state === 'running' ? this.#runtime.config : undefined;
@@ -1798,7 +1804,12 @@ export class Gateway {
       await this.#runtime.apply(
         snapshot,
         removal,
-        () => this.#webhooks.configure(snapshot, this.#state === 'running'),
+        () =>
+          this.#webhooks.configure(
+            snapshot,
+            this.#state === 'running',
+            verifiedSaves,
+          ),
         login,
       );
       const { config } = this.#runtime;

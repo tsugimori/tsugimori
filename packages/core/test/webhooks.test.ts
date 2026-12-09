@@ -6,11 +6,12 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
-import { loadConfig, loadSettings } from '@tsugimori/config';
+import { loadConfig, loadSettings, updateSettings } from '@tsugimori/config';
 import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
+import { randomInt } from 'node:crypto';
 import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -27,15 +28,32 @@ import { GuidedSetup } from '../src/setup.ts';
 import { probePath, WebhookListener } from '../src/webhook-listener.ts';
 import { Webhooks } from '../src/webhooks.ts';
 
+// The gateway binds these addresses itself, so the test closes the port again
+// before it is used. A port from the ephemeral range (Linux 32768–60999,
+// macOS and Windows 49152–65535) can be taken meanwhile by any outgoing
+// loopback connection or port-0 listener on a busy host, so pick one below it.
+// A port is handed out once per file, so two addresses of a test never match.
+const testPorts = { first: 20_000, last: 32_767 };
+const handedOut = new Set<number>();
+
 async function freeAddress() {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
-  return '127.0.0.1:' + address.port;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const port =
+      testPorts.first + randomInt(testPorts.last - testPorts.first + 1);
+    if (handedOut.has(port)) continue;
+    const server = createServer();
+    const bound = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (!bound) continue;
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    handedOut.add(port);
+    return '127.0.0.1:' + port;
+  }
+  throw new Error('No free test port below the ephemeral range');
 }
 
 const publicUrl = 'https://hooks.example.com';
@@ -212,6 +230,59 @@ test('ingress probes require the pending nonce, classify failures, and release t
   await release();
   await ingress.stop();
   await assert.rejects(fetch('http://' + listen + probePath + 'closed'));
+});
+
+test('a config reload read before a verified ingress save does not undo it', async (t) => {
+  const listen = await freeAddress();
+  const router = await freeAddress();
+  const registry = new PluginRegistry([fixtureIngress]);
+  const withoutHostname = {
+    provider: 'cloudflare',
+    listen: router,
+    webhookListen: listen,
+  };
+  const workspace = await workspaceWith(t, { ingress: withoutHostname });
+  const ingress = new Webhooks({
+    registry,
+    workspace,
+    fetch: (input, init) => forward(router, input, init),
+  });
+  t.after(() => ingress.stop());
+  const stale = await loadConfig(workspace, registry);
+  await ingress.configure(stale);
+  assert.equal(ingress.status().state, 'unconfigured');
+  // A reload notes the saves before it reads the file, then setup saves the
+  // verified hostname before the reload applies what it read.
+  const verifiedSaves = ingress.verifiedSaves;
+  const candidate = ingressConfig(router, listen);
+  await ingress.verifySetup(candidate, stale, new AbortController().signal, {
+    webhookOnly: true,
+    save: (verified) =>
+      updateSettings(workspace, registry, (current) => {
+        current.ingress = verified;
+      }),
+  });
+  assert.equal(ingress.status().state, 'ok');
+  await ingress.configure(stale, true, verifiedSaves);
+  assert.equal(ingress.status().state, 'ok');
+  // The reload the save triggers reads the saved hostname and keeps the probe.
+  await ingress.configure(
+    await loadConfig(workspace, registry),
+    true,
+    ingress.verifiedSaves,
+  );
+  assert.equal(ingress.status().state, 'ok');
+  // Without a save in between, a reload applies what it read, such as a
+  // hostname removed by hand.
+  await updateSettings(workspace, registry, (current) => {
+    current.ingress = withoutHostname;
+  });
+  await ingress.configure(
+    await loadConfig(workspace, registry),
+    true,
+    ingress.verifiedSaves,
+  );
+  assert.equal(ingress.status().state, 'unconfigured');
 });
 
 test('pending probe nonces expire after 60 seconds and the listener caps concurrent probes', async (t) => {
