@@ -107,6 +107,8 @@ export interface ExecDeps {
   backend: Backend;
   /** Variables for every job: `runner.env` and the stored Claude secrets. */
   env(): Promise<Record<string, string>>;
+  /** The shortest time limit a run gets; 1 s unless given. */
+  minTimeoutMs?: number;
   /** Where the scripts write their process ID: a directory jobs can write. */
   pidDir: string;
   /** The runner's secret redaction; private key blocks are removed after it. */
@@ -162,7 +164,7 @@ export class DirectRuns {
         `${runnerExecLimits.concurrent} direct runs are already running on this runner`,
       );
     const timeoutMs = Math.min(
-      Math.max(1_000, request.timeoutMs),
+      Math.max(this.#deps.minTimeoutMs ?? 1_000, request.timeoutMs),
       runnerExecLimits.maxTimeoutMs,
     );
     const { backend, redact } = this.#deps;

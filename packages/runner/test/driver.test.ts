@@ -52,11 +52,12 @@ async function started(
   prompt: string,
   jobId: string,
   delivery: RunnerDispatch['delivery'] = 'branch',
+  extra: Partial<DriverDeps> = {},
 ) {
   const fixture = await runnerFixture();
   const events: Event[] = [];
   const job = new ClaudeJob(
-    driverDeps(fixture, events),
+    driverDeps(fixture, events, extra),
     ClaudeJob.newMeta(dispatch(fixture.repo, jobId, prompt, delivery), 0),
   );
   await job.save();
@@ -484,6 +485,7 @@ test('a restarted runner takes the answer to a question asked before it', async 
 test('a reply to a job that is not waiting is refused', async () => {
   const { events, job } = await started('SLEEP long', 'job-reply-running');
   driverLimits.killGraceMs = 1_000;
+  driverLimits.killCheckMs = 20;
   await assert.rejects(job.reply('any', 'blue'), /not waiting/);
   assert.equal(job.meta.state, 'running');
   assert.ok(!types(events).includes('job.resumed'));
@@ -504,7 +506,11 @@ test('cancelling a job that waits for an answer finishes it as cancelled', async
 
 test('a usage limit waits for the reset and resumes', async () => {
   driverLimits.quotaResumeDelayMs = 0;
-  const { events, job } = await started('QUOTA now', 'job-quota');
+  // The clock jumps to the reset, which the fake lead puts up to 1 s ahead.
+  let skew = 0;
+  const { events, job } = await started('QUOTA now', 'job-quota', 'branch', {
+    now: () => Date.now() + skew,
+  });
   await until(
     () => job.meta.state === 'waiting_quota',
     () => job.poll(),
@@ -512,6 +518,7 @@ test('a usage limit waits for the reset and resumes', async () => {
   const quota = events.find((event) => event.type === 'job.quota');
   assert.ok(quota?.type === 'job.quota');
   assert.ok(quota.resetAt > Date.now() - 5_000);
+  skew = Math.max(0, quota.resetAt - Date.now());
   await until(
     () => job.meta.state === 'done',
     () => job.poll(),
@@ -543,6 +550,7 @@ test('the progress tool takes over from commentary', async () => {
 
 test('cancel kills the process group and salvages uncommitted work', async () => {
   driverLimits.killGraceMs = 2_000;
+  driverLimits.killCheckMs = 20;
   const { fixture, events, job } = await started('SLEEP long', 'job-cancel');
   const tree = job.meta.tree!;
   await until(async () => {
@@ -571,6 +579,7 @@ test('cancel kills the process group and salvages uncommitted work', async () =>
 test('a timeout cancel reports timed_out', async () => {
   const { events, job } = await started('SLEEP again', 'job-timeout');
   driverLimits.killGraceMs = 1_000;
+  driverLimits.killCheckMs = 20;
   await until(() =>
     access(join(job.dir, 'pid')).then(
       () => true,

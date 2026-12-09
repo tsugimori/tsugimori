@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { chmod, cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -51,21 +52,41 @@ export const frameworkIdentity = {
 /** A fictional global git identity of the runner's machine. */
 export const hostIdentity = { name: 'Host Person', email: 'host@example.com' };
 
+let originTemplate: Promise<string> | undefined;
+
+/**
+ * A bare `origin` with one commit on `main`, built once per test process and
+ * copied for each fixture, so every fixture starts from the same commit
+ * without running git again. Nothing writes to the template itself.
+ */
+function originTemplateDir() {
+  originTemplate ??= (async () => {
+    const root = await mkdtemp(join(tmpdir(), 'tsugimori-runner-template-'));
+    process.once('exit', () => rmSync(root, { recursive: true, force: true }));
+    const origin = join(root, 'origin.git');
+    const seed = join(root, 'seed');
+    const env = { ...process.env, ...identity };
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], {
+      env,
+    });
+    execFileSync('git', ['init', '-q', '-b', 'main', seed], { env });
+    await writeFile(join(seed, 'README.md'), '# test\n');
+    execFileSync('git', ['add', '.'], { cwd: seed, env });
+    execFileSync('git', ['commit', '-q', '-m', 'chore: start'], {
+      cwd: seed,
+      env,
+    });
+    execFileSync('git', ['push', '-q', origin, 'main'], { cwd: seed, env });
+    return origin;
+  })();
+  return originTemplate;
+}
+
 /** A bare `origin` with one commit on `main`, a fake `claude` on PATH and runner paths. */
 export async function runnerFixture() {
   const root = await mkdtemp(join(tmpdir(), 'tsugimori-runner-test-'));
   const origin = join(root, 'origin.git');
-  const seed = join(root, 'seed');
-  const env = { ...process.env, ...identity };
-  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { env });
-  execFileSync('git', ['init', '-q', '-b', 'main', seed], { env });
-  await writeFile(join(seed, 'README.md'), '# test\n');
-  execFileSync('git', ['add', '.'], { cwd: seed, env });
-  execFileSync('git', ['commit', '-q', '-m', 'chore: start'], {
-    cwd: seed,
-    env,
-  });
-  execFileSync('git', ['push', '-q', origin, 'main'], { cwd: seed, env });
+  await cp(await originTemplateDir(), origin, { recursive: true });
   const bin = join(root, 'bin');
   await mkdir(bin);
   await writeFile(

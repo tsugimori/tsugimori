@@ -168,6 +168,8 @@ export const driverLimits = {
   summaryBytes: 16 * 1024,
   testTailBytes: 8 * 1024,
   killGraceMs: 15_000,
+  /** How often a stopping agent's process group is checked within the grace. */
+  killCheckMs: 500,
   quotaResumeDelayMs: 60_000,
   /** When a usage limit gives no reset time, try again after this long. */
   quotaFallbackMs: 30 * 60_000,
@@ -1111,7 +1113,9 @@ export class ClaudeJob {
           (await this.#backend.exec(`kill -0 -${pid} 2>/dev/null`)).code !== 0
         )
           break;
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await new Promise((resolve) =>
+          setTimeout(resolve, driverLimits.killCheckMs),
+        );
       }
       await this.#backend.exec(`kill -KILL -${pid} 2>/dev/null; true`);
     }
