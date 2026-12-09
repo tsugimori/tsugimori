@@ -691,47 +691,57 @@ test('a file name that reads like an instruction appears only inside the data bl
   assert.equal(text.match(/^\[Runner job finished\]/gmu)?.length, 1);
 });
 
-test('the wake carries the latest round alone and its test results once', () => {
+test('the wake carries every round of the report and its test results once', () => {
   const latest =
     'Final report: changed packages/core/src/a.ts and docs/b.md.\nTests:\nℹ pass 10\nℹ fail 0';
-  const { text } = wakeOf(
-    [
-      '--- Round 3 (latest) ---',
-      latest,
-      '',
-      '--- Round 2 ---',
-      'Waiting for the checks to finish.',
-      '',
-      '--- Round 1 ---',
-      'First report: changed packages/core/src/a.ts.',
-    ].join('\n'),
-    'ℹ pass 10\nℹ fail 0',
-  );
+  const summary = [
+    '--- Round 3 (latest) ---',
+    latest,
+    '',
+    '--- Round 2 ---',
+    'Waiting for the checks to finish.',
+    '',
+    '--- Round 1 ---',
+    'First report: changed packages/core/src/a.ts.',
+  ].join('\n');
+  const { text } = wakeOf(summary, 'ℹ pass 10\nℹ fail 0');
   assert.ok(
     text.includes(
-      `\nJOB_OUTPUT_000000000000\n${latest}\nJOB_OUTPUT_000000000000`,
+      `\nJOB_OUTPUT_000000000000\n${summary}\nJOB_OUTPUT_000000000000`,
     ),
   );
-  assert.doesNotMatch(text, /Round|Waiting for the checks|First report/u);
-  assert.match(
-    text,
-    /\nThe report below is the latest round; 2 earlier rounds are in job\.get\.\n/u,
-  );
   assert.equal(text.match(/ℹ pass 10/gu)?.length, 1);
+  assert.doesNotMatch(text, /Changed files:/u);
 });
 
-test('the test results follow the report when it does not hold them', () => {
-  const { text } = wakeOf('Changed things.', 'ℹ pass 10\nℹ fail 0');
-  assert.match(
-    text,
-    /\nChanged things\.\nChanged files:\npackages\/core\/src\/a\.ts \+3 −1\ndocs\/b\.md \+2 −0\nTests:\nℹ pass 10\nℹ fail 0\nJOB_OUTPUT_/u,
-  );
+test('a last round that points back keeps the full report of the earlier round', () => {
+  // Seen on runners: a reminder starts one more round after the report,
+  // and that round only says the report stands.
+  const full = [
+    '# #80 history message wrapper shortened: PR #64 opened, not merged',
+    'Changed packages/core/src/a.ts and docs/b.md: the wrapper is shorter.',
+    '## Tests',
+    'ℹ pass 1811',
+    'ℹ fail 0',
+  ].join('\n');
+  const summary = [
+    '--- Round 2 (latest) ---',
+    'Check run 3 had already finished. The full report is in my previous message.',
+    '',
+    '--- Round 1 ---',
+    full,
+  ].join('\n');
+  // The runner takes the test tail from the latest round, which has none.
+  const { text } = wakeOf(summary, '');
+  assert.ok(text.includes(full));
+  assert.ok(text.includes('The full report is in my previous message.'));
+  assert.equal(text.match(/ℹ pass 1811/gu)?.length, 1);
+  assert.doesNotMatch(text, /Changed files:|\nTests:\n/u);
 });
 
 test('a report of one round is carried whole', () => {
   const { text } = wakeOf('Only round.\n--- not a round heading ---');
   assert.ok(text.includes('\nOnly round.\n--- not a round heading ---\n'));
-  assert.doesNotMatch(text, /earlier round/u);
 });
 
 test('an exec job wake has no turn instructions', () => {
