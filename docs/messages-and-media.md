@@ -88,7 +88,7 @@ The trace records what each bot message showed in the chat, so formatting and bu
 
 `entities` is an empty list for a message without formatting, such as every LINE message. It is `not reported` when the platform plugin does not report its formatting, as with Teams; `text` is then the text the gateway asked to send. It is `redacted` when a secret crossed the edge of a run, so only the redacted text is kept.
 
-Recording costs no model calls and never delays or fails the message: the spans are written in the background, and a text that cannot be redacted is left out. The records stay out of the chat history, so the agent sees the same history as before. Private messages with a secret, such as a pairing code, are not recorded, and the step and status messages of the `/setup` flow are not recorded either. When `/forgot` deletes a bot message, it also deletes the spans that recorded it. Progress messages keep their own spans, described in [Show progress](#show-progress).
+Recording costs no model calls and never delays or fails the message: the spans are written in the background, and a text that cannot be redacted is left out. The records stay out of the chat history, so the agent sees the same history as before. Private messages with a secret, such as a pairing code, are not recorded, and the step and status messages of the `/setup` flow are not recorded either. When `/forgot` deletes a bot message, it also deletes the spans that recorded it, including spans still waiting to be written when it runs. Progress messages keep their own spans, described in [Show progress](#show-progress).
 
 To read them with SQL, for example the last messages the bot sent or edited in one chat, with their formatting and buttons:
 

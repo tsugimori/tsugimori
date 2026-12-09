@@ -105,8 +105,6 @@ export class ChatForgetting {
       this.#deps.cancelSummary(chat);
       for (const { chat: work } of mirrors.values())
         this.#deps.cancelSummary(work);
-      // Spans of the deleted tasks must reach storage before the deletion.
-      await trace.flush();
       const files = await this.#downloads(chat, ids);
       const hosted = selected.flatMap(({ direction, seq }) =>
         direction === 'outbound'
@@ -124,6 +122,9 @@ export class ChatForgetting {
         mirrorId({ ...chat, messageId }),
       );
       const evidenceIds = new Set(mirrorIds);
+      // Spans of the deleted tasks and messages must reach storage before
+      // the deletion, with nothing awaited in between.
+      await trace.flush();
       const counts = store.forgetMessages(
         chat,
         selected.map(({ seq }) => seq),
@@ -212,6 +213,13 @@ export class ChatForgetting {
             error: this.#deps.describe(error),
           });
         }
+      // A send or edit of a deleted bot message whose span was still
+      // queued for storage when the deletion ran.
+      const sent = selected.filter(({ direction }) => direction === 'outbound');
+      if (sent.length) {
+        await trace.flush();
+        add({ trace_spans: store.forgetSentSpans(chat, sent) });
+      }
       const total = (table: string) => counts[table] ?? 0;
       const recorded = {
         messages: total('messages'),

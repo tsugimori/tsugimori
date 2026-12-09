@@ -2,16 +2,29 @@ import type {
   AgentRequest,
   InboundMessage,
   OutboundMessage,
+  PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
 
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
-import { mkdir, realpath, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
+import type { HookRunner } from '../src/hooks.ts';
+
 import { ChatForgetting, parseForgetArgs } from '../src/forgot.ts';
+import { Outbound } from '../src/outbound.ts';
 import { evidenceWithout } from '../src/tickets.ts';
 import { mirrorId, workChat } from '../src/work-adapter.ts';
 import {
@@ -648,4 +661,86 @@ test('/forgot deletes quoted copies, ticket work chat copies and hosted media fi
     store.getMessage(work, mirrorId({ ...other, messageId: 'x' }))?.metadata,
     quote('secret'),
   );
+});
+
+test('/forgot right after a send leaves no recorded text of the deleted reply', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-forgot-'));
+  const path = join(directory, 'gateway.db');
+  const store = new SqliteStore(path);
+  // Spans stay queued until something flushes them.
+  const trace = new Tracer(store, { flushDelayMs: 60_000 });
+  t.after(async () => {
+    await trace.flush();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const outbound = new Outbound({
+    hooks: { emit: async () => {} } as unknown as HookRunner,
+    log: () => {},
+    redact: (text) => text,
+    store,
+    trace,
+  });
+  const adapter: PlatformAdapter = {
+    id: adapterId,
+    kind: 'fake',
+    capabilities: { outboundRate: { minIntervalMs: 0 } },
+    start: async () => {},
+    stop: async () => {},
+    async send(message) {
+      return {
+        messageId: 'bot-1',
+        parts: [{ messageId: 'bot-1', text: message.text, entities: [] }],
+      };
+    },
+    async editMessage(_target, message) {
+      return { text: message.text, entities: [] };
+    },
+  };
+  await outbound.send(adapter, {
+    chatId: chat.chatId,
+    text: 'Private reply',
+    buttons: [{ id: 'choice:a', label: 'Private button' }],
+  });
+  const sent = store.getMessage(chat, 'bot-1');
+  assert.ok(sent);
+  const forgetting = new ChatForgetting({
+    store,
+    trace,
+    log: () => {},
+    locale: () => 'en',
+    describe: String,
+    busy: () => false,
+    cancelApprovals: () => {},
+    cancelSummary: () => {},
+    // An edit of the reply whose span ends while the deletion runs.
+    resetSession: () => {
+      trace.record('outbound.edit', {
+        adapterId,
+        chatId: chat.chatId,
+        messageId: 'bot-1',
+        parts: [{ messageId: 'bot-1', text: 'Private edit', entities: [] }],
+      });
+      return true;
+    },
+    workdir: async () => '/nonexistent',
+    removeHostedMedia: async () => 0,
+  });
+  const reply = await forgetting.run(chat, 'reply', [sent], 'owner', 100);
+  assert.match(reply, /^Deleted · messages: 1/u);
+  await trace.flush();
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const rows = db
+      .prepare(
+        "SELECT name, attrs FROM trace_spans WHERE name LIKE 'outbound.%'",
+      )
+      .all() as { attrs: string; name: string }[];
+    assert.deepEqual(
+      rows.filter(({ attrs }) => /Private/u.test(attrs)),
+      [],
+    );
+  } finally {
+    db.close();
+  }
 });
