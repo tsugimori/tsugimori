@@ -98,12 +98,15 @@ export async function reviewRecord(
       ];
     }),
   );
-  const events = store.getTaskEvents(task.id).map((event) => {
-    if (event.kind !== 'tool') return { kind: event.kind, data: event.data };
-    const tool = tools.get(event.data.toolSeq);
-    tools.delete(event.data.toolSeq);
-    return { kind: 'tool', tool };
-  });
+  const events = store
+    .getTaskEvents(task.id)
+    .filter(({ kind }) => kind !== 'cli-additions')
+    .map((event) => {
+      if (event.kind !== 'tool') return { kind: event.kind, data: event.data };
+      const tool = tools.get(event.data.toolSeq);
+      tools.delete(event.data.toolSeq);
+      return { kind: 'tool', tool };
+    });
   // A call recorded without its own event still belongs in the record.
   for (const tool of tools.values()) events.push({ kind: 'tool', tool });
   return JSON.stringify({

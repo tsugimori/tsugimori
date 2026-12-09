@@ -29,7 +29,7 @@ Opening the store applies every pending migration from `packages/storage-sqlite/
 Execution records grow with every task. The store counts their size as the sum of:
 
 - Task input and output in `task_records`, and transcript events in `task_events`.
-- Guideline and platform guidance content that task records reference, in `context_blobs`.
+- Guideline and platform guidance content, and segments the agent CLI added to a turn, that task records reference, in `context_blobs`.
 - Raw platform payloads of messages.
 - Rolling summary versions in `chat_summary_versions`.
 

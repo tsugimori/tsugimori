@@ -1,4 +1,5 @@
 import type {
+  AgentCliAdditionsRequest,
   AgentCompactRequest,
   AgentCompactResult,
   AgentConnector,
@@ -31,6 +32,7 @@ import {
 } from '@tsugimori/plugin-sdk';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -38,6 +40,7 @@ import { promisify } from 'node:util';
 import type { ServerFrame, SpawnServer } from './app-server.ts';
 
 import { AppServer, asRecord, RpcError } from './app-server.ts';
+import { readCodexAdditions } from './cli-additions.ts';
 import {
   bundledContextWindows,
   codexCompactionConfig,
@@ -187,6 +190,15 @@ export class CodexAgent implements AgentConnector {
 
   describeQuota() {
     return this.#quota;
+  }
+
+  readCliAdditions(request: AgentCliAdditionsRequest) {
+    return readCodexAdditions(
+      this.#options.codexHome ||
+        process.env.CODEX_HOME ||
+        join(homedir(), '.codex'),
+      request,
+    );
   }
 
   economyModel() {

@@ -1,4 +1,8 @@
-import type { ChatRef, TaskRefs } from '@tsugimori/plugin-sdk';
+import type {
+  ChatRef,
+  CliAdditionsRecord,
+  TaskRefs,
+} from '@tsugimori/plugin-sdk';
 import type { ActiveTaskRefs } from '@tsugimori/storage';
 import type { NodeSQLiteDatabase } from 'drizzle-orm/node-sqlite';
 
@@ -115,6 +119,12 @@ export function pruneRecords(
             );
         };
         for (const task of active) preserve(task, task.refs);
+        for (const row of tx.all<{ data: string | Uint8Array }>(sql`
+          SELECT data FROM task_events WHERE kind = 'cli-additions'
+        `))
+          for (const { sha256 } of decodeRecord<CliAdditionsRecord>(row.data)
+            .segments)
+            blobs.add(sha256);
         for (const row of tx.all<ChatRef & { refs: string | Uint8Array }>(sql`
           SELECT r.refs, t.adapter_id AS adapterId, t.chat_id AS chatId FROM task_records r
           JOIN tasks t ON t.id = r.task_id

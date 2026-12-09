@@ -1361,3 +1361,54 @@ test('a work chat keeps the quote of a reply whose target is visible only in its
   });
   store.close();
 });
+
+test('keeps the CLI additions a task still records and finds them by chat', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const ref = { adapterId: 'a', chatId: 'c' };
+  const segment = (sha256: string) => ({
+    location: { kind: 'system-prompt' as const },
+    sha256,
+  });
+  for (const [createdAt, status, sha256] of [
+    [1, 'sent', 'finished-turn'],
+    [2, 'running', 'running-turn'],
+  ] as const) {
+    const id = 'task-' + createdAt;
+    store.createTask({
+      ...ref,
+      id,
+      createdAt,
+      sourceMessageId: 'source-' + createdAt,
+      status,
+      startedAt: createdAt,
+      finishedAt: null,
+      agentId: 'fake',
+      model: 'model',
+    });
+    store.saveContextBlob(sha256, 'x'.repeat(10_000));
+    store.appendTaskEvents(id, [
+      {
+        seq: 1,
+        at: createdAt,
+        kind: 'cli-additions',
+        data: { sessionId: 's', turn: createdAt, segments: [segment(sha256)] },
+      },
+    ]);
+  }
+  assert.deepEqual(
+    store.recentCliAdditions(ref, 3, 10).map(({ taskId }) => taskId),
+    ['task-2', 'task-1'],
+  );
+  assert.deepEqual(store.recentCliAdditions(ref, 2, 10)[0]?.data.segments, [
+    segment('finished-turn'),
+  ]);
+  assert.deepEqual(
+    store.recentCliAdditions({ ...ref, chatId: 'other' }, 3, 10),
+    [],
+  );
+  store.pruneRecords(0);
+  // The pruned task's events go, and its segment with them.
+  assert.equal(store.contextBlob('finished-turn'), undefined);
+  assert.equal(store.contextBlob('running-turn'), 'x'.repeat(10_000));
+});

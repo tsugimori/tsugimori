@@ -303,7 +303,9 @@ Use `attachmentBytes` for bounded downloads, `attachmentMime` for the base respo
 
 ## Agent connectors
 
-Register a connector factory in `definePlugin({ agents: { <kind>: factory } })`. Set `factory.implementation` to the connector's display name. An `AgentConnector` implements `run(request, io)`, an async iterable of `AgentEvent`s, and optionally `start`, `stop`, `compact`, `listModels`, `describeDefaults`, `describeQuota`, `describeSession`, `economyModel`, `reviewerModel`, and `thinkingLevels`.
+Register a connector factory in `definePlugin({ agents: { <kind>: factory } })`. Set `factory.implementation` to the connector's display name. An `AgentConnector` implements `run(request, io)`, an async iterable of `AgentEvent`s, and optionally `start`, `stop`, `compact`, `listModels`, `describeDefaults`, `describeQuota`, `describeSession`, `economyModel`, `readCliAdditions`, `reviewerModel`, and `thinkingLevels`.
+
+`readCliAdditions(request)` returns the segments the agent's CLI added to a turn's model input that the gateway did not send, such as reminders and the CLI's own system prompt, each with its location. The gateway calls it once after the reply with the session ID, working directory, the turn's start and end times, and the gateway's stable instruction blocks, so the connector can leave its own instructions out. Read the CLI's own session record, and throw with the reason when it cannot be read; the gateway records that reason. The record location and format stay inside the connector.
 
 Yield `tool.generating` with the call ID and the tool's name when the model begins writing a tool call, before its arguments are complete, if the backend's stream names the tool that early. Use the documented name of a gateway tool, such as `job.start`, and the agent's own name for a built-in tool. The gateway shows it in the task's status, for example `Preparing job.start… 0:47`. Do not emit it later than that; a backend that names tools only with complete arguments omits it.
 

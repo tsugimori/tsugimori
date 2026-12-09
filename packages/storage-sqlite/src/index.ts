@@ -4,6 +4,7 @@ import type {
   AdminTaskFilter,
   AdminTaskSummary,
   ChatRef,
+  CliAdditionsRecord,
   ContextBlock,
   JobEvent,
   JobRecord,
@@ -5486,7 +5487,8 @@ export class SqliteStore implements Store {
           kind === 'progress' ||
           kind === 'retry' ||
           kind === 'browser-egress' ||
-          kind === 'browser-egress-overflow',
+          kind === 'browser-egress-overflow' ||
+          kind === 'cli-additions',
       )
     ) {
       const task = this.getTask(taskId);
@@ -5612,6 +5614,28 @@ export class SqliteStore implements Store {
       .values({ name, appliedAt: at })
       .onConflictDoNothing()
       .run();
+  }
+
+  recentCliAdditions(ref: ChatRef, before: number, limit: number) {
+    ref = this.resolveChat(ref);
+    return this.#db
+      .select({ taskId: taskEvents.taskId, data: taskEvents.data })
+      .from(tasks)
+      .innerJoin(taskEvents, eq(taskEvents.taskId, tasks.id))
+      .where(
+        and(
+          chatScope(tasks, ref),
+          lt(tasks.createdAt, before),
+          eq(taskEvents.kind, 'cli-additions'),
+        ),
+      )
+      .orderBy(desc(tasks.createdAt), desc(taskEvents.seq))
+      .limit(limit)
+      .all()
+      .map(({ taskId, data }) => ({
+        taskId,
+        data: decodeRecord<CliAdditionsRecord>(data),
+      }));
   }
 
   contextBlob(sha256: string) {

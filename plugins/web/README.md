@@ -48,7 +48,7 @@ The server accepts only `GET`. Decisions on approvals and schedules go through t
 
 - **Overview** (`/`) shows agent state, sign-in, model and activity, recent tasks, ingress status, record usage, chat summaries, and read-only global notes. An unavailable agent or platform shows why it failed, such as the redacted cause of a startup failure.
 - **Tasks** (`/tasks`) filters tasks by status, agent, chat, platform, date, and trigger text. The token column shows task totals and the prompt cache hit ratio when available.
-- **Task details** (`/task/:taskId`) shows task totals and the final context size separately in the header. It also shows per-run input, cached input, cache writes, output, the hit ratio, and prompt composition, alongside timing, context, transcript, tool calls, final output, and trace.
+- **Task details** (`/task/:taskId`) shows task totals and the final context size separately in the header. It also shows per-run input, cached input, cache writes, output, the hit ratio, and prompt composition, alongside timing, context, what the agent CLI added to the model input (`cliAdditions`), transcript, tool calls, final output, and trace.
 - **Chat** (`/chat/:adapter/:chatId[/:topic]`) opens the latest message window and can load older messages. The task timeline expands active tasks and refreshes them over Server-Sent Events. The Tasks tab and the details panel show related tasks, routing, summaries, approvals, and schedules. Plain chat history also works with JavaScript disabled.
 - **Approvals and schedules** (`/ops`) shows pending and recently handled requests, grants, and schedules.
 

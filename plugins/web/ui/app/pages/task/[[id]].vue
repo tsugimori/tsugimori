@@ -9,9 +9,12 @@ import type {
 
 import type { ConsoleEvent } from '../../composables/useConsole.ts';
 
+import type { CliAdditionLocation } from '@tsugimori/plugin-sdk';
+
 import {
   Clock3,
   Code,
+  EyeOff,
   Layers3,
   ListTree,
   Terminal,
@@ -80,6 +83,15 @@ const transcript = computed(
     ) ?? [],
 );
 const trace = tracing.data;
+const cliAdditions = computed(() => data.value?.cliAdditions);
+function locationLabel(location: CliAdditionLocation) {
+  return location.kind === 'system-prompt'
+    ? t('CLI system prompt', 'CLI 系統提示')
+    : t(
+        `Message ${location.index} · ${location.role}`,
+        `第 ${location.index} 則訊息 · ${location.role}`,
+      );
+}
 const task = computed(() => data.value?.task ?? trace.value?.task);
 const cacheHit = computed(() =>
   cacheHitRatio(
@@ -268,9 +280,10 @@ useHead({
       :aria-label="t('Task sections', '任務區段')"
     >
       <a v-if="data" href="#context">{{ m.context }}</a><a
-        v-if="data"
-        href="#transcript"
-        >{{ m.transcript }}</a
+        v-if="cliAdditions"
+        href="#cli-additions"
+        >{{ t('Added by the agent CLI', 'agent CLI 自己加的內容') }}</a
+      ><a v-if="data" href="#transcript">{{ m.transcript }}</a
       ><a v-if="data" href="#output">{{ m.output }}</a
       ><a v-if="trace" href="#trace">{{ m.trace }}</a>
     </nav>
@@ -376,6 +389,78 @@ useHead({
             />
           </details>
           <p v-if="!data.context.length" class="empty">{{ m.unavailable }}</p>
+        </ConsolePanel>
+        <ConsolePanel
+          v-if="cliAdditions"
+          id="cli-additions"
+          :title="t('Added by the agent CLI', 'agent CLI 自己加的內容')"
+          :icon="EyeOff"
+          :subtitle="
+            t(
+              `Turn ${cliAdditions.turn} of the session`,
+              `本 session 第 ${cliAdditions.turn} 回合`,
+            )
+          "
+        >
+          <p class="detail-inset muted">
+            {{
+              t(
+                'Sent to the model by the agent CLI itself; the gateway input above does not include it.',
+                '由 agent CLI 自己送進模型；上方 gateway 的輸入不含這些內容。',
+              )
+            }}
+          </p>
+          <div v-if="cliAdditions.error" class="detail-inset">
+            <p class="error-text">
+              {{
+                t(
+                  'Could not read the agent CLI record',
+                  '讀不到 agent CLI 的紀錄',
+                )
+              }}
+              · {{ firstLine(cliAdditions.error) }}
+            </p>
+            <ErrorDetail :detail="cliAdditions.error" />
+          </div>
+          <details
+            v-for="segment in cliAdditions.segments"
+            :key="segment.sha256"
+            class="context-row"
+            :open="!segment.from"
+          >
+            <summary>
+              <Tag
+                :value="
+                  segment.from
+                    ? t(
+                        `Carried over from turn ${segment.from.turn}`,
+                        `沿用自第 ${segment.from.turn} 回合`,
+                      )
+                    : t('New in this turn', '本回合新出現')
+                "
+                severity="secondary"
+              />
+              <strong>{{ locationLabel(segment.location) }}</strong><code
+                class="muted"
+                >{{ segment.sha256.slice(0, 12) }}</code
+              >
+            </summary>
+            <p v-if="segment.from" class="detail-inset">
+              <NuxtLink :to="taskHref(segment.from.taskId)">{{
+                t(
+                  `Open turn ${segment.from.turn}`,
+                  `開啟第 ${segment.from.turn} 回合`,
+                )
+              }}</NuxtLink>
+            </p>
+            <pre
+              v-if="segment.text !== undefined"
+              class="code-block prose-block"
+              >{{ segment.text }}</pre>
+            <p v-else class="detail-inset muted">
+              {{ m.unavailable }} · {{ segment.sha256 }}
+            </p>
+          </details>
         </ConsolePanel>
         <ConsolePanel
           id="transcript"

@@ -130,6 +130,10 @@ export class TaskRecorder {
     });
   }
 
+  get sessionRef(): Readonly<TaskRefs['session']> {
+    return this.#refs.session;
+  }
+
   get references() {
     const { order, summary, workspace } = this.#refs;
     return { order, summary, workspace };
@@ -337,8 +341,13 @@ export class TaskRecorder {
 
   event(entry: EventEntry) {
     if (this.#closed) {
-      // Compaction and native send receipts can arrive after task completion.
-      if (entry.kind === 'compaction' || entry.kind === 'delivery') {
+      // Compaction, native send receipts, and the agent CLI's additions,
+      // read after the reply, can arrive after task completion.
+      if (
+        entry.kind === 'compaction' ||
+        entry.kind === 'delivery' ||
+        entry.kind === 'cli-additions'
+      ) {
         const { store, taskId } = this.#deps;
         this.#save(() =>
           store.appendTaskEvents(taskId, [

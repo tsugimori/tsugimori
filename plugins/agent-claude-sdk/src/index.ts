@@ -7,6 +7,7 @@ import type {
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
+  AgentCliAdditionsRequest,
   AgentCompactRequest,
   AgentCompactResult,
   AgentConnector,
@@ -43,8 +44,10 @@ import {
   webSearchTraceName,
 } from '@tsugimori/plugin-sdk';
 import { mkdir, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { readClaudeAdditions } from './cli-additions.ts';
 import { validateClaudeCredential } from './credentials.ts';
 import {
   askThroughHost,
@@ -417,6 +420,13 @@ export class ClaudeAgent implements AgentConnector {
         },
       },
     };
+  }
+
+  readCliAdditions(request: AgentCliAdditionsRequest) {
+    return readClaudeAdditions(
+      this.#home ?? join(homedir(), '.claude'),
+      request,
+    );
   }
 
   describeSession(
