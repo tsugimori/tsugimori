@@ -25,6 +25,8 @@ export interface BrowserPost {
   author: string;
   id: string;
   likeCount?: number;
+  /** Links in the post text or its link preview; set by web.read_posts. */
+  links?: string[];
   mediaUrls: BrowserMedia[];
   streams: number;
   text: string;
@@ -184,6 +186,57 @@ function threadsPost(value: JsonObject): BrowserPost | undefined {
   };
 }
 
+function threadsPostLinks(value: JsonObject) {
+  const info = object(value.text_post_app_info);
+  return externalLinks([
+    ...list(object(info?.text_fragments)?.fragments).map(
+      (fragment) => object(object(fragment)?.link_fragment)?.uri,
+    ),
+    object(info?.link_preview_attachment)?.url,
+  ]);
+}
+
+/**
+ * Every Threads post in embedded or fetched JSON, in the order found, with
+ * the author it replies to when the data says so.
+ */
+export function extractThreadsPosts(scripts: readonly string[]) {
+  const posts = new Map<
+    string,
+    { post: BrowserPost & { links: string[] }; replyTo?: string }
+  >();
+  for (const script of scripts) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(script);
+    } catch {
+      continue;
+    }
+    const pending = [parsed];
+    while (pending.length) {
+      const value = pending.shift();
+      if (Array.isArray(value)) {
+        pending.push(...value);
+        continue;
+      }
+      const record = object(value);
+      if (!record) continue;
+      const post = threadsPost(record);
+      if (post && !posts.has(post.id)) {
+        const replyTo = string(
+          object(object(record.text_post_app_info)?.reply_to_author)?.username,
+        );
+        posts.set(post.id, {
+          post: { ...post, links: threadsPostLinks(record) },
+          ...(replyTo !== undefined && { replyTo }),
+        });
+      }
+      pending.push(...Object.values(record));
+    }
+  }
+  return posts;
+}
+
 function edgeNodes(connection: unknown) {
   return list(object(connection)?.edges).map((edge) =>
     object(object(edge)?.node),
@@ -263,11 +316,15 @@ export function extractThreadsPost(
   return result;
 }
 
-export async function extractRenderedXPost(
-  page: Page,
-  id: string,
-): Promise<BrowserPost | undefined> {
-  const rendered = await page.evaluate((id) => {
+/** A post rendered on an X page, with the post it was found in order. */
+export type RenderedXPost = BrowserPost & { links: string[] };
+
+/** Read every X post rendered on the page, in document order. */
+export async function extractRenderedXPosts(
+  page: Pick<Page, 'evaluate'>,
+): Promise<RenderedXPost[]> {
+  const rendered = await page.evaluate(() => {
+    const posts = [];
     for (const tweet of document.querySelectorAll(
       'article[data-testid="tweet"]',
     )) {
@@ -275,15 +332,18 @@ export async function extractRenderedXPost(
         const link = element.closest('div[role="link"]');
         return link && tweet.contains(link);
       };
-      const time = [...tweet.querySelectorAll('a[href] time')].find(
-        (node) =>
-          !insideQuote(node) &&
-          node
-            .closest('a')
-            ?.getAttribute('href')
-            ?.split('?')[0]
-            ?.endsWith('/status/' + id),
-      );
+      let id: string | undefined;
+      let time: Element | undefined;
+      for (const node of tweet.querySelectorAll('a[href] time')) {
+        if (insideQuote(node)) continue;
+        const href = node.closest('a')?.getAttribute('href')?.split('?')[0];
+        const match = href && /\/status\/(\d{1,22})$/.exec(href);
+        if (match) {
+          id = match[1];
+          time = node;
+          break;
+        }
+      }
       const user = tweet.querySelector('[data-testid="User-Name"]');
       const handle = [...(user?.querySelectorAll('a[href]') ?? [])]
         .map(
@@ -293,7 +353,7 @@ export async function extractRenderedXPost(
         .find(Boolean);
       const author =
         handle ?? user?.textContent?.match(/@[a-z\d_]+/i)?.[0]?.slice(1);
-      if (!time || !author) continue;
+      if (!id || !time || !author) continue;
       const media: { kind: 'image' | 'video'; type?: string; url: string }[] = [
         ...tweet.querySelectorAll<HTMLImageElement>(
           'img[src*="pbs.twimg.com/media/"]',
@@ -316,23 +376,70 @@ export async function extractRenderedXPost(
       const text = [
         ...tweet.querySelectorAll<HTMLElement>('[data-testid="tweetText"]'),
       ].find((node) => !insideQuote(node));
-      return {
+      const links = [
+        ...(text?.querySelectorAll<HTMLAnchorElement>('a[href]') ?? []),
+        ...tweet.querySelectorAll<HTMLAnchorElement>(
+          '[data-testid="card.wrapper"] a[href]',
+        ),
+      ]
+        .filter((link) => !insideQuote(link))
+        .map((link) => link.href);
+      posts.push({
         author,
+        id,
+        links,
         media,
         text: text?.innerText ?? '',
         time: time.getAttribute('datetime'),
-      };
+      });
     }
-  }, id);
-  const time = isoTime(rendered?.time);
-  if (!rendered || !time || (!rendered.text && !rendered.media.length)) return;
-  return {
-    author: rendered.author,
-    id,
-    ...postMedia(rendered.media),
-    text: rendered.text,
-    time,
-  };
+    return posts;
+  });
+  return rendered.flatMap(({ author, id, links, media, text, time }) => {
+    const iso = isoTime(time);
+    if (!iso || (!text && !media.length)) return [];
+    return [
+      {
+        author,
+        id,
+        links: externalLinks(links),
+        ...postMedia(media),
+        text,
+        time: iso,
+      },
+    ];
+  });
+}
+
+export async function extractRenderedXPost(
+  page: Pick<Page, 'evaluate'>,
+  id: string,
+): Promise<BrowserPost | undefined> {
+  const found = (await extractRenderedXPosts(page)).find(
+    (post) => post.id === id,
+  );
+  if (!found) return;
+  const { author, mediaUrls, streams, text, time } = found;
+  return { author, id, mediaUrls, streams, text, time };
+}
+
+/** Keep HTTP(S) links that leave the post's own site, once each. */
+function externalLinks(values: readonly unknown[]) {
+  const links = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== 'string' || value.length > 8192) continue;
+    const url = URL.parse(value);
+    if (
+      !url ||
+      url.username ||
+      url.password ||
+      (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      browserPostSite(url)
+    )
+      continue;
+    links.add(url.href);
+  }
+  return [...links];
 }
 
 function getXMedia(data: JsonObject) {
@@ -409,6 +516,63 @@ export function extractEmbeddedXPosts(scripts: string[], id: string) {
   }
   const mediaUrls = postMedia(candidates).mediaUrls;
   return { mediaUrls, streams, post, replies: [...replies.values()] };
+}
+
+function xPostLinks(data: JsonObject, legacy: JsonObject) {
+  return externalLinks(
+    [
+      ...list(object(legacy.entities)?.urls),
+      ...list(object(object(data.note_tweet)?.entities)?.urls),
+    ].map((entry) => object(entry)?.expanded_url),
+  );
+}
+
+/**
+ * Every X post in embedded or fetched JSON, keyed by ID, with the post it
+ * replies to. Quoted posts are not listed on their own.
+ */
+export function extractXPosts(scripts: readonly string[]) {
+  const posts = new Map<
+    string,
+    {
+      conversation?: string;
+      inReplyTo?: string;
+      post: BrowserPost & { links: string[] };
+    }
+  >();
+  for (const script of scripts) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(script);
+    } catch {
+      continue;
+    }
+    const pending = [parsed];
+    while (pending.length) {
+      const value = pending.pop();
+      if (Array.isArray(value)) {
+        for (const child of value) pending.push(child);
+        continue;
+      }
+      const data = object(value);
+      if (!data) continue;
+      const legacy = object(data.legacy) ?? data;
+      const postId = string(data.rest_id ?? legacy.id_str);
+      if (postId && /^\d{1,22}$/.test(postId) && !posts.has(postId)) {
+        const post = embeddedXPost(data, legacy, postId);
+        if (post)
+          posts.set(postId, {
+            conversation: string(legacy.conversation_id_str),
+            inReplyTo: string(legacy.in_reply_to_status_id_str),
+            post: { ...post, links: xPostLinks(data, legacy) },
+          });
+      }
+      for (const [key, child] of Object.entries(data))
+        if (key !== 'quoted_status_result' && key !== 'quoted_status')
+          pending.push(child);
+    }
+  }
+  return posts;
 }
 
 export async function readSyndicatedXPost(

@@ -806,6 +806,65 @@ test('a headed browser shares one process and keeps a separate tab and site leas
   assert.equal(tabs.length, 2);
 });
 
+test('a second tab that holds leases for its task shares them, and they end with that task', async (t) => {
+  const { browser, tabs } = await fakeProfile(t);
+  const turn = new AbortController();
+  const other = new AbortController();
+  const read = async (page: unknown) => page;
+  const turnTab = await browser.use(turn.signal, serialSite, turn.signal, read);
+  // A reader tab of the same turn, as web.read_posts opens, does not wait
+  // for the turn's own hold on a one-task-at-a-time site.
+  const reader = new AbortController();
+  const readerTab = AbortSignal.any([turn.signal, reader.signal]);
+  browser.registerTask(readerTab, undefined, new Set(), undefined, turn.signal);
+  const readerPage = await browser.use(
+    readerTab,
+    serialSite,
+    turn.signal,
+    read,
+  );
+  assert.notEqual(readerPage, turnTab);
+  reader.abort();
+  await browser.closeTask(readerTab);
+  assert.equal(tabs[1]!.closed, true);
+  // Another task still waits for the turn, and gets the site when the turn
+  // ends, even though the reader took the lease without the turn's own tab.
+  const waiting = browser.use(other.signal, serialSite, other.signal, read);
+  await setImmediate();
+  assert.equal(tabs.length, 2);
+  const memberTurn = new AbortController();
+  const memberReader = AbortSignal.any([memberTurn.signal]);
+  browser.registerTask(
+    memberReader,
+    undefined,
+    new Set(),
+    undefined,
+    memberTurn.signal,
+  );
+  turn.abort();
+  await browser.closeTask(turn.signal);
+  const otherPage = await waiting;
+  assert.ok(otherPage);
+  other.abort();
+  await browser.closeTask(other.signal);
+  // A turn whose only tab was a reader releases the site when it ends.
+  const memberPage = browser.use(
+    memberReader,
+    serialSite,
+    memberTurn.signal,
+    read,
+  );
+  assert.ok(await memberPage);
+  const later = new AbortController();
+  const next = browser.use(later.signal, serialSite, later.signal, read);
+  await setImmediate();
+  memberTurn.abort();
+  await browser.closeTask(memberReader);
+  assert.ok(await next);
+  later.abort();
+  await browser.closeTask(later.signal);
+});
+
 test(
   'owner takeover pauses an active read and retries on the same tab',
   { timeout: 3_000 },

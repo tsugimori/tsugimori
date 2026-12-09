@@ -11,6 +11,7 @@ This guide covers the web capabilities the gateway gives agents: native search, 
 | `web.download`                                   | Gateway core                                                                                                   | Save a public file to the chat workdir                   |
 | `web.media`                                      | Gateway core, with extractors from yt-dlp and Chromium                                                         | Metadata, subtitles, and frames for video or audio pages |
 | `web.browse`                                     | [Chromium browser](../plugins/browser-chromium/README.md)                                                      | Read a page in Chromium, anonymous or logged in          |
+| `web.read_posts`                                 | [Chromium browser](../plugins/browser-chromium/README.md)                                                      | Read X and Threads searches and posts with replies       |
 | `web.act`, `web.request_site`, `web.remove_site` | [Chromium browser](../plugins/browser-chromium/README.md)                                                      | Operate the logged-in browser and manage its sites       |
 | `web.handoff`                                    | [Chromium browser](../plugins/browser-chromium/README.md) with [Selkies](../plugins/handoff-selkies/README.md) | Hand the current tab to the owner                        |
 | `web.login`, `web.signup`                        | [Bitwarden](../plugins/bitwarden/README.md)                                                                    | Sign in or sign up from the vault; owner's turn only     |
@@ -43,7 +44,7 @@ Claude's native `WebFetch` is available only outside gateway execution scopes. T
 
 ## Read a page with `web.fetch`
 
-Try `web.fetch` first for ordinary URLs. Use `web.browse` for Threads or X post links and for pages that need JavaScript.
+Try `web.fetch` first for ordinary URLs. Use `web.read_posts` for X and Threads searches and post links, and `web.browse` for pages that need JavaScript. Only turns of the owner or an operator with the `browser` grant use the logged-in browser; see [Who can use the logged-in browser](../plugins/browser-chromium/README.md#who-can-use-the-logged-in-browser).
 
 `web.fetch` makes an anonymous HTTP or HTTPS GET from the gateway. It rejects URLs with credentials and non-public IP addresses, and validates DNS at every hop before connecting directly to a vetted address.
 
@@ -59,10 +60,10 @@ The tool extracts text from HTML and includes the page title when present. It re
 
 ### Hints in the result
 
-| Field                     | When                                                                                                                                                                         | What the agent does                                                                                                     |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `loggedInAvailable: true` | The requested or final hostname matches a site in `plugins["browser-chromium"].sites` and the chat may use web tools. The flag does not check whether the browser is running | Uses `web.browse` for the signed-in version unless the user asked for anonymous access                                  |
-| `incomplete: true`        | For other sites: HTTP 401 or 403, an HTML page with fewer than 200 characters of text, or a sign-in page (a password field or sign-in wording)                               | Tries `sourceFind` or anonymous `web.browse`, then asks the owner with `web.request_site` if an account is still needed |
+| Field                     | When                                                                                                                                                                         | What the agent does                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `loggedInAvailable: true` | The requested or final hostname matches a site in `plugins["browser-chromium"].sites` and the chat may use web tools. The flag does not check whether the browser is running | Uses `web.read_posts` for X and Threads, and `web.browse`, which is signed in only in turns that may use the logged-in browser |
+| `incomplete: true`        | For other sites: HTTP 401 or 403, an HTML page with fewer than 200 characters of text, or a sign-in page (a password field or sign-in wording)                               | Tries `sourceFind` or anonymous `web.browse`, then asks the owner with `web.request_site` if an account is still needed        |
 
 ## Search the page source
 
@@ -114,13 +115,13 @@ Use `web.media` first for a video or audio page URL. It returns metadata, a time
 
 Without `subtitles`, the order starts with the media's language, followed by `zh-Hant`, `zh`, `en`, and `ja`. Manual tracks take priority over automatic tracks. The result lists other available subtitle languages.
 
-When the file exceeds the size limit, the result says so; read the subtitles or description, then call again with `range`. Downloads and ranges need host ffmpeg, and frames need it too. If a site needs sign-in or a bot check and is not in the logged-in browser, the hint tells the agent to ask the owner with `web.request_site`.
+When the file exceeds the size limit, the result says so; read the subtitles or description, then call again with `range`. Downloads and ranges need host ffmpeg, and frames need it too. If a site needs sign-in or a bot check and is not in the logged-in browser, the hint tells the agent to ask the owner with `web.request_site`. If it is in the logged-in browser but the turn may not use it, the hint says the page was read anonymously and not to ask anyone to sign in.
 
 ### Extractors
 
 By default [yt-dlp](../plugins/yt-dlp/README.md) runs first, followed by [Chromium](../plugins/browser-chromium/README.md), each when enabled. The tool reports the selected extractor and the errors from earlier ones. Pass `extractor` to choose one explicitly.
 
-Both extractors use guarded egress. yt-dlp uses the current route for destinations that match a site in `plugins["browser-chromium"].sites`. The logged-in profile applies only to sites in that list.
+Both extractors use guarded egress. yt-dlp uses the current route for destinations that match a site in `plugins["browser-chromium"].sites`. The logged-in profile and its cookies apply only to sites in that list, and only in turns of the owner or an operator with the `browser` grant.
 
 ### Settings
 

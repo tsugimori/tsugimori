@@ -1,10 +1,16 @@
 import type {
+  ChatRef,
   PluginLifecycleContext,
   TaskToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
 
-import { definePlugin, ToolFailure } from '@tsugimori/plugin-sdk';
+import { siteFor } from '@tsugimori/egress';
+import {
+  definePlugin,
+  ToolFailure,
+  usesSignedInBrowser,
+} from '@tsugimori/plugin-sdk';
 import { resolve } from 'node:path';
 
 import type {
@@ -13,6 +19,11 @@ import type {
 } from './browser-egress.ts';
 import type { BrowseTask } from './web-browse.ts';
 
+import {
+  browserControlRefused,
+  signedInRevoked,
+  signedInTurnOnly,
+} from './browser-authority.ts';
 import { browserCredentials } from './browser-credentials.ts';
 import { BrowserDownloads } from './browser-downloads.ts';
 import { withRemovedFrameNotes } from './browser-egress.ts';
@@ -32,6 +43,7 @@ import { browserRedactor, webBrowseTool } from './web-browse.ts';
 import { webHandoffTool, webHandoffUsable } from './web-handoff.ts';
 import { browserMediaExtractor } from './web-media-browser.ts';
 import { exportMediaCookies } from './web-media-cookies.ts';
+import { webReadPostsTool } from './web-read-posts.ts';
 import { webRemoveSiteTool, webRequestSiteTool } from './web-request-site.ts';
 
 export default function browserChromium() {
@@ -97,8 +109,18 @@ export default function browserChromium() {
       return {
         tools: siteTools.filter(({ name }) => name === ctx.deferredTool),
       };
+    // Every use checks again, because a grant can be revoked mid-turn. A
+    // turn without the signed-in browser gets no persistent scope, so its
+    // pages, screenshots, media, and popups are anonymous and it never
+    // resumes a tab another turn parked.
+    const signedIn = () => usesSignedInBrowser(ctx, ctx.principal);
     let current:
-      | { attempt: AbortSignal; close(): Promise<void>; task: BrowseTask }
+      | {
+          attempt: AbortSignal;
+          close(): Promise<void>;
+          redactions: Set<string>;
+          task: BrowseTask;
+        }
       | undefined;
     const pending = new Set<Promise<void>>();
     const conversation = JSON.stringify([ctx.chat.adapterId, ctx.chat.chatId]);
@@ -155,19 +177,32 @@ export default function browserChromium() {
         },
       };
       let registered: PersistentBrowser | undefined;
+      const persistent: NonNullable<BrowseTask['persistent']> = {
+        browser: () => {
+          // A step later in a call that started signed in, such as a media
+          // download, stops once the grant is gone.
+          if (!signedIn()) throw new ToolFailure(signedInRevoked);
+          if (!scope.aborted && browser) {
+            browser.registerTask(scope, conversation, redactions, egress);
+            registered = browser;
+            return browser;
+          }
+        },
+        redact: ctx.redact,
+        redactions,
+        sites,
+        task: scope,
+      };
       const task: BrowseTask = {
         browser: session,
         downloads,
         redact: ctx.redact,
-        persistent: {
-          browser: () => {
-            if (!scope.aborted && browser) {
-              browser.registerTask(scope, conversation, redactions, egress);
-              registered = browser;
-              return browser;
-            }
-          },
-          redact: ctx.redact,
+        get persistent() {
+          return signedIn() ? persistent : undefined;
+        },
+        reader: {
+          browser: () => (scope.aborted ? undefined : browser),
+          egress,
           redactions,
           sites,
           task: scope,
@@ -195,14 +230,14 @@ export default function browserChromium() {
         );
       };
       scope.addEventListener('abort', abort, { once: true });
-      current = { attempt, task, close };
+      current = { attempt, task, close, redactions };
       return task;
     };
     tasks.set(ctx.taskId, getTask);
     ctx.registerRedactor((text) => {
       const task = getTask() ?? current?.task;
       task?.persistent?.browser();
-      return browserRedactor(task?.persistent?.redactions)(text);
+      return browserRedactor(current?.redactions)(text);
     });
     const required = () => {
       const task = getTask();
@@ -219,15 +254,26 @@ export default function browserChromium() {
       get persistent() {
         return getTask()?.persistent;
       },
+      get reader() {
+        return getTask()?.reader;
+      },
       redact: ctx.redact,
+    };
+    const screenshots = Object.assign((chat: ChatRef) => ctx.workdir(chat), {
+      saved: (path: string) => ctx.registerTemporaryFile(path),
+    });
+    const signedInScope = () => {
+      const scope = required().persistent;
+      if (!scope) throw new ToolFailure(browserControlRefused);
+      return scope;
     };
     const persistent = {
       browser: () => getTask()?.persistent?.browser(),
       get task() {
-        return required().persistent!.task;
+        return signedInScope().task;
       },
       get redactions() {
-        return required().persistent!.redactions;
+        return signedInScope().redactions;
       },
       redact: ctx.redact,
       sites,
@@ -247,18 +293,21 @@ export default function browserChromium() {
       persistentConfigured &&
       ctx.sendAllowed &&
       displayHandoff?.display === settings.display &&
-      webHandoffTool({
-        available: handoffAvailable,
-        begin: async (signal) =>
-          displayHandoff && displayHandoff.display === settings.display
-            ? displayHandoff.begin(signal)
-            : Promise.resolve(undefined),
-        locale: () => ctx.locale,
-        notify: (text, signal) =>
-          ctx.sendMessage(text, { immediate: true, signal }),
-        persistent,
-        redact: ctx.redact,
-      });
+      signedInTurnOnly(
+        webHandoffTool({
+          available: handoffAvailable,
+          begin: async (signal) =>
+            displayHandoff && displayHandoff.display === settings.display
+              ? displayHandoff.begin(signal)
+              : Promise.resolve(undefined),
+          locale: () => ctx.locale,
+          notify: (text, signal) =>
+            ctx.sendMessage(text, { immediate: true, signal }),
+          persistent,
+          redact: ctx.redact,
+        }),
+        signedIn,
+      );
     const noted = (tool: ToolDefinition) =>
       withPopupReport(
         withRemovedFrameNotes(
@@ -280,7 +329,7 @@ export default function browserChromium() {
       tools: [
         noted(
           webBrowseTool(
-            ctx.workdir,
+            screenshots,
             task,
             handoff
               ? {
@@ -289,11 +338,17 @@ export default function browserChromium() {
                 }
               : undefined,
             routes,
+            (url) => !signedIn() && Boolean(siteFor(url, sites())),
           ),
         ),
+        webReadPostsTool(task),
         ...siteTools,
         ...(persistentConfigured
-          ? [noted(webActTool(persistent, ctx.workdir))]
+          ? [
+              noted(
+                signedInTurnOnly(webActTool(persistent, screenshots), signedIn),
+              ),
+            ]
           : []),
         ...(handoff ? [noted(handoff)] : []),
       ],

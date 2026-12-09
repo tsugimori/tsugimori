@@ -54,6 +54,7 @@ import {
   PushWithheld,
   ToolFailure,
   untilAborted,
+  usesSignedInBrowser,
 } from '@tsugimori/plugin-sdk';
 import { containsMention, scheduleReplyStyle } from '@tsugimori/scheduler';
 import { workAdapterId } from '@tsugimori/storage';
@@ -2061,6 +2062,10 @@ export class Tasks {
               hasSystemGrant: (principal, item) =>
                 this.#deps.hasSystemGrant(principal, item),
               isOwner: (principal) => this.#deps.auth.isOwner(principal),
+              principal: {
+                adapterId: chat.adapterId,
+                userId: approval.requester,
+              },
               jobs: this.#deps.jobs.forTask({
                 chat,
                 taskId: source.id,
@@ -3148,6 +3153,10 @@ export class Tasks {
           hasSystemGrant: (principal, item) =>
             this.#deps.hasSystemGrant(principal, item),
           isOwner: (principal) => this.#deps.auth.isOwner(principal),
+          principal: {
+            adapterId: chat.adapterId,
+            userId: work.input.message.userId,
+          },
           jobs: this.#deps.jobs.forTask({
             chat,
             taskId: id,
@@ -3374,6 +3383,15 @@ export class Tasks {
             }),
             webMediaTool({
               config: this.#deps.runtime.config.web?.media,
+              signedInBrowser: (principal) =>
+                usesSignedInBrowser(
+                  {
+                    hasSystemGrant: (principal, item) =>
+                      this.#deps.hasSystemGrant(principal, item),
+                    isOwner: (principal) => auth.isOwner(principal),
+                  },
+                  principal,
+                ),
               extractors: this.#deps.mediaExtractors(),
               imageLimits,
               workdir: webWorkdir,

@@ -11,11 +11,18 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -197,12 +204,13 @@ test('a fresh task offers web.act and web.handoff to every sender before a tab o
   const display = fakeHandoff();
   display.service.available = () => false;
   const seen = new Map<unknown, string[]>();
-  let failure: unknown;
+  const failures = new Map<unknown, unknown>();
   const f = await browserFixture(
     t,
     async function* (request) {
+      const input = request.context.at(-1)?.content;
       seen.set(
-        request.context.at(-1)?.content,
+        input,
         request.tools.map(({ name }) => name),
       );
       try {
@@ -210,7 +218,7 @@ test('a fresh task offers web.act and web.handoff to every sender before a tab o
           .find(({ name }) => name === 'web.handoff')!
           .run({ reason: 'CAPTCHA' });
       } catch (error) {
-        failure = error;
+        failures.set(input, error);
       }
       yield { type: 'text.final', text: 'Checked tools.' };
     },
@@ -247,8 +255,18 @@ test('a fresh task offers web.act and web.handoff to every sender before a tab o
   const member = seen.get('Bot member asks');
   assert.ok(owner?.includes('web.act'));
   assert.ok(owner?.includes('web.handoff'));
+  assert.ok(owner?.includes('web.read_posts'));
   assert.deepEqual(member, owner);
-  assert.match(String(failure), /Browser owner handoff is unavailable/);
+  assert.match(
+    String(failures.get('Owner asks')),
+    /Browser owner handoff is unavailable/,
+  );
+  // A bot is a sender like any other: without the owner's role or the
+  // browser grant, its turn may not operate the browser.
+  assert.match(
+    String(failures.get('Bot member asks')),
+    /Only the owner or an operator with the browser grant/,
+  );
 });
 
 test('gateway read-only and web reader metadata matches the previous tool lists', async (t) => {
@@ -310,6 +328,7 @@ test('gateway read-only and web reader metadata matches the previous tool lists'
       'web.download',
       'web.fetch',
       'web.media',
+      'web.read_posts',
     ],
   );
   assert.deepEqual(
@@ -324,6 +343,7 @@ test('gateway read-only and web reader metadata matches the previous tool lists'
       'web.fetch',
       'web.handoff',
       'web.media',
+      'web.read_posts',
     ],
   );
 });
@@ -643,13 +663,24 @@ test(
         group,
       ),
     );
+    // The site is used in the same turn only in a turn that may use the
+    // signed-in browser, such as an operator's with the browser grant.
+    const operator = { ...group, userId: 'carol', mentionsBot: true };
+    await writeFile(
+      join(dirname(f.path), 'permissions.json'),
+      JSON.stringify({
+        grants: [
+          { user: `${adapterId}:carol`, system: true, items: ['browser'] },
+        ],
+      }),
+    );
     const original = await readFile(f.path, 'utf8');
     await f.platform.emit(inbound('validate-site-request', 'validate', member));
     await f.gateway.idle();
     assert.ok(checkedValidation);
     assert.deepEqual(f.store.listApprovals(), []);
 
-    await f.platform.emit(inbound('add-site-request', 'add', member));
+    await f.platform.emit(inbound('add-site-request', 'add', operator));
     await until(t, () => Boolean(f.store.listApprovals()[0]?.promptMessageId));
     const [card] = cards();
     assert.match(card!.text, /Allow a site in the logged-in browser/u);
@@ -812,6 +843,8 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
   let browsePath = '';
   let actPath = '';
   let uploaded = '';
+  let workdir = '';
+  let browseKeptInTurn = false;
   const bodyText = 'Account recovery '.repeat(15).trimEnd();
   const height = staticStickerPng.readUInt32BE(20);
   const width = staticStickerPng.readUInt32BE(16);
@@ -883,6 +916,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
     t,
     async function* (request) {
       const act = request.tools.find(({ name }) => name === 'web.act')!;
+      workdir = request.workdir;
       assert.deepEqual(
         request.tools
           .filter(({ returnsImages }) => returnsImages)
@@ -915,6 +949,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
         await request.tools
           .find(({ name }) => name === 'send.image')!
           .run({ path: browsePath });
+        browseKeptInTurn = (await stat(join(workdir, browsePath))).isFile();
         yield {
           type: 'text.final',
           text: 'What recovery note should I enter?',
@@ -1003,6 +1038,10 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
   assert.equal(opens, 1);
   assert.equal(navigations, 1);
   assert.equal(entered, secret);
+  // Screenshots stay for the rest of their turn and are deleted when it ends.
+  assert.ok(browseKeptInTurn);
+  for (const path of [browsePath, actPath])
+    await assert.rejects(stat(join(workdir, path)), { code: 'ENOENT' });
   assert.equal('.tsugimori/browser/' + uploaded, browsePath);
   assert.deepEqual(
     f.platform.sent.map(({ text, threadId }) => [text, threadId]),

@@ -28,7 +28,7 @@ function withSites(sites: () => readonly BrowserSite[]) {
 }
 const loginHint = {
   loggedInAvailable: true,
-  hint: 'This site has a logged-in browser profile. web.fetch is anonymous; use web.browse to see the signed-in version unless the user asked for anonymous access.',
+  hint: 'This site has a signed-in browser profile. web.fetch is anonymous. web.browse uses the profile only in turns of the owner or an operator with the browser grant and is anonymous in other turns. For X and Threads posts and searches, use web.read_posts.',
 };
 const incompleteHint = {
   incomplete: true,

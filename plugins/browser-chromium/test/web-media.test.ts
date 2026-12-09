@@ -1,6 +1,7 @@
 import type { ServiceLookup } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
+import { MediaExtractionError } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -89,6 +90,8 @@ test('browser media collects Open Graph, JSON-LD, element sources, and recorded 
 test('web.media exports only approved scoped cookies privately and removes them on success and failure', async (t) => {
   const workdir = await directory(t);
   let approved = false;
+  let signedIn = true;
+  let login = false;
   let scopes = 0;
   const baseCookie = {
     name: 'session',
@@ -166,6 +169,10 @@ test('web.media exports only approved scoped cookies privately and removes them 
       };
   }) as ServiceLookup;
   const tool = webMediaTool({
+    signedInBrowser: (principal) => {
+      assert.deepEqual(principal, context.principal);
+      return signedIn;
+    },
     workdir: async () => workdir,
     task,
     extractors: [
@@ -173,7 +180,8 @@ test('web.media exports only approved scoped cookies privately and removes them 
         name: 'test',
         supports: () => true,
         async extract(_request, { cookieFile }) {
-          if (approved) {
+          if (login) throw new MediaExtractionError('login');
+          if (approved && signedIn) {
             assert.ok(cookieFile);
             assert.ok(!cookieFile.startsWith(workdir));
             assert.equal((await lstat(cookieFile)).mode & 0o777, 0o600);
@@ -184,7 +192,9 @@ test('web.media exports only approved scoped cookies privately and removes them 
             assert.doesNotMatch(file, /other-secret|partitioned/u);
           } else assert.equal(cookieFile, undefined);
           if (fail) throw new Error(baseCookie.value);
-          return { description: approved ? baseCookie.value : 'public' };
+          return {
+            description: approved && signedIn ? baseCookie.value : 'public',
+          };
         },
       },
     ],
@@ -204,4 +214,21 @@ test('web.media exports only approved scoped cookies privately and removes them 
   assert.equal(files.length, 2);
   for (const path of files)
     await assert.rejects(lstat(path), { code: 'ENOENT' });
+
+  // A turn that may not use the signed-in browser gets no cookies from the
+  // core path, even though the site is approved and the plugin could export
+  // them, and its sign-in hint does not ask for the site to be approved.
+  signedIn = false;
+  fail = false;
+  assert.doesNotMatch(JSON.stringify(await run()), /sensitive-session-data/u);
+  assert.equal(scopes, 2);
+  assert.equal(files.length, 2);
+  login = true;
+  const member = (await run()) as { hint?: string };
+  assert.match(member.hint ?? '', /only in turns of the owner or an operator/u);
+  assert.doesNotMatch(member.hint ?? '', /web\.request_site/u);
+  signedIn = true;
+  approved = false;
+  const unapproved = (await run()) as { hint?: string };
+  assert.match(unapproved.hint ?? '', /web\.request_site/u);
 });

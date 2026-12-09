@@ -21,6 +21,7 @@ import {
   browserStuckMessage,
   prepareBrowserActionProgress,
 } from './browser-action-progress.ts';
+import { signedInTurnsOnly } from './browser-authority.ts';
 import {
   browserControlAtPoint,
   browserControlIdentity,
@@ -399,7 +400,8 @@ export function webActTool(
     details: { input: 'browserAction', result: 'browserScreenshot' },
     returnsImages: true,
     description:
-      'Operate the current persistent tab using refs from web.browse or web.act. Control lists are capped at 60. Use find to filter by name or href and offset to page through matches. Open a link’s href directly with web.browse. Use x/y only when the control is not in the list; prefer ref. Coordinates are in viewport CSS pixels and coordinate clicks always return a viewport screenshot. When a step fails, look at the screenshot once, try at most one reasonable alternative, then ask the user. Do not press random keys or process screenshots with exec.run. To read small text, take a region screenshot instead of processing the image yourself. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Use screenshot on web.browse or web.act and pass the returned path to send.image. Your own account details such as email or name may appear; send it anyway. If it shows something more sensitive, such as card numbers or codes, say what it shows and ask before sending. Never skip a screenshot without saying why. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have. Popups that your click opens, such as a sign-in window, appear under popups in browser results. Use action switch with pages ["<id>"] to act in one (or ["main"] to go back), and close with one or more popup ids. Popups the page opens without your click, beyond 3 per tab, or unused for 5 minutes close automatically. When the active popup closes, you return to its opener page.',
+      signedInTurnsOnly +
+      ' Operate the current persistent tab using refs from web.browse or web.act. Control lists are capped at 60. Use find to filter by name or href and offset to page through matches. Open a link’s href directly with web.browse. Use x/y only when the control is not in the list; prefer ref. Coordinates are in viewport CSS pixels and coordinate clicks always return a viewport screenshot. When a step fails, look at the screenshot once, try at most one reasonable alternative, then ask the user. Do not press random keys or process screenshots with exec.run. To read small text, take a region screenshot instead of processing the image yourself. When the page asks for a decision the user has not made, describe the options in chat and ask first, then act after they reply. This includes consent, account recovery or security prompts, purchases, sending messages, and deleting or changing settings. When asking the user about a page, include a screenshot. Use screenshot on web.browse or web.act and pass the returned path to send.image. Your own account details such as email or name may appear; send it anyway. If it shows something more sensitive, such as card numbers or codes, say what it shows and ask before sending. Never skip a screenshot without saying why. Use web.handoff only for steps you cannot do, such as a CAPTCHA or a code you do not have. Popups that your click opens, such as a sign-in window, appear under popups in browser results. Use action switch with pages ["<id>"] to act in one (or ["main"] to go back), and close with one or more popup ids. Popups the page opens without your click, beyond 3 per tab, or unused for 5 minutes close automatically. When the active popup closes, you return to its opener page.',
     schema: {
       type: 'object',
       properties: {
@@ -572,6 +574,7 @@ export function webActTool(
                     point || stuck
                       ? viewportScreenshot(action.screenshot)
                       : action.screenshot,
+                  saved: workdir.saved,
                   taskId,
                   workdir: () => workdir(chat),
                 },
@@ -661,7 +664,11 @@ export function webActTool(
                   image: await captureApprovalImage(
                     page,
                     { handle, point },
-                    { taskId, workdir: () => workdir(chat) },
+                    {
+                      saved: workdir.saved,
+                      taskId,
+                      workdir: () => workdir(chat),
+                    },
                     active,
                     () => browser.checkOwnerLock(active),
                   ),

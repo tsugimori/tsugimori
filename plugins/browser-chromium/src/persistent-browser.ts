@@ -149,6 +149,7 @@ interface TaskTab {
   browserTab: BrowserTab;
   conversation?: string;
   done?: Promise<void>;
+  leaseHolder?: AbortSignal;
   redactions?: Set<string>;
   stop(): void;
 }
@@ -168,6 +169,7 @@ export class PersistentBrowser {
   readonly #tasks = new Map<AbortSignal, TaskTab>();
   readonly #parked = new Map<string, ParkedTab>();
   readonly #leases = new Map<string, AbortSignal>();
+  readonly #leaseWatches = new WeakSet<AbortSignal>();
   readonly #routing?: PersistentBrowserRouting;
   #changed = Promise.withResolvers<void>();
   #handoff?: DisplayHandoffService;
@@ -353,18 +355,29 @@ export class PersistentBrowser {
     return tab;
   }
 
+  /**
+   * Register a task's tab. Without a conversation, the tab neither resumes a
+   * parked tab nor parks when the task ends. A tab with a `leaseHolder` takes
+   * the sites that allow one task at a time on that holder's behalf, so a
+   * second tab of the same task does not wait for the task's own lease.
+   */
   registerTask(
     task: AbortSignal,
-    conversation: string,
+    conversation: string | undefined,
     redactions: Set<string>,
     audit?: BrowserEgressTask,
+    leaseHolder?: AbortSignal,
   ) {
     if (task.aborted || this.#controller.signal.aborted) return;
     const tab = this.#taskTab(task);
     tab.conversation = conversation;
+    tab.leaseHolder = leaseHolder;
     tab.redactions = redactions;
     tab.browserTab.egress.audit = audit;
-    for (const secret of this.#parked.get(conversation)?.redactions ?? [])
+    for (const secret of (conversation === undefined
+      ? undefined
+      : this.#parked.get(conversation)
+    )?.redactions ?? [])
       redactions.add(secret);
   }
 
@@ -635,7 +648,8 @@ export class PersistentBrowser {
               requestedSite;
         const lease = site.concurrent === false ? site.match : undefined;
         const holder = lease && this.#leases.get(lease);
-        if (holder && holder !== task) {
+        const leaseHolder = tab.leaseHolder ?? task;
+        if (holder && holder !== leaseHolder) {
           const changed = this.#changed.promise;
           await untilAborted(call, () => changed);
           continue;
@@ -644,7 +658,10 @@ export class PersistentBrowser {
         const browserTab = tab.browserTab;
         browserTab.egress.sites = options.sites;
         tab.active = true;
-        if (lease) this.#leases.set(lease, task);
+        if (lease) {
+          this.#leases.set(lease, leaseHolder);
+          if (leaseHolder !== task) this.#releaseWith(leaseHolder);
+        }
         const operation = AbortSignal.any([call, owner]);
         try {
           await untilAborted(operation, async () => browserTab.closing);
@@ -715,6 +732,24 @@ export class PersistentBrowser {
         throw error;
       }
     }
+  }
+
+  /**
+   * Release the leases a holder took through another tab once the holder
+   * ends, even if it never had a tab of its own to close.
+   */
+  #releaseWith(holder: AbortSignal) {
+    if (this.#leaseWatches.has(holder)) return;
+    this.#leaseWatches.add(holder);
+    holder.addEventListener(
+      'abort',
+      () => {
+        for (const [site, current] of this.#leases)
+          if (current === holder) this.#leases.delete(site);
+        this.#notify();
+      },
+      { once: true },
+    );
   }
 
   closeTask(task: AbortSignal) {

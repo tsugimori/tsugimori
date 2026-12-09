@@ -4,6 +4,7 @@ import { ToolFailure } from '@tsugimori/plugin-sdk';
 
 import type { BrowseTask } from './web-browse.ts';
 
+import { signedInTurnsOnly } from './browser-authority.ts';
 import { browserMessages } from './messages.ts';
 import {
   CurrentBrowserTabUnavailable,
@@ -47,7 +48,8 @@ export function webHandoffTool({
     details: { input: 'reason', result: 'omit' },
     timeoutMs: webHandoffTimeoutMs,
     description:
-      'Ask the owner to take control of the current persistent browser tab for a step you cannot do, such as a CAPTCHA or a code you do not have, then wait until they hand it back.',
+      signedInTurnsOnly +
+      ' Ask the owner to take control of the current persistent browser tab for a step you cannot do, such as a CAPTCHA or a code you do not have, then wait until they hand it back.',
     schema: {
       type: 'object',
       properties: {

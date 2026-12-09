@@ -16,6 +16,8 @@ import { staleBrowserControl } from './browser-controls.ts';
 import { browserViewport } from './browser-input.ts';
 import { overlayBrowserScreenshotGrid } from './browser-screenshot-grid.ts';
 
+// A turn deletes its screenshots when it ends; this sweep removes files that
+// an interrupted gateway left behind.
 const lifetimeMs = 60 * 60 * 1_000;
 const screenshotDirectory = ['.tsugimori', 'browser'];
 const screenshotName = /^[\w-]{1,8}(?:\.png|-approval\.jpg)$/u;
@@ -24,7 +26,13 @@ export const approvalImageTimeoutMs = 1_500;
 const elementPadding = 16;
 const minimumClipSize = 32;
 
-export type ScreenshotWorkdir = (chat: ChatRef) => Promise<string>;
+/**
+ * The chat workdir for screenshots. `saved` receives each saved file's
+ * absolute path, so the task can delete it when the turn ends.
+ */
+export type ScreenshotWorkdir = ((chat: ChatRef) => Promise<string>) & {
+  saved?(path: string): void;
+};
 
 interface Viewport {
   height: number;
@@ -83,6 +91,8 @@ export interface BrowserScreenshot {
 
 export interface BrowserScreenshotTarget {
   request?: ScreenshotRequest;
+  /** Receives the absolute path of each saved screenshot. */
+  saved?(path: string): void;
   taskId: string;
   workdir(): Promise<string>;
 }
@@ -227,7 +237,7 @@ export async function captureBrowserScreenshot(
     path: await saveBrowserScreenshot(
       png,
       target.taskId.slice(0, 8) + '.png',
-      target.workdir,
+      target,
       signal,
       checkCapture,
     ),
@@ -240,7 +250,7 @@ export async function captureBrowserScreenshot(
 async function saveBrowserScreenshot(
   image: Buffer,
   filename: string,
-  workdir: () => Promise<string>,
+  { saved, workdir }: Pick<BrowserScreenshotTarget, 'saved' | 'workdir'>,
   signal: AbortSignal,
   checkCapture: () => void,
 ) {
@@ -275,12 +285,9 @@ async function saveBrowserScreenshot(
       if (info?.isFile() && info.mtimeMs < cutoff)
         await rm(path, { force: true });
     }
-    await writeWorkspaceFile(
-      join(directory, filename),
-      image,
-      0o600,
-      checkCapture,
-    );
+    const path = join(directory, filename);
+    saved?.(path);
+    await writeWorkspaceFile(path, image, 0o600, checkCapture);
   });
   return [...screenshotDirectory, filename].join('/');
 }
@@ -296,7 +303,7 @@ export async function captureApprovalImage(
     handle: ElementHandle<Element>;
     point?: { x: number; y: number };
   },
-  { taskId, workdir }: Omit<BrowserScreenshotTarget, 'request'>,
+  { saved, taskId, workdir }: Omit<BrowserScreenshotTarget, 'request'>,
   task: AbortSignal,
   checkOwnerLock: () => void,
 ): Promise<ApprovalImage> {
@@ -369,7 +376,7 @@ export async function captureApprovalImage(
     const path = await saveBrowserScreenshot(
       data,
       taskId.slice(0, 8) + '-approval.jpg',
-      workdir,
+      { saved, workdir },
       signal,
       () => signal.throwIfAborted(),
     );

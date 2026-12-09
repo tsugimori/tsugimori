@@ -10,6 +10,7 @@ import type {
   ImageLimits,
   MediaExtractor,
   MediaRange,
+  PrincipalRef,
   ToolDefinition,
   ToolResultImage,
 } from '@tsugimori/plugin-sdk';
@@ -60,6 +61,10 @@ const defaultMaxBytes = 200 * 1024 ** 2;
 const defaultTimeoutMs = 10 * 60_000;
 const unavailableHint =
   'Use web.browse with sourceFind to find a media URL, then use web.download.';
+const signInHint =
+  'This site requires sign-in or a bot check. Ask the owner to allow it with web.request_site.';
+const anonymousTurnHint =
+  'This site requires sign-in or a bot check. Its signed-in browser profile is used only in turns of the owner or an operator with the browser grant, so this turn read it anonymously. Do not ask anyone to sign in.';
 const subtitleHint =
   'No subtitles were available in the selected languages. Audio speech is only available through subtitles.';
 const failureMessages = {
@@ -229,6 +234,7 @@ export function webMediaTool({
   imageLimits,
   ffmpegCommand = findFfmpeg,
   observe,
+  signedInBrowser,
   task,
   workdir,
 }: {
@@ -237,6 +243,8 @@ export function webMediaTool({
   ffmpegCommand?: typeof findFfmpeg;
   imageLimits?: ImageLimits;
   observe?: (observation: MediaObservation) => void;
+  /** Whether a turn of the principal may use the signed-in browser profile. */
+  signedInBrowser(principal: PrincipalRef): boolean;
   task?: {
     mediaDirectories: Set<string>;
     redact?(text: string): string;
@@ -302,7 +310,7 @@ export function webMediaTool({
       required: ['url'],
       additionalProperties: false,
     },
-    async run(args, { chat, getService, signal: caller, taskId }) {
+    async run(args, { chat, getService, principal, signal: caller, taskId }) {
       if (!task)
         throw new ToolFailure('Media extraction requires an active chat task');
       const {
@@ -345,8 +353,11 @@ export function webMediaTool({
         observation.url = url.origin + url.pathname;
         await resolvePublicWebAddresses(url, 'Media page', signal);
         const range = parseMediaRange(section);
-        const approved = () =>
+        const configured = () =>
           siteFor(url, getService?.('browser.sites')?.() ?? []);
+        // Checked on each use: a grant can be revoked while the turn runs.
+        const approved = () => signedInBrowser(principal) && configured();
+        const loginHint = () => (configured() ? anonymousTurnHint : signInHint);
         const available = new Map(
           extractors.map((extractor) => [extractor.name, extractor]),
         );
@@ -576,9 +587,7 @@ export function webMediaTool({
               );
             else if (login && !approved()) {
               observation.incompleteReason = 'login';
-              hints.unshift(
-                'This site requires sign-in or a bot check. Ask the owner to allow it with web.request_site.',
-              );
+              hints.unshift(loginHint());
             } else if (issue === 'ffmpeg')
               hints.unshift(
                 'Host ffmpeg is required to download this media or range.',
@@ -630,9 +639,7 @@ export function webMediaTool({
           errors,
           ...incomplete(
             login ? 'login' : 'extractors',
-            login && !approved()
-              ? 'This site requires sign-in or a bot check. Ask the owner to allow it with web.request_site.'
-              : unavailableHint,
+            login && !approved() ? loginHint() : unavailableHint,
           ),
         };
       } catch (error) {
