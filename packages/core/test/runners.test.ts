@@ -213,9 +213,12 @@ export async function hubFixture(
     const welcome = await next('welcome');
     return { closed: closed.promise, next, received, send, socket, welcome };
   };
-  const startJob = (overrides: Partial<JobRecord> = {}) =>
+  const startJob = (
+    overrides: Partial<JobRecord> = {},
+    owner: { adapterId: string; chatId: string } = chat,
+  ) =>
     hub.startJob(
-      { chat, userId: 'owner' },
+      { chat: owner, userId: 'owner' },
       {
         runnerId: 'box',
         label: 'fix it',
@@ -2227,4 +2230,442 @@ test('job.get and job.list carry the activity of a running job; none without a r
   const late = (await get()).activity as typeof expected;
   assert.equal(late.noOutputFor, '16:00');
   assert.equal(late.stalled, true);
+});
+
+const otherChat = { adapterId: 'fake-main', chatId: 'other-room' };
+
+/**
+ * A connected runner with one running job (`blocker`, in `chat` unless
+ * `blockerChat` says otherwise) and helpers that queue more jobs on it with a
+ * runner-side reason, as when the runner holds them for an update.
+ */
+async function queueFixture(
+  t: TestContext,
+  { blockerChat = chat }: { blockerChat?: typeof chat } = {},
+) {
+  const clock = { now: Date.parse('2026-01-05T10:00:00.000Z') };
+  const f = await hubFixture(t, { now: () => clock.now });
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 4,
+    maxJobs: 4,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const seqs = new Map<string, number>();
+  const event = (
+    jobId: string,
+    message: Record<string, unknown> & { type: string },
+  ) => {
+    const seq = (seqs.get(jobId) ?? 0) + 1;
+    seqs.set(jobId, seq);
+    runner.send({ jobId, seq, ...message } as RunnerMessage);
+  };
+  let branches = 0;
+  /** Starts a job that the runner takes and either runs or queues. */
+  const dispatched = async (
+    label: string,
+    owner = chat,
+    reason: null | { code: string; detail?: string } = {
+      code: 'updating',
+      detail: 'abcdef1234567890',
+    },
+  ) => {
+    const after = runner.received.length;
+    branches += 1;
+    const job = f.startJob(
+      {
+        label,
+        request: {
+          agent: 'claude',
+          base: 'main',
+          branch: `tsugimori/q${branches}`,
+          continue: null,
+          delivery: 'pr',
+          isolated: false,
+          model: null,
+          prompt: 'Do it',
+          query: false,
+          repo: 'git@example.com:o/r.git',
+        },
+      },
+      owner,
+    );
+    const dispatch = await runner.next('job.dispatch', after);
+    assert.equal(dispatch.jobId, job.id);
+    event(job.id, { type: 'job.accepted' });
+    if (reason) {
+      event(job.id, { type: 'job.queued', reason });
+      await f.until(
+        () => f.store.getJob(job.id)?.stateReason?.code === reason.code,
+      );
+    }
+    return job;
+  };
+  const start = async (jobId: string) => {
+    event(jobId, {
+      type: 'job.started',
+      branch: 'tsugimori/x',
+      baseSha: 'base',
+      sessionId: `s-${jobId}`,
+    });
+    await f.until(() => f.store.getJob(jobId)?.status === 'running');
+  };
+  const blocker = await dispatched('long running job', blockerChat, null);
+  await start(blocker.id);
+  /** Runs the hub's queue check and lets the wakes it started settle. */
+  const check = async () => {
+    f.hub.wakeQueued();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const queueWakes = () =>
+    f.woken.filter(({ messageId }) => messageId.endsWith(':queued'));
+  return {
+    blocker,
+    check,
+    clock,
+    dispatched,
+    event,
+    f,
+    queueWakes,
+    runner,
+    start,
+  };
+}
+
+test('jobs held by a runner update wake their chat once, listing every job queued for that cause', async (t) => {
+  const { blocker, check, clock, dispatched, f, queueWakes } =
+    await queueFixture(t);
+  // As in the incident: one job holds the runner's update, two jobs queue
+  // behind it minutes apart.
+  clock.now += 65 * minute;
+  const first = await dispatched('first queued');
+  clock.now += 5 * minute;
+  const second = await dispatched('second queued');
+  clock.now += 9 * minute;
+  await check();
+  assert.equal(queueWakes().length, 0);
+  // The first job has waited 15 minutes: one wake lists both.
+  clock.now += minute;
+  await check();
+  assert.equal(queueWakes().length, 1);
+  const [wake] = queueWakes();
+  assert.equal(wake!.job.id, first.id);
+  assert.equal(wake!.messageId, `job:${first.id}:queued`);
+  const text = wake!.text;
+  assert.match(
+    text,
+    /^\[Runner jobs queued\] 2 jobs of this chat queued on runner box, the longest for 15:00/u,
+  );
+  assert.match(
+    text,
+    /Cause: runner box has an update to abcdef1 waiting and starts no new job until the jobs that hold it, listed below, have ended\./u,
+  );
+  assert.ok(
+    text.includes(
+      `- first queued (job ${shortJobId(first.id)}, runner box) queued for 15:00`,
+    ),
+  );
+  assert.ok(
+    text.includes(
+      `- second queued (job ${shortJobId(second.id)}, runner box) queued for 10:00`,
+    ),
+  );
+  // The holding job is of this chat: its ID and active time.
+  assert.ok(
+    text.includes(
+      `- long running job (job ${shortJobId(blocker.id)}, runner box) status=running running for 1:20:00`,
+    ),
+  );
+  assert.doesNotMatch(text, /another chat/u);
+  assert.deepEqual(
+    [first, second].map(
+      ({ id }) => f.store.jobEvents(id, { kinds: ['queue_wake'] }).length,
+    ),
+    [1, 1],
+  );
+  assert.ok(
+    f.trace.recent.some(
+      ({ attrs, name }) =>
+        name === 'job.wake' &&
+        attrs.cause === 'queued' &&
+        attrs.reason === 'updating' &&
+        attrs.outcome === 'dispatched',
+    ),
+  );
+  // Waiting on does not wake again, the second job's 15 minutes included.
+  clock.now += 25 * minute;
+  await check();
+  assert.equal(queueWakes().length, 1);
+  // A job queued after the wake wakes once it has waited 15 minutes, alone.
+  const third = await dispatched('third queued');
+  clock.now += 14 * minute;
+  await check();
+  assert.equal(queueWakes().length, 1);
+  clock.now += minute;
+  await check();
+  assert.equal(queueWakes().length, 2);
+  const later = queueWakes()[1]!;
+  assert.equal(later.messageId, `job:${third.id}:queued`);
+  assert.match(later.text, /^\[Runner jobs queued\] 1 job of this chat/u);
+  assert.ok(later.text.includes(shortJobId(third.id)));
+  assert.ok(!later.text.includes(shortJobId(first.id)));
+  assert.ok(!later.text.includes(shortJobId(second.id)));
+});
+
+test('a queue wake does not repeat after a gateway restart and retries when deferred', async (t) => {
+  const { check, clock, dispatched, f, queueWakes } = await queueFixture(t);
+  const job = await dispatched('queued job');
+  clock.now += 15 * minute;
+  // Deferred, such as while the gateway is updating: nothing is recorded.
+  const deferred = new Jobs({
+    locale: () => 'en',
+    log: () => {},
+    now: () => clock.now,
+    redact: (text) => text,
+    store: f.store,
+    trace: f.trace,
+    wake: async () => 'deferred',
+  });
+  t.after(() => deferred.close());
+  const group = {
+    holders: [],
+    queued: [{ job: f.store.getJob(job.id)!, waitedMs: 15 * minute }],
+    reason: f.store.getJob(job.id)!.stateReason,
+    runnerId: 'box',
+  };
+  await deferred.wakeQueued(group);
+  assert.equal(f.store.jobEvents(job.id, { kinds: ['queue_wake'] }).length, 0);
+  await check();
+  assert.equal(queueWakes().length, 1);
+  // A new gateway process sees the recorded wake.
+  const woken: string[] = [];
+  const restarted = new Jobs({
+    locale: () => 'en',
+    log: () => {},
+    redact: (text) => text,
+    store: f.store,
+    trace: f.trace,
+    wake: async (_job, _text, messageId) => {
+      woken.push(messageId);
+      return 'dispatched';
+    },
+  });
+  t.after(() => restarted.close());
+  assert.equal(restarted.queueWoken(job.id), true);
+  await restarted.wakeQueued(group);
+  assert.deepEqual(woken, []);
+});
+
+test('each chat is woken alone about its queued jobs; another chat’s job shows no ID or content', async (t) => {
+  const { blocker, check, clock, dispatched, queueWakes } = await queueFixture(
+    t,
+    { blockerChat: otherChat },
+  );
+  clock.now += 30 * minute;
+  const mine = await dispatched('my secret label');
+  const theirs = await dispatched('their secret label', otherChat);
+  clock.now += 15 * minute;
+  await check();
+  assert.equal(queueWakes().length, 2);
+  const wakeOf = (job: JobRecord) =>
+    queueWakes().find((wake) => wake.job.id === job.id)!;
+  const room = wakeOf(mine);
+  assert.equal(room.job.chatId, chat.chatId);
+  assert.match(room.text, /^\[Runner jobs queued\] 1 job of this chat/u);
+  assert.ok(
+    room.text.includes(
+      '- a job of another chat, status=running running for 45:00',
+    ),
+  );
+  for (const hidden of [
+    blocker.id,
+    shortJobId(blocker.id),
+    'long running job',
+    theirs.id,
+    shortJobId(theirs.id),
+    'their secret label',
+  ])
+    assert.ok(!room.text.includes(hidden), hidden);
+  const other = wakeOf(theirs);
+  assert.equal(other.job.chatId, otherChat.chatId);
+  assert.ok(
+    other.text.includes(
+      `- long running job (job ${shortJobId(blocker.id)}, runner box) status=running running for 45:00`,
+    ),
+  );
+  for (const hidden of [mine.id, shortJobId(mine.id), 'my secret label'])
+    assert.ok(!other.text.includes(hidden), hidden);
+});
+
+test('a job that starts within 15 minutes of queueing does not wake', async (t) => {
+  const { check, clock, dispatched, f, queueWakes, start } =
+    await queueFixture(t);
+  const job = await dispatched('soon started');
+  clock.now += 14 * minute;
+  await start(job.id);
+  clock.now += 30 * minute;
+  await check();
+  assert.equal(queueWakes().length, 0);
+  assert.equal(f.store.jobEvents(job.id, { kinds: ['queue_wake'] }).length, 0);
+});
+
+test('a cancelled queued job does not wake; one still queued on an offline runner does, with the cause', async (t) => {
+  const clock = { now: Date.parse('2026-01-05T10:00:00.000Z') };
+  const f = await hubFixture(t, { now: () => clock.now });
+  await f.register();
+  const cancelled = f.startJob({ label: 'cancelled job' });
+  clock.now += 10 * minute;
+  await f.hub.cancel(f.store.getJob(cancelled.id)!, { wake: false });
+  clock.now += 20 * minute;
+  f.hub.wakeQueued();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(f.woken.length, 0);
+  // A job left queued on the offline runner wakes, without the cancelled one.
+  const waiting = f.startJob({
+    label: 'waiting job',
+    request: {
+      ...f.store.getJob(cancelled.id)!.request!,
+      branch: 'tsugimori/w',
+    },
+  });
+  clock.now += 15 * minute;
+  f.hub.wakeQueued();
+  await f.until(() => f.woken.length === 1);
+  const [wake] = f.woken;
+  assert.equal(wake!.job.id, waiting.id);
+  assert.match(
+    wake!.text,
+    /Cause: runner box is not connected to the gateway\./u,
+  );
+  assert.doesNotMatch(wake!.text, /Holding the runner/u);
+  assert.ok(!wake!.text.includes(shortJobId(cancelled.id)));
+  assert.ok(!wake!.text.includes('cancelled job'));
+});
+
+test('a queue wake leaves status messages, job.get and job.list as they were', async (t) => {
+  const { check, clock, dispatched, f, queueWakes } = await queueFixture(t);
+  const job = await dispatched('queued job');
+  clock.now += 15 * minute;
+  const context = {
+    chat,
+    principal: { adapterId: chat.adapterId, userId: 'owner' },
+  } as never;
+  const tool = (name: string) =>
+    f.jobs.tools().find((item) => item.name === name)!;
+  const shown = async () => ({
+    get: await tool('job.get').run({ jobId: job.id }, context),
+    list: await tool('job.list').run({}, context),
+  });
+  const before = await shown();
+  const progress = f.progress.length;
+  await check();
+  assert.equal(queueWakes().length, 1);
+  assert.deepEqual(await shown(), before);
+  assert.equal(f.progress.length, progress);
+  const stored = f.store.getJob(job.id)!;
+  assert.equal(stored.status, 'queued');
+  assert.equal(stored.notifiedAt, null);
+});
+
+test('a queue wake changes nothing on the runner: the holding job runs on and the queued jobs keep their reason', async (t) => {
+  const { blocker, check, clock, dispatched, f, queueWakes, runner } =
+    await queueFixture(t);
+  const job = await dispatched('queued job');
+  const sent = runner.received.length;
+  clock.now += 20 * minute;
+  await check();
+  assert.equal(queueWakes().length, 1);
+  assert.deepEqual(runner.received.slice(sent), []);
+  assert.equal(f.store.getJob(blocker.id)?.status, 'running');
+  assert.deepEqual(f.store.getJob(job.id)?.stateReason, {
+    code: 'updating',
+    detail: 'abcdef1234567890',
+  });
+  assert.equal(f.store.getJob(job.id)?.status, 'queued');
+});
+
+test('stall, question and end wakes stay as they were next to queue wakes', async (t) => {
+  const {
+    blocker,
+    check,
+    clock,
+    dispatched,
+    event,
+    f,
+    queueWakes,
+    runner,
+    start,
+  } = await queueFixture(t);
+  const job = await dispatched('queued job');
+  clock.now += 15 * minute;
+  await check();
+  assert.equal(queueWakes().length, 1);
+  // The holding job stalls: its stall wake is as before.
+  runner.send({
+    type: 'activity',
+    jobs: [
+      {
+        jobId: blocker.id,
+        quietMs: 15 * minute,
+        stallId: '1',
+        turnEnded: false,
+      },
+    ],
+  });
+  await f.until(() =>
+    f.woken.some(({ messageId }) => messageId === `job:${blocker.id}:stall:1`),
+  );
+  // It ends: its end wakes as before.
+  event(blocker.id, {
+    type: 'job.result',
+    status: 'done',
+    summary: 'All done',
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    headSha: 'head',
+    pushed: true,
+    delivery: { mode: 'pr', ref: 'tsugimori/x', sha: 'head' },
+    commits: [{ sha: 'head', subject: 'fix: it' }],
+    diffstat: { files: 1, insertions: 1, deletions: 0, perFile: [] },
+    testTail: 'ok',
+  });
+  await f.until(() =>
+    f.woken.some(
+      ({ job: woken, text }) =>
+        woken.id === blocker.id && text.startsWith('[Runner job finished]'),
+    ),
+  );
+  // The queued job starts and asks: its question wakes as before.
+  await start(job.id);
+  event(job.id, { type: 'job.question', questionId: 'q1', text: 'Which?' });
+  await f.until(() =>
+    f.woken.some(
+      ({ job: woken, text }) =>
+        woken.id === job.id && text.startsWith('[Runner job question]'),
+    ),
+  );
+  assert.deepEqual(
+    f.woken.map(({ job: woken, messageId }) => [
+      woken.id === blocker.id ? 'blocker' : 'queued',
+      messageId.replace(/^job:[^:]+:/u, ''),
+    ]),
+    [
+      ['queued', 'queued'],
+      ['blocker', 'stall:1'],
+      [
+        'blocker',
+        String(f.store.jobEvents(blocker.id, { kinds: ['state'] }).at(-1)!.seq),
+      ],
+      [
+        'queued',
+        String(f.store.jobEvents(job.id, { kinds: ['question'] }).at(-1)!.seq),
+      ],
+    ],
+  );
+  // A started job is no longer queued: no further queue wake.
+  clock.now += 30 * minute;
+  await check();
+  assert.equal(queueWakes().length, 1);
 });
