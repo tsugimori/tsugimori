@@ -983,7 +983,7 @@ test('a runner install builds the app slots and pairs without a workspace or gat
   assert.equal(git(join(app, 'slots', 'a'), 'rev-parse', 'HEAD'), f.sha);
   assert.match(
     await f.calls(),
-    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect http:\/\/127\.0\.0\.1:9\/runner abcdefghijklmnop --dir .*Tsugimori test\/runner --tools gh,glab/,
+    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect http:\/\/127\.0\.0\.1:9\/runner abcdefghijklmnop --dir .*Tsugimori test\/runner --tools gh,glab\n/,
   );
   assert.match(
     result.stdout,
@@ -1038,4 +1038,33 @@ test('the installer pairs the gateway-host runner by default and keeps a paired 
     /Gateway-host runner: kept \(.*tsugimori-runner\)/,
   );
   assert.equal((await f.calls()).match(/runner connect --local/g)?.length, 2);
+});
+
+test('the gateway-host runner receives the runner git identity flags', async (t) => {
+  const f = await fixture(t);
+  const result = f.run(
+    [
+      '--runner-git-name',
+      'Example Bot',
+      '--runner-git-email',
+      'bot@example.com',
+    ],
+    { TSUGIMORI_NO_RUNNER: 'no' },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    await f.calls(),
+    /node setup --conditions=production .*app\/current\/packages\/cli\/dist\/index\.js runner connect --local .*Tsugimori test\/ws --git-name Example Bot --git-email bot@example\.com\n/,
+  );
+  const env = await fixture(t);
+  const fromEnv = env.run([], {
+    TSUGIMORI_NO_RUNNER: 'no',
+    TSUGIMORI_RUNNER_GIT_NAME: 'Env Bot',
+    TSUGIMORI_RUNNER_GIT_EMAIL: 'env@example.com',
+  });
+  assert.equal(fromEnv.status, 0, fromEnv.stderr);
+  assert.match(
+    await env.calls(),
+    /runner connect --local .*Tsugimori test\/ws --git-name Env Bot --git-email env@example\.com\n/,
+  );
 });
