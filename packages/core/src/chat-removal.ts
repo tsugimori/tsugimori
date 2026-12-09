@@ -197,7 +197,8 @@ export class ChatRemoval {
       pending.userId !== message.userId ||
       !this.#deps.canRemove(chat, message.userId) ||
       (!cancel &&
-        (!message.replyTo || !pending.messageIds.has(message.replyTo.id)))
+        (message.replyTo?.id === undefined ||
+          !pending.messageIds.has(message.replyTo.id)))
     )
       return false;
     if (message.edited) return true;

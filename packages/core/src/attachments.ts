@@ -319,7 +319,7 @@ export function turnAttachments(
             )),
       ) ?? []),
     ]) {
-      if (!part) continue;
+      if (part?.id === undefined) continue;
       for (const attachment of part.attachments) {
         if (!isVisual(attachment)) continue;
         let described = ids.get(part.id);

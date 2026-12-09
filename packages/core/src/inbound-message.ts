@@ -1,6 +1,7 @@
 import type {
   ChatRef,
   PlatformAdapter,
+  ReplyChainPart,
   ReplyTarget,
 } from '@tsugimori/plugin-sdk';
 import type { MessageRecord, Store } from '@tsugimori/storage';
@@ -43,7 +44,7 @@ export function messageIncognitoThreadId(message: MessageRecord | undefined) {
     : undefined;
 }
 
-type ThreadMessage = Omit<ReplyTarget, 'replyChain'>;
+type ThreadMessage = ReplyChainPart;
 
 export function resolveReplyTarget(
   { store, bot }: { bot: PlatformAdapter['botIdentity']; store: Store },
@@ -85,7 +86,14 @@ export function resolveReplyTarget(
       message.messageId,
       message.migratedFromChatId,
     );
-  let target = load(reply.id);
+  const replyId = reply.id;
+  // A quote of a message outside this chat carries only the quoted text.
+  if (replyId === undefined) {
+    if (reply.quote === undefined) return {};
+    if (sensitive(reply.quote, false)) return { sensitiveReply: true };
+    return { replyTo: { quote: clip(reply.quote, replyCharacterLimit) } };
+  }
+  let target = load(replyId);
   const incognitoThreadId = messageIncognitoThreadId(target);
   // A side question or incognito prompt from the platform needs a stored reply target.
   if (
@@ -93,19 +101,19 @@ export function resolveReplyTarget(
     sensitive(reply.quote, target !== undefined) ||
     (target
       ? !canQuote(target)
-      : !store.messageVisible(chat, reply.id, migratedFromChatId) ||
-        store.isSetupSecret(chat, reply.id, migratedFromChatId))
+      : !store.messageVisible(chat, replyId, migratedFromChatId) ||
+        store.isSetupSecret(chat, replyId, migratedFromChatId))
   )
     return {
       incognitoThreadId,
-      replyTo: { id: reply.id },
+      replyTo: { id: replyId },
       sensitiveReply: true,
     };
 
   let remaining = replyCharacterLimit;
   const fit = (value: string | undefined) => {
     if (value === undefined) return;
-    const text = value.slice(0, remaining).replace(/[\uD800-\uDBFF]$/u, '');
+    const text = clip(value, remaining);
     remaining -= text.length;
     return text;
   };
@@ -120,13 +128,13 @@ export function resolveReplyTarget(
       quote,
     };
   };
-  const immediate = toThreadMessage(target, reply);
+  const immediate = toThreadMessage(target, { ...reply, id: replyId });
   if (!target) return { replyTo: immediate };
   const sensitiveReply =
     target.metadata?.sideQuestion === true ||
-    !store.messageVisible(chat, reply.id, target.migratedFromChatId);
+    !store.messageVisible(chat, replyId, target.migratedFromChatId);
   const chain = [immediate];
-  const visited = new Set([reply.id]);
+  const visited = new Set([replyId]);
   while (target.replyTo && chain.length < replyMessageLimit && remaining > 0) {
     const parentId = target.replyTo;
     if (visited.has(parentId)) break;
@@ -151,6 +159,11 @@ export function resolveReplyTarget(
     replyTo: { ...immediate, replyChain: chain.reverse() },
     sensitiveReply,
   };
+}
+
+/** The start of `value` up to `limit` UTF-16 units, without a split surrogate pair. */
+function clip(value: string, limit: number) {
+  return value.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '');
 }
 
 function replyDetails(

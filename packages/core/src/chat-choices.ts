@@ -263,7 +263,7 @@ export class ChatChoices {
     message: InboundMessage,
     command: Command,
   ) {
-    if (!message.replyTo || !command.args) return;
+    if (message.replyTo?.id === undefined || !command.args) return;
     const reply = this.#replies.get(
       this.#replyKey(adapter, {
         chatId: message.chatId,

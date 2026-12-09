@@ -213,6 +213,14 @@ function mapMessage(
   const replySender = record(reply?.sender_chat) ?? record(reply?.from);
   const replySenderId = nativeId(replySender?.id);
   const quote = record(message.quote)?.text;
+  // A quote reply to another topic or chat comes as `external_reply`. Only a
+  // message in this chat is a reply target here; for one elsewhere the reply
+  // carries just the quoted text.
+  const external = reply ? undefined : record(message.external_reply);
+  const externalId =
+    nativeId(record(external?.chat)?.id) === room.chatId
+      ? nativeId(external?.message_id)
+      : undefined;
   const date = message.date;
   const repliesToBot = nativeId(record(reply?.from)?.id) === bot.id;
   const mentionsBot = mentions(entities, text, bot);
@@ -276,6 +284,17 @@ function mapMessage(
               : undefined,
           quote: typeof quote === 'string' ? quote : undefined,
         },
+      }),
+    ...(external &&
+      typeof quote === 'string' && {
+        replyTo:
+          externalId === undefined
+            ? { quote }
+            : {
+                id: externalId,
+                attachments: telegramAttachments(external),
+                quote,
+              },
       }),
     repliesToBot,
     mentionsBot,

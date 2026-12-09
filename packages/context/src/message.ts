@@ -100,10 +100,13 @@ export function messageContext(
           const attachments = members
             .filter(({ message }) => message.messageId === part.id)
             .map(({ attachment }) => attachment);
-          return publicReply(
-            part,
-            attachments.length ? attachments : part.attachments,
-          );
+          return {
+            ...publicReply(
+              part,
+              attachments.length ? attachments : part.attachments,
+            ),
+            id: part.id,
+          };
         }),
       }),
     },

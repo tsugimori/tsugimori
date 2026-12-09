@@ -835,7 +835,8 @@ export class Tickets {
       ...(origin.metadata?.replyTo && {
         replyTo: {
           ...origin.metadata.replyTo,
-          id: replyId ?? '',
+          // A quote from outside the platform chat has no target to name.
+          ...(replyId !== null && { id: replyId }),
           ...(replyAttachments && { attachments: replyAttachments }),
         },
       }),
@@ -1056,10 +1057,14 @@ export class Tickets {
     mirror: MessageRecord,
     origin: PrincipalRef,
   ): InboundMessage {
+    // A target outside the ticket is left out; the sender's quote of it stays.
+    const quote = message.replyTo?.quote;
     const replyTo =
       message.replyTo && mirror.replyTo
         ? { ...message.replyTo, id: mirror.replyTo, replyChain: undefined }
-        : undefined;
+        : quote !== undefined
+          ? { quote }
+          : undefined;
     return {
       type: 'message',
       chatId: mirror.chatId,

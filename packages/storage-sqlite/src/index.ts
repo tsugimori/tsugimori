@@ -4072,7 +4072,7 @@ export class SqliteStore implements Store {
       const replyTo = metadata?.replyTo;
       if (
         !replyTo ||
-        (!ids.has(replyTo.id) &&
+        ((replyTo.id === undefined || !ids.has(replyTo.id)) &&
           !replyTo.replyChain?.some(({ id }) => ids.has(id)))
       )
         return;
@@ -4080,7 +4080,9 @@ export class SqliteStore implements Store {
       return {
         ...metadata,
         replyTo: {
-          ...(ids.has(head.id) ? { id: head.id } : head),
+          ...(head.id !== undefined && ids.has(head.id)
+            ? { id: head.id }
+            : head),
           ...(replyChain && {
             replyChain: replyChain.map((part) =>
               ids.has(part.id) ? { id: part.id } : part,
@@ -4846,14 +4848,17 @@ export class SqliteStore implements Store {
     replyVisibility: ReplyVisibility = 'explicit',
     incognitoThreadId?: number,
   ): ReplyTarget {
+    const { id } = reply;
+    // A quote from outside this chat names no message here to hide.
+    if (id === undefined) return reply;
     const chain = reply.replyChain;
     if (!chain?.length)
-      return this.#messageVisible(ref, reply.id, migratedFromChatId, {
+      return this.#messageVisible(ref, id, migratedFromChatId, {
         incognitoId,
         incognitoThreadId,
       })
         ? reply
-        : this.#hiddenReply(ref, reply);
+        : this.#hiddenReply(ref, id, reply.quote);
     // Keep the original reply filters for history tools, summaries, and unscoped attachment lookups.
     const visibility: MessageVisibility =
       replyVisibility === 'explicit'
@@ -4861,11 +4866,12 @@ export class SqliteStore implements Store {
         : { incognitoId, incognitoThreadId, reply: 'background' };
     // Walk from the direct quote toward older ancestors, dropping any prefix beyond a hidden link.
     const hidden = chain.findLastIndex(
-      ({ id }) =>
-        !this.#messageVisible(ref, id, migratedFromChatId, visibility),
+      (part) =>
+        !this.#messageVisible(ref, part.id, migratedFromChatId, visibility),
     );
     if (hidden === -1) return reply;
-    if (hidden === chain.length - 1) return this.#hiddenReply(ref, reply);
+    if (hidden === chain.length - 1)
+      return this.#hiddenReply(ref, id, reply.quote);
     return { ...reply, replyChain: chain.slice(hidden + 1) };
   }
 
@@ -4875,12 +4881,12 @@ export class SqliteStore implements Store {
    * when the target is only missing from the work chat but still visible in
    * the platform chat the mirror came from.
    */
-  #hiddenReply(ref: ChatRef, reply: ReplyTarget): ReplyTarget {
+  #hiddenReply(ref: ChatRef, id: string, quote?: string): ReplyTarget {
     const origin =
-      reply.quote !== undefined && ref.adapterId === workAdapterId
-        ? parseMirrorId(reply.id)
+      quote !== undefined && ref.adapterId === workAdapterId
+        ? parseMirrorId(id)
         : undefined;
-    if (!origin) return { id: reply.id };
+    if (!origin) return { id };
     // A group that became a supergroup keeps its messages under the old chat ID.
     const chat = this.resolveChat(origin);
     const migratedFrom = chat.chatId === origin.chatId ? '' : origin.chatId;
@@ -4890,8 +4896,8 @@ export class SqliteStore implements Store {
       this.#messageVisible(chat, origin.messageId, migratedFrom, {
         incognitoId: null,
       })
-      ? { id: reply.id, quote: reply.quote }
-      : { id: reply.id };
+      ? { id, quote }
+      : { id };
   }
 
   #redactMessageReply<
