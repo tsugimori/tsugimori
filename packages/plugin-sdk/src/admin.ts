@@ -363,6 +363,7 @@ export type TaskEvent = { at: number; seq: number } & (
     }
   | { data: BrowserEgressAudit; kind: 'browser-egress' }
   | { data: { omitted: number }; kind: 'browser-egress-overflow' }
+  | { data: CliAdditionsRecord; kind: 'cli-additions' }
   | { data: NonNullable<TaskOutcome['error']>; kind: 'error' }
 );
 
@@ -376,7 +377,35 @@ export interface TaskExecution {
   timing: TaskTiming;
 }
 
+/** Where the agent CLI put a segment in the model input. */
+export type CliAdditionLocation =
+  { kind: 'system-prompt' } | { index: number; kind: 'message'; role: string };
+
+/**
+ * What the agent CLI added to a turn's model input beyond the gateway's input,
+ * read after the reply. Segment text is kept once in the context blob store.
+ */
+export interface CliAdditionsRecord {
+  /** Full redacted error when the agent could not read its CLI record. */
+  error?: string;
+  segments: {
+    /** The earlier turn of the same session where this segment first appeared. */
+    from?: { taskId: string; turn: number };
+    location: CliAdditionLocation;
+    sha256: string;
+  }[];
+  sessionId: string;
+  /** The turn's number within its agent session, from 1. */
+  turn: number;
+}
+
 export interface AdminTaskRecord extends Partial<TaskExecution> {
+  /** Absent when the agent did not report any, or does not read its CLI record. */
+  cliAdditions?: {
+    error?: string;
+    segments: (CliAdditionsRecord['segments'][number] & { text?: string })[];
+    turn: number;
+  };
   context: readonly {
     kind: 'fixed' | 'history' | 'summary' | 'new';
     message?: ContextBlock['message'];

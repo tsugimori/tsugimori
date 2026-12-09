@@ -7,6 +7,7 @@ import type {
   AdminToolCall,
   ApprovalFeedback,
   ChatRef,
+  CliAdditionsRecord,
   CommitIdentity,
   DeliveryMode,
   Grant,
@@ -1271,6 +1272,12 @@ export interface Store {
     incognitoThreadId?: number,
   ): MessageRecord | undefined;
   recentChats(adapterId: string, sinceMs: number, limit: number): string[];
+  /** The `cli-additions` events of the chat's tasks created before `before`, newest first. */
+  recentCliAdditions(
+    ref: ChatRef,
+    before: number,
+    limit: number,
+  ): { data: CliAdditionsRecord; taskId: string }[];
   recentMessages(
     ref: ChatRef,
     options: {

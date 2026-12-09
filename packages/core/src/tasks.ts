@@ -2,6 +2,7 @@ import type { Auth } from '@tsugimori/auth';
 import type { SandboxNetworkMode } from '@tsugimori/config';
 import type { ContextAssembler, ContextRequest } from '@tsugimori/context';
 import type {
+  AgentCliAdditionsRequest,
   AgentConnector,
   AgentImage,
   AgentRequest,
@@ -108,6 +109,7 @@ import {
   rememberQuotedAttachments,
   turnAttachments,
 } from './attachments.ts';
+import { recordCliAdditions } from './cli-additions.ts';
 import {
   contentWriteAction,
   contentWriteApproval,
@@ -308,6 +310,11 @@ type Work = {
   attemptStart: { at: number; replies: number; sideEffects: boolean };
   cancel: AbortController;
   chat: ChatRef;
+  /** The finished agent run whose CLI additions are read after the reply. */
+  cliAdditions?: {
+    agent: AgentConnector;
+    request: AgentCliAdditionsRequest;
+  };
   concurrent?: { earliestSourceSeq: number };
   createdAt: number;
   deliveredSourceRevision?: number;
@@ -2224,6 +2231,7 @@ export class Tasks {
         ...(fileOverlaps.length && { fileOverlaps }),
         ...(work.mergedInto && { mergedInto: work.mergedInto }),
       });
+      this.#readCliAdditions(work, recorder);
     } finally {
       clearTimeout(work.sourceTimer);
       const taskTools = work.taskTools;
@@ -2266,6 +2274,35 @@ export class Tasks {
           }),
       );
     }
+  }
+
+  /** Records what the agent CLI added to the turn, after the reply and without awaiting it. */
+  #readCliAdditions(work: Work, recorder: TaskRecorder) {
+    const run = work.cliAdditions;
+    work.cliAdditions = undefined;
+    if (!run?.agent.readCliAdditions) return;
+    const { store, log, toolDetails } = this.#deps;
+    const task = store.getTask(work.id);
+    if (!task) return;
+    const session = recorder.sessionRef;
+    const previousSessionId =
+      session.mode === 'fork' || session.mode === 'resumed'
+        ? session.previousSessionId
+        : undefined;
+    void recordCliAdditions(
+      { log, redact: toolDetails.redactor(), store },
+      task,
+      run.agent,
+      { ...run.request, ...(previousSessionId && { previousSessionId }) },
+      recorder,
+    ).catch((error: unknown) =>
+      log({
+        level: 'warn',
+        event: 'agent.cli_additions_failed',
+        taskId: work.id,
+        error: describeError(error, toolDetails.redactor()),
+      }),
+    );
   }
 
   async #attempt(work: Work, recorder: TaskRecorder): Promise<TaskOutcome> {
@@ -2412,6 +2449,8 @@ export class Tasks {
 
       ranAgent = true;
       work.progress.stage = 'context';
+      const runStartedAt = Date.now();
+      work.cliAdditions = undefined;
       const result = await this.#runWithRetry(
         work,
         selected.agent,
@@ -2421,6 +2460,17 @@ export class Tasks {
         activity.signal,
       );
       work.acceptsSupplements = false;
+      if (result.sessionId && !ephemeral)
+        work.cliAdditions = {
+          agent: selected.agent,
+          request: {
+            endedAt: Date.now(),
+            instructions: result.instructionBlocks,
+            sessionId: result.sessionId,
+            startedAt: runStartedAt,
+            workdir: result.workdir,
+          },
+        };
       abort.signal.throwIfAborted();
       this.#stopStatus(work);
       work.progressMessage?.stopUpdates();
@@ -4741,6 +4791,7 @@ export class Tasks {
     return {
       text: answers.join('\n\n'),
       checkpoint,
+      instructionBlocks: assembled.blocks.filter(isStableInstruction),
       instructionsHash: instructions.instructionsHash,
       sessionId,
       scopeChatId:

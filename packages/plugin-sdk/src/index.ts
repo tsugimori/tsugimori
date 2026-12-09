@@ -29,7 +29,11 @@ export {
   writeWorkspaceFile,
 } from './workspace.ts';
 
-import type { BrowserEgressAudit, TriggerReason } from './admin.ts';
+import type {
+  BrowserEgressAudit,
+  CliAdditionLocation,
+  TriggerReason,
+} from './admin.ts';
 import type {
   AgentImage,
   AttachmentContent,
@@ -1350,6 +1354,22 @@ export function finalAgentText(output: string, previous = '') {
     : text;
 }
 
+export interface AgentCliAdditionsRequest {
+  endedAt: number;
+  /** The gateway's stable instruction blocks for the turn, to tell its own text apart. */
+  instructions: readonly ContextBlock[];
+  sessionId: string;
+  /** Wall-clock bounds, in epoch milliseconds, of the turn's agent run. */
+  startedAt: number;
+  workdir: string;
+}
+
+/** A segment the agent CLI added to the model input that the gateway did not send. */
+export interface AgentCliAddition {
+  location: CliAdditionLocation;
+  text: string;
+}
+
 export interface AgentCompactRequest {
   model: string;
   sandbox?: SandboxSpec;
@@ -1566,6 +1586,15 @@ export interface AgentConnector {
   /** Return model IDs from a local catalog or an already-connected provider. */
   listModels?(): readonly string[] | Promise<readonly string[]>;
   loop: 'framework' | 'external';
+  /**
+   * Read, after a turn's reply, what the CLI added to the model input of that
+   * turn beyond the gateway's input, such as reminders and its own system
+   * prompt, from the CLI's own session record. Throws with the reason when the
+   * record cannot be read.
+   */
+  readCliAdditions?(
+    request: AgentCliAdditionsRequest,
+  ): Promise<readonly AgentCliAddition[]>;
   /** Default model for one-shot approval reviews, when available. */
   reviewerModel?(): string | undefined | Promise<string | undefined>;
   run(request: AgentRequest, io: AgentIO): AsyncIterable<AgentEvent>;
@@ -2080,6 +2109,8 @@ export type {
   AdminTrace,
   AdminWorkspace,
   BrowserEgressAudit,
+  CliAdditionLocation,
+  CliAdditionsRecord,
   FileOverlap,
   TaskAgent,
   TaskContextRef,

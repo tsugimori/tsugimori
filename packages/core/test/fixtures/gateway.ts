@@ -188,6 +188,7 @@ export async function fixture(
     };
     preview?: Config['preview'];
     reactions?: true | PlatformAdapter['setStatusReaction'];
+    readCliAdditions?: AgentConnector['readCliAdditions'];
     /** Answers the summary of a stopped attempt before its task reruns. */
     rerunSummary?: AgentConnector['run'];
     reviewerModel?: AgentConnector['reviewerModel'];
@@ -251,6 +252,7 @@ export async function fixture(
           describeSession: options.describeSession,
           economyModel: options.economyModel,
           listModels: options.listModels,
+          readCliAdditions: options.readCliAdditions,
           reviewerModel: options.reviewerModel,
           run: (request, io) =>
             request.purpose === 'task-classifier'

@@ -26,6 +26,7 @@ import { taskTraceLimit } from '@tsugimori/storage';
 import type { Tasks } from './tasks.ts';
 
 import { agentTiming } from './agent-timing.ts';
+import { cliAdditionsView } from './cli-additions.ts';
 import { reconstructContext } from './record-context.ts';
 import { capToolDetail } from './tool-details.ts';
 import { workspaceEditAction } from './workspace-edit.ts';
@@ -610,9 +611,12 @@ export function adminReader({
       );
       const bySeq = new Map(detailedTask.tools.map((call) => [call.seq, call]));
       const events: TaskEvent[] = [];
+      const stored = store.getTaskEvents(taskId);
       let lastSeq = 0;
-      for (const event of store.getTaskEvents(taskId)) {
+      for (const event of stored) {
         lastSeq = event.seq;
+        // Shown in its own section.
+        if (event.kind === 'cli-additions') continue;
         if (event.kind === 'tool') {
           events.push({ ...event, tool: bySeq.get(event.data.toolSeq) });
           bySeq.delete(event.data.toolSeq);
@@ -629,6 +633,7 @@ export function adminReader({
         });
       }
       events.sort((a, b) => a.at - b.at || a.seq - b.seq);
+      const cliAdditions = cliAdditionsView(store, stored);
       return {
         ...execution,
         task: detailedTask,
@@ -638,6 +643,7 @@ export function adminReader({
         context: execution
           ? await reconstructContext(store, workspace, task, execution)
           : [],
+        ...(cliAdditions && { cliAdditions }),
       };
     },
     trace: (taskId) => {
