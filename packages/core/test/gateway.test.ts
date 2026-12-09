@@ -13493,14 +13493,25 @@ test(
         Infinity,
       ),
     );
+    // The config watcher's first reload also ticks the scheduler; let it
+    // pass before the schedules are due, so only the ticks below fire them.
+    await until(t, () =>
+      trace.recent.some(({ name }) => name === 'config.reload'),
+    );
     now = at;
     t.mock.timers.tick(1_000);
-    await until(
-      t,
-      () =>
-        trace.recent.filter(({ name }) => name === 'schedule.fire').length ===
-        3,
-    );
+    // The scheduler runs two schedules at once, so the third waits for a
+    // later tick. Tick once the first two have ended, so it runs alone.
+    const fired = () =>
+      trace.recent.filter(({ name }) => name === 'schedule.fire').length;
+    const started = () =>
+      ['off-reminder', 'off-foreign-report', 'off-report'].filter(
+        (id) => store.getSchedule(id)?.nextDueAt === null,
+      ).length;
+    await until(t, () => {
+      if (started() === 2 && fired() === 2) t.mock.timers.tick(1_000);
+      return fired() === 3;
+    });
     await gateway.idle();
     for (const expected of ['Scheduled reminder', 'Scheduled report'])
       assert.ok(
