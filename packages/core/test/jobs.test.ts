@@ -33,7 +33,7 @@ function setup(
   const store = shared ?? new SqliteStore(':memory:');
   const trace = new Tracer(store, { ringSize: 200 });
   const logs: Parameters<Logger>[0][] = [];
-  const woken: { job: JobRecord; text: string }[] = [];
+  const woken: { instructions: string; job: JobRecord; text: string }[] = [];
   const jobs = new Jobs({
     locale: () => 'en',
     log: (entry) => logs.push(entry),
@@ -42,8 +42,8 @@ function setup(
     ...(runningWake && { runningWake }),
     ...(taskEnded && { taskEnded }),
     trace,
-    wake: async (job, text) => {
-      woken.push({ job, text });
+    wake: async (job, { instructions, text }) => {
+      woken.push({ instructions, job, text });
       return wake(job, text);
     },
   });
@@ -684,7 +684,7 @@ test('output keeps the last 16 KiB without splitting characters', () => {
     ticketId: null,
   } satisfies JobRecord;
   assert.match(
-    jobWakeText(job, { fence: Buffer.alloc(6) }),
+    jobWakeText(job, { fence: Buffer.alloc(6) }).text,
     /^\[Background job finished\] l \(job 01234567\) status=failed exit=none duration=1:01\n/,
   );
 });

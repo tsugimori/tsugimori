@@ -109,7 +109,18 @@ key, which must replace the old deploy key.
    background task's notice or a round it scheduled started another, the report keeps every round's result, the
    latest first, each under a `--- Round <n> ---` heading
    ([details](../packages/runner/README.md#jobs)). `job.diff` reads the job
-   branch's diff. Further work on the same requirement continues the same lead with `job.start` `continue: <jobId>`
+   branch's diff.
+
+   The wake message stored in the chat holds the job's facts and the lead's report; what the agent is to do with it
+   (the guidance above, and how to answer a question or a delivery error) reaches only the wake-up turn, as trusted
+   turn instructions after the newest message, so later turns do not read it again in history. The fixed start of
+   the agent context stays the same as in any other turn, and the task's recorded input in the admin console shows
+   the instructions. The message carries the latest round of the report only and says how many earlier rounds
+   `job.get` has. Each file the job changed is listed under the branch line, unless the lead's report already names
+   every changed path; the test results follow the report only when the report does not already hold them. Wake
+   messages of earlier releases lose their instruction lines once on upgrade; a message with a line before its
+   report that is neither a known instruction nor a fact stays as it is, and the gateway logs how many such messages
+   it kept (`store.data_migration`). Further work on the same requirement continues the same lead with `job.start` `continue: <jobId>`
    on the same runner, branch, session and delivery mode.
 
 A question or end that arrives while the turn that started the job is still running wakes the agent only after that

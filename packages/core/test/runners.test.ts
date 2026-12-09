@@ -69,7 +69,12 @@ export async function hubFixture(
 ) {
   const store = new SqliteStore(':memory:');
   const trace = new Tracer(store, { ringSize: 1000 });
-  const woken: { job: JobRecord; messageId: string; text: string }[] = [];
+  const woken: {
+    instructions: string;
+    job: JobRecord;
+    messageId: string;
+    text: string;
+  }[] = [];
   const notices: { kind: string; value: unknown }[] = [];
   const progress: { job: JobRecord; text?: string }[] = [];
   const shownActivity: JobRecord[] = [];
@@ -80,8 +85,8 @@ export async function hubFixture(
     redact: (text) => text.replaceAll('hunter2', '[REDACTED]'),
     store,
     trace,
-    wake: async (job, text, messageId) => {
-      woken.push({ job, messageId, text });
+    wake: async (job, { instructions, text }, messageId) => {
+      woken.push({ instructions, job, messageId, text });
       return 'dispatched';
     },
   });

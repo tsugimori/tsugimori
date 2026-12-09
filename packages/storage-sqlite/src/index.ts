@@ -112,7 +112,10 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 import { renameAdapters, renameAgents } from './adapter-rename.ts';
-import { runDataMigrations } from './data-migrations.ts';
+import {
+  type DataMigrationNote,
+  runDataMigrations,
+} from './data-migrations.ts';
 import {
   decodeRecord,
   decodeText,
@@ -675,6 +678,7 @@ export class SqliteStore implements Store {
   readonly #db;
   readonly #sqlite;
   readonly #path: string;
+  #migrationNotes: readonly DataMigrationNote[] = [];
   readonly #adminListeners = new Set<(event: AdminEvent) => void>();
 
   subscribeAdmin(listener: (event: AdminEvent) => void) {
@@ -1445,7 +1449,9 @@ export class SqliteStore implements Store {
     this.#db = db;
     this.#sqlite = sqlite;
     try {
-      db.transaction((tx) => runDataMigrations(tx), { behavior: 'immediate' });
+      this.#migrationNotes = db.transaction((tx) => runDataMigrations(tx), {
+        behavior: 'immediate',
+      });
       // Earlier releases recorded the chat alias without moving conversation state.
       db.transaction(
         (tx) => {
@@ -2772,6 +2778,10 @@ export class SqliteStore implements Store {
         ? ref.chatId
         : ref.chatId.slice(0, -(threadId.length + 1));
     return { chatId, threadId, kind: chat.kind, userId: last.userId };
+  }
+
+  dataMigrationNotes() {
+    return this.#migrationNotes;
   }
 
   createJob(job: JobRecord, limits: { chat: number; total: number }) {

@@ -988,6 +988,14 @@ export interface Store {
   createToolCall(call: Omit<ToolCallRecord, 'seq'>): number | undefined;
   /** Whether a one-time data conversion outside the database already ran. */
   dataMigrationApplied(name: string): boolean;
+  /**
+   * What the data conversions that ran when this store opened report, such
+   * as records they kept as they were; empty when none ran or reported.
+   */
+  dataMigrationNotes(): readonly {
+    detail: Record<string, number>;
+    name: string;
+  }[];
   decideApproval(
     id: string,
     decision: {
