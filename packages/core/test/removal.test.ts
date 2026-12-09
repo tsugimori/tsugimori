@@ -30,6 +30,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { messageParts as lineMessageParts } from '../../../plugins/platform-line/src/message-text.ts';
 import { formatRemovalPlan, Gateway, PluginRegistry } from '../src/index.ts';
+import { until } from './fixtures/gateway.ts';
 
 async function workspaceFixture(
   t: TestContext,
@@ -642,6 +643,9 @@ test('a config watcher reload during a removal waits until the removal finishes'
       },
     },
   );
+  // The watcher applies the configuration once more shortly after the start;
+  // on a busy host that reload can still be running when the removal starts.
+  await until(t, () => applied >= 2);
   const plan = await gateway.removal.plan({ category: 'agent', id: 'worker' });
   const before = applied;
   hold = Promise.withResolvers<void>();
@@ -656,10 +660,7 @@ test('a config watcher reload during a removal waits until the removal finishes'
   release();
   await removing;
   assert.equal(applied, before + 1);
-  for (let tries = 0; applied < before + 2; tries++) {
-    assert.ok(tries < 400, 'The deferred reload did not run');
-    await delay(10);
-  }
+  await until(t, () => applied >= before + 2);
 });
 
 for (const reason of [
