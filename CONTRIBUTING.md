@@ -96,6 +96,8 @@ corepack pnpm lint:commits
 
 Tests live in the `test/` directory of each package and plugin and run under `node --test`. Keep tests deterministic and offline: inject dependencies and replace external systems with fakes.
 
+A test that waits for a condition must stop waiting when the test ends. Poll with `until(t, condition)` from `packages/core/test/fixtures/gateway.ts`, or pass `t.signal` to the delay, instead of a bare `setTimeout` loop: after a timeout the test runner marks the test failed but leaves its function running, and an endless timer loop keeps the test process, and with it the whole suite, from ending.
+
 Tests that create git repositories must not depend on the git environment they run in, such as a runner job's `GIT_CONFIG_*` with a `core.hooksPath` that adds trailers. The runner's `test/helpers.ts` clears every `GIT_*` variable and the job hooks' inputs from `process.env` and turns off the global and system git configuration for the tests that import it.
 
 | To test                             | Use                                                                                                                   |

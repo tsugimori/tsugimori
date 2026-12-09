@@ -9,7 +9,7 @@ import {
   classifierPrompt,
   parseClassification,
 } from '../src/task-classifier.ts';
-import { chat, fixture, inbound } from './fixtures/gateway.ts';
+import { chat, fixture, inbound, until } from './fixtures/gateway.ts';
 
 test('classifier answers are parsed strictly', () => {
   assert.deepEqual(parseClassification('{"decision":"parallel"}', 1), {
@@ -167,10 +167,6 @@ async function running(
   };
 }
 
-async function waitFor(condition: () => boolean) {
-  while (!condition()) await new Promise((resolve) => setTimeout(resolve, 10));
-}
-
 const classified = (f: Awaited<ReturnType<typeof running>>) =>
   f.trace.recent.filter(({ name }) => name === 'task.classified');
 
@@ -189,7 +185,7 @@ test(
     const f = await running(t, answer('{"decision":"supplement","task":1}'));
     await f.first();
     await f.platform.emit(inbound('more', 'hold on, use metric units'));
-    await waitFor(() => f.supplements.length > 0);
+    await until(t, () => f.supplements.length > 0);
     f.release.resolve();
     await f.gateway.idle();
     // Only the running task answers, with the message as its supplement.
@@ -225,9 +221,9 @@ test(
     });
     await f.first();
     await f.platform.emit(inbound('more', 'also in metric'));
-    await waitFor(() => replies(f).includes('Reply also in metric'));
+    await until(t, () => replies(f).includes('Reply also in metric'));
     replied.resolve();
-    await waitFor(() => f.supplements.length > 0);
+    await until(t, () => f.supplements.length > 0);
     f.release.resolve();
     await f.gateway.idle();
     assert.deepEqual(f.supplements, ['also in metric']);
@@ -263,7 +259,7 @@ test(
     await f.first('progress first');
     await f.platform.emit(inbound('other', 'what time is it'));
     // The classifier has not answered yet.
-    await waitFor(() => replies(f).includes('Reply what time is it'));
+    await until(t, () => replies(f).includes('Reply what time is it'));
     classify.resolve();
     f.release.resolve();
     await f.gateway.idle();
@@ -324,7 +320,7 @@ test(
     await f.platform.emit(
       inbound('member', 'never mind', { ...f.where, userId: 'member' }),
     );
-    await waitFor(() => f.stopResults.length > 0);
+    await until(t, () => f.stopResults.length > 0);
     f.release.resolve();
     await f.gateway.idle();
     assert.deepEqual(f.stopResults, [
@@ -355,7 +351,7 @@ test(
     await f.platform.emit(inbound('first', 'first'));
     await started.promise;
     await f.platform.emit(inbound('second', 'second, a longer request'));
-    await waitFor(() =>
+    await until(t, () =>
       f.platform.sent.some(({ text }) => text?.startsWith('Reply second')),
     );
     release.resolve();
@@ -382,7 +378,7 @@ test(
     });
     await f.first();
     await f.platform.emit(inbound('other', 'what time is it'));
-    await waitFor(() => f.requests.length >= 3);
+    await until(t, () => f.requests.length >= 3);
     f.release.resolve();
     await f.gateway.idle();
     assert.equal(f.classifierRequests.length, 0);
@@ -414,7 +410,7 @@ test(
     await f.platform.emit(inbound('other', 'hold the line'));
     // The 50 ms limit may pass before the new task starts or before the
     // classifier is called, so wait for both states instead of a time.
-    await waitFor(() => classified(f).length > 0 && f.requests.length >= 3);
+    await until(t, () => classified(f).length > 0 && f.requests.length >= 3);
     // Only the configured model is used, whether or not the call began.
     assert.equal(classified(f)[0]?.attrs.model, 'set');
     for (const request of f.classifierRequests)
@@ -443,7 +439,7 @@ test(
     const f = await running(t, answer('maybe'));
     await f.first();
     await f.platform.emit(inbound('other', 'what time is it'));
-    await waitFor(() => f.requests.length >= 3);
+    await until(t, () => f.requests.length >= 3);
     f.release.resolve();
     await f.gateway.idle();
     assert.ok(replies(f).includes('Reply what time is it'));
@@ -463,7 +459,7 @@ test(
     await f.platform.emit(
       inbound('more', 'use metric units', { replyTo: { id: 'first' } }),
     );
-    await waitFor(() => f.supplements.length > 0);
+    await until(t, () => f.supplements.length > 0);
     f.release.resolve();
     await f.gateway.idle();
     assert.equal(f.classifierRequests.length, 0);
