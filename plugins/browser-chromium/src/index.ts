@@ -17,6 +17,7 @@ import type {
   BrowserPopupLog,
   UncheckedFrameOutcome,
 } from './browser-egress.ts';
+import type { BrowserTiming } from './browser-timing.ts';
 import type { BrowseTask } from './web-browse.ts';
 
 import {
@@ -29,6 +30,7 @@ import { BrowserDownloads } from './browser-downloads.ts';
 import { withRemovedFrameNotes } from './browser-egress.ts';
 import { withPopupReport } from './browser-popups.ts';
 import { launchBrowser, TaskBrowserSession } from './browser-session.ts';
+import { defaultBrowserTiming } from './browser-timing.ts';
 import {
   browserOptions,
   browserPluginName,
@@ -46,7 +48,13 @@ import { exportMediaCookies } from './web-media-cookies.ts';
 import { webReadPostsTool } from './web-read-posts.ts';
 import { webRemoveSiteTool, webRequestSiteTool } from './web-request-site.ts';
 
-export default function browserChromium() {
+export interface BrowserPluginDependencies {
+  timing?: BrowserTiming;
+}
+
+export default function browserChromium({
+  timing = defaultBrowserTiming,
+}: BrowserPluginDependencies = {}) {
   let settings = browserOptions({ sites: [] });
   let browser: PersistentBrowser | undefined;
   let active = new AbortController();
@@ -78,6 +86,7 @@ export default function browserChromium() {
       undefined,
       routes && { routes, sites },
       handoff,
+      timing,
     );
     browser = current;
     void current.start().catch(() => {
@@ -136,8 +145,10 @@ export default function browserChromium() {
         lifetime.signal,
       ]);
       const redactions = new Set<string>();
-      const session = new TaskBrowserSession(scope, (signal) =>
-        launchBrowser(signal, ctx.runtimeDir),
+      const session = new TaskBrowserSession(
+        scope,
+        (signal) => launchBrowser(signal, ctx.runtimeDir),
+        timing,
       );
       const downloads = new BrowserDownloads(
         scope,

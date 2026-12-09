@@ -15,6 +15,7 @@ import { webDownloadTool } from '../../../packages/core/src/web-download.ts';
 import { BrowserDownloads } from '../src/browser-downloads.ts';
 import { TaskBrowserSession } from '../src/browser-session.ts';
 import { browseWebPage } from '../src/web-browse.ts';
+import { testBrowserTiming } from './fixtures/timing.ts';
 
 const pageUrl = 'https://1.1.1.1/';
 const imageUrl = 'https://cdn.example.test/image.png';
@@ -289,7 +290,11 @@ test(
 test('two web.browse calls keep their pages open in one browser and close it at task end', async (t) => {
   const lifetime = new AbortController();
   const fake = fakeBrowser(true);
-  const browser = new TaskBrowserSession(lifetime.signal, fake.launch);
+  const browser = new TaskBrowserSession(
+    lifetime.signal,
+    fake.launch,
+    testBrowserTiming,
+  );
   const downloads = new BrowserDownloads(lifetime.signal);
   t.after(async () => {
     lifetime.abort();
@@ -329,7 +334,11 @@ test('two web.browse calls keep their pages open in one browser and close it at 
 test('an abort closes the task browser and its pages', async (t) => {
   const lifetime = new AbortController();
   const fake = fakeBrowser();
-  const browser = new TaskBrowserSession(lifetime.signal, fake.launch);
+  const browser = new TaskBrowserSession(
+    lifetime.signal,
+    fake.launch,
+    testBrowserTiming,
+  );
   const downloads = new BrowserDownloads(lifetime.signal);
   t.after(async () => {
     lifetime.abort();

@@ -4,6 +4,7 @@ import type { ElementHandle, Frame, Page } from 'playwright-core';
 import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import type { BrowserTiming } from './browser-timing.ts';
 import type { BrowseTask } from './web-browse.ts';
 
 import { typeBrowserCharacters } from './browser-input.ts';
@@ -18,7 +19,6 @@ type PersistentTask = NonNullable<BrowseTask['persistent']>;
 type FillArguments = Parameters<BrowserCredentialContext['fillCredentials']>;
 type FieldName = keyof FillArguments[0];
 
-const settleMs = 2_000;
 const noNewPassword = 'No new-password field on this page';
 
 async function submitLogin(
@@ -26,6 +26,7 @@ async function submitLogin(
   signal: AbortSignal,
   timeoutMs: number,
   checkFocus: () => Promise<void>,
+  settleMs: number,
 ) {
   // Chromium distinguishes a new document (including a reload) from a
   // history or fragment change, even when both produce a framenavigated event.
@@ -253,6 +254,7 @@ async function enterCredentials(
   signal: AbortSignal,
   trackSecret: (value: string, totp: boolean) => void,
   getTotp: FillArguments[1]['getTotp'],
+  timing: BrowserTiming,
   submitTimeoutMs?: number,
 ) {
   const held: Input[] = [];
@@ -337,7 +339,7 @@ async function enterCredentials(
         await page.keyboard.press('Backspace');
       }
       if (name !== 'username') trackSecret(value, name === 'totp');
-      await typeBrowserCharacters(page, value, () => focused(field));
+      await typeBrowserCharacters(page, value, () => focused(field), timing);
       filled.add(name);
       last = field;
     }
@@ -347,7 +349,14 @@ async function enterCredentials(
       );
     const field = last;
     if (submitTimeoutMs === undefined) await focused(field);
-    else await submitLogin(page, signal, submitTimeoutMs, () => focused(field));
+    else
+      await submitLogin(
+        page,
+        signal,
+        submitTimeoutMs,
+        () => focused(field),
+        timing.submitSettleMs,
+      );
     return { filled: [...filled], submitted: submitTimeoutMs !== undefined };
   } finally {
     for (const field of held) void field.dispose().catch(() => {});
@@ -430,6 +439,7 @@ export function browserCredentials(
                 browser.trackSecret(task.task, value, site.match, totp);
               },
               getTotp,
+              browser.timing,
               submit ? submissionTimeoutMs : undefined,
             );
             return {

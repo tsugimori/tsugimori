@@ -48,6 +48,7 @@ import {
 import { webActTool } from '../src/web-act.ts';
 import { webHandoffTool } from '../src/web-handoff.ts';
 import { fakeHandoff } from './fixtures/handoff.ts';
+import { testBrowserTiming } from './fixtures/timing.ts';
 
 // Navigate an out-of-process frame whose Fetch session cannot attach.
 function uncheckedFrame(page: EventEmitter, address: string) {
@@ -89,7 +90,7 @@ function browserFixture(
     ...rest,
     isolatedRuntime: true,
     plugins: [
-      { ...browserChromium(), checks: () => [] },
+      { ...browserChromium({ timing: testBrowserTiming }), checks: () => [] },
       ...(options.plugins ?? []),
     ],
     pluginOptions: {

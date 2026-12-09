@@ -15,6 +15,7 @@ import type {
   ScreenshotRequest,
   ScreenshotWorkdir,
 } from './browser-screenshot.ts';
+import type { BrowserTiming } from './browser-timing.ts';
 import type { BrowseTask } from './web-browse.ts';
 
 import {
@@ -33,7 +34,6 @@ import {
   takeBrowserControls,
 } from './browser-controls.ts';
 import {
-  browserTypingMaxDelay,
   browserViewport,
   clickBrowserMouse,
   humanBrowserClick,
@@ -78,7 +78,6 @@ const keys = new Set([
 ]);
 const maxFill = 2_000;
 const maxHumanFill = 300;
-const idleMs = 500;
 const totalTimeout = 40_000;
 
 interface ActArgs extends BrowserControlListing {
@@ -130,12 +129,13 @@ function prepareAction(
   { action, humanize, value }: ActArgs,
   control: ActionControl,
   characters: number,
+  timing: BrowserTiming,
 ) {
   switch (action) {
     case 'click':
       return (signal: AbortSignal) =>
         humanize
-          ? humanBrowserClick(page, handle, signal)
+          ? humanBrowserClick(page, handle, signal, timing)
           : handle.click({ signal });
     case 'fill': {
       if (!control.text) throw new ToolFailure('Choose an editable text field');
@@ -148,7 +148,7 @@ function prepareAction(
         throw new ToolFailure('Use a single line for this field');
       return (signal: AbortSignal) =>
         humanize
-          ? humanBrowserFill(page, handle, value, signal)
+          ? humanBrowserFill(page, handle, value, signal, timing)
           : handle.fill(value, { signal });
     }
     case 'select': {
@@ -256,9 +256,17 @@ async function clickAtPoint(
   { approvalLabel, origin }: Awaited<ReturnType<typeof inspectActionControl>>,
   signal: AbortSignal,
   checkOwnerLock: () => void,
+  timing: BrowserTiming,
 ) {
   const viewport = await browserViewport(page, signal);
-  await moveBrowserMouse(page, point, viewport, signal, action.humanize);
+  await moveBrowserMouse(
+    page,
+    point,
+    viewport,
+    signal,
+    action.humanize,
+    timing,
+  );
   const clicks = action.double ? 2 : 1;
   for (let clickCount = 1; clickCount <= clicks; clickCount++) {
     // Hover or the first click can replace a control or change an approved label.
@@ -282,6 +290,7 @@ async function clickAtPoint(
         { button: action.button, clickCount },
         signal,
         action.humanize,
+        timing,
       );
     } finally {
       void hit.dispose().catch(() => {});
@@ -294,6 +303,7 @@ async function actAndSettle(
   signal: AbortSignal,
   deadline: AbortSignal,
   run: (signal: AbortSignal) => Promise<unknown>,
+  idleMs: number,
 ) {
   const wait = AbortSignal.any([signal, deadline]);
   const settled = Promise.withResolvers<void>();
@@ -492,6 +502,7 @@ export function webActTool(
       const sites = persistent.sites();
       if (!browser || !sites.length) throw new CurrentBrowserTabUnavailable();
       if (!browser.hasTab(persistent.task)) throw staleBrowserControl();
+      const { timing } = browser;
       const task = AbortSignal.any([signal, persistent.task]);
       const action = args as ActArgs;
       const point = actionPoint(action);
@@ -499,7 +510,7 @@ export function webActTool(
       const characters =
         action.action === 'fill' ? [...(action.value ?? '')].length : 0;
       const typingTime = action.humanize
-        ? Math.min(characters, maxHumanFill) * browserTypingMaxDelay
+        ? Math.min(characters, maxHumanFill) * timing.typingDelayMs.max
         : 0;
       const progressFor = (page: Page, active: AbortSignal) =>
         prepareBrowserActionProgress(page, browser, persistent.task, active);
@@ -516,10 +527,17 @@ export function webActTool(
         const { control, identity } = inspected;
         const run = point
           ? (signal: AbortSignal) =>
-              clickAtPoint(page, handle, point, action, inspected, signal, () =>
-                browser.checkOwnerLock(signal),
+              clickAtPoint(
+                page,
+                handle,
+                point,
+                action,
+                inspected,
+                signal,
+                () => browser.checkOwnerLock(signal),
+                timing,
               )
-          : prepareAction(page, handle, action, control, characters);
+          : prepareAction(page, handle, action, control, characters, timing);
         const readValue = () =>
           untilAborted(active, () =>
             handle.evaluate(readActionValue, {
@@ -545,9 +563,15 @@ export function webActTool(
         const outcome =
           action.action === 'click' || action.action === 'press'
             ? await browser.withAgentGesture(persistent.task, () =>
-                actAndSettle(page, active, settle, run),
+                actAndSettle(page, active, settle, run, timing.actionIdleMs),
               )
-            : await actAndSettle(page, active, settle, run);
+            : await actAndSettle(
+                page,
+                active,
+                settle,
+                run,
+                timing.actionIdleMs,
+              );
         active.throwIfAborted();
         checkNavigation();
         const afterValue = identity

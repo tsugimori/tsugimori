@@ -73,6 +73,7 @@ import { consequentialBrowserControl, webActTool } from '../src/web-act.ts';
 import { browseWebPage, webBrowseTool } from '../src/web-browse.ts';
 import { webHandoffTool, webHandoffUsable } from '../src/web-handoff.ts';
 import { fakeHandoff } from './fixtures/handoff.ts';
+import { testBrowserTiming } from './fixtures/timing.ts';
 
 const serialSite = { concurrent: false, match: 'threads.com', profile: 'main' };
 const otherSite = { match: 'x.com', profile: 'main' };
@@ -186,7 +187,8 @@ async function fakeProfile(
         if (input && key === 'Backspace') input.value = '';
       },
       type: async (key: string, { delay }: { delay: number }) => {
-        assert.ok(delay >= 40 && delay <= 140);
+        const { max, min } = testBrowserTiming.typingDelayMs;
+        assert.ok(delay >= min && delay <= max);
         this.typed.push(key);
         const input = this.inputs?.find(({ id }) => id === this.focused);
         if (input) input.value += key;
@@ -510,6 +512,7 @@ async function fakeProfile(
     },
     routing,
     handoff.service,
+    testBrowserTiming,
   );
   t.after(async () => {
     await browser.close();
@@ -934,7 +937,7 @@ test('control listings count and page through redacted links, with fallback name
   const signal = new AbortController().signal;
   const url = 'https://threads.com/';
   const browseTask = {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     persistent: {
       browser: () => browser,
@@ -1057,7 +1060,7 @@ test('web.act clicks ARIA navigation and widgets and checks ARIA toggles', async
   const signal = new AbortController().signal;
   const url = 'https://threads.com/';
   const browseTask = {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     persistent: {
       browser: () => browser,
@@ -1130,7 +1133,7 @@ test('persistent controls are redacted, renewed, and act on their original eleme
   const signal = new AbortController().signal;
   const url = 'https://threads.com/form';
   const browseTask = {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     persistent: {
       browser: () => f.browser,
@@ -1290,7 +1293,7 @@ test('owner takeover interrupts an act without replaying it', async (t) => {
   const signal = new AbortController().signal;
   const url = 'https://threads.com/';
   const browseTask = {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     persistent: {
       browser: () => f.browser,
@@ -1349,7 +1352,7 @@ function conversationBrowseTask(
   const redactions = new Set<string>();
   browser.registerTask(signal, conversation, redactions);
   return {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     lifetime,
     persistent: {
@@ -1525,10 +1528,14 @@ test(
       deviceScaleFactor: 2,
       viewport,
     });
-    const browser = new PersistentBrowser(workspace, ':99', async () => ({
-      context,
-      errors,
-    }));
+    const browser = new PersistentBrowser(
+      workspace,
+      ':99',
+      async () => ({ context, errors }),
+      undefined,
+      undefined,
+      testBrowserTiming,
+    );
     t.after(() => browser.close());
     const url = 'https://1.1.1.1/form';
     await browser.start();
@@ -1730,10 +1737,14 @@ test(
       deviceScaleFactor: 2,
       viewport,
     });
-    const browser = new PersistentBrowser(workspace, ':99', async () => ({
-      context,
-      errors,
-    }));
+    const browser = new PersistentBrowser(
+      workspace,
+      ':99',
+      async () => ({ context, errors }),
+      undefined,
+      undefined,
+      testBrowserTiming,
+    );
     t.after(() => browser.close());
     const url = 'https://1.1.1.1/coordinates';
     await browser.start();
@@ -2107,8 +2118,10 @@ test('web.browse returns the configured identity and uses the same persistent ta
   const { browser, tabs } = await fakeProfile(t);
   const lifetime = new AbortController();
   const task = {
-    browser: new TaskBrowserSession(lifetime.signal, async () =>
-      assert.fail('launched an anonymous browser'),
+    browser: new TaskBrowserSession(
+      lifetime.signal,
+      async () => assert.fail('launched an anonymous browser'),
+      testBrowserTiming,
     ),
     downloads: new BrowserDownloads(lifetime.signal),
     persistent: {
@@ -2144,11 +2157,15 @@ test(
       join(tmpdir(), 'tsugimori-anonymous-shot-'),
     );
     const signal = new AbortController().signal;
-    const browser = new TaskBrowserSession(signal, async () => ({
-      browser: anonymousBrowser,
-      errors,
-      close: async () => {},
-    }));
+    const browser = new TaskBrowserSession(
+      signal,
+      async () => ({
+        browser: anonymousBrowser,
+        errors,
+        close: async () => {},
+      }),
+      testBrowserTiming,
+    );
     t.after(async () => {
       await browser.close();
       await rm(workspace, { recursive: true, force: true });
@@ -2226,7 +2243,7 @@ test('persistent web.browse searches both sources, dedupes matches, and redacts 
   const signal = new AbortController().signal;
   const secret = 'private-token-check-42';
   const browse = webBrowseTool(async () => assert.fail(), {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     persistent: {
       browser: () => browser,
@@ -2310,7 +2327,7 @@ test(
     await writeFile(join(directory, 'recent.png'), '');
     const signal = new AbortController().signal;
     const task = {
-      browser: new TaskBrowserSession(signal),
+      browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
       downloads: new BrowserDownloads(signal),
       persistent: {
         browser: () => browser,
@@ -2433,7 +2450,7 @@ test(
     const f = await fakeProfile(t);
     const signal = new AbortController().signal;
     const task = {
-      browser: new TaskBrowserSession(signal),
+      browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
       downloads: new BrowserDownloads(signal),
       persistent: {
         browser: () => f.browser,
@@ -2512,7 +2529,7 @@ test('credential entry checks the current origin, hides passwords in reads, and 
   const f = await fakeProfile(t);
   const signal = AbortSignal.timeout(5_000);
   const task = {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     persistent: {
       browser: () => f.browser,
@@ -2577,7 +2594,7 @@ test('signup entry prefers new-password autocomplete and fills same-form confirm
   const signal = AbortSignal.timeout(5_000);
   const origin = 'https://1.1.1.1';
   const task = {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     persistent: {
       browser: () => f.browser,
@@ -2742,7 +2759,7 @@ test('credential entry prioritizes one-time-code autocomplete, finds labeled inp
   const signal = new AbortController().signal;
   const origin = 'https://1.1.1.1';
   const task = {
-    browser: new TaskBrowserSession(signal),
+    browser: new TaskBrowserSession(signal, undefined, testBrowserTiming),
     downloads: new BrowserDownloads(signal),
     persistent: {
       browser: () => f.browser,
@@ -2945,7 +2962,8 @@ test(
       { origin, submit: true },
     );
     await entered.promise;
-    await delay(3_000);
+    // Outlast the settle time to show that only the new document's load ends it.
+    await delay(testBrowserTiming.submitSettleMs * 1.5);
     assert.equal(await f.request(tab, submitTo), true);
     assert.equal(await f.request(tab, 'https://www.threads.com./submit'), true);
     assert.equal(
@@ -2985,7 +3003,7 @@ test(
 );
 
 test(
-  'credential submission waits two seconds after a client-side URL change',
+  'credential submission waits the settle time after a client-side URL change',
   { timeout: 5_000 },
   async (t) => {
     fakeBrowserDns(t);
@@ -3029,7 +3047,9 @@ test(
         url: final,
       },
     );
-    assert.ok(performance.now() - started >= 1_990);
+    assert.ok(
+      performance.now() - started >= testBrowserTiming.submitSettleMs - 10,
+    );
   },
 );
 

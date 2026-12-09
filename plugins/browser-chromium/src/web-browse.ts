@@ -47,6 +47,7 @@ import type {
   ScreenshotRequest,
   ScreenshotWorkdir,
 } from './browser-screenshot.ts';
+import type { BrowserTiming } from './browser-timing.ts';
 import type { PersistentBrowser } from './persistent-browser.ts';
 import type { PostReader } from './web-read-posts.ts';
 
@@ -87,7 +88,6 @@ import {
 
 const maxWait = 5_000;
 const minRenderedText = 200;
-const settlePoll = 500;
 const settleLimit = 8_000;
 const navigationTimeout = 20_000;
 const routedNavigationTimeout = 30_000;
@@ -99,7 +99,11 @@ const maxContent = 12_000;
 const maxEmbeddedJson = 8 * 1024 * 1024;
 const maxDocumentBytes = 2 * 1024 * 1024;
 
-async function settleRenderedText(page: Page, signal: AbortSignal) {
+async function settleRenderedText(
+  page: Page,
+  signal: AbortSignal,
+  pollMs: number,
+) {
   const deadline = new AbortController();
   const pollSignal = AbortSignal.any([signal, deadline.signal]);
   const timer = setTimeout(() => deadline.abort(), settleLimit);
@@ -114,7 +118,7 @@ async function settleRenderedText(page: Page, signal: AbortSignal) {
       if (length > 0 && unchanged >= (length >= minRenderedText ? 1 : 3))
         return;
       previousLength = length;
-      await delay(settlePoll, undefined, { signal: pollSignal });
+      await delay(pollMs, undefined, { signal: pollSignal });
     }
   } catch {
     // A navigation can destroy the evaluation context. Continue to the snapshot.
@@ -330,6 +334,7 @@ async function readPage(
   errors: typeof import('playwright-core').errors,
   readSignal: AbortSignal,
   identity: string,
+  timing: BrowserTiming,
   options?: {
     checkNavigation?: () => void;
     navigation?: BrowseNavigation;
@@ -374,7 +379,7 @@ async function readPage(
   const loaded = resuming || status !== null;
   if (loaded) {
     if (wait) await delay(wait, undefined, { signal: readSignal });
-    await settleRenderedText(page, readSignal);
+    await settleRenderedText(page, readSignal, timing.renderPollMs);
   }
   options?.checkNavigation?.();
   // Post pages load replies after the document, so give them time to settle.
@@ -556,6 +561,7 @@ async function readBrowserPage(
           errors,
           readSignal,
           'anonymous',
+          browserSession.timing,
           {
             checkNavigation,
             navigationTimeout: route && routedNavigationTimeout,
@@ -734,6 +740,7 @@ export async function browseWebPage(
             errors,
             operation,
             site.profile,
+            profile.timing,
             {
               checkNavigation,
               navigation,
