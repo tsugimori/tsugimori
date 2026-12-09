@@ -65,6 +65,9 @@ export interface CliResult {
 /** Runs one Bitwarden CLI command. The client handles failures and aborts. */
 export type CliRunner = (command: CliCommand) => Promise<CliResult>;
 
+/** How long one Bitwarden CLI command may run before it is killed. */
+export const cliTimeoutMs = 15_000;
+
 export const runCli: CliRunner = ({ args, binary, env, input, signal }) =>
   new Promise((resolve) => {
     const child = execFile(
@@ -74,7 +77,7 @@ export const runCli: CliRunner = ({ args, binary, env, input, signal }) =>
         env,
         killSignal: 'SIGKILL',
         maxBuffer: 16 * 1024 * 1024,
-        timeout: 15_000,
+        timeout: cliTimeoutMs,
       },
       (error, stdout, stderr) => {
         signal.removeEventListener('abort', stop);

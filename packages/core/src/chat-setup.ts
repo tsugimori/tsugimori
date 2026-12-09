@@ -34,6 +34,7 @@ import { pairingContact } from './pairing.ts';
 import { loginTarget, SetupCancelled } from './setup.ts';
 import { systemMessages } from './system-messages.ts';
 import { reply } from './tasks.ts';
+import { gatewayTimingDefaults } from './timing-defaults.ts';
 
 interface Pending {
   /** The platform and chat that show the prompt and take the answer. */
@@ -411,7 +412,7 @@ export class ChatSetup {
     const watch = delegated
       ? setInterval(() => {
           if (!authorized()) cancel.abort();
-        }, this.#deps.authorizationCheckMs ?? 1_000)
+        }, this.#deps.authorizationCheckMs ?? gatewayTimingDefaults.delegatedSetupCheckMs)
       : undefined;
     watch?.unref();
     const origin = conversationId(message);

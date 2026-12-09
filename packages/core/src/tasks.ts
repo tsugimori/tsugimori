@@ -168,6 +168,7 @@ import {
   devTicketGuidance,
   ticketWorkGuidance,
 } from './tickets.ts';
+import { gatewayTimingDefaults } from './timing-defaults.ts';
 import { canTrigger } from './trigger.ts';
 import { StatusEdits, statusIntervalMs, TurnStatus } from './turn-status.ts';
 import { webDownloadTool } from './web-download.ts';
@@ -426,9 +427,6 @@ type ApprovalAnswer =
   | 'pending';
 
 const contextWindowMs = 60_000;
-const sourceEditDelayMs = 1_500;
-// How long a turn waits for a non-sandbox approval before it goes on with the approval pending.
-const approvalWaitMs = 120_000;
 const sourceRerunLimit = 2;
 const maxQueuedText = 4_000;
 const intermediateSendTimeoutMs = 10_000;
@@ -1388,7 +1386,8 @@ export class Tasks {
         revision,
         retryAt:
           performance.now() +
-          (this.#deps.sourceEditDelayMs ?? sourceEditDelayMs),
+          (this.#deps.sourceEditDelayMs ??
+            gatewayTimingDefaults.sourceEditDelayMs),
       };
       this.#scheduleSourceCheck(work);
     }
@@ -5344,7 +5343,8 @@ export class Tasks {
         AbortSignal.timeout(
           sandbox
             ? sandboxApprovalTtlMs
-            : (this.#deps.approvalWaitMs ?? approvalWaitMs),
+            : (this.#deps.approvalWaitMs ??
+                gatewayTimingDefaults.approvalWaitMs),
         ),
       ]);
       const cleanup = () => {

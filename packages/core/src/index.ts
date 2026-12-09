@@ -464,7 +464,7 @@ export class Gateway {
     git = runGit,
     classifierTimeoutMs,
     delegatedSetupCheckMs,
-    modelCatalogTimeoutMs = 2_000,
+    modelCatalogTimeoutMs = gatewayTimingDefaults.modelCatalogTimeoutMs,
     approvalWaitMs,
     sourceEditDelayMs,
   }: GatewayDependencies) {
@@ -7110,6 +7110,7 @@ export {
   requireCurrentWorkspaceLayout,
   workspaceLayoutMigration,
 } from './workspace-layout-migration.ts';
+import { gatewayTimingDefaults } from './timing-defaults.ts';
 export { platformGuidesDirectory } from '@tsugimori/context';
 export { Removal } from './removal.ts';
 export { formatRemovalPlan, removalMessages } from './removal-messages.ts';

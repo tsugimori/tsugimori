@@ -100,13 +100,20 @@ function isRecord(value: unknown): value is ProcessRecord {
  * Records the process groups this plugin starts, so a gateway that starts
  * after one that exited without its normal stop can stop the groups left behind.
  */
+/** How long a leftover process group gets to exit after SIGTERM before SIGKILL. */
+export const defaultLeftoverGraceMs = 2_000;
+
 export class ProcessRegistry {
   readonly #path: string;
   readonly #log: ProcessLog;
   readonly #leftoverGraceMs: number;
 
   /** `leftoverGraceMs` is how long a leftover group gets to exit after SIGTERM before SIGKILL. */
-  constructor(runtimeDir: string, log: ProcessLog, leftoverGraceMs = 2_000) {
+  constructor(
+    runtimeDir: string,
+    log: ProcessLog,
+    leftoverGraceMs = defaultLeftoverGraceMs,
+  ) {
     this.#path = join(runtimeDir, 'processes.json');
     this.#log = log;
     this.#leftoverGraceMs = leftoverGraceMs;

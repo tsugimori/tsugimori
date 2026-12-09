@@ -21,7 +21,7 @@ import { test } from 'node:test';
 
 import type { CliRunner } from '../src/client.ts';
 
-import { Bitwarden, runCli } from '../src/client.ts';
+import { Bitwarden, cliTimeoutMs, runCli } from '../src/client.ts';
 import bitwarden, { createBitwardenPlugin } from '../src/index.ts';
 import { managedBinary, runtimePath } from '../src/install.ts';
 import {
@@ -701,4 +701,8 @@ test('Bitwarden offers the same tool list whoever the owner is', async (t) => {
       ({ description, name, schema }) => ({ description, name, schema }),
     );
   assert.deepEqual(await list(() => false), await list(() => true));
+});
+
+test('the Bitwarden CLI keeps its production time limit', () => {
+  assert.equal(cliTimeoutMs, 15_000);
 });

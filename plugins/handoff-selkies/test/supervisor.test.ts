@@ -29,7 +29,8 @@ import { promisify } from 'node:util';
 import { withChild } from '../src/child.ts';
 import handoffSelkies from '../src/index.ts';
 import { installHandoff, selkiesExecutable } from '../src/install.ts';
-import { ProcessRegistry } from '../src/processes.ts';
+import { defaultLeftoverGraceMs, ProcessRegistry } from '../src/processes.ts';
+import { defaultRestartBackoff } from '../src/supervisor.ts';
 
 interface ChildEvent {
   args: string[];
@@ -555,4 +556,9 @@ test('the handoff service has no URL or tool availability without ingress', asyn
   assert.equal(f.service.controlUrl(), undefined);
   assert.equal(f.service.available(), false);
   assert.equal(await f.service.begin(new AbortController().signal), undefined);
+});
+
+test('handoff keeps its production restart backoff and leftover grace', () => {
+  assert.deepEqual(defaultRestartBackoff, { initialMs: 250, maxMs: 5_000 });
+  assert.equal(defaultLeftoverGraceMs, 2_000);
 });

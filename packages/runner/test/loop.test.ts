@@ -17,7 +17,8 @@ import type { RunnerConfig } from '../src/config.ts';
 import { createBackend } from '../src/backends.ts';
 import { readRunnerConfig, writeRunnerConfig } from '../src/config.ts';
 import { driverLimits } from '../src/driver-claude.ts';
-import { type LoopDeps, RunnerLoop } from '../src/loop.ts';
+import { directRunMinTimeoutMs } from '../src/exec.ts';
+import { type LoopDeps, loopLimits, RunnerLoop } from '../src/loop.ts';
 import { Redactor } from '../src/redact.ts';
 import { hostIdentity, identity, runnerFixture, until } from './helpers.ts';
 
@@ -922,4 +923,19 @@ test('a direct run answers with exec.result, does not hold an update back and en
     loop.stop();
     gw.close();
   }
+});
+
+test('the runner keeps its production loop, kill-check and run limits', () => {
+  assert.deepEqual(loopLimits, {
+    backoffStartMs: 1_000,
+    backoffMaxMs: 60_000,
+    backoffResetAfterMs: 10 * 60_000,
+    pollMs: 1_000,
+    resourceCheckMs: 60_000,
+    idleStopMs: 30 * 60_000,
+    keepFinishedMs: 14 * 24 * 60 * 60_000,
+    updateDrainAfterMs: 30 * 60_000,
+  });
+  assert.equal(killCheckMs, 500);
+  assert.equal(directRunMinTimeoutMs, 1_000);
 });
