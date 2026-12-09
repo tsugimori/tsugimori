@@ -34,7 +34,11 @@ function git(cwd, env, args) {
  * files, else undefined (also outside a Git checkout).
  */
 export function cleanTree(cwd, env = process.env) {
-  const status = git(cwd, env, ['status', '--porcelain']);
+  const status = git(cwd, env, [
+    'status',
+    '--porcelain',
+    '--untracked-files=all',
+  ]);
   if (!status.ok || status.stdout) return undefined;
   const tree = git(cwd, env, ['rev-parse', 'HEAD^{tree}']);
   return tree.ok ? tree.stdout : undefined;

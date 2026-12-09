@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-import { references, selectTests } from './test-related.mjs';
+import { references, selectTests } from './related.mjs';
 
 const tree = {
   'package.json': '{}',

@@ -244,6 +244,8 @@ export class Releases {
       const notesError = await this.#git([
         'fetch',
         '--no-tags',
+        // `latest()` reads FETCH_HEAD for the branch.
+        '--no-write-fetch-head',
         '--',
         this.#remote,
         '+' + checksRef + ':' + checksRef,

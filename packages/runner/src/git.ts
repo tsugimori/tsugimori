@@ -617,7 +617,8 @@ export async function pushCheckNotes(
     });
   const first = await push();
   if (first.code === 0) return 'pushed';
-  const fetched = `${checksRef}-origin`;
+  // Its own ref, so parallel jobs on one mirror do not share it.
+  const fetched = `${checksRef}-origin-${randomInt(2 ** 47)}`;
   try {
     await runChecked(
       'git',

@@ -30,7 +30,8 @@ function git(cwd, args) {
   return result.stdout;
 }
 
-const lines = (text) => text.split('\n').filter(Boolean);
+/** Splits `-z` output; paths stay unquoted. */
+const entries = (text) => text.split('\0').filter(Boolean);
 
 /**
  * The package or plugin a path belongs to (`packages/core`), `scripts`, or
@@ -209,8 +210,8 @@ function dependentTests(graph, path) {
 
 /** The repository's files: tracked and untracked, without ignored ones. */
 function repositoryFiles(root) {
-  return lines(
-    git(root, ['ls-files', '--cached', '--others', '--exclude-standard']),
+  return entries(
+    git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']),
   ).filter((file) => !ignoredDirs.test(file) && existsSync(join(root, file)));
 }
 
@@ -222,8 +223,12 @@ export function changedFiles(root, base) {
   const start = git(root, ['merge-base', 'HEAD', base]).trim();
   return [
     ...new Set([
-      ...lines(git(root, ['diff', '--name-only', '--no-renames', start])),
-      ...lines(git(root, ['ls-files', '--others', '--exclude-standard'])),
+      ...entries(
+        git(root, ['diff', '-z', '--name-only', '--no-renames', start]),
+      ),
+      ...entries(
+        git(root, ['ls-files', '-z', '--others', '--exclude-standard']),
+      ),
     ]),
   ].filter((file) => !ignoredDirs.test(file));
 }
