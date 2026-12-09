@@ -639,14 +639,17 @@ test('jobs continue their event numbers after the runner restarts for an update'
     held.release();
     assert.equal(await firstExit, 75);
     // A new runner process on the same directories.
+    const hellos = () => gw.received.filter((m) => m.type === 'hello');
+    const firstHellos = hellos().length;
     second = (await loopFixture(gw.url, {}, fixture)).loop;
     secondExit = second.run(() => {}, 'cleanup');
+    // The socket opens before its hello arrives.
     await until(
-      () => gw.sockets.length === 2,
+      () => gw.sockets.length === 2 && hellos().length > firstHellos,
       async () => {},
       10_000,
     );
-    const hello = gw.received.filter((m) => m.type === 'hello').at(-1);
+    const hello = hellos().at(-1);
     assert.ok(hello?.type === 'hello');
     gw.send({
       type: 'welcome',
