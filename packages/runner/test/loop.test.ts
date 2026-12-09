@@ -500,8 +500,15 @@ test('a ready update waits only for a job being prepared, holding new jobs meanw
   let releasePrepare = () => {};
   const prepared = new Promise<void>((resolve) => (releasePrepare = resolve));
   let preparing = false;
+  let ready = false;
   const { fixture, loop } = await loopFixture(gw.url, {
-    onUpdate: async () => ({ exit: true }),
+    onUpdate: async () => {
+      ready = true;
+      return { exit: true };
+    },
+    // A poll at the 50 ms pace of the restart check can hold the running job
+    // busy at every check and delay the restart by many seconds.
+    limits: { pollMs: 1_000 },
     hostIdentity: async () => {
       preparing = true;
       await prepared;
@@ -518,9 +525,15 @@ test('a ready update waits only for a job being prepared, holding new jobs meanw
     gw.send(dispatch(fixture.repo, id('prep'), 'PROGRESSGATE'));
     await until(() => preparing);
     gw.send(welcome({ required: false, sha: 'def456' }));
+    // A job dispatched before the update is ready may still start; this one
+    // comes once it is.
+    await until(() => ready);
     gw.send(dispatch(fixture.repo, id('after'), 'Add the feature'));
     await until(() => queuedUpdating(gw.received, id('after')));
     assert.equal(code, undefined, 'the runner waits for the preparation');
+    // The job being prepared is already starting, so it is not reported as
+    // held by the update.
+    assert.equal(queuedUpdating(gw.received, id('prep')), false);
     releasePrepare();
     assert.equal(await exit, 75);
     // The prepared job's turn started before the restart; the later job
