@@ -480,30 +480,7 @@ async function pair(
       return 1;
     }
     print(text().backendChosen(chosen.kind));
-    // 2. Pairing code.
-    print(text().pairing);
-    const response = await exchangeCode(url, {
-      code,
-      hostname: hostname(),
-      protocol: runnerProtocol,
-      sha,
-    });
-    if (response.status !== 200) {
-      print(text().pairFailed(response.status, response.body.slice(0, 200)));
-      return 1;
-    }
-    const paired = JSON.parse(response.body) as {
-      local?: boolean;
-      runnerId: string;
-      token: string;
-    };
-    token = paired.token;
-    print(text().paired(paired.runnerId));
-    // 3. SSH key.
-    await seedKnownHosts(paths);
-    const { publicKey } = await ensureWorkKey(paths);
-    print(text().sshKey(publicKey));
-    // 4. Git identity.
+    // 2. Git identity, before the code is spent.
     const { name, email } = await chooseGitIdentity(
       gitFlags,
       prompt,
@@ -514,7 +491,7 @@ async function pair(
       print(text().gitMissing);
       return 1;
     }
-    // 5. gh and glab in the image.
+    // 3. gh and glab in the image.
     const { tools, asked } = await chooseTools(
       toolsFlag,
       prompt,
@@ -526,6 +503,35 @@ async function pair(
         ? text().toolsChosen(formatRunnerTools(tools))
         : text().toolsLater(paths.config),
     );
+    // 4. Pairing code, once every local check passed.
+    print(text().pairing);
+    const response = await exchangeCode(url, {
+      code,
+      hostname: hostname(),
+      protocol: runnerProtocol,
+      sha,
+    });
+    if (response.status === 401) {
+      // A spent, expired or unknown code: the gateway tells them apart only
+      // in its own log.
+      print(text().codeRefused);
+      return 1;
+    }
+    if (response.status !== 200) {
+      print(text().pairFailed(response.status, response.body.slice(0, 200)));
+      return 1;
+    }
+    const paired = JSON.parse(response.body) as {
+      local?: boolean;
+      runnerId: string;
+      token: string;
+    };
+    token = paired.token;
+    print(text().paired(paired.runnerId));
+    // 5. SSH key.
+    await seedKnownHosts(paths);
+    const { publicKey } = await ensureWorkKey(paths);
+    print(text().sshKey(publicKey));
     // 6. Gateway-host extras.
     let localConfig: RunnerConfig['local'];
     if (local && paired.local) {

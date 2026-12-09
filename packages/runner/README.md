@@ -24,16 +24,18 @@ stopped after its code was spent) and keeps a connected one.
 Pairing steps, printed before they start (Ctrl+C cancels at any step):
 
 1. Probe the isolation backends. When none works, stop with each backend's error and fix before the code is spent.
-2. Exchange the code (`POST /runner/pair`) and write `runner.json` (mode 0600).
-3. Generate the work SSH key (comment `tsugimori-runner-<random id>`) and print its public key. Add it to the
+2. Take `--git-name` and `--git-email`, or ask for the runner's own git author name and email, with the machine's
+   global git identity (`git config --global`) as the default, also without a terminal. Without one, stop before the
+   code is spent; set the identity and run the same command again.
+3. Take `--tools` or ask which of `gh` and `glab` to install in the image. Without an answer none is installed, and
+   the step prints how to add them later.
+4. Exchange the code (`POST /runner/pair`) and write `runner.json` (mode 0600). A code the gateway refuses (spent,
+   expired or unknown) prints "The pairing code is invalid or has expired" with `/setup add runner` as the next step.
+5. Generate the work SSH key (comment `tsugimori-runner-<random id>`) and print its public key. Add it to the
    repository as a deploy key with write access; `/runner show <id>` on the gateway shows it again later. An existing
    key is kept. When the key is missing later, `runner connect` generates a new one the same way, logs
    `runner.work_key_created` and connects; `/runner show <id>` then shows the new key to add.
    Seed `hosts/known_hosts` with GitHub's published host keys.
-4. Take `--git-name` and `--git-email`, or ask for the runner's own git author name and email, with the machine's
-   global git identity (`git config --global`) as the default, also without a terminal.
-5. Take `--tools` or ask which of `gh` and `glab` to install in the image. Without an answer none is installed, and
-   the step prints how to add them later.
 6. Gateway host only: find the Claude home of the gateway's `claude-sdk` agent and the host journal.
 7. Build the runner image, create the missing mount sources and create the container.
 8. Install `tsugimori-runner.service`.

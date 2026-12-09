@@ -10,7 +10,7 @@ const messages = {
     usage:
       'Usage: tsugimori runner connect [<gateway URL> <code>] [--dir <dir>] [--local <workspace>] [--tools none|gh|glab|gh,glab] [--git-name <name>] [--git-email <email>]',
     steps: (local: boolean) =>
-      `Steps: ${numbered(['check isolation backends', 'exchange the pairing code', 'SSH key', 'git identity', 'gh and glab', ...(local ? ['gateway-host mounts'] : []), 'image and container', 'Claude login check', 'service'])}. Press Ctrl+C to cancel.`,
+      `Steps: ${numbered(['check isolation backends', 'git identity', 'gh and glab', 'exchange the pairing code', 'SSH key', ...(local ? ['gateway-host mounts'] : []), 'image and container', 'Claude login check', 'service'])}. Press Ctrl+C to cancel.`,
     probing: 'Checking isolation backends…',
     localPairing: (id: string) =>
       `Pairing runner ${id} with the gateway on this host.`,
@@ -28,6 +28,8 @@ const messages = {
       host: 'Install git and Claude Code CLI.',
     },
     pairing: 'Exchanging the pairing code…',
+    codeRefused:
+      'The pairing code is invalid or has expired. Get a new one with `/setup add runner`, then run this command again with it.',
     pairFailed: (status: number, detail: string) =>
       `The gateway refused the pairing code (HTTP ${status}${detail ? `: ${detail}` : ''}). Ask the owner for a new code with /setup add runner.`,
     paired: (id: string) => `Paired as runner ${id}.`,
@@ -67,7 +69,7 @@ const messages = {
     usage:
       '用法：tsugimori runner connect [<閘道 URL> <配對碼>] [--dir <目錄>] [--local <工作區>] [--tools none|gh|glab|gh,glab] [--git-name <名稱>] [--git-email <email>]',
     steps: (local: boolean) =>
-      `步驟：${numbered(['檢查隔離環境', '交換配對碼', 'SSH 金鑰', 'git 身分', 'gh 與 glab', ...(local ? ['閘道主機掛載'] : []), '映像與容器', '檢查 Claude 登入', '服務'])}。按 Ctrl+C 可取消。`,
+      `步驟：${numbered(['檢查隔離環境', 'git 身分', 'gh 與 glab', '交換配對碼', 'SSH 金鑰', ...(local ? ['閘道主機掛載'] : []), '映像與容器', '檢查 Claude 登入', '服務'])}。按 Ctrl+C 可取消。`,
     probing: '正在檢查隔離環境…',
     localPairing: (id: string) => `正在與這台主機上的閘道配對執行器 ${id}。`,
     localPairingFailed: (detail: string) =>
@@ -84,6 +86,8 @@ const messages = {
       host: '請安裝 git 與 Claude Code CLI。',
     },
     pairing: '正在交換配對碼…',
+    codeRefused:
+      '配對碼無效或已失效。請用 `/setup add runner` 取得新的配對碼，再用它重新執行這個指令。',
     pairFailed: (status: number, detail: string) =>
       `閘道拒絕了配對碼（HTTP ${status}${detail ? `：${detail}` : ''}）。請擁有者用 /setup add runner 產生新的配對碼。`,
     paired: (id: string) => `已配對為執行器 ${id}。`,
