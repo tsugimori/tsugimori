@@ -947,7 +947,10 @@ export class Tasks {
         )) ??
         selected.config.model ??
         'default';
-      const workdir = await untilAborted(signal, () => context.workdir(chat));
+      // Finish creating the directory even when cancelled, so no write
+      // outlives the work that waits for it.
+      const workdir = await context.workdir(chat);
+      signal.throwIfAborted();
       result = await classifyMessage(
         {
           agent: selected.agent,
@@ -1527,9 +1530,10 @@ export class Tasks {
         )) ??
         work.route?.model ??
         'default';
-      const workdir = await untilAborted(signal, () =>
-        context.workdir(work.chat),
-      );
+      // Finish creating the directory even when cancelled, so no write
+      // outlives the work that waits for it.
+      const workdir = await context.workdir(work.chat);
+      signal.throwIfAborted();
       const thinking =
         settings?.thinking ?? selected.agent.settings?.thinking?.[0];
       const summary = await summarizeAttempt(

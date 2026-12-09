@@ -188,3 +188,34 @@ test('web.download uses magic numbers, response MIME and safe URL extensions', a
     assert.ok(file.path.endsWith(extension));
   }
 });
+
+test('web.download cancelled while its directory is created ends after it, without writing a file', async () => {
+  const created = Promise.withResolvers<string>();
+  const opened = Promise.withResolvers<void>();
+  const cancelled = new AbortController();
+  const temporaryFiles = new Set<string>();
+  const tool = webDownloadTool({
+    io: {
+      connect: connectWebSocket,
+      resolve: async () => [address],
+      request: async () => response([png], { 'content-type': 'image/png' }),
+    },
+    task: { signal: cancelled.signal, temporaryFiles },
+    workdir: () => {
+      opened.resolve();
+      return created.promise;
+    },
+  });
+  let done = false;
+  const run = tool.run({ url }, context).finally(() => {
+    done = true;
+  });
+  await opened.promise;
+  cancelled.abort();
+  for (let turn = 0; turn < 10; turn += 1)
+    await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(done, false);
+  created.resolve('/nonexistent-tsugimori-download');
+  await assert.rejects(run);
+  assert.equal(temporaryFiles.size, 0);
+});

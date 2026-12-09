@@ -432,7 +432,11 @@ export async function reviewDecision(
     if (!selected)
       throw new Error('No default agent is available for the decision review');
     model = selected.model;
-    const scope = await untilAborted(signal, sandbox);
+    // Creating the review's directory is short local work: finish it even
+    // when the review is cancelled, so a stopping gateway that waited for the
+    // review finds no directory still being created.
+    const scope = await sandbox();
+    signal.throwIfAborted();
     const text = await untilAborted(signal, () =>
       oneShotText(
         selected.agent,
