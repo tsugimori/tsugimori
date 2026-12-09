@@ -7,6 +7,7 @@ import { realpath, rm } from 'node:fs/promises';
 import { basename, sep } from 'node:path';
 
 import type { Logger } from './hooks.ts';
+import type { ForgottenMessages } from './outbound-record.ts';
 
 import { systemMessages } from './system-messages.ts';
 import { evidenceWithout } from './tickets.ts';
@@ -45,6 +46,8 @@ interface Dependencies {
   /** Stops summary work that may still read the deleted messages. */
   cancelSummary(chat: ChatRef): void;
   describe(error: unknown): string;
+  /** Takes the deleted bot messages, so their later edits stay unrecorded. */
+  forgotten: ForgottenMessages;
   locale(): Config['locale'];
   log: Logger;
   /** Starts recomputing the summary; undefined when summaries are external. */
@@ -102,6 +105,15 @@ export class ChatForgetting {
       return m.busy;
     }
     try {
+      // From here on, an edit of a deleted bot message records nothing;
+      // records of earlier sends and edits are deleted below.
+      for (const { direction, messageId, migratedFromChatId } of selected)
+        if (direction === 'outbound')
+          this.#deps.forgotten.add(
+            chat.adapterId,
+            migratedFromChatId || chat.chatId,
+            [messageId],
+          );
       this.#deps.cancelSummary(chat);
       for (const { chat: work } of mirrors.values())
         this.#deps.cancelSummary(work);

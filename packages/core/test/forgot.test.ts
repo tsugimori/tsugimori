@@ -24,6 +24,7 @@ import { test } from 'node:test';
 import type { HookRunner } from '../src/hooks.ts';
 
 import { ChatForgetting, parseForgetArgs } from '../src/forgot.ts';
+import { ForgottenMessages } from '../src/outbound-record.ts';
 import { Outbound } from '../src/outbound.ts';
 import { evidenceWithout } from '../src/tickets.ts';
 import { mirrorId, workChat } from '../src/work-adapter.ts';
@@ -610,6 +611,7 @@ test('/forgot deletes quoted copies, ticket work chat copies and hosted media fi
   const removed: [string, string[]][] = [];
   const reset: string[] = [];
   const forgetting = new ChatForgetting({
+    forgotten: new ForgottenMessages(),
     store,
     trace,
     log: () => {},
@@ -705,6 +707,7 @@ test('/forgot right after a send leaves no recorded text of the deleted reply', 
   const sent = store.getMessage(chat, 'bot-1');
   assert.ok(sent);
   const forgetting = new ChatForgetting({
+    forgotten: new ForgottenMessages(),
     store,
     trace,
     log: () => {},
@@ -738,6 +741,63 @@ test('/forgot right after a send leaves no recorded text of the deleted reply', 
       .all() as { attrs: string; name: string }[];
     assert.deepEqual(
       rows.filter(({ attrs }) => /Private/u.test(attrs)),
+      [],
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('a menu edit that ends after /forgot deleted the menu leaves no record of it', async (t) => {
+  const f = await fixture(t, async function* () {}, true, {
+    durable: true,
+    listModels: () => ['model-1', 'model-2'],
+  });
+  const edited = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.platform.platform.updateChoices = async (update) => {
+    edited.resolve();
+    // The platform finishes the edit only after /forgot.
+    await release.promise;
+    return {
+      text: update.text,
+      entities: [{ type: 'bold', offset: 0, length: 6 }],
+    };
+  };
+  await f.platform.emit(inbound('model', '/model'));
+  const menu = f.platform.sent[0]!;
+  const button = menu.buttons?.find(({ label }) => label === 'test');
+  assert.ok(button);
+  const pressed = f.platform.emit({
+    type: 'callback',
+    callbackId: button.id,
+    chatId: menu.chatId,
+    messageId: menu.messageId,
+    queryId: 'query-1',
+    userId: 'owner',
+  });
+  await edited.promise;
+  await f.platform.emit(inbound('forget', '/forgot', replyTo(menu.messageId)));
+  assert.match(plain(f.platform.sent.at(-1)), /^Deleted · messages: 1/u);
+  release.resolve();
+  await pressed;
+  await f.trace.flush();
+  const db = new DatabaseSync(f.dbPath, { readOnly: true });
+  try {
+    const rows = db
+      .prepare(
+        "SELECT name, attrs FROM trace_spans WHERE name IN ('outbound.send', 'outbound.edit')",
+      )
+      .all() as { attrs: string; name: string }[];
+    assert.deepEqual(
+      rows.filter(({ attrs }) =>
+        /Choose a model|"model-1"|"bold"/u.test(attrs),
+      ),
+      [],
+    );
+    // The edit was recorded nowhere, not even without its content.
+    assert.deepEqual(
+      rows.filter(({ attrs }) => attrs.includes(`"${menu.messageId}"`)),
       [],
     );
   } finally {

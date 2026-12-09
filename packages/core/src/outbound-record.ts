@@ -14,9 +14,56 @@ import { describeError, recordError } from './errors.ts';
 export type SentPart = Pick<SendPart, 'entities' | 'messageId' | 'text'>;
 
 interface RecordDependencies {
+  /** Bot messages that /forgot deleted, whose later edits stay unrecorded. */
+  forgotten?: ForgottenMessages;
   log: Logger;
   redact(text: string): string;
   trace: Tracer;
+}
+
+/**
+ * The bot messages that /forgot deleted, kept in memory for as long as an
+ * edit of them can still be running on the platform. An edit that ends after
+ * the deletion then writes no record, so the deleted text, formatting and
+ * buttons do not reach storage again.
+ */
+export class ForgottenMessages {
+  readonly #until = new Map<string, number>();
+  readonly #lifetimeMs: number;
+  readonly #now: () => number;
+
+  constructor(lifetimeMs = 10 * 60_000, now = Date.now) {
+    this.#lifetimeMs = lifetimeMs;
+    this.#now = now;
+  }
+
+  add(adapterId: string, chatId: string, messageIds: readonly string[]) {
+    const now = this.#now();
+    for (const [key, until] of this.#until)
+      if (until <= now) this.#until.delete(key);
+    for (const messageId of messageIds)
+      this.#until.set(
+        JSON.stringify([adapterId, chatId, messageId]),
+        now + this.#lifetimeMs,
+      );
+  }
+
+  has(adapterId: string, chatId: string, messageId: string) {
+    const until = this.#until.get(
+      JSON.stringify([adapterId, chatId, messageId]),
+    );
+    return until !== undefined && until > this.#now();
+  }
+
+  /** Whether an edit's record would show a message that /forgot deleted. */
+  holds(
+    { adapterId, chatId }: { adapterId: string; chatId: string },
+    parts: readonly Pick<SentPart, 'messageId'>[],
+  ) {
+    return parts.some(({ messageId }) =>
+      this.has(adapterId, chatId, messageId),
+    );
+  }
 }
 
 interface Recorded<T> {
@@ -35,7 +82,7 @@ interface Recorded<T> {
  * call's result: a record that cannot be made is logged and left out.
  */
 export async function recordSent<T>(
-  { log, redact, trace }: RecordDependencies,
+  { forgotten, log, redact, trace }: RecordDependencies,
   name: 'outbound.edit' | 'outbound.send',
   attrs: TraceSpan['attrs'] & { adapterId: string; chatId: string },
   run: () => Promise<T>,
@@ -63,7 +110,11 @@ export async function recordSent<T>(
     throw error;
   }
   try {
-    add(recorded.sent(result));
+    const parts = recorded.sent(result);
+    // An edit that ended after /forgot deleted its message leaves no record.
+    if (name === 'outbound.edit' && forgotten?.holds(attrs, parts))
+      return result;
+    add(parts);
   } catch {
     // The call succeeded; only its record is incomplete.
   }

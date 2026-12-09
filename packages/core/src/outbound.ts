@@ -34,7 +34,7 @@ import { describeError, recordError } from './errors.ts';
 import { replaceMarkdownImages } from './markdown-images.ts';
 import { mediaUpload } from './media.ts';
 import { OutboundRate, type RateOptions } from './outbound-rate.ts';
-import { recordSent } from './outbound-record.ts';
+import { type ForgottenMessages, recordSent } from './outbound-record.ts';
 import { fetchWebAudio, fetchWebImage } from './web-image.ts';
 
 export function conversationId({
@@ -76,6 +76,8 @@ export interface WithheldPush {
 }
 
 interface OutboundDependencies {
+  /** Bot messages that /forgot deleted, whose later edits stay unrecorded. */
+  forgotten?: ForgottenMessages;
   hooks: HookRunner;
   log: Logger;
   /** Asks the owner to approve a push that the adapter held back. */

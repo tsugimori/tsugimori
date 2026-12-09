@@ -20,7 +20,11 @@ import type { Command } from './chat-commands.ts';
 import type { Logger } from './hooks.ts';
 
 import { describeError } from './errors.ts';
-import { recordedAttrs, recordSent } from './outbound-record.ts';
+import {
+  type ForgottenMessages,
+  recordedAttrs,
+  recordSent,
+} from './outbound-record.ts';
 import { conversationId } from './outbound.ts';
 import { systemMessages } from './system-messages.ts';
 
@@ -36,6 +40,8 @@ export type ChoiceHandler = (
 ) => void | Promise<void>;
 
 interface Dependencies {
+  /** Bot messages that /forgot deleted, whose later edits stay unrecorded. */
+  forgotten?: ForgottenMessages;
   isOwner(adapter: PlatformAdapter, userId: string): boolean;
   locale(): Config['locale'];
   log: Logger;
@@ -387,8 +393,9 @@ export class ChatChoices {
       const shown = await this.#deps.trace.span('choice.feedback', attrs, () =>
         adapter.respondToApproval?.({ chatId, messageId, ...feedback }),
       );
-      // An adapter that edited the message reports what it now shows.
-      if (shown)
+      // An adapter that edited the message reports what it now shows,
+      // unless /forgot deleted the message in the meantime.
+      if (shown && !this.#deps.forgotten?.holds(attrs, [{ messageId }]))
         this.#deps.trace.record('outbound.edit', {
           ...attrs,
           ...recordedAttrs(this.#deps, 'outbound.edit', attrs, [
