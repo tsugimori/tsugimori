@@ -608,6 +608,62 @@ test('installer skips the service when requested and prints the manual branch co
   );
 });
 
+test('a rerun switches app/repo.git to a different --repo and keeps the origin without one', async (t) => {
+  const f = await fixture(t);
+  const first = join(f.dir, 'first.git');
+  const second = join(f.dir, 'second.git');
+  git(f.dir, 'clone', '-q', '--bare', f.bare, first);
+  git(f.dir, 'clone', '-q', '--bare', f.bare, second);
+  git(first, 'branch', 'old-only', 'release');
+  git(first, 'tag', 'old-tag', 'release');
+  git(second, 'branch', 'moved', 'release');
+  await f.raw('tsugimori/tsugimori', 'release', 'github branch');
+  const app = join(f.root, 'app');
+  const origin = () =>
+    git(app, '--git-dir=repo.git', 'remote', 'get-url', 'origin');
+  const refs = () =>
+    git(app, '--git-dir=repo.git', 'for-each-ref', '--format=%(refname)');
+  const base = ['-s', '--', '--dir', f.root, '--no-service', '--version'];
+
+  const installed = f.run([], {}, [...base, 'release', '--repo', first]);
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(origin(), first);
+
+  // Without --repo the existing origin stays.
+  const kept = f.run([], {}, [...base, 'release']);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.equal(origin(), first);
+  assert.doesNotMatch(kept.stdout, /Changing the Tsugimori repository/);
+  assert.match(refs(), /refs\/remotes\/origin\/old-only/);
+
+  // A --repo that cannot be fetched keeps the old origin.
+  const missing = join(f.dir, 'missing.git');
+  const failed = f.run([], {}, [...base, 'release', '--repo', missing]);
+  assert.notEqual(failed.status, 0, failed.stdout);
+  assert.match(
+    failed.stderr,
+    /Could not fetch .*missing\.git; the repository stays .*first\.git\./,
+  );
+  assert.equal(origin(), first);
+
+  // A different --repo becomes the origin, and its branches replace the old ones.
+  const switched = f.run([], {}, [...base, 'moved', '--repo', second]);
+  assert.equal(switched.status, 0, switched.stderr);
+  assert.ok(
+    switched.stdout.includes(
+      `Changing the Tsugimori repository: ${first} -> ${second}\n`,
+    ),
+    switched.stdout,
+  );
+  assert.equal(origin(), second);
+  assert.match(refs(), /refs\/remotes\/origin\/moved/);
+  assert.doesNotMatch(
+    refs(),
+    /refs\/remotes\/origin\/old-only|refs\/tags\/old-tag/,
+  );
+  assert.match(switched.stdout, new RegExp('SHA: ' + f.sha));
+});
+
 test('installer verifies, reuses, and repairs the private runtime', async (t) => {
   const f = await fixture(t, { arch: 'arm64' });
   const first = f.run();

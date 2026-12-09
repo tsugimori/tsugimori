@@ -19,6 +19,8 @@ runner_url=
 runner_code=
 default_repo=https://github.com/tsugimori/tsugimori.git
 repo=${TSUGIMORI_REPO:-$default_repo}
+repo_given=no
+if [ -n "${TSUGIMORI_REPO:-}" ]; then repo_given=yes; fi
 ref=${TSUGIMORI_VERSION:-}
 browser=${TSUGIMORI_BROWSER:-}
 sandbox=${TSUGIMORI_SANDBOX:-}
@@ -37,7 +39,7 @@ while [ "$#" -gt 0 ]; do
       case "${2:-}" in ''|-*) fail "A value is required for $1." ;; esac
       case "$1" in
         --dir) root=$2 ;;
-        --repo) repo=$2 ;;
+        --repo) repo=$2; repo_given=yes ;;
         --version) ref=$2 ;;
         --sandbox) sandbox=$2; sandbox_flag=yes ;;
         --runner-tools) runner_tools=$2 ;;
@@ -374,11 +376,28 @@ git_repo() {
   git --git-dir="$app/repo.git" "$@"
 }
 
+# A re-run keeps the origin of the existing app/repo.git unless --repo names
+# another repository; then it fetches that one first, so a failed fetch keeps
+# the old origin, and drops the old repository's branches and tags.
 clone_repo() {
   mkdir -p "$app"
   if [ ! -d "$app/repo.git" ]; then
     git clone --bare -- "$repo" "$scratch/repo.git"
     mv -T "$scratch/repo.git" "$app/repo.git"
+  elif [ "$repo_given" = yes ]; then
+    current_repo=$(git_repo remote get-url origin 2>/dev/null || :)
+    if [ "$current_repo" != "$repo" ]; then
+      printf 'Changing the Tsugimori repository: %s -> %s\n' "${current_repo:-none}" "$repo"
+      git_repo fetch --prune --prune-tags -- "$repo" \
+        '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' ||
+        fail "Could not fetch $repo; the repository stays $current_repo."
+      if [ -n "$current_repo" ]; then
+        git_repo remote set-url origin "$repo"
+      else
+        git_repo remote add origin "$repo"
+      fi
+      git_repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+    fi
   fi
 }
 
