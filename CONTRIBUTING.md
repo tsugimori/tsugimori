@@ -18,11 +18,27 @@ Installing also points Git at the repository's `.githooks` directory (through th
 
 ## Run the checks
 
+While you develop, check the change with only the tests it can reach:
+
+```sh
+corepack pnpm test:related
+```
+
+`test:related` compares the worktree, including uncommitted and untracked files, with where `HEAD` leaves `origin/main` (`--base <ref>` picks another base) and runs:
+
+- the full type check;
+- ESLint and Prettier on the changed files only;
+- the test files that import a changed file, directly or through other files, following relative imports, workspace package names (`@tsugimori/core`) through their `exports`, `import()`, and `new URL(…, import.meta.url)`.
+
+A change to root configuration (`package.json`, `tsconfig*.json`, `eslint.config.js`, the Prettier files, `pnpm-workspace.yaml`), the lockfile, `patches/`, `schema/`, the migrations, or `packages/storage-sqlite/src/schema.ts` runs the full suite. A changed file of a package or plugin that is not TypeScript or JavaScript, or that no test imports (such as a script a test spawns by a computed path), runs all of that package's tests. Markdown at the root and `docs/` select no tests; any other file outside the packages runs the tests that read it, else the full suite. `--list` prints the selection without running anything.
+
+Run the full check once before you open a pull request:
+
 ```sh
 corepack pnpm check
 ```
 
-`check` runs these root scripts in order and stops at the first failure:
+`check` (`scripts/check.mjs`) runs these root scripts in order and stops at the first failure:
 
 | Script         | Runs                                                                    |
 | -------------- | ----------------------------------------------------------------------- |
@@ -33,6 +49,10 @@ corepack pnpm check
 | `build`        | `tsc -b tsconfig.build.json` for the packages, then the admin UI build. |
 
 Run any of them on its own with `corepack pnpm <script>`.
+
+When everything passes in a worktree without changes, `check` records the pass as a Git note on the commit's tree in `refs/notes/checks`. A later `check` of the same tree in a clean worktree, such as after a rebase that changed nothing or on the merge commit of an up-to-date pull request, prints that the tree already passed and ends without running the steps. Run `corepack pnpm check --force` to check it again. A worktree with changes, including untracked files, always runs every step and records nothing. When the note cannot be written, the check still passes and prints git's error.
+
+The record travels with the repository: the runner pushes `refs/notes/checks` after a job's delivery (see the [runner](packages/runner/README.md#jobs)), and the [launcher](packages/launcher/README.md#building-the-new-revision) skips the check for a revision whose tree has a pass and runs only the install and build. To share a pass by hand, run `git push origin refs/notes/checks`.
 
 ## Formatting
 

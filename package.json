@@ -15,8 +15,9 @@
     "format:check": "prettier --check .",
     "lint:commits": "commitlint --from origin/main --to HEAD --verbose",
     "test": "node --test --test-concurrency=2",
+    "test:related": "node scripts/test-related.mjs",
     "build": "tsc -b tsconfig.build.json && corepack pnpm --filter @tsugimori/web build",
-    "check": "corepack pnpm typecheck && corepack pnpm lint && corepack pnpm format:check && corepack pnpm test && corepack pnpm build",
+    "check": "node scripts/check.mjs",
     "prepare": "node scripts/install-git-hooks.mjs",
     "replay": "node packages/cli/test-support/replay.ts"
   },
