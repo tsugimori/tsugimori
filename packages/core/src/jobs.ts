@@ -304,22 +304,25 @@ export function jobWakeText(
       : `[Runner job finished] ${runnerJobTitle(job)} status=${job.status} duration=${jobDuration(job)} active=${formatElapsed(job.activeMs)}`,
   ];
   const instructions: string[] = [];
+  // One complete file list: the lead's report when it names every changed
+  // path, otherwise this one. Paths come from the job branch, so they stay
+  // in the fenced data block.
+  const files =
+    result &&
+    job.branch !== null &&
+    !result.diffstat.perFile.every(({ path }) => report!.latest.includes(path))
+      ? result.diffstat.perFile
+          .slice(0, 50)
+          .map(
+            ({ deletions, insertions, path }) =>
+              `${path.replace(/\s+/gu, ' ')} +${insertions} −${deletions}`,
+          )
+      : [];
   if (result && job.branch !== null) {
     const { delivery, diffstat } = result;
     lines.push(
       `Branch ${job.branch ?? 'none'} at ${job.headSha?.slice(0, 7) ?? 'none'} (base ${job.request?.base ?? 'main'} ${job.baseSha?.slice(0, 7) ?? 'none'}), ${result.commits.length} commits, ${diffstat.files} files +${diffstat.insertions} −${diffstat.deletions}`,
     );
-    // One complete file list: the lead's report when it names every
-    // changed path, otherwise this one.
-    if (!diffstat.perFile.every(({ path }) => report!.latest.includes(path)))
-      lines.push(
-        ...diffstat.perFile
-          .slice(0, 50)
-          .map(
-            ({ deletions, insertions, path }) =>
-              `${path.replace(/\s+/gu, ' ')} +${insertions} −${deletions}`,
-          ),
-      );
     if (delivery) {
       const branch =
         delivery.ref && delivery.sha
@@ -387,6 +390,7 @@ export function jobWakeText(
     result && report
       ? [
           report.latest,
+          ...(files.length ? ['Changed files:', ...files] : []),
           ...(tests && !report.latest.includes(tests)
             ? ['Tests:', result.testTail]
             : []),

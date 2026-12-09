@@ -116,8 +116,8 @@ key, which must replace the old deploy key.
    turn instructions after the newest message, so later turns do not read it again in history. The fixed start of
    the agent context stays the same as in any other turn, and the task's recorded input in the admin console shows
    the instructions. The message carries the latest round of the report only and says how many earlier rounds
-   `job.get` has. Each file the job changed is listed under the branch line, unless the lead's report already names
-   every changed path; the test results follow the report only when the report does not already hold them. Wake
+   `job.get` has. Each file the job changed is listed after the report, inside the same fenced data block, unless the
+   lead's report already names every changed path; the test results follow the report only when the report does not already hold them. Wake
    messages of earlier releases lose their instruction lines once on upgrade; a message with a line before its
    report that is neither a known instruction nor a fact stays as it is, and the gateway logs how many such messages
    it kept (`store.data_migration`). Further work on the same requirement continues the same lead with `job.start` `continue: <jobId>`
