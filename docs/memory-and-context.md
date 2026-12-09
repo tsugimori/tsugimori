@@ -331,6 +331,19 @@ The gateway keeps a rolling summary of each chat's older messages in the backgro
 
 The first summary can run as soon as the backlog reaches `minMessages`. When `maxBatchChars` cuts a batch and at least `minMessages` remain, the next batch skips the interval. Summary settings reload while the gateway runs.
 
+### Summaries over the limit
+
+When an updated summary is longer than 4,000 characters, the gateway asks the same model once more, in the background, to rewrite it within the limit, keeping its sections and their order. The rewrite has its own `timeoutMs`. A summary within the limit is saved as written, with no extra call. The recomputation after [`/forgot`](chat-commands.md) skips the rewrite, because the chat's next turn waits for it.
+
+If the rewrite is still too long, fails, or times out, or after `/forgot`, the gateway deletes whole entries until the summary fits, so it never ends in half a sentence. The prompt does not name sections, so the gateway finds them by layout, not by name: a Markdown heading (`#`, a whole bold line, or a non-item line ending in `:` or `：`) starts a section, and a summary without headings is split at blank lines. An entry is one line, or an item with its indented lines, and entries in a section run from oldest to newest. The gateway deletes in this order:
+
+1. Each middle section in turn loses its oldest entry, until every middle section has one entry left.
+2. Middle sections are deleted whole, starting with the one next to the last section, so the long-standing instructions near the top go last.
+3. The last section, which holds the latest state, loses its oldest entries and keeps its newest one.
+4. The first section loses entries from its end.
+
+Because sections are found by position, the gateway cannot promise that a section such as "Closed" goes before "Events". A rewrite failure is logged as `summary.rewrite_failed` with the full redacted error. Each shortened summary records a `summary.shorten` trace with the original length, the rewritten length, the number of deleted entries, the saved length, and any rewrite error.
+
 ## History tools
 
 Agents search and read the stored history of the current conversation, including its topic when applicable. Both tools treat returned messages as untrusted data and show recording times in the workspace time zone when available.
