@@ -439,14 +439,21 @@ export function changeCard({
   files,
   locale,
   noun,
-  summary,
+  redact = (text) => text,
+  summary: fullSummary,
 }: {
   context?: boolean;
   files: readonly FileChange[];
   locale: Config['locale'];
   noun: ChangeNoun;
+  /**
+   * Hides secrets in the text the card shows. Places are found in the
+   * original text and each shown string is redacted on its own.
+   */
+  redact?: (text: string) => string;
   summary?: string;
 }): { description: ApprovalText; preview?: ApprovalText } {
+  const summary = fullSummary && redact(fullSummary);
   const m = approvalMessages(locale);
   const c = m.changes;
   const verb = files.every(({ before }) => before === undefined)
@@ -484,7 +491,7 @@ export function changeCard({
     const prose = isProse(path);
     const show = (text: string, markers: boolean) =>
       prose ? proseText(text, markers) : codeText(text);
-    const plain = { path, found: [], suffix: '' };
+    const plain = { path: redact(path), found: [], suffix: '' };
     if (after === undefined)
       return before === undefined
         ? { ...plain, suffix: c.unchanged, places: [], count: 0 }
@@ -493,7 +500,9 @@ export function changeCard({
       return {
         ...plain,
         suffix: c.newFile,
-        places: [{ parts: [block(show(after, true), prose)], context: [] }],
+        places: [
+          { parts: [block(show(redact(after), true), prose)], context: [] },
+        ],
         count: 1,
       };
     if (before === null)
@@ -503,7 +512,7 @@ export function changeCard({
           {
             parts: [
               field(c.before, c.notText, true),
-              field(c.after, show(after, true), prose),
+              field(c.after, show(redact(after), true), prose),
             ],
             context: [],
           },
@@ -516,16 +525,27 @@ export function changeCard({
         parts,
         context: context ? contextOf(hunk, found) : [],
       });
-      let removed = show(hunk.removed, false);
-      let added = show(hunk.added, false);
+      let removed = show(redact(hunk.removed), false);
+      let added = show(redact(hunk.added), false);
       // Keep the markers when the change is only in a marker.
       if (removed === added) {
-        removed = show(hunk.removed, true);
-        added = show(hunk.added, true);
+        removed = show(redact(hunk.removed), true);
+        added = show(redact(hunk.added), true);
       }
-      if (removed === added) return place([block('', true)]);
+      if (removed === added) {
+        // A change only inside redacted text still shows as a place.
+        if (show(hunk.removed, true) !== show(hunk.added, true))
+          return place([
+            field(c.before, removed, prose),
+            {
+              ...field(c.after, added, prose),
+              suffix: c.redactedChange,
+            },
+          ]);
+        return place([block('', true)]);
+      }
       if (!hunk.removed.trim()) {
-        const anchor = hunk.anchor && anchorText(hunk.anchor, prose);
+        const anchor = hunk.anchor && anchorText(redact(hunk.anchor), prose);
         return place([
           block(
             added,
@@ -574,7 +594,7 @@ export function changeCard({
       ]);
     });
     return {
-      path,
+      path: redact(path),
       before,
       found,
       suffix: places.length ? '' : c.unchanged,
@@ -627,7 +647,7 @@ export function changeCard({
           const previous = ordered[position - 1];
           // Paragraphs that are not next to each other leave a gap mark.
           text += position && previous !== index - 1 ? '\n…\n' : '\n';
-          text += section.before!.slice(paragraph.start, paragraph.end);
+          text += redact(section.before!.slice(paragraph.start, paragraph.end));
         }
         return text;
       })

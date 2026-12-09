@@ -17192,6 +17192,93 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
   );
 });
 
+test('rules.write cards and their full content hide secrets, workspace.edit cards do not, and writes keep the original text', async (t) => {
+  const secret = 'fixture-card-secret-value';
+  const paragraph = `Call the API with ${secret}. Keep replies short.`;
+  const rule = `${paragraph}\n\nOther advice.\n`;
+  const newRule =
+    `${paragraph.replace('short', 'brief')}\n\nOther advice.\n` +
+    `Notes ${'x'.repeat(4000)} with ${secret}.\n`;
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const prompt = request.context.at(-1)!.content;
+      if (prompt === 'write rule')
+        await request.tools
+          .find(({ name }) => name === 'rules.write')!
+          .run({ path: 'rules/api.md', text: newRule });
+      if (prompt === 'edit soul')
+        await request.tools
+          .find(({ name }) => name === 'workspace.edit')!
+          .run({
+            summary: 'Shorter replies',
+            changes: [
+              {
+                path: 'SOUL.md',
+                edits: [
+                  { old: 'Keep replies short.', new: 'Keep replies brief.' },
+                ],
+              },
+            ],
+          });
+      yield { type: 'text.final', text: 'Done' };
+    },
+    true,
+    { credentials: { FIXTURE_CARD_SECRET: secret } },
+  );
+  const group = { chatKind: 'group' as const };
+  await f.platform.emit(inbound('allow', '/allowlist add', group));
+  await f.gateway.idle();
+  const workdir = join(dirname(f.path), 'chats', adapterId, chat.chatId);
+  await mkdir(join(workdir, 'rules'), { recursive: true });
+  await writeFile(join(workdir, 'rules', 'api.md'), rule);
+  await writeFile(join(dirname(f.path), 'SOUL.md'), paragraph + '\n');
+  const { sent } = f.platform;
+
+  let before = sent.length;
+  await f.platform.emit(
+    inbound('write', 'write rule', {
+      ...group,
+      userId: 'member',
+      mentionsBot: true,
+    }),
+  );
+  await f.gateway.idle();
+  const card = sent.slice(before).find(({ buttons }) => buttons);
+  assert.ok(card);
+  // The card, its context and the full content sent before it hide the secret.
+  const delivered = sent
+    .slice(before, sent.indexOf(card) + 1)
+    .map(({ text }) => text)
+    .join('\n');
+  assert.match(
+    card.text,
+    /Call the API with \[redacted\]\. Keep replies short\./,
+  );
+  assert.match(delivered, /Context\nChange 1\nCall the API with \[redacted\]/);
+  assert.doesNotMatch(delivered, new RegExp(secret));
+  await f.platform.emit({
+    type: 'callback',
+    chatId: card.chatId,
+    messageId: card.messageId,
+    callbackId: card.buttons![0]!.id,
+    userId: 'owner',
+  });
+  await f.gateway.idle();
+  assert.equal(
+    await readFile(join(workdir, 'rules', 'api.md'), 'utf8'),
+    newRule,
+  );
+
+  // The owner's workspace edit card shows the same text as written.
+  before = sent.length;
+  await f.platform.emit(inbound('soul', 'edit soul'));
+  await f.gateway.idle();
+  const edit = sent.slice(before).find(({ buttons }) => buttons);
+  assert.ok(edit);
+  assert.ok(edit.text.endsWith('Change 1\n' + paragraph), edit.text);
+});
+
 test('a workspace.edit card collapses its context only where the card platform declares it can', async (t) => {
   const paragraph = 'Lead with the result. Keep replies short.';
   const f = await fixture(t, async function* (request) {
@@ -17918,8 +18005,10 @@ for (const locale of ['en', 'zh-TW'] as const) {
         replace.text.endsWith(
           content +
             (locale === 'en'
-              ? 'Edit rule file\nrules/tone.md\n\nAfter “Lead with the result”, add: and the next step'
-              : '修改規則檔\nrules/tone.md\n\n在「Lead with the result」後面加上：and the next step'),
+              ? 'Edit rule file\nrules/tone.md\n\nChange 1\nAfter “Lead with the result”, add: and the next step\n\n' +
+                'Context\nChange 1\nLead with the result. Keep replies short.'
+              : '修改規則檔\nrules/tone.md\n\n第 1 處\n在「Lead with the result」後面加上：and the next step\n\n' +
+                '前後文\n第 1 處\nLead with the result. Keep replies short.'),
         ),
         replace.text,
       );
@@ -17959,8 +18048,12 @@ for (const locale of ['en', 'zh-TW'] as const) {
         edit.text.endsWith(
           content +
             (locale === 'en'
-              ? 'Edit file\nconfig.json\n\nBefore:\n  "b": 2\nAfter:\n  "b": 3'
-              : '修改檔案\nconfig.json\n\n原本：\n  "b": 2\n改成：\n  "b": 3'),
+              ? 'Edit file\nconfig.json\n\nChange 1\nBefore:\n  "b": 2\nAfter:\n  "b": 3\n\n' +
+                'Context\nChange 1\n' +
+                config.trimEnd()
+              : '修改檔案\nconfig.json\n\n第 1 處\n原本：\n  "b": 2\n改成：\n  "b": 3\n\n' +
+                '前後文\n第 1 處\n' +
+                config.trimEnd()),
         ),
         edit.text,
       );

@@ -195,6 +195,7 @@ const catalogs = {
       context: 'Context',
       place: (numbers: readonly number[]) => `Change ${numbers.join(', ')}`,
       contextInFile: '(context in the .txt above)',
+      redactedChange: ' (changed content redacted)',
     },
   },
   'zh-TW': {
@@ -348,6 +349,7 @@ const catalogs = {
       context: '前後文',
       place: (numbers: readonly number[]) => `第 ${numbers.join('、')} 處`,
       contextInFile: '（前後文見 .txt）',
+      redactedChange: '（改動內容已遮蔽）',
     },
   },
 };

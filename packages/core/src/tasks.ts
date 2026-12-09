@@ -5032,12 +5032,15 @@ export class Tasks {
         };
     }
     if (continuation?.kind === 'tool' && continuation.name === request.action) {
+      const redact = this.#deps.toolDetails.redactor();
+      const redactTask = this.#registeredRedactor(work);
       const card = contentWriteCard(
         workspace,
         work.chat,
         request.action,
         continuation.args,
         this.#deps.runtime.config.locale,
+        (text) => redact(redactTask(text)),
       );
       if (card) request = { ...request, ...card };
     }
