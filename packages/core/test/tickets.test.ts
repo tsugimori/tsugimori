@@ -7250,11 +7250,16 @@ test('a waited review gives up at 60 seconds on the clock and blocks nothing', a
   // The reviewer never answers.
   f.state.reviewHold = new Promise(() => {});
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  // Small steps that let pending work run keep the clock close to it.
-  const tick = async (ms: number) => {
-    t.mock.timers.tick(ms);
-    for (let turn = 0; turn < 3; turn += 1)
+  // Waits for real work, such as reading the principles and the work
+  // directory, without moving the clock, so the clock moves only by the
+  // test's own ticks however slow the host is. A minute of real time stops
+  // a wait that would never end.
+  const settled = async (condition: () => boolean, what: string) => {
+    const giveUp = performance.now() + 60_000;
+    while (!condition()) {
+      assert.ok(performance.now() < giveUp, `never ${what}`);
       await new Promise((resolve) => setImmediate(resolve));
+    }
   };
   const reviews = f.reviews.length;
   const startedAt = Date.now();
@@ -7266,15 +7271,16 @@ test('a waited review gives up at 60 seconds on the clock and blocks nothing', a
     title: 'Export',
     body: 'x',
   }) as Promise<{ review: { error: string; note: string; status: string } }>;
-  while (f.reviews.length === reviews) await tick(1);
-  const entered = Date.now();
-  assert.ok(entered - startedAt < 5_000, String(entered - startedAt));
-  // The review started between the call and the reviewer getting it, so it
-  // gives up between 60 seconds after the one and after the other.
-  while (Date.now() < startedAt + 59_990) await tick(10);
+  await settled(() => f.reviews.length > reviews, 'reached the reviewer');
+  assert.ok(Date.now() - startedAt < 5_000, String(Date.now() - startedAt));
+  // Nothing gives up a second early, even with all pending work done.
+  t.mock.timers.tick(59_999);
+  for (let turn = 0; turn < 10; turn += 1)
+    await new Promise((resolve) => setImmediate(resolve));
   assert.equal(reviewEvents(f, 1).length, 0);
-  while (!reviewEvents(f, 1).length && Date.now() <= entered + 60_100)
-    await tick(10);
+  t.mock.timers.tick(1);
+  await settled(() => reviewEvents(f, 1).length > 0, 'gave up');
+  assert.equal(Date.now() - startedAt, 60_000);
   assert.match(
     String(reviewEvents(f, 1)[0]?.data?.error),
     /^TimeoutError: The decision review took longer than \d+ ms/u,
