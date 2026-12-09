@@ -90,12 +90,15 @@ When domain filtering is active, the proxy checks each HTTP request and HTTPS `C
 
 The approval card shows the full argv, reason, requested domains, and domains without standing approval.
 
-| Choice             | Who                                            | Effect                                         |
-| ------------------ | ---------------------------------------------- | ---------------------------------------------- |
-| **This time only** | Owner, or an operator with the `sandbox` grant | Runs this request.                             |
-| **This chat**      | Owner, or an operator with the `sandbox` grant | Runs it and saves the domains for this chat.   |
-| **All chats**      | Owner                                          | Runs it and saves the domains for every chat.  |
-| **Deny**           | Owner, or an operator with the `sandbox` grant | Declines. A reply to the card can explain why. |
+| Choice                  | Who                                            | Effect                                                                          |
+| ----------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------- |
+| **This time only**      | Owner, or an operator with the `sandbox` grant | Runs this request.                                                              |
+| **Allow all this turn** | Owner                                          | Runs it, and later requests in the same task run for any domain without a card. |
+| **This chat**           | Owner, or an operator with the `sandbox` grant | Runs it and saves the domains for this chat.                                    |
+| **All chats**           | Owner                                          | Runs it and saves the domains for every chat.                                   |
+| **Deny**                | Owner, or an operator with the `sandbox` grant | Declines. A reply to the card can explain why.                                  |
+
+**Allow all this turn** appears only on a card from a turn the owner started with their own message. Job and update wake-ups, scheduled runs, and turns other people start show the card without it. The approval ends with the task, so the next turn asks again. It is not saved, and after it any page the agent reads in that turn can lead it to send data to any domain without another card. Remote and paid backends and package installs still ask each time.
 
 On platforms with linked replies, reply `yes`, `this chat`, `all chats`, or `no`. Requests expire as denied after two minutes. Standing domains are saved in `sandbox-egress.json` at the workspace root.
 

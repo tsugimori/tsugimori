@@ -43,7 +43,9 @@ async function jobsFixture(
   const wakes: { memory: unknown; prompt: string; request: AgentRequest }[] =
     [];
   let taskJobs: TaskJobs | undefined;
-  let onWake: ((prompt: string) => Promise<void> | void) | undefined;
+  let onWake:
+    | ((prompt: string, request: AgentRequest) => Promise<void> | void)
+    | undefined;
   let wakeReply = 'Woken';
   let sessions = 0;
   let tracksSessions = false;
@@ -93,7 +95,7 @@ async function jobsFixture(
           .find(({ name }) => name === 'memory.save')!
           .run({ scope: 'chat', text: 'From a job' })
           .catch((error: Error) => ({ error: error.message }));
-        await onWake?.(prompt);
+        await onWake?.(prompt, request);
         wakes.push({ memory, prompt, request });
         if (wakeReply !== 'Woken' && wakeReply !== 'NO_REPLY')
           await request.tools
@@ -214,7 +216,9 @@ async function jobsFixture(
       return taskJobs;
     },
     /** Runs `hook` as each wake-up turn starts. */
-    beforeWake(hook: (prompt: string) => Promise<void> | void) {
+    beforeWake(
+      hook: (prompt: string, request: AgentRequest) => Promise<void> | void,
+    ) {
       onWake = hook;
     },
     /** Every turn's newest message and request, in order. */
@@ -955,6 +959,44 @@ test('exec.request rejects conflicting package versions before the approval card
   assert.match(result.error!, /valid apt package names/);
   assert.equal(f.platform.sent.filter(({ approval }) => approval).length, 0);
   assert.equal(f.runs.length, 0);
+});
+
+test('a job wake-up for the owner shows the network card without allow all this turn', async (t) => {
+  const f = await jobsFixture(t);
+  const cards = () => f.platform.sent.filter(({ approval }) => approval);
+  f.beforeWake(async (_prompt, request) => {
+    const tool = request.tools.find(({ name }) => name === 'exec.request')!;
+    await tool.run({
+      cmd: ['fetch'],
+      reason: 'Read the report link',
+      domains: ['report.example'],
+    });
+  });
+  const started = await f.startJob('start', {
+    cmd: ['wait', 'build'],
+    background: true,
+  });
+  f.release('build').resolve({ exitCode: 0, stdout: 'done', stderr: '' });
+  await until(t, () => cards().length === 1);
+  const card = cards()[0]!;
+  assert.deepEqual(
+    card.buttons?.map(({ label }) => label),
+    ['This time only', 'This chat', 'All chats', 'Deny'],
+  );
+  await until(
+    t,
+    () => f.store.findApprovalByPrompt(chat, card.messageId) !== undefined,
+  );
+  await f.platform.emit({
+    type: 'callback',
+    chatId: card.chatId,
+    userId: 'owner',
+    callbackId: card.buttons!.at(-1)!.id,
+    messageId: card.messageId,
+    queryId: 'press',
+  });
+  await f.wakeFor(started.jobId);
+  await f.gateway.idle();
 });
 
 test('exec.request with background still needs approval and a denial creates no job', async (t) => {

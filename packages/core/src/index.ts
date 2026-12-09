@@ -287,7 +287,7 @@ type LinkedApproval = Exclude<
   live: boolean;
   reaction?: Promise<boolean>;
   record: ApprovalRecord;
-  sandboxGrant?: 'chat' | 'all' | 'failed';
+  sandboxGrant?: 'turn' | 'chat' | 'all' | 'failed';
 };
 
 type CommandSend = (
@@ -4664,7 +4664,7 @@ export class Gateway {
     const call = record.continuation;
     let sandboxGrant: LinkedApproval['sandboxGrant'] = result.standing;
     const sandbox = sandboxReview(record);
-    if (sandboxGrant && sandbox?.newDomains.length) {
+    if (sandboxGrant && sandboxGrant !== 'turn' && sandbox?.newDomains.length) {
       try {
         this.#execution.egress.grant(
           record,
@@ -5101,16 +5101,18 @@ export class Gateway {
           ? m.networkMode.stale
           : sandboxPackages && feedback.decision === 'approve'
             ? m.packages.approved
-            : sandboxGrant
-              ? m.granted(sandboxGrant)
-              : sandbox && feedback.decision
-                ? {
-                    approve: m.approved,
-                    deny: m.denied,
-                    expired: m.expired,
-                    cancelled: undefined,
-                  }[feedback.decision]
-                : undefined;
+            : sandboxGrant === 'turn'
+              ? m.turnGranted
+              : sandboxGrant
+                ? m.granted(sandboxGrant)
+                : sandbox && feedback.decision
+                  ? {
+                      approve: m.approved,
+                      deny: m.denied,
+                      expired: m.expired,
+                      cancelled: undefined,
+                    }[feedback.decision]
+                  : undefined;
     if (!adapter.respondToApproval) {
       const text = ownerRequired ? m.ownerRequired : decisionText;
       if (text)

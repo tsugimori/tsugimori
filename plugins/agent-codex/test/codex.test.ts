@@ -216,7 +216,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.sandbox, 'read-only');
       assert.equal(params.config.permissions, undefined);
       if (!webSearch && !params.threadId)
-        assert.equal(params.dynamicTools[0].name, 'schedule_list');
+        assert.ok(['schedule_list', 'exec_request'].includes(params.dynamicTools[0].name));
     } else {
       assert.equal(params.config.features.shell_tool, undefined);
       assert.equal(params.sandbox, undefined);
@@ -478,6 +478,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         finish();
       });
       write({ id: 'image-tool', method: 'item/tool/call', params: { threadId, turnId, tool: tool.tool, callId: tool.id, arguments: {} } });
+      continue;
+    }
+    if (input === 'exec request tool') {
+      answer({ turn: { id: turnId, status: 'inProgress' } });
+      approvals.set('exec-request', (result) => {
+        assert.deepEqual(result, { success: true, contentItems: [{ type: 'inputText', text: '{"exitCode":0}' }] });
+        finish();
+      });
+      write({ id: 'exec-request', method: 'item/tool/call', params: { threadId, turnId, tool: 'exec_request', arguments: { cmd: ['curl', 'https://second.example'], reason: 'Read the page', domains: ['second.example'] } } });
       continue;
     }
     if (input === 'scheduled tools' || input === 'ephemeral tools' || input === 'fork tools') {
@@ -1529,6 +1538,60 @@ test(
       agent.run(request('after retry', undefined, mainSession.sessionId), io),
     );
     assert.deepEqual(next[0], mainSession);
+  },
+);
+
+test(
+  'Codex sends sandbox network requests through the gateway exec.request tool and its approval card',
+  { timeout: 5000 },
+  async (t) => {
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn(_command, _args, options) {
+          return spawn(
+            process.execPath,
+            ['--input-type=module', '--eval', fakeServer],
+            options,
+          );
+        },
+      },
+      'codex',
+    );
+    t.after(() => agent.stop());
+    const calls: unknown[] = [];
+    await collect(
+      agent.run(
+        {
+          ...request('exec request tool'),
+          sandbox: {
+            workdir: '/tmp/work',
+            writable: ['/tmp/work'],
+            denyRead: ['/tmp/work/.git'],
+          },
+          tools: [
+            {
+              name: 'exec.request',
+              description: 'Run a command with network access',
+              schema: { type: 'object' },
+              async run(args) {
+                calls.push(args);
+                return { exitCode: 0 };
+              },
+            },
+          ],
+        },
+        io,
+      ),
+    );
+    // The gateway tool decides on the card, so Codex shares the same flow.
+    assert.deepEqual(calls, [
+      {
+        cmd: ['curl', 'https://second.example'],
+        reason: 'Read the page',
+        domains: ['second.example'],
+      },
+    ]);
   },
 );
 

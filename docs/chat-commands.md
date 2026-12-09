@@ -368,7 +368,7 @@ The designated approver or the platform owner presses **Approve** or **Deny** wh
 | Deny               | `no`, `deny`                                                    | `不`, `拒絕`                                 |
 | Standing (sandbox) | `this chat`, `all chats`                                        | `此聊天室`, `所有聊天室`                     |
 
-Sandbox cards also accept `no: <reason>` to deny with a reason of up to 300 characters. Only the owner can approve packages for all chats.
+Sandbox cards also accept `no: <reason>` to deny with a reason of up to 300 characters. Only the owner can approve packages for all chats. On a network card from a turn the owner started with their own message, the owner can also press **Allow all this turn**, which has no reply word; see [Approvals and standing domains](../plugins/exec-local-sandbox/README.md#approvals-and-standing-domains).
 
 A card can include an image, such as a screenshot of the browser control an action will press. Where the platform can put buttons on an image, the card is one captioned image. Otherwise the image goes first and the card follows, in one batch where the platform batches replies. If the image is missing or fails to send, the card is sent as text and the gateway logs the reason. The admin UI shows the image path on the approval.
 

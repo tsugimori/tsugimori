@@ -611,6 +611,7 @@ const messages = {
       newDomains: 'Domains without standing approval',
       options: {
         once: 'This time only',
+        turn: 'Allow all this turn',
         chat: 'This chat',
         all: 'All chats',
         deny: 'Deny',
@@ -619,6 +620,8 @@ const messages = {
       approved: 'Approved for this run.',
       granted: (scope: 'chat' | 'all') =>
         `Approved for this run and saved for ${scope === 'chat' ? 'this chat' : 'all chats'}.`,
+      turnGranted:
+        'Approved. Network requests in the rest of this turn go through without a card.',
       grantFailed: 'Could not save the standing domain approval.',
       denied: 'Denied. You can reply to this message to explain why.',
       expired: 'Expired and denied.',
@@ -1369,6 +1372,7 @@ const messages = {
       newDomains: '尚未取得長期核准的網域',
       options: {
         once: '這次就好',
+        turn: '這一輪都允許',
         chat: '此聊天室',
         all: '所有聊天室',
         deny: '拒絕',
@@ -1377,6 +1381,7 @@ const messages = {
       approved: '已核准這次執行。',
       granted: (scope: 'chat' | 'all') =>
         `已核准這次執行，並為${scope === 'chat' ? '此聊天室' : '所有聊天室'}儲存網域。`,
+      turnGranted: '已核准，這一輪接下來的連外請求都直接放行，不再跳卡。',
       grantFailed: '無法儲存長期網域核准。',
       denied: '已拒絕。可以回覆這則訊息說明原因。',
       expired: '已逾時，視同拒絕。',
