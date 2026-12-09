@@ -406,7 +406,6 @@ test('a quoted reply brings only its quote into the ticket work chat turn', asyn
   await f.settled();
   assert.deepEqual(replyOf(f.turns.at(-1)!), {
     id: ref(answer.messageId),
-    attachments: [],
     quote: 'Do',
   });
   // The platform chat keeps the replied text and chain next to the quote.
@@ -422,7 +421,6 @@ test('a quoted reply brings only its quote into the ticket work chat turn', asyn
   await f.settled();
   assert.deepEqual(replyOf(f.turns.at(-1)!), {
     id: ref(f.sent('m2').at(-1)!.messageId),
-    attachments: [],
   });
 });
 
@@ -445,7 +443,6 @@ test('an external quote reply carries its quote in its chat and in a ticket work
   });
   await f.settled();
   assert.deepEqual(blockReply(f.turns.at(-1)!, 'm2'), {
-    attachments: [],
     quote: 'the second step',
   });
   const stored = f.store.getMessage(chat, 'm2');
@@ -480,11 +477,9 @@ test('an external quote reply carries its quote in its chat and in a ticket work
   assert.ok(hasBlock(turn, 'ticket work chat'));
   assert.deepEqual(blockReply(turn, ref('m4')), {
     id: ref(answer.messageId),
-    attachments: [],
     quote: 'Do',
   });
   assert.deepEqual(blockReply(turn, ref('m2')), {
-    attachments: [],
     quote: 'the second step',
   });
 });

@@ -1711,8 +1711,6 @@ test('/incognito limits context and tools across turns, model changes, compactio
       range.messages.find(({ id }) => id === 'regular')?.replyTo,
       {
         id: 'private-first',
-        attachments: [],
-        sender: undefined,
         text: undefined,
         quote: undefined,
       },
@@ -1890,7 +1888,7 @@ test('/incognito limits context and tools across turns, model changes, compactio
   const firstReply = first.context.at(-1)?.message?.replyTo;
   assert.equal(firstReply?.text, 'Old conversation');
   assert.equal(firstReply?.quote, 'Old quote');
-  assert.deepEqual(firstReply?.sender, { id: 'owner' });
+  assert.deepEqual(firstReply?.from, ['owner']);
   assert.deepEqual(
     firstReply?.replyChain?.map(({ id }) => id),
     ['previous'],
@@ -1898,7 +1896,7 @@ test('/incognito limits context and tools across turns, model changes, compactio
   assert.deepEqual(
     first.context
       .at(-1)
-      ?.message?.attachments.map(({ index, name }) => ({ index, name })),
+      ?.message?.attachments?.map(({ index, name }) => ({ index, name })),
     [{ index: 1, name: 'private.pdf' }],
   );
 
@@ -2075,7 +2073,7 @@ test('/incognito limits context and tools across turns, model changes, compactio
       [['private-sticker', 'Incognito-only sticker']],
     );
     assert.equal(
-      restartReply?.replyChain?.[0]?.attachments[0]?.name,
+      restartReply?.replyChain?.[0]?.attachments?.[0]?.name,
       'private-sticker.webp',
     );
 
@@ -2310,7 +2308,7 @@ test('incognito explicit replies expose only the quoted thread and its attachmen
   );
   const reply = messages?.[0]?.message?.replyTo;
   assert.equal(reply?.text, 'Third message');
-  assert.deepEqual(reply?.sender, { id: 'member', name: 'Ada' });
+  assert.deepEqual(reply?.from, ['member', 'Ada']);
   assert.deepEqual(
     reply?.replyChain?.map(({ id, text }) => [id, text]),
     [
@@ -4490,8 +4488,7 @@ test(
           displayName: 'Jamie',
           id: 'first',
           at: firstTime,
-          sender: { id: 'member', name: 'Jamie' },
-          attachments: [],
+          from: ['member', 'Jamie'],
           replyTo: undefined,
           time: '2026-01-02, 01:00:00 GMT+8',
           userId: 'member',

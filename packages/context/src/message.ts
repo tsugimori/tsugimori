@@ -1,6 +1,8 @@
 import type {
   ContextMessage,
+  ContextSender,
   InboundAttachment,
+  MessageSender,
   ReplyTarget,
 } from '@tsugimori/plugin-sdk';
 import type { AlbumMessage, MessageRecord, Store } from '@tsugimori/storage';
@@ -31,8 +33,24 @@ export function albumAttachments(members: readonly AlbumMessage[]) {
     );
 }
 
+/** Attachments for agent context, left out when there are none. */
 function publicAttachments(attachments: readonly InboundAttachment[] = []) {
-  return attachments.map(attachmentMetadata);
+  return attachments.length
+    ? { attachments: attachments.map(attachmentMetadata) }
+    : undefined;
+}
+
+/** The compact `[id, name]` sender of agent context. */
+function contextSender(
+  id: string | null | undefined,
+  name: string | null | undefined,
+): ContextSender {
+  if (id == null && name == null) return null;
+  return name == null ? [id ?? null] : [id ?? null, name];
+}
+
+function replySender(sender: MessageSender | undefined) {
+  return sender && { from: contextSender(sender.id, sender.name) };
 }
 
 function publicReply(
@@ -43,9 +61,9 @@ function publicReply(
   return {
     ...(albumId !== undefined && { albumId }),
     id,
-    sender,
+    ...replySender(sender),
     text,
-    attachments: publicAttachments(attachments),
+    ...publicAttachments(attachments),
     quote,
   };
 }
@@ -83,12 +101,12 @@ export function messageContext(
     ...(message.albumId != null && { albumId: message.albumId }),
     id: messageId,
     at: metadata?.at ?? message.recordedAt,
-    sender: {
-      id: metadata?.sender?.id ?? message.userId,
-      name: metadata?.sender
-        ? (metadata.sender.name ?? null)
-        : (metadata?.userDisplay ?? message.displayName ?? null),
-    },
+    from: contextSender(
+      metadata?.sender?.id ?? message.userId,
+      metadata?.sender
+        ? metadata.sender.name
+        : (metadata?.userDisplay ?? message.displayName),
+    ),
     replyTo: reply && {
       ...publicReply(reply, replyAttachments),
       ...(reply.replyChain && {
@@ -110,7 +128,7 @@ export function messageContext(
         }),
       }),
     },
-    attachments: publicAttachments(attachments),
+    ...publicAttachments(attachments),
     ...(metadata?.forwarded === true && {
       forwarded: metadata.forwardOrigin ?? true,
     }),

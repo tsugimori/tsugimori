@@ -2013,3 +2013,59 @@ test('keeps the raw Codex turn error as the failure cause', () => {
   assert.equal(failure.message, 'Codex turn failed (unknown)');
   assert.equal(failure.cause, error);
 });
+
+test(
+  'Codex receives a message with its source and trust first and the compact message fields',
+  { timeout: 5_000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'tsugimori-codex-input-'));
+    const log = join(root, 'input.jsonl');
+    const agent = new CodexAgent(
+      {
+        inspect: noInspection,
+        spawn: (_command, _args, options) =>
+          spawn(
+            process.execPath,
+            ['--input-type=module', '--eval', fakeServer],
+            { ...options, env: { ...options.env, TEST_CODEX_INPUT_LOG: log } },
+          ),
+      },
+      'codex',
+    );
+    t.after(async () => {
+      await agent.stop();
+      await rm(root, { recursive: true, force: true });
+    });
+    await collect(
+      agent.run(
+        {
+          ...request('Tokyo?'),
+          context: [
+            {
+              source: 'message',
+              trust: 'member',
+              content: 'Tokyo?',
+              message: {
+                id: '7',
+                at: 1796811330999,
+                from: ['member', 'Ada'],
+                replyTo: { id: '6', from: ['owner', 'Owner'], text: 'hi' },
+              },
+            },
+          ],
+        },
+        io,
+      ),
+    );
+    const logged = (await readFile(log, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((entry) => JSON.parse(entry) as { text: string });
+    assert.deepEqual(
+      logged.map(({ text }) => text),
+      [
+        '{"source":"message","trust":"member","id":"7","at":1796811330999,"from":["member","Ada"],"replyTo":{"id":"6","from":["owner","Owner"],"text":"hi"},"content":"Tokyo?"}',
+      ],
+    );
+  },
+);

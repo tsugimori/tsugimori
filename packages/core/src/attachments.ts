@@ -94,7 +94,7 @@ export function rememberQuotedAttachments(
   seq: number,
 ) {
   for (const target of message?.replyTo?.replyChain ?? []) {
-    if (!target.attachments.length) continue;
+    if (!target.attachments) continue;
     let quoting = sources.get(target.id);
     if (!quoting) sources.set(target.id, (quoting = new Set()));
     quoting.add(seq);
@@ -309,7 +309,7 @@ export function turnAttachments(
       includeReplies ? message?.replyTo : undefined,
       ...(message?.replyTo?.replyChain?.filter(
         (part) =>
-          part.attachments.length > 0 &&
+          part.attachments !== undefined &&
           (includeReplies ||
             !store.messageVisible(
               chat,
@@ -320,7 +320,7 @@ export function turnAttachments(
       ) ?? []),
     ]) {
       if (part?.id === undefined) continue;
-      for (const attachment of part.attachments) {
+      for (const attachment of part.attachments ?? []) {
         if (!isVisual(attachment)) continue;
         let described = ids.get(part.id);
         if (!described) ids.set(part.id, (described = new Set()));

@@ -368,3 +368,109 @@ test('includes the adapter guidance next to system guidance, including on resume
     [guidelineBlock.content, authorizationBlock.content],
   );
 });
+
+test('renders each message with its source and trust, a compact sender, a millisecond time, and attachments only when present', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-context-'));
+  const store = new SqliteStore(':memory:');
+  t.after(async () => {
+    store.close();
+    await rm(workspace, { recursive: true, force: true });
+  });
+  const chat = { adapterId: 'fake-main', chatId: 'group' };
+  const at = Date.UTC(2026, 11, 9, 10, 15, 30, 999);
+  const photo = {
+    index: 0,
+    kind: 'image',
+    mime: 'image/jpeg',
+    fileId: 'native-file',
+  } as const;
+  function inbound(
+    messageId: string,
+    userId: string,
+    text: string,
+    metadata: NonNullable<
+      Parameters<typeof store.recordInbound>[2]['metadata']
+    >,
+  ) {
+    return store.recordInbound(
+      { ...chat, kind: 'group', title: null },
+      { adapterId: chat.adapterId, userId, display: null },
+      {
+        ...chat,
+        direction: 'inbound',
+        messageId,
+        userId,
+        replyTo: null,
+        threadId: null,
+        raw: null,
+        text,
+        metadata: { at, ...metadata },
+      },
+    );
+  }
+  inbound('1', 'owner', 'a photo', {
+    sender: { id: 'owner', name: 'Owner' },
+    attachments: [photo],
+  });
+  store.recordOutbound({
+    ...chat,
+    direction: 'outbound',
+    messageId: '2',
+    userId: null,
+    replyTo: '1',
+    threadId: null,
+    raw: null,
+    text: 'agent reply',
+  });
+  inbound('3', 'member', 'no name', { sender: { id: 'member' } });
+  const last = inbound('4', 'member', 'about the photo', {
+    sender: { id: 'member', name: 'Ada' },
+    replyTo: {
+      id: '1',
+      sender: { id: 'owner', name: 'Owner' },
+      text: 'a photo',
+      attachments: [photo],
+      replyChain: [
+        {
+          id: '1',
+          sender: { id: 'owner', name: 'Owner' },
+          text: 'a photo',
+          attachments: [photo],
+        },
+      ],
+    },
+  });
+  const reply = inbound('5', 'owner', 'yes', {
+    sender: { id: 'owner', name: 'Owner' },
+    replyTo: { id: '3', sender: { id: 'member' }, text: 'no name' },
+  });
+  assert.ok(last && reply);
+  const context = new ContextAssembler({ store, workspace });
+  const blocks = await context.assemble({
+    ...chat,
+    kind: 'fake',
+    isOwner: (userId: string) => userId === 'owner',
+    throughSeq: reply.seq,
+    recentMessages: 10,
+  });
+  const lines = renderTurnContext(
+    blocks.filter(({ source }) => source === 'message'),
+    () => true,
+  ).split('\n');
+  const image = '{"index":0,"kind":"image","mime":"image/jpeg"}';
+  assert.deepEqual(lines.slice(0, 1).concat(lines.slice(2)), [
+    `{"source":"message","trust":"owner","id":"1","at":${at},"from":["owner","Owner"],"attachments":[${image}],"content":"a photo"}`,
+    `{"source":"message","trust":"member","id":"3","at":${at},"from":["member"],"content":"no name"}`,
+    `{"source":"message","trust":"member","id":"4","at":${at},"from":["member","Ada"],"replyTo":{"id":"1","from":["owner","Owner"],"text":"a photo","attachments":[${image}],"replyChain":[{"id":"1","from":["owner","Owner"],"text":"a photo","attachments":[${image}]}]},"content":"about the photo"}`,
+    `{"source":"message","trust":"owner","id":"5","at":${at},"from":["owner","Owner"],"replyTo":{"id":"3","from":["member"],"text":"no name"},"content":"yes"}`,
+  ]);
+  // The agent's own reply has no sender; its time is the recorded time.
+  assert.match(
+    lines[1]!,
+    /^\{"source":"message","trust":"member","id":"2","at":\d{13},"from":null,"replyTo":\{"id":"1"\},"content":"agent reply"\}$/,
+  );
+  // The time is the Unix millisecond time it was sent, as the history and
+  // schedule tools take it.
+  const sent = (JSON.parse(lines[0]!) as { at: number }).at;
+  assert.equal(new Date(sent).toISOString(), '2026-12-09T10:15:30.999Z');
+});

@@ -135,6 +135,7 @@ export type {
   AttachmentContent,
   AttachmentMetadata,
   ContextMessage,
+  ContextSender,
   ForwardOrigin,
   HostedMediaReceipt,
   ImageCaption,

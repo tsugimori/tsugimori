@@ -301,7 +301,7 @@ export class BackgroundSummaries implements SummaryProvider {
         const chars =
           shortened.length +
           (details.replyTo ? JSON.stringify(details.replyTo).length : 0) +
-          (details.attachments.length
+          (details.attachments
             ? JSON.stringify(details.attachments).length
             : 0);
         if (excerpts.length && batchChars + chars > maxBatchChars) {

@@ -2059,3 +2059,42 @@ test('Claude asks for host approval for unscoped native web tools', async () => 
   );
   assert.deepEqual(approvals, ['claude.WebFetch', 'claude.WebSearch']);
 });
+
+test('Claude receives a message with its source and trust first and the compact message fields', async () => {
+  const prompts: string[] = [];
+  const agent = turnAgent(
+    {
+      async *query({ prompt }) {
+        prompts.push(String(prompt));
+        yield frame({ type: 'system', subtype: 'init' });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  await collect(
+    agent.run(
+      {
+        ...request(tmpdir()),
+        context: [
+          {
+            source: 'message',
+            trust: 'member',
+            content: 'Tokyo?',
+            message: {
+              id: '7',
+              at: 1796811330999,
+              from: ['member', 'Ada'],
+              replyTo: { id: '6', from: ['owner', 'Owner'], text: 'hi' },
+            },
+          },
+        ],
+      },
+      io,
+    ),
+  );
+  assert.deepEqual(prompts, [
+    '{"source":"message","trust":"member","id":"7","at":1796811330999,"from":["member","Ada"],"replyTo":{"id":"6","from":["owner","Owner"],"text":"hi"},"content":"Tokyo?"}',
+  ]);
+});

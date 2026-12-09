@@ -27,7 +27,7 @@ const sections = computed(() =>
         <strong>{{ t('Album', '相簿') }}</strong>
         <code>{{ part.albumId }}</code>
       </div>
-      <ul v-if="part.attachments.length" class="attachments">
+      <ul v-if="part.attachments?.length" class="attachments">
         <li v-for="attachment in part.attachments" :key="attachment.index">
           <div class="attachment-fields">
             <strong>{{ attachment.kind }}</strong>

@@ -84,7 +84,7 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
                 message: {
                   at: 2,
                   id: 'sticker-message',
-                  sender: { id: 'owner', name: null },
+                  from: ['owner'],
                   attachments: [
                     {
                       index: 0,
