@@ -104,7 +104,7 @@ A `ToolDefinition` has `name`, `description`, a JSON `schema`, and `run(args, ct
 | `returnsImages: true`      | The tool may attach images with `toolResultWithImages`.                                                                                              |
 | `permission`               | Declares an approval: `action`, `resource(args, ctx)`, and optional `describe`, `authorize`, `preflight`, `targets`, `pendingSummary`, `reuseGrant`. |
 
-Inside `run`, a tool can ask for approval itself with `ctx.requestApproval(request)`. An `ApprovalRequest` names the `action` and `resource`. Put the complete reviewed content in `description` without shortening it; when it is longer than a card holds, the card shows its start, or `preview` when given, and the gateway sends the [complete content](../../docs/chat-commands.md#long-content) before the card. Set `liveAction: true` when a saved grant must not authorize the action; the gateway then cancels a pending approval when the action ends or times out. Return `pendingApprovalResult` when a request stays pending: it tells the agent that the action is applied once confirmed, not to retry it or do it another way, to finish the rest of the request, and to say briefly that this part is waiting for confirmation. A pending result does not end the turn.
+Inside `run`, a tool can ask for approval itself with `ctx.requestApproval(request)`. An `ApprovalRequest` names the `action` and `resource`. Put the complete reviewed content in `description` without shortening it: a string shows as one code block, and an `ApprovalText` shows as text with its `code` ranges as code blocks. When it is longer than a card holds, the card shows its start, or `preview` when given, and the gateway sends the [complete content](../../docs/chat-commands.md#long-content) before the card. Set `liveAction: true` when a saved grant must not authorize the action; the gateway then cancels a pending approval when the action ends or times out. Return `pendingApprovalResult` when a request stays pending: it tells the agent that the action is applied once confirmed, not to retry it or do it another way, to finish the rest of the request, and to say briefly that this part is waiting for confirmation. A pending result does not end the turn.
 
 Set `image` to show an image with the card, as `{ data, mime, path }` with JPEG or PNG bytes and the workspace-relative file that holds them. The approval record keeps `path`, not the bytes. When the image cannot be prepared, set `image: { failed: reason }` instead; the gateway logs the reason and sends the text card. An image never blocks the approval: if the platform cannot show it or the upload fails, the gateway sends the text card.
 
@@ -388,17 +388,17 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 
 ### Tools and approvals
 
-| Export                                                                                                                           | Purpose                         |
-| -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| `ToolDefinition`, `ToolMetadata`, `ToolContext`, `ToolResult`, `ToolFailure`                                                     | Gateway tools.                  |
-| `toolResultWithImages`, `splitToolResult`, `toolResultText`, `ToolResultImage`                                                   | Tool results with images.       |
-| `WorkspaceToolContext`, `TaskToolContext`, `TaskTools`                                                                           | Tool factory contexts.          |
-| `ApprovalRequest`, `ApprovalImage`, `ApprovalDecision`, `StatusReaction`, `ApprovalFeedback`, `pendingApprovalResult`            | Approvals and status reactions. |
-| `ScheduleApprovalRequest`, `ScheduleApproval`, `ScheduleApprovalReason`                                                          | Schedule approvals.             |
-| `ResourceRef`, `ResourcePattern`, `Grant`, `ChatRef`, `PrincipalRef`                                                             | Resources and principals.       |
-| `ServiceLookup`, `ServiceFactory`, `ServiceContext`, `PluginServices`, `WorkspaceServices`, `WorkspaceServiceLookup`             | Services.                       |
-| `BrowserCredentialContext`, `BrowserDownloadService`, `BrowserMediaCookieService`, `DisplayHandoffService`, `browserDisplaySize` | Browser services.               |
-| `webFetchToolName`, `webBrowseToolName`, `webActToolName`, `webMediaToolName`, `webDownloadToolName`                             | Web tool names.                 |
+| Export                                                                                                                                | Purpose                         |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `ToolDefinition`, `ToolMetadata`, `ToolContext`, `ToolResult`, `ToolFailure`                                                          | Gateway tools.                  |
+| `toolResultWithImages`, `splitToolResult`, `toolResultText`, `ToolResultImage`                                                        | Tool results with images.       |
+| `WorkspaceToolContext`, `TaskToolContext`, `TaskTools`                                                                                | Tool factory contexts.          |
+| `ApprovalRequest`, `ApprovalText`, `ApprovalImage`, `ApprovalDecision`, `StatusReaction`, `ApprovalFeedback`, `pendingApprovalResult` | Approvals and status reactions. |
+| `ScheduleApprovalRequest`, `ScheduleApproval`, `ScheduleApprovalReason`                                                               | Schedule approvals.             |
+| `ResourceRef`, `ResourcePattern`, `Grant`, `ChatRef`, `PrincipalRef`                                                                  | Resources and principals.       |
+| `ServiceLookup`, `ServiceFactory`, `ServiceContext`, `PluginServices`, `WorkspaceServices`, `WorkspaceServiceLookup`                  | Services.                       |
+| `BrowserCredentialContext`, `BrowserDownloadService`, `BrowserMediaCookieService`, `DisplayHandoffService`, `browserDisplaySize`      | Browser services.               |
+| `webFetchToolName`, `webBrowseToolName`, `webActToolName`, `webMediaToolName`, `webDownloadToolName`                                  | Web tool names.                 |
 
 ### Platforms
 

@@ -1,3 +1,4 @@
+import type { Config } from '@tsugimori/config';
 import type {
   ChatRef,
   ResourceRef,
@@ -8,6 +9,7 @@ import type { ApprovalContinuation } from '@tsugimori/storage';
 import { skillFrontmatter } from '@tsugimori/context';
 import { pathId, withWorkspaceChanges } from '@tsugimori/plugin-sdk';
 import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs, { constants, lstatSync, realpathSync } from 'node:fs';
@@ -23,6 +25,7 @@ import {
 
 import type { ParallelWrites } from './parallel-writes.ts';
 
+import { changeCard } from './change-card.ts';
 import { permissionsFilename } from './operators.ts';
 import { ruleWriteChecks } from './rule-checks.ts';
 import { chatSettingsFilename, recordWorkspace } from './workspace-files.ts';
@@ -114,8 +117,6 @@ function rulePath(workdir: string, path: string) {
 
 export const maxContentBytes = 1_000_000;
 type WriteAction = typeof contentWriteAction | typeof rulesWriteAction;
-type WriteArgs =
-  { path: string; text: string } | { delete: true; path: string };
 export type ContentWriteOutcome =
   | { error: string }
   | { path: string }
@@ -178,6 +179,48 @@ function skillFrontmatterError() {
 
 export function checkSkillFrontmatter(text: string, name: string) {
   if (!skillFrontmatter(text, name)) throw skillFrontmatterError();
+}
+
+/**
+ * The approval card content for a content write: the file's original and new
+ * text at each changed place, the content of a new file, or the path of a
+ * deleted one.
+ */
+export function contentWriteCard(
+  workspace: string,
+  chat: ChatRef,
+  action: string,
+  args: unknown,
+  locale: Config['locale'],
+) {
+  if (!isContentWrite(action)) return;
+  const write = writeTarget(workspace, chat, action, args);
+  if (!write) return;
+  const { target, text, workdir } = write;
+  let before: null | string | undefined;
+  try {
+    const entry = lstatSync(target, { throwIfNoEntry: false });
+    if (entry) {
+      const bytes =
+        entry.isFile() && entry.size <= maxContentBytes
+          ? fs.readFileSync(target)
+          : undefined;
+      before = bytes && isUtf8(bytes) ? bytes.toString('utf8') : null;
+    }
+  } catch {
+    before = null;
+  }
+  const path = relative(workdir, target).split(sep).join('/');
+  return changeCard({
+    files: [{ path, before, after: text }],
+    locale,
+    noun:
+      action === contentWriteAction
+        ? 'file'
+        : path.startsWith('skills/')
+          ? 'skill'
+          : 'rule',
+  });
 }
 
 export function contentWriteApproval(
@@ -413,10 +456,6 @@ function writeTool(
     },
     permission: {
       action,
-      describe: (args: unknown) => {
-        const change = args as WriteArgs;
-        return 'delete' in change ? 'Delete this file.' : change.text;
-      },
       resource: (args, { chat }) => ({
         type: 'path',
         path: resolveTarget(chat, args).target,

@@ -741,10 +741,23 @@ export type ApprovalImage =
   /** `error` is the original failure; the gateway logs it in full. */
   | { error?: unknown; failed: string };
 
+/**
+ * Card content laid out as text: the ranges in `code` are shown as code
+ * blocks and the rest as plain text that the platform wraps.
+ */
+export interface ApprovalText {
+  code: readonly TextRange[];
+  text: string;
+}
+
 export interface ApprovalRequest {
   action: string;
-  /** Render structured file paths with the card's workspace-relative formatter. */
-  description?: string | ((displayPath: (path: string) => string) => string);
+  /**
+   * A string is shown as one code block. Render structured file paths with the
+   * card's workspace-relative formatter.
+   */
+  description?:
+    ApprovalText | string | ((displayPath: (path: string) => string) => string);
   image?: ApprovalImage;
   /** Requires a live approval. A saved grant cannot authorize this action. */
   liveAction?: true;
@@ -754,7 +767,7 @@ export interface ApprovalRequest {
    * longer than that. Without it the card shows the description's start.
    * Either way the gateway sends the complete description before the card.
    */
-  preview?: string;
+  preview?: ApprovalText | string;
   resource: ResourceRef;
   reuseGrant?: false;
 }

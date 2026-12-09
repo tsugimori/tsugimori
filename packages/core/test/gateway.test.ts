@@ -72,7 +72,10 @@ import {
 import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
 import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { sessionScope } from '../src/agent-run.ts';
-import { sandboxApprovalOptions } from '../src/approval-messages.ts';
+import {
+  approvalMessages,
+  sandboxApprovalOptions,
+} from '../src/approval-messages.ts';
 import {
   decideTrigger,
   Gateway,
@@ -17046,27 +17049,46 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
   assert.equal(cards.length, 1);
   const [card] = cards;
   assert.ok(card?.buttons);
-  assert.match(card.text, /Refresh workspace guidelines/);
-  assert.match(card.text, /--- \/dev\/null\n\+\+\+ b\/AGENTS\.md/);
-  assert.match(card.text, /-Plain style\n\+Warm style/);
-  assert.match(card.text, /--- a\/WORDING\.md\n\+\+\+ \/dev\/null/);
-  assert.match(card.text, /… \d+ more lines$/m);
-  // Without file uploads, the complete diff arrives as text right before the card.
-  assert.match(card.text, /^Full content: in the messages above$/m);
+  const listed =
+    'Edit files: Refresh workspace guidelines\n' +
+    'AGENTS.md (new file)\n\n' +
+    'Follow the new workspace policy.\n\n' +
+    'SOUL.md\n\n' +
+    'Before: Plain style\n' +
+    'After: Warm style\n\n' +
+    'WORDING.md (delete this file)\n\n' +
+    'skills/formatting/SKILL.md (new file)\n\n' +
+    '---\nname: formatting\ndescription: Format replies.\n---\nUse headings.';
+  // The card lists each place as its original and new text, stops between
+  // places when the rest does not fit, and counts what it left out.
+  assert.equal(
+    card.text,
+    'Approval requested: Change workspace guidelines\n' +
+      'Location: Private chat\n' +
+      'Scope: Global\n' +
+      'Full content: in the messages above\n' +
+      'Content:\n' +
+      listed +
+      '\n\n1 more change',
+  );
+  assert.equal(card.entities, undefined);
+  assert.deepEqual(
+    card.buttons.map(({ label }) => label),
+    ['Approve', 'Deny'],
+  );
+  // Without file uploads, every place arrives as text right before the card.
   const full = f.platform.sent[f.platform.sent.indexOf(card) - 1];
   assert.equal(full?.approval, true);
   assert.equal(full.buttons, undefined);
+  assert.equal(
+    full.text,
+    listed + '\n\nreferences/team/guide (new file)\n\n' + reference.trimEnd(),
+  );
   assert.equal(await readFile(join(root, 'SOUL.md'), 'utf8'), 'Plain style\n');
   await assert.rejects(readFile(join(root, 'AGENTS.md')), { code: 'ENOENT' });
   const [approval] = f.store.listApprovals();
   assert.ok(approval);
-  assert.equal(
-    full.text,
-    'Refresh workspace guidelines\n\n' +
-      (approval.continuation?.kind === 'tool' &&
-        approval.continuation.workspaceEdit?.diffs.join('\n\n')),
-  );
-  assert.match(full.text, /\+End of the diff$/);
+  // The records keep the unified diffs.
   const task = await f.gateway.admin.task(approval.taskId);
   assert.match(
     task?.task.tools.find(({ name }) => name === 'workspace.edit')?.diff ?? '',
@@ -17143,7 +17165,7 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
   );
 });
 
-test('workspace.edit attaches the complete diff before a shortened card, and cancels the approval when it cannot be sent', async (t) => {
+test('workspace.edit sends every change before a shortened card, and cancels the approval when it cannot be sent', async (t) => {
   const results: unknown[] = [];
   const f = await fixture(t, async function* (request) {
     const summary = request.context.at(-1)?.content ?? '';
@@ -17182,20 +17204,24 @@ test('workspace.edit attaches the complete diff before a shortened card, and can
   assert.ok(card);
   assert.equal(sent[sent.indexOf(card) - 1]?.messageId, 'file-1');
   assert.match(card.text, /^Full content: attached file above$/m);
-  assert.match(card.text, /… \d+ more lines$/m);
+  // A single place longer than the card is counted, not cut in the middle.
+  assert.ok(
+    card.text.endsWith(
+      '\nContent:\nAdd workspace guideline: Long edit\n\n1 more change',
+    ),
+  );
   const [approval] = f.store.listApprovals();
   assert.equal(approval?.status, 'pending');
   const [file] = files;
   assert.equal(
     file?.file.name,
-    `workspace-edit-${approval.id.slice(0, 8)}.diff`,
+    `workspace-edit-${approval.id.slice(0, 8)}.txt`,
   );
-  assert.equal(file.file.mime, 'text/x-diff');
+  assert.equal(file.file.mime, 'text/plain');
   assert.equal(
     Buffer.from(file.file.bytes).toString('utf8'),
-    'Long edit\n\n' +
-      (approval.continuation?.kind === 'tool' &&
-        approval.continuation.workspaceEdit?.diffs.join('\n\n')),
+    'Add workspace guideline: Long edit\nAGENTS.md (new file)\n\n' +
+      'line\n'.repeat(2_000).trimEnd(),
   );
 
   let start = sent.length;
@@ -17205,7 +17231,11 @@ test('workspace.edit attaches the complete diff before a shortened card, and can
   const short = sent.slice(start).filter(({ approval }) => approval);
   assert.equal(short.length, 1);
   assert.ok(short[0]?.buttons);
-  assert.match(short[0].text, /\+Short$/m);
+  assert.ok(
+    short[0].text.endsWith(
+      '\nContent:\nAdd workspace guideline: Short edit\nAGENTS.md (new file)\n\nShort',
+    ),
+  );
   assert.doesNotMatch(short[0].text, /Full content/);
 
   rejectUpload = true;
@@ -17718,6 +17748,167 @@ test('rules approval buttons require both items and revocation cancels the reque
     code: 'ENOENT',
   });
 });
+
+for (const locale of ['en', 'zh-TW'] as const) {
+  test(
+    `rules.write and workspace.write cards list each changed place, keep their buttons and expiry, and write the requested text (${locale})`,
+    { timeout: 20_000 },
+    async (t) => {
+      // The scheduler that expires approvals reads the clock it started with.
+      const clock = Date.now.bind(Date);
+      let skew = 0;
+      t.mock.method(Date, 'now', () => clock() + skew);
+      const rule =
+        'Lead with the result. Keep replies short.\n\n- Use labels.\n';
+      const newRule =
+        'Lead with the result and the next step. Keep replies short.\n\n- Use labels.\n';
+      const config = '{\n  "a": 1,\n  "b": 2\n}\n';
+      const requests: Record<string, [string, Record<string, unknown>]> = {
+        'replace rule': [
+          'rules.write',
+          { path: 'rules/tone.md', text: newRule },
+        ],
+        'delete rule': ['rules.write', { path: 'rules/tone.md', delete: true }],
+        'edit config': [
+          'workspace.write',
+          { path: 'config.json', text: config.replace('2', '3') },
+        ],
+      };
+      const f = await fixture(
+        t,
+        async function* (request) {
+          const call = requests[request.context.at(-1)!.content];
+          if (!call) return;
+          await request.tools
+            .find(({ name }) => name === call[0])!
+            .run(call[1]);
+        },
+        true,
+        { locale },
+      );
+      const group = { chatKind: 'group' as const };
+      const member = { ...group, userId: 'member', mentionsBot: true };
+      await f.platform.emit(inbound('allow-cards', '/allowlist add', group));
+      await f.gateway.idle();
+      const workdir = join(dirname(f.path), 'chats', adapterId, chat.chatId);
+      await mkdir(join(workdir, 'rules'), { recursive: true });
+      await writeFile(join(workdir, 'rules', 'tone.md'), rule);
+      await writeFile(join(workdir, 'config.json'), config);
+      const m = approvalMessages(locale);
+      const ask = async (id: string, text: string) => {
+        const before = f.platform.sent.length;
+        await f.platform.emit(inbound(id, text, member));
+        // A content write waits for the decision, so wait for the card only.
+        await until(t, () =>
+          f.platform.sent.slice(before).some(({ approval }) => approval),
+        );
+        const card = f.platform.sent
+          .slice(before)
+          .find(({ approval }) => approval);
+        assert.ok(card?.buttons);
+        assert.deepEqual(
+          card.buttons.map(({ label }) => label),
+          [m.buttons.approve, m.buttons.deny],
+        );
+        return card;
+      };
+      const press = async (
+        card: (typeof f.platform.sent)[number],
+        index: number,
+      ) => {
+        await f.platform.emit({
+          type: 'callback',
+          chatId: card.chatId,
+          messageId: card.messageId,
+          callbackId: card.buttons![index]!.id,
+          userId: 'owner',
+        });
+        await f.gateway.idle();
+      };
+      const content = m.content + m.separator.trimEnd() + '\n';
+
+      // Approving a replacement writes exactly the requested text.
+      const replace = await ask('replace-rule', 'replace rule');
+      assert.ok(
+        replace.text.endsWith(
+          content +
+            (locale === 'en'
+              ? 'Edit rule file\nrules/tone.md\n\nBefore: Lead with the result.\nAfter: Lead with the result and the next step.'
+              : '修改規則檔\nrules/tone.md\n\n原本：Lead with the result.\n改成：Lead with the result and the next step.'),
+        ),
+        replace.text,
+      );
+      await press(replace, 0);
+      assert.equal(
+        await readFile(join(workdir, 'rules', 'tone.md'), 'utf8'),
+        newRule,
+      );
+
+      // Denying a deletion leaves the file alone.
+      const remove = await ask('delete-rule', 'delete rule');
+      assert.ok(
+        remove.text.endsWith(
+          content +
+            (locale === 'en'
+              ? 'Delete rule file\nrules/tone.md (delete this file)'
+              : '刪除規則檔\nrules/tone.md（刪除這個檔案）'),
+        ),
+        remove.text,
+      );
+      await press(remove, 1);
+      assert.equal(
+        f.store.findApprovalByPrompt(chat, remove.messageId)?.status,
+        'denied',
+      );
+      assert.equal(
+        await readFile(join(workdir, 'rules', 'tone.md'), 'utf8'),
+        newRule,
+      );
+
+      // A code file keeps code blocks, and expiry keeps them on the card.
+      // Request it as if a day had passed, so it expires a moment from now.
+      skew = 2_000 - 24 * 60 * 60_000;
+      const edit = await ask('edit-config', 'edit config');
+      skew = 0;
+      assert.ok(
+        edit.text.endsWith(
+          content +
+            (locale === 'en'
+              ? 'Edit file\nconfig.json\n\nBefore:\n  "b": 2\nAfter:\n  "b": 3'
+              : '修改檔案\nconfig.json\n\n原本：\n  "b": 2\n改成：\n  "b": 3'),
+        ),
+        edit.text,
+      );
+      const blocks = edit.entities?.filter(({ type }) => type === 'pre');
+      assert.deepEqual(
+        blocks?.map(({ offset, length }) =>
+          edit.text.slice(offset, offset + length),
+        ),
+        ['  "b": 2', '  "b": 3'],
+      );
+      const approval = f.store.findApprovalByPrompt(chat, edit.messageId);
+      assert.ok(approval?.expiresAt);
+      await until(t, () =>
+        f.platform.feedback.some(
+          ({ messageId, decision }) =>
+            messageId === edit.messageId && decision === 'expired',
+        ),
+      );
+      await f.gateway.idle();
+      assert.equal(f.store.getApproval(approval.id)?.status, 'expired');
+      assert.deepEqual(
+        f.platform.feedback.find(
+          ({ messageId }) => messageId === edit.messageId,
+        )?.entities,
+        blocks,
+      );
+      assert.equal(
+        await readFile(join(workdir, 'config.json'), 'utf8'),
+        config,
+      );
+    },
+  );
+}
 
 test('operator content approval rechecks the symlink and grant as the write runs', async (t) => {
   let checkWrite: (() => Promise<void>) | undefined;
