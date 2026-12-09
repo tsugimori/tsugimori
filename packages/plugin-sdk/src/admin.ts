@@ -166,6 +166,8 @@ export type TriggerReason =
   | 'command'
   | 'scheduled'
   | 'job'
+  /** A deployment's result woke a chat that asked for the update. */
+  | 'update'
   | 'not-addressed'
   | 'not-allowlisted'
   | 'addressed-to-other'

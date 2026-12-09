@@ -43,6 +43,7 @@ interface Event {
     bootloaderOutdated?: boolean;
     report?: UpdateReport;
     requesterTask?: string;
+    requesterTasks?: string[];
     update?: UpdateProposal;
   };
   event: string;
@@ -843,5 +844,102 @@ test(
       2,
     );
     assert.equal(await readlink(f.current), 'slots/b');
+  },
+);
+
+test(
+  'a requested check tells the gateway which task asked for the update without waiting for its answer',
+  { timeout: 20_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('skip-boot');
+    await f.flag('auto');
+    await f.flag('build-error');
+    await f.flag('hold-watch');
+    const launcher = f.launch();
+    await f.until((events) => events.some(({ event }) => event === 'hello'));
+    await f.flag('request-check', 'task-1');
+    const report = await f.until((events) =>
+      events.find(
+        ({ event, body }) =>
+          event === 'report' && body?.report?.kind === 'build_failed',
+      ),
+    );
+    assert.equal(report.body?.approvalId, 'card');
+    const events = await f.events();
+    const watch = events.filter(({ event }) => event === 'watch');
+    assert.deepEqual(
+      watch.map(({ body }) => body),
+      [{ approvalId: 'card', requesterTasks: ['task-1'] }],
+    );
+    // The unanswered watch did not hold the build or its report.
+    assert.ok(
+      events.indexOf(watch[0]!) <
+        events.findIndex(({ event }) => event === 'build'),
+    );
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'a check requested while an update builds adds its task to that update',
+  { timeout: 20_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('skip-boot');
+    await f.flag('auto');
+    await f.flag('hold-build');
+    await f.flag('build-error');
+    const launcher = f.launch();
+    await f.until((events) => events.some(({ event }) => event === 'hello'));
+    await f.flag('request-check', 'task-1');
+    await f.until((events) => events.some(({ event }) => event === 'build'));
+    await f.flag('request-check', 'task-2');
+    await f.until((events) =>
+      events.some(
+        ({ event, body }) =>
+          event === 'report' &&
+          body?.requesterTask === 'task-2' &&
+          body.report?.kind === 'check_in_progress',
+      ),
+    );
+    await f.clear('hold-build');
+    await f.until((events) =>
+      events.some(
+        ({ event, body }) =>
+          event === 'report' && body?.report?.kind === 'build_failed',
+      ),
+    );
+    assert.deepEqual(
+      (await f.events())
+        .filter(({ event }) => event === 'watch')
+        .map(({ body }) => body),
+      [
+        { approvalId: 'card', requesterTasks: ['task-1'] },
+        { approvalId: 'card', requesterTasks: ['task-2'] },
+      ],
+    );
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'an update that a periodic check found has no task to watch it',
+  { timeout: 20_000 },
+  async (t) => {
+    const f = await fixture(t);
+    await f.flag('skip-boot');
+    await f.flag('periodic');
+    await f.flag('auto');
+    await f.flag('build-error');
+    const launcher = f.launch('origin', 70);
+    await f.until((events) =>
+      events.some(
+        ({ event, body }) =>
+          event === 'report' && body?.report?.kind === 'build_failed',
+      ),
+    );
+    assert.ok((await f.events()).every(({ event }) => event !== 'watch'));
+    assert.equal(await launcher.stop(), 0);
   },
 );

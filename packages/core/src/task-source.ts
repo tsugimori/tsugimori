@@ -2,7 +2,7 @@ import type { Store, TaskRecord } from '@tsugimori/storage';
 
 /**
  * Whether a task started from a message the gateway made itself, such as a
- * job wake-up or a scheduled run. Those messages have no ID on the platform,
+ * job wake-up, an update result, or a scheduled run. Those messages have no ID on the platform,
  * so nothing may reply to them there.
  */
 export function startedByGateway(
@@ -11,7 +11,7 @@ export function startedByGateway(
 ) {
   if (!task.sourceMessageId) return true;
   const reason = store.triggerForTask(task)?.reason;
-  return reason === 'job' || reason === 'scheduled';
+  return reason === 'job' || reason === 'update' || reason === 'scheduled';
 }
 
 /**

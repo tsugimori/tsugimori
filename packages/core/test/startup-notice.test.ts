@@ -61,6 +61,8 @@ async function fixture(
   const logs: Parameters<Logger>[0][] = [];
   const sent: { adapterId: string; chatId: string; text: string }[] = [];
   const scheduled: number[] = [];
+  /** The requester task of each check the gateway asked the launcher for. */
+  const checks: (string | undefined)[] = [];
   const delivered = Promise.withResolvers<void>();
   let ipc: ReturnType<typeof connectToGateway> | undefined;
   let bootApproved: Awaited<ReturnType<typeof proposeAtBoot>> | undefined;
@@ -108,6 +110,7 @@ async function fixture(
   });
   return {
     scheduled,
+    checks,
     async configure({
       agents,
       checkMinutes,
@@ -203,6 +206,7 @@ async function fixture(
       boot = false,
       outdated = false,
       resume = true,
+      revision = sha,
       startupHoldMs = undefined as number | undefined,
     } = {}) {
       const gatewayPort = new Channel();
@@ -214,7 +218,7 @@ async function fixture(
       if (sha)
         ipc = connectToGateway(
           launcherPort,
-          { sha, bootloaderOutdated: outdated },
+          { sha: revision!, bootloaderOutdated: outdated },
           {
             bootCheck: async () => {
               if (resume) await ipc!.request('resume', undefined);
@@ -231,7 +235,10 @@ async function fixture(
               });
               return { update };
             },
-            check: () => ({ status: 'checked', latest: 'c'.repeat(40) }),
+            check: ({ requesterTask }) => {
+              checks.push(requesterTask);
+              return { status: 'checked', latest: 'c'.repeat(40) };
+            },
             scheduleChecks: ({ checkMinutes }) => {
               scheduled.push(checkMinutes);
             },
@@ -995,9 +1002,10 @@ function startTask(
   f: Awaited<ReturnType<typeof fixture>>,
   id: string,
   sourceMessageId: string,
-  reason: 'job' | 'scheduled' | 'mention',
+  reason: 'job' | 'scheduled' | 'mention' | 'update',
+  chatId = group,
 ) {
-  const chat = { adapterId: telegram, chatId: group };
+  const chat = { adapterId: telegram, chatId };
   const stored = f.store.recordInbound(
     { ...chat, kind: 'group', title: null },
     { adapterId: telegram, userId: owner, display: null },
@@ -1069,6 +1077,7 @@ function requestApproval(
 for (const [reason, source] of [
   ['job', 'job:0be7cff3:-3'],
   ['scheduled', 'schedule:abc:1796730568488'],
+  ['update', 'update:card'],
 ] as const)
   test(`an update report about a ${reason} turn goes to its chat without replying to the gateway's message`, async (t) => {
     const f = await fixture(t, running, false, [], rejectInvalidReply);
@@ -1200,3 +1209,245 @@ for (const [reason, source] of [
       [{ chatId: group, replyTo: reason === 'mention' ? '1719' : '500' }],
     );
   });
+
+const next = 'b'.repeat(40);
+const deployProposal = {
+  from: running,
+  to: next,
+  commitCount: 1,
+  commits: [{ sha: next, subject: 'fix: deploy' }],
+  migrations: false,
+};
+
+/**
+ * A fixture whose agent answers an update wake with the wake's first line,
+ * so the reply shows which chat was woken with which result. A turn whose
+ * message is `check` calls `system.check_update` and keeps its result.
+ */
+async function wakeFixture(t: TestContext) {
+  const prompts: string[] = [];
+  const results: unknown[] = [];
+  const gate = { held: undefined as Promise<void> | undefined };
+  const f = await fixture(t, running, false, [
+    {
+      name: 'update-wake-test',
+      agents: {
+        fake: ({ id }) => ({
+          id,
+          kind: 'fake',
+          loop: 'external',
+          start: async () => {},
+          stop: async () => {},
+          async *run(request) {
+            const prompt = String(
+              request.context.findLast(({ source }) => source === 'message')
+                ?.content ?? '',
+            );
+            prompts.push(prompt);
+            if (prompt === 'check') {
+              const tool = request.tools.find(
+                ({ name }) => name === 'system.check_update',
+              )!;
+              results.push(await tool.run({}));
+            }
+            await gate.held;
+            yield {
+              type: 'text.final',
+              text: prompt.startsWith('[Framework update result]')
+                ? prompt.split('\n')[0]!
+                : 'Done',
+            };
+          },
+        }),
+      },
+    },
+  ]);
+  f.record(telegram, owner);
+  await f.configure({
+    startup: false,
+    agents: [{ id: 'test', kind: 'fake', model: 'm' }],
+  });
+  return Object.assign(f, { gate, prompts, results });
+}
+
+/** The wake replies the agent sent, by chat. */
+function wakeReplies(f: Awaited<ReturnType<typeof fixture>>) {
+  return f.outbound
+    .filter(({ text }) => text.startsWith('[Framework update result]'))
+    .map(({ chatId, replyTo, text }) => ({ chatId, replyTo, text }));
+}
+
+/** Approves the update automatically and returns its approval ID. */
+async function approveUpdate(f: Awaited<ReturnType<typeof fixture>>) {
+  f.store.setAutoUpdate(true);
+  const approved = await f.ipc.request('propose', deployProposal);
+  assert.equal(approved.status, 'approved');
+  return (approved as { id: string }).id;
+}
+
+for (const [result, revision, report] of [
+  ['updated', next, { kind: 'updated', sha: next }],
+  [
+    'build failed',
+    running,
+    { kind: 'build_failed', step: 'check', detail: 'not ok 1 - wakes chats' },
+  ],
+  [
+    'rolled back',
+    running,
+    {
+      kind: 'rolled_back',
+      sha: running,
+      reason: { kind: 'health_failed', failure: { kind: 'timed_out' } },
+    },
+  ],
+] as const)
+  test(`a chat that called system.check_update is woken once when the update is ${result}, after a gateway restart`, async (t) => {
+    const f = await wakeFixture(t);
+    const gateway = await f.start();
+    startTask(f, 'task', '1719', 'mention');
+    const id = await approveUpdate(f);
+    await f.ipc.request('watch', { approvalId: id, requesterTasks: ['task'] });
+    await gateway.stop();
+    // The launcher reports while the restarted gateway still holds for the switch.
+    const restarted = await f.start({ revision, resume: false });
+    const sentBefore = f.outbound.length;
+    await f.ipc.request('report', { approvalId: id, report });
+    assert.deepEqual(wakeReplies(f), [], 'the wake waits for the hold to end');
+    // The owner's notice is the same as for an update nobody asked about.
+    assert.deepEqual(
+      f.outbound
+        .slice(sentBefore)
+        .map(({ chatId, text }) => ({ chatId, text })),
+      [
+        {
+          chatId: owner,
+          text: updateReportText('en', report, deployProposal),
+        },
+      ],
+    );
+    await f.ipc.request('resume', undefined);
+    await until(() => wakeReplies(f).length > 0);
+    await restarted.idle();
+    const outcome = result === 'build failed' ? 'build failed' : result;
+    assert.deepEqual(wakeReplies(f), [
+      {
+        chatId: group,
+        replyTo: undefined,
+        text: `[Framework update result] ${outcome} from aaaaaaa to bbbbbbb. The gateway runs ${revision.slice(0, 7)}.`,
+      },
+    ]);
+    const prompt = f.prompts.find((text) =>
+      text.startsWith('[Framework update result]'),
+    )!;
+    assert.ok(prompt.includes(updateReportText('en', report)), prompt);
+    assert.ok(
+      f.store
+        .listChatTasks({ adapterId: telegram, chatId: group })
+        .some((task) => f.store.triggerForTask(task)?.reason === 'update'),
+    );
+    // A repeated report does not wake the chat again.
+    await f.ipc.request('report', { approvalId: id, report });
+    await restarted.idle();
+    assert.equal(wakeReplies(f).length, 1);
+  });
+
+test('every chat that asked for the same update is woken once, and a failure summary has secrets removed', async (t) => {
+  const secret = '123456:update-wake-secret';
+  process.env.TEST_STARTUP_NOTICE_TOKEN = secret;
+  t.after(() => delete process.env.TEST_STARTUP_NOTICE_TOKEN);
+  const f = await wakeFixture(t);
+  const gateway = await f.start();
+  const other = '-1002';
+  startTask(f, 'first', '1719', 'mention');
+  startTask(f, 'again', '1720', 'mention');
+  startTask(f, 'other', '1721', 'mention', other);
+  const id = await approveUpdate(f);
+  await f.ipc.request('watch', { approvalId: id, requesterTasks: ['first'] });
+  await f.ipc.request('watch', {
+    approvalId: id,
+    requesterTasks: ['again', 'other'],
+  });
+  const report = {
+    kind: 'build_failed',
+    step: 'check',
+    detail: `token ${secret} leaked`,
+  } as const;
+  await f.ipc.request('report', { approvalId: id, report });
+  await until(() => wakeReplies(f).length === 2);
+  await gateway.idle();
+  assert.deepEqual(
+    wakeReplies(f)
+      .map(({ chatId }) => chatId)
+      .sort(),
+    [group, other],
+  );
+  const prompts = f.prompts.filter((text) =>
+    text.startsWith('[Framework update result]'),
+  );
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.ok(!prompt.includes(secret), prompt);
+    assert.ok(prompt.includes('token [redacted] leaked'), prompt);
+  }
+});
+
+test('an update a periodic check found wakes no chat, and the owner still gets its notice', async (t) => {
+  const f = await wakeFixture(t);
+  await f.start();
+  startTask(f, 'task', '1719', 'mention');
+  const id = await approveUpdate(f);
+  const sentBefore = f.outbound.length;
+  const report = { kind: 'updated', sha: next } as const;
+  await f.ipc.request('report', { approvalId: id, report });
+  await f.ipc.request('resume', undefined);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(wakeReplies(f), []);
+  assert.deepEqual(f.prompts, []);
+  assert.deepEqual(
+    f.outbound.slice(sentBefore).map(({ chatId, text }) => ({ chatId, text })),
+    [{ chatId: owner, text: updateReportText('en', report, deployProposal) }],
+  );
+});
+
+test('the launcher gets the report answer without waiting for the woken turn', async (t) => {
+  const f = await wakeFixture(t);
+  const release = Promise.withResolvers<void>();
+  f.gate.held = release.promise;
+  const gateway = await f.start();
+  startTask(f, 'task', '1719', 'mention');
+  const id = await approveUpdate(f);
+  await f.ipc.request('watch', { approvalId: id, requesterTasks: ['task'] });
+  await f.ipc.request('report', {
+    approvalId: id,
+    report: { kind: 'build_failed', step: 'build', detail: 'failed' },
+  });
+  // The report has its answer while the woken turn still runs.
+  await until(() =>
+    f.prompts.some((text) => text.startsWith('[Framework update result]')),
+  );
+  assert.deepEqual(wakeReplies(f), []);
+  release.resolve();
+  await until(() => wakeReplies(f).length === 1);
+  await gateway.idle();
+});
+
+test('system.check_update still returns the launcher result with the running revision and names its task', async (t) => {
+  const f = await wakeFixture(t);
+  const gateway = await f.start();
+  await f.emit({
+    type: 'message',
+    chatId: owner,
+    chatKind: 'dm',
+    messageId: 'go',
+    userId: owner,
+    text: 'check',
+  });
+  await until(() => f.results.length === 1);
+  await gateway.idle();
+  assert.deepEqual(f.results, [
+    { status: 'checked', latest: 'c'.repeat(40), running: 'aaaaaaa' },
+  ]);
+  const [task] = f.store.listChatTasks({ adapterId: telegram, chatId: owner });
+  assert.deepEqual(f.checks, [task?.id]);
+});

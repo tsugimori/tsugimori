@@ -41,6 +41,7 @@ import type {
   TaskRecord,
   TicketQuestion,
   TriggerMode,
+  UpdateWatcher,
 } from '@tsugimori/storage';
 
 import { approvalCallbackId, Auth } from '@tsugimori/auth';
@@ -205,6 +206,7 @@ import {
   withoutForwardedMention,
 } from './trigger.ts';
 import { systemClock } from './turn-status.ts';
+import { updateWakeText } from './update-wake.ts';
 import { gatewayBuild } from './version.ts';
 import {
   cleanupStaleMedia,
@@ -423,6 +425,13 @@ export class Gateway {
   readonly #updateInbound: {
     adapter: PlatformAdapter;
     event: PlatformInboundEvent;
+  }[] = [];
+  /** Update results waiting for the switch hold to end before they wake their chats. */
+  readonly #updateWakes: {
+    approvalId: string;
+    proposal: { from: string; to: string };
+    report: UpdateReport;
+    watcher: UpdateWatcher;
   }[] = [];
   #stopping?: Promise<void>;
   #startedAt = 0;
@@ -2013,8 +2022,12 @@ export class Gateway {
       },
       approval: ({ id }) => this.#updateApproval(id),
       drain: ({ id, sha }) => this.#drainUpdate(id, sha),
-      report: ({ requesterTask, report, approvalId }) =>
-        this.#reportUpdate(report, requesterTask, approvalId).catch(
+      watch: ({ approvalId, requesterTasks }) =>
+        this.#watchUpdate(approvalId, requesterTasks),
+      report: ({ requesterTask, report, approvalId }) => {
+        // A report with an approval is the attempt's final result.
+        if (approvalId) this.#wakeUpdateWatchers(approvalId, report);
+        return this.#reportUpdate(report, requesterTask, approvalId).catch(
           (error: unknown) => {
             // The launcher only receives the message, so the full error stays here.
             const attrs = {
@@ -2031,7 +2044,8 @@ export class Gateway {
             this.#trace.record('update.report_failed', attrs, 0, 'error');
             throw error;
           },
-        ),
+        );
+      },
       resume: () => this.#releaseStartupHold(),
     };
   }
@@ -2203,6 +2217,7 @@ export class Gateway {
     }
     this.#scheduler.tick();
     void this.#jobs.deliverPending();
+    this.#deliverUpdateWakes();
   }
 
   async #proposeUpdate({
@@ -3953,10 +3968,66 @@ export class Gateway {
     text: string,
     messageId: string,
   ): Promise<JobWake> {
+    const wake = this.#wakeChat({
+      chat: { adapterId: job.adapterId, chatId: job.chatId },
+      threadId: job.threadId ?? undefined,
+      userId: job.userId,
+      text,
+      messageId,
+      reason: 'job',
+      raw: { jobId: job.id },
+      attrs: { jobId: job.id },
+    });
+    if (typeof wake !== 'object' || !('taskId' in wake)) return wake;
+    // The chat's next wake waits for this task. The entry is dropped before
+    // `ended` resolves, so a wake released by it is never held on it again.
+    const key = this.#jobWakeKey(job);
+    const running: RunningJobWake = {
+      ended: Promise.resolve(wake.done).then(() => {
+        if (this.#jobWakes.get(key) === running) this.#jobWakes.delete(key);
+      }),
+      taskId: wake.taskId,
+    };
+    this.#jobWakes.set(key, running);
+    return 'dispatched';
+  }
+
+  /**
+   * Starts a turn in a chat from a message the gateway writes, such as a job
+   * wake-up or an update result. The message is stored like an inbound one,
+   * so a repeated `messageId` wakes the chat only once; nothing replies to it
+   * on the platform (see `startedByGateway`).
+   */
+  #wakeChat({
+    chat: ref,
+    threadId,
+    userId: actor,
+    text,
+    messageId,
+    reason,
+    raw,
+    attrs: extra,
+  }: {
+    attrs: Record<string, string>;
+    chat: ChatRef;
+    messageId: string;
+    raw: Record<string, string>;
+    reason: 'job' | 'update';
+    text: string;
+    threadId: string | undefined;
+    userId: string;
+  }):
+    | 'deferred'
+    | 'dispatched'
+    | { skipped: string }
+    | { done: Promise<unknown> | undefined; taskId: string } {
     const { store } = this.#deps;
-    const { adapterId, userId: actor } = job;
-    const chat = store.resolveChat({ adapterId, chatId: job.chatId });
-    const attrs = { ...chat, jobId: job.id };
+    const { adapterId } = ref;
+    const chat = {
+      adapterId,
+      chatId: store.resolveChat({ adapterId, chatId: ref.chatId }).chatId,
+    };
+    const attrs = { ...chat, ...extra };
     const adapter = this.#chatAdapter(chat);
     if (
       this.#state !== 'running' ||
@@ -3973,7 +4044,6 @@ export class Gateway {
     if (!origin) return { skipped: 'chat-missing' };
     if (this.#removingAgentRoute(chat)) return { skipped: 'agent-removing' };
     if (!authorized()) return { skipped: 'not-allowlisted' };
-    const threadId = job.threadId ?? undefined;
     const parentChatId = platformChatId(chat, threadId);
     const message: InboundMessage = {
       type: 'message',
@@ -3984,7 +4054,7 @@ export class Gateway {
       messageId,
       text,
     };
-    const stored = this.#trace.span('inbound.job', attrs, () =>
+    const stored = this.#trace.span(`inbound.${reason}`, attrs, () =>
       store.recordInbound(
         { ...chat, kind: origin.kind, title: origin.title },
         { adapterId, userId: actor, display: null },
@@ -3996,7 +4066,7 @@ export class Gateway {
           replyTo: null,
           threadId: threadId ?? null,
           text,
-          raw: { jobId: job.id },
+          raw,
         },
       ),
     );
@@ -4036,7 +4106,7 @@ export class Gateway {
               messageId: message.messageId,
               at: Date.now(),
               triggered: true,
-              reason: 'job',
+              reason,
               taskId,
             },
             stored.seq,
@@ -4046,24 +4116,135 @@ export class Gateway {
       ?.catch((error: unknown) =>
         this.#deps.log({
           level: 'error',
-          event: 'job.wake_task_failed',
-          jobId: job.id,
+          event: `${reason}.wake_task_failed`,
+          ...extra,
           error: this.#describe(error),
         }),
       );
-    // The chat's next wake waits for this task. The entry is dropped before
-    // `ended` resolves, so a wake released by it is never held on it again.
-    if (wakeTask.id !== undefined) {
-      const key = this.#jobWakeKey(job);
-      const running: RunningJobWake = {
-        ended: Promise.resolve(done).then(() => {
-          if (this.#jobWakes.get(key) === running) this.#jobWakes.delete(key);
-        }),
-        taskId: wakeTask.id,
-      };
-      this.#jobWakes.set(key, running);
+    return wakeTask.id === undefined
+      ? 'dispatched'
+      : { done, taskId: wakeTask.id };
+  }
+
+  /** Adds the chats of the tasks that asked for an update to its watchers. */
+  #watchUpdate(approvalId: string, requesterTasks: readonly string[]) {
+    const { store } = this.#deps;
+    const watchers: UpdateWatcher[] = [];
+    for (const taskId of requesterTasks) {
+      const task = store.getTask(taskId);
+      if (!task) continue;
+      const chat = store.resolveChat(task);
+      const source = store.getMessage(
+        chat,
+        task.sourceMessageId,
+        task.sourceChatId ?? '',
+      );
+      if (!source?.userId) continue;
+      watchers.push({
+        ...chat,
+        // A message from another chat says nothing about this chat's threads.
+        threadId: task.sourceChatId ? null : source.threadId,
+        userId: source.userId,
+      });
     }
-    return 'dispatched';
+    if (!watchers.length) return;
+    const added = store.addDeploymentWatchers(approvalId, watchers);
+    const attrs = { approvalId, chats: watchers.length, added };
+    this.#trace.record('update.watch', attrs, 0);
+    this.#deps.log({ level: 'info', event: 'update.watch', ...attrs });
+  }
+
+  /**
+   * Wakes every chat that asked for this update once with its final result.
+   * While the switch holds the gateway, the wakes wait for `resume`.
+   */
+  #wakeUpdateWatchers(approvalId: string, report: UpdateReport) {
+    const approval = this.#deps.store.getApproval(approvalId);
+    const continuation = approval?.continuation;
+    if (
+      approval?.action !== deploymentAction ||
+      continuation?.kind !== 'deployment'
+    )
+      return;
+    for (const watcher of continuation.watchers ?? [])
+      this.#updateWakes.push({
+        approvalId,
+        proposal: continuation.proposal,
+        report,
+        watcher,
+      });
+    this.#deliverUpdateWakes();
+  }
+
+  #deliverUpdateWakes() {
+    if (this.#state !== 'running' || this.#updatesBlocked()) return;
+    const { store } = this.#deps;
+    for (const wake of this.#updateWakes.splice(0)) {
+      const { approvalId, proposal, report, watcher } = wake;
+      const running =
+        this.#deps.updates?.connection.hello.sha ?? this.#startup?.revision;
+      const text = updateWakeText({
+        from: proposal.from,
+        to: proposal.to,
+        redact: (value) => this.#runtime.redactSecrets(value),
+        report,
+        running: running ?? proposal.from,
+        runners: store
+          .listRunners()
+          .filter(({ pairedAt }) => pairedAt !== null)
+          .map(({ id, sha }) => ({
+            id,
+            sha,
+            activeJobs: store
+              .activeRunnerJobs(id)
+              .filter(({ status }) => status !== 'queued').length,
+          })),
+      });
+      const attrs = {
+        adapterId: watcher.adapterId,
+        chatId: watcher.chatId,
+        approvalId,
+        kind: report.kind,
+      };
+      try {
+        const outcome = this.#wakeChat({
+          chat: watcher,
+          threadId: watcher.threadId ?? undefined,
+          userId: watcher.userId,
+          text,
+          messageId: `update:${approvalId}`,
+          reason: 'update',
+          raw: { approvalId },
+          attrs: { approvalId },
+        });
+        if (outcome === 'deferred') {
+          this.#updateWakes.push(wake);
+          continue;
+        }
+        const skipped =
+          typeof outcome === 'object' && 'skipped' in outcome
+            ? outcome.skipped
+            : undefined;
+        this.#trace.record('update.wake', {
+          ...attrs,
+          ...(skipped ? { skipped } : { dispatched: true }),
+        });
+        this.#deps.log({
+          level: skipped ? 'warn' : 'info',
+          event: skipped ? 'update.wake_skipped' : 'update.wake',
+          ...attrs,
+          ...(skipped && { reason: skipped }),
+        });
+      } catch (error) {
+        const failure = { ...attrs, error: this.#describe(error) };
+        this.#trace.record('update.wake_failed', failure, 0, 'error');
+        this.#deps.log({
+          level: 'error',
+          event: 'update.wake_failed',
+          ...failure,
+        });
+      }
+    }
   }
 
   /** Job wakes of one adapter, chat and thread run one after another. */
