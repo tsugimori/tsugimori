@@ -409,6 +409,8 @@ export interface AgentSession extends ChatRef {
   seenAfter: number[];
   sessionId: string;
   throughSeq: number;
+  /** When the last turn that saved the session ended, in epoch milliseconds. */
+  updatedAt?: number | null;
 }
 
 export type TaskStatus =

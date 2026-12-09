@@ -1032,6 +1032,94 @@ test('changes to AGENTS.md and chat rules start a fresh session with summary and
   );
 });
 
+test('a turn more than an hour after the last one starts a new session with the summary', async (t) => {
+  const requests: AgentRequest[] = [];
+  let now = 1_000_000_000;
+  const { gateway, platform, store, trace } = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      if (!request.resumeSessionId)
+        yield { type: 'sessionId', sessionId: `native-${requests.length}` };
+      yield { type: 'text.final', text: 'reply' };
+    },
+    true,
+    { now: () => now },
+  );
+  const summaryIn = (request: AgentRequest | undefined) =>
+    request?.context.some(
+      ({ source, content }) =>
+        source === 'summary' && content === 'Rolling summary',
+    );
+  const sessionRef = () =>
+    store.getTaskExecution(store.listChatTasks(chat)[0]!.id)?.refs.session;
+  await platform.emit(inbound('first', 'First prompt', { at: 1000 }));
+  await gateway.idle();
+  assert.equal(store.getSession(chat, 'test')?.updatedAt, now);
+  assert.ok(
+    store.saveSummary({
+      ...store.beginSummary(chat),
+      throughSeq: store.getMessage(chat, 'first')!.seq,
+      text: 'Rolling summary',
+    }),
+  );
+
+  now += 59 * 60_000;
+  await platform.emit(inbound('second', 'Within the hour', { at: 2000 }));
+  await gateway.idle();
+  assert.equal(requests[1]?.resumeSessionId, 'native-1');
+  assert.ok(!summaryIn(requests[1]));
+  assert.equal(sessionRef()?.mode, 'resumed');
+  assert.equal(store.getSession(chat, 'test')?.updatedAt, now);
+
+  now += 61 * 60_000;
+  await platform.emit(inbound('third', 'After a long break', { at: 3000 }));
+  await gateway.idle();
+  assert.equal(requests[2]?.resumeSessionId, undefined);
+  assert.ok(summaryIn(requests[2]));
+  assert.ok(
+    requests[2]?.context.some(
+      ({ source, content }) =>
+        source === 'message' && content === 'Within the hour',
+    ),
+  );
+  assert.deepEqual(sessionRef(), {
+    mode: 'new',
+    previousSessionId: 'native-1',
+    reason: 'idle',
+    sessionId: 'native-3',
+  });
+  const reset = trace.recent.find(({ name }) => name === 'session.reset');
+  assert.equal(reset?.attrs.reason, 'idle');
+  assert.equal(reset?.attrs.idleMs, 61 * 60_000);
+  assert.equal(store.getSession(chat, 'test')?.sessionId, 'native-3');
+
+  now += 60_000;
+  await platform.emit(inbound('fourth', 'Right after', { at: 4000 }));
+  await gateway.idle();
+  assert.equal(requests[3]?.resumeSessionId, 'native-3');
+  assert.ok(!summaryIn(requests[3]));
+});
+
+test('a stored session without a last turn time resumes', async (t) => {
+  const requests: AgentRequest[] = [];
+  const { gateway, platform, store } = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      if (!request.resumeSessionId)
+        yield { type: 'sessionId', sessionId: 'native' };
+      yield { type: 'text.final', text: 'reply' };
+    },
+  );
+  await platform.emit(inbound('first', 'First prompt'));
+  await gateway.idle();
+  store.setSession({ ...store.getSession(chat, 'test')!, updatedAt: null });
+  await platform.emit(inbound('second', 'Second prompt'));
+  await gateway.idle();
+  assert.equal(requests[1]?.resumeSessionId, 'native');
+});
+
 test('sessions without an instruction hash start fresh once', async (t) => {
   const requests: AgentRequest[] = [];
   const { gateway, platform, store, trace } = await fixture(

@@ -427,6 +427,8 @@ type ApprovalAnswer =
   | 'pending';
 
 const contextWindowMs = 60_000;
+/** A chat's session older than the provider's 1-hour prompt cache starts anew. */
+const sessionIdleLimitMs = 60 * 60_000;
 const sourceRerunLimit = 2;
 const maxQueuedText = 4_000;
 const intermediateSendTimeoutMs = 10_000;
@@ -2595,6 +2597,7 @@ export class Tasks {
             seenAfter: [
               ...new Set([...result.seenAfter, ...work.replySequences]),
             ],
+            updatedAt: this.#deps.now(),
           });
           this.#supersedeSessions(work);
         } else if (!work.concurrent) {
@@ -3861,8 +3864,33 @@ export class Tasks {
       input.historySource === undefined
         ? work.storedSession
         : undefined;
+    // The provider's prompt cache has expired after an hour without a turn, so
+    // resuming would rewrite the whole session; a new one with the summary and
+    // recent history costs far less.
+    const idleMs =
+      previousSession?.updatedAt == null || input.scheduled
+        ? undefined
+        : this.#deps.now() - previousSession.updatedAt;
+    const idle =
+      previousSession !== undefined &&
+      idleMs !== undefined &&
+      idleMs > sessionIdleLimitMs;
+    // Retries of the task's attempts do not record the reset again.
+    if (idle && !attempt.fresh && !attempt.session)
+      trace.record('session.reset', {
+        ...attrs,
+        reason: 'idle',
+        idleMs,
+        sessionScope: sessionScope(
+          { ...chat, chatId: previousSession.scopeChatId ?? chat.chatId },
+          previousSession.agentId,
+          previousSession.model,
+          previousSession.sessionId,
+        ),
+      });
     const committedSession =
       !input.scheduled &&
+      !idle &&
       previousSession?.agentId === agent.id &&
       (agent.settings?.perTurn?.includes('model') ||
         previousSession.model === model)
@@ -4050,9 +4078,11 @@ export class Tasks {
                             ? 'session-fork-unsupported'
                             : storedSession
                               ? 'connector-rejected-session'
-                              : previousSession
-                                ? 'agent-or-model-changed'
-                                : 'no-session',
+                              : idle
+                                ? 'idle'
+                                : previousSession
+                                  ? 'agent-or-model-changed'
+                                  : 'no-session',
                 };
           recorder.session(sessionRef);
           // Which session the rerun continues, and why.

@@ -209,6 +209,8 @@ export const agentSessions = sqliteTable(
     instructionsHash: text('instructions_hash'),
     /** The connector's point in the session after the last committed turn. */
     checkpoint: text('checkpoint'),
+    /** When the last turn that saved the session ended. */
+    updatedAt: integer('updated_at'),
   },
   (table) => [
     primaryKey({
