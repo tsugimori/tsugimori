@@ -155,13 +155,6 @@ test('turns teams://user links into native mentions', () => {
     parseTextMentions: false,
   });
   assert.equal(plain.properties.mentions, undefined);
-  const blocked = renderText({
-    chatId: group,
-    format: 'markdown',
-    text,
-    allowTextMentions: false,
-  });
-  assert.equal(blocked.properties.mentions, undefined);
 });
 
 test('renders Markdown, escaped links, code and explicit Teams mentions', () => {

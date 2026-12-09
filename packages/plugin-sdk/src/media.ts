@@ -27,7 +27,7 @@ export interface MediaUpload extends MediaDestination {
 
 export type ImageCaption = Pick<
   OutboundMessage,
-  'allowTextMentions' | 'entities' | 'format' | 'mentions' | 'parseTextMentions'
+  'entities' | 'format' | 'mentions' | 'parseTextMentions'
 > & { caption?: string };
 
 /** `buttons` requires the `images.buttons` capability. */

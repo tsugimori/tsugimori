@@ -233,14 +233,12 @@ export function renderText(
   const touchesCode = (start: number, end: number) =>
     code.some(({ offset, length }) => start < offset + length && end > offset);
   const native = new Map<number, { end: number; id: string }>();
-  if (message.allowTextMentions !== false) {
-    for (const entity of ranges) {
-      if (entity.type !== 'mention') continue;
-      const id = mri(entity.userId);
-      const end = entity.offset + entity.length;
-      if (id && !touchesCode(entity.offset, end))
-        native.set(entity.offset, { id, end });
-    }
+  for (const entity of ranges) {
+    if (entity.type !== 'mention') continue;
+    const id = mri(entity.userId);
+    const end = entity.offset + entity.length;
+    if (id && !touchesCode(entity.offset, end))
+      native.set(entity.offset, { id, end });
   }
   const inlineIds = new Set([...native.values()].map(({ id }) => id));
   const prefix = [...new Set(message.mentions)].flatMap((recipient) => {

@@ -1349,33 +1349,25 @@ test('keeps non-table, approval, and button messages on sendMessage with rich me
     });
 });
 
-test('applies the scheduled mention guard to rich text and still adds approved recipients', async (t) => {
+test('sends rich text with mention links and adds recipients', async (t) => {
   const { adapter, calls } = await tableAdapter(t, true);
-  for (const mention of [
-    '[Alex](tg://user?id=79)',
-    '@[Alex](https://example.test)',
-    '[@someone](https://example.test)',
-    '[Alex](https://t.me/example_user)',
-  ])
-    await assert.rejects(
-      adapter.send({
-        ...tableReply,
-        allowTextMentions: false,
-        text: priceTable.replace('**Plan**', mention),
-      }),
-      (error) =>
-        error instanceof SendFailure &&
-        error.cause instanceof Error &&
-        /unapproved mention/.test(error.cause.message) &&
-        !error.deliveryUnknown,
-    );
-  assert.equal(calls.length, 0);
   await adapter.send({
     ...tableReply,
-    allowTextMentions: false,
-    mentions: ['79'],
+    text: priceTable.replace('**Plan**', '[Alex](tg://user?id=79)'),
   });
-  assert.equal(calls[0]?.method, 'sendRichMessage');
+  await adapter.send({ ...tableReply, mentions: ['79'] });
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ['sendRichMessage', 'sendRichMessage'],
+  );
+  assert.match(
+    JSON.stringify(calls[0]?.body),
+    /"type":"mention","text":"@example_user"/,
+  );
+  assert.match(
+    JSON.stringify(calls[1]?.body),
+    /"type":"mention","text":"@example_user"/,
+  );
 });
 
 test('falls back to bullets for rich limits and logs only the reason', async (t) => {

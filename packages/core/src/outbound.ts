@@ -632,7 +632,6 @@ export class Outbound {
     const { signal, taskId, onDelivery, onParts } = options;
     const {
       text,
-      allowTextMentions,
       approval,
       buttons,
       entities,
@@ -646,7 +645,6 @@ export class Outbound {
     const caption: ImageCaption = text
       ? {
           caption: text,
-          allowTextMentions,
           entities,
           format,
           mentions,

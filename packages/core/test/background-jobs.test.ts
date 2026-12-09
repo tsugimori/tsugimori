@@ -12,6 +12,7 @@ import { type AddressInfo, createServer } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 
+import { telegramMentionSyntax } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { newJobRecord } from '../src/jobs.ts';
 import { runnerProtocol } from '../src/runner-protocol.ts';
 import { hashRunnerSecret } from '../src/runners.ts';
@@ -37,6 +38,7 @@ async function jobsFixture(
     [];
   let taskJobs: TaskJobs | undefined;
   let onWake: ((prompt: string) => Promise<void> | void) | undefined;
+  let wakeReply = 'Woken';
   const release = (name: string) => {
     let entry = releases.get(name);
     if (!entry) releases.set(name, (entry = Promise.withResolvers()));
@@ -77,7 +79,11 @@ async function jobsFixture(
           .catch((error: Error) => ({ error: error.message }));
         await onWake?.(prompt);
         wakes.push({ memory, prompt, request });
-        yield { type: 'text.final', text: 'Woken' };
+        if (wakeReply !== 'Woken')
+          await request.tools
+            .find(({ name }) => name === 'send.message')!
+            .run({ text: `Note: ${wakeReply}` });
+        yield { type: 'text.final', text: wakeReply };
         return;
       }
       yield { type: 'text.final', text: 'Done' };
@@ -195,6 +201,10 @@ async function jobsFixture(
     beforeWake(hook: (prompt: string) => Promise<void> | void) {
       onWake = hook;
     },
+    /** Text of each later wake-up reply, also sent first through send.message. */
+    setWakeReply(text: string) {
+      wakeReply = text;
+    },
     wakeFor,
     wakes,
   };
@@ -253,6 +263,36 @@ test('a background exec run outlives its task and /stop, then wakes the same cha
   assert.equal(reply?.threadId, 'thread-1');
   assert.ok(f.job(started.jobId)?.notifiedAt);
   assert.ok(f.trace.recent.some(({ name }) => name === 'job.wake'));
+});
+
+test('a job wake-up reply keeps mentions, links, emails and git URLs as written', async (t) => {
+  const f = await jobsFixture(t, {
+    platformDeclarations: { mentionSyntax: telegramMentionSyntax },
+  });
+  const text =
+    'Done, ping @someone and [Ann](tg://user?id=79). See https://t.me/c/5684156122/2784, a@b.com and git@github.com:owner/repo.git';
+  f.setWakeReply(text);
+  const started = await f.startJob('start', {
+    cmd: ['wait', 'build'],
+    background: true,
+  });
+  await f.gateway.idle();
+  const before = f.platform.sent.length;
+  f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
+  await f.wakeFor(started.jobId);
+  await f.gateway.idle();
+  const sent = f.platform.sent.slice(before);
+  assert.deepEqual(
+    sent.map(({ text }) => text),
+    [`Note: ${text}`, text],
+  );
+  for (const message of sent) {
+    assert.equal(message.format, 'markdown');
+    assert.equal(message.parseTextMentions, undefined);
+  }
+  assert.ok(
+    f.store.listChatTasks(chat).every(({ status }) => status !== 'failed'),
+  );
 });
 
 test('a job wake-up turn shows the gateway status after 10 seconds and deletes it', async (t) => {

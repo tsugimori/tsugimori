@@ -36,7 +36,6 @@ export interface TaskInput {
   receivedAt?: number;
   revision?: number;
   scheduled?: {
-    allowTextMentions: boolean;
     authorized(): boolean;
     delayNote: string;
     /** Whether the turn may use memory as the message's sender; true for schedules, false for job wake-ups. */

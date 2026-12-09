@@ -415,7 +415,6 @@ export class ChatChoices {
   async #update(
     adapter: PlatformAdapter,
     {
-      allowTextMentions,
       buttons,
       entities,
       format,
@@ -450,7 +449,6 @@ export class ChatChoices {
               entities,
               mentions,
               parseTextMentions,
-              allowTextMentions,
             }),
           {
             buttons,

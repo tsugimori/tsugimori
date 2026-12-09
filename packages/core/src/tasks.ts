@@ -57,7 +57,7 @@ import {
   untilAborted,
   usesSignedInBrowser,
 } from '@tsugimori/plugin-sdk';
-import { containsMention, scheduleReplyStyle } from '@tsugimori/scheduler';
+import { scheduleReplyStyle } from '@tsugimori/scheduler';
 import { workAdapterId } from '@tsugimori/storage';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
@@ -2526,16 +2526,9 @@ export class Tasks {
         const output = scheduled
           ? {
               ...scheduled.target,
-              allowTextMentions: scheduled.allowTextMentions,
               text: text ? scheduled.delayNote + text : '',
             }
           : reply(message, text);
-        if (
-          scheduled &&
-          !scheduled.allowTextMentions &&
-          containsMention(text, runtime.mentionSyntax(adapter.id))
-        )
-          throw new Error('Scheduled response contains an unapproved mention');
         let parts: OutboundPart[] | undefined;
         if (
           queued.length &&
@@ -2825,15 +2818,6 @@ export class Tasks {
     const scheduled = input.scheduled;
     if (
       !immediate &&
-      scheduled &&
-      !scheduled.allowTextMentions &&
-      containsMention(text, this.#deps.runtime.mentionSyntax(adapter.id))
-    )
-      throw new ToolFailure(
-        'Scheduled response contains an unapproved mention',
-      );
-    if (
-      !immediate &&
       (adapter.capabilities.outboundPush ?? 'free') !== 'free'
     ) {
       if (text.length > maxQueuedText)
@@ -2845,15 +2829,9 @@ export class Tasks {
     }
     const message: OutboundMessage = {
       ...(scheduled
-        ? {
-            ...scheduled.target,
-            allowTextMentions: scheduled.allowTextMentions,
-            text,
-          }
+        ? { ...scheduled.target, text }
         : reply(input.message, text)),
-      ...(immediate
-        ? { allowTextMentions: false, parseTextMentions: false }
-        : { format: 'markdown' }),
+      ...(immediate ? { parseTextMentions: false } : { format: 'markdown' }),
     };
     const deadline = AbortSignal.any([
       signal,
@@ -3002,17 +2980,9 @@ export class Tasks {
     text: string,
     signal: AbortSignal,
   ) {
-    const { scheduled, message } = work.input;
+    const { message } = work.input;
     this.#checkTaskAuthority(work);
     if (!message) throw new ToolFailure('Progress needs a source message');
-    if (
-      scheduled &&
-      !scheduled.allowTextMentions &&
-      containsMention(text, this.#deps.runtime.mentionSyntax(work.adapter.id))
-    )
-      throw new ToolFailure(
-        'Scheduled response contains an unapproved mention',
-      );
     const progress = this.#progressMessage(work, adapter, message);
     if ('reason' in progress)
       return Promise.resolve({ skipped: true, reason: progress.reason });
@@ -3497,12 +3467,7 @@ export class Tasks {
             adapter,
             work && message && signal
               ? {
-                  address: scheduled
-                    ? {
-                        ...scheduled.target,
-                        allowTextMentions: scheduled.allowTextMentions,
-                      }
-                    : reply(message, ''),
+                  address: scheduled ? scheduled.target : reply(message, ''),
                   beforeDelivery: () => this.#beforeDelivery(work, signal),
                   source: message.messageId,
                   incognitoId: work.incognitoId,
@@ -4208,17 +4173,6 @@ export class Tasks {
           // The list above already holds what those tasks did so far.
           work.supplements.dropActions(new Set(others.map(({ id }) => id)));
         }
-        if (input.scheduled && !input.scheduled.allowTextMentions)
-          entries.push({
-            kind: 'new',
-            block: {
-              scope: 'turn',
-              source: 'system',
-              trust: 'trusted',
-              content:
-                'Return the scheduled response without textual mentions. The platform adds any approved recipients separately.',
-            },
-          });
         if (sessionCommand) {
           // The command prompt has no mention, so say who it is for.
           const at = entries.findIndex(
