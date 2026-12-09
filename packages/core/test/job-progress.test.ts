@@ -20,6 +20,7 @@ import {
 } from '../src/job-progress.ts';
 import { newJobRecord, runnerJobProvider } from '../src/jobs.ts';
 import { Outbound } from '../src/outbound.ts';
+import { systemMessages } from '../src/system-messages.ts';
 
 const codeMarks = /[]/u;
 
@@ -145,6 +146,106 @@ test('code marks become Markdown only in plain text', () => {
   );
   const plain = { text: 'job b9b707ac' };
   assert.equal(renderCodeMarks(plain), plain);
+});
+
+test('code marks without entities convert as before', () => {
+  const open = '';
+  const close = '';
+  // Plain text: marks become Markdown; a stray mark is dropped.
+  assert.deepEqual(
+    renderCodeMarks({ text: `a_b ${setupCode('x')} ${open}`, entities: [] }),
+    { format: 'markdown', text: 'a\\_b `x` ', entities: [] },
+  );
+  // An empty marked value is not code.
+  assert.deepEqual(renderCodeMarks({ text: `${open} ${close}!` }), {
+    format: 'markdown',
+    text: ' \\!',
+  });
+  assert.deepEqual(renderCodeMarks({ text: `job ${close}1` }), {
+    text: 'job 1',
+  });
+});
+
+test('the progress header, relayed question and answered edit render as before', () => {
+  const m = systemMessages('en').jobs;
+  // The first progress send and its edits carry the same header.
+  assert.deepEqual(
+    renderCodeMarks({
+      chatId: 'room',
+      text: `${m.progressHeader('b9b707ac', 'fix', 'runner', 'running', '1:00')}\nCloning`,
+    }),
+    {
+      chatId: 'room',
+      format: 'markdown',
+      text: 'job `b9b707ac` · fix · runner · running · 1\\:00\nCloning',
+    },
+  );
+  const question = m.question('b9b707ac', '#15', 'Which one?', 'Use (a).');
+  const relayed = {
+    chatId: 'room',
+    text: question,
+    parseTextMentions: false,
+  };
+  assert.deepEqual(renderCodeMarks(relayed), {
+    ...relayed,
+    format: 'markdown',
+    text: "Job `b9b707ac` \\(\\#15\\) needs your decision\\:\nUse \\(a\\)\\.\nReply to this message to answer\\.\n\nThe lead\\'s question\\:\nWhich one\\?",
+  });
+  // The answered edit appends to the stored question text.
+  const answered = `${question.replace(/[]/gu, '')}\n\n${m.answered('a')}`;
+  assert.deepEqual(renderCodeMarks({ text: answered }), { text: answered });
+  assert.deepEqual(
+    renderCodeMarks({ text: `${question}\n\n${m.answered('a')}` }).text,
+    "Job `b9b707ac` \\(\\#15\\) needs your decision\\:\nUse \\(a\\)\\.\nReply to this message to answer\\.\n\nThe lead\\'s question\\:\nWhich one\\?\n\nAnswered\\: a",
+  );
+});
+
+test('a message with entities and no marks is returned as is', () => {
+  const message = {
+    chatId: 'room',
+    text: 'Runner b9b707ac: connected',
+    entities: [{ type: 'bold' as const, offset: 0, length: 6 }],
+    parseTextMentions: false,
+  };
+  assert.equal(renderCodeMarks(message), message);
+  assert.equal(
+    renderCodeMarks({ ...message, format: 'markdown' as const }).text,
+    message.text,
+  );
+});
+
+test('code marks in text with entities become code entities', () => {
+  const text = `Runner ${setupCode('b9b707ac')}: ${setupCode('Bot')} done`;
+  const bold = { type: 'bold' as const, offset: 0, length: 6 };
+  const after = { type: 'bold' as const, offset: text.length - 4, length: 4 };
+  const rendered = renderCodeMarks({ text, entities: [bold, after] });
+  assert.equal(rendered.text, 'Runner b9b707ac: Bot done');
+  assert.equal('format' in rendered, false);
+  assert.deepEqual(
+    rendered.entities?.map(({ type, offset, length }) => [
+      type,
+      rendered.text.slice(offset, offset + length),
+    ]),
+    [
+      ['bold', 'Runner'],
+      ['code', 'b9b707ac'],
+      ['code', 'Bot'],
+      ['bold', 'done'],
+    ],
+  );
+  // A marked value inside another entity stays plain; stray marks go too.
+  assert.deepEqual(
+    renderCodeMarks({
+      format: 'markdown',
+      text: `**${setupCode('id')}** `,
+      entities: [{ type: 'bold', offset: 2, length: 4 }],
+    }),
+    {
+      format: 'markdown',
+      text: '**id** ',
+      entities: [{ type: 'bold', offset: 2, length: 2 }],
+    },
+  );
 });
 
 test('a runner job’s progress header names its ticket and clipped label once', () => {

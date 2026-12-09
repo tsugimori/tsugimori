@@ -321,7 +321,12 @@ export interface TextRange {
 }
 
 export type TextEntity = TextRange &
-  ({ type: 'bold' } | { type: 'pre' } | { type: 'mention'; userId: string });
+  (
+    | { type: 'bold' }
+    | { type: 'code' }
+    | { type: 'pre' }
+    | { type: 'mention'; userId: string }
+  );
 
 export interface SendReceipt {
   approvalEntities?: readonly TextEntity[];

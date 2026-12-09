@@ -2,12 +2,16 @@ import type { AgentDefaults, AgentQuota } from '@tsugimori/plugin-sdk';
 import type { ScheduleRecord, TraceSpan } from '@tsugimori/storage';
 
 import { parseConfig } from '@tsugimori/config';
+import { renderCodeMarks } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { messageParts as lineMessageParts } from '../../../plugins/platform-line/src/message-text.ts';
+import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { failureText } from '../src/checks.ts';
 import { statusCard } from '../src/status.ts';
+import { systemMessages } from '../src/system-messages.ts';
 
 type Dependencies = Parameters<typeof statusCard>[0];
 type Work = ReturnType<Dependencies['tasks']['status']>;
@@ -191,6 +195,85 @@ for (const locale of ['en', 'zh-TW'] as const) {
     assert.deepEqual(
       statusCard(deps, chat, target, now).text.split('\n'),
       fullSnapshots[locale],
+    );
+  });
+
+  test(`shows a runner ID in the status card as inline code on Telegram in ${locale}`, (t) => {
+    const store = new SqliteStore(':memory:');
+    t.after(() => store.close());
+    const runners = systemMessages(locale).runners;
+    const line = runners.line(
+      'b9b707ac',
+      [
+        runners.status.connected,
+        runners.status.version('c731004'),
+        runners.status.git('Bot <bot@example.com>'),
+      ].join(' · '),
+    );
+    const card = statusCard(
+      { ...dependencies(store, locale), runners: [line] },
+      chat,
+      target,
+      now,
+    );
+    const rendered = renderCodeMarks({ chatId: target.chatId, ...card });
+    const plain = card.text.replace(/[]/gu, '');
+    // The card keeps its text and bold labels; only the marks become code.
+    assert.equal(rendered.text, plain);
+    assert.equal('format' in rendered, false);
+    assert.deepEqual(
+      rendered.entities
+        ?.filter(({ type }) => type === 'bold')
+        .map(({ offset, length }) => plain.slice(offset, offset + length)),
+      card.entities.map(({ offset, length }) =>
+        card.text.slice(offset, offset + length),
+      ),
+    );
+
+    const [part, ...rest] = telegramMessageParts(rendered);
+    assert.equal(rest.length, 0);
+    assert.ok(part);
+    assert.doesNotMatch(part.text, /[]/u);
+    assert.ok(part.text.split('\n').includes(line.replace(/[]/gu, '')));
+    const spans = (part.entities ?? []).map(({ type, offset, length }) => [
+      type,
+      part.text.slice(offset, offset + length),
+    ]);
+    assert.deepEqual(
+      spans.filter(([type]) => type === 'code'),
+      [
+        ['code', 'b9b707ac'],
+        ['code', 'c731004'],
+        ['code', 'Bot <bot@example.com>'],
+      ],
+    );
+    assert.deepEqual(
+      spans.filter(([type]) => type === 'bold'),
+      card.entities.map(({ offset, length }) => [
+        'bold',
+        card.text.slice(offset, offset + length),
+      ]),
+    );
+
+    // A platform without formatting gets the text without marks.
+    assert.deepEqual(lineMessageParts(rendered), [plain]);
+  });
+
+  test(`a status card without code marks renders on Telegram as before in ${locale}`, (t) => {
+    const store = new SqliteStore(':memory:');
+    t.after(() => store.close());
+    const card = statusCard(dependencies(store, locale), chat, target, now);
+    const message = { chatId: target.chatId, ...card };
+    assert.equal(renderCodeMarks(message), message);
+    const [part] = telegramMessageParts(message);
+    assert.equal(part?.text, card.text);
+    assert.deepEqual(
+      part?.entities,
+      card.entities.map(({ type, offset, length }) => ({
+        type,
+        offset,
+        length,
+      })),
     );
   });
 

@@ -9,6 +9,7 @@ import type {
   PluginInstanceConfig,
   RunResult,
   SandboxBackend,
+  TextEntity,
 } from './index.ts';
 import type { IngressConfig } from './ingress.ts';
 
@@ -220,18 +221,63 @@ export function chatSetupText(text: string): {
 
 /**
  * A chat message whose text may carry setupCode() marks, ready for any
- * platform: plain text with marks becomes Markdown with inline code, so
- * adapters render it or fall back to plain text. Markdown text and text with
- * explicit entities keep their shape; only stray marks are removed.
+ * platform. Plain text with marks becomes Markdown with inline code, so
+ * adapters render it or fall back to plain text. Text with explicit entities
+ * keeps its shape: each marked value becomes a `code` entity, and the other
+ * entities move to the same characters once the marks are gone. Markdown text
+ * without entities loses its marks.
  */
 export function renderCodeMarks<
   T extends Pick<OutboundMessage, 'entities' | 'format' | 'text'>,
 >(message: T): T {
   if (!/[\uE000\uE001]/u.test(message.text)) return message;
-  if (message.format === undefined && !message.entities?.length)
+  if (message.entities?.length)
+    return { ...message, ...codeEntities(message.text, message.entities) };
+  if (message.format === undefined)
     return { ...message, ...chatSetupText(message.text) };
-  if (message.entities?.length) return message;
   return { ...message, text: plainSetupText(message.text) };
+}
+
+/**
+ * Remove the marks from text that has explicit entities: marked values become
+ * `code` entities and the other entities keep covering the same characters. A
+ * marked value that overlaps another entity stays plain, because platforms
+ * such as Telegram take explicit entities only when they do not overlap.
+ */
+function codeEntities(source: string, original: readonly TextEntity[]) {
+  // shift[i] is the number of marks before source index i.
+  const shift: number[] = [];
+  let marks = 0;
+  for (let index = 0; index <= source.length; index++) {
+    shift.push(marks);
+    if (/[\uE000\uE001]/u.test(source[index] ?? '')) marks++;
+  }
+  const at = (index: number) => index - shift[index]!;
+  const entities: TextEntity[] = [];
+  for (const entity of original) {
+    const offset = at(entity.offset);
+    const length = at(entity.offset + entity.length) - offset;
+    if (length > 0) entities.push({ ...entity, offset, length });
+  }
+  const moved = [...entities];
+  for (const match of source.matchAll(marked)) {
+    if (!match[1]!.trim()) continue;
+    const offset = at(match.index + 1);
+    const length = match[1]!.length;
+    if (
+      moved.some(
+        (entity) =>
+          offset < entity.offset + entity.length &&
+          entity.offset < offset + length,
+      )
+    )
+      continue;
+    entities.push({ type: 'code', offset, length });
+  }
+  return {
+    text: source.replace(codeMarks, ''),
+    entities: entities.sort((a, b) => a.offset - b.offset),
+  };
 }
 
 export function agentHome(workspace: string, id: string, override?: string) {
