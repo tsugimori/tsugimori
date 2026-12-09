@@ -451,10 +451,15 @@ export class RunnerLoop {
     return update.required || this.#restarting;
   }
 
-  /** Starts queued jobs unless a runner gate (resources, update, login) holds them. */
+  /**
+   * Starts queued jobs unless a runner gate (resources, update, login) holds
+   * them. A job stays queued while it prepares its worktree; it is already
+   * starting (`busy`), so a gate that closed meanwhile neither reports it as
+   * held nor stops it.
+   */
   async #startQueued() {
     const queued = [...this.#jobs.values()].filter(
-      (job) => job.meta.state === 'queued',
+      (job) => job.meta.state === 'queued' && !job.busy,
     );
     if (!queued.length) return;
     let reason: RunnerQueuedReason | undefined = this.#blocked;
@@ -473,6 +478,8 @@ export class RunnerLoop {
     }
     reason ??= login;
     for (const job of queued) {
+      // Checked again: another pass may have started it during an await.
+      if (job.busy || job.meta.state !== 'queued') continue;
       if (reason) await job.queue(reason);
       else {
         this.#lastActiveAt = this.#now();
