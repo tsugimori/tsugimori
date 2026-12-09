@@ -588,6 +588,31 @@ function record(current: AdminTask): AdminTaskRecord {
       },
       { kind: 'fixed', title: 'Workspace snapshot', ref: '4be77e1' },
     ],
+    cliAdditions: {
+      turn: 3,
+      segments: [
+        {
+          location: { kind: 'system-prompt' },
+          sha256:
+            '5d1c0f6a9e3b47c28f1e6d0a2b9c8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d',
+          text: 'You are a Claude agent, built on Anthropic’s Claude Agent SDK.',
+          from: { taskId: 'task-1', turn: 1 },
+        },
+        {
+          location: { kind: 'message', index: 1, role: 'user' },
+          sha256:
+            '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b',
+          text: "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# userEmail\nThe user's email address is owner@example.com.\n</system-reminder>",
+          from: { taskId: 'task-1', turn: 1 },
+        },
+        {
+          location: { kind: 'message', index: 9, role: 'system' },
+          sha256:
+            '1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988',
+          text: 'The date has changed. Today is 2026-12-10.',
+        },
+      ],
+    },
     refs: {
       history: { fromSeq: 1282, throughSeq: 1286 },
       order: [],
