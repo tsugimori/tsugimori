@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -81,6 +82,16 @@ function originTemplateDir() {
   })();
   return originTemplate;
 }
+
+/**
+ * A job ID for a test job that runs a lead: `name` after a random part. The
+ * lead's `TMPDIR` is `/tmp/tsugimori-` plus the first 8 characters of the ID,
+ * so with the name alone a job would share that directory with the same test
+ * in any other process on the host, such as another full suite, and that
+ * job's cleanup would delete it while this job's lead writes there.
+ */
+export const uniqueJobId = (name: string) =>
+  `${randomBytes(4).toString('hex')}-${name}`;
 
 /** A bare `origin` with one commit on `main`, a fake `claude` on PATH and runner paths. */
 export async function runnerFixture() {
