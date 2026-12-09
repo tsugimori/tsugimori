@@ -23,7 +23,6 @@ import {
 import {
   ToolFailure,
   toolResultWithImages,
-  untilAborted,
   webDownloadToolName,
 } from '@tsugimori/plugin-sdk';
 
@@ -136,8 +135,12 @@ export function webDownloadTool({
         size = response.bytes.byteLength;
         const name = urlFilename(final);
         const extension = mediaExtensions.get(mime) || safeExtension(name);
+        // Finish creating the directory even when cancelled, so no write
+        // outlives the tool call.
+        const directory = await workdir(chat);
+        signal.throwIfAborted();
         const path = await writeDownloadFile(
-          await untilAborted(signal, () => workdir(chat)),
+          directory,
           'download-',
           extension,
           response.bytes,

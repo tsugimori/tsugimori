@@ -346,3 +346,42 @@ test('a review that the agent waits for gives up after 60 seconds on the clock',
   );
   assert.equal(logs.at(-1)?.event, 'ticket.decision_review');
 });
+
+test('a cancelled review ends only after its directory is created', async () => {
+  const created = Promise.withResolvers<SandboxSpec>();
+  const sandboxStarted = Promise.withResolvers<void>();
+  let runs = 0;
+  const agent = {
+    run: () => {
+      runs += 1;
+      throw new Error(
+        'The reviewer must not run after the review is cancelled',
+      );
+    },
+  } as unknown as AgentConnector;
+  const stopped = new AbortController();
+  let done = false;
+  const review = reviewDecision(input(requirements([])), {
+    locale: 'en',
+    log: () => {},
+    redact: (text) => text,
+    reviewer: () => ({ agent, model: 'm' }),
+    sandbox: () => {
+      sandboxStarted.resolve();
+      return created.promise;
+    },
+    signal: stopped.signal,
+    trace: { record: () => {} },
+  }).finally(() => {
+    done = true;
+  });
+  await sandboxStarted.promise;
+  stopped.abort();
+  for (let turn = 0; turn < 10; turn += 1)
+    await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(done, false);
+  created.resolve({ workdir: '/tmp' } as SandboxSpec);
+  const result = await review;
+  assert.equal(result.status, 'failed');
+  assert.equal(runs, 0);
+});
