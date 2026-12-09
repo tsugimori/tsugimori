@@ -7380,6 +7380,20 @@ test(
       await progress.run({ text: 'Finishing' });
       yield { type: 'text.final', text: 'Answer' };
     });
+    // The throttle grants a call and the adapter runs it in one turn of
+    // microtasks, but a busy host can pause the process between the two, which
+    // shortens the gap the adapter would measure on the real clock. Holding the
+    // clock still until the turn ends lets the adapter record the time the
+    // throttle granted, so the gaps below are the throttle's own spacing.
+    const realNow = performance.now.bind(performance);
+    let heldNow: number | undefined;
+    t.mock.method(performance, 'now', () => {
+      if (heldNow === undefined) {
+        heldNow = realNow();
+        process.nextTick(() => (heldNow = undefined));
+      }
+      return heldNow;
+    });
     const { platform } = f.platform;
     platform.capabilities.outboundRate = {
       minIntervalMs: 25,
