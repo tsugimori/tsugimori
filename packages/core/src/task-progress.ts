@@ -266,7 +266,9 @@ export class TaskProgress {
           slot.tried = text;
           if (text === slot.shown) return;
           await this.#traced('outbound.progress_edit', target, slot, text, () =>
-            this.#deps.outbound.edit(this.#adapter, target, text, active),
+            this.#deps.outbound.edit(this.#adapter, target, text, active, {
+              record: false,
+            }),
           );
           slot.platformText = text;
           active.throwIfAborted();

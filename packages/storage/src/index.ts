@@ -547,8 +547,20 @@ export interface GrantQuery extends ChatRef {
   resource: ResourceRef;
 }
 
+/**
+ * A span attribute value. Lists and objects hold structured records, such as
+ * the parts and formatting of a sent message.
+ */
+export type TraceValue =
+  | boolean
+  | number
+  | string
+  | null
+  | readonly TraceValue[]
+  | { readonly [key: string]: TraceValue };
+
 export interface TraceSpan {
-  attrs: Record<string, boolean | number | string | null>;
+  attrs: Record<string, TraceValue>;
   durationMs: number;
   endedAt: number;
   name: string;

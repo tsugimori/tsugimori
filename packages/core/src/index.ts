@@ -597,6 +597,8 @@ export class Gateway {
     });
     this.#outbound = new Outbound({
       log,
+      // Like the progress spans, with the secrets that tasks registered.
+      redact: (text) => toolDetails.redactor()(text),
       store,
       trace: this.#trace,
       hooks: this.#hooks,
@@ -672,7 +674,8 @@ export class Gateway {
       locale: () => this.#runtime.config.locale,
       log,
       now,
-      redact: (text) => this.#runtime.redactSecrets(text),
+      // Like the progress spans, with the secrets that tasks registered.
+      redact: (text) => toolDetails.redactor()(text),
       trace: this.#trace,
     });
     const toolDetails = new ToolDetails({

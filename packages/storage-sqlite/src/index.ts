@@ -3884,6 +3884,36 @@ export class SqliteStore implements Store {
             .run();
           add('tasks', tx.delete(tasks).where(inArray(tasks.id, chunk)).run());
         }
+        // The recorded sends and edits of deleted bot messages, which hold
+        // their text. A message moved by a chat migration keeps the old ID.
+        const sent = new Map<string, string[]>();
+        for (const row of rows) {
+          if (row.direction !== 'outbound') continue;
+          const chatId = row.migratedFromChatId || ref.chatId;
+          sent.set(chatId, [...(sent.get(chatId) ?? []), row.messageId]);
+        }
+        for (const [chatId, messageIds] of sent)
+          for (const chunk of chunked(messageIds))
+            add(
+              'trace_spans',
+              tx
+                .delete(traceSpans)
+                .where(
+                  and(
+                    inArray(traceSpans.name, [
+                      'outbound.send',
+                      'outbound.edit',
+                    ]),
+                    sql`json_extract(${traceSpans.attrs}, '$.adapterId') = ${ref.adapterId}`,
+                    sql`json_extract(${traceSpans.attrs}, '$.chatId') = ${chatId}`,
+                    sql`exists (select 1 from json_each(${traceSpans.attrs}, '$.parts') where json_extract(value, '$.messageId') in (${sql.join(
+                      chunk.map((id) => sql`${id}`),
+                      sql`, `,
+                    )}))`,
+                  ),
+                )
+                .run(),
+            );
         for (const chunk of chunked(rows.map(({ seq }) => seq))) {
           add(
             'message_edits',
