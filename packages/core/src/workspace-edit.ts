@@ -27,7 +27,6 @@ import {
   stageContent,
   withLinuxContentDirectories,
 } from './content-write.ts';
-import { ruleWriteChecks } from './rule-checks.ts';
 import { recordWorkspaceEdit } from './workspace-files.ts';
 
 export const workspaceEditAction = 'workspace.edit';
@@ -594,8 +593,7 @@ export function workspaceEditTool(
         'Owner only. Change workspace-wide guideline files such as AGENTS.md, SOUL.md, WORDING.md, or shared skills (e.g. "change how you talk everywhere", "update your personality").',
     },
     description:
-      'Request owner approval to change 1–20 workspace guideline files in one batch. Owner only. Use a one-line summary and one text replacement, list of exact edits, or deletion per workspace-relative path. Allowed paths are AGENTS.md, SOUL.md, WORDING.md, skills/<name>/**, platform-guides/*.md and references/**. Changes apply on the next turn. ' +
-      ruleWriteChecks,
+      'Request owner approval to change 1–20 workspace guideline files in one batch. Owner only. Use a one-line summary and one text replacement, list of exact edits, or deletion per workspace-relative path. Allowed paths are AGENTS.md, SOUL.md, WORDING.md, skills/<name>/**, platform-guides/*.md and references/**. Changes apply on the next turn. Check each rule or skill first as rules.write describes.',
     schema: {
       type: 'object',
       additionalProperties: false,

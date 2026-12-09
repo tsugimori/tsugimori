@@ -236,7 +236,7 @@ test(
       )!;
       assert.match(
         send.description,
-        /temporary status.*never delivered as a chat message.*separate message first/,
+        /^Send a separate message in this turn, delivered immediately/,
       );
       assert.equal(
         request.tools.some(({ name }) => name === 'send.progress'),

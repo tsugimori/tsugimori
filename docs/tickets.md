@@ -17,14 +17,14 @@ Tickets give development and operations work its own record and its own agent co
 
 ## Statuses
 
-| Status        | Meaning                                                                                                                                                                                                             |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `discussing`  | Opened, requirements under discussion.                                                                                                                                                                              |
-| `todo`        | Requirements approved, or the owner said to do it.                                                                                                                                                                  |
-| `in_progress` | Work has started.                                                                                                                                                                                                   |
-| `done`        | Dev: deployed and self-tested in the test group with results read from the production database, or the owner confirmed the conclusion of a docs or discussion ticket. Ops: service restored and the record written. |
-| `deferred`    | Paused on the owner's instruction.                                                                                                                                                                                  |
-| `dropped`     | Not needed, or merged into another ticket.                                                                                                                                                                          |
+| Status        | Meaning                                                                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `discussing`  | Opened, requirements under discussion.                                                                                                                                   |
+| `todo`        | Requirements approved, or the owner said to do it.                                                                                                                       |
+| `in_progress` | Work has started.                                                                                                                                                        |
+| `done`        | Dev: deployed and tested by the agent after release, or the owner confirmed the conclusion of a docs or discussion ticket. Ops: service restored and the record written. |
+| `deferred`    | Paused on the owner's instruction.                                                                                                                                       |
+| `dropped`     | Not needed, or merged into another ticket.                                                                                                                               |
 
 The agent moves `discussing` → `todo` → `in_progress` → `done` as work progresses, in turns the owner triggered: `ticket.status` is owner-only (see [Member access](#member-access)). `deferred`, `dropped`, and reopening a `done` or `dropped` ticket (back to `discussing` or `todo`) happen only on the owner's instruction. A regression is a new ticket with a `regression_of` relation, not a reopen.
 
@@ -286,7 +286,7 @@ Before projects were registered, `project` was free text. At the first start aft
 
 ## Agent tools
 
-Tools marked with a batch form accept one item as top-level fields or several in `items` (up to 20). Top-level fields outside `items` apply to every item that does not set them. A batch call returns `{ results }` in item order. Tickets are named by number, such as `7` or `"#7"`; in a work chat the ticket can be omitted. Message IDs are the IDs shown in the current conversation, or `<adapter>/<chat>/<message>` IDs for messages in other chats.
+Tools marked with a batch form accept one item as top-level fields or several in `items` (up to 20). Top-level fields outside `items` apply to every item that does not set them. A batch call returns `{ results }` in item order. The input schema defines each field once under `$defs`, and the top level and each item refer to it with `$ref`, so the tool list does not carry every field twice. Tickets are named by number, such as `7` or `"#7"`; in a work chat the ticket can be omitted. Message IDs are the IDs shown in the current conversation, or `<adapter>/<chat>/<message>` IDs for messages in other chats.
 
 | Tool                     | Batch | Does                                                                                                                                                                                                                                                                   |
 | ------------------------ | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
