@@ -1275,6 +1275,70 @@ test('ticket.open refuses a second ticket from the same chat within ten minutes 
   );
 });
 
+test('batch tools check single and batch calls the same way with fields defined once', async (t) => {
+  const f = await ticketsFixture(t);
+  const invalid = /Invalid arguments|must/u;
+  assert.equal(
+    (await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' })).id,
+    1,
+  );
+  const batch = await f.call('m2', 'ticket.open', {
+    distinctFrom: [1],
+    items: [{ kind: 'dev', title: 'Import', parent: '#1' }],
+  });
+  assert.equal((batch.results as { id: number }[])[0]!.id, 2);
+  for (const [index, args] of [
+    { kind: 'dev' },
+    { items: [{ kind: 'dev' }] },
+    { items: [{ kind: 'dev', title: 'Sync', extra: true }] },
+    { items: [{ kind: 'dev', title: 'Sync', parent: 'one' }] },
+    { kind: 'dev', title: 'Sync', regressionOf: 0 },
+    { kind: 'dev', title: 'Sync', distinctFrom: ['x'] },
+    { items: [] },
+  ].entries())
+    assert.match(
+      String((await f.call(`bad-${index}`, 'ticket.open', args)).error),
+      invalid,
+      JSON.stringify(args),
+    );
+  assert.match(
+    String(
+      (
+        await f.call('m4', 'ticket.status', {
+          items: [{ ticket: 'one', status: 'todo' }],
+        })
+      ).error,
+    ),
+    invalid,
+  );
+  assert.match(
+    String((await f.call('m5', 'ticket.get', { tickets: [0] })).error),
+    invalid,
+  );
+  const status = await f.call('m6', 'ticket.status', {
+    ticket: '#1',
+    status: 'todo',
+  });
+  assert.equal(status.error, undefined);
+  const schema = f.turns
+    .at(-1)!
+    .tools.find(({ name }) => name === 'ticket.open')!.schema as {
+    $defs: Record<string, unknown>;
+    properties: Record<string, unknown>;
+  };
+  // Each field is defined once and the ticket reference is shared.
+  assert.deepEqual(schema.properties.parent, { $ref: '#/$defs/ticketRef' });
+  assert.deepEqual(
+    (schema.properties.items as { items: { properties: unknown } }).items
+      .properties,
+    Object.fromEntries(
+      Object.entries(schema.properties).filter(([name]) => name !== 'items'),
+    ),
+  );
+  assert.equal(JSON.stringify(schema).split('^#?[1-9][0-9]*$').length - 1, 1);
+  await f.settled();
+});
+
 test('the duplicate-ticket refusal follows the workspace locale', async (t) => {
   const f = await ticketsFixture(t, { locale: 'zh-TW' });
   await f.call('m1', 'ticket.open', { kind: 'dev', title: '匯出' });

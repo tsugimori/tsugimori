@@ -1294,7 +1294,7 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
+        "$defs": {
           "kind": {
             "type": "string",
             "enum": [
@@ -1319,20 +1319,7 @@
             "maxLength": 300,
             "description": "Message that opens the ticket."
           },
-          "parent": {
-            "description": "Ticket number, such as 7 or \"#7\".",
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1
-              },
-              {
-                "type": "string",
-                "pattern": "^#?[1-9][0-9]*$"
-              }
-            ]
-          },
-          "regressionOf": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -1360,19 +1347,35 @@
             "type": "array",
             "maxItems": 20,
             "items": {
-              "description": "Ticket number, such as 7 or \"#7\".",
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "type": "string",
-                  "pattern": "^#?[1-9][0-9]*$"
-                }
-              ]
+              "$ref": "#/$defs/ticketRef"
             },
             "description": "Tickets opened from this chat in the last 10 minutes that this ticket is different work from."
+          }
+        },
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/kind"
+          },
+          "title": {
+            "$ref": "#/$defs/title"
+          },
+          "project": {
+            "$ref": "#/$defs/project"
+          },
+          "fromMessage": {
+            "$ref": "#/$defs/fromMessage"
+          },
+          "parent": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "regressionOf": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "evidence": {
+            "$ref": "#/$defs/evidence"
+          },
+          "distinctFrom": {
+            "$ref": "#/$defs/distinctFrom"
           },
           "items": {
             "type": "array",
@@ -1383,83 +1386,28 @@
               "additionalProperties": false,
               "properties": {
                 "kind": {
-                  "type": "string",
-                  "enum": [
-                    "dev",
-                    "ops"
-                  ]
+                  "$ref": "#/$defs/kind"
                 },
                 "title": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200
+                  "$ref": "#/$defs/title"
                 },
                 "project": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 100,
-                  "description": "A registered project name (see project.list)."
+                  "$ref": "#/$defs/project"
                 },
                 "fromMessage": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 300,
-                  "description": "Message that opens the ticket."
+                  "$ref": "#/$defs/fromMessage"
                 },
                 "parent": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "regressionOf": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "evidence": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 50,
-                  "description": "Message IDs as shown in this conversation, or \"adapter/chat/message\" IDs for messages in other chats.",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 300
-                  }
+                  "$ref": "#/$defs/evidence"
                 },
                 "distinctFrom": {
-                  "type": "array",
-                  "maxItems": 20,
-                  "items": {
-                    "description": "Ticket number, such as 7 or \"#7\".",
-                    "anyOf": [
-                      {
-                        "type": "integer",
-                        "minimum": 1
-                      },
-                      {
-                        "type": "string",
-                        "pattern": "^#?[1-9][0-9]*$"
-                      }
-                    ]
-                  },
-                  "description": "Tickets opened from this chat in the last 10 minutes that this ticket is different work from."
+                  "$ref": "#/$defs/distinctFrom"
                 }
               },
               "required": [
@@ -1491,8 +1439,8 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "parent": {
+        "$defs": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -1537,6 +1485,26 @@
             "type": "integer",
             "minimum": 1,
             "description": "Open question number (n in #7-Qn) promoted to the child."
+          }
+        },
+        "properties": {
+          "parent": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "title": {
+            "$ref": "#/$defs/title"
+          },
+          "summary": {
+            "$ref": "#/$defs/summary"
+          },
+          "kind": {
+            "$ref": "#/$defs/kind"
+          },
+          "sourceMessageIds": {
+            "$ref": "#/$defs/sourceMessageIds"
+          },
+          "question": {
+            "$ref": "#/$defs/question"
           },
           "items": {
             "type": "array",
@@ -1547,50 +1515,22 @@
               "additionalProperties": false,
               "properties": {
                 "parent": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "title": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200
+                  "$ref": "#/$defs/title"
                 },
                 "summary": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 8000
+                  "$ref": "#/$defs/summary"
                 },
                 "kind": {
-                  "type": "string",
-                  "enum": [
-                    "dev",
-                    "ops"
-                  ]
+                  "$ref": "#/$defs/kind"
                 },
                 "sourceMessageIds": {
-                  "type": "array",
-                  "minItems": 0,
-                  "maxItems": 50,
-                  "description": "Message IDs as shown in this conversation, or \"adapter/chat/message\" IDs for messages in other chats.",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 300
-                  }
+                  "$ref": "#/$defs/sourceMessageIds"
                 },
                 "question": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "description": "Open question number (n in #7-Qn) promoted to the child."
+                  "$ref": "#/$defs/question"
                 }
               },
               "required": [
@@ -1624,32 +1564,27 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
+        "$defs": {
+          "ticketRef": {
+            "description": "Ticket number, such as 7 or \"#7\".",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "string",
+                "pattern": "^#?[1-9][0-9]*$"
+              }
+            ]
+          }
+        },
         "properties": {
           "from": {
-            "description": "Ticket number, such as 7 or \"#7\".",
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1
-              },
-              {
-                "type": "string",
-                "pattern": "^#?[1-9][0-9]*$"
-              }
-            ]
+            "$ref": "#/$defs/ticketRef"
           },
           "into": {
-            "description": "Ticket number, such as 7 or \"#7\".",
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1
-              },
-              {
-                "type": "string",
-                "pattern": "^#?[1-9][0-9]*$"
-              }
-            ]
+            "$ref": "#/$defs/ticketRef"
           },
           "items": {
             "type": "array",
@@ -1660,30 +1595,10 @@
               "additionalProperties": false,
               "properties": {
                 "from": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "into": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 }
               },
               "required": [
@@ -1715,7 +1630,7 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
+        "$defs": {
           "messageIds": {
             "type": "array",
             "minItems": 1,
@@ -1743,6 +1658,14 @@
                 "const": "none"
               }
             ]
+          }
+        },
+        "properties": {
+          "messageIds": {
+            "$ref": "#/$defs/messageIds"
+          },
+          "to": {
+            "$ref": "#/$defs/to"
           },
           "items": {
             "type": "array",
@@ -1753,32 +1676,10 @@
               "additionalProperties": false,
               "properties": {
                 "messageIds": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 50,
-                  "description": "Message IDs as shown in this conversation, or \"adapter/chat/message\" IDs for messages in other chats.",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 300
-                  }
+                  "$ref": "#/$defs/messageIds"
                 },
                 "to": {
-                  "description": "Target ticket, or \"none\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    },
-                    {
-                      "type": "string",
-                      "const": "none"
-                    }
-                  ]
+                  "$ref": "#/$defs/to"
                 }
               },
               "required": [
@@ -1809,8 +1710,8 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "ticket": {
+        "$defs": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -1838,6 +1739,17 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+          }
+        },
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "status": {
+            "$ref": "#/$defs/status"
+          },
+          "note": {
+            "$ref": "#/$defs/note"
           },
           "items": {
             "type": "array",
@@ -1848,33 +1760,13 @@
               "additionalProperties": false,
               "properties": {
                 "ticket": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "status": {
-                  "type": "string",
-                  "enum": [
-                    "discussing",
-                    "todo",
-                    "in_progress",
-                    "done",
-                    "deferred",
-                    "dropped"
-                  ]
+                  "$ref": "#/$defs/status"
                 },
                 "note": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 500
+                  "$ref": "#/$defs/note"
                 }
               },
               "required": [
@@ -1946,8 +1838,8 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "ticket": {
+        "$defs": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -1959,23 +1851,18 @@
                 "pattern": "^#?[1-9][0-9]*$"
               }
             ]
+          }
+        },
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/ticketRef"
           },
           "tickets": {
             "type": "array",
             "minItems": 1,
             "maxItems": 20,
             "items": {
-              "description": "Ticket number, such as 7 or \"#7\".",
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "type": "string",
-                  "pattern": "^#?[1-9][0-9]*$"
-                }
-              ]
+              "$ref": "#/$defs/ticketRef"
             }
           }
         }
@@ -1987,8 +1874,8 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "ticket": {
+        "$defs": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -2011,6 +1898,14 @@
               "minLength": 1,
               "maxLength": 300
             }
+          }
+        },
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "messageIds": {
+            "$ref": "#/$defs/messageIds"
           },
           "items": {
             "type": "array",
@@ -2021,28 +1916,10 @@
               "additionalProperties": false,
               "properties": {
                 "ticket": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "messageIds": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 50,
-                  "description": "Message IDs as shown in this conversation, or \"adapter/chat/message\" IDs for messages in other chats.",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 300
-                  }
+                  "$ref": "#/$defs/messageIds"
                 }
               },
               "required": [
@@ -2072,8 +1949,8 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "ticket": {
+        "$defs": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -2096,6 +1973,14 @@
               "minLength": 1,
               "maxLength": 300
             }
+          }
+        },
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "messageIds": {
+            "$ref": "#/$defs/messageIds"
           },
           "items": {
             "type": "array",
@@ -2106,28 +1991,10 @@
               "additionalProperties": false,
               "properties": {
                 "ticket": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "messageIds": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 50,
-                  "description": "Message IDs as shown in this conversation, or \"adapter/chat/message\" IDs for messages in other chats.",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 300
-                  }
+                  "$ref": "#/$defs/messageIds"
                 }
               },
               "required": [
@@ -2216,8 +2083,8 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "ticket": {
+        "$defs": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -2317,6 +2184,47 @@
               "type": "string",
               "pattern": "^R[1-9][0-9]*\\.[1-9][0-9]*$"
             }
+          }
+        },
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "kind": {
+            "$ref": "#/$defs/kind"
+          },
+          "title": {
+            "$ref": "#/$defs/title"
+          },
+          "body": {
+            "$ref": "#/$defs/body"
+          },
+          "approved": {
+            "$ref": "#/$defs/approved"
+          },
+          "pain": {
+            "$ref": "#/$defs/pain"
+          },
+          "outcome": {
+            "$ref": "#/$defs/outcome"
+          },
+          "adds": {
+            "$ref": "#/$defs/adds"
+          },
+          "notDoing": {
+            "$ref": "#/$defs/notDoing"
+          },
+          "whyNotExisting": {
+            "$ref": "#/$defs/whyNotExisting"
+          },
+          "continueJob": {
+            "$ref": "#/$defs/continueJob"
+          },
+          "selfDecided": {
+            "$ref": "#/$defs/selfDecided"
+          },
+          "handles": {
+            "$ref": "#/$defs/handles"
           },
           "items": {
             "type": "array",
@@ -2327,105 +2235,43 @@
               "additionalProperties": false,
               "properties": {
                 "ticket": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "kind": {
-                  "type": "string",
-                  "enum": [
-                    "requirements",
-                    "design",
-                    "mockup",
-                    "diff",
-                    "test_report",
-                    "deploy_record",
-                    "evidence",
-                    "note"
-                  ]
+                  "$ref": "#/$defs/kind"
                 },
                 "title": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200
+                  "$ref": "#/$defs/title"
                 },
                 "body": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 100000,
-                  "description": "The body. For requirements, what follows the opening section."
+                  "$ref": "#/$defs/body"
                 },
                 "approved": {
-                  "type": "boolean",
-                  "description": "The owner approved this version."
+                  "$ref": "#/$defs/approved"
                 },
                 "pain": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4000,
-                  "description": "Requirements: the pain point, one line: a situation that happened, with the owner’s words and message ID."
+                  "$ref": "#/$defs/pain"
                 },
                 "outcome": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4000,
-                  "description": "Requirements: after this ships, one line: what the same situation shows when run again."
+                  "$ref": "#/$defs/outcome"
                 },
                 "adds": {
-                  "type": "array",
-                  "maxItems": 50,
-                  "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 1000
-                  },
-                  "description": "Requirements: what this adds that users see, fill in or learn, and every mechanism that costs time or tokens on each turn. An empty list means it adds nothing."
+                  "$ref": "#/$defs/adds"
                 },
                 "notDoing": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4000,
-                  "description": "Requirements, optional: what someone would expect that is deliberately not done."
+                  "$ref": "#/$defs/notDoing"
                 },
                 "whyNotExisting": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 8000,
-                  "description": "Requirements, when adds lists something: without new settings, commands or mechanisms, can what exists do it? If not, why not?"
+                  "$ref": "#/$defs/whyNotExisting"
                 },
                 "continueJob": {
-                  "type": "string",
-                  "minLength": 8,
-                  "maxLength": 64,
-                  "description": "Requirements: the waiting runner job whose lead’s findings this version answers. It goes on with this version instead of being cancelled; send it the answer with job.reply."
+                  "$ref": "#/$defs/continueJob"
                 },
                 "selfDecided": {
-                  "type": "array",
-                  "maxItems": 50,
-                  "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 1000
-                  },
-                  "description": "Requirements: the decisions in this version that you made yourself and that change what users see. An empty list when there are none."
+                  "$ref": "#/$defs/selfDecided"
                 },
                 "handles": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 50,
-                  "description": "Review findings this handles, by the ids the review lists, such as \"R12.1\".",
-                  "items": {
-                    "type": "string",
-                    "pattern": "^R[1-9][0-9]*\\.[1-9][0-9]*$"
-                  }
+                  "$ref": "#/$defs/handles"
                 }
               },
               "required": [
@@ -2511,8 +2357,8 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "ticket": {
+        "$defs": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -2541,6 +2387,20 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+          }
+        },
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "stage": {
+            "$ref": "#/$defs/stage"
+          },
+          "commit": {
+            "$ref": "#/$defs/commit"
+          },
+          "note": {
+            "$ref": "#/$defs/note"
           },
           "items": {
             "type": "array",
@@ -2551,34 +2411,16 @@
               "additionalProperties": false,
               "properties": {
                 "ticket": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "stage": {
-                  "type": "string",
-                  "enum": [
-                    "merged",
-                    "deployed"
-                  ]
+                  "$ref": "#/$defs/stage"
                 },
                 "commit": {
-                  "type": "string",
-                  "pattern": "^[0-9a-fA-F]{7,64}$",
-                  "description": "The merged or deployed commit SHA."
+                  "$ref": "#/$defs/commit"
                 },
                 "note": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 500
+                  "$ref": "#/$defs/note"
                 }
               },
               "required": [
@@ -2803,8 +2645,8 @@
       "schema": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "ticket": {
+        "$defs": {
+          "ticketRef": {
             "description": "Ticket number, such as 7 or \"#7\".",
             "anyOf": [
               {
@@ -2877,6 +2719,29 @@
                 "status"
               ]
             }
+          }
+        },
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/ticketRef"
+          },
+          "text": {
+            "$ref": "#/$defs/text"
+          },
+          "autonomous": {
+            "$ref": "#/$defs/autonomous"
+          },
+          "overrides": {
+            "$ref": "#/$defs/overrides"
+          },
+          "reason": {
+            "$ref": "#/$defs/reason"
+          },
+          "handles": {
+            "$ref": "#/$defs/handles"
+          },
+          "questions": {
+            "$ref": "#/$defs/questions"
           },
           "items": {
             "type": "array",
@@ -2887,78 +2752,25 @@
               "additionalProperties": false,
               "properties": {
                 "ticket": {
-                  "description": "Ticket number, such as 7 or \"#7\".",
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^#?[1-9][0-9]*$"
-                    }
-                  ]
+                  "$ref": "#/$defs/ticketRef"
                 },
                 "text": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 2000
+                  "$ref": "#/$defs/text"
                 },
                 "autonomous": {
-                  "type": "boolean"
+                  "$ref": "#/$defs/autonomous"
                 },
                 "overrides": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "description": "The id of your own decision that the owner overrode with this one."
+                  "$ref": "#/$defs/overrides"
                 },
                 "reason": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 2000,
-                  "description": "Why the owner overrode it, with overrides."
+                  "$ref": "#/$defs/reason"
                 },
                 "handles": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 50,
-                  "description": "Review findings this handles, by the ids the review lists, such as \"R12.1\".",
-                  "items": {
-                    "type": "string",
-                    "pattern": "^R[1-9][0-9]*\\.[1-9][0-9]*$"
-                  }
+                  "$ref": "#/$defs/handles"
                 },
                 "questions": {
-                  "type": "array",
-                  "maxItems": 50,
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                      "n": {
-                        "type": "integer",
-                        "minimum": 1
-                      },
-                      "status": {
-                        "type": "string",
-                        "enum": [
-                          "accepted",
-                          "changed",
-                          "deferred",
-                          "open"
-                        ]
-                      },
-                      "answer": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 2000
-                      }
-                    },
-                    "required": [
-                      "n",
-                      "status"
-                    ]
-                  }
+                  "$ref": "#/$defs/questions"
                 }
               },
               "required": [

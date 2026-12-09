@@ -366,17 +366,33 @@ function batchItems<T>(args: unknown): T[] {
   return [value];
 }
 
+/**
+ * Each field is defined once in `$defs`: the top level and each of `items`
+ * point at it, and every use of `ticketRef` points at one shared definition.
+ */
 function batchSchema(
   properties: Record<string, unknown>,
   required: readonly string[],
   shared: Record<string, unknown> = {},
 ) {
+  const defs: Record<string, unknown> = {};
+  const refs = Object.fromEntries(
+    Object.entries(properties).map(([name, schema]) => {
+      if (schema === ticketRef) {
+        defs.ticketRef = ticketRef;
+        return [name, ticketRefPointer];
+      }
+      defs[name] = shareTicketRef(schema, defs);
+      return [name, { $ref: `#/$defs/${name}` }];
+    }),
+  );
   return {
     type: 'object',
     additionalProperties: false,
+    $defs: defs,
     properties: {
-      ...shared,
-      ...properties,
+      ...shareTicketRef(shared, defs),
+      ...refs,
       items: {
         type: 'array',
         minItems: 1,
@@ -384,13 +400,33 @@ function batchSchema(
         items: {
           type: 'object',
           additionalProperties: false,
-          properties,
+          properties: refs,
           required: required.filter((name) => !(name in shared)),
         },
       },
     },
     anyOf: [{ required: ['items'] }, { required: [...required] }],
   };
+}
+
+const ticketRefPointer = { $ref: '#/$defs/ticketRef' };
+
+/** Replaces each use of `ticketRef` in a schema with a pointer to `defs.ticketRef`. */
+function shareTicketRef<T>(schema: T, defs: Record<string, unknown>): T {
+  if (schema === ticketRef) {
+    defs.ticketRef = ticketRef;
+    return ticketRefPointer as T;
+  }
+  if (Array.isArray(schema))
+    return schema.map((item: unknown) => shareTicketRef(item, defs)) as T;
+  if (schema && typeof schema === 'object')
+    return Object.fromEntries(
+      Object.entries(schema).map(([key, value]) => [
+        key,
+        shareTicketRef(value, defs),
+      ]),
+    ) as T;
+  return schema;
 }
 
 const ticketRef = {
@@ -3608,13 +3644,14 @@ export class Tickets {
         schema: {
           type: 'object',
           additionalProperties: false,
+          $defs: { ticketRef },
           properties: {
-            ticket: ticketRef,
+            ticket: ticketRefPointer,
             tickets: {
               type: 'array',
               minItems: 1,
               maxItems: batchLimit,
-              items: ticketRef,
+              items: ticketRefPointer,
             },
           },
         },
