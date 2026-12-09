@@ -461,9 +461,18 @@ test('renders each message with its source and trust, a compact sender, a millis
   assert.deepEqual(lines.slice(0, 1).concat(lines.slice(2)), [
     `{"source":"message","trust":"owner","id":"1","at":${at},"from":["owner","Owner"],"attachments":[${image}],"content":"a photo"}`,
     `{"source":"message","trust":"member","id":"3","at":${at},"from":["member"],"content":"no name"}`,
-    `{"source":"message","trust":"member","id":"4","at":${at},"from":["member","Ada"],"replyTo":{"id":"1","from":["owner","Owner"],"text":"a photo","attachments":[${image}],"replyChain":[{"id":"1","from":["owner","Owner"],"text":"a photo","attachments":[${image}]}]},"content":"about the photo"}`,
-    `{"source":"message","trust":"owner","id":"5","at":${at},"from":["owner","Owner"],"replyTo":{"id":"3","from":["member"],"text":"no name"},"content":"yes"}`,
+    // A replied message already in the context is named by ID and sender.
+    `{"source":"message","trust":"member","id":"4","at":${at},"from":["member","Ada"],"replyTo":{"id":"1","from":["owner","Owner"]},"content":"about the photo"}`,
+    `{"source":"message","trust":"owner","id":"5","at":${at},"from":["owner","Owner"],"replyTo":{"id":"3","from":["member"]},"content":"yes"}`,
   ]);
+  // A replied message outside the context keeps its text and attachments.
+  assert.equal(
+    renderTurnContext(
+      blocks.filter(({ message }) => message?.id === '4'),
+      () => true,
+    ),
+    `{"source":"message","trust":"member","id":"4","at":${at},"from":["member","Ada"],"replyTo":{"id":"1","from":["owner","Owner"],"text":"a photo","attachments":[${image}]},"content":"about the photo"}`,
+  );
   // The agent's own reply has no sender; its time is the recorded time.
   assert.match(
     lines[1]!,
