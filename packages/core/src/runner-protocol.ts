@@ -4,8 +4,13 @@
  * without loading the rest of core, so it must stay free of imports.
  */
 
-/** Bumped whenever a message changes incompatibly. */
-export const runnerProtocol = 1;
+/**
+ * Bumped whenever a message changes incompatibly or a new request is added.
+ * 2 added `runner.exec`; the gateway refuses it on an older runner.
+ */
+export const runnerProtocol = 2;
+/** The first protocol whose runners answer `runner.exec`. */
+export const runnerExecProtocol = 2;
 /** The oldest runner protocol the gateway still accepts. */
 export const minRunnerProtocol = 1;
 
@@ -32,6 +37,75 @@ export const runnerFrameBytes = 1024 * 1024;
 /** Characters of a running command's first line that `activity` carries. */
 export const runnerActivityCommandChars = 200;
 export const runnerDiffChunkBytes = 256 * 1024;
+
+/**
+ * Limits of a direct run (`runner.exec`): its own slots beside the lead job
+ * slots, the default and longest run, and the bytes of stdout and of stderr
+ * that come back; the rest is cut and the result says so.
+ */
+export const runnerExecLimits = {
+  concurrent: 2,
+  defaultTimeoutMs: 60_000,
+  maxTimeoutMs: 300_000,
+  outputBytes: 64 * 1024,
+} as const;
+
+/** Where `runner.exec` connects: `user@host` or `user@host:port`. */
+export interface RunnerExecTarget {
+  /** `user@host`, passed to ssh after `--`. */
+  destination: string;
+  port?: number;
+}
+
+/**
+ * Parses the `host` of `runner.exec`. `unsafe` is a value that starts with
+ * `-` or contains whitespace, which could turn into an ssh option or a
+ * second argument; `format` is anything else that is not `user@host` or
+ * `user@host:port`.
+ */
+export function parseRunnerExecTarget(
+  text: string,
+): RunnerExecTarget | { error: 'format' | 'unsafe' } {
+  if (text.startsWith('-') || /\s/u.test(text)) return { error: 'unsafe' };
+  const match =
+    /^([A-Za-z0-9._][A-Za-z0-9._-]*)@([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])(?::(\d{1,5}))?$/u.exec(
+      text,
+    );
+  if (!match) return { error: 'format' };
+  const [, user, host, port] = match;
+  const destination = `${user}@${host!.replace(/^\[|\]$/gu, '')}`;
+  if (port === undefined) return { destination };
+  const number = Number(port);
+  return number >= 1 && number <= 65_535
+    ? { destination, port: number }
+    : { error: 'format' };
+}
+
+const privateKeyBlock =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gu;
+
+/**
+ * Replaces private key blocks, including one cut off before its END line,
+ * with `[REDACTED]`. Only for plain text such as command output: in JSON a
+ * cut-off block would take the rest of the document with it.
+ */
+export function redactPrivateKeys(text: string) {
+  return text.replace(privateKeyBlock, '[REDACTED]');
+}
+
+/** What a direct run returned: its output already cut and redacted. */
+export interface RunnerExecResult {
+  /** The exit status of ssh, or of `timeout` when the run timed out. */
+  exitCode: number;
+  stderr: string;
+  /** Bytes the command wrote to stderr, before the cut. */
+  stderrBytes: number;
+  stderrTruncated: boolean;
+  stdout: string;
+  stdoutBytes: number;
+  stdoutTruncated: boolean;
+  timedOut: boolean;
+}
 
 export type RunnerBackendKind = 'podman' | 'docker' | 'host';
 
@@ -350,6 +424,7 @@ export type RunnerMessage =
       text: string;
       type: 'diff.chunk';
     }
+  | ({ requestId: string; type: 'exec.result' } & RunnerExecResult)
   | {
       expiresAt: number;
       loginId: string;
@@ -456,7 +531,19 @@ export type GatewayMessage =
       type: 'login.start';
     }
   | { code: string; loginId: string; requestId: string; type: 'login.answer' }
-  | { git: GitIdentity; requestId: string; type: 'runner.git' };
+  | { git: GitIdentity; requestId: string; type: 'runner.git' }
+  /**
+   * Runs one command on another host over ssh with the runner's work key,
+   * where query jobs run, without a lead; answered with `exec.result`.
+   */
+  | {
+      command: string;
+      destination: string;
+      port?: number;
+      requestId: string;
+      timeoutMs: number;
+      type: 'runner.exec';
+    };
 
 /** Parses one frame; returns undefined for anything that is not a typed object. */
 export function parseFrame<T extends { type: string }>(

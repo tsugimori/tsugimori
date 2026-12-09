@@ -370,6 +370,20 @@ const messages = {
       notRunnerJob: (id: string) => `Job ${c(id)} is not a runner job.`,
       runnerOffline: (id: string) =>
         `Runner ${c(id)} is not connected, so this cannot reach it now.`,
+      execOwnerOnly:
+        'Only the owner can have me ssh to another host through a runner.',
+      execBadHost: (unsafe: boolean) =>
+        unsafe
+          ? 'host must not start with - or contain whitespace.'
+          : 'host must be user@host or user@host:port.',
+      execBusy: (runner: string, limit: number) =>
+        `Runner ${c(runner)} already runs ${limit} direct commands. Try again when one has finished.`,
+      execNeedsUpdate: (runner: string) =>
+        `Runner ${c(runner)} runs an older version without direct commands. It updates once its jobs have finished; try again after that.`,
+      execFailed: (detail: string) =>
+        `The command could not run on the runner:\n${detail}`,
+      execCut: (kept: number, total: number) =>
+        `[cut: first ${kept} of ${total} bytes]`,
       prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
         `${c(tool)} is not logged in on runner ${c(runner)}, so this job will stop after pushing its branch and will not open a ${tool === 'gh' ? 'pull request' : 'merge request'}.`,
       reviewFindingsOpen: (ticket: number, findings: string[]) =>
@@ -1125,6 +1139,18 @@ const messages = {
         `工作 ${c(id)} 沒有待回答的問題（狀態 ${status}）。`,
       notRunnerJob: (id: string) => `工作 ${c(id)} 不是執行器工作。`,
       runnerOffline: (id: string) => `執行器 ${c(id)} 未連線，目前無法送達。`,
+      execOwnerOnly: '只有 owner 能叫我經 runner ssh 到別台。',
+      execBadHost: (unsafe: boolean) =>
+        unsafe
+          ? 'host 不能以 - 開頭，也不能含空白。'
+          : 'host 必須是 user@host 或 user@host:port。',
+      execBusy: (runner: string, limit: number) =>
+        `執行器 ${c(runner)} 已經在跑 ${limit} 個直接執行的指令，等其中一個跑完再試。`,
+      execNeedsUpdate: (runner: string) =>
+        `執行器 ${c(runner)} 的版本較舊，還不能直接執行指令；它會在工作做完後更新，之後再試。`,
+      execFailed: (detail: string) => `指令無法在執行器上執行：\n${detail}`,
+      execCut: (kept: number, total: number) =>
+        `[已截斷：只留前 ${kept} 位元組，共 ${total} 位元組]`,
       prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
         `執行器 ${c(runner)} 上的 ${c(tool)} 未登入，這個工作會停在推送分支，不會開 ${tool === 'gh' ? 'pull request' : 'merge request'}。`,
       reviewFindingsOpen: (ticket: number, findings: string[]) =>
