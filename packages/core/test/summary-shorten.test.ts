@@ -173,7 +173,7 @@ test('a rewrite that times out trims by whole entries', async (t) => {
     {
       context: {
         recentMessages: 2,
-        summary: { minMessages: 2, timeoutMs: 1_000 },
+        summary: { minMessages: 2, timeoutMs: 250 },
       },
     },
   );

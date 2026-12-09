@@ -89,8 +89,8 @@ async function fixture(
     {
       name: 'line',
       adapters: {
-        line: ({ id }) =>
-          new LineAdapter({ fetch: mockApi }, id, {
+        line: ({ id }) => {
+          const adapter = new LineAdapter({ fetch: mockApi }, id, {
             ingress: {
               onStatus() {},
               async register(path, route) {
@@ -111,7 +111,11 @@ async function fixture(
             postbackDirectory: join(workspace, 'line'),
             secret,
             token: 'fake-access-token',
-          }),
+          });
+          // Messages to one chat need no pause between them here.
+          adapter.capabilities.outboundRate = { minIntervalMs: 0 };
+          return adapter;
+        },
       },
     },
     {

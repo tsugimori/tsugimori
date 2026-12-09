@@ -81,17 +81,24 @@ function removeFromShell(
 }
 
 test('CLI prints the plan, accepts an interactive cancellation and supports --yes', async (t) => {
-  const root = await workspace(t, 'telegram');
-  const cancelled = await removeFromShell(root, 'no\n', [], 'telegram-old');
+  // Each CLI process takes a while to start, so both run at once in
+  // identical workspaces.
+  const [kept, root] = await Promise.all([
+    workspace(t, 'telegram'),
+    workspace(t, 'telegram'),
+  ]);
+  const [cancelled, removed] = await Promise.all([
+    removeFromShell(kept, 'no\n', [], 'telegram-old'),
+    removeFromShell(root, '', ['--yes'], 'telegram-old'),
+  ]);
   assert.match(cancelled, /Removal plan/);
   assert.match(cancelled, /Type yes to delete/);
   assert.match(cancelled, /Removal cancelled/);
   assert.equal(
-    JSON.parse(await readFile(join(root, 'tsugimori.json'), 'utf8'))
+    JSON.parse(await readFile(join(kept, 'tsugimori.json'), 'utf8'))
       .platforms[0]?.id,
     'telegram-old',
   );
-  const removed = await removeFromShell(root, '', ['--yes'], 'telegram-old');
   assert.match(removed, /Removal plan/);
   assert.match(removed, /Removed platform telegram-old/);
   assert.doesNotMatch(removed, /Type yes to delete/);

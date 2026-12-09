@@ -174,13 +174,15 @@ test('mail tools are offered in every turn and run only for the owner', async (t
 });
 
 test('a schedule runs mail tools only when the owner created it', async (t) => {
+  // The scheduler checks for due schedules when the test ticks its interval.
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const f = await mailFixture(t);
   await f.platform.emit(
     inbound('allow', '/allowlist add', { chatKind: 'group' }),
   );
   for (const createdBy of ['owner', 'member']) {
     const before = f.turns.length;
-    const at = Date.now() + 10;
+    const at = Date.now();
     assert.ok(
       f.store.createSchedule(
         {
@@ -201,6 +203,7 @@ test('a schedule runs mail tools only when the owner created it', async (t) => {
         Infinity,
       ),
     );
+    t.mock.timers.tick(1_000);
     await until(t, () => f.turns.length > before);
     await f.gateway.idle();
   }
