@@ -70,6 +70,8 @@ The refresh credential lives at `data/adapters/<id>/home/refresh-token.json` in 
 
 Teams declares free outbound push and can edit and delete its own messages, so text that an agent writes before a tool call appears as a temporary progress message.
 
+The adapter does not report the formatting Teams received, so the gateway's trace records the formatting of its messages as `not reported` (see [Check what a message showed](../../docs/messages-and-media.md#check-what-a-message-showed)).
+
 The adapter's agent guidance tells the agent to tag people with a `[Name](teams://user?id=<sender id>)` link, because plain `@Name` text and `<at>` tags do not notify anyone. The plugin declares this link as its mention syntax, so the gateway treats it as a mention in schedule approval and delivery checks.
 
 ## Images and files

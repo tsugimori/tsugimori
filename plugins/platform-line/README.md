@@ -102,6 +102,7 @@ Approval cards always push, in every mode, so no approval card waits behind a pu
 ### Bubbles
 
 - Queued text, stickers, images, video, and audio are delivered in tool-call order, followed by the final answer text.
+- Text is sent without formatting, and each text part reports so for the gateway's trace (see [Check what a message showed](../../docs/messages-and-media.md#check-what-a-message-showed)).
 - When the turn fits in five message objects, each text or media item keeps its own bubble.
 - For longer turns, the adapter joins each run of adjacent text with blank lines and splits runs over 5,000 UTF-16 code units, preferring paragraph breaks, then line breaks. Media separate text runs and stay in order.
 - The reply holds up to five objects, including on media-only turns. Any remaining overflow needs metered push; see [Push mode](#push-mode).
