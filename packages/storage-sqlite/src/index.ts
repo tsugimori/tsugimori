@@ -5393,10 +5393,15 @@ export class SqliteStore implements Store {
       throughSeq,
       seenAfter,
       scopeChatId,
+      updatedAt,
     } = session;
     this.#db.transaction((tx) => {
       tx.insert(agentSessions)
-        .values({ ...session, checkpoint: checkpoint ?? null })
+        .values({
+          ...session,
+          checkpoint: checkpoint ?? null,
+          updatedAt: updatedAt ?? null,
+        })
         .onConflictDoUpdate({
           target: [
             agentSessions.adapterId,
@@ -5411,6 +5416,7 @@ export class SqliteStore implements Store {
             throughSeq,
             seenAfter,
             scopeChatId: scopeChatId ?? null,
+            updatedAt: updatedAt ?? null,
           },
         })
         .run();

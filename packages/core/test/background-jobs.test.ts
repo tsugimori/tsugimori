@@ -301,6 +301,49 @@ test('a job wake-up reply keeps mentions, links, emails and git URLs as written'
   );
 });
 
+test('a job wake-up turn more than an hour after the last turn leaves the chat session alone', async (t) => {
+  let now = 1_000_000_000;
+  const f = await jobsFixture(t, { now: () => now });
+  const started = await f.startJob('start', {
+    cmd: ['wait', 'build'],
+    background: true,
+  });
+  await f.gateway.idle();
+  const session = {
+    ...chat,
+    agentId: 'test',
+    model: 'first',
+    instructionsHash: 'hash',
+    sessionId: 'chat-session',
+    seenAfter: [],
+    throughSeq: f.store.getMessage(chat, 'start')!.seq,
+    updatedAt: now,
+  };
+  f.store.setSession(session);
+  now += 2 * 60 * 60_000;
+  f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
+  const wake = await f.wakeFor(started.jobId);
+  await f.gateway.idle();
+  assert.equal(wake.request.resumeSessionId, undefined);
+  assert.ok(
+    !f.trace.recent.some(
+      ({ name, attrs }) => name === 'session.reset' && attrs.reason === 'idle',
+    ),
+  );
+  const wakeTask = f.store
+    .listChatTasks(chat)
+    .find(({ id }) => id !== f.job(started.jobId)?.taskId);
+  assert.equal(
+    f.store.getTaskExecution(wakeTask!.id)?.refs.session.reason,
+    'scheduled',
+  );
+  assert.deepEqual(f.store.getSession(chat, 'test'), {
+    ...session,
+    checkpoint: null,
+    scopeChatId: null,
+  });
+});
+
 test('a job wake-up turn shows the gateway status after 10 seconds and deletes it', async (t) => {
   const clock = manualClock();
   const f = await jobsFixture(t, { now: clock.now, schedule: clock.schedule });

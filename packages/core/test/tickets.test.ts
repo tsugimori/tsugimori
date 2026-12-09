@@ -617,19 +617,28 @@ test('an instruction and a forward each start a turn at once, in either order', 
     chat: { id: '-100', title: 'Prod alerts' },
     sender: { id: '9', name: 'Alert bot' },
   };
-  const started = performance.now();
-  await f.send('c1', '查一下');
-  await f.settled();
-  await f.send('f1', 'Error: database is locked', {
+  const tasks = new Set<string>();
+  // Each message has its own task as soon as the gateway takes it, with no
+  // collection wait before the turn, whatever the host's speed.
+  const start = async (
+    id: string,
+    text: string,
+    overrides: Partial<InboundMessage> = {},
+  ) => {
+    await f.platform.emit(inbound(id, text, overrides));
+    const task = f.taskOf(id);
+    assert.ok(task, id);
+    tasks.add(task);
+    await f.settled();
+  };
+  await start('c1', '查一下');
+  await start('f1', 'Error: database is locked', {
     forwarded: true,
     forwardOrigin,
   });
-  await f.settled();
-  await f.send('f2', 'Error: timeout talking to upstream', { forwarded: true });
-  await f.settled();
-  await f.send('c2', 'can you check this?');
-  await f.settled();
-  assert.ok(performance.now() - started < 1_000);
+  await start('f2', 'Error: timeout talking to upstream', { forwarded: true });
+  await start('c2', 'can you check this?');
+  assert.equal(tasks.size, 4);
   assert.equal(f.turns.length, 4);
   for (const id of ['c1', 'f1', 'f2', 'c2'])
     assert.equal(f.sent(id).length, 1, id);

@@ -178,6 +178,7 @@ The gateway resumes the chat's existing agent session when possible and sends on
 - `/new` starts a new session.
 - `workspace.configure` changes the chat's effective agent, or a model, thinking or fast setting the agent cannot change per turn.
 - Session instructions change (see below).
+- More than an hour has passed since the turn that last saved the session ended. The provider's prompt cache has expired by then, so resuming would send the whole session again; the fresh session gets the rolling summary and recent messages instead. Tool results and reasoning from the old session do not carry over; the agent reads older messages through the [history tools](#history-tools). The task record shows the reason `idle`, and the trace records `session.reset` with the idle time. Scheduled and job wake-up turns are not affected.
 
 Settings resolve in this order: chat overrides, then approved chat workspace settings, then the agent entry in `tsugimori.json`, then provider defaults. Codex and Claude can change model, thinking, and fast settings on the next turn of an existing session.
 
