@@ -137,7 +137,8 @@ export const gitHookNames = [
  *   once at the end, so amend, rebase, cherry-pick and squash keep exactly
  *   one; other co-authors stay.
  * - `pre-push` refuses a push whose commits that are not on the base lack
- *   the trailer, and names them.
+ *   the trailer, and names them. Notes refs (`refs/notes/*`) are not
+ *   checked.
  *
  * Both act only while `TSUGIMORI_CO_AUTHOR` is set.
  */
@@ -172,6 +173,8 @@ pre-push)
     missing=
     while read -r local_ref local_sha remote_ref remote_sha; do
       case $local_sha in '' | *[!0]*) ;; *) continue ;; esac
+      # Notes, such as the record of passed checks, are not the job's commits.
+      case $remote_ref in refs/notes/*) continue ;; esac
       [ -n "$local_sha" ] || continue
       found=$(git log --format='%H%x09%(trailers:key=Co-authored-by,valueonly,separator=%x20)%x09%s' \
         "$local_sha" --not "$TSUGIMORI_BASE_REF" -- |

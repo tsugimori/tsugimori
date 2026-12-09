@@ -433,6 +433,17 @@ test('pre-push passes commits with the trailer and the repository’s hook can s
   repo.git(['push', '-q', 'origin', 'plain']);
 });
 
+test('pre-push does not check notes refs, such as recorded check passes', async () => {
+  const repo = await hookRepo();
+  const tree = repo.git(['rev-parse', 'HEAD^{tree}']);
+  repo.git(['notes', '--ref=refs/notes/checks', 'add', '-m', 'passed', tree]);
+  repo.git(['push', '-q', 'origin', 'refs/notes/checks:refs/notes/checks']);
+  assert.notEqual(
+    repo.git(['ls-remote', repo.origin, 'refs/notes/checks']),
+    '',
+  );
+});
+
 // Through the driver: the fake lead commits and pushes.
 
 function dispatch(

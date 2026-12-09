@@ -791,3 +791,97 @@ test('a restarted runner keeps the rounds the lead finished before it', async ()
     /^--- Round 2 \(latest\) ---\nThat notice is a leftover background wait\.\n\n--- Round 1 ---\nPR merged, all done\./,
   );
 });
+
+const notesOn = (origin: string) => {
+  try {
+    return execFileSync('git', ['notes', '--ref=refs/notes/checks', 'list'], {
+      cwd: origin,
+      encoding: 'utf8',
+    })
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split(' ')[1])
+      .sort();
+  } catch {
+    return [];
+  }
+};
+const treeOf = (origin: string, sha: string) =>
+  execFileSync('git', ['rev-parse', `${sha}^{tree}`], {
+    cwd: origin,
+    encoding: 'utf8',
+  }).trim();
+
+for (const delivery of ['branch', 'pr', 'direct'] as const)
+  test(`after a ${delivery} delivery the runner pushes the recorded check passes`, async () => {
+    const { fixture, events, job } = await started(
+      'Add the feature CHECKNOTE',
+      `job-notes-${delivery}`,
+      delivery,
+    );
+    await until(
+      () => job.meta.state === 'done',
+      () => job.poll(),
+    );
+    const result = events.at(-1);
+    assert.ok(result?.type === 'job.result');
+    assert.equal(result.pushed, true);
+    assert.equal(result.delivery?.error, undefined);
+    assert.deepEqual(notesOn(fixture.origin), [
+      treeOf(fixture.origin, result.headSha!),
+    ]);
+  });
+
+test('the runner merges check passes that origin already has before pushing', async () => {
+  const { fixture, events, job } = await started(
+    'Add the feature CHECKNOTE REMOTENOTE',
+    'job-notes-merge',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.delivery?.error, undefined);
+  assert.deepEqual(
+    notesOn(fixture.origin),
+    [
+      treeOf(fixture.origin, result.headSha!),
+      treeOf(fixture.origin, `${result.headSha!}~1`),
+    ].sort(),
+  );
+});
+
+test('a project without recorded check passes gets no notes pushed', async () => {
+  const { fixture, events, job } = await started(
+    'Add the feature',
+    'job-notes-none',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  assert.equal(events.at(-1)?.type, 'job.result');
+  assert.deepEqual(notesOn(fixture.origin), []);
+});
+
+test('a refused notes push is noted but the job stays delivered', async () => {
+  const { fixture, events, job } = await started(
+    'Add the feature CHECKNOTE NOTESREJECT',
+    'job-notes-refused',
+  );
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.ok(result?.type === 'job.result');
+  assert.equal(result.status, 'done');
+  assert.equal(result.pushed, true);
+  assert.match(
+    result.delivery?.error ?? '',
+    /could not push refs\/notes\/checks[\s\S]*notes refused/,
+  );
+  assert.deepEqual(notesOn(fixture.origin), []);
+});

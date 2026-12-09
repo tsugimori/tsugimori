@@ -61,11 +61,11 @@ This file lists the project principles and development rules for anyone changing
 
 ## Development workflow
 
-- Run `corepack pnpm check` and make it pass before you push.
+- While you develop, run `corepack pnpm test:related`; run the full `corepack pnpm check` once before you open a pull request and make it pass, because the full suite on every change slows each update for everyone.
 - Do not push a feature to `main` while the owner is still discussing it, because `main` deploys through self-update.
 - Write Conventional Commits and fix a rejected message instead of bypassing the hook, as described in [CONTRIBUTING.md](CONTRIBUTING.md#commits).
 - Run independent work in parallel, such as separate worktrees for separate changes, and do not leave approved work queued without starting it.
-- Ship every change through the self-update path: push to `main` and let the launcher build, check, switch, and roll back. Do not add deployment steps that only work from one machine, and make sure every file read at runtime, such as migrations, schema, and package exports, is part of the build.
+- Ship every change through the self-update path: push to `main` and let the launcher build, run the check or reuse a recorded full-suite pass for the same tree, switch, and roll back. Do not add deployment steps that only work from one machine, and make sure every file read at runtime, such as migrations, schema, and package exports, is part of the build.
 - After a change is deployed, test it yourself in a test chat before you report it, and do not ask the owner to test what you can test. Test agent-facing changes on the agent they affect, and on both the Claude and Codex agents when their behavior can differ. If a part needs a person, say which part is untested.
 - Do every step your own access allows, such as commands, settings, and update checks, instead of handing it to the owner.
 - Update the documentation in the same change as the behavior. Keep plugin and package details in their own README and cross-cutting topics in [`docs/`](docs/README.md). When the docs and the code disagree, check what the code does, and raise logic problems for discussion instead of silently picking one.
