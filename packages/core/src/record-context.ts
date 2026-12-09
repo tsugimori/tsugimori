@@ -23,6 +23,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
+import { memoryGuidance } from './memory.ts';
 import {
   chatTicketGuidance,
   devTicketGuidance,
@@ -256,6 +257,7 @@ export async function reconstructContext(
             title: 'System guidelines',
             text: guidelineBlock.content,
           },
+          memory: { title: 'Memory guidelines', text: memoryGuidance },
           'private-guidelines': {
             title: 'System guidelines',
             text: privateGuidelineBlock.content,

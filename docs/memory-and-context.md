@@ -139,6 +139,19 @@ Forwarded messages cannot change memory. A scheduled turn acts as the schedule's
 
 Global notes appear first, then the chat's shared notes, then the notes of up to eight people: the sender and the most recent senders in the recent message window. Groups, direct messages, scheduled turns, and background consolidation can use global notes. A scheduled turn that delivers to another chat loads only global notes. Incognito turns skip memory.
 
+Each of these blocks holds the complete notes of one scope: global, the chat, or one person. A fresh session gets every block. A continued session gets a block only when its scope changed since the session last got it, and then gets the complete new version of that scope at the start of the turn's new content; the agent's guidance says the latest block of a scope replaces earlier ones. The session stores a SHA-256 of each block it holds for this comparison. After a compaction, whether the agent compacted on its own or after `/compact`, the next turn sends every block again, because the compacted session may no longer hold them. The trace records a `memory.context` event for each turn that loads memory, with the scopes sent and how many unchanged blocks were left out.
+
+### When a memory change starts a new session
+
+| Change                                                                                                                                             | Session                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `memory.save` or `memory.edit` that keeps every earlier bullet of the file, such as a plain save, in an addressed turn or background consolidation | Continues; the next turn gets the scope's new version.                     |
+| `memory.save` or `memory.edit` that removes or rewrites an earlier bullet, including `drop` and an edit of an existing bullet                      | Starts anew on the next turn, so the old text is no longer in the context. |
+| Background consolidation that removes chat bullets after promoting a fact to global notes                                                          | Starts anew on the next turn.                                              |
+| `memory.delete`, including deleting a whole person file                                                                                            | Starts anew on the next turn.                                              |
+
+A change to global notes that starts anew does so in every chat that is not incognito.
+
 ### View and forget
 
 | Request                      | Tool                            | Who                                                               |
@@ -179,6 +192,7 @@ The gateway resumes the chat's existing agent session when possible and sends on
 - `workspace.configure` changes the chat's effective agent, or a model, thinking or fast setting the agent cannot change per turn.
 - Session instructions change (see below).
 - More than an hour has passed since the turn that last saved the session ended. The provider's prompt cache has expired by then, so resuming would send the whole session again; the fresh session gets the rolling summary and recent messages instead. Tool results and reasoning from the old session do not carry over; the agent reads older messages through the [history tools](#history-tools). The task record shows the reason `idle`, and the trace records `session.reset` with the idle time. Scheduled and job wake-up turns are not affected.
+- A memory change removes or rewrites earlier notes (see [When a memory change starts a new session](#when-a-memory-change-starts-a-new-session)).
 
 Settings resolve in this order: chat overrides, then approved chat workspace settings, then the agent entry in `tsugimori.json`, then provider defaults. Codex and Claude can change model, thinking, and fast settings on the next turn of an existing session.
 

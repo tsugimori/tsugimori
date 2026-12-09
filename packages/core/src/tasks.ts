@@ -132,6 +132,7 @@ import {
   mediaUpload,
   prepareImage,
 } from './media.ts';
+import { memoryGuidance, memoryScope } from './memory.ts';
 import { progressEditIntervalMs } from './outbound-rate.ts';
 import { conversationId, DeliveryError, Outbound } from './outbound.ts';
 import { serviceLookup } from './registry.ts';
@@ -390,6 +391,8 @@ type Work = {
 
 type RunSession = {
   instructionsHash?: string | null;
+  /** Hashes of the memory notes blocks the session holds, by scope. */
+  memoryHashes?: Record<string, string> | null;
   model: string;
   /** A rerun resumes the stored session at this checkpoint, before the task. */
   resumeAt?: string;
@@ -1939,6 +1942,14 @@ export class Tasks {
     );
   }
 
+  /** Makes the next turn of a compacted session send all memory again. */
+  #forgetSessionMemory(chat: ChatRef, agentId: string, sessionId?: string) {
+    const { store } = this.#deps;
+    const stored = store.getSession(chat, agentId);
+    if (stored && stored.sessionId === sessionId && stored.memoryHashes)
+      store.setSession({ ...stored, memoryHashes: null });
+  }
+
   #supersedeSessions(work: Work) {
     const chat = this.#deps.store.resolveChat(work.chat);
     for (const other of this.#chats.get(chatKey(chat))?.running ?? [])
@@ -2590,6 +2601,7 @@ export class Tasks {
             agentId: selected.agent.id,
             checkpoint: result.checkpoint ?? null,
             instructionsHash: result.instructionsHash,
+            memoryHashes: result.memoryHashes,
             model: result.scopeModel ?? model,
             sessionId: result.sessionId,
             scopeChatId: result.scopeChatId,
@@ -3615,6 +3627,8 @@ export class Tasks {
           ? m.compactUnsupported
           : m.compactSkipped;
       }
+      // The compacted session can lose memory sent earlier; the next turn sends it all.
+      store.setSession({ ...session, memoryHashes: null });
       if (result.shared) return m.compactSuccess;
       attrs.sessionScope = sessionScope(
         { ...chat, chatId: session.scopeChatId ?? chat.chatId },
@@ -3973,6 +3987,18 @@ export class Tasks {
               content: scheduleReplyStyle,
             },
           });
+        // Incognito turns skip memory and so its guidance.
+        if (incognitoId === undefined)
+          guidance.unshift({
+            kind: 'system',
+            name: 'memory',
+            block: {
+              scope: 'stable',
+              source: 'system',
+              trust: 'trusted',
+              content: memoryGuidance,
+            },
+          });
         // Like schedule-style, every non-incognito turn shares this stable guidance.
         // The chat's /dev mode picks the ordinary chat guidance; switching it
         // changes the instructions once, while every turn in one mode shares it.
@@ -4114,6 +4140,8 @@ export class Tasks {
           store.clearSession(chat);
         work.sessionId = session?.sessionId;
         work.sessionInstructionsHash = instructions.instructionsHash;
+        // A turn without memory leaves what the session holds as it was.
+        let memoryHashes = contextSession?.memoryHashes ?? null;
         work.sessionScopeChatId = session?.scopeChatId;
         work.sessionScopeModel = session?.model;
         const entries = await context.assembleWithRefs(
@@ -4160,8 +4188,27 @@ export class Tasks {
             local ? chat : undefined,
             people,
           );
+          // A continued session already holds the memory it was sent, so only
+          // a changed scope goes again, as its complete new version.
+          const held = contextSession?.memoryHashes ?? {};
+          const current: Record<string, string> = {};
+          const changed = memory.filter((block) => {
+            const scope = memoryScope(block.content);
+            if (scope === undefined) return true;
+            const hash = createHash('sha256')
+              .update(block.content)
+              .digest('hex');
+            current[scope] = hash;
+            return held[scope] !== hash;
+          });
+          memoryHashes = { ...held, ...current };
+          trace.record('memory.context', {
+            ...attrs,
+            sent: changed.map((block) => memoryScope(block.content) ?? null),
+            unchanged: memory.length - changed.length,
+          });
           entries.unshift(
-            ...memory.map((block) => ({ kind: 'new' as const, block })),
+            ...changed.map((block) => ({ kind: 'new' as const, block })),
           );
         }
         if (!ephemeral && incognitoId === undefined) {
@@ -4316,6 +4363,7 @@ export class Tasks {
           blocks: entries.map(({ block }) => block),
           contextSession,
           forkSessionId,
+          memoryHashes,
           instructions,
           instructionsChanged,
           newMessages: new Set(
@@ -4347,6 +4395,7 @@ export class Tasks {
       .finally(endContext);
 
     const { contextSession, forkSessionId, instructions, session } = assembled;
+    let compacted = false;
     let blocks = assembled.blocks;
     let newMessages = assembled.newMessages;
     let sessionId = session?.sessionId;
@@ -4661,6 +4710,8 @@ export class Tasks {
             onSession: (sessionId) => {
               attempt.session = {
                 instructionsHash: instructions.instructionsHash,
+                // A retry sends again what this attempt may have sent.
+                memoryHashes: contextSession?.memoryHashes ?? null,
                 model: sessionId === session?.sessionId ? session.model : model,
                 scopeChatId:
                   sessionId === session?.sessionId
@@ -4706,6 +4757,12 @@ export class Tasks {
               if (typeof result === 'object' && 'pending' in result)
                 return { pending: true, reason: pendingNativeApproval };
               return result === true;
+            },
+            // A post-turn compaction can end after the session was saved.
+            reportCompaction: (event) => {
+              if (event.status === 'error') return;
+              compacted = true;
+              this.#forgetSessionMemory(chat, agent.id, sessionId);
             },
             reportFileRead: (path) =>
               this.#deps.parallelWrites.saw(work.id, path),
@@ -4797,6 +4854,8 @@ export class Tasks {
       checkpoint,
       instructionBlocks: assembled.blocks.filter(isStableInstruction),
       instructionsHash: instructions.instructionsHash,
+      // A compaction can drop memory sent earlier, so the next turn sends it all.
+      memoryHashes: compacted ? null : assembled.memoryHashes,
       sessionId,
       scopeChatId:
         sessionId === session?.sessionId ? session?.scopeChatId : undefined,

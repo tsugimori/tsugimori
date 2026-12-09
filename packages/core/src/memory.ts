@@ -208,16 +208,35 @@ interface Dependencies {
 
 const chatMemoryPrefix = 'Chat memory ';
 
+const globalNotesPrefix = 'Global notes ';
+
+/** Tells the agent how memory blocks of a continued session relate. */
+export const memoryGuidance =
+  'Global notes and Chat memory blocks each hold the complete notes of one scope: global, the chat, or one person. A continued conversation sends a scope again only after it changes, and the latest block of a scope replaces every earlier one.';
+
 /** The person whose entries a recorded memory context block holds, if any. */
 export function memoryPerson(content: string) {
+  const scope = memoryScope(content);
+  return scope?.startsWith('person:')
+    ? scope.slice('person:'.length)
+    : undefined;
+}
+
+/**
+ * The scope a memory context block holds: `global`, `chat`, or
+ * `person:<native user ID>`. Undefined for any other block.
+ */
+export function memoryScope(content: string) {
+  if (content.startsWith(globalNotesPrefix)) return 'global';
   if (!content.startsWith(chatMemoryPrefix)) return;
   try {
     const entry = JSON.parse(content.slice(chatMemoryPrefix.length)) as {
       scope?: unknown;
       userId?: unknown;
     };
+    if (entry.scope === 'chat') return 'chat';
     return entry.scope === 'person' && typeof entry.userId === 'string'
-      ? entry.userId
+      ? `person:${entry.userId}`
       : undefined;
   } catch {
     return;
@@ -302,7 +321,7 @@ export class Memory {
             scope: 'inline',
             source: 'external',
             trust: 'untrusted',
-            content: `Global notes ${JSON.stringify({ scope: 'global', content: bullets(global) })}`,
+            content: `${globalNotesPrefix}${JSON.stringify({ scope: 'global', content: bullets(global) })}`,
           },
         ]
       : [];
@@ -713,9 +732,12 @@ export class Memory {
           if (!missing(error)) throw error;
         });
       if (changed) await this.#deps.parallelWrites?.saw(taskId, path);
+      // An addition reaches resumed sessions as the scope's new version. A
+      // forgotten, rewritten, or merged bullet must leave the context, so the
+      // session starts anew whenever an earlier bullet is gone.
       if (
         operation === 'delete' ||
-        (changed && (operation === 'edit' || removed.size))
+        previous.some((entry) => !entries.includes(entry))
       )
         for (const chat of global ? this.#deps.store.listChats() : [record]) {
           if (operation === 'delete')

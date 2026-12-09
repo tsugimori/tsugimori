@@ -340,6 +340,7 @@ test('a job wake-up turn more than an hour after the last turn leaves the chat s
   assert.deepEqual(f.store.getSession(chat, 'test'), {
     ...session,
     checkpoint: null,
+    memoryHashes: null,
     scopeChatId: null,
   });
 });
