@@ -3398,6 +3398,17 @@ test('background memory promotes owner facts and rejects global changes sourced 
   await f.platform.emit(inbound('allow', '/allowlist add', group));
   await f.platform.emit(inbound('off', '/trigger off', group));
   await f.gateway.idle();
+  // Merging chat bullets into global notes starts the chat's session anew.
+  f.store.setSession({
+    ...chat,
+    agentId: 'test',
+    instructionsHash: 'hash',
+    model: 'test-model',
+    seenAfter: [],
+    sessionId: 'native',
+    throughSeq: 0,
+  });
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'native');
   f.store.setMemoryCursor(
     chat,
     f.store.recentMessages(chat, {
@@ -3439,6 +3450,7 @@ test('background memory promotes owner facts and rejects global changes sourced 
     `${previousGlobal}- ${birthday} (2026-12-02, msg owner-birthday, chat fake-main/room)\n`,
   );
   assert.equal(await readFile(localPath, 'utf8'), remaining);
+  assert.equal(f.store.getSession(chat, 'test'), undefined);
 });
 
 test('background memory defaults on with triggering off, excludes incognito, and can be disabled', async (t) => {
