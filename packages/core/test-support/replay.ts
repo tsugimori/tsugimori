@@ -33,8 +33,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Logger } from '../src/index.ts';
 
+import { rulesWriteAction } from '../src/content-write.ts';
 import { Gateway, PluginRegistry } from '../src/index.ts';
 import { Tickets } from '../src/tickets.ts';
+import { workspaceEditAction } from '../src/workspace-edit.ts';
 import { createPlatform } from '../test/fixtures/gateway.ts';
 
 /** One message of an exported thread. */
@@ -129,7 +131,7 @@ export interface ReplayEntry {
   ticketsAfterTurn: number[];
   /**
    * Approval cards the message's turns left pending, because nobody answers
-   * them in a replay. Turns still running then were stopped.
+   * them in a replay. Turns waiting for such a card were stopped.
    */
   unansweredApprovals: { action: string; id: string }[];
 }
@@ -553,6 +555,8 @@ const guidelinePaths = [
   join('memory', 'global.md'),
 ];
 const settleIntervalMs = 500;
+/** Approval actions whose cards do not hold their turn, as in `Tasks`. */
+const deferredActions = new Set([rulesWriteAction, workspaceEditAction]);
 
 async function exists(path: string) {
   try {
@@ -735,9 +739,10 @@ export async function runReplay(options: ReplayOptions): Promise<ReplayReport> {
     const seen = new Set<string>();
     /**
      * Waits until every turn finished. Nobody answers approval cards in a
-     * replay, so each pending approval is recorded once, and while turns are
-     * still running they are stopped, because one may wait for its card. A
-     * card that stays pending after its turn ended needs no stop.
+     * replay, so each pending approval is recorded once. A card that blocks
+     * its turn stops the running turns, because that turn would wait for it.
+     * A deferred card, such as a rule write, lets its turn go on, so the
+     * replay waits for that turn to end instead.
      */
     const settle = async () => {
       const unanswered: { action: string; id: string }[] = [];
@@ -749,7 +754,7 @@ export async function runReplay(options: ReplayOptions): Promise<ReplayReport> {
           seen.add(id);
           unanswered.push({ id, action });
         }
-        return pending.length > 0;
+        return pending.some(({ action }) => !deferredActions.has(action));
       };
       for (;;) {
         const idle = running.idle().then(() => true);
