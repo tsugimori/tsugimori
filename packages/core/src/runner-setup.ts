@@ -122,15 +122,20 @@ export class RunnerSetup {
       gitText === undefined || gitText === 'machine'
         ? undefined
         : parseGitIdentity(gitText);
+    const where = rest[0];
+    // Without --id a remote runner takes over the remote record that stopped
+    // mid-pairing; anything else gets a new ID.
+    const stuck =
+      options.has('--id') || where !== 'remote' ? undefined : this.#stuck();
     const id = options.has('--id')
       ? options.get('--id')
-      : suggestedRunnerId(
+      : (stuck?.id ??
+        suggestedRunnerId(
           new Set(this.#deps.store.listRunners().map((runner) => runner.id)),
-        );
+        ));
     const toolsText = options.get('--tools');
     const tools =
       toolsText === undefined ? undefined : parseRunnerTools(toolsText);
-    const where = rest[0];
     if (
       !id ||
       !isInstanceId(id) ||
@@ -142,9 +147,15 @@ export class RunnerSetup {
       return;
     }
     if (where === undefined) {
+      // A stuck remote record decides the remote ID once that place is
+      // chosen, so the remote button leaves the ID open.
+      const remoteOpen = !options.has('--id') && this.#stuck() !== undefined;
       await context.reply(`${m.plan}\n${m.name(id)}\n${m.where}`, [
         { value: `runner here --id ${id}`, label: m.thisHost },
-        { value: `runner remote --id ${id}`, label: m.anotherMachine },
+        {
+          value: remoteOpen ? 'runner remote' : `runner remote --id ${id}`,
+          label: m.anotherMachine,
+        },
       ]);
       return;
     }
@@ -156,12 +167,17 @@ export class RunnerSetup {
       await context.reply(m.needsIngress);
       return;
     }
+    const takeover = stuck
+      ? stuck.tokenHash
+        ? m.replacesStuck(stuck.id)
+        : m.reusesStuck(stuck.id)
+      : undefined;
     if (!tools) {
       const choice = (value: string, label: string) => ({
         value: `runner ${where} --id ${id} --tools ${value}`,
         label,
       });
-      await context.reply(m.tools, [
+      await context.reply(takeover ? `${takeover}\n${m.tools}` : m.tools, [
         choice('none', m.noTools),
         choice('gh', 'gh'),
         choice('glab', 'glab'),
@@ -179,6 +195,7 @@ export class RunnerSetup {
       const usable = where === 'remote' || Boolean(machine);
       await context.reply(
         [
+          ...(takeover ? [takeover] : []),
           m.gitStep,
           where === 'remote'
             ? m.gitRemote
@@ -211,7 +228,8 @@ export class RunnerSetup {
         `runner/${id}`,
         context.chat.adapterId,
       );
-      await context.reply(sent ? m.codeSent(id) : m.codeNotSent(id));
+      const result = sent ? m.codeSent(id) : m.codeNotSent(id);
+      await context.reply(takeover ? `${takeover}\n${result}` : result);
       return;
     }
     const base = this.#deps.localUrl();
@@ -264,6 +282,25 @@ export class RunnerSetup {
       ...(paired && { repaired: true }),
     });
     return { id, url: `${base}${runnerPaths.socket}`, code };
+  }
+
+  /**
+   * The remote runner record that stopped mid-pairing: never connected, not
+   * connected now and holding no unexpired code. A record without a token
+   * whose code expired counts too. The oldest one first.
+   */
+  #stuck() {
+    const now = Date.now();
+    return this.#deps.store
+      .listRunners()
+      .filter(
+        (runner) =>
+          !runner.local &&
+          runner.lastConnectedAt === null &&
+          !this.#deps.hub.connected(runner.id) &&
+          !(runner.pairingDigest && (runner.pairingExpiresAt ?? 0) > now),
+      )
+      .sort((a, b) => a.createdAt - b.createdAt)[0];
   }
 
   #pairing(id: string, local: boolean, context: RunnerSetupContext) {

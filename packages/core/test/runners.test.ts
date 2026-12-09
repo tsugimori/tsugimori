@@ -90,13 +90,14 @@ export async function hubFixture(
       return 'dispatched';
     },
   });
+  const logs: Record<string, unknown>[] = [];
   const hub = new RunnerHub({
     activity: (job) => shownActivity.push(job),
     jobs,
     limits,
     ...(now && { now }),
     locale: () => 'en',
-    log: () => {},
+    log: (entry) => logs.push(entry),
     notices: {
       connected: (runner) =>
         notices.push({ kind: 'connected', value: runner.id }),
@@ -258,6 +259,7 @@ export async function hubFixture(
     connect,
     hub,
     jobs,
+    logs,
     notices,
     pair,
     progress,
@@ -295,8 +297,14 @@ test('pairing swaps a one-use code for a token stored only as a hash', async (t)
   assert.equal(runner.tokenHash, hashRunnerSecret(paired.body.token!));
   assert.equal(runner.pairingDigest, null);
   assert.ok(!JSON.stringify(runner).includes(paired.body.token!));
-  // The code is spent.
+  // The code is spent: no other machine can pair with it.
   assert.equal((await f.pair(newer)).status, 401);
+  assert.deepEqual(f.logs.at(-1), {
+    level: 'warn',
+    event: 'runner.pair_rejected',
+    reason: 'not_found',
+    target: '127.0.0.1',
+  });
   assert.equal((await f.pair('wrong-code-value')).status, 401);
   const rejected = f.trace.recent.filter(
     ({ name }) => name === 'runner.pair_rejected',
@@ -316,6 +324,30 @@ test('pairing swaps a one-use code for a token stored only as a hash', async (t)
   assert.equal(f.store.getRunner('box')?.local, false);
 });
 
+test('a remote runner that paired but never connected pairs again under its ID; the old token stops working', async (t) => {
+  const f = await hubFixture(t);
+  const actor = { adapterId: chat.adapterId, userId: 'owner' };
+  const first = f.hub.createPairing('far', {
+    actor,
+    local: false,
+    setupChat: chat,
+  });
+  await f.hub.syncRoutes();
+  const old = (await f.pair(first)).body.token!;
+  const again = f.hub.createPairing('far', {
+    actor,
+    local: false,
+    setupChat: chat,
+  });
+  const paired = await f.pair(again);
+  assert.equal(paired.status, 200);
+  assert.equal(paired.body.runnerId, 'far');
+  assert.equal(f.store.listRunners().length, 1);
+  await assert.rejects(f.connect(old), /status 401/);
+  const live = await f.connect(paired.body.token!);
+  assert.equal(live.welcome.protocol, runnerProtocol);
+});
+
 test('an expired code is refused and failed attempts are rate limited', async (t) => {
   let now = 1_000_000;
   const f = await hubFixture(t, { limits: { failedAttemptsPerMinute: 3 } });
@@ -327,13 +359,24 @@ test('an expired code is refused and failed attempts are rate limited', async (t
   const runner = f.store.getRunner('box')!;
   f.store.saveRunner({ ...runner, pairingExpiresAt: Date.now() - 1 });
   await f.hub.syncRoutes();
-  assert.equal((await f.pair(code)).status, 401);
+  const refused = await f.pair(code);
+  assert.equal(refused.status, 401);
+  // The response names nothing but the refusal.
+  assert.deepEqual(refused.body, { error: 'invalid_code' });
   assert.ok(
     f.trace.recent.some(
       ({ attrs, name }) =>
-        name === 'runner.pair_rejected' && attrs.reason === 'expired_code',
+        name === 'runner.pair_rejected' &&
+        attrs.reason === 'expired' &&
+        attrs.address === '127.0.0.1',
     ),
   );
+  assert.deepEqual(f.logs.at(-1), {
+    level: 'warn',
+    event: 'runner.pair_rejected',
+    reason: 'expired',
+    target: '127.0.0.1',
+  });
   now += 1;
   await f.pair('nope-nope-nope-1');
   await f.pair('nope-nope-nope-2');

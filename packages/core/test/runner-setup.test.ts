@@ -132,7 +132,7 @@ test('runner IDs are suggested in order', () => {
 
 test('/setup add runner states the steps and offers both places', async (t) => {
   const f = setupFixture(t);
-  f.store.saveRunner(runner('runner'));
+  f.store.saveRunner({ ...runner('runner'), lastConnectedAt: 5 });
   await f.setup.add('', f.context);
   const [first] = f.replies;
   assert.match(first!.text, /^Steps: 1\. name 2\. where it runs/u);
@@ -149,6 +149,125 @@ test('/setup add runner states the steps and offers both places', async (t) => {
   assert.match(f.replies.at(-1)!.text, /^Usage:/u);
   await f.setup.add('here --id box --tools none --git nobody', f.context);
   assert.match(f.replies.at(-1)!.text, /^Usage:/u);
+});
+
+/** A remote record that stopped mid-pairing, with any fields changed. */
+function stuckRunner(
+  id: string,
+  overrides: Partial<RunnerRecord> = {},
+): RunnerRecord {
+  return { ...runner(id), createdAt: 1, ...overrides };
+}
+
+test('a remote runner without --id takes over the remote record that was paired but never connected', async (t) => {
+  const f = setupFixture(t);
+  f.store.saveRunner(stuckRunner('runner'));
+  await f.setup.add('remote', f.context);
+  const reply = f.replies.at(-1)!;
+  assert.match(
+    reply.text,
+    /^This replaces runner, which did not finish pairing; its old token stops working\.\n/u,
+  );
+  assert.deepEqual(
+    reply.choices?.map(({ value }) => value),
+    [
+      'runner remote --id runner --tools none',
+      'runner remote --id runner --tools gh',
+      'runner remote --id runner --tools glab',
+      'runner remote --id runner --tools gh,glab',
+    ],
+  );
+  // Typed in full, the code goes out for the same ID with the notice.
+  await f.setup.add('remote --tools none --git machine', f.context);
+  assert.equal(f.calls[0]!.args[0], 'runner');
+  assert.match(f.replies.at(-1)!.text, /^This replaces runner/u);
+  // The buttons carry the ID, so the next steps add no notice.
+  await f.setup.add('remote --id runner --tools none', f.context);
+  assert.doesNotMatch(f.replies.at(-1)!.text, /did not finish pairing/u);
+});
+
+test('a remote record whose code expired before it was used is reused without mentioning a token', async (t) => {
+  const f = setupFixture(t);
+  f.store.saveRunner(
+    stuckRunner('far', {
+      tokenHash: null,
+      pairedAt: null,
+      pairingDigest: 'digest',
+      pairingExpiresAt: Date.now() - 1,
+    }),
+  );
+  await f.setup.add('remote', f.context);
+  const reply = f.replies.at(-1)!.text;
+  assert.match(reply, /^This reuses far, which did not finish pairing\.\n/u);
+  assert.doesNotMatch(reply, /token/u);
+});
+
+test('the suggested ID skips connected, pending, local and other-place records', async (t) => {
+  const f = setupFixture(t);
+  // Connected once, connected now, a code still valid, and local records
+  // (unused with an expired code, or paired) are all off limits.
+  f.store.saveRunner(stuckRunner('runner', { lastConnectedAt: 5 }));
+  f.store.saveRunner(stuckRunner('runner-2'));
+  f.online.add('runner-2');
+  f.store.saveRunner(
+    stuckRunner('runner-3', {
+      tokenHash: null,
+      pairedAt: null,
+      pairingDigest: 'digest',
+      pairingExpiresAt: Date.now() + 60_000,
+    }),
+  );
+  f.store.saveRunner(
+    stuckRunner('runner-4', {
+      local: true,
+      tokenHash: null,
+      pairedAt: null,
+      pairingDigest: 'digest',
+      pairingExpiresAt: Date.now() - 1,
+    }),
+  );
+  f.store.saveRunner(stuckRunner('runner-5', { local: true }));
+  await f.setup.add('remote', f.context);
+  const remote = f.replies.at(-1)!;
+  assert.doesNotMatch(remote.text, /did not finish pairing/u);
+  assert.equal(
+    remote.choices?.[0]?.value,
+    'runner remote --id runner-6 --tools none',
+  );
+  // This host never takes over a remote record.
+  const g = setupFixture(t);
+  g.store.saveRunner(stuckRunner('runner'));
+  await g.setup.add('here', g.context);
+  assert.doesNotMatch(g.replies.at(-1)!.text, /did not finish pairing/u);
+  assert.equal(
+    g.replies.at(-1)!.choices?.[0]?.value,
+    'runner here --id runner-2 --tools none',
+  );
+  // Without a place the remote button leaves the ID to the next step.
+  await g.setup.add('', g.context);
+  assert.deepEqual(
+    g.replies.at(-1)!.choices?.map(({ value }) => value),
+    ['runner here --id runner-2', 'runner remote'],
+  );
+  // An explicit --id is taken as it is, even for a connected runner.
+  f.online.add('runner');
+  await f.setup.add('remote --id runner --tools none --git machine', f.context);
+  assert.equal(f.calls.at(-1)!.args[0], 'runner');
+  assert.doesNotMatch(f.replies.at(-1)!.text, /did not finish pairing/u);
+});
+
+test('the takeover notices exist in both locales', () => {
+  const en = systemMessages('en').runners;
+  const zh = systemMessages('zh-TW').runners;
+  assert.match(plainSetupText(en.replacesStuck('runner')), /old token/u);
+  assert.equal(
+    plainSetupText(zh.replacesStuck('runner')),
+    '將取代尚未完成配對的 runner，它的舊 token 會失效。',
+  );
+  assert.equal(
+    plainSetupText(zh.reusesStuck('runner')),
+    '將沿用尚未完成配對的 runner。',
+  );
 });
 
 test('/setup add runner asks for the runner’s git identity on both paths', async (t) => {

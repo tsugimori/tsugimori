@@ -26,7 +26,11 @@ loopback-paired runner again under the same ID unless that runner is connected. 
 backend's error and fix and finishes the gateway install; add the runner later in chat.
 
 The owner runs `/setup add runner`. The reply states the steps (name, where it runs, `gh` and `glab`, git identity,
-pairing, deploy key), suggests the ID `runner`, `runner-2`, … and offers two buttons for where it runs. The next reply
+pairing, deploy key), suggests the ID `runner`, `runner-2`, … and offers two buttons for where it runs. For another
+machine without `--id`, the suggestion takes over a remote runner that stopped mid-pairing instead: one that never
+connected, is not connected and has no unexpired code. The reply then says so: it replaces that runner and its old
+token stops working, or, when its code was never used, it reuses that ID. Runners on this host, and an explicit
+`--id`, are not affected. The next reply
 asks which of [`gh` and `glab`](#gh-and-glab) to install in the runner's image, with the buttons none, `gh`, `glab`
 and `gh + glab`. The reply after that asks for the runner's own git identity, its
 [framework identity](#commit-identity), before anything is paired. Its button keeps the default of
@@ -41,7 +45,8 @@ identity is typed as `--git <name> <email>`, such as
   workspace `data/` (credential homes, ingress secrets, backups and the control socket hidden) and the host journal.
   A failure is posted in the setup chat with the command's output.
 - **Another machine**: needs the [public webhook endpoint](guided-setup.md#set-up-ingress). The one-use code
-  (valid 24 hours) goes to the owner's DM with the install command
+  (96 bits, valid 24 hours; 10 failed attempts per source per minute get HTTP 429, and a refused code is logged as
+  `runner.pair_rejected` with the reason `expired` or `not_found` and the source address) goes to the owner's DM with the install command
   `curl -fsSL …/install.sh | sh -s -- --runner <url> <code> --runner-tools <tools>`, and
   `tsugimori runner connect <url> <code> --tools <tools>` for a machine that already has Tsugimori, both carrying
   the chosen tools and a typed identity (`--runner-git-name` and `--runner-git-email` for the installer,

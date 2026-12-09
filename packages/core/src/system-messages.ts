@@ -402,6 +402,10 @@ const messages = {
       plan: 'Steps: 1. name 2. where it runs 3. gh and glab in its image 4. git identity for its commits 5. pairing code to your DM 6. run the command on the machine',
       name: (suggested: string) =>
         `Runner ID: ${c(suggested)}. For another ID, use ${c('/setup add runner --id <id>')}.`,
+      replacesStuck: (id: string) =>
+        `This replaces ${c(id)}, which did not finish pairing; its old token stops working.`,
+      reusesStuck: (id: string) =>
+        `This reuses ${c(id)}, which did not finish pairing.`,
       usage: `Usage: ${c('/setup add runner')} [here|remote] [--id <id>] [--tools none|gh|glab|gh,glab] [--git machine|<name> <email>]`,
       gitStep:
         'Which git identity should the runner commit with? It is the runner’s own identity; each project’s commit identity decides whether the machine’s global git identity is added as a co-author or used instead.',
@@ -1166,6 +1170,9 @@ const messages = {
       plan: '步驟：1. 命名 2. 執行位置 3. 映像中的 gh 與 glab 4. 提交用的 git 身分 5. 配對碼私訊給你 6. 在該機器執行指令',
       name: (suggested: string) =>
         `執行器 ID：${c(suggested)}。若要其他 ID，請用 ${c('/setup add runner --id <id>')}。`,
+      replacesStuck: (id: string) =>
+        `將取代尚未完成配對的 ${c(id)}，它的舊 token 會失效。`,
+      reusesStuck: (id: string) => `將沿用尚未完成配對的 ${c(id)}。`,
       usage: `用法：${c('/setup add runner')} [here|remote] [--id <id>] [--tools none|gh|glab|gh,glab] [--git machine|<名稱> <email>]`,
       gitStep:
         '執行器要用哪個 git 身分提交？這是執行器自己的身分；每個專案的提交身分設定決定要不要把機器的全域 git 身分加為共同作者，或改用它。',

@@ -432,17 +432,16 @@ export class RunnerHub {
       runner !== undefined && (runner.pairingExpiresAt ?? 0) <= this.#now();
     if (!runner || expired) {
       this.#failed(address);
-      // Silent by decision: recorded, never posted to chat.
+      // Silent by decision: recorded, never posted to chat. A spent code and
+      // one that never existed look the same: its digest is gone either way.
+      const reason = expired ? 'expired' : 'not_found';
       this.#deps.trace.record(
         'runner.pair_rejected',
-        { address, reason: expired ? 'expired_code' : 'invalid_code' },
+        { address, reason },
         0,
         'error',
       );
-      this.#log('warn', 'runner.pair_rejected', {
-        reason: expired ? 'expired_code' : 'invalid_code',
-        target: address,
-      });
+      this.#log('warn', 'runner.pair_rejected', { reason, target: address });
       return reply(401, { error: 'invalid_code' });
     }
     const token = randomBytes(32).toString('base64url');
