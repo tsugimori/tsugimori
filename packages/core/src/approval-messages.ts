@@ -188,6 +188,7 @@ const catalogs = {
       notText: '(not text)',
       more: (count: number) =>
         count === 1 ? '1 more change' : `${count} more changes`,
+      fullInFile: '(full content in the .txt above)',
     },
   },
   'zh-TW': {
@@ -334,6 +335,7 @@ const catalogs = {
       whitespace: '（只改空白或換行）',
       notText: '（不是文字內容）',
       more: (count: number) => `還有 ${count} 處`,
+      fullInFile: '（完整內容見 .txt）',
     },
   },
 };

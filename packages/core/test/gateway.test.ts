@@ -73,6 +73,7 @@ import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
 import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { sessionScope } from '../src/agent-run.ts';
 import {
+  approvalContentLimit,
   approvalMessages,
   sandboxApprovalOptions,
 } from '../src/approval-messages.ts';
@@ -17204,10 +17205,16 @@ test('workspace.edit sends every change before a shortened card, and cancels the
   assert.ok(card);
   assert.equal(sent[sent.indexOf(card) - 1]?.messageId, 'file-1');
   assert.match(card.text, /^Full content: attached file above$/m);
-  // A single place longer than the card is counted, not cut in the middle.
+  // A first place longer than a card shows its start at a line break and
+  // points to the full content instead of being counted.
+  const head = 'Add workspace guideline: Long edit\nAGENTS.md (new file)\n\n';
+  const note = '(full content in the .txt above)';
+  const lines = Math.floor(
+    (approvalContentLimit - 32 - head.length - note.length) / 5,
+  );
   assert.ok(
     card.text.endsWith(
-      '\nContent:\nAdd workspace guideline: Long edit\n\n1 more change',
+      '\nContent:\n' + head + 'line\n'.repeat(lines).trimEnd() + '\n' + note,
     ),
   );
   const [approval] = f.store.listApprovals();
@@ -17763,6 +17770,11 @@ for (const locale of ['en', 'zh-TW'] as const) {
       const newRule =
         'Lead with the result and the next step. Keep replies short.\n\n- Use labels.\n';
       const config = '{\n  "a": 1,\n  "b": 2\n}\n';
+      const steps = Array.from(
+        { length: 60 },
+        (_, index) => `Step ${index} ${'z'.repeat(90)}.`,
+      );
+      const long = steps.join(' ') + '\n';
       const requests: Record<string, [string, Record<string, unknown>]> = {
         'replace rule': [
           'rules.write',
@@ -17773,6 +17785,7 @@ for (const locale of ['en', 'zh-TW'] as const) {
           'workspace.write',
           { path: 'config.json', text: config.replace('2', '3') },
         ],
+        'write long note': ['workspace.write', { path: 'long.md', text: long }],
       };
       const f = await fixture(
         t,
@@ -17800,11 +17813,11 @@ for (const locale of ['en', 'zh-TW'] as const) {
         await f.platform.emit(inbound(id, text, member));
         // A content write waits for the decision, so wait for the card only.
         await until(t, () =>
-          f.platform.sent.slice(before).some(({ approval }) => approval),
+          f.platform.sent.slice(before).some(({ buttons }) => buttons),
         );
         const card = f.platform.sent
           .slice(before)
-          .find(({ approval }) => approval);
+          .find(({ buttons }) => buttons);
         assert.ok(card?.buttons);
         assert.deepEqual(
           card.buttons.map(({ label }) => label),
@@ -17906,6 +17919,39 @@ for (const locale of ['en', 'zh-TW'] as const) {
         await readFile(join(workdir, 'config.json'), 'utf8'),
         config,
       );
+
+      // A single new file longer than a card shows its start, the complete
+      // content arrives before the card, and no place is counted.
+      const before = f.platform.sent.length;
+      const write = await ask('write-long-note', 'write long note');
+      const head =
+        locale === 'en'
+          ? 'Add file\nlong.md (new file)\n\n'
+          : '新增檔案\nlong.md（新檔案）\n\n';
+      const note =
+        locale === 'en'
+          ? '(full content in the .txt above)'
+          : '（完整內容見 .txt）';
+      let start = '';
+      for (const step of steps) {
+        const next = start ? start + ' ' + step : step;
+        if (
+          next.length >
+          approvalContentLimit - 32 - head.length - note.length - 1
+        )
+          break;
+        start = next;
+      }
+      assert.ok(
+        write.text.endsWith(content + head + start + '\n' + note),
+        write.text,
+      );
+      assert.doesNotMatch(write.text, /more change|還有/);
+      const fullContent = f.platform.sent
+        .slice(before, f.platform.sent.indexOf(write))
+        .map(({ text }) => text)
+        .join('');
+      assert.equal(fullContent, head + long.trimEnd());
     },
   );
 }

@@ -375,3 +375,169 @@ test('a marker-only or whitespace-only change still shows as a place', () => {
     '修改技能檔\na.md\n\n（只改空白或換行）',
   );
 });
+
+const note = {
+  en: '(full content in the .txt above)',
+  'zh-TW': '（完整內容見 .txt）',
+};
+// Room for the places on a shortened card, before the count line.
+const room = approvalContentLimit - 32;
+const sentences = (word: string, count: number) =>
+  Array.from(
+    { length: count },
+    (_, index) => `${word} ${index} ${'z'.repeat(90)}.`,
+  );
+// The most whole sentences, joined by spaces, that fit in `length`.
+const fitting = (units: string[], length: number) => {
+  let text = '';
+  for (const unit of units) {
+    const next = text ? text + ' ' + unit : unit;
+    if (next.length > length) break;
+    text = next;
+  }
+  return text;
+};
+
+test('a single new file longer than a card shows its start and points to the full content', () => {
+  const after = sentences('Step', 60).join(' ') + '\n';
+  for (const [locale, head] of [
+    ['en', 'Add file\nnotes.md (new file)\n\n'],
+    ['zh-TW', '新增檔案\nnotes.md（新檔案）\n\n'],
+  ] as const) {
+    const { description, preview } = card(
+      locale,
+      [{ path: 'notes.md', before: undefined, after }],
+      undefined,
+      'file',
+    );
+    assert.equal(description.text, head + after.trimEnd());
+    const start = fitting(
+      sentences('Step', 60),
+      room - head.length - note[locale].length - 1,
+    );
+    assert.deepEqual(preview, {
+      text: head + start + '\n' + note[locale],
+      code: [],
+    });
+    assert.doesNotMatch(preview.text, /more change|還有/);
+  }
+});
+
+test('a single long replacement shows the start of both sides and points to the full content', () => {
+  const before = sentences('Old', 30).join(' ') + '\n';
+  const after = sentences('New', 30).join(' ') + '\n';
+  for (const [locale, head, was, now] of [
+    ['en', 'Edit skill file: Rewrite\nSKILL.md\n\n', 'Before: ', 'After: '],
+    ['zh-TW', '修改技能檔：Rewrite\nSKILL.md\n\n', '原本：', '改成：'],
+  ] as const) {
+    const { description, preview } = card(
+      locale,
+      [{ path: 'SKILL.md', before, after }],
+      'Rewrite',
+    );
+    assert.equal(
+      description.text,
+      head + was + before.trimEnd() + '\n' + now + after.trimEnd(),
+    );
+    const each = Math.floor(
+      (room -
+        head.length -
+        note[locale].length -
+        1 -
+        was.length -
+        now.length -
+        1) /
+        2,
+    );
+    assert.deepEqual(preview, {
+      text:
+        head +
+        was +
+        fitting(sentences('Old', 30), each) +
+        '\n' +
+        now +
+        fitting(sentences('New', 30), each) +
+        '\n' +
+        note[locale],
+      code: [],
+    });
+    assert.doesNotMatch(preview.text, /more change|還有/);
+  }
+});
+
+test('a long place after the first is counted, not cut', () => {
+  const long = sentences('Long', 60).join(' ') + '\n';
+  for (const [locale, text] of [
+    ['en', 'Add file\na.md (new file)\n\nShort.\n\n1 more change'],
+    ['zh-TW', '新增檔案\na.md（新檔案）\n\nShort.\n\n還有 1 處'],
+  ] as const) {
+    const { preview } = card(
+      locale,
+      [
+        { path: 'a.md', before: undefined, after: 'Short.\n' },
+        { path: 'b.md', before: undefined, after: long },
+      ],
+      undefined,
+      'file',
+    );
+    assert.deepEqual(preview, { text, code: [] });
+  }
+});
+
+test('a long summary and path are shortened so the start of the first place still fits', () => {
+  const summary = 'Summary sentence. '.repeat(300).trim();
+  const path = 'references/' + 'deep/'.repeat(400) + 'guide.md';
+  for (const locale of locales) {
+    const { description, preview } = card(
+      locale,
+      [{ path, before: undefined, after: sentences('Step', 60).join(' ') }],
+      summary,
+      'reference',
+    );
+    // The full content keeps the whole summary and path.
+    assert.ok(description.text.includes(summary));
+    assert.ok(description.text.includes(path));
+    assert.ok(preview);
+    assert.ok(preview.text.length <= approvalContentLimit);
+    const [heading, label] = preview.text.split('\n');
+    assert.ok(heading!.endsWith('Summary sentence.…'), heading);
+    assert.ok(heading!.length <= 1600 + 32);
+    // A path has no spaces, so it is cut at the last character that fits.
+    assert.ok(label!.startsWith(path.slice(0, 1023) + '…'), label);
+    assert.ok(label!.length <= 1024 + 16);
+    assert.match(preview.text, /\n\nStep 0 z+\./);
+    assert.ok(preview.text.endsWith('\n' + note[locale]));
+  }
+});
+
+test('a first sentence longer than a card is cut at the last space that fits', () => {
+  const words = Array.from({ length: 800 }, (_, index) => `word${index}`);
+  const spaced = words.join(' ');
+  const solid = 'x'.repeat(5000);
+  for (const locale of locales) {
+    const head =
+      locale === 'en'
+        ? 'Add file\nlong.md (new file)\n\n'
+        : '新增檔案\nlong.md（新檔案）\n\n';
+    const budget = room - head.length - note[locale].length - 1;
+    const cut = card(
+      locale,
+      [{ path: 'long.md', before: undefined, after: spaced }],
+      undefined,
+      'file',
+    ).preview!;
+    const shown = spaced.slice(0, spaced.lastIndexOf(' ', budget));
+    assert.equal(cut.text, head + shown + '\n' + note[locale]);
+    // Without a space, the cut falls on the last character that fits.
+    const solidCut = card(
+      locale,
+      [{ path: 'long.md', before: undefined, after: solid }],
+      undefined,
+      'file',
+    ).preview!;
+    assert.equal(
+      solidCut.text,
+      head + solid.slice(0, budget) + '\n' + note[locale],
+    );
+  }
+});
