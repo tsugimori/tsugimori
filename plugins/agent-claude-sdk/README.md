@@ -96,6 +96,17 @@ Set `agentWeb.search` and `agentWeb.fetch` for the workspace, or override either
 
 See [Web tools](../../docs/web-tools.md).
 
+## Deferred tools
+
+Gateway tools that most turns do not use declare a `deferred` summary (see the [plugin SDK](../../packages/plugin-sdk/README.md#tools-and-approvals)). The connector leaves their definitions out of the tool list. Every turn instead lists each deferred tool by name and summary in the `tsugimori` MCP server instructions, with two loader tools:
+
+- `tool.load` returns the full definitions of one or more deferred tools as a tool result.
+- `tool.call` runs a deferred tool by name with its arguments.
+
+A deferred tool runs through the same gateway wrapper as any other tool, so its permission checks, approvals, skills and records do not change. The tool record keeps the deferred tool's own name; `tool.load` is recorded as a read-only `tool.load` call, and `tool.call` adds no record of its own. Because the model's API does not check `tool.call` arguments against the deferred tool's schema, the gateway checks them before the tool runs and returns the schema errors, such as `Invalid tool arguments: arguments/at must be integer`.
+
+The tool list and the instructions stay the same for the whole session, so loading a tool never changes the prompt prefix. A loaded definition stays in the conversation, including after the session resumes; after a compaction the model loads it again when it needs it. The connector sets `ENABLE_TOOL_SEARCH=false` because the CLI's own tool search would also defer Claude's `WebSearch` and `WebFetch`. The Codex connector sends every tool with its full definition.
+
 ## Compaction
 
 After each chat turn, the connector reports the UUID of the turn's last main-chain assistant message as a checkpoint, which the gateway saves with the chat's session. When a task reruns after its attempt ran in that session, the connector resumes the session at the checkpoint with `resumeSessionAt` and `forkSession`, so the rerun continues in a new copy without the stopped attempt. See [Reruns](../../docs/memory-and-context.md#reruns).

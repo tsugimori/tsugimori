@@ -40,7 +40,6 @@ import {
   renderStableInstructions,
   renderTurnContext,
   SupplementGate,
-  toolWireName,
   webSearchTraceName,
 } from '@tsugimori/plugin-sdk';
 import { mkdir, realpath } from 'node:fs/promises';
@@ -62,7 +61,12 @@ import {
   claudeSetup,
   oauthTokenName,
 } from './setup.ts';
-import { gatewayTools } from './tools.ts';
+import {
+  gatewayToolName,
+  gatewayTools,
+  toolCallName,
+  toolLoadName,
+} from './tools.ts';
 import { searchArgs, searchResult } from './web-search.ts';
 
 type Query = (
@@ -96,9 +100,14 @@ const nativeToolMetadata = new Map<string, { readOnly: true }>([
   ['Glob', { readOnly: true }],
   ['Grep', { readOnly: true }],
   ['Read', { readOnly: true }],
+  [toolLoadName, { readOnly: true }],
   ['WebFetch', { readOnly: true }],
   ['WebSearch', { readOnly: true }],
 ]);
+/** tool.load reads definitions only; it is recorded like the agent's own tools. */
+function nativeName(name: string) {
+  return name === gatewayToolName(toolLoadName) ? toolLoadName : name;
+}
 const defaultImageLimits: ImageLimits = {
   sourceMaxBytes: 32 * 1024 * 1024,
   maxEdge: 1568,
@@ -391,6 +400,9 @@ export class ClaudeAgent implements AgentConnector {
         CLAUDE_CODE_MAX_RETRIES: '0',
         DISABLE_AUTOUPDATER: '1',
         CLAUDE_AGENT_SDK_CLIENT_APP: 'tsugimori/0.0.0',
+        // Tool search would also defer the CLI's own tools, such as
+        // WebSearch. Gateway tools defer through tool.load instead.
+        ENABLE_TOOL_SEARCH: 'false',
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(
           nativeCompactionLimit(
             this.#compactAt,
@@ -867,9 +879,11 @@ export class ClaudeAgent implements AgentConnector {
       Extract<SDKMessage, { subtype: 'success'; type: 'result' }> | undefined;
     const tools = new Map<string, { name: string; searchStarted?: number }>();
     // Wire names of gateway tools, mapped to their documented names.
+    // A tool.call runs a gateway tool, which records itself under its own
+    // name, so only tool.load is recorded like the agent's own tools.
     const frameworkTools = new Map(
-      request.tools.map(({ name }) => [
-        `mcp__tsugimori__${toolWireName(name)}`,
+      [...request.tools.map(({ name }) => name), toolCallName].map((name) => [
+        gatewayToolName(name),
         name,
       ]),
     );
@@ -926,19 +940,19 @@ export class ClaudeAgent implements AgentConnector {
           yield {
             type: 'tool.generating',
             callId,
-            name: frameworkTools.get(name) ?? name,
+            name: frameworkTools.get(name) ?? nativeName(name),
           };
           if (!frameworkTools.has(name)) {
             const search = name === 'WebSearch';
             tools.set(callId, {
-              name,
+              name: nativeName(name),
               searchStarted: search ? performance.now() : undefined,
             });
             yield {
               type: 'tool.started',
               callId,
-              name: search ? webSearchTraceName : name,
-              ...nativeToolMetadata.get(name),
+              name: search ? webSearchTraceName : nativeName(name),
+              ...nativeToolMetadata.get(nativeName(name)),
               args: search ? searchArgs(input) : input,
             };
           }
@@ -972,15 +986,16 @@ export class ClaudeAgent implements AgentConnector {
             if (args !== undefined)
               yield { type: 'tool.input', callId: block.id, args };
           } else {
+            const name = nativeName(block.name);
             tools.set(block.id, {
-              name: block.name,
+              name,
               searchStarted: search ? performance.now() : undefined,
             });
             yield {
               type: 'tool.started',
               callId: block.id,
-              name: search ? webSearchTraceName : block.name,
-              ...nativeToolMetadata.get(block.name),
+              name: search ? webSearchTraceName : name,
+              ...nativeToolMetadata.get(name),
               args,
             };
           }
