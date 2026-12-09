@@ -233,34 +233,96 @@ test('new and deleted files without secrets look as before context and redaction
   }
 });
 
-test('changes that only replace secrets keep the same count when the card is shortened', () => {
-  const lines = Array.from(
-    { length: 20 },
-    (_, index) => `Line ${index} ${'y'.repeat(200)} uses ${secret}.`,
-  );
-  const before = lines.join('\n\n') + '\n';
-  const after = before.replaceAll(secret, 'sk-replaced-token');
-  const files: FileChange[] = [{ path: 'notes.md', before, after }];
-  const count = (text: string) =>
-    Number(
-      /(\d+) more changes?|還有 (\d+) 處/.exec(text)?.slice(1).find(Boolean),
+for (const [length, value] of [
+  ['longer', secret],
+  ['shorter', 'k3y9'],
+] as const) {
+  test(`changes that only replace a secret ${length} than [redacted] keep the same count when the card is shortened`, () => {
+    const hide = secretRedactor({ config: {} as Config }, [value]);
+    const lines = Array.from(
+      { length: 20 },
+      (_, index) => `Line ${index} ${'y'.repeat(200)} uses ${value}.`,
     );
+    const before = lines.join('\n\n') + '\n';
+    const after = before.replaceAll(value, 'sk-replaced-token');
+    const files: FileChange[] = [{ path: 'notes.md', before, after }];
+    const count = (text: string) =>
+      Number(
+        /(\d+) more changes?|還有 (\d+) 處/.exec(text)?.slice(1).find(Boolean),
+      );
+    for (const locale of locales) {
+      const plain = changeCard({ files, locale, noun: 'file' });
+      const hidden = changeCard({
+        context: true,
+        files,
+        locale,
+        noun: 'file',
+        redact: hide,
+      });
+      assert.ok(plain.preview && hidden.preview);
+      assert.ok(count(plain.preview.text) > 0);
+      assert.equal(count(hidden.preview.text), count(plain.preview.text));
+      // Every place is in the full content, each marked as redacted.
+      assert.equal(
+        hidden.description.text.split(labels[locale].masked).length - 1,
+        20,
+      );
+      assert.doesNotMatch(hidden.description.text, new RegExp(value));
+    }
+  });
+}
+
+test('a card whose redacted context passes 3,500 characters shows no context or numbers and points to the full content', () => {
+  // The context repeats a short secret, so redaction makes it longer: the
+  // original card has room for the context, the redacted one does not.
+  const short = 'k3y9';
+  const hide = secretRedactor({ config: {} as Config }, [short]);
+  const before = Array.from(
+    { length: 6 },
+    (_, index) =>
+      `Para ${index} first sentence. ` +
+      `Use ${short} now. `.repeat(28) +
+      `Para ${index} last sentence.`,
+  ).join('\n\n');
+  const after = before.replaceAll('first sentence', 'opening sentence');
+  const files: FileChange[] = [{ path: 'rules/keys.md', before, after }];
   for (const locale of locales) {
-    const plain = changeCard({ files, locale, noun: 'file' });
-    const hidden = changeCard({
+    const l = labels[locale];
+    const original = changeCard({ context: true, files, locale, noun: 'rule' });
+    // Without redaction the card has room for its numbers and context.
+    assert.equal(original.preview, undefined);
+    assert.ok(original.description.quotes?.length);
+    const card = changeCard({
       context: true,
       files,
       locale,
-      noun: 'file',
-      redact,
+      noun: 'rule',
+      redact: hide,
     });
-    assert.ok(plain.preview && hidden.preview);
-    assert.equal(count(hidden.preview.text), count(plain.preview.text));
-    // Every place is in the full content, each marked as redacted.
-    assert.equal(
-      hidden.description.text.split(labels[locale].masked).length - 1,
-      20,
+    const places = Array.from(
+      { length: 6 },
+      (_, index) =>
+        `${l.before}Para ${index} first sentence.\n${l.after}Para ${index} opening sentence.`,
     );
-    assert.doesNotMatch(hidden.description.text, new RegExp(secret));
+    assert.deepEqual(card.preview, {
+      text:
+        [l.rule + '\nrules/keys.md', ...places].join('\n\n') +
+        '\n\n' +
+        l.inFile,
+      code: [],
+    });
+    // The full content sent before the card numbers every place and lists
+    // its redacted context.
+    assert.ok(card.description.text.length > approvalContentLimit);
+    assert.equal(card.description.quotes?.length, 1);
+    for (let index = 0; index < 6; index++) {
+      assert.ok(card.description.text.includes(l.place(index + 1) + '\n'));
+      assert.ok(
+        card.description.text.includes(
+          `${l.place(index + 1)}\nPara ${index} first sentence. Use [redacted] now.`,
+        ),
+      );
+    }
+    assert.doesNotMatch(card.description.text, new RegExp(short));
   }
 });

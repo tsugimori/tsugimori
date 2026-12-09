@@ -17323,7 +17323,7 @@ test('rules.write cards and their full content hide secrets, workspace.edit card
   assert.ok(edit.text.endsWith('Change 1\n' + paragraph), edit.text);
 });
 
-test('a card that redaction makes longer than 3,500 characters lists every place and is split with the buttons last', async (t) => {
+test('a card that redaction makes longer than 3,500 characters drops its context first, lists every place, and is split with the buttons last', async (t) => {
   // A short secret becomes the longer "[redacted]", so the redacted card is
   // longer than the original text that decided which places fit.
   const secret = 'k3y9';
@@ -17357,6 +17357,12 @@ test('a card that redaction makes longer than 3,500 characters lists every place
     count,
   );
   assert.ok(card.preview.text.endsWith('\n\n(context in the .txt above)'));
+  // The context and numbers go before anything is split; the full content
+  // keeps them.
+  assert.doesNotMatch(card.preview.text, /^Change \d+$|\n\nContext\n/m);
+  assert.equal(card.preview.quotes, undefined);
+  assert.match(card.description.text, /^Change 1$/m);
+  assert.match(card.description.text, /\n\nContext\n/);
   assert.ok(card.preview.text.length > 4096);
   assert.doesNotMatch(card.preview.text, new RegExp(secret));
 
@@ -17409,6 +17415,97 @@ test('a card that redaction makes longer than 3,500 characters lists every place
   assert.equal(calls.map(({ text }) => text).join(''), prompt.text);
   assert.ok(calls.slice(0, -1).every(({ reply_markup }) => !reply_markup));
   assert.ok(calls.at(-1)?.reply_markup);
+});
+
+test('a card with collapsed context that the platform splits keeps the context whole in one message', async (t) => {
+  // A long path in the card header makes the card longer than one Telegram
+  // message, while its content with context still fits in 3,500 characters.
+  const path = 'rules/' + 'long-folder/'.repeat(90) + 'tone.md';
+  const before = Array.from(
+    { length: 6 },
+    (_, index) =>
+      `Paragraph ${index} opens here. ` +
+      'It keeps a steady tone. '.repeat(8) +
+      'It ends here.',
+  ).join('\n\n');
+  const after = before.replaceAll('opens here', 'starts here');
+  const card = changeCard({
+    context: true,
+    files: [{ path, before, after }],
+    locale: 'en',
+    noun: 'rule',
+  });
+  assert.equal(card.preview, undefined);
+  const [quote] = card.description.quotes ?? [];
+  assert.ok(quote);
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const prompt = approvalPrompt({
+    chat,
+    collapsible: true,
+    locale: 'en',
+    mentionSyntax: undefined,
+    request: {
+      action: 'rules.write',
+      resource: { type: 'path', path: '/workspace/' + path },
+      ...card,
+    },
+    store,
+    useButtons: true,
+    workspace: '/workspace',
+  });
+  const quoted = card.description.text.slice(
+    quote.offset,
+    quote.offset + quote.length,
+  );
+  const calls: {
+    entities?: { length: number; type: string }[];
+    reply_markup?: unknown;
+    text: string;
+  }[] = [];
+  let nextId = 1;
+  const telegram = new TelegramAdapter(
+    {
+      async fetch(input, init) {
+        const method = String(input).split('/').at(-1)!;
+        const ok = (result: unknown) => Response.json({ ok: true, result });
+        if (method === 'getMe') return ok({ id: 42, username: 'card_bot' });
+        if (method === 'getUpdates')
+          return delay(60_000, ok([]), { signal: init?.signal ?? undefined });
+        calls.push(JSON.parse(String(init?.body)));
+        return ok({ message_id: nextId++ });
+      },
+    },
+    adapterId,
+    '1:fake',
+  );
+  await telegram.start({ emit: async () => {} });
+  t.after(() => telegram.stop());
+  await telegram.send({
+    approval: true,
+    chatId: '-1001',
+    text: prompt.text,
+    entities: prompt.entities,
+    parseTextMentions: false,
+    buttons: [
+      { id: 'approval:once:a', label: 'Approve' },
+      { id: 'approval:deny:a', label: 'Deny' },
+    ],
+  });
+  assert.ok(prompt.text.length > 4096);
+  assert.ok(calls.length > 1);
+  assert.equal(calls.map(({ text }) => text).join(''), prompt.text);
+  assert.ok(calls.slice(0, -1).every(({ reply_markup }) => !reply_markup));
+  assert.ok(calls.at(-1)?.reply_markup);
+  // The collapsed section is one entity in one message, never cut.
+  const quotes = calls.flatMap(({ entities = [], text }) =>
+    entities
+      .filter(({ type }) => type === 'expandable_blockquote')
+      .map((entity) => ({ entity, text })),
+  );
+  assert.equal(quotes.length, 1);
+  assert.equal(quotes[0]!.entity.length, quoted.length);
+  assert.ok(quotes[0]!.text.includes(quoted));
 });
 
 test('a workspace.edit card collapses its context only where the card platform declares it can', async (t) => {
