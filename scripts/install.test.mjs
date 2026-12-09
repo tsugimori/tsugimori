@@ -1220,3 +1220,38 @@ test('without Git or a supported package manager a local --repo version fails wi
   );
   assert.doesNotMatch(await f.calls(), /^planner /m);
 });
+
+test(
+  'the Git-only install waits for the accepted plan, which lists Git',
+  {
+    skip: process.platform !== 'linux',
+  },
+  async (t) => {
+    const f = await fixture(t, { gitMissing: true, bubblewrapMissing: true });
+    const extra = ['--no-browser', '--sandbox', 'bubblewrap', '--no-service'];
+    const declined = await f.terminal(
+      [['Proceed with installation? [y/N]', 'no']],
+      {},
+      extra,
+    );
+    assert.equal(declined.status, 0, declined.stderr);
+    assert.match(declined.stdout, /System packages: git, bubblewrap/);
+    assert.match(declined.stdout, /Installation cancelled/);
+    assert.doesNotMatch(await f.calls(), /^apt-get|^sudo/m);
+
+    const accepted = await f.terminal(
+      [['Proceed with installation? [y/N]', 'yes']],
+      { TSUGIMORI_NO_ONBOARD: 'yes' },
+      extra,
+    );
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.deepEqual(
+      (await f.calls()).match(/^apt-get install .*$|^planner .*$/gm),
+      [
+        'apt-get install -y git (noninteractive)',
+        'planner release',
+        'apt-get install -y bubblewrap (noninteractive)',
+      ],
+    );
+  },
+);
