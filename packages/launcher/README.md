@@ -73,6 +73,15 @@ Each check fetches the configured branch from the remote into `app/repo.git` and
 
 The owner and operators with the `update` grant can send `/update` to check now. The reply shows the running and latest revisions, the automatic update setting, and the check interval. The agent can check with the `system.check_update` tool, which also returns the running revision. An up-to-date result names that revision. If a check or deployment is already running, the reply says so. The report about a tool check replies to the message that started the agent's turn; a turn that a job wake-up, an update result, or a schedule started has no platform message, so the report goes to the same chat without replying. When the check leads to a deployment, the chat is woken with its final result; see [Waking the chats that asked](#waking-the-chats-that-asked). See the [command reference](../../docs/chat-commands.md#command-reference) for `/update` and [operators and grants](../../docs/chat-commands.md#operators-and-grants) for the `update` and `update.auto` grants.
 
+### Checks after a merge
+
+The gateway also checks right after a commit lands on the branch the launcher updates from, without waiting for the interval or for an agent to call `system.check_update`. The launcher's `hello` names its update source: the remote's URL (from `git remote get-url`, or the `--remote` value itself when it is a URL or path) and the branch. The gateway compares repositories as `host/path`, so the SSH and HTTPS forms of one repository match, and starts a check when:
+
+- a runner job's delivery reached the job's base branch on that repository: the runner found the delivered commit on the base after a merged pull request (`merged`), or the job pushed straight to the base in `direct` mode; or
+- the agent records a merge with `ticket.delivery` for a ticket whose project is that repository, on the project's default branch.
+
+Merges of other repositories or branches, and older merges that `/tickets` or opening a ticket finds in git, start no check. Each commit starts at most one check. A check that comes while another check or an update runs makes the launcher run one more check after it, however many arrive. No chat asked, so the result goes out as the usual update notice and approval card and wakes no chat. A launcher that does not name its source gets no such check. The gateway logs each one as `update.merge_check`, its answer as `update.merge_check_result`, and a failed request in full as `update.merge_check_failed`.
+
 ## Approval and automatic updates
 
 Automatic updates are off by default. The owner and operators with the `update.auto` grant can send `/update auto on` or `/update auto off`. The setting is stored in SQLite and takes effect without a restart.

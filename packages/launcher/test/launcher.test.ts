@@ -44,6 +44,7 @@ interface Event {
     report?: UpdateReport;
     requesterTask?: string;
     requesterTasks?: string[];
+    source?: { branch: string; url: string };
     update?: UpdateProposal;
   };
   event: string;
@@ -643,11 +644,13 @@ test(
         ({ event, slot }) => event === 'clean' && slot === 'a',
       ),
     );
-    assert.equal(
-      (await f.events()).find(({ event }) => event === 'hello')?.body
-        ?.bootloaderOutdated,
-      true,
-    );
+    const hello = (await f.events()).find(({ event }) => event === 'hello');
+    assert.equal(hello?.body?.bootloaderOutdated, true);
+    // The gateway matches merges against the update source.
+    assert.deepEqual(hello?.body?.source, {
+      url: 'https://example.test/example/framework.git',
+      branch: 'main',
+    });
     await assert.rejects(readFile(f.switchPath), { code: 'ENOENT' });
     assert.equal(await launcher.stop(), 0);
   },
@@ -918,6 +921,59 @@ test(
         { approvalId: 'card', requesterTasks: ['task-1'] },
         { approvalId: 'card', requesterTasks: ['task-2'] },
       ],
+    );
+    assert.equal(await launcher.stop(), 0);
+  },
+);
+
+test(
+  'checks asked without a task while an update runs add one check after it',
+  { timeout: 20_000 },
+  async (t) => {
+    const f = await fixture(t);
+    const logs = launcherLogs(t);
+    await f.flag('skip-boot');
+    await f.flag('auto');
+    await f.flag('hold-build');
+    await f.flag('build-error');
+    const launcher = f.launch();
+    await f.until((events) => events.some(({ event }) => event === 'hello'));
+    const answered = (count: number) =>
+      f.until(
+        (events) =>
+          events.filter(
+            ({ event, id }) => event === 'response' && id === 'check',
+          ).length === count,
+      );
+    await f.flag('request-check');
+    await f.until((events) => events.some(({ event }) => event === 'build'));
+    await answered(1);
+    // Two merges land while the update builds.
+    await f.flag('request-check');
+    await answered(2);
+    await f.flag('request-check');
+    await answered(3);
+    const checked = () =>
+      logs.filter(({ event }) => event === 'update.check').length;
+    assert.equal(checked(), 1);
+    await f.clear('hold-build');
+    await f.until((events) =>
+      events.some(
+        ({ event, body }) =>
+          event === 'report' && body?.report?.kind === 'build_failed',
+      ),
+    );
+    const deadline = Date.now() + 8_000;
+    while (checked() < 2 && Date.now() < deadline) await delay(10);
+    await delay(200);
+    assert.equal(checked(), 2);
+    // No chat asked, so no task is reported or watched.
+    const events = await f.events();
+    assert.ok(events.every(({ event }) => event !== 'watch'));
+    assert.ok(
+      events.every(
+        ({ event, body }) => event !== 'report' || !body?.requesterTask,
+      ),
     );
     assert.equal(await launcher.stop(), 0);
   },

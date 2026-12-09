@@ -204,15 +204,16 @@ export class Releases {
   }
 
   async #webUrl() {
-    const direct = githubWebUrl(this.#remote);
-    if (direct) return direct;
-    const url = await this.#git([
-      'remote',
-      'get-url',
-      '--',
-      this.#remote,
-    ]).catch(() => '');
-    return githubWebUrl(url);
+    return githubWebUrl(await this.remoteUrl());
+  }
+
+  /** The URL of the update remote: the remote's configured URL, or the remote itself when it is a URL or path. */
+  async remoteUrl() {
+    return (
+      (await this.#git(['remote', 'get-url', '--', this.#remote]).catch(
+        () => '',
+      )) || this.#remote
+    );
   }
 
   #git(args: string[]) {

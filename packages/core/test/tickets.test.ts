@@ -30,6 +30,7 @@ import {
   manualClock,
   until,
 } from './fixtures/gateway.ts';
+import { fakeLauncher } from './fixtures/launcher.ts';
 
 /** The opening section fields that every requirements version needs. */
 const opening = {
@@ -6438,6 +6439,219 @@ test('a ticket job that delivered directly to the base records the ticket as mer
     jobId: id,
   });
   assert.equal((await f.call('m4', 'ticket.get', { ticket: 1 })).merged, sha);
+});
+
+/** A launcher that takes updates from `main` of the framework repository. */
+const frameworkLauncher = (source?: { branch: string; url: string }) =>
+  fakeLauncher({
+    sha: 'a'.repeat(40),
+    bootloaderOutdated: false,
+    ...(source && { source }),
+  });
+
+/** Ends a runner job in a ticket work chat with `result` on `repo`'s `base`. */
+async function finishJob(
+  t: TestContext,
+  f: Awaited<ReturnType<typeof ticketsFixture>>,
+  label: string,
+  { base = 'main', repo }: { base?: string; repo: string },
+  delivery: Partial<NonNullable<RunnerJobResult['delivery']>>,
+  pushed = true,
+) {
+  const reply = f.sent('m1').at(-1)!;
+  const inTicket = { replyTo: { id: reply.messageId }, repliesToBot: true };
+  const started = (await f.call(
+    `start-${label}`,
+    'job.start',
+    { jobs: [{ label, prompt: 'Fix it', query: true }] },
+    inTicket,
+  )) as { jobs: { jobId: string }[] };
+  const id = started.jobs[0]!.jobId;
+  const job = f.store.getJob(id)!;
+  f.store.updateJob(id, {
+    request: { ...job.request!, repo, base },
+    result: {
+      summary: 'Done',
+      commits: [],
+      diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+      testTail: '',
+      pushed,
+      delivery: {
+        mode: 'pr',
+        ref: `tsugimori/1-${label}`,
+        sha: null,
+        ...delivery,
+      },
+    },
+  });
+  await f.call(`cancel-${label}`, 'job.cancel', { jobId: id }, inTicket);
+  await until(t, () =>
+    f.store
+      .ticketEvents({ ticketId: 1, kind: 'job_finished' })
+      .some(({ data }) => data?.jobId === id),
+  );
+  return id;
+}
+
+test('a job merged into the framework’s update branch starts one update check without a chat', async (t) => {
+  const launcher = await frameworkLauncher({
+    url: 'git@github.com:Example/Framework.git',
+    branch: 'main',
+  });
+  const f = await ticketsFixture(t, {
+    updates: { connection: launcher.connection },
+  });
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy faster' });
+  await f.settled();
+  const framework = 'https://github.com/example/framework';
+  const sha = (c: string) => c.repeat(40);
+  // Not merges into the update branch: another project, another branch, an
+  // open pull request, and a merge the runner did not find on the remote.
+  await finishJob(
+    t,
+    f,
+    'other',
+    { repo: 'https://github.com/example/app.git' },
+    { merged: true, sha: sha('1') },
+  );
+  await finishJob(
+    t,
+    f,
+    'branch',
+    { repo: framework, base: 'next' },
+    { merged: true, sha: sha('2') },
+  );
+  await finishJob(t, f, 'open', { repo: framework }, { sha: sha('3') });
+  await finishJob(
+    t,
+    f,
+    'unpushed',
+    { repo: framework },
+    { merged: true, sha: sha('4') },
+    false,
+  );
+  assert.deepEqual(launcher.checks, []);
+  // A merged pull request and a direct push to the branch each start a check.
+  const merged = await finishJob(
+    t,
+    f,
+    'merged',
+    { repo: framework },
+    { merged: true, sha: sha('5') },
+  );
+  await until(t, () => launcher.checks.length === 1);
+  await finishJob(
+    t,
+    f,
+    'direct',
+    { repo: `${framework}.git` },
+    { mode: 'direct', ref: 'main', sha: sha('6') },
+  );
+  await until(t, () => launcher.checks.length === 2);
+  // A second report of a commit that already started a check starts none.
+  await finishJob(
+    t,
+    f,
+    'again',
+    { repo: framework },
+    { merged: true, sha: sha('5') },
+  );
+  await f.settled();
+  // No chat asked, so the launcher gets no task to report to.
+  assert.deepEqual(launcher.checks, [{}, {}]);
+  const logged = f.logs.filter(({ event }) => event === 'update.merge_check');
+  assert.deepEqual(
+    logged.map((entry) => [entry.jobId, (entry as { sha?: string }).sha]),
+    [
+      [merged, sha('5')],
+      [logged[1]?.jobId, sha('6')],
+    ],
+  );
+  await until(t, () =>
+    f.logs.some(({ event }) => event === 'update.merge_check_result'),
+  );
+});
+
+test('a ticket.delivery merge into the framework’s update branch starts a check, a merge found in git does not', async (t) => {
+  const { git, push } = fakeGit();
+  push('a'.repeat(40), 'chore: start\n\nTicket: #1', 1_600_000_000);
+  const launcher = await frameworkLauncher({
+    url: '/srv/app.git/',
+    branch: 'main',
+  });
+  const f = await ticketsFixture(t, {
+    git,
+    updates: { connection: launcher.connection },
+  });
+  await f.call('m0', 'project.add', { name: 'app', remote: '/srv/app.git' });
+  await f.call('m1', 'ticket.open', {
+    kind: 'dev',
+    title: 'Login',
+    project: 'app',
+  });
+  // Opening the ticket finds its older merge in git: no check.
+  await until(
+    t,
+    () => f.store.ticketEvents({ ticketId: 1, kind: 'delivery' }).length === 1,
+  );
+  await f.settled();
+  assert.deepEqual(launcher.checks, []);
+  await f.call('m2', 'ticket.delivery', {
+    ticket: 1,
+    stage: 'deployed',
+    commit: 'b'.repeat(40),
+  });
+  assert.deepEqual(launcher.checks, []);
+  await f.call('m3', 'ticket.delivery', {
+    ticket: 1,
+    stage: 'merged',
+    commit: 'c'.repeat(40),
+  });
+  await until(t, () => launcher.checks.length === 1);
+  assert.deepEqual(launcher.checks, [{}]);
+  // A merge of a ticket of another project starts none.
+  f.store.addProject({
+    name: 'site',
+    remoteUrl: 'https://example.com/site.git',
+    defaultBranch: 'main',
+    delivery: 'pr',
+    commitIdentity: null,
+    lastHead: null,
+    createdAt: 0,
+  });
+  await f.call('m4', 'ticket.open', {
+    kind: 'dev',
+    title: 'Page',
+    project: 'site',
+  });
+  await f.call('m5', 'ticket.delivery', {
+    ticket: 2,
+    stage: 'merged',
+    commit: 'd'.repeat(40),
+  });
+  await f.settled();
+  assert.equal(launcher.checks.length, 1);
+});
+
+test('a launcher that does not name its update source gets no check after a merge', async (t) => {
+  const launcher = await frameworkLauncher();
+  const f = await ticketsFixture(t, {
+    updates: { connection: launcher.connection },
+  });
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Old launcher' });
+  await f.settled();
+  await finishJob(
+    t,
+    f,
+    'merged',
+    { repo: 'https://github.com/example/framework' },
+    { merged: true, sha: 'e'.repeat(40) },
+  );
+  await f.settled();
+  assert.deepEqual(launcher.checks, []);
+  assert.ok(f.logs.every(({ event }) => event !== 'update.merge_check'));
 });
 
 test('/tickets home moves a ticket’s discussion to the chat where the owner runs it', async (t) => {

@@ -63,6 +63,13 @@ export type DrainResult = { database: string } | { busy: true };
 export interface LauncherHello {
   bootloaderOutdated: boolean;
   sha: string;
+  /** The repository URL and branch the launcher takes updates from. */
+  source?: UpdateSource;
+}
+
+export interface UpdateSource {
+  branch: string;
+  url: string;
 }
 
 export type GatewayRequests = {
@@ -266,6 +273,9 @@ export async function connectToLauncher(
         hello.resolve({
           sha: message.sha,
           bootloaderOutdated: message.bootloaderOutdated,
+          ...(isUpdateSource(message.source) && {
+            source: { url: message.source.url, branch: message.source.branch },
+          }),
         });
     },
   );
@@ -281,6 +291,12 @@ export async function connectToLauncher(
     channel.off('disconnect', unavailable);
     signal.removeEventListener('abort', unavailable);
   }
+}
+
+function isUpdateSource(value: unknown): value is UpdateSource {
+  if (typeof value !== 'object' || value === null) return false;
+  const { branch, url } = value as Record<string, unknown>;
+  return typeof branch === 'string' && typeof url === 'string';
 }
 
 export function connectToGateway(
