@@ -24,8 +24,9 @@ function execError(code: string, message: string) {
 }
 
 /**
- * How long ssh gets after `timeout` sent TERM before it sends KILL, and how
- * long the runner waits after its own deadline before it stops the script.
+ * How long ssh gets after TERM before it gets KILL. The runner stops a run
+ * at its deadline itself; `timeout` in the script ends it this much later
+ * too, so ssh never outlives a runner that died meanwhile by much.
  */
 export const execGraceMs = 2_000;
 
@@ -34,8 +35,8 @@ export const execGraceMs = 2_000;
  * `known_hosts` from `sshCommand` (the lead's `GIT_SSH_COMMAND`), never asks
  * (`BatchMode`), opens no terminal (`-T`, input from `/dev/null`), and gets
  * the destination and the remote command after `--`, each as one quoted
- * argument. `timeout` ends it after the deadline; the script records its
- * process ID in `pidFile`, so the runner can stop it early where it runs.
+ * argument. The script records its process ID (`timeout`'s, which passes
+ * TERM on to ssh) in `pidFile`, so the runner can stop it where it runs.
  */
 export function execScript({
   command,
@@ -52,12 +53,13 @@ export function execScript({
   sshCommand: string;
   timeoutMs: number;
 }) {
-  const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const grace = Math.ceil(execGraceMs / 1000);
+  const seconds = Math.max(1, Math.ceil(timeoutMs / 1000)) + grace;
   return [
     `echo $$ > ${shellQuote(pidFile)}`,
     [
       'exec timeout -k',
-      String(Math.ceil(execGraceMs / 1000)),
+      String(grace),
       String(seconds),
       sshCommand,
       '-o BatchMode=yes -T',
@@ -220,19 +222,9 @@ export class DirectRuns {
           `The runner stopped the direct run: ${first.stopped}`,
         );
       }
-      let exitCode: number;
       const timedOut = first === 'timeout';
-      if (first === 'timeout') {
-        // `timeout` ends ssh at about the same moment; stop it if it did not.
-        const late = await Promise.race([
-          exited,
-          new Promise<undefined>((resolve) => {
-            setTimeout(() => resolve(undefined), execGraceMs * 2).unref();
-          }),
-        ]);
-        if (late === undefined) await kill();
-        exitCode = late ?? (await exited);
-      } else exitCode = first.code;
+      if (timedOut) await kill();
+      const exitCode = timedOut ? await exited : first.code;
       return {
         exitCode,
         timedOut,

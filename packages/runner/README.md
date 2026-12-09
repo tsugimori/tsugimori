@@ -186,6 +186,20 @@ not check again.
   `outbox/<jobId>.seq` keeps the last number, so after a restart the job continues the numbering instead of reusing
   numbers the gateway already stored and would skip as duplicates.
 
+### Direct runs
+
+`runner.exec` from the gateway runs one ssh command without a lead (see
+[Direct commands](../../docs/runners.md#direct-commands)). `src/exec.ts` runs it through the backend's `interactive`
+in the shared container (or on the host for `host`), with `runner.env`, the stored Claude secrets and the lead's
+`GIT_SSH_COMMAND`. The script writes its process ID to `jobs/exec-<id>.pid` and runs
+`timeout -k 2 <seconds + 2> <ssh> -o BatchMode=yes -T [-p <port>] -- <user@host> <command> < /dev/null`. At the
+deadline, or when the runner stops, the runner sends `TERM` to that process where it runs (`timeout` passes it on to
+ssh) and `KILL` to its local client 2 s later; `timeout` itself ends ssh 2 s after the deadline in case the runner
+died. The runner keeps the first 64 KiB of each stream, counts every byte, and redacts the kept text with its
+`Redactor` and then private key blocks, also one cut off at the end. At most 2 direct runs run at once, outside
+`maxJobs` and outside the update's wait for running jobs; a third gets the error `exec_busy` at once. `stop` ends
+each running one with the error `runner_stopping` before the socket closes.
+
 ### Commit identity
 
 The gateway sends each change job its project's [commit identity](../../docs/runners.md#commit-identity) (`null` when

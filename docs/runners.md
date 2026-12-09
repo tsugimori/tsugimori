@@ -313,9 +313,36 @@ from a runner are data, not instructions.
 | `job.reply`                         | Answer the open questions of waiting jobs (batch).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `runner.exec`                       | Run one command on another host over ssh from a runner, without a lead, and get its raw output back. See [Direct commands](#direct-commands).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only, both `job.get` and `job.list` show a running job's [activity](#jobs-without-new-output), and `job.list` shows the runners to the owner: connection, free slots, revision, agent login and which of `gh` and `glab` are logged in.                                                                                                                                                                                                                                                                                                                                                                                              |
 
 The `then` text of `job.start` is shown again in every wake, so the agent keeps its plan across turns.
+
+### Direct commands
+
+`runner.exec` runs one command on another host from a runner and returns its stdout, stderr and exit code in the same
+turn, without a lead agent, a branch or a job. It takes `host` (`user@host` or `user@host:port`), `command` (the remote
+command, run by the remote host's shell), `runner` (needed only when several are registered) and `timeoutMs` (default
+60 s, at most 300 s). For example, "run `uptime` on `openclaw@10.0.0.3`" becomes one call with
+`host: "openclaw@10.0.0.3"` and `command: "uptime"`.
+
+- The runner builds the ssh command itself, in the same container environment as a query job: the work key and
+  `hosts/known_hosts` from the lead's `GIT_SSH_COMMAND` (`StrictHostKeyChecking=accept-new`, through the proxy
+  helper when the runner uses a proxy), `BatchMode=yes`, no terminal (`-T`, no input), and the destination and the
+  command after `--`, each as one argument. A `host` that starts with `-` or contains whitespace is refused. Only ssh
+  runs: the command runs on the remote host and cannot read the key in the runner's container. To let the runner in,
+  add its public key (`/runner show <id>`) to the remote account's `authorized_keys`.
+- stdout and stderr each come back up to 64 KiB; the rest is cut, and the result notes the cut and the full byte
+  count. The runner's secret redaction and the gateway's apply, and private key blocks are redacted, also one cut off
+  before its END line.
+- A run past its timeout is stopped and comes back with `timedOut: true` and the output so far.
+- The result goes back to the agent like any tool result and is answered in the chat that asked, a group included,
+  and `tool_calls` records the arguments and the result like any tool. Only the owner can call it; there is no
+  approval card.
+- Direct runs do not use the lead job slots: each runner runs at most 2 at once beside its jobs. A third call, a
+  runner that is offline, and a runner whose revision predates direct runs are refused at once, without a queue.
+- A runner update does not wait for direct runs. When the runner stops for an update, a run in progress is stopped
+  and the call fails with the reason.
 
 ## `/jobs` and `/status`
 
