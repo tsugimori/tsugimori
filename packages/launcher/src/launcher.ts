@@ -587,7 +587,13 @@ export class Launcher {
     )
       return;
     this.#built = undefined;
-    await this.#releases.build(slot, sha);
+    const { checkReused, notesError } = await this.#releases.build(slot, sha);
+    this.#log('update.built', {
+      slot,
+      sha,
+      check: checkReused ? 'reused' : 'ran',
+      ...(notesError && { notesError }),
+    });
     this.#built = { slot, sha };
   }
 

@@ -35,7 +35,8 @@ if (program === 'corepack') {
       process.exit(1);
     }
   }
-  if (step === 'check') writeFileSync(join(cwd, 'built'), '');
+  if (step === 'build' || step === 'check')
+    writeFileSync(join(cwd, 'built'), '');
 } else {
   const [op, ...rest] = args.slice(args[0] === '-C' ? 2 : 1);
   switch (op) {
@@ -45,6 +46,14 @@ if (program === 'corepack') {
       );
       break;
     case 'fetch':
+      if (rest.at(-1).startsWith('+refs/notes/')) {
+        log('fetch-notes', { args: rest });
+        if (existsSync(join(root, 'notes-fetch-error'))) {
+          console.error("fatal: couldn't find remote ref refs/notes/checks");
+          process.exit(128);
+        }
+        break;
+      }
       if (existsSync(join(root, 'fetch-error'))) {
         console.error('expected fetch error');
         process.exit(1);
@@ -66,6 +75,16 @@ if (program === 'corepack') {
       if (existsSync(join(root, 'long-history')))
         for (let i = 1; i < 20; i++)
           console.log(i.toString(16).padStart(40, '0') + '\0subject ' + i);
+      break;
+    case 'notes':
+      // Every tree passed the full check unless the test says otherwise.
+      if (
+        existsSync(join(root, 'unchecked')) ||
+        existsSync(join(root, 'notes-fetch-error'))
+      )
+        process.exit(1);
+      log('notes', { args: rest });
+      console.log('pnpm check passed');
       break;
     case 'diff':
       console.log('packages/storage-sqlite/drizzle/migration.sql');

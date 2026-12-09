@@ -22,7 +22,7 @@ import type { SwitchState } from '../src/state.ts';
 
 import { Gateway } from '../src/gateway.ts';
 import { Launcher } from '../src/launcher.ts';
-import { backupDatabase } from '../src/releases.ts';
+import { backupDatabase, Releases } from '../src/releases.ts';
 
 const from = 'a'.repeat(40);
 const to = 'b'.repeat(40);
@@ -301,7 +301,7 @@ test(
     const events = await f.events();
     assert.equal(events.filter(({ event }) => event === 'drain').length, 2);
     assert.ok(
-      events.findIndex(({ event }) => event === 'check') <
+      events.findIndex(({ event }) => event === 'build') <
         events.findIndex(({ event }) => event === 'drain'),
     );
     const logged = lines.map(
@@ -814,7 +814,7 @@ test(
     );
     assert.ok(response.body?.update);
     assert.equal(response.body.update.compareUrl, undefined);
-    await f.until((events) => events.some(({ event }) => event === 'check'));
+    await f.until((events) => events.some(({ event }) => event === 'build'));
     // A repeat check sees the existing denial and leaves the built slot idle.
     await delay(100);
     await f.flag('request-check', 'task');
@@ -943,3 +943,41 @@ test(
     assert.equal(await launcher.stop(), 0);
   },
 );
+
+async function buildSteps(t: TestContext, flags: string[]) {
+  const f = await fixture(t);
+  for (const flag of flags) await f.flag(flag);
+  const releases = new Releases(
+    f.app,
+    'origin',
+    'main',
+    new AbortController().signal,
+  );
+  const result = await releases.build('b', to);
+  const steps = (await f.events())
+    .map(({ event }) => event)
+    .filter((event) =>
+      ['build', 'check', 'fetch-notes', 'install'].includes(event),
+    );
+  return { result, steps };
+}
+
+test('a build reuses a recorded full check of the tree: install and build only', async (t) => {
+  const { result, steps } = await buildSteps(t, []);
+  assert.deepEqual(result, { checkReused: true });
+  assert.deepEqual(steps, ['fetch-notes', 'install', 'build']);
+});
+
+test('a build without a recorded pass runs the full check', async (t) => {
+  const { result, steps } = await buildSteps(t, ['unchecked']);
+  assert.deepEqual(result, { checkReused: false });
+  // The check ends with the build, so the build does not run twice.
+  assert.deepEqual(steps, ['fetch-notes', 'install', 'check']);
+});
+
+test('a build whose notes fetch fails runs the full check', async (t) => {
+  const { result, steps } = await buildSteps(t, ['notes-fetch-error']);
+  assert.equal(result.checkReused, false);
+  assert.match(result.notesError ?? '', /couldn't find remote ref/);
+  assert.deepEqual(steps, ['fetch-notes', 'install', 'check']);
+});

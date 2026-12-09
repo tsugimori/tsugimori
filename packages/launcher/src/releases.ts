@@ -19,6 +19,8 @@ import { updateCommitLimit } from './protocol.ts';
 import { errorMessage, isSha, readOptional } from './state.ts';
 
 const migrationsPath = 'packages/storage-sqlite/drizzle';
+/** Notes on trees that passed the full `pnpm check`. */
+const checksRef = 'refs/notes/checks';
 const sqliteFiles = ['', '-wal', '-shm', '-journal'];
 
 const summaryFailureLimit = 10;
@@ -220,7 +222,17 @@ export class Releases {
     });
   }
 
-  async build(slot: Slot, sha: string) {
+  /**
+   * Builds `sha` in `slot`: install, then the full check (which builds), or
+   * only the build when the commit's tree already passed the full check
+   * (`checkReused`). A pass is a note on the tree in `refs/notes/checks`,
+   * fetched with the branch; when that fetch fails (`notesError`, as before
+   * any pass was pushed) or the tree has no note, the full check runs.
+   */
+  async build(
+    slot: Slot,
+    sha: string,
+  ): Promise<{ checkReused: boolean; notesError?: string }> {
     if (!isSha(sha)) throw new Error('Invalid release commit');
     const path = this.#slot(slot);
     let step: UpdateBuildStep = 'fetch';
@@ -229,6 +241,25 @@ export class Releases {
         throw new Error('Invalid build slot: ' + path);
       // The check already fetched the proposal. Fetch again before building the worktree.
       await this.latest();
+      const notesError = await this.#git([
+        'fetch',
+        '--no-tags',
+        '--',
+        this.#remote,
+        '+' + checksRef + ':' + checksRef,
+      ]).then(
+        () => undefined,
+        (error: unknown) => errorMessage(error),
+      );
+      const checkReused = await this.#git([
+        'notes',
+        '--ref=' + checksRef,
+        'show',
+        sha + '^{tree}',
+      ]).then(
+        () => true,
+        () => false,
+      );
       step = 'checkout';
       await command(
         'git',
@@ -240,19 +271,23 @@ export class Releases {
       );
       step = 'clean';
       await this.clean(slot);
-      for (const [name, args] of [
+      const steps: [UpdateBuildStep, string[]][] = [
         ['install', ['pnpm', 'install', '--frozen-lockfile']],
-        ['build', ['pnpm', '-s', 'build']],
-        ['check', ['pnpm', '-s', 'check']],
-      ] as const) {
+        // The check ends with the build.
+        checkReused
+          ? ['build', ['pnpm', '-s', 'build']]
+          : ['check', ['pnpm', '-s', 'check']],
+      ];
+      for (const [name, args] of steps) {
         step = name;
-        await command('corepack', [...args], path, {
+        await command('corepack', args, path, {
           signal: AbortSignal.any([
             this.#signal,
             AbortSignal.timeout(30 * 60_000),
           ]),
         });
       }
+      return { checkReused, ...(notesError && { notesError }) };
     } catch (error) {
       throw new BuildFailure(step, error);
     }
