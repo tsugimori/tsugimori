@@ -161,6 +161,16 @@ async function fixture(
     get ipc() {
       return ipc!;
     },
+    /**
+     * Asks the gateway to drain for an update. The config watcher reloads once
+     * shortly after the gateway starts, and a drain during any config apply
+     * reports busy, so this waits until that reload has finished first.
+     */
+    async drain(request: { id: string; sha: string }) {
+      while (!logs.some(({ event }) => event === 'config.reloaded'))
+        await delay(5, undefined, { signal: t.signal });
+      return ipc!.request('drain', request);
+    },
     get bootApproved() {
       return bootApproved;
     },
@@ -548,7 +558,7 @@ test('uses the hello revision and embeds the owner approval in the startup notic
   });
   await f.emit({ ...callback, userId: owner });
   assert.equal((await f.ipc.request('approval', { id })).status, 'approved');
-  assert.ok('database' in (await f.ipc.request('drain', { id, sha })));
+  assert.ok('database' in (await f.drain({ id, sha })));
   await f.ipc.request('resume', undefined);
   await f.ipc.request('report', {
     approvalId: id,
@@ -845,10 +855,7 @@ test('the system supersedes a pending card and keeps its approval valid after au
   );
   assert.equal(f.outbound.filter(({ approval }) => approval).length, 1);
   f.store.setAutoUpdate(false);
-  assert.ok(
-    'database' in
-      (await f.ipc.request('drain', { id: approved.id, sha: from })),
-  );
+  assert.ok('database' in (await f.drain({ id: approved.id, sha: from })));
 });
 
 test('sends automatic outcome notices directly to the owner in the configured locale', async (t) => {
@@ -962,7 +969,7 @@ test('update drain reports busy while a background job runs', async (t) => {
   });
   assert.equal(approved.status, 'approved');
   f.store.setAutoUpdate(false);
-  assert.deepEqual(await f.ipc.request('drain', { id: approved.id, sha }), {
+  assert.deepEqual(await f.drain({ id: approved.id, sha }), {
     busy: true,
   });
   assert.equal(
@@ -972,9 +979,7 @@ test('update drain reports busy while a background job runs', async (t) => {
   while (!f.store.getJob(jobId)?.notifiedAt)
     await delay(5, undefined, { signal: t.signal });
   await gateway.idle();
-  assert.ok(
-    'database' in (await f.ipc.request('drain', { id: approved.id, sha })),
-  );
+  assert.ok('database' in (await f.drain({ id: approved.id, sha })));
 });
 
 const group = '-1001';
