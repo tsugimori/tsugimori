@@ -133,6 +133,22 @@ test('web.read_posts accepts only X and Threads search and post URLs in fixed fo
       'https://mobile.twitter.com/author/status/123/',
       'https://x.com/author/status/123',
     ],
+    [
+      'https://twitter.com/author/status/123',
+      'https://x.com/author/status/123',
+    ],
+    [
+      'https://www.twitter.com/author/status/123?s=20',
+      'https://x.com/author/status/123',
+    ],
+    [
+      'https://www.twitter.com/search?q=topic',
+      'https://x.com/search?q=topic&src=typed_query',
+    ],
+    [
+      'https://mobile.twitter.com/search?q=topic',
+      'https://x.com/search?q=topic&src=typed_query',
+    ],
     ['https://x.com/i/web/status/123', 'https://x.com/i/web/status/123'],
     [
       'https://www.threads.com/search?q=topic',
@@ -596,6 +612,53 @@ test('web.read_posts reads in a tab of its own on the signed-in profile and clos
     'use:x.com',
     'close',
   ]);
+});
+
+test('web.read_posts reads a twitter.com search on x.com with the signed-in profile', async (t) => {
+  mockDns(t);
+  const { calls, page, scope, task } = readerTask([
+    { match: 'x.com', profile: 'main' },
+  ]);
+  t.after(() => scope.abort());
+  for (const url of [
+    'https://twitter.com/search?q=topic',
+    'https://www.twitter.com/search?q=topic',
+    'https://mobile.twitter.com/search?q=topic',
+  ]) {
+    calls.length = 0;
+    page.navigations.length = 0;
+    const result = (await readPosts(
+      task,
+      url,
+      AbortSignal.timeout(20_000),
+    )) as {
+      extraction: string;
+      identity: string;
+      posts?: { id: string }[];
+      url: string;
+    };
+    assert.equal(
+      result.url,
+      'https://x.com/search?q=topic&src=typed_query',
+      url,
+    );
+    assert.equal(result.identity, 'main', url);
+    assert.equal(result.extraction, 'ok', url);
+    assert.deepEqual(
+      result.posts?.map(({ id }) => id),
+      ['5'],
+      url,
+    );
+    assert.deepEqual(page.navigations, [
+      'https://x.com/search?q=topic&src=typed_query',
+    ]);
+    assert.deepEqual(calls, [
+      'browser',
+      'register:undefined',
+      'use:x.com',
+      'close',
+    ]);
+  }
 });
 
 test('web.read_posts refuses other pages before opening a browser and reads unconfigured sites anonymously', async (t) => {
