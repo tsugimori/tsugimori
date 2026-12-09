@@ -48,6 +48,15 @@ export const jobStallLimits = {
   wakeAfterMs: 15 * 60_000,
 };
 
+/**
+ * A runner job that has waited in the queue for `wakeAfterMs` wakes the chat
+ * that started it, once, together with the chat's other jobs queued for the
+ * same cause.
+ */
+export const jobQueueLimits = {
+  wakeAfterMs: 15 * 60_000,
+};
+
 /** Time a cancelled or timed-out job gets to stop before it is recorded as ended. */
 const abortGraceMs = 15_000;
 
@@ -394,6 +403,93 @@ export function jobStallText(
   return lines.join('\n');
 }
 
+/** One chat's runner jobs queued on one runner for one cause. */
+export interface QueuedJobs {
+  /**
+   * The runner's jobs that have started and not ended, with their active
+   * time. `job` is set only for a job of the same chat: another chat's job
+   * shows neither its ID nor its content.
+   */
+  holders: { activeMs: number; job?: JobRecord; status: JobStatus }[];
+  /** Oldest first, each with how long it has waited in the queue. */
+  queued: { job: JobRecord; waitedMs: number }[];
+  reason: JobStateReason | null;
+  runnerId: string;
+}
+
+/** Why the runner holds the queued jobs, or undefined when the gateway does not know. */
+function queueCause(
+  runner: string,
+  reason: JobStateReason | null,
+  holding: boolean,
+) {
+  if (!reason) return;
+  const detail = reason.detail ? ` (${reason.detail})` : '';
+  switch (reason.code) {
+    case 'updating': {
+      const to = reason.detail ? ` to ${reason.detail.slice(0, 7)}` : '';
+      return holding
+        ? `runner ${runner} has an update${to} waiting and starts no new job until the jobs that hold it, listed below, have ended.`
+        : `runner ${runner} is updating${to} and starts no new job until it is done.`;
+    }
+    case 'runner_busy':
+      return `runner ${runner} has no free slot${reason.detail ? ` (${reason.detail} in use)` : ''}; the jobs that hold it are listed below.`;
+    case 'runner_offline':
+      return `runner ${runner} is not connected to the gateway.`;
+    case 'resources':
+      return `runner ${runner} is short of resources${detail}.`;
+    case 'agent_login':
+      return `runner ${runner} waits for its agent login${detail}.`;
+    default:
+      return `the runner reports ${reason.code}${detail}.`;
+  }
+}
+
+/**
+ * The wake-up prompt for a chat's runner jobs queued for one cause once one of
+ * them has waited `jobQueueLimits.wakeAfterMs`: how long each waited, why the
+ * runner holds them and the jobs that hold the runner. Another chat's job is
+ * named only as such, with its status and active time.
+ */
+export function jobQueueText({
+  holders,
+  queued,
+  reason,
+  runnerId,
+}: QueuedJobs) {
+  const longest = Math.max(...queued.map(({ waitedMs }) => waitedMs));
+  const cause = queueCause(
+    runnerId || 'none',
+    reason,
+    holders.length > 0 &&
+      (reason?.code === 'updating' || reason?.code === 'runner_busy'),
+  );
+  const lines = [
+    `[Runner jobs queued] ${queued.length === 1 ? '1 job' : `${queued.length} jobs`} of this chat queued on runner ${runnerId || 'none'}, the longest for ${formatElapsed(longest)}`,
+    ...(cause ? [`Cause: ${cause}`] : []),
+    'Queued:',
+    ...queued.map(
+      ({ job, waitedMs }) =>
+        `- ${runnerJobTitle(job)} queued for ${formatElapsed(waitedMs)}`,
+    ),
+  ];
+  if (cause && (reason?.code === 'updating' || reason?.code === 'runner_busy'))
+    lines.push(
+      'Holding the runner:',
+      ...(holders.length
+        ? holders.map(({ activeMs, job, status }) =>
+            job
+              ? `- ${runnerJobTitle(job)} status=${status} running for ${formatElapsed(activeMs)}`
+              : `- a job of another chat, status=${status} running for ${formatElapsed(activeMs)}`,
+          )
+        : ['- no job']),
+    );
+  lines.push(
+    'The jobs stay queued; this wake changes nothing about them or the jobs that hold the runner. Decide what to do: tell the owner what holds the jobs, cancel a queued job with job.cancel, or leave them and wait. These jobs do not wake you again for their wait; a job started later wakes once it has waited 15 minutes. Their status messages keep showing them and job.get reports them.',
+  );
+  return lines.join('\n');
+}
+
 /** A new job row with every optional field empty. */
 export function newJobRecord(
   fields: Pick<
@@ -456,6 +552,8 @@ export class Jobs {
   >();
   /** Stall wakes on their way, by job and stall. */
   readonly #stallWaking = new Set<string>();
+  /** Queued jobs whose queue wake is on its way. */
+  readonly #queueWaking = new Set<string>();
   #runners?: RunnerJobControl;
   #closed = false;
 
@@ -911,6 +1009,86 @@ export class Jobs {
       });
     } finally {
       this.#stallWaking.delete(key);
+    }
+  }
+
+  /** Whether a queue wake has listed the job, or one that does is on its way. */
+  queueWoken(id: string) {
+    return (
+      this.#queueWaking.has(id) ||
+      this.#deps.store.jobEvents(id, { kinds: ['queue_wake'] }).length > 0
+    );
+  }
+
+  /** When the job last entered the queue. */
+  queuedSince(job: JobRecord) {
+    const [entered] = this.#deps.store
+      .jobEvents(job.id, { kinds: ['state'] })
+      .filter(({ data }) => data?.to === 'queued')
+      .slice(-1);
+    return entered?.at ?? job.startedAt;
+  }
+
+  /**
+   * Wakes a chat once about its jobs queued for one cause (`jobQueueText`),
+   * in the thread of the job that waited longest. A `queue_wake` event on
+   * each listed job keeps it from waking again, also after a restart; the
+   * jobs themselves stay as they are.
+   */
+  async wakeQueued(group: QueuedJobs) {
+    const listed = group.queued.map(({ job }) => job);
+    const [first] = listed;
+    if (!first || this.#closed || listed.some(({ id }) => this.queueWoken(id)))
+      return;
+    for (const { id } of listed) this.#queueWaking.add(id);
+    const messageId = `job:${first.id}:queued`;
+    const cause = group.reason?.code ?? null;
+    const attrs = {
+      adapterId: first.adapterId,
+      chatId: first.chatId,
+      jobId: first.id,
+      jobIds: listed.map(({ id }) => id).join(','),
+      messageId,
+      cause: 'queued',
+      ...(cause && { reason: cause }),
+    };
+    try {
+      const outcome = await this.#deps.wake(
+        first,
+        jobQueueText(group),
+        messageId,
+      );
+      // The next check tries again.
+      if (outcome === 'deferred') return;
+      const skipped = outcome === 'dispatched' ? undefined : outcome.skipped;
+      for (const { job, waitedMs } of group.queued)
+        this.event(job.id, 'queue_wake', '', {
+          messageId,
+          cause,
+          waitedMs,
+          ...(skipped && { skipped }),
+        });
+      this.#deps.trace.record('job.wake', {
+        ...attrs,
+        outcome: skipped ? 'skipped' : 'dispatched',
+        ...(skipped && { skipped }),
+      });
+      if (skipped)
+        this.#deps.log({
+          level: 'warn',
+          event: 'job.wake_skipped',
+          jobId: first.id,
+          reason: skipped,
+        });
+    } catch (error) {
+      this.#deps.log({
+        level: 'error',
+        event: 'job.wake_failed',
+        jobId: first.id,
+        error: describeError(error, this.#deps.redact),
+      });
+    } finally {
+      for (const { id } of listed) this.#queueWaking.delete(id);
     }
   }
 

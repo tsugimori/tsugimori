@@ -1861,7 +1861,13 @@ export type JobEventKind =
   | 'result'
   | 'error'
   /** The gateway woke the chat for one stall of a runner job (`data.stallId`). */
-  | 'stalled';
+  | 'stalled'
+  /**
+   * The gateway woke the chat about this queued job: it had waited
+   * `jobQueueLimits.wakeAfterMs`, or another job of the chat had, for the
+   * same cause (`data.messageId`, `data.cause`).
+   */
+  | 'queue_wake';
 
 /**
  * One step of a job. Runner events use the runner's sequence number; gateway

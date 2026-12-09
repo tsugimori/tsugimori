@@ -147,8 +147,31 @@ the task to its call, such as a call it read before a restart, does the descript
   does. The stall is recorded as a `stalled` job event and the wake as a `job.wake` trace with `cause: stall`.
 - `job.get` and `job.list` show the same facts as `activity` while the job runs.
 
-Queued jobs and jobs waiting for an answer or a usage limit are not timed. A runner that does not send these reports
-yet shows nothing and wakes nobody.
+Queued jobs and jobs waiting for an answer or a usage limit are not timed for this. A runner that does not send these
+reports yet shows nothing and wakes nobody.
+
+### Jobs waiting in the queue
+
+A job can wait in the queue for a long time without anything going wrong on its own side: the runner has an update
+waiting and starts no new job until its running jobs have ended, all its slots are taken, it is offline, short of
+disk or memory, or waits for its agent login. The gateway checks the queued runner jobs on its 15-second clock tick,
+the one that also times jobs out; nothing else runs for it.
+
+- Once a job has waited 15 minutes since it entered the queue, the chat that started it is woken once, in that job's
+  thread, where its other wake-ups go. The wake lists every job of that chat queued on the same runner for the same
+  cause (the queue reason's code, such as `updating`, `runner_busy` or `runner_offline`) that no earlier wake listed,
+  those that waited less too, each with how long it has waited, and the cause. For `updating` and `runner_busy` it
+  also lists the jobs that hold the runner with their status and active time; a job of another chat is named only
+  "a job of another chat", without its ID or label. A job whose reason the gateway does not know yet, because the
+  runner has not confirmed it, is listed with its waiting time only.
+- Each job is listed at most once, also after a gateway restart: a job queued after the wake wakes the chat again
+  once it has waited 15 minutes, listing only the jobs no wake listed. Jobs of different chats wake their own chats
+  and list only their own jobs. A job that starts or is cancelled within 15 minutes does not wake.
+- The wake changes nothing: the jobs stay queued, the jobs that hold the runner run on, the runner still updates only
+  after its running jobs have ended, and the status messages and `job.get` show the same as before. The agent
+  decides whether to tell the owner, cancel a queued job, or wait.
+- Each listed job gets a `queue_wake` job event with the wake's message ID and cause, and the wake is a `job.wake`
+  trace with `cause: queued`, the queue reason and the listed job IDs.
 
 A **query job** (`query: true`) answers a read-only request such as a question about the code, production logs or the
 production database. It has no branch, pushes nothing, may name no repository at all, and is not held back by the

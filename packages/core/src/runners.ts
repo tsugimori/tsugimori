@@ -26,6 +26,7 @@ import type {
 
 import { describeError } from './errors.ts';
 import {
+  jobQueueLimits,
   jobStallLimits,
   newJobRecord,
   outputTail,
@@ -1399,6 +1400,61 @@ export class RunnerHub {
       if (job.activeMs + now - since < job.timeoutMs) continue;
       this.#runningSince.delete(jobId);
       void this.#timeout(job, job.activeMs + now - since);
+    }
+    this.wakeQueued();
+  }
+
+  /**
+   * Wakes a chat once one of its runner jobs has waited in the queue for
+   * `jobQueueLimits.wakeAfterMs`. The wake lists all the chat's jobs queued
+   * on the same runner for the same cause that no earlier wake listed, those
+   * that waited less too, so each job is listed once; a job queued after the
+   * wake wakes again once it has waited as long. Runs on the clock tick.
+   */
+  wakeQueued() {
+    if (this.#closed) return;
+    const { jobs, store } = this.#deps;
+    const now = this.#now();
+    const active = store.activeRunnerJobs();
+    const groups = new Map<string, { job: JobRecord; waitedMs: number }[]>();
+    for (const job of active) {
+      if (job.status !== 'queued' || jobs.queueWoken(job.id)) continue;
+      const key = JSON.stringify([
+        job.adapterId,
+        job.chatId,
+        job.runnerId ?? '',
+        job.stateReason?.code ?? null,
+      ]);
+      const group = groups.get(key) ?? [];
+      group.push({ job, waitedMs: Math.max(0, now - jobs.queuedSince(job)) });
+      groups.set(key, group);
+    }
+    for (const queued of groups.values()) {
+      if (
+        !queued.some(({ waitedMs }) => waitedMs >= jobQueueLimits.wakeAfterMs)
+      )
+        continue;
+      queued.sort((a, b) => b.waitedMs - a.waitedMs);
+      const [{ job: first }] = queued as [(typeof queued)[number]];
+      const runnerId = first.runnerId ?? '';
+      const holders = active
+        .filter(
+          (job) => job.status !== 'queued' && (job.runnerId ?? '') === runnerId,
+        )
+        .map((job) => ({
+          activeMs: this.activeMs(job),
+          status: job.status,
+          ...(job.adapterId === first.adapterId &&
+            job.chatId === first.chatId && { job }),
+        }));
+      // The reason of the job that waited longest names the cause; the
+      // others share its code, and a detail such as `1/2` only moves.
+      void jobs.wakeQueued({
+        holders,
+        queued,
+        reason: first.stateReason,
+        runnerId,
+      });
     }
   }
 
