@@ -173,8 +173,8 @@ reports yet shows nothing and wakes nobody.
 
 ### Jobs waiting in the queue
 
-A job can wait in the queue for a long time without anything going wrong on its own side: the runner has an update
-waiting and starts no new job until its running jobs have ended, all its slots are taken, it is offline, short of
+A job can wait in the queue for a long time without anything going wrong on its own side: the runner must update
+for a protocol change, all its slots are taken, it is offline, short of
 disk or memory, or waits for its agent login. The gateway checks the queued runner jobs on its 15-second clock tick,
 the one that also times jobs out; nothing else runs for it.
 
@@ -188,8 +188,7 @@ the one that also times jobs out; nothing else runs for it.
 - Each job is listed at most once, also after a gateway restart: a job queued after the wake wakes the chat again
   once it has waited 15 minutes, listing only the jobs no wake listed. Jobs of different chats wake their own chats
   and list only their own jobs. A job that starts or is cancelled within 15 minutes does not wake.
-- The wake changes nothing: the jobs stay queued, the jobs that hold the runner run on, the runner still updates only
-  after its running jobs have ended, and the status messages and `job.get` show the same as before. The agent
+- The wake changes nothing: the jobs stay queued, the jobs that hold the runner run on, and the status messages and `job.get` show the same as before. The agent
   decides whether to tell the owner, cancel a queued job, or wait.
 - Each listed job gets a `queue_wake` job event with the wake's message ID and cause, and the wake is a `job.wake`
   trace with `cause: queued`, the queue reason and the listed job IDs.
@@ -214,8 +213,10 @@ With the `podman` or `docker` backend, jobs run in the runner's container (see
 [Isolation](../packages/runner/README.md#isolation)). Its PID 1 is `tini`, the image's entrypoint, which runs
 `sleep infinity` as its child. `tini` reaps processes that a job leaves behind, such as those of a cancelled job, so
 none stay as `<defunct>` zombies, and it passes stop signals on. The image tag follows the image text, so a runner
-update that changes the image builds a new one and recreates the container the next time the runner uses it: the
-`/root` home volume is kept, packages installed with `apt` in the old container are not.
+update that changes the image builds a new one and recreates the container the next time the runner uses it while no
+job's turn runs in it, so that no running job ends: the `/root` home volume is kept, packages installed with `apt` in
+the old container are not. Until then new jobs run on the old image. A runner update that switches app slots does not
+recreate the container.
 
 ## Delivery modes
 
@@ -397,9 +398,10 @@ result goes to the DM, and queued jobs start when it succeeds.
 ## Updates
 
 Runners follow the gateway's revision. A protocol change updates the runner at once, and new jobs wait as `updating`
-until it finished. Any other difference updates it once no job is running: until then new jobs still start beside the
-running ones, and they wait as `updating` only while the update runs, or once it has waited 30 minutes, so that a
-steady stream of jobs cannot postpone it forever. The gateway-host runner restarts from the
+until it finished. Any other difference also updates it at once, without waiting for the running jobs: their agents
+keep running while the runner restarts, and the new runner follows them on and reports their results. New jobs keep
+starting while the update is built, and wait as `updating` only for the few seconds until no job is preparing its
+worktree or starting a turn and the runner has restarted. The gateway-host runner restarts from the
 gateway's `app/current`; a runner installed with `install.sh --runner` builds the revision in its own spare slot and
 switches back when the new revision does not reach the gateway within 2 minutes. A failed update is reported to the
 owner. See [Updates](../packages/runner/README.md#updates).

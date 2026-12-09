@@ -6,7 +6,7 @@ import type {
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFile, chmod, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -105,7 +105,7 @@ async function loopFixture(
     backend: createBackend('host', {
       config,
       paths: fixture.paths,
-      binDir: '',
+      codeMount: '',
     }),
     backendErrors: [
       { backend: 'podman', error: 'not installed', fix: 'install podman' },
@@ -429,17 +429,34 @@ function heldUpdate() {
   return { calls, onUpdate, release: () => release() };
 }
 
-test('a pending update lets new jobs start beside a running one until the drain limit', async () => {
+const lastCapacity = (received: RunnerMessage[]) =>
+  received.findLast(
+    (m): m is Extract<RunnerMessage, { type: 'capacity' }> =>
+      m.type === 'capacity',
+  );
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('an update does not hold new jobs: they start while one runs and the update is built, and the runner restarts without waiting for it', async () => {
   const gw = await gateway();
   const held = heldUpdate();
-  // The clock jumps past the drain limit instead of waiting for it.
-  let skew = 0;
+  let exitAfterBuild = false;
   const { fixture, loop } = await loopFixture(gw.url, {
-    onUpdate: held.onUpdate,
-    limits: { updateDrainAfterMs: 10_000 },
-    now: () => Date.now() + skew,
+    onUpdate: async (update) => {
+      await held.onUpdate!(update);
+      return { exit: exitAfterBuild };
+    },
   });
   const exit = loop.run(() => {}, 'cleanup');
+  let stopped = false;
+  void exit.then(() => (stopped = true));
   try {
     await until(() => gw.sockets.length === 1);
     gw.send(welcome());
@@ -447,27 +464,29 @@ test('a pending update lets new jobs start beside a running one until the drain 
     gw.send(dispatch(fixture.repo, id('long'), 'SLEEP'));
     await until(() => jobEvent(gw.received, id('long'), 'job.started'));
     gw.send(welcome({ required: false, sha: 'def456' }));
-    // A new job starts on the current revision while another runs.
+    // The update starts at once, beside the running job.
+    await until(() => held.calls.length === 1);
+    assert.deepEqual(held.calls, ['def456']);
+    // While it is built a new job starts and ends.
+    const started = Date.now();
     gw.send(dispatch(fixture.repo, id('quick'), 'Add the feature'));
+    await until(() => jobEvent(gw.received, id('quick'), 'job.started'));
+    assert.ok(Date.now() - started < 60_000);
     await until(() => jobEvent(gw.received, id('quick'), 'job.result'));
     assert.equal(queuedUpdating(gw.received, id('quick')), false);
-    assert.deepEqual(held.calls, []);
-    // Past the drain limit new jobs wait until the runner drained and updated.
-    skew = 10_000;
-    gw.send(dispatch(fixture.repo, id('late'), 'Add the feature'));
-    await until(() => queuedUpdating(gw.received, id('late')));
-    assert.equal(jobEvent(gw.received, id('late'), 'job.started'), false);
-    gw.send({
-      type: 'job.cancel',
-      requestId: 'cancel-long',
-      jobId: id('long'),
-      reason: 'user',
-    });
-    await until(() => held.calls.length === 1);
-    assert.equal(jobEvent(gw.received, id('late'), 'job.started'), false);
+    // maxJobs still counts the running job.
+    await until(() => lastCapacity(gw.received)?.free === 1);
+    assert.equal(lastCapacity(gw.received)?.maxJobs, 2);
+    // The runner restarts while the long job runs; its agent keeps running.
+    exitAfterBuild = true;
     held.release();
-    await until(() => jobEvent(gw.received, id('late'), 'job.result'));
-    assert.deepEqual(held.calls, ['def456']);
+    assert.equal(await exit, 75);
+    assert.ok(stopped);
+    const pid = Number(
+      await readFile(join(fixture.paths.jobs, id('long'), 'pid'), 'utf8'),
+    );
+    assert.ok(alive(pid), 'the long job outlives the runner');
+    process.kill(-pid, 'SIGKILL');
   } finally {
     held.release();
     loop.stop();
@@ -476,26 +495,97 @@ test('a pending update lets new jobs start beside a running one until the drain 
   }
 });
 
-test('with no job running a pending update goes before new jobs', async () => {
+test('a ready update waits only for a job being prepared, holding new jobs meanwhile', async () => {
   const gw = await gateway();
-  const held = heldUpdate();
+  let releasePrepare = () => {};
+  const prepared = new Promise<void>((resolve) => (releasePrepare = resolve));
+  let preparing = false;
   const { fixture, loop } = await loopFixture(gw.url, {
-    onUpdate: held.onUpdate,
+    onUpdate: async () => ({ exit: true }),
+    hostIdentity: async () => {
+      preparing = true;
+      await prepared;
+      return hostIdentity;
+    },
   });
   const exit = loop.run(() => {}, 'cleanup');
+  let code: number | undefined;
+  void exit.then((value) => (code = value));
   try {
     await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send(dispatch(fixture.repo, id('prep'), 'PROGRESSGATE'));
+    await until(() => preparing);
     gw.send(welcome({ required: false, sha: 'def456' }));
-    await until(() => held.calls.length === 1);
-    gw.send(dispatch(fixture.repo, id('next'), 'Add the feature'));
-    await until(() => queuedUpdating(gw.received, id('next')));
-    assert.equal(jobEvent(gw.received, id('next'), 'job.started'), false);
-    held.release();
-    await until(() => jobEvent(gw.received, id('next'), 'job.result'));
+    gw.send(dispatch(fixture.repo, id('after'), 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, id('after')));
+    assert.equal(code, undefined, 'the runner waits for the preparation');
+    releasePrepare();
+    assert.equal(await exit, 75);
+    // The prepared job's turn started before the restart; the later job
+    // waits for the next runner.
+    assert.ok(jobEvent(gw.received, id('prep'), 'job.started'));
+    assert.equal(jobEvent(gw.received, id('after'), 'job.started'), false);
+    await writeFile(join(fixture.paths.jobs, id('prep'), 'gate'), '');
   } finally {
-    held.release();
+    releasePrepare();
     loop.stop();
     await exit;
+    gw.close();
+  }
+});
+
+test('a job running when the runner restarts for an update finishes and is reported by the new runner', async () => {
+  const gw = await gateway();
+  const first = await loopFixture(gw.url, {
+    onUpdate: async () => ({ exit: true }),
+  });
+  const { fixture } = first;
+  const firstExit = first.loop.run(() => {}, 'cleanup');
+  let second: RunnerLoop | undefined;
+  let secondExit: Promise<number> | undefined;
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send(dispatch(fixture.repo, id('gated'), 'PROGRESSGATE'));
+    await until(() => jobEvent(gw.received, id('gated'), 'job.progress'));
+    gw.send(welcome({ required: false, sha: 'def456' }));
+    assert.equal(await firstExit, 75);
+    assert.equal(jobEvent(gw.received, id('gated'), 'job.result'), false);
+    // The lead goes on while no runner runs, then a new runner follows it.
+    const dir = join(fixture.paths.jobs, id('gated'));
+    await writeFile(join(dir, 'gate'), '');
+    second = (await loopFixture(gw.url, {}, fixture)).loop;
+    secondExit = second.run(() => {}, 'cleanup');
+    const hellos = () => gw.received.filter((m) => m.type === 'hello');
+    await until(() => gw.sockets.length === 2 && hellos().length === 2);
+    gw.send({
+      ...(welcome() as Extract<GatewayMessage, { type: 'welcome' }>),
+      reconcile: { keep: [id('gated')], cancel: [] },
+    });
+    await until(() => jobEvent(gw.received, id('gated'), 'job.result'));
+    const result = gw.received.find(
+      (m) => m.type === 'job.result' && m.jobId === id('gated'),
+    );
+    assert.ok(result?.type === 'job.result');
+    assert.equal(result.status, 'done');
+    assert.match(result.summary, /Finished\./);
+    // The progress the lead reported after the restart arrives too.
+    assert.ok(
+      gw.received.some(
+        (m) =>
+          m.type === 'job.progress' &&
+          m.jobId === id('gated') &&
+          JSON.stringify(m).includes('Half way'),
+      ),
+    );
+  } finally {
+    first.loop.stop();
+    second?.stop();
+    await firstExit;
+    await secondExit;
     gw.close();
   }
 });
@@ -952,7 +1042,6 @@ test('the runner keeps its production loop, kill-check and run limits', () => {
     resourceCheckMs: 60_000,
     idleStopMs: 30 * 60_000,
     keepFinishedMs: 14 * 24 * 60 * 60_000,
-    updateDrainAfterMs: 30 * 60_000,
   });
   assert.equal(killCheckMs, 500);
   assert.equal(directRunMinTimeoutMs, 1_000);

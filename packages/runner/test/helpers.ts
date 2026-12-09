@@ -122,7 +122,7 @@ export function driverDeps(
     backend: createBackend('host', {
       config: {} as never,
       paths: fixture.paths,
-      binDir: '',
+      codeMount: '',
     }),
     env: identity,
     frameworkIdentity: () => frameworkIdentity,

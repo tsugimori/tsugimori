@@ -59,7 +59,6 @@ export interface LoopLimits {
   keepFinishedMs: number;
   pollMs: number;
   resourceCheckMs: number;
-  updateDrainAfterMs: number;
 }
 
 export const loopLimits: Readonly<LoopLimits> = {
@@ -71,11 +70,6 @@ export const loopLimits: Readonly<LoopLimits> = {
   idleStopMs: 30 * 60_000,
   /** Finished job directories and salvage refs are kept this long. */
   keepFinishedMs: 14 * 24 * 60 * 60_000,
-  /**
-   * A pending update that is not required lets new jobs start while others
-   * run; after this long new jobs wait so the runner drains and updates.
-   */
-  updateDrainAfterMs: 30 * 60_000,
 };
 
 export interface AgentStatus {
@@ -114,9 +108,10 @@ export interface LoopDeps {
   mcpHelper: string;
   now?: () => number;
   /**
-   * Called with `welcome.update` once no job runs (at once when required).
-   * `exit` stops the runner with `runnerUpdateExitCode`; otherwise queued
-   * jobs start again and `report` goes to the gateway.
+   * Called with `welcome.update` at once, also while jobs run: their agents
+   * run detached and survive the restart. `exit` stops the runner with
+   * `runnerUpdateExitCode` once no job is in a runner step; `report` goes to
+   * the gateway.
    */
   onUpdate?(update: {
     required: boolean;
@@ -189,8 +184,8 @@ export class RunnerLoop {
   #containerStopped = false;
   #update?: { required: boolean; sha: string };
   #updating = false;
-  /** When the pending update's revision was first seen in `welcome`. */
-  #updateSeen?: { at: number; sha: string };
+  /** Set once an update is ready: new jobs wait while running steps end. */
+  #restarting = false;
   #blocked?: RunnerQueuedReason;
   #lastPing = 0;
   locale: RunnerLocale = 'en';
@@ -437,24 +432,23 @@ export class RunnerLoop {
     if (jobs.length) this.#send({ type: 'activity', jobs });
   }
 
-  #jobRunning() {
+  /**
+   * Whether a turn of a job in the shared container runs: the container is
+   * then not recreated for a new image (`BackendSetup.turnRunning`).
+   */
+  turnRunning() {
     return this.#activeJobs().some(
-      (job) => job.meta.state === 'running' || job.busy,
+      (job) => !job.meta.dispatch.isolated && job.meta.state === 'running',
     );
   }
 
   /**
-   * Whether the pending update holds new jobs: a required one always; any
-   * other while it runs, when no job runs (it goes first), and once it has
-   * waited `updateDrainAfterMs` for the running jobs to end.
+   * Whether the pending update holds new jobs: a required one (the protocol
+   * changed) always, any other only once it is ready and the runner waits
+   * for the steps in progress to end before it restarts.
    */
   #updateHolds(update: { required: boolean; sha: string }) {
-    if (update.required || this.#updating || !this.#jobRunning()) return true;
-    const seen = this.#updateSeen;
-    return (
-      seen?.sha === update.sha &&
-      this.#now() - seen.at >= this.#limits.updateDrainAfterMs
-    );
+    return update.required || this.#restarting;
   }
 
   /** Starts queued jobs unless a runner gate (resources, update, login) holds them. */
@@ -589,11 +583,6 @@ export class RunnerLoop {
       if (seq) await this.#outbox.ack(jobId, seq);
     }
     this.#update = message.update;
-    if (message.update?.sha !== this.#updateSeen?.sha)
-      this.#updateSeen = message.update && {
-        sha: message.update.sha,
-        at: this.#now(),
-      };
     const report = await this.#deps.onWelcome?.();
     if (report) this.#send(report);
     await this.#capacity(true);
@@ -601,19 +590,25 @@ export class RunnerLoop {
   }
 
   /**
-   * Updates once no job is running (§16); a required update does not wait,
-   * since detached agents survive the restart. Until then `#startQueued`
-   * still starts new jobs beside running ones (see `#updateHolds`).
+   * Updates without waiting for running jobs (§16): their agents run detached
+   * and survive the restart, and the next runner process follows them on.
+   * New jobs keep starting while a remote runner builds the new revision;
+   * once it is ready, they wait only until no job is in a runner step, such
+   * as preparing its worktree or starting a turn, and the runner restarts.
    */
   async #maybeUpdate() {
     const update = this.#update;
     if (!update || !this.#deps.onUpdate || this.#updating) return;
-    if (!update.required && this.#jobRunning()) return;
     this.#updating = true;
     try {
       const { exit, report } = await this.#deps.onUpdate(update);
       if (report) this.#send(report);
-      if (exit) return this.stop(runnerUpdateExitCode);
+      if (exit) {
+        this.#restarting = true;
+        while (!this.#stopped && this.#activeJobs().some((job) => job.busy))
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        return this.stop(runnerUpdateExitCode);
+      }
       if (this.#update === update) this.#update = undefined;
       void this.#startQueued();
     } catch (error) {

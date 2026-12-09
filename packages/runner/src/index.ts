@@ -22,6 +22,7 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import type { BackendSetup } from './backends.ts';
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 import type { RunnerLocale } from './messages.ts';
 
@@ -60,7 +61,12 @@ import {
   useUserRuntimeDir,
   writeProxyEnv,
 } from './service.ts';
-import { installedApp, RunnerUpdater, stablePath } from './update.ts';
+import {
+  codeMount,
+  installedApp,
+  RunnerUpdater,
+  stablePath,
+} from './update.ts';
 
 export { RunnerLoop } from './loop.ts';
 
@@ -390,7 +396,10 @@ export async function runnerMain(
       try {
         await seedKnownHosts(paths);
         if (chosen.kind !== 'host') print(text().image);
-        await createBackend(chosen.kind, backendSetup(config, paths)).ensure();
+        await createBackend(
+          chosen.kind,
+          await backendSetup(config, paths),
+        ).ensure();
       } catch (error) {
         print(errorDetail(error));
         return 1;
@@ -575,7 +584,10 @@ async function pair(
     await writeProxyEnv(paths.proxyEnv, process.env);
     // 7. Image and container.
     if (chosen.kind !== 'host') print(text().image);
-    await createBackend(chosen.kind, backendSetup(config, paths)).ensure();
+    await createBackend(
+      chosen.kind,
+      await backendSetup(config, paths),
+    ).ensure();
     return 0;
   } catch (error) {
     print(errorDetail(error));
@@ -587,8 +599,17 @@ async function pair(
   }
 }
 
-function backendSetup(config: RunnerConfig, paths: RunnerPaths) {
-  return { config, paths, binDir: here };
+async function backendSetup(
+  config: RunnerConfig,
+  paths: RunnerPaths,
+  turnRunning?: () => boolean,
+): Promise<BackendSetup> {
+  return {
+    config,
+    paths,
+    codeMount: await codeMount(here),
+    ...(turnRunning && { turnRunning }),
+  };
 }
 
 /**
@@ -665,7 +686,11 @@ async function runLoop(
     return 1;
   }
   await createMountSources(config, paths);
-  const backend = createBackend(chosen.kind, backendSetup(config, paths));
+  const backend = createBackend(
+    chosen.kind,
+    // The loop is created below; the container asks it only later.
+    await backendSetup(config, paths, () => loop.turnRunning()),
+  );
   const shared = Boolean(config.local);
   const claudeConfigDir = config.local
     ? chosen.kind === 'host'

@@ -63,9 +63,11 @@ shows the command to run again.
 The gateway compares the runner's revision with its own in `welcome` (§16 of the design):
 
 - A protocol outside the gateway's accepted range must update at once (close code `4426`), and new jobs wait as
-  `updating` until it finished. Any other revision difference updates once no job is running. Until then new jobs
-  start on the current revision beside the running ones; they wait as `updating` while the update runs, and once the
-  same update has been pending for `updateDrainAfterMs` (30 minutes), so the runner drains and updates.
+  `updating` until it finished. Any other revision difference updates at once too, without waiting for running jobs:
+  their agents run detached, so they keep running while the runner restarts, and the new runner process follows them
+  on from `jobs/<jobId>/meta.json` and reports their output and results. New jobs keep starting while the update is
+  built; once it is ready they wait as `updating` only until no job is in a runner step, such as preparing its
+  worktree or starting a turn, and the runner exits with 75 then.
 - On the gateway host the runner runs from the gateway's `app/current`. It exits with status 75 once that holds the
   gateway's revision, and systemd starts it again from there. The gateway's launcher does the build.
 - A runner installed with `install.sh --runner` fetches the gateway's revision into `app/repo.git`, builds and checks
@@ -77,7 +79,10 @@ The gateway compares the runner's revision with its own in `welcome` (§16 of th
   jobs.
 
 The service unit runs `app/current/packages/cli/dist/index.js`, so it always starts the active slot. Detached agents
-keep running across the restart.
+keep running across the restart: on the host through `setsid` and `KillMode=process`, in a container because the
+container is not part of the runner process. The container mounts `app/slots`, which holds both revisions, so a switch
+between slots leaves its mounts and the container unchanged, and each turn's `mcp.json` names the helper of the
+revision that starts the turn.
 
 ## Isolation
 
@@ -97,13 +102,15 @@ Code pinned to the gateway's Agent SDK version, `DISABLE_AUTOUPDATER=1` and `IS_
 `sleep infinity`, reaps orphaned processes, such as a cancelled job's, and passes stop signals on. The `gh` and `glab` releases chosen in `tools` are
 pinned in `src/image.ts`; the build downloads each archive with its release's published checksum list and stops when
 the SHA-256 does not match. The hash covers the image text, so a new pin or tool choice builds a new image and
-recreates the container. Jobs with `isolated: true` get a fresh container that is
-removed afterwards.
+recreates the container, but only once no job's turn runs in it, because recreating it would end the turn: until
+then new jobs run in the container on the old image, and the runner logs `runner.container_kept` once. Jobs with
+`isolated: true` get a fresh container that is removed afterwards; it waits for its own job's turn the same way.
 
 Mounts: the home volume `tsugimori-runner-<id>-home` at `/root`; `work/`, `jobs/` and the runner code at their host
-paths (git worktrees record absolute paths); `ssh/` (the work key) read-only, so the lead can fetch and push;
+paths (git worktrees record absolute paths), for an installation its `app/slots`, read-only; `ssh/` (the work key) read-only, so the lead can fetch and push;
 `hosts/` (the persistent `known_hosts`) writable, so a host the lead reaches first is recorded; `runner.share` entries
-read-only. A container is recreated when its image or its mounts change. On the gateway host also the Claude home
+read-only. A container is recreated when its mounts change, which follows a configuration change and not an update,
+also while turns run, and when its image changes, as above. On the gateway host also the Claude home
 of the gateway's agent (read-write, `CLAUDE_CONFIG_DIR`), the workspace `data/` read-only with `platforms`,
 `ingress`, `backups`, `.remove`, `gh` and `credentials` hidden, and the host journal read-only when readable.
 Before it creates or starts the container, and when the service starts, the runner creates any missing mount source
