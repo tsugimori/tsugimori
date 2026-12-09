@@ -694,6 +694,10 @@ export class Projects {
     return [
       {
         name: 'project.add',
+        deferred: {
+          summary:
+            'Owner only. Register a code repository as a project for tickets and jobs (e.g. "add this repo", "start tracking github.com/org/app").',
+        },
         description:
           'Register a project (owner only): a name, its repository remote, default branch, default delivery mode (pr when omitted) and commit identity (framework+host when omitted). A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
         schema: {
@@ -740,6 +744,10 @@ export class Projects {
       },
       {
         name: 'project.update',
+        deferred: {
+          summary:
+            'Owner only. Change a project’s default delivery mode or commit identity (e.g. "deliver straight to main from now on", "commit as me").',
+        },
         description:
           'Change a registered project’s default delivery mode or commit identity (owner only), when the owner asks for it for the project as a whole.',
         schema: {
@@ -779,6 +787,10 @@ export class Projects {
       },
       {
         name: 'project.remove',
+        deferred: {
+          summary:
+            'Owner only. Remove a project no ticket uses (e.g. "drop that repo", "we do not need that project anymore").',
+        },
         description:
           'Remove a registered project that no ticket uses (owner only).',
         schema: {

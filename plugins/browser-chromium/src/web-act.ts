@@ -406,6 +406,10 @@ export function webActTool(
 ): ToolDefinition {
   return {
     name: webActToolName,
+    deferred: {
+      summary:
+        'Click, type, scroll, or fill forms in the current signed-in browser tab after web.browse (e.g. "click the button", "fill in the form", "log in and download it").',
+    },
     webReader: true,
     details: { input: 'browserAction', result: 'browserScreenshot' },
     returnsImages: true,

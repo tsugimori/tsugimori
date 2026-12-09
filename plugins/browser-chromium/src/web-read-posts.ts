@@ -703,6 +703,10 @@ export async function readPosts(
 export function webReadPostsTool(task: BrowseTask): ToolDefinition {
   return {
     name: webReadPostsToolName,
+    deferred: {
+      summary:
+        'Read X (Twitter) or Threads posts, searches, and replies (e.g. "what are people saying about this on X", "read this tweet and its replies").',
+    },
     readOnly: true,
     webReader: true,
     description:

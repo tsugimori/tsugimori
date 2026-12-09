@@ -243,3 +243,49 @@ test('model error text carries catalog values without setupCode() marks', async 
   assert.ok(error instanceof ToolFailure);
   assert.equal(error.message, 'No runner r-1.');
 });
+
+test('invalid tool arguments tell the model what to fix and keep the deferred summary on the agent tool', async () => {
+  let ran = false;
+  const [tool] = protectTools(
+    {
+      hooks: { emit: async () => {} } as unknown as HookRunner,
+      trace: { begin: () => () => {} } as unknown as Tracer,
+      task,
+      requestApproval: async () => true,
+    },
+    [
+      {
+        name: 'schedule.create',
+        description: 'Create a reminder',
+        deferred: { summary: 'Set a reminder (e.g. "wake me up").' },
+        schema: {
+          type: 'object',
+          properties: { at: { type: 'integer' } },
+          required: ['at'],
+          additionalProperties: false,
+        },
+        async run() {
+          ran = true;
+          return {};
+        },
+      },
+    ],
+  );
+  assert.deepEqual(tool!.deferred, {
+    summary: 'Set a reminder (e.g. "wake me up").',
+  });
+  // An agent can pass arguments its API did not check against the schema,
+  // such as through Claude's tool.call.
+  const error: unknown = await tool!
+    .run({ at: 'tomorrow' }, undefined, 'call-1')
+    .then(
+      () => assert.fail('invalid arguments should fail'),
+      (error: unknown) => error,
+    );
+  assert.ok(error instanceof ToolFailure);
+  assert.equal(
+    error.message,
+    'Invalid tool arguments: arguments/at must be integer',
+  );
+  assert.equal(ran, false);
+});

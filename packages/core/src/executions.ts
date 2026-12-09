@@ -648,6 +648,10 @@ export class Executions {
     return [
       {
         name: 'workspace.configure',
+        deferred: {
+          summary:
+            'Change this chat’s agent, model, thinking, fast mode, or progress-line setting (e.g. "use Codex in this chat", "think harder here", "keep the progress lines").',
+        },
         description:
           'Change this chat’s settings after linked owner approval: agent holds the chat’s default agent id, model, thinking and fast mode; tasks.progress.keep is "keep" to leave progress lines in the chat after a task or "delete" to remove them. Only the fields you send change; send null to clear a field. Changing the agent defaults starts a fresh session.',
         schema: object(
@@ -968,6 +972,10 @@ export class Executions {
       },
       {
         name: 'exec.read',
+        deferred: {
+          summary:
+            'Read a text file in this chat workspace without a sandbox command (e.g. "show me notes.md", "what does that file say").',
+        },
         description:
           'Read a UTF-8 file in the conversation workspace, including skill files.',
         schema: object({ path: file }, ['path']),
@@ -989,6 +997,10 @@ export class Executions {
       },
       {
         name: 'exec.write',
+        deferred: {
+          summary:
+            'Write a text file in this chat workspace without a sandbox command (e.g. "save this as a file", "put this into config.txt").',
+        },
         description:
           'Write a UTF-8 file inside the conversation workspace. Use workspace.configure for agent settings.',
         schema: object(
@@ -1010,6 +1022,10 @@ export class Executions {
       },
       {
         name: 'exec.stop',
+        deferred: {
+          summary:
+            'Stop this chat’s sandbox and its background services (e.g. "shut down the server you started", "kill everything that is running").',
+        },
         description:
           'Stop this chat’s sandbox, its background services and its running background exec jobs.',
         schema: object({}, []),

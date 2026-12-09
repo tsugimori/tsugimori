@@ -1019,6 +1019,13 @@ export function toolResultText(result: ToolResult, imagesOmitted = false) {
 }
 
 export interface ToolMetadata {
+  /**
+   * Load the full definition only when the model needs it. Agents that can
+   * defer tools list only the name and this summary every turn. The summary
+   * says when to use the tool and how people often ask for it, so the model
+   * still knows the tool exists. Leave it unset for tools most turns use.
+   */
+  deferred?: { summary: string };
   /** Controls how sensitive browser input and output are recorded. */
   details?: {
     input?: 'browserAction' | 'reason';

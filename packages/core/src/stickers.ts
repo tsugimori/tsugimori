@@ -278,6 +278,10 @@ export class StickerIndex {
     return [
       {
         name: 'sticker.search',
+        deferred: {
+          summary:
+            'Find a sticker to send with send.sticker (e.g. "send a cute sticker", "reply with a sticker", "a cat sticker").',
+        },
         description:
           'Search sendable stickers. The index is in English, so translate the request into a few English keywords for the character, action, or emotion (e.g. "happy puppy"). An empty query lists stickers. Emoji also match the sticker\'s emoji. Use a returned fileId with send.sticker.',
         schema: {

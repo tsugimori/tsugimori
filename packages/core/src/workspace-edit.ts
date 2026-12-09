@@ -589,6 +589,10 @@ export function workspaceEditTool(
   };
   return {
     name: workspaceEditAction,
+    deferred: {
+      summary:
+        'Owner only. Change workspace-wide guideline files such as AGENTS.md, SOUL.md, WORDING.md, or shared skills (e.g. "change how you talk everywhere", "update your personality").',
+    },
     description:
       'Request owner approval to change 1–20 workspace guideline files in one batch. Owner only. Use a one-line summary and one text replacement, list of exact edits, or deletion per workspace-relative path. Allowed paths are AGENTS.md, SOUL.md, WORDING.md, skills/<name>/**, platform-guides/*.md and references/**. Changes apply on the next turn. ' +
       ruleWriteChecks,

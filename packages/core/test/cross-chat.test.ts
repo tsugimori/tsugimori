@@ -318,8 +318,9 @@ test('members get the same tools but cannot read other chats', async (t) => {
     assert.doesNotMatch(JSON.stringify(result), /deploy failed|Alice Chen/);
   }
   const names = (request: AgentRequest) =>
-    request.tools.map(({ name }) => name);
-  // The owner's turn offers the same tool list, keeping the prompt prefix stable.
+    request.tools.map(({ name, deferred }) => [name, deferred?.summary]);
+  // The owner's turn offers the same tool list, with the same deferred tools,
+  // keeping the prompt prefix stable.
   await f.call('o1', 'history.chats', { kind: 'group' });
   assert.deepEqual(names(f.turns.at(-1)!), names(f.turns.at(-2)!));
 });

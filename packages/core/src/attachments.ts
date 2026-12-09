@@ -170,6 +170,10 @@ export function attachmentTool(
   };
   return {
     name: 'attachment.get',
+    deferred: {
+      summary:
+        'Download a file, photo, or other attachment from this chat into the workspace to open it (e.g. "look at the PDF I sent earlier", "what was in that file").',
+    },
     readOnly: true,
     description: `Download attachments from this conversation into the chat workspace. Pass items with a message ID and attachment index from chat history, up to ${maxBatchItems} per call. Results follow the order of items. An item that cannot be downloaded has an error instead of a path, and the call fails only when every item fails. Image files are available until the task ends.`,
     schema: {

@@ -441,6 +441,11 @@ function writeTool(
   };
   return {
     name: action,
+    deferred: {
+      summary: rules
+        ? 'Add, change, or delete this chat’s rules and skills (e.g. "always answer in English here", "remember to do it this way from now on", "make this a skill").'
+        : 'Write a content file in this chat workspace with approval (e.g. "save this to the shared folder", "update the menu file").',
+    },
     description: rules
       ? 'Create or replace a Markdown file in this chat’s rules/ or skills/ with a chat-relative path and at most 1 MB of UTF-8 text. In skills/<name>/SKILL.md, start text with YAML frontmatter (--- delimiters, name matching the lowercase-hyphenated folder, and a one-line description of when to use it), then write the procedure. Use path and delete: true to remove a file. Changes may require approval. New rules and skills apply on the next turn. ' +
         ruleWriteChecks

@@ -103,6 +103,10 @@ function loginTool(
 ): ToolDefinition {
   return {
     name: 'web.login',
+    deferred: {
+      summary:
+        'Owner only. Sign in to a site with the saved Bitwarden login in the current browser tab (e.g. "log in to the site", "sign in with my account").',
+    },
     details: { redactResultUrls: true },
     description: `${ownerOnly} Submit a Bitwarden login on the configured HTTPS site in this task’s current persistent browser tab. Open the sign-in page with web.browse first. If the site has no saved login, stop and tell the owner the site is not signed in. Offer sign-up (web.signup), handoff (web.handoff), or removal if not needed (web.remove_site). Use web.signup only if the owner chooses it. Do not retry the site in any task until the owner answers. If multiple usernames are returned, call again with one of them. Call again on the next page if sign-in uses two steps. Call again on the two-factor page to fill the TOTP code when the vault item has one. Pass the same username again if multiple items match.`,
     schema: {
@@ -175,6 +179,10 @@ function signupTool(
 ): ToolDefinition {
   return {
     name: 'web.signup',
+    deferred: {
+      summary:
+        'Owner only. Create and save a password on a sign-up page (e.g. "make an account there", "register on that site").',
+    },
     description: `${ownerOnly} Create an account password on a sign-up page. Generates a strong password, saves it in Bitwarden with the username, and fills the new-password and any confirmation field without submitting. Use web.act to finish the form and web.login afterwards to sign in. Never ask the user for a password.`,
     schema: {
       type: 'object',

@@ -1858,10 +1858,11 @@ test('agent run spans preserve the last model usage across context updates and s
   assert.equal(run?.status, 'ok');
   assert.ok(observed);
   const tools = JSON.stringify(
-    observed.tools.map(({ name, description, schema }) => ({
+    observed.tools.map(({ name, description, schema, deferred }) => ({
       name,
       description,
       schema,
+      ...(deferred && { deferred: deferred.summary }),
     })),
   );
   const instructions = observed.context
