@@ -11,6 +11,7 @@ import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
+import { randomInt } from 'node:crypto';
 import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -27,15 +28,32 @@ import { GuidedSetup } from '../src/setup.ts';
 import { probePath, WebhookListener } from '../src/webhook-listener.ts';
 import { Webhooks } from '../src/webhooks.ts';
 
+// The gateway binds these addresses itself, so the test closes the port again
+// before it is used. A port from the ephemeral range (Linux 32768–60999,
+// macOS and Windows 49152–65535) can be taken meanwhile by any outgoing
+// loopback connection or port-0 listener on a busy host, so pick one below it.
+// A port is handed out once per file, so two addresses of a test never match.
+const testPorts = { first: 20_000, last: 32_767 };
+const handedOut = new Set<number>();
+
 async function freeAddress() {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
-  return '127.0.0.1:' + address.port;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const port =
+      testPorts.first + randomInt(testPorts.last - testPorts.first + 1);
+    if (handedOut.has(port)) continue;
+    const server = createServer();
+    const bound = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (!bound) continue;
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    handedOut.add(port);
+    return '127.0.0.1:' + port;
+  }
+  throw new Error('No free test port below the ephemeral range');
 }
 
 const publicUrl = 'https://hooks.example.com';
