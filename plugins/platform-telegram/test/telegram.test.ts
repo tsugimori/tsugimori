@@ -2127,3 +2127,83 @@ test('the accepted bot token check carries zh-TW text', async () => {
     },
   ]);
 });
+
+test('an approval card sends a collapsed section with its buttons and keeps it when the decision edits the card', async (t) => {
+  const calls: { body: unknown; method: string }[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const method = new URL(String(input)).pathname.split('/').at(-1)!;
+    if (method === 'getMe') return ok(me);
+    if (method === 'getUpdates') return longPoll(init);
+    const { body } = init ?? {};
+    calls.push({
+      method,
+      body: typeof body === 'string' ? JSON.parse(body) : body,
+    });
+    return ok(
+      method === 'sendMessage'
+        ? { message_id: 50, chat: { id: -1001 }, text: '' }
+        : true,
+    );
+  };
+  const adapter = new TelegramAdapter({ fetch }, 'tg', '1:fake');
+  await adapter.start({ emit: async () => {} });
+  t.after(() => adapter.stop());
+  assert.equal(adapter.capabilities.collapsibleText, true);
+  const prompt =
+    'Card\nChange 1\nBefore: a\n\nContext\nChange 1\nOld paragraph.';
+  const quote = {
+    type: 'expandableQuote' as const,
+    offset: prompt.indexOf('Change 1\nOld'),
+    length: 'Change 1\nOld paragraph.'.length,
+  };
+  const receipt = await adapter.send({
+    chatId: '-1001',
+    approval: true,
+    parseTextMentions: false,
+    text: prompt,
+    entities: [quote],
+    buttons: [
+      { id: 'approval:once:a', label: 'Approve' },
+      { id: 'approval:deny:a', label: 'Deny' },
+    ],
+  });
+  const telegramQuote = {
+    type: 'expandable_blockquote',
+    offset: quote.offset,
+    length: quote.length,
+  };
+  assert.deepEqual(calls[0], {
+    method: 'sendMessage',
+    body: {
+      chat_id: '-1001',
+      text: prompt,
+      entities: [telegramQuote],
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: 'Approve', callback_data: 'approval:once:a' },
+            { text: 'Deny', callback_data: 'approval:deny:a' },
+          ],
+        ],
+      },
+    },
+  });
+  assert.deepEqual(receipt.approvalEntities, [
+    { type: 'expandableQuote', offset: quote.offset, length: quote.length },
+  ]);
+
+  await adapter.respondToApproval({
+    chatId: '-1001',
+    messageId: '50',
+    decision: 'approve',
+    decisionText: '✅ Approved',
+    notice: '✅ Approved',
+    prompt,
+    entities: receipt.approvalEntities,
+  });
+  const edit = calls.at(-1)!;
+  assert.equal(edit.method, 'editMessageText');
+  assert.deepEqual((edit.body as { entities: unknown }).entities, [
+    telegramQuote,
+  ]);
+});

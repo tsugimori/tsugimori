@@ -27,6 +27,7 @@ export const maxRichNesting = 16;
 
 export type TelegramEntity =
   | Exclude<MarkdownEntity, { type: 'mention' }>
+  | (TextRange & { type: 'expandable_blockquote' })
   | (TextRange & { type: 'text_mention'; user: { id: number } });
 export type TelegramSpan = TelegramEntity | (TextRange & { type: 'mention' });
 
@@ -276,7 +277,10 @@ export function telegramMessageParts(
         );
       } else {
         output.entities.push({
-          type: entity.type,
+          type:
+            entity.type === 'expandableQuote'
+              ? 'expandable_blockquote'
+              : entity.type,
           offset: output.text.length,
           length,
         });

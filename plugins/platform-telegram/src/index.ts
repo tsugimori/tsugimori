@@ -76,16 +76,24 @@ function approvalEntities(part: MessagePart | undefined) {
   return (part?.entities ?? []).flatMap((entity): TextEntity[] =>
     entity.type === 'pre'
       ? [entity]
-      : entity.type === 'text_mention'
+      : entity.type === 'expandable_blockquote'
         ? [
             {
               offset: entity.offset,
               length: entity.length,
-              type: 'mention',
-              userId: String(entity.user.id),
+              type: 'expandableQuote',
             },
           ]
-        : [],
+        : entity.type === 'text_mention'
+          ? [
+              {
+                offset: entity.offset,
+                length: entity.length,
+                type: 'mention',
+                userId: String(entity.user.id),
+              },
+            ]
+          : [],
   );
 }
 type SendMethod =
@@ -256,6 +264,7 @@ export class TelegramAdapter implements PlatformAdapter {
       outboundPush: 'free',
       ownerReplyTriggers: true,
       richText: richMessages,
+      collapsibleText: true,
     };
     this.#api = new BotApi(fetch, token);
     this.#fetch = fetch;

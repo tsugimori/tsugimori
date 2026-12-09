@@ -177,7 +177,13 @@ export function renderText(
             tables: 'bullets',
           },
         )
-      : { text: message.text, entities: [...(message.entities ?? [])] };
+      : {
+          text: message.text,
+          // Teams has no collapsed text, so a collapsible range stays plain.
+          entities: (message.entities ?? []).filter(
+            (entity) => entity.type !== 'expandableQuote',
+          ),
+        };
   const { text } = rendered;
   if ((!allowEmpty && !text.trim()) || text.length > 20_000)
     throw new Error(

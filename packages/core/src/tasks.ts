@@ -5032,12 +5032,15 @@ export class Tasks {
         };
     }
     if (continuation?.kind === 'tool' && continuation.name === request.action) {
+      const redact = this.#deps.toolDetails.redactor();
+      const redactTask = this.#registeredRedactor(work);
       const card = contentWriteCard(
         workspace,
         work.chat,
         request.action,
         continuation.args,
         this.#deps.runtime.config.locale,
+        (text) => redact(redactTask(text)),
       );
       if (card) request = { ...request, ...card };
     }
@@ -5309,6 +5312,7 @@ export class Tasks {
             }
           : approvalPrompt({
               chat,
+              collapsible: cardAdapter.capabilities.collapsibleText === true,
               fullContentIn: (content) =>
                 fullContentFile(cardAdapter, content) ? 'file' : 'messages',
               locale,
@@ -5371,10 +5375,11 @@ export class Tasks {
                   length: rendered.length,
                 };
               } else if (
-                entities.filter(({ type }) => type === 'pre').length > 1 &&
+                (entities.filter(({ type }) => type === 'pre').length > 1 ||
+                  entities.some(({ type }) => type === 'expandableQuote')) &&
                 (!parts || parts.length <= 1)
               ) {
-                // A card laid out with several code blocks keeps them all.
+                // A card with several code blocks or a collapsed section keeps them.
                 format.entities = entities;
               } else if (pre && parts) {
                 let start = 0;

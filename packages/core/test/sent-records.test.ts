@@ -1,10 +1,12 @@
 import type {
   ChoiceUpdate,
   EditedText,
+  MarkdownEntity,
   OutboundMessage,
   PlatformAdapter,
   SendReceipt,
   SentText,
+  TextEntity,
 } from '@tsugimori/plugin-sdk';
 import type { TraceSpan } from '@tsugimori/storage';
 
@@ -27,7 +29,7 @@ import { chat, fixture, inbound, until } from './fixtures/gateway.ts';
 /** What an adapter that reports its formatting would send for a message. */
 function rendered(
   message: Pick<OutboundMessage, 'entities' | 'format' | 'text'>,
-) {
+): { entities: (MarkdownEntity | TextEntity)[]; text: string } {
   return message.format === 'markdown'
     ? renderMarkdown(message.text, new Map(), false)
     : { text: message.text, entities: [...(message.entities ?? [])] };

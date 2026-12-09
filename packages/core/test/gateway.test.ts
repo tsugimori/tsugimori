@@ -75,8 +75,10 @@ import { sessionScope } from '../src/agent-run.ts';
 import {
   approvalContentLimit,
   approvalMessages,
+  approvalPrompt,
   sandboxApprovalOptions,
 } from '../src/approval-messages.ts';
+import { changeCard } from '../src/change-card.ts';
 import {
   decideTrigger,
   Gateway,
@@ -86,6 +88,7 @@ import {
 import { OutboundRate } from '../src/outbound-rate.ts';
 import { noActionsSummary } from '../src/rerun-summary.ts';
 import { requestedPackages } from '../src/sandbox-packages.ts';
+import { secretRedactor } from '../src/tool-details.ts';
 import {
   adapterId,
   chat,
@@ -17192,6 +17195,365 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
   );
 });
 
+test('rules.write cards and their full content hide secrets, workspace.edit cards do not, and writes keep the original text', async (t) => {
+  const secret = 'fixture-card-secret-value';
+  const paragraph = `Call the API with ${secret}. Keep replies short.`;
+  const rule = `${paragraph}\n\nOther advice.\n`;
+  const newRule =
+    `${paragraph.replace('short', 'brief')}\n\nOther advice.\n` +
+    `Notes ${'x'.repeat(4000)} with ${secret}.\n`;
+  const key = `Use the key ${secret} for the API.\n`;
+  const swapped = 'Use the key sk-new-fixture-token for the API.\n';
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const prompt = request.context.at(-1)!.content;
+      if (prompt === 'write rule')
+        await request.tools
+          .find(({ name }) => name === 'rules.write')!
+          .run({ path: 'rules/api.md', text: newRule });
+      if (prompt === 'swap secret')
+        await request.tools
+          .find(({ name }) => name === 'rules.write')!
+          .run({ path: 'rules/key.md', text: swapped });
+      if (prompt === 'edit soul')
+        await request.tools
+          .find(({ name }) => name === 'workspace.edit')!
+          .run({
+            summary: 'Shorter replies',
+            changes: [
+              {
+                path: 'SOUL.md',
+                edits: [
+                  { old: 'Keep replies short.', new: 'Keep replies brief.' },
+                ],
+              },
+            ],
+          });
+      yield { type: 'text.final', text: 'Done' };
+    },
+    true,
+    { credentials: { FIXTURE_CARD_SECRET: secret } },
+  );
+  const group = { chatKind: 'group' as const };
+  await f.platform.emit(inbound('allow', '/allowlist add', group));
+  await f.gateway.idle();
+  const workdir = join(dirname(f.path), 'chats', adapterId, chat.chatId);
+  await mkdir(join(workdir, 'rules'), { recursive: true });
+  await writeFile(join(workdir, 'rules', 'api.md'), rule);
+  await writeFile(join(dirname(f.path), 'SOUL.md'), paragraph + '\n');
+  const { sent } = f.platform;
+
+  let before = sent.length;
+  await f.platform.emit(
+    inbound('write', 'write rule', {
+      ...group,
+      userId: 'member',
+      mentionsBot: true,
+    }),
+  );
+  await f.gateway.idle();
+  const card = sent.slice(before).find(({ buttons }) => buttons);
+  assert.ok(card);
+  // The card, its context and the full content sent before it hide the secret.
+  const delivered = sent
+    .slice(before, sent.indexOf(card) + 1)
+    .map(({ text }) => text)
+    .join('\n');
+  assert.match(
+    card.text,
+    /Call the API with \[redacted\]\. Keep replies short\./,
+  );
+  assert.match(delivered, /Context\nChange 1\nCall the API with \[redacted\]/);
+  assert.doesNotMatch(delivered, new RegExp(secret));
+  await f.platform.emit({
+    type: 'callback',
+    chatId: card.chatId,
+    messageId: card.messageId,
+    callbackId: card.buttons![0]!.id,
+    userId: 'owner',
+  });
+  await f.gateway.idle();
+  assert.equal(
+    await readFile(join(workdir, 'rules', 'api.md'), 'utf8'),
+    newRule,
+  );
+
+  // A change that only swaps a secret still shows as a place, and approving
+  // it writes the original text.
+  await writeFile(join(workdir, 'rules', 'key.md'), key);
+  before = sent.length;
+  await f.platform.emit(
+    inbound('swap', 'swap secret', {
+      ...group,
+      userId: 'member',
+      mentionsBot: true,
+    }),
+  );
+  await f.gateway.idle();
+  const swap = sent.slice(before).find(({ buttons }) => buttons);
+  assert.ok(swap);
+  assert.ok(
+    swap.text.endsWith(
+      'Content:\nEdit rule file\nrules/key.md\n\n' +
+        'Before: Use the key [redacted] for the API.\n' +
+        'After: Use the key [redacted] for the API. (changed content redacted)',
+    ),
+    swap.text,
+  );
+  await f.platform.emit({
+    type: 'callback',
+    chatId: swap.chatId,
+    messageId: swap.messageId,
+    callbackId: swap.buttons![0]!.id,
+    userId: 'owner',
+  });
+  await f.gateway.idle();
+  assert.equal(
+    await readFile(join(workdir, 'rules', 'key.md'), 'utf8'),
+    swapped,
+  );
+
+  // The owner's workspace edit card shows the same text as written.
+  before = sent.length;
+  await f.platform.emit(inbound('soul', 'edit soul'));
+  await f.gateway.idle();
+  const edit = sent.slice(before).find(({ buttons }) => buttons);
+  assert.ok(edit);
+  assert.ok(edit.text.endsWith('Change 1\n' + paragraph), edit.text);
+});
+
+test('a card that redaction makes longer than 3,500 characters drops its context first, lists every place, and is split with the buttons last', async (t) => {
+  // A short secret becomes the longer "[redacted]", so the redacted card is
+  // longer than the original text that decided which places fit.
+  const secret = 'k3y9';
+  const redact = secretRedactor({ config: {} as Config }, [secret]);
+  const count = 60;
+  const before =
+    Array.from(
+      { length: count },
+      (_, index) => `Item ${index} uses ${secret}.`,
+    ).join('\n\n') + '\n';
+  const after = before.replaceAll(secret, 'sk-zz');
+  const plain = changeCard({
+    files: [{ path: 'rules/keys.md', before, after }],
+    locale: 'en',
+    noun: 'rule',
+  });
+  assert.ok(plain.description.text.length <= approvalContentLimit);
+  const card = changeCard({
+    context: true,
+    files: [{ path: 'rules/keys.md', before, after }],
+    locale: 'en',
+    noun: 'rule',
+    redact,
+  });
+  assert.ok(card.preview);
+  // No place moves into a count: all are on the card, and only the context
+  // points to the full content.
+  assert.doesNotMatch(card.preview.text, /more change/);
+  assert.equal(
+    card.preview.text.split(' (changed content redacted)').length - 1,
+    count,
+  );
+  assert.ok(card.preview.text.endsWith('\n\n(context in the .txt above)'));
+  // The context and numbers go before anything is split; the full content
+  // keeps them.
+  assert.doesNotMatch(card.preview.text, /^Change \d+$|\n\nContext\n/m);
+  assert.equal(card.preview.quotes, undefined);
+  assert.match(card.description.text, /^Change 1$/m);
+  assert.match(card.description.text, /\n\nContext\n/);
+  assert.ok(card.preview.text.length > 4096);
+  assert.doesNotMatch(card.preview.text, new RegExp(secret));
+
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const prompt = approvalPrompt({
+    chat,
+    locale: 'en',
+    mentionSyntax: undefined,
+    request: {
+      action: 'rules.write',
+      resource: { type: 'path', path: '/workspace/rules/keys.md' },
+      ...card,
+    },
+    store,
+    useButtons: true,
+    workspace: '/workspace',
+  });
+  const calls: Record<string, unknown>[] = [];
+  let nextId = 1;
+  const telegram = new TelegramAdapter(
+    {
+      async fetch(input, init) {
+        const method = String(input).split('/').at(-1)!;
+        const ok = (result: unknown) => Response.json({ ok: true, result });
+        if (method === 'getMe') return ok({ id: 42, username: 'card_bot' });
+        if (method === 'getUpdates')
+          return delay(60_000, ok([]), { signal: init?.signal ?? undefined });
+        calls.push(JSON.parse(String(init?.body)));
+        return ok({ message_id: nextId++ });
+      },
+    },
+    adapterId,
+    '1:fake',
+  );
+  await telegram.start({ emit: async () => {} });
+  t.after(() => telegram.stop());
+  await telegram.send({
+    approval: true,
+    chatId: '-1001',
+    text: prompt.text,
+    entities: prompt.entities.length ? prompt.entities : undefined,
+    parseTextMentions: false,
+    buttons: [
+      { id: 'approval:once:a', label: 'Approve' },
+      { id: 'approval:deny:a', label: 'Deny' },
+    ],
+  });
+  assert.ok(calls.length > 1);
+  assert.equal(calls.map(({ text }) => text).join(''), prompt.text);
+  assert.ok(calls.slice(0, -1).every(({ reply_markup }) => !reply_markup));
+  assert.ok(calls.at(-1)?.reply_markup);
+});
+
+test('a card with collapsed context that the platform splits keeps the context whole in one message', async (t) => {
+  // A long path in the card header makes the card longer than one Telegram
+  // message, while its content with context still fits in 3,500 characters.
+  const path = 'rules/' + 'long-folder/'.repeat(90) + 'tone.md';
+  const before = Array.from(
+    { length: 6 },
+    (_, index) =>
+      `Paragraph ${index} opens here. ` +
+      'It keeps a steady tone. '.repeat(8) +
+      'It ends here.',
+  ).join('\n\n');
+  const after = before.replaceAll('opens here', 'starts here');
+  const card = changeCard({
+    context: true,
+    files: [{ path, before, after }],
+    locale: 'en',
+    noun: 'rule',
+  });
+  assert.equal(card.preview, undefined);
+  const [quote] = card.description.quotes ?? [];
+  assert.ok(quote);
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const prompt = approvalPrompt({
+    chat,
+    collapsible: true,
+    locale: 'en',
+    mentionSyntax: undefined,
+    request: {
+      action: 'rules.write',
+      resource: { type: 'path', path: '/workspace/' + path },
+      ...card,
+    },
+    store,
+    useButtons: true,
+    workspace: '/workspace',
+  });
+  const quoted = card.description.text.slice(
+    quote.offset,
+    quote.offset + quote.length,
+  );
+  const calls: {
+    entities?: { length: number; type: string }[];
+    reply_markup?: unknown;
+    text: string;
+  }[] = [];
+  let nextId = 1;
+  const telegram = new TelegramAdapter(
+    {
+      async fetch(input, init) {
+        const method = String(input).split('/').at(-1)!;
+        const ok = (result: unknown) => Response.json({ ok: true, result });
+        if (method === 'getMe') return ok({ id: 42, username: 'card_bot' });
+        if (method === 'getUpdates')
+          return delay(60_000, ok([]), { signal: init?.signal ?? undefined });
+        calls.push(JSON.parse(String(init?.body)));
+        return ok({ message_id: nextId++ });
+      },
+    },
+    adapterId,
+    '1:fake',
+  );
+  await telegram.start({ emit: async () => {} });
+  t.after(() => telegram.stop());
+  await telegram.send({
+    approval: true,
+    chatId: '-1001',
+    text: prompt.text,
+    entities: prompt.entities,
+    parseTextMentions: false,
+    buttons: [
+      { id: 'approval:once:a', label: 'Approve' },
+      { id: 'approval:deny:a', label: 'Deny' },
+    ],
+  });
+  assert.ok(prompt.text.length > 4096);
+  assert.ok(calls.length > 1);
+  assert.equal(calls.map(({ text }) => text).join(''), prompt.text);
+  assert.ok(calls.slice(0, -1).every(({ reply_markup }) => !reply_markup));
+  assert.ok(calls.at(-1)?.reply_markup);
+  // The collapsed section is one entity in one message, never cut.
+  const quotes = calls.flatMap(({ entities = [], text }) =>
+    entities
+      .filter(({ type }) => type === 'expandable_blockquote')
+      .map((entity) => ({ entity, text })),
+  );
+  assert.equal(quotes.length, 1);
+  assert.equal(quotes[0]!.entity.length, quoted.length);
+  assert.ok(quotes[0]!.text.includes(quoted));
+});
+
+test('a workspace.edit card collapses its context only where the card platform declares it can', async (t) => {
+  const paragraph = 'Lead with the result. Keep replies short.';
+  const f = await fixture(t, async function* (request) {
+    await request.tools
+      .find(({ name }) => name === 'workspace.edit')!
+      .run({
+        summary: 'Shorter replies',
+        changes: [
+          {
+            path: 'SOUL.md',
+            edits: [{ old: 'Keep replies short.', new: 'Keep replies brief.' }],
+          },
+        ],
+      });
+    yield { type: 'text.final', text: 'Done' };
+  });
+  await writeFile(join(dirname(f.path), 'SOUL.md'), paragraph + '\n');
+  const { platform, sent } = f.platform;
+  const content =
+    'Content:\nEdit workspace guideline: Shorter replies\nSOUL.md\n\n' +
+    'Change 1\nBefore: Keep replies short.\nAfter: Keep replies brief.\n\n' +
+    'Context\n';
+  const quoted = 'Change 1\n' + paragraph;
+  for (const collapsible of [true, false]) {
+    platform.capabilities.collapsibleText = collapsible || undefined;
+    const before = sent.length;
+    await f.platform.emit(inbound(`edit-${collapsible}`, 'Edit'));
+    await f.gateway.idle();
+    const card = sent.slice(before).find(({ buttons }) => buttons);
+    assert.ok(card);
+    assert.ok(card.text.endsWith('\n' + content + quoted), card.text);
+    assert.deepEqual(
+      card.entities?.filter(({ type }) => type === 'expandableQuote') ?? [],
+      collapsible
+        ? [
+            {
+              type: 'expandableQuote',
+              offset: card.text.length - quoted.length,
+              length: quoted.length,
+            },
+          ]
+        : [],
+    );
+  }
+});
+
 test('workspace.edit sends every change before a shortened card, and cancels the approval when it cannot be sent', async (t) => {
   const results: unknown[] = [];
   const f = await fixture(t, async function* (request) {
@@ -17872,8 +18234,10 @@ for (const locale of ['en', 'zh-TW'] as const) {
         replace.text.endsWith(
           content +
             (locale === 'en'
-              ? 'Edit rule file\nrules/tone.md\n\nAfter “Lead with the result”, add: and the next step'
-              : '修改規則檔\nrules/tone.md\n\n在「Lead with the result」後面加上：and the next step'),
+              ? 'Edit rule file\nrules/tone.md\n\nChange 1\nAfter “Lead with the result”, add: and the next step\n\n' +
+                'Context\nChange 1\nLead with the result. Keep replies short.'
+              : '修改規則檔\nrules/tone.md\n\n第 1 處\n在「Lead with the result」後面加上：and the next step\n\n' +
+                '前後文\n第 1 處\nLead with the result. Keep replies short.'),
         ),
         replace.text,
       );
@@ -17913,8 +18277,12 @@ for (const locale of ['en', 'zh-TW'] as const) {
         edit.text.endsWith(
           content +
             (locale === 'en'
-              ? 'Edit file\nconfig.json\n\nBefore:\n  "b": 2\nAfter:\n  "b": 3'
-              : '修改檔案\nconfig.json\n\n原本：\n  "b": 2\n改成：\n  "b": 3'),
+              ? 'Edit file\nconfig.json\n\nChange 1\nBefore:\n  "b": 2\nAfter:\n  "b": 3\n\n' +
+                'Context\nChange 1\n' +
+                config.trimEnd()
+              : '修改檔案\nconfig.json\n\n第 1 處\n原本：\n  "b": 2\n改成：\n  "b": 3\n\n' +
+                '前後文\n第 1 處\n' +
+                config.trimEnd()),
         ),
         edit.text,
       );

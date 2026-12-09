@@ -24,8 +24,12 @@ export interface ChangeHunk {
   added: string;
   /** Unchanged unit right before the place, undefined at the start of the file. */
   anchor: string | undefined;
+  /** Offset in the original text just after the last removed unit, or `start` for an insertion. */
+  end: number;
   /** Text the change removes, in order. */
   removed: string;
+  /** Offset in the original text where the place starts. */
+  start: number;
 }
 
 // Prose files show sentences as wrapped text; other files show lines as code.
@@ -131,6 +135,8 @@ export function changeHunks(
           ...added.map((unit): [number, string] => [-1, unit]),
         ]
       : diff(removed, added);
+  const offsets = [0];
+  for (const unit of a) offsets.push(offsets.at(-1)! + unit.length);
   const hunks: ChangeHunk[] = [];
   let index = prefix;
   let current: ChangeHunk | undefined;
@@ -153,13 +159,20 @@ export function changeHunks(
     } else {
       let anchor = index - 1;
       while (anchor >= 0 && !a[anchor]!.trim()) anchor--;
-      current = { anchor: a[anchor], added: '', removed: '' };
+      current = {
+        anchor: a[anchor],
+        added: '',
+        removed: '',
+        start: offsets[index]!,
+        end: offsets[index]!,
+      };
       hunks.push(current);
     }
     between = '';
     if (operation === 1) {
       current.removed += unit;
       index++;
+      current.end = offsets[index]!;
     } else current.added += unit;
   }
   return hunks;
@@ -330,24 +343,117 @@ function capped(text: string, length: number) {
 const cardSummaryLimit = 1600;
 const cardPathLimit = 1024;
 
+/** A paragraph of the original text, from its first to its last visible character. */
+interface Paragraph {
+  end: number;
+  start: number;
+}
+
+const paragraphStart = /^[ \t]*(?:[-*+]|\d+[.)]|#{1,6})[ \t]+/u;
+
+/**
+ * The paragraphs of a text: runs of lines between blank lines, where each
+ * list item and heading starts a paragraph of its own.
+ */
+export function paragraphs(text: string): Paragraph[] {
+  const found: Paragraph[] = [];
+  let current: Paragraph | undefined;
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const body = line.trim();
+    if (!body) current = undefined;
+    else {
+      const start = offset + line.indexOf(body);
+      const end = start + body.length;
+      if (!current || paragraphStart.test(line)) {
+        current = { start, end };
+        found.push(current);
+      } else current.end = end;
+    }
+    offset += line.length + 1;
+  }
+  return found;
+}
+
+/**
+ * The paragraphs that show where a place is: the paragraph it changes, or,
+ * when it replaces or inserts whole paragraphs, the ones before and after.
+ */
+function contextOf(hunk: ChangeHunk, found: readonly Paragraph[]) {
+  const { start, end } = hunk;
+  const around = (from: number, to: number) => {
+    const before = found.findLastIndex((paragraph) => paragraph.end <= from);
+    const after = found.findIndex((paragraph) => paragraph.start >= to);
+    return [before, after].filter((index) => index >= 0);
+  };
+  if (!hunk.removed.trim()) {
+    const inside = found.findIndex(
+      (paragraph) =>
+        paragraph.start <= start &&
+        start <= paragraph.end &&
+        (!hunk.added.includes('\n') ||
+          (paragraph.start < start && start < paragraph.end)),
+    );
+    return inside >= 0 ? [inside] : around(start, start);
+  }
+  const touched = found.flatMap((paragraph, index) =>
+    paragraph.start < end && start < paragraph.end ? [index] : [],
+  );
+  if (!touched.length) return [];
+  const whole = touched.every(
+    (index) => start <= found[index]!.start && found[index]!.end <= end,
+  );
+  return whole ? around(start, end) : touched;
+}
+
+interface Place {
+  /** Indices of the paragraphs that show where the place is. */
+  context: number[];
+  parts: Part[];
+}
+
+interface Section {
+  before?: string;
+  count: number;
+  found: Paragraph[];
+  path: string;
+  places: Place[];
+  suffix: string;
+}
+
 /**
  * The card content for a content change: a summary line, then each file with
  * each changed place as its original and new text, the content of a new file,
  * or the path of a deleted one. When that does not fit on a card, the preview
  * stops between places and counts the rest; a first place that is longer than
  * a card by itself shows its start and points to the full content.
+ *
+ * With `context`, each place also lists the paragraphs of the original file
+ * around it in a collapsible section after the places, and the places are
+ * numbered. The card keeps the places it shows without context and adds the
+ * numbers and context only when they fit; otherwise it points to the full
+ * content, which always has them.
  */
 export function changeCard({
+  context = false,
   files,
   locale,
   noun,
-  summary,
+  redact = (text) => text,
+  summary: fullSummary,
 }: {
+  context?: boolean;
   files: readonly FileChange[];
   locale: Config['locale'];
   noun: ChangeNoun;
+  /**
+   * Hides secrets in the text the card shows. Places are found in the
+   * original text and each shown string is redacted on its own.
+   */
+  redact?: (text: string) => string;
   summary?: string;
 }): { description: ApprovalText; preview?: ApprovalText } {
+  const summary = fullSummary && redact(fullSummary);
   const m = approvalMessages(locale);
   const c = m.changes;
   const verb = files.every(({ before }) => before === undefined)
@@ -381,146 +487,341 @@ export function changeCard({
     prose,
   });
 
-  const sections = files.map(({ path, before, after }) => {
-    const prose = isProse(path);
-    const show = (text: string, markers: boolean) =>
-      prose ? proseText(text, markers) : codeText(text);
-    if (after === undefined)
-      return before === undefined
-        ? { path, suffix: c.unchanged, places: [], count: 0 }
-        : { path, suffix: c.deletedFile, places: [], count: 1 };
-    if (before === undefined)
-      return {
-        path,
-        suffix: c.newFile,
-        places: [[block(show(after, true), prose)]],
-        count: 1,
-      };
-    if (before === null)
-      return {
-        path,
-        suffix: '',
-        places: [
-          [
-            field(c.before, c.notText, true),
-            field(c.after, show(after, true), prose),
+  // Sections built with a redaction; the cards also build them without one
+  // to decide which places fit.
+  const build = (redact: (text: string) => string) =>
+    files.map(({ path, before, after }): Section => {
+      const prose = isProse(path);
+      const show = (text: string, markers: boolean) =>
+        prose ? proseText(text, markers) : codeText(text);
+      const plain = { path: redact(path), found: [], suffix: '' };
+      if (after === undefined)
+        return before === undefined
+          ? { ...plain, suffix: c.unchanged, places: [], count: 0 }
+          : { ...plain, suffix: c.deletedFile, places: [], count: 1 };
+      if (before === undefined)
+        return {
+          ...plain,
+          suffix: c.newFile,
+          places: [
+            { parts: [block(show(redact(after), true), prose)], context: [] },
           ],
-        ],
-        count: 1,
+          count: 1,
+        };
+      if (before === null)
+        return {
+          ...plain,
+          places: [
+            {
+              parts: [
+                field(c.before, c.notText, true),
+                field(c.after, show(redact(after), true), prose),
+              ],
+              context: [],
+            },
+          ],
+          count: 1,
+        };
+      const found = context ? paragraphs(before) : [];
+      const places = changeHunks(before, after, prose).map((hunk): Place => {
+        const place = (parts: Part[]) => ({
+          parts,
+          context: context ? contextOf(hunk, found) : [],
+        });
+        let removed = show(redact(hunk.removed), false);
+        let added = show(redact(hunk.added), false);
+        // Keep the markers when the change is only in a marker.
+        if (removed === added) {
+          removed = show(redact(hunk.removed), true);
+          added = show(redact(hunk.added), true);
+        }
+        if (removed === added) {
+          // A change only inside redacted text still shows as a place.
+          if (show(hunk.removed, true) !== show(hunk.added, true))
+            return place([
+              field(c.before, removed, prose),
+              {
+                ...field(c.after, added, prose),
+                suffix: c.redactedChange,
+              },
+            ]);
+          return place([block('', true)]);
+        }
+        if (!hunk.removed.trim()) {
+          const anchor = hunk.anchor && anchorText(redact(hunk.anchor), prose);
+          return place([
+            block(
+              added,
+              prose,
+              (anchor ? c.addAfter(anchor) : c.addAtStart) + '\n',
+            ),
+          ]);
+        }
+        if (!hunk.added.trim())
+          return place([field(c.removed, removed, prose)]);
+        // Within one sentence, only inserting or only removing one run of text
+        // shows that run and where it goes.
+        const edit =
+          prose &&
+          changeUnits(removed, true).filter((unit) => unit.trim()).length ===
+            1 &&
+          changeUnits(added, true).filter((unit) => unit.trim()).length === 1
+            ? sentenceEdit(removed, added)
+            : undefined;
+        if (edit?.added)
+          return place([
+            {
+              prefix:
+                (edit.before
+                  ? c.addBefore(edit.anchor)
+                  : c.addAfter(edit.anchor)) +
+                m.separator.slice(m.separator.trimEnd().length),
+              text: edit.run,
+              code: false,
+              prose,
+            },
+          ]);
+        if (edit)
+          return place([
+            {
+              prefix: c.removed + m.separator,
+              text: edit.run,
+              suffix: edit.before
+                ? c.removedBefore(edit.anchor)
+                : c.removedAfter(edit.anchor),
+              code: false,
+              prose,
+            },
+          ]);
+        return place([
+          field(c.before, removed, prose),
+          field(c.after, added, prose),
+        ]);
+      });
+      return {
+        path: redact(path),
+        before,
+        found,
+        suffix: places.length ? '' : c.unchanged,
+        places,
+        count: places.length,
       };
-    const places = changeHunks(before, after, prose).map((hunk): Part[] => {
-      let removed = show(hunk.removed, false);
-      let added = show(hunk.added, false);
-      // Keep the markers when the change is only in a marker.
-      if (removed === added) {
-        removed = show(hunk.removed, true);
-        added = show(hunk.added, true);
-      }
-      if (removed === added) return [block('', true)];
-      if (!hunk.removed.trim()) {
-        const anchor = hunk.anchor && anchorText(hunk.anchor, prose);
-        return [
-          block(
-            added,
-            prose,
-            (anchor ? c.addAfter(anchor) : c.addAtStart) + '\n',
-          ),
-        ];
-      }
-      if (!hunk.added.trim()) return [field(c.removed, removed, prose)];
-      // Within one sentence, only inserting or only removing one run of text
-      // shows that run and where it goes.
-      const edit =
-        prose &&
-        changeUnits(removed, true).filter((unit) => unit.trim()).length === 1 &&
-        changeUnits(added, true).filter((unit) => unit.trim()).length === 1
-          ? sentenceEdit(removed, added)
-          : undefined;
-      if (edit?.added)
-        return [
-          {
-            prefix:
-              (edit.before
-                ? c.addBefore(edit.anchor)
-                : c.addAfter(edit.anchor)) +
-              m.separator.slice(m.separator.trimEnd().length),
-            text: edit.run,
-            code: false,
-            prose,
-          },
-        ];
-      if (edit)
-        return [
-          {
-            prefix: c.removed + m.separator,
-            text: edit.run,
-            suffix: edit.before
-              ? c.removedBefore(edit.anchor)
-              : c.removedAfter(edit.anchor),
-            code: false,
-            prose,
-          },
-        ];
-      return [field(c.before, removed, prose), field(c.after, added, prose)];
     });
-    return {
-      path,
-      suffix: places.length ? '' : c.unchanged,
-      places,
-      count: places.length,
-    };
-  });
+  const sections = build(redact);
+  // Which places fit, and the count of the rest, are measured on the
+  // original text, so redaction never changes them.
+  const original = build((text) => text);
+  const sizes = new Map(
+    sections.flatMap(({ places }, index) =>
+      places.map((place, position) => [
+        place,
+        renderParts(original[index]!.places[position]!.parts).text.length,
+      ]),
+    ),
+  );
+
+  // The places in order, numbered from 1 across files.
+  const numbered = sections.flatMap(({ places }) => places);
+  const numberOf = new Map(numbered.map((place, index) => [place, index + 1]));
+  const withContext = numbered.some((place) => place.context.length);
+
+  /**
+   * The collapsible section for the given places: their paragraphs, one group
+   * per run of places whose paragraphs overlap, labeled with their numbers.
+   */
+  const contextSection = (shown: ReadonlySet<Place>) => {
+    const groups: {
+      numbers: number[];
+      paragraphs: Set<number>;
+      section: Section;
+    }[] = [];
+    for (const section of sections)
+      for (const place of section.places) {
+        if (!shown.has(place) || !place.context.length) continue;
+        const own = new Set(place.context);
+        const group = groups.find(
+          (candidate) =>
+            candidate.section === section &&
+            [...own].some((index) => candidate.paragraphs.has(index)),
+        );
+        if (group) {
+          group.numbers.push(numberOf.get(place)!);
+          for (const index of own) group.paragraphs.add(index);
+        } else
+          groups.push({
+            numbers: [numberOf.get(place)!],
+            paragraphs: own,
+            section,
+          });
+      }
+    if (!groups.length) return;
+    const body = groups
+      .map(({ numbers, paragraphs: indices, section }) => {
+        const ordered = [...indices].sort((x, y) => x - y);
+        let text = c.place(numbers);
+        for (const [position, index] of ordered.entries()) {
+          const paragraph = section.found[index]!;
+          const previous = ordered[position - 1];
+          // Paragraphs that are not next to each other leave a gap mark.
+          text += position && previous !== index - 1 ? '\n…\n' : '\n';
+          text += redact(section.before!.slice(paragraph.start, paragraph.end));
+        }
+        return text;
+      })
+      .join('\n\n');
+    return body;
+  };
 
   const start = (index: number, label: string) =>
     (index ? '\n\n' : '\n') + label;
-  const description = new Builder().add(heading(summary));
-  for (const [index, { path, suffix, places }] of sections.entries()) {
-    description.add(start(index, path + suffix));
-    for (const place of places)
-      description.add('\n\n').append(renderParts(place));
-  }
-  const full = description.done();
-  if (full.text.length <= approvalContentLimit) return { description: full };
 
-  const total = sections.reduce((sum, { count }) => sum + count, 0);
-  // Leave room for the count line, which is shorter than this in every locale.
-  const room = approvalContentLimit - 32;
-  const preview = new Builder().add(
-    heading(summary && capped(summary, cardSummaryLimit)),
-  );
-  let shown = 0;
-  fill: for (const [
-    index,
-    { path, suffix, places, count },
-  ] of sections.entries()) {
-    const label = start(index, capped(path, cardPathLimit) + suffix);
-    if (!places.length) {
-      if (preview.text.length + label.length > room) break;
-      preview.add(label);
-      shown += count;
-      continue;
+  /** Pieces of a card in order: file labels and places with their text. */
+  type Piece = { label: string } | { place: Place; text: ApprovalText };
+
+  const render = (head: string, pieces: readonly Piece[], numbers: boolean) => {
+    const builder = new Builder().add(head);
+    for (const piece of pieces) {
+      if ('label' in piece) builder.add(piece.label);
+      else {
+        builder.add('\n\n');
+        if (numbers) builder.add(c.place([numberOf.get(piece.place)!]) + '\n');
+        builder.append(piece.text);
+      }
     }
-    for (const [position, parts] of places.entries()) {
-      const next = (position ? '' : label) + '\n\n';
-      const place = renderParts(parts);
-      const left = room - preview.text.length - next.length;
-      if (place.text.length <= left) {
-        preview.add(next).append(place);
-        shown++;
+    return builder;
+  };
+  /** The text with the collapsible context of the given places, if any. */
+  const withSection = (
+    builder: Builder,
+    shown: ReadonlySet<Place>,
+  ): ApprovalText | undefined => {
+    const body = contextSection(shown);
+    if (!body) return;
+    builder.add('\n\n' + c.context + '\n');
+    const offset = builder.text.length;
+    builder.add(body);
+    return { ...builder.done(), quotes: [{ offset, length: body.length }] };
+  };
+
+  const allPieces: Piece[] = sections.flatMap(
+    ({ path, suffix, places }, index): Piece[] => [
+      { label: start(index, path + suffix) },
+      ...places.map((place) => ({ place, text: renderParts(place.parts) })),
+    ],
+  );
+  const plainFull = render(heading(summary), allPieces, false).done();
+  const originalFull = render(
+    heading(fullSummary),
+    original.flatMap(({ path, suffix, places }, index): Piece[] => [
+      { label: start(index, path + suffix) },
+      ...places.map((place) => ({ place, text: renderParts(place.parts) })),
+    ]),
+    false,
+  ).done();
+  // The full content numbers the places and lists all their context.
+  const description =
+    (withContext &&
+      withSection(
+        render(heading(summary), allPieces, true),
+        new Set(numbered),
+      )) ||
+    plainFull;
+  const fits = (text: ApprovalText) => text.text.length <= approvalContentLimit;
+
+  // The card without numbers or context decides which places it shows.
+  let pieces = allPieces;
+  let more = '';
+  if (!fits(originalFull)) {
+    const total = sections.reduce((sum, { count }) => sum + count, 0);
+    // Leave room for the count line, which is shorter than this in every locale.
+    const room = approvalContentLimit - 32;
+    const head = heading(summary && capped(summary, cardSummaryLimit));
+    let length = heading(
+      fullSummary && capped(fullSummary, cardSummaryLimit),
+    ).length;
+    pieces = [];
+    let shown = 0;
+    fill: for (const [
+      index,
+      { path, suffix, places, count },
+    ] of sections.entries()) {
+      const label = start(index, capped(path, cardPathLimit) + suffix);
+      const labelLength = start(
+        index,
+        capped(original[index]!.path, cardPathLimit) + suffix,
+      ).length;
+      if (!places.length) {
+        if (length + labelLength > room) break;
+        pieces.push({ label });
+        length += labelLength;
+        shown += count;
         continue;
       }
-      // Only a first place longer than a card shows its start; any other
-      // place that does not fit is counted.
-      if (shown || place.text.length <= approvalContentLimit) break fill;
-      preview
-        .add(next)
-        .append(renderParts(shortened(parts, left - c.fullInFile.length - 1)))
-        .add('\n' + c.fullInFile);
-      shown++;
+      for (const [position, place] of places.entries()) {
+        const next = (position ? 0 : labelLength) + 2;
+        const text = renderParts(place.parts);
+        const size = sizes.get(place)!;
+        const left = room - length - next;
+        if (!position) pieces.push({ label });
+        if (size <= left) {
+          pieces.push({ place, text });
+          length += next + size;
+          shown++;
+          continue;
+        }
+        // Only a first place longer than a card shows its start; any other
+        // place that does not fit is counted.
+        if (shown || size <= approvalContentLimit) {
+          if (!position) pieces.pop();
+          break fill;
+        }
+        const cut = new Builder()
+          .append(
+            renderParts(shortened(place.parts, left - c.fullInFile.length - 1)),
+          )
+          .add('\n' + c.fullInFile)
+          .done();
+        pieces.push({ place, text: cut });
+        length += next + cut.text.length;
+        shown++;
+      }
     }
+    if (total > shown) more = '\n\n' + c.more(total - shown);
+    const plain = render(head, pieces, false).add(more);
+    if (!withContext) return { description, preview: plain.done() };
+    return {
+      description,
+      preview: cardWithContext(head, pieces, plain),
+    };
   }
-  if (total > shown) preview.add('\n\n' + c.more(total - shown));
-  return { description: full, preview: preview.done() };
+  if (fits(description)) return { description };
+  // Every place fits, measured on the original text, so the card lists them
+  // all even when redaction made the text longer.
+  if (!withContext) return { description, preview: description };
+  // The places fit, but not with their numbers and context.
+  return {
+    description,
+    preview: { ...plainFull, text: plainFull.text + '\n\n' + c.contextInFile },
+  };
+
+  /**
+   * The card with numbers and context when they fit, or the plain card with a
+   * line that points to the context in the full content.
+   */
+  function cardWithContext(
+    head: string,
+    shownPieces: readonly Piece[],
+    plain: Builder,
+  ) {
+    const shown = new Set(
+      shownPieces.flatMap((piece) => ('place' in piece ? [piece.place] : [])),
+    );
+    const card = withSection(render(head, shownPieces, true).add(more), shown);
+    // Without context for the places shown, the card stays as it is.
+    if (!card) return plain.done();
+    if (fits(card)) return card;
+    return plain.add('\n\n' + c.contextInFile).done();
+  }
 }
 
 /** Parts cut to the start of their text so that they fit in `length`. */

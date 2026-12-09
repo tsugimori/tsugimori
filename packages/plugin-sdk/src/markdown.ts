@@ -119,7 +119,14 @@ function renderInline(
     const original = explicit.get(base + pos);
     if (original && pos + original.length <= source.length) {
       const text = source.slice(pos, pos + original.length);
-      push({ text, entities: [{ ...original, offset: 0 }] });
+      push({
+        text,
+        entities: [
+          original.type === 'expandableQuote'
+            ? { ...original, offset: 0, type: 'blockquote' }
+            : { ...original, offset: 0 },
+        ],
+      });
       pos += original.length;
       continue;
     }

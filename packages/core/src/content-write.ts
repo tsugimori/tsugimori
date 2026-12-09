@@ -192,6 +192,7 @@ export function contentWriteCard(
   action: string,
   args: unknown,
   locale: Config['locale'],
+  redact: (text: string) => string,
 ) {
   if (!isContentWrite(action)) return;
   const write = writeTarget(workspace, chat, action, args);
@@ -211,9 +212,12 @@ export function contentWriteCard(
     before = null;
   }
   const path = relative(workdir, target).split(sep).join('/');
+  // These cards stay in the requesting chat, so they hide secrets.
   return changeCard({
+    context: true,
     files: [{ path, before, after: text }],
     locale,
+    redact,
     noun:
       action === contentWriteAction
         ? 'file'

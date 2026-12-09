@@ -74,6 +74,7 @@ function richEntity(
     case 'text_link':
       return { type: 'url', text, url: span.url };
     case 'blockquote':
+    case 'expandable_blockquote':
     case 'pre':
       // Explicit preformatted ranges and parsed blockquotes are handled as blocks.
       return { type: 'code', text };

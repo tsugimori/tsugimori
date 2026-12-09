@@ -192,6 +192,10 @@ const catalogs = {
       more: (count: number) =>
         count === 1 ? '1 more change' : `${count} more changes`,
       fullInFile: '(full content in the .txt above)',
+      context: 'Context',
+      place: (numbers: readonly number[]) => `Change ${numbers.join(', ')}`,
+      contextInFile: '(context in the .txt above)',
+      redactedChange: ' (changed content redacted)',
     },
   },
   'zh-TW': {
@@ -342,6 +346,10 @@ const catalogs = {
       notText: '（不是文字內容）',
       more: (count: number) => `還有 ${count} 處`,
       fullInFile: '（完整內容見 .txt）',
+      context: '前後文',
+      place: (numbers: readonly number[]) => `第 ${numbers.join('、')} 處`,
+      contextInFile: '（前後文見 .txt）',
+      redactedChange: '（改動內容已遮蔽）',
     },
   },
 };
@@ -476,6 +484,7 @@ function approvalPath(path: string, workdir: string, workspace: string) {
 
 export function approvalPrompt({
   chat,
+  collapsible = false,
   hideScheduleDestination = false,
   locale,
   mentionSyntax,
@@ -490,6 +499,8 @@ export function approvalPrompt({
   fullContentIn = () => 'messages',
 }: {
   chat: ChatRef;
+  /** The card's platform can collapse text, so quoted ranges are sent collapsed. */
+  collapsible?: boolean;
   /** Where the gateway can deliver complete content that the card shortens. */
   fullContentIn?: (content: string) => FullContentLocation;
   hideScheduleDestination?: boolean;
@@ -519,13 +530,18 @@ export function approvalPrompt({
     if (!content) return { text: header, entities };
     const prefix = header + '\n' + m.content + m.separator.trimEnd() + '\n';
     if (typeof content !== 'string') {
-      for (const range of content.code)
-        entities.push({
-          offset: prefix.length + range.offset,
-          length: range.length,
-          type: 'pre',
-        });
-      const [first] = entities;
+      const ranges = [
+        ...content.code.map((range) => ({ ...range, type: 'pre' as const })),
+        ...(collapsible
+          ? (content.quotes ?? []).map((range) => ({
+              ...range,
+              type: 'expandableQuote' as const,
+            }))
+          : []),
+      ].sort((a, b) => a.offset - b.offset);
+      for (const range of ranges)
+        entities.push({ ...range, offset: prefix.length + range.offset });
+      const first = entities.find(({ type }) => type === 'pre');
       return {
         text: prefix + content.text,
         entities,
