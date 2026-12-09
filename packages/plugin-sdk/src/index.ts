@@ -169,6 +169,8 @@ export interface PlatformCapabilities {
     /** Accept Ogg/Opus voice messages in addition to AAC/M4A audio. */
     voice?: boolean;
   };
+  /** The platform can show a text range collapsed until the reader expands it, as an `expandableQuote` entity. Without it, the range is sent as plain text. */
+  collapsibleText?: boolean;
   deleteEvents?: boolean;
   files?: {
     maxBytes: number;
@@ -324,6 +326,8 @@ export type TextEntity = TextRange &
   (
     | { type: 'bold' }
     | { type: 'code' }
+    /** Text shown collapsed until the reader expands it; send only when the adapter declares `collapsibleText`. */
+    | { type: 'expandableQuote' }
     | { type: 'pre' }
     | { type: 'mention'; userId: string }
   );
@@ -782,6 +786,8 @@ export type ApprovalImage =
  */
 export interface ApprovalText {
   code: readonly TextRange[];
+  /** Ranges shown collapsed where the platform can collapse text, and as plain text elsewhere. */
+  quotes?: readonly TextRange[];
   text: string;
 }
 

@@ -451,7 +451,9 @@ export function workspaceEditCard(
       return 'guideline';
     }),
   );
+  // Workspace edit cards go to the owner, so they show the context of each place.
   return changeCard({
+    context: true,
     files,
     locale,
     noun: nouns.size === 1 ? [...nouns][0]! : 'files',

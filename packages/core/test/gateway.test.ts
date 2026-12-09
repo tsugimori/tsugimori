@@ -17192,6 +17192,52 @@ test('workspace.edit reviews one batch, records only its paths, and refreshes st
   );
 });
 
+test('a workspace.edit card collapses its context only where the card platform declares it can', async (t) => {
+  const paragraph = 'Lead with the result. Keep replies short.';
+  const f = await fixture(t, async function* (request) {
+    await request.tools
+      .find(({ name }) => name === 'workspace.edit')!
+      .run({
+        summary: 'Shorter replies',
+        changes: [
+          {
+            path: 'SOUL.md',
+            edits: [{ old: 'Keep replies short.', new: 'Keep replies brief.' }],
+          },
+        ],
+      });
+    yield { type: 'text.final', text: 'Done' };
+  });
+  await writeFile(join(dirname(f.path), 'SOUL.md'), paragraph + '\n');
+  const { platform, sent } = f.platform;
+  const content =
+    'Content:\nEdit workspace guideline: Shorter replies\nSOUL.md\n\n' +
+    'Change 1\nBefore: Keep replies short.\nAfter: Keep replies brief.\n\n' +
+    'Context\n';
+  const quoted = 'Change 1\n' + paragraph;
+  for (const collapsible of [true, false]) {
+    platform.capabilities.collapsibleText = collapsible || undefined;
+    const before = sent.length;
+    await f.platform.emit(inbound(`edit-${collapsible}`, 'Edit'));
+    await f.gateway.idle();
+    const card = sent.slice(before).find(({ buttons }) => buttons);
+    assert.ok(card);
+    assert.ok(card.text.endsWith('\n' + content + quoted), card.text);
+    assert.deepEqual(
+      card.entities?.filter(({ type }) => type === 'expandableQuote') ?? [],
+      collapsible
+        ? [
+            {
+              type: 'expandableQuote',
+              offset: card.text.length - quoted.length,
+              length: quoted.length,
+            },
+          ]
+        : [],
+    );
+  }
+});
+
 test('workspace.edit sends every change before a shortened card, and cancels the approval when it cannot be sent', async (t) => {
   const results: unknown[] = [];
   const f = await fixture(t, async function* (request) {

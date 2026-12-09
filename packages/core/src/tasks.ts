@@ -5309,6 +5309,7 @@ export class Tasks {
             }
           : approvalPrompt({
               chat,
+              collapsible: cardAdapter.capabilities.collapsibleText === true,
               fullContentIn: (content) =>
                 fullContentFile(cardAdapter, content) ? 'file' : 'messages',
               locale,
@@ -5371,10 +5372,11 @@ export class Tasks {
                   length: rendered.length,
                 };
               } else if (
-                entities.filter(({ type }) => type === 'pre').length > 1 &&
+                (entities.filter(({ type }) => type === 'pre').length > 1 ||
+                  entities.some(({ type }) => type === 'expandableQuote')) &&
                 (!parts || parts.length <= 1)
               ) {
-                // A card laid out with several code blocks keeps them all.
+                // A card with several code blocks or a collapsed section keeps them.
                 format.entities = entities;
               } else if (pre && parts) {
                 let start = 0;

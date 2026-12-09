@@ -619,32 +619,57 @@ test('approval 42145bd4 shows an insertion at the end of a sentence without repe
   const { files } = prepareWorkspaceEdit(workspace, approval42145bd4);
   const added =
     '派工要等別的全套檢查跑完再跑時，寫明只算實際的 `node --test` 行程（`pgrep -f "pnpm check"` 會比對到 lead 自己的命令列，永遠等不完），最多等 10 分鐘，時間到就直接跑。';
-  assert.deepEqual(workspaceEditCard(approval42145bd4, files, 'zh-TW'), {
-    description: {
-      text:
-        '修改技能檔：' +
-        approval42145bd4.summary +
-        '\nskills/developing-tsugimori/SKILL.md\n\n' +
-        '在「…看板與回報做法。」後面加上：\ntools: job.start\n\n' +
-        '在「…需求裡不寫署名，也不叫 lead 手動加」後面加上：；但要寫明每個 commit 都帶 `Ticket: #N`\n\n' +
-        '在「…並確認 log 有在增加。」後面加上：\n' +
-        added,
-      code: [],
-    },
-  });
-  assert.deepEqual(workspaceEditCard(approval42145bd4, files, 'en'), {
-    description: {
-      text:
-        'Edit skill file: ' +
-        approval42145bd4.summary +
-        '\nskills/developing-tsugimori/SKILL.md\n\n' +
-        'After “…看板與回報做法。”, add:\ntools: job.start\n\n' +
-        'After “…需求裡不寫署名，也不叫 lead 手動加”, add: ；但要寫明每個 commit 都帶 `Ticket: #N`\n\n' +
-        'After “…並確認 log 有在增加。”, add:\n' +
-        added,
-      code: [],
-    },
-  });
+  // Each place lists the paragraph it changes, collapsed after the places.
+  const paragraphs = [
+    '---\nname: developing-tsugimori\n' + edits[0]!.old,
+    '- 提交：runner 工作的 commit 作者、committer 和 `Co-authored-by` 由 runner 照專案的「提交身分」選項自動處理，' +
+      edits[1]!.old +
+      '審查時核對結果。',
+    '- 長時間工作：互不相依的工作各開 worktree 同時進行；' + edits[2]!.old,
+  ];
+  for (const [locale, title, places, context, place] of [
+    [
+      'zh-TW',
+      '修改技能檔：',
+      [
+        '在「…看板與回報做法。」後面加上：\ntools: job.start',
+        '在「…需求裡不寫署名，也不叫 lead 手動加」後面加上：；但要寫明每個 commit 都帶 `Ticket: #N`',
+        '在「…並確認 log 有在增加。」後面加上：\n' + added,
+      ],
+      '前後文',
+      (number: number) => `第 ${number} 處`,
+    ],
+    [
+      'en',
+      'Edit skill file: ',
+      [
+        'After “…看板與回報做法。”, add:\ntools: job.start',
+        'After “…需求裡不寫署名，也不叫 lead 手動加”, add: ；但要寫明每個 commit 都帶 `Ticket: #N`',
+        'After “…並確認 log 有在增加。”, add:\n' + added,
+      ],
+      'Context',
+      (number: number) => `Change ${number}`,
+    ],
+  ] as const) {
+    const head =
+      title +
+      approval42145bd4.summary +
+      '\nskills/developing-tsugimori/SKILL.md\n\n' +
+      places.map((text, index) => place(index + 1) + '\n' + text).join('\n\n') +
+      '\n\n' +
+      context +
+      '\n';
+    const quoted = paragraphs
+      .map((text, index) => place(index + 1) + '\n' + text)
+      .join('\n\n');
+    assert.deepEqual(workspaceEditCard(approval42145bd4, files, locale), {
+      description: {
+        text: head + quoted,
+        code: [],
+        quotes: [{ offset: head.length, length: quoted.length }],
+      },
+    });
+  }
 });
 
 const edited = (before: string, after: string, locale: Locale) =>
