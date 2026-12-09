@@ -231,7 +231,8 @@ fails still fails the commit or push.
   and the default rebase backend (including squash and fixup) all run it, so a rewritten commit keeps exactly one
   trailer; other co-authors stay.
 - `pre-push` refuses a push when a pushed commit that is not on `TSUGIMORI_BASE_REF` lacks the trailer, and names
-  those commits and the `git rebase --exec 'git commit --amend --no-edit' <base>` that adds it.
+  those commits and the `git rebase --exec 'git commit --amend --no-edit' <base>` that adds it. Pushes to
+  `refs/notes/*`, such as the record of passed checks, are not checked.
 - Commits made without the hook (`git commit-tree`, `git rebase --apply`, or a push with `--no-verify`) are caught at
   the end of the job: the runner lists the job's own commits, from the base the lead reported (else `origin/<base>`)
   to the delivered commit (else `HEAD`), that lack the trailer in the delivery error, in two groups: those only on the
