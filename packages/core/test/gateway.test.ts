@@ -95,6 +95,7 @@ import {
   createPlatform,
   fixture,
   inbound,
+  migratedStore,
   staticStickerPng,
   testRerunSummary,
   until,
@@ -6526,7 +6527,7 @@ for (const agentKind of ['claude-sdk', 'codex'] as const) {
           yield { type: 'text.final', text: 'Time in New York' };
         },
         true,
-        { acceptsSupplements: true, agentKind },
+        { acceptsSupplements: true, agentKind, sourceEditDelayMs: 0 },
       );
       const group = { chatKind: 'group', mentionsBot: true } as const;
       await f.platform.emit(
@@ -6634,6 +6635,7 @@ for (const resumeAt of [true, false]) {
         true,
         {
           acceptsSupplements: true,
+          sourceEditDelayMs: 0,
           supportsResumeAt: resumeAt,
           economyModel: () => 'economy',
           async *rerunSummary(request) {
@@ -6720,6 +6722,7 @@ for (const boundary of ['outbound.before', 'outbound.sent'] as const) {
         },
         true,
         {
+          sourceEditDelayMs: 0,
           plugins: [
             {
               name: 'hold-outbound',
@@ -6781,7 +6784,8 @@ test(
         yield { type: 'text.final', text: `Answer to ${questions[index]}` };
       },
       true,
-      { acceptsSupplements: true },
+      // The first two edits arrive a few event-loop turns apart, well inside the delay.
+      { acceptsSupplements: true, sourceEditDelayMs: 300 },
     );
     const group = { chatKind: 'group', mentionsBot: true } as const;
     const edit = (text: string) =>
@@ -6834,7 +6838,7 @@ test(
         yield { type: 'text.final', text: 'Edited answer' };
       },
       true,
-      { acceptsSupplements: true },
+      { acceptsSupplements: true, sourceEditDelayMs: 0 },
     );
     const group = { chatKind: 'group', mentionsBot: true } as const;
     await f.platform.emit(inbound('source', 'Use the tool', group));
@@ -6955,7 +6959,8 @@ test(
         yield { type: 'text.final', text: 'Answer' };
       },
       true,
-      { acceptsSupplements: true, now: () => now },
+      // The edit after final settles while the final answer is still held.
+      { acceptsSupplements: true, now: () => now, sourceEditDelayMs: 300 },
     );
     const group = { chatKind: 'group' } as const;
     const source = { ...group, mentionsBot: true };
@@ -7343,7 +7348,11 @@ test(
         yield { type: 'text.final', text: 'Fresh answer' };
       },
       true,
-      { acceptsSupplements: true, outboundPush: 'metered' },
+      {
+        acceptsSupplements: true,
+        outboundPush: 'metered',
+        sourceEditDelayMs: 0,
+      },
     );
     await f.platform.emit(inbound('source', 'Question'));
     await queued.promise;
@@ -7595,7 +7604,7 @@ for (const ending of ['silent', 'error', 'abort', 'rerun'] as const) {
           yield { type: 'text.final', text: 'NO_REPLY: no answer' };
         },
         true,
-        { acceptsSupplements: true },
+        { acceptsSupplements: true, sourceEditDelayMs: 0 },
       );
       f.platform.platform.editMessage = async () =>
         assert.fail('unexpected edit');
@@ -10559,6 +10568,8 @@ test(
       }),
     );
     assert.equal(f.platform.getUser('79')?.username, 'new_username');
+    // The reminder is due, so the next scheduler tick delivers it.
+    advance = 121_500;
     await until(t, () =>
       f.platform.sent.some((message) => message.text === deliveredText),
     );
@@ -11894,10 +11905,17 @@ test('admin overview uses indexed activity and trims previews across 1,000 chats
     });
   }
   f.store.updateTask('task-500', { startedAt: Date.now() + 1_000 });
-  const started = performance.now();
+  // Each chat's latest activity comes from an index instead of a table scan.
+  const plan = f.store.adminOverviewChatsQueryPlan();
+  for (const table of ['messages', 'tasks'])
+    assert.ok(
+      plan.some(
+        (step) =>
+          step.startsWith(`SEARCH ${table} USING `) && step.includes('INDEX'),
+      ) && !plan.some((step) => step.startsWith(`SCAN ${table}`)),
+      plan.join('\n'),
+    );
   const overview = f.gateway.admin.overview(Date.now(), 'test');
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed < 200, `Overview took ${Math.round(elapsed)} ms`);
   assert.equal(overview.totals.chats, 1000);
   assert.equal(overview.totals.tasksToday, 1000);
   assert.equal(overview.chats.length, 200);
@@ -17377,7 +17395,7 @@ test('a card that redaction makes longer than 3,500 characters drops its context
   assert.ok(card.preview.text.length > 4096);
   assert.doesNotMatch(card.preview.text, new RegExp(secret));
 
-  const store = new SqliteStore(':memory:');
+  const store = await migratedStore();
   t.after(() => store.close());
   const prompt = approvalPrompt({
     chat,
@@ -17449,7 +17467,7 @@ test('a card with collapsed context that the platform splits keeps the context w
   assert.equal(card.preview, undefined);
   const [quote] = card.description.quotes ?? [];
   assert.ok(quote);
-  const store = new SqliteStore(':memory:');
+  const store = await migratedStore();
   t.after(() => store.close());
   const prompt = approvalPrompt({
     chat,
@@ -17929,31 +17947,38 @@ test('workspace.edit applies only fresh approvals, including after restart, with
 
 test('system.configure changes allowed settings after the owner approves and rejects owner-only settings', async (t) => {
   const results: unknown[] = [];
-  const f = await fixture(t, async function* (request) {
-    const tool = request.tools.find(({ name }) => name === 'system.configure')!;
-    const text = request.context.at(-1)!.content;
-    try {
-      results.push(
-        await tool.run(
-          text === 'owner-only'
-            ? {
-                summary: 'Change the owner',
-                changes: [{ path: ['owner', 'fake'], value: 'mallory' }],
-              }
-            : {
-                summary: 'Use the new model everywhere',
-                changes: [
-                  { path: ['agents', 'test', 'model'], value: 'second' },
-                  { path: ['timezone'], value: 'Asia/Taipei' },
-                ],
-                clearChatOverrides: true,
-              },
-        ),
-      );
-    } catch (error) {
-      results.push((error as Error).message);
-    }
-  });
+  const f = await fixture(
+    t,
+    async function* (request) {
+      const tool = request.tools.find(
+        ({ name }) => name === 'system.configure',
+      )!;
+      const text = request.context.at(-1)!.content;
+      try {
+        results.push(
+          await tool.run(
+            text === 'owner-only'
+              ? {
+                  summary: 'Change the owner',
+                  changes: [{ path: ['owner', 'fake'], value: 'mallory' }],
+                }
+              : {
+                  summary: 'Use the new model everywhere',
+                  changes: [
+                    { path: ['agents', 'test', 'model'], value: 'second' },
+                    { path: ['timezone'], value: 'Asia/Taipei' },
+                  ],
+                  clearChatOverrides: true,
+                },
+          ),
+        );
+      } catch (error) {
+        results.push((error as Error).message);
+      }
+    },
+    true,
+    { approvalWaitMs: 50 },
+  );
   f.store.setChatRoute(chat, { agentId: 'test', thinking: 'high' });
   await f.platform.emit(inbound('owner-only', 'owner-only'));
   await f.gateway.idle();
@@ -18306,6 +18331,8 @@ for (const locale of ['en', 'zh-TW'] as const) {
       );
       const approval = f.store.findApprovalByPrompt(chat, edit.messageId);
       assert.ok(approval?.expiresAt);
+      // Let the two seconds pass, so the next scheduler tick expires it.
+      skew = 2_000;
       await until(t, () =>
         f.platform.feedback.some(
           ({ messageId, decision }) =>

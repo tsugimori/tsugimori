@@ -1412,3 +1412,21 @@ test('keeps the CLI additions a task still records and finds them by chat', (t) 
   assert.equal(store.contextBlob('finished-turn'), undefined);
   assert.equal(store.contextBlob('running-turn'), 'x'.repeat(10_000));
 });
+
+test('a snapshot starts independent in-memory stores and refuses a file path', (t) => {
+  const source = new SqliteStore(':memory:');
+  t.after(() => source.close());
+  source.setAutoUpdate(true);
+  const snapshot = source.snapshot();
+  const copies = [0, 1].map(() => new SqliteStore(':memory:', { snapshot }));
+  t.after(() => copies.forEach((copy) => copy.close()));
+  copies[0]!.setAutoUpdate(false);
+  assert.equal(copies[0]!.autoUpdateEnabled(), false);
+  assert.equal(copies[1]!.autoUpdateEnabled(), true);
+  assert.equal(source.autoUpdateEnabled(), true);
+  assert.ok(copies[1]!.deploymentSchemaMatches());
+  assert.throws(
+    () => new SqliteStore('store.db', { snapshot }),
+    /only an in-memory database/,
+  );
+});

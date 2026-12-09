@@ -66,6 +66,7 @@ import type {
   UserRecord,
   WorkspaceSettings,
 } from '@tsugimori/storage';
+import type { SQLInputValue } from 'node:sqlite';
 
 import {
   activeJobStatuses,
@@ -166,6 +167,14 @@ import {
 } from './schema.ts';
 
 const migrationsFolder = fileURLToPath(new URL('../drizzle', import.meta.url));
+
+// Node 24 has these methods, but @types/node 24.13 does not declare them yet.
+declare module 'node:sqlite' {
+  interface DatabaseSync {
+    deserialize(buffer: Uint8Array): void;
+    serialize(): Uint8Array;
+  }
+}
 
 function secureDatabaseFile(path: string) {
   if (path === ':memory:') return;
@@ -406,10 +415,13 @@ function platformDependents(
   };
 }
 
-function createDatabase(path: string) {
+function createDatabase(path: string, snapshot?: Uint8Array) {
+  if (snapshot && path !== ':memory:')
+    throw new Error('A snapshot opens only an in-memory database');
   secureDatabaseFile(path);
   const sqlite = new DatabaseSync(path, { timeout: 5_000 });
   try {
+    if (snapshot) sqlite.deserialize(snapshot);
     sqlite.exec('PRAGMA journal_mode = WAL');
     const db = drizzle({ client: sqlite });
     migrate(db, { migrationsFolder });
@@ -1423,9 +1435,13 @@ export class SqliteStore implements Store {
     );
   }
 
-  constructor(path: string) {
+  /**
+   * Opens the database at `path`. An in-memory database may start from a
+   * `snapshot()` of another store, which skips migrating it from scratch.
+   */
+  constructor(path: string, { snapshot }: { snapshot?: Uint8Array } = {}) {
     this.#path = path;
-    const { db, sqlite } = createDatabase(path);
+    const { db, sqlite } = createDatabase(path, snapshot);
     this.#db = db;
     this.#sqlite = sqlite;
     try {
@@ -1458,6 +1474,11 @@ export class SqliteStore implements Store {
 
   close() {
     this.#sqlite.close();
+  }
+
+  /** A copy of the whole database that a new in-memory store can start from. */
+  snapshot() {
+    return this.#sqlite.serialize();
   }
 
   getChat(ref: ChatRef): ChatRecord | undefined {
@@ -1775,6 +1796,19 @@ export class SqliteStore implements Store {
   }
 
   listAdminOverviewChats() {
+    return this.#adminOverviewChats().all();
+  }
+
+  /** The query plan of the admin overview's chat list, so tests can check that it uses indexes. */
+  adminOverviewChatsQueryPlan() {
+    const { sql, params } = this.#adminOverviewChats().toSQL();
+    return this.#sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all(...(params as SQLInputValue[]))
+      .map(({ detail }) => String(detail));
+  }
+
+  #adminOverviewChats() {
     const lastMessageTime = this.#db
       .select({ time: max(messages.recordedAt) })
       .from(messages)
@@ -1807,8 +1841,7 @@ export class SqliteStore implements Store {
         ),
         chats.adapterId,
         chats.chatId,
-      )
-      .all();
+      );
   }
 
   listChatMessages(ref: ChatRef, before?: number) {

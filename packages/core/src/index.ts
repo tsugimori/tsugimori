@@ -248,6 +248,8 @@ interface TicketRouting {
 }
 
 interface GatewayDependencies {
+  /** How long a turn waits for an approval before it goes on with the approval pending; tests shorten it. */
+  approvalWaitMs?: number;
   /** How long the classifier for mentions during a running task may take; tests shorten it. */
   classifierTimeoutMs?: number;
   /** How often a delegated setup rechecks its operator's grant; tests shorten it. */
@@ -262,6 +264,8 @@ interface GatewayDependencies {
   /** Runs a callback once after a delay, for a turn's status; tests drive it by hand. */
   schedule?: StatusClock['schedule'];
   setup?: SetupDependencies;
+  /** How long a source edit settles before its task reruns; tests shorten it. */
+  sourceEditDelayMs?: number;
   store: Store;
   summary?: SummaryProvider;
   trace?: Tracer;
@@ -461,6 +465,8 @@ export class Gateway {
     classifierTimeoutMs,
     delegatedSetupCheckMs,
     modelCatalogTimeoutMs = 2_000,
+    approvalWaitMs,
+    sourceEditDelayMs,
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, setup, updates };
     this.#modelCatalogTimeoutMs = modelCatalogTimeoutMs;
@@ -1212,7 +1218,9 @@ export class Gateway {
       backend,
       canCompact: (chat, userId) =>
         this.#operators.has(chat, userId, '/compact'),
+      approvalWaitMs,
       classifierTimeoutMs,
+      sourceEditDelayMs,
       hasSystemGrant: ({ adapterId, userId }, item) =>
         this.#operators.hasSystem(adapterId, userId, item),
       operatorGrants: (chat, userId) =>
