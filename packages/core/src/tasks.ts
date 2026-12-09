@@ -467,6 +467,16 @@ function isEphemeral({ incognitoThreadId, sessionCommand }: TaskInput) {
   return sessionCommand !== undefined || incognitoThreadId !== undefined;
 }
 
+/** Whether a turn may continue and save the chat's session. */
+function continuesChatSession(input: TaskInput) {
+  return !isEphemeral(input) && !isScheduleRun(input);
+}
+
+/** A schedule's run, which starts its own session; job wake-ups continue the chat's. */
+function isScheduleRun({ scheduled }: TaskInput) {
+  return scheduled !== undefined && scheduled.continuesSession !== true;
+}
+
 /**
  * What a task started by a mention sees about the chat's tasks that were
  * already running: who asked what, how far each has got, and what each has
@@ -1937,8 +1947,7 @@ export class Tasks {
       work.sessionValid &&
       !work.sessionSuperseded &&
       !work.cancel.signal.aborted &&
-      !work.input.scheduled &&
-      !isEphemeral(work.input)
+      continuesChatSession(work.input)
     );
   }
 
@@ -3811,7 +3820,7 @@ export class Tasks {
     const { chat, input, id, abort, supplements, adapter, incognitoId } = work;
     const { incognitoPrompt, incognitoThreadId, sessionCommand } = input;
     const ephemeral = isEphemeral(input);
-    const tracksSession = !ephemeral && !input.scheduled;
+    const tracksSession = continuesChatSession(input);
     const btw = sessionCommand?.mode === 'btw';
     const { signal } = abort;
     await untilAborted(signal, this.#deps.pluginsReady);
@@ -3882,7 +3891,7 @@ export class Tasks {
     // resuming would rewrite the whole session; a new one with the summary and
     // recent history costs far less.
     const idleMs =
-      previousSession?.updatedAt == null || input.scheduled
+      previousSession?.updatedAt == null || isScheduleRun(input)
         ? undefined
         : this.#deps.now() - previousSession.updatedAt;
     const idle =
@@ -3903,7 +3912,7 @@ export class Tasks {
         ),
       });
     const committedSession =
-      !input.scheduled &&
+      !isScheduleRun(input) &&
       !idle &&
       previousSession?.agentId === agent.id &&
       (agent.settings?.perTurn?.includes('model') ||
@@ -4096,7 +4105,7 @@ export class Tasks {
                     ? 'agent-failed'
                     : rewind && !storedSession
                       ? 'rerun-without-checkpoint'
-                      : input.scheduled
+                      : isScheduleRun(input)
                         ? 'scheduled'
                         : instructionsChanged
                           ? 'instructions-changed'

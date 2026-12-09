@@ -37,6 +37,12 @@ export interface TaskInput {
   revision?: number;
   scheduled?: {
     authorized(): boolean;
+    /**
+     * Whether the turn continues the chat's agent session like an ordinary
+     * turn; true for job wake-ups and update results, which run in the chat
+     * they report to. A schedule starts its own session.
+     */
+    continuesSession?: boolean;
     delayNote: string;
     /**
      * What the gateway tells the agent to do in this turn, such as with a job
