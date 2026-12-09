@@ -21,6 +21,12 @@ export interface BrowserTiming {
   readonly mousePauseMs: BrowserDelayRange;
   /** Delay between the steps of a humanized mouse movement. */
   readonly mouseStepMs: BrowserDelayRange;
+  /** Pause after web.read_posts expands replies, before it reads the page again. */
+  readonly postsExpandMs: number;
+  /** Longest wait at the end of web.read_posts for responses the page still loads. */
+  readonly postsResponseMs: number;
+  /** Pause after web.read_posts scrolls, before it reads the page again. */
+  readonly postsScrollMs: number;
   /** Interval between checks that a page's rendered text stopped changing. */
   readonly renderPollMs: number;
   /** Wait after a credential submission loads a document or changes the URL. */
@@ -34,6 +40,9 @@ export const defaultBrowserTiming: BrowserTiming = Object.freeze({
   clickHoldMs: Object.freeze({ min: 40, max: 110 }),
   mediaSettleMs: 500,
   mousePauseMs: Object.freeze({ min: 60, max: 180 }),
+  postsExpandMs: 1_000,
+  postsResponseMs: 1_000,
+  postsScrollMs: 500,
   mouseStepMs: Object.freeze({ min: 6, max: 18 }),
   renderPollMs: 500,
   submitSettleMs: 2_000,
