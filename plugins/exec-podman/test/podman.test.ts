@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { ImageBuildFailure } from '../src/images.ts';
 import plugin, { PodmanSandbox } from '../src/index.ts';
 
 const signal = AbortSignal.timeout(120_000);
@@ -82,6 +83,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({args, original, recipe
 const saved = fs.readFileSync(${JSON.stringify(images)}, 'utf8').split('\\n').filter(Boolean);
 if (command === 'image' && action === 'inspect') console.log('e'.repeat(64));
 if (command === 'image' && action === 'exists' && !saved.includes(image)) process.exit(1);
+if (command === 'build' && process.env.FAKE_PODMAN_BUILD_ERROR) { process.stdout.write('STEP 1/2: FROM debian\\n'); process.stderr.write(process.env.FAKE_PODMAN_BUILD_ERROR); process.exit(125); }
 if (command === 'build') fs.appendFileSync(${JSON.stringify(images)}, args[args.indexOf('--tag') + 1] + '\\n');
 if (command === 'images') console.log(saved.join('\\n'));
 if (command === 'image' && action === 'rm') fs.writeFileSync(${JSON.stringify(images)}, saved.filter((tag) => !args.includes(tag)).join('\\n') + '\\n');
@@ -291,6 +293,134 @@ test('Podman startup reports the failing prerequisite', async () => {
   );
   assert.deepEqual(result[2]?.capabilities, ['exec']);
   assert.ok(seen[1]?.includes('info'));
+});
+
+test('a failed image build keeps all of what Podman printed', async (t) => {
+  const { root } = await scope(t);
+  await fakePodman(t, root);
+  const filler = 'x'.repeat(100) + '\n';
+  const stderr =
+    filler.repeat(400) +
+    'Error: crun: sd-bus call: Interactive authentication required: Permission denied\n';
+  process.env.FAKE_PODMAN_BUILD_ERROR = stderr;
+  t.after(() => {
+    delete process.env.FAKE_PODMAN_BUILD_ERROR;
+  });
+  const failure = await new PodmanSandbox()
+    .buildImage(
+      { base: empty },
+      { signal, socketPath: join(root, 'mirrors.sock') },
+    )
+    .then(
+      () => assert.fail('The build must fail'),
+      (error: unknown) => error,
+    );
+  assert.ok(failure instanceof ImageBuildFailure);
+  assert.equal(
+    failure.message,
+    'Podman exited with code 125.\nSTEP 1/2: FROM debian\n' + stderr.trim(),
+  );
+  // Standard error longer than the 16 KiB output tail stays whole.
+  assert.equal(failure.output, 'STEP 1/2: FROM debian\n' + stderr.trim());
+});
+
+function checkContext(
+  buildSandboxBase: () => Promise<void>,
+): Parameters<NonNullable<typeof plugin.checks>>[0] {
+  return {
+    arch: process.arch,
+    credential: () => undefined,
+    entry: { id: 'podman', kind: 'podman' },
+    fetch: globalThis.fetch,
+    platform: 'linux',
+    runCommand: async () => ({ exitCode: 0, stdout: 'true\n', stderr: '' }),
+    runtimeDir: tmpdir(),
+    workspace: tmpdir(),
+    buildSandboxBase,
+  };
+}
+
+async function runtimeDirectory(t: TestContext, bus: boolean) {
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-runtime-'));
+  if (bus) await writeFile(join(directory, 'bus'), '');
+  const previous = process.env.XDG_RUNTIME_DIR;
+  process.env.XDG_RUNTIME_DIR = directory;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = previous;
+    await rm(directory, { recursive: true, force: true });
+  });
+}
+
+test('the base image check reports the summary, the hint, and the last output lines', async (t) => {
+  await runtimeDirectory(t, true);
+  const lines = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`);
+  const failure = new ImageBuildFailure(
+    'Podman exited with code 125.',
+    lines.join('\n'),
+  );
+  const result = await plugin.checks!(
+    checkContext(async () => {
+      throw failure;
+    }),
+  );
+  const { error, ...image } = result[2]!;
+  assert.equal(error, failure);
+  assert.deepEqual(image, {
+    id: 'podman-base-image',
+    title: 'Podman base image',
+    status: 'fail',
+    detail: 'Podman could not build the Debian sandbox base image.',
+    fix: {
+      hint: 'Check the base manifest, mirror access, and Podman storage.',
+    },
+    output: lines.slice(-10).join('\n'),
+    localized: {
+      'zh-TW': {
+        title: 'Podman 基礎映像檔',
+        hint: '請檢查基礎套件清單、鏡像站連線及 Podman 儲存空間。',
+        detail: 'Podman 無法建置 Debian 沙箱基礎映像檔。',
+      },
+    },
+    capabilities: ['exec'],
+  });
+});
+
+test('the base image check points to dbus.socket when the user bus is missing', async (t) => {
+  await runtimeDirectory(t, false);
+  const result = await plugin.checks!(
+    checkContext(async () => {
+      throw new ImageBuildFailure(
+        'Podman exited with code 125.',
+        'Error: crun: sd-bus call: Interactive authentication required',
+      );
+    }),
+  );
+  assert.match(
+    result[2]?.fix?.hint ?? '',
+    /Run `systemctl --user start dbus\.socket`/u,
+  );
+  assert.match(
+    result[2]?.localized?.['zh-TW']?.hint ?? '',
+    /`systemctl --user start dbus\.socket`/u,
+  );
+});
+
+test('a ready base image keeps its check output', async (t) => {
+  await runtimeDirectory(t, false);
+  const result = await plugin.checks!(checkContext(async () => {}));
+  assert.deepEqual(result[2], {
+    id: 'podman-base-image',
+    title: 'Podman base image',
+    status: 'ok',
+    detail: 'The sandbox base image is ready.',
+    localized: {
+      'zh-TW': {
+        title: 'Podman 基礎映像檔',
+        hint: 'Podman 無法建置 Debian 沙箱基礎映像檔。請檢查基礎套件清單、鏡像站連線及 Podman 儲存空間。',
+      },
+    },
+  });
 });
 
 const realPodman =

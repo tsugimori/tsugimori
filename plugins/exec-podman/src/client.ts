@@ -42,9 +42,11 @@ export class PodmanClient {
     child.once('error', result.reject);
     child.once('close', result.resolve);
 
-    function collect(previous: Buffer, chunk: Buffer) {
+    // A tail run keeps the end of standard output and up to 1 MiB of
+    // standard error, which holds the reason for a failure.
+    function collect(previous: Buffer, chunk: Buffer, limit = logTail) {
       size += chunk.length;
-      if (tail) return Buffer.concat([previous, chunk]).subarray(-logTail);
+      if (tail) return Buffer.concat([previous, chunk]).subarray(-limit);
       if (size <= maxOutput) return Buffer.concat([previous, chunk]);
       abort();
       return previous;
@@ -53,7 +55,7 @@ export class PodmanClient {
       stdout = collect(stdout, chunk);
     });
     child.stderr.on('data', (chunk: Buffer) => {
-      stderr = collect(stderr, chunk);
+      stderr = collect(stderr, chunk, maxOutput);
     });
     child.stdin.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code !== 'EPIPE') abort();

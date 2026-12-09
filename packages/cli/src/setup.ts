@@ -10,7 +10,7 @@ import { Writable } from 'node:stream';
 
 export function doctorText(items: CheckReport[], locale?: 'en' | 'zh-TW') {
   return items
-    .map(({ detail, fix, localized, status, target, title }) => {
+    .map(({ detail, fix, localized, output, status, target, title }) => {
       const translation = locale === 'zh-TW' ? localized?.[locale] : undefined;
       return [
         `[${status.toUpperCase()}] ${target} · ${translation?.title ?? title}: ${translation?.detail ?? detail}`,
@@ -19,6 +19,8 @@ export function doctorText(items: CheckReport[], locale?: 'en' | 'zh-TW') {
         ...(fix?.hint && (!translation || translation.hint)
           ? [`  ${translation?.hint ?? fix.hint}`]
           : []),
+        // The failed command's last lines come after the summary and hint.
+        ...(output ? output.split('\n').map((line) => `    ${line}`) : []),
       ].join('\n');
     })
     .join('\n');

@@ -867,7 +867,13 @@ export class Runtime {
       throw new Error('Removed plugin did not stop cleanly');
   }
 
-  #recordReports(reports: CheckReport[]) {
+  #recordReports(checked: CheckReport[]) {
+    // Checks of a starting configuration run before its secrets are known.
+    const reports = checked.map((item) => ({
+      ...item,
+      ...(item.cause && { cause: this.redactSecrets(item.cause) }),
+      ...(item.output && { output: this.redactSecrets(item.output) }),
+    }));
     const blocked = (items: CheckReport[]) =>
       new Map(
         items.flatMap((item) =>

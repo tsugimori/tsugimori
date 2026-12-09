@@ -8,7 +8,7 @@ This execution backend runs each chat's commands in rootless Podman containers b
 - Working subordinate UID/GID mappings for that user (`/etc/subuid`, `/etc/subgid`).
 - Cgroups that support the configured memory and process limits.
 
-The installer installs `podman`, `uidmap` (`shadow-utils` on dnf), and `passt` when missing and adds a subordinate ID range (`100000-165535`) for the service user if it has none. The backend uses the systemd cgroup manager when it can reach a systemd user session and cgroupfs otherwise.
+The installer installs `podman`, `uidmap` (`shadow-utils` on dnf), and `passt` when missing and adds a subordinate ID range (`100000-165535`) for the service user if it has none. When the systemd user manager runs without a user D-Bus socket (`$XDG_RUNTIME_DIR/bus`), which happens when installing Podman brings in `dbus-user-session` after the manager started, the installer starts `dbus.socket` so crun can reach systemd without a new login. The backend uses the systemd cgroup manager when it can reach a systemd user session and cgroupfs otherwise.
 
 ## Setup
 
@@ -99,3 +99,5 @@ At startup the gateway checks the Podman binary, rootless operation, and the Deb
 | Podman            | Install Podman on Linux.                                                            |
 | Rootless Podman   | Check the service user, its subordinate ID mappings, and the Podman setup.          |
 | Podman base image | Check the base manifest, access to the Debian and PyPI mirrors, and Podman storage. |
+
+When the base image build fails, `doctor` prints the failure, then the hint, then the last 10 lines that Podman printed. The `exec.backend_unavailable` log event records the whole error with Podman's full standard error and its cause chain, with secrets removed. When the user D-Bus socket is missing, the hint is to run `systemctl --user start dbus.socket`; without it crun fails with `sd-bus call: Interactive authentication required`.

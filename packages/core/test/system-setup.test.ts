@@ -1,9 +1,12 @@
 import type { CheckContext } from '@tsugimori/plugin-sdk';
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { systemInstallPlan } from '../src/system-setup.ts';
+import { startUserBus, systemInstallPlan } from '../src/system-setup.ts';
 
 const ok = { exitCode: 0, stdout: '', stderr: '' };
 const missing = { ...ok, exitCode: 1 };
@@ -65,4 +68,40 @@ test('installer omits sandbox packages that are installed or unsupported', async
   );
   assert.deepEqual(nonLinux.missing, []);
   assert.deepEqual(probes, ['git']);
+});
+
+test('installer starts the user D-Bus socket only when it is missing', async (t) => {
+  const runtime = await mkdtemp(join(tmpdir(), 'tsugimori-runtime-'));
+  t.after(() => rm(runtime, { recursive: true, force: true }));
+  const commands: string[] = [];
+  const ctx = (unit: boolean, start = true) => ({
+    platform: 'linux' as const,
+    runCommand: async (command: readonly string[]) => {
+      commands.push(command.join(' '));
+      if (command[2] === 'cat') return unit ? ok : missing;
+      return start ? ok : missing;
+    },
+  });
+
+  // A fresh install: the user manager runs, but the socket came with Podman.
+  assert.equal(await startUserBus(ctx(true), runtime), true);
+  assert.deepEqual(commands, [
+    'systemctl --user cat dbus.socket',
+    'systemctl --user start dbus.socket',
+  ]);
+  commands.length = 0;
+  assert.equal(await startUserBus(ctx(true, false), runtime), 'failed');
+
+  // Without the unit or a runtime directory there is nothing to start.
+  commands.length = 0;
+  assert.equal(await startUserBus(ctx(false), runtime), false);
+  assert.deepEqual(commands, ['systemctl --user cat dbus.socket']);
+  commands.length = 0;
+  assert.equal(await startUserBus(ctx(true), ''), false);
+  assert.deepEqual(commands, []);
+
+  // A host that already has its user bus runs nothing.
+  await writeFile(join(runtime, 'bus'), '');
+  assert.equal(await startUserBus(ctx(true), runtime), false);
+  assert.deepEqual(commands, []);
 });
