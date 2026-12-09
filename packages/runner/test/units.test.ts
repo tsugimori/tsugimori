@@ -555,6 +555,117 @@ test('runner connect --local without a code reports a gateway that cannot pair',
   );
 });
 
+test('runner connect --local pairs again and writes runner.json and the unit when an earlier setup stopped after pairing', async (t) => {
+  // The gateway already lists the local runner as paired but nothing is
+  // connected with it; this host has neither runner.json nor the unit.
+  const dir = await mkdtemp(join(tmpdir(), 'tsugimori-local-repair-'));
+  const bin = join(dir, 'bin');
+  await mkdir(bin);
+  const log = join(dir, 'commands.log');
+  // Rootless podman and a user systemd manager that accept every call.
+  await writeFile(
+    join(bin, 'podman'),
+    `#!/bin/sh\necho "podman $*" >>'${log}'\ncase "$1" in\n  info) echo '{"host":{"security":{"rootless":true}}}' ;;\n  inspect) exit 1 ;;\nesac\n`,
+  );
+  await writeFile(
+    join(bin, 'systemctl'),
+    `#!/bin/sh\necho "systemctl $*" >>'${log}'\n`,
+  );
+  await chmod(join(bin, 'podman'), 0o755);
+  await chmod(join(bin, 'systemctl'), 0o755);
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const name of Object.keys(process.env))
+      if (!(name in saved)) delete process.env[name];
+    Object.assign(process.env, saved);
+  });
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+  process.env.XDG_CONFIG_HOME = join(dir, 'config');
+  for (const name of Object.keys(process.env))
+    if (/^(https?_proxy|all_proxy|no_proxy)$/i.test(name))
+      delete process.env[name];
+  const exchanged: unknown[] = [];
+  const gateway = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk: Buffer) => (body += chunk));
+    req.on('end', () => {
+      exchanged.push({ path: req.url, body: JSON.parse(body) });
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          runnerId: 'runner',
+          token: 'new-token',
+          local: true,
+        }),
+      );
+    });
+  });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  t.after(() => gateway.close());
+  const { port } = gateway.address() as { port: number };
+  const url = `ws://127.0.0.1:${port}/runner`;
+  const workspace = join(dir, 'ws');
+  await mkdir(workspace);
+  await writeFile(
+    join(workspace, 'tsugimori.json'),
+    JSON.stringify({ agents: [{ id: 'claude', kind: 'claude-sdk' }] }),
+  );
+  const root = join(dir, 'runner');
+  const printed: string[] = [];
+  const code = await runnerMain(
+    [
+      'connect',
+      '--dir',
+      root,
+      '--local',
+      workspace,
+      '--tools',
+      'none',
+      '--git-name',
+      'Runner Bot',
+      '--git-email',
+      'runner@example.com',
+    ],
+    {
+      pairLocal: async () => ({ id: 'runner', url, code: 'fresh-code' }),
+      print: (text) => printed.push(text),
+      prompt: { ask: async () => '', close: () => {}, interactive: false },
+    },
+  );
+  assert.equal(code, 0, printed.join('\n'));
+  assert.deepEqual(exchanged.length, 1);
+  assert.equal(
+    (exchanged[0] as { body: { code: string } }).body.code,
+    'fresh-code',
+  );
+  const config = JSON.parse(
+    await readFile(join(root, 'runner.json'), 'utf8'),
+  ) as {
+    gateway: { runnerId: string; token: string; url: string };
+    git: { email: string; name: string };
+    local?: { workspace: string };
+  };
+  assert.deepEqual(config.gateway, {
+    url,
+    runnerId: 'runner',
+    token: 'new-token',
+  });
+  assert.deepEqual(config.git, {
+    name: 'Runner Bot',
+    email: 'runner@example.com',
+  });
+  assert.equal(config.local?.workspace, workspace);
+  const unit = await readFile(
+    join(dir, 'config', 'systemd', 'user', 'tsugimori-runner.service'),
+    'utf8',
+  );
+  assert.match(unit, /ExecStart=/u);
+  assert.match(
+    await readFile(log, 'utf8'),
+    /systemctl --user restart tsugimori-runner/u,
+  );
+});
+
 test('gh and glab: the choice is parsed, asked on a terminal and stored', async () => {
   assert.deepEqual(parseRunnerTools('glab,gh'), ['gh', 'glab']);
   assert.deepEqual(parseRunnerTools('none'), []);

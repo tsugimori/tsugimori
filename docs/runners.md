@@ -19,7 +19,9 @@ documents the machine side: isolation, mounts, configuration, proxy and cleanup.
 
 `install.sh` sets up the gateway-host runner by default: once the gateway service runs, it pairs the runner over
 loopback through the workspace's control socket, without a chat code. `--no-runner` skips it, and re-running the
-installer keeps a runner that is already paired. `--runner-tools gh,glab` (or `gh`, `glab`, `none`) chooses the
+installer keeps a runner that is already paired. When an earlier setup stopped after the code was spent, re-running
+the installer or `runner connect --local` finishes it: without `runner.json` on this host, the gateway pairs its
+loopback-paired runner again under the same ID unless that runner is connected. `--runner-tools gh,glab` (or `gh`, `glab`, `none`) chooses the
 [tools](#gh-and-glab) for its image; without it the installer asks on a terminal and installs none otherwise. When no isolation backend works, the installer prints each
 backend's error and fix and finishes the gateway install; add the runner later in chat.
 
