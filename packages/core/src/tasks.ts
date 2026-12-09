@@ -110,6 +110,7 @@ import {
 import {
   contentWriteAction,
   contentWriteApproval,
+  contentWriteCard,
   isContentWrite,
   rulesWriteAction,
 } from './content-write.ts';
@@ -5001,9 +5002,19 @@ export class Tasks {
         continuation.name !== workspaceEditAction
       )
         return false;
-      const review = prepareWorkspaceEdit(workspace, continuation.args);
+      const { review, files } = prepareWorkspaceEdit(
+        workspace,
+        continuation.args,
+      );
       continuation = { ...continuation, workspaceEdit: review };
-      request = { ...request, ...workspaceEditCard(continuation.args, review) };
+      request = {
+        ...request,
+        ...workspaceEditCard(
+          continuation.args,
+          files,
+          this.#deps.runtime.config.locale,
+        ),
+      };
     }
     if (rules && !work.input.scheduled) {
       const owner = () => auth.isOwner({ ...work.chat, userId: requester });
@@ -5016,6 +5027,16 @@ export class Tasks {
                 rulesGrant(work.chat, requester, grant) === grant)) &&
             contentWriteApproval(workspace, work.chat, request, continuation),
         };
+    }
+    if (continuation?.kind === 'tool' && continuation.name === request.action) {
+      const card = contentWriteCard(
+        workspace,
+        work.chat,
+        request.action,
+        continuation.args,
+        this.#deps.runtime.config.locale,
+      );
+      if (card) request = { ...request, ...card };
     }
     if (sandboxMode) decision(sandboxMode, 'approval-required');
     const approval = await this.#openApproval(
@@ -5346,6 +5367,12 @@ export class Tasks {
                   offset: rendered.offset,
                   length: rendered.length,
                 };
+              } else if (
+                entities.filter(({ type }) => type === 'pre').length > 1 &&
+                (!parts || parts.length <= 1)
+              ) {
+                // A card laid out with several code blocks keeps them all.
+                format.entities = entities;
               } else if (pre && parts) {
                 let start = 0;
                 for (const part of parts) {
@@ -5453,11 +5480,10 @@ export class Tasks {
         );
         return;
       }
-      const edit = action === workspaceEditAction;
       const file = {
         bytes: new TextEncoder().encode(content),
-        mime: edit ? 'text/x-diff' : 'text/plain',
-        name: `${edit ? 'workspace-edit' : 'approval'}-${approvalId.slice(0, 8)}.${edit ? 'diff' : 'txt'}`,
+        mime: 'text/plain',
+        name: `${action === workspaceEditAction ? 'workspace-edit' : 'approval'}-${approvalId.slice(0, 8)}.txt`,
       };
       const sent = await outbound.sendMedia(
         adapter,

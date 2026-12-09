@@ -1,3 +1,4 @@
+import type { Config } from '@tsugimori/config';
 import type { PrincipalRef, ToolDefinition } from '@tsugimori/plugin-sdk';
 import type {
   ApprovalRecord,
@@ -17,7 +18,9 @@ import fs, { constants, lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { diff } from 'node:util';
 
-import { approvalContentLimit } from './approval-messages.ts';
+import type { ChangeNoun, FileChange } from './change-card.ts';
+
+import { changeCard } from './change-card.ts';
 import {
   checkSkillFrontmatter,
   maxContentBytes,
@@ -384,7 +387,7 @@ function unifiedDiff(
 export function prepareWorkspaceEdit(
   workspace: string,
   args: unknown,
-): WorkspaceEditReview {
+): { files: FileChange[]; review: WorkspaceEditReview } {
   const edit = args as EditArgs;
   const root = realpathSync(workspace);
   const targets = checkedTargets(root, edit);
@@ -394,6 +397,7 @@ export function prepareWorkspaceEdit(
     (within) => {
       const originals: (string | undefined)[] = [];
       const diffs: string[] = [];
+      const files: FileChange[] = [];
       for (const target of targets) {
         const { change, createParents, parent } = target;
         let previous;
@@ -409,6 +413,7 @@ export function prepareWorkspaceEdit(
         const text = newContent(target, previous);
         originals.push(previous);
         diffs.push(unifiedDiff(change.path, previous, text));
+        files.push({ path: change.path, before: previous, after: text });
       }
       const writing = targets.filter(({ change }) => !('delete' in change));
       for (const { change } of writing) {
@@ -423,46 +428,35 @@ export function prepareWorkspaceEdit(
             `Conflicting workspace path ${JSON.stringify(change.path)}`,
           );
       }
-      return { root, hashes: originals.map(hash), diffs };
+      return { review: { root, hashes: originals.map(hash), diffs }, files };
     },
   );
 }
 
 /**
- * The approval card content: the summary and unified diffs, with a preview that
- * shows the start of each diff when the whole does not fit on the card.
+ * The approval card content: the summary, then each changed place as its
+ * original and new text. The review keeps the diffs for the records.
  */
-export function workspaceEditCard(args: unknown, review: WorkspaceEditReview) {
+export function workspaceEditCard(
+  args: unknown,
+  files: readonly FileChange[],
+  locale: Config['locale'],
+) {
   const { summary } = args as EditArgs;
-  const { diffs } = review;
-  const limit = approvalContentLimit;
-  const description = [summary, ...diffs].join('\n\n');
-  if (description.length <= limit) return { description };
-  const header =
-    summary.length > 1600
-      ? summary.slice(0, 1600).toWellFormed() + '…'
-      : summary;
-  let available = limit - header.length - 2 * diffs.length;
-  const previews = diffs.map((patch, index) => {
-    const budget = Math.floor(available / (diffs.length - index));
-    if (patch.length <= budget) {
-      available -= patch.length;
-      return patch;
-    }
-    const end = patch.lastIndexOf('\n', budget - 32);
-    const cut = end > 0 ? end : budget - 32;
-    let omitted = 1;
-    let next = patch.indexOf('\n', end > 0 ? cut + 1 : cut);
-    while (next !== -1) {
-      omitted++;
-      next = patch.indexOf('\n', next + 1);
-    }
-    const excerpt =
-      patch.slice(0, cut).toWellFormed() + `\n… ${omitted} more lines`;
-    available -= excerpt.length;
-    return excerpt;
+  const nouns = new Set(
+    files.map(({ path }): ChangeNoun => {
+      const [first] = path.split('/');
+      if (first === 'skills') return 'skill';
+      if (first === 'references') return 'reference';
+      return 'guideline';
+    }),
+  );
+  return changeCard({
+    files,
+    locale,
+    noun: nouns.size === 1 ? [...nouns][0]! : 'files',
+    summary,
   });
-  return { description, preview: [header, ...previews].join('\n\n') };
 }
 
 export function isWorkspaceEditApproval(

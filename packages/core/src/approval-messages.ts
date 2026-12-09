@@ -2,6 +2,7 @@ import type { Config } from '@tsugimori/config';
 import type {
   ApprovalFeedback,
   ApprovalRequest,
+  ApprovalText,
   ChatRef,
   MentionSyntax,
   PushWithheldReason,
@@ -164,6 +165,30 @@ const catalogs = {
     separator: ': ',
     reasonSeparator: '; ',
     names: ', ',
+    changes: {
+      verbs: { add: 'Add', delete: 'Delete', edit: 'Edit' },
+      nouns: {
+        file: 'file',
+        files: 'files',
+        guideline: 'workspace guideline',
+        reference: 'reference file',
+        rule: 'rule file',
+        skill: 'skill file',
+      },
+      title: (verb: string, noun: string) => `${verb} ${noun}`,
+      before: 'Before',
+      after: 'After',
+      removed: 'Remove',
+      addAfter: (anchor: string) => `After “${anchor}”, add:`,
+      addAtStart: 'At the start of the file, add:',
+      newFile: ' (new file)',
+      deletedFile: ' (delete this file)',
+      unchanged: ' (no changes)',
+      whitespace: '(only spaces or line breaks)',
+      notText: '(not text)',
+      more: (count: number) =>
+        count === 1 ? '1 more change' : `${count} more changes`,
+    },
   },
   'zh-TW': {
     privateDestination: '其他聊天室',
@@ -287,6 +312,29 @@ const catalogs = {
     separator: '：',
     reasonSeparator: '；',
     names: '、',
+    changes: {
+      verbs: { add: '新增', delete: '刪除', edit: '修改' },
+      nouns: {
+        file: '檔案',
+        files: '檔案',
+        guideline: '工作區指引',
+        reference: '參考檔',
+        rule: '規則檔',
+        skill: '技能檔',
+      },
+      title: (verb: string, noun: string) => verb + noun,
+      before: '原本',
+      after: '改成',
+      removed: '刪掉',
+      addAfter: (anchor: string) => `在「${anchor}」後面加上：`,
+      addAtStart: '在檔案開頭加上：',
+      newFile: '（新檔案）',
+      deletedFile: '（刪除這個檔案）',
+      unchanged: '（沒有變更）',
+      whitespace: '（只改空白或換行）',
+      notText: '（不是文字內容）',
+      more: (count: number) => `還有 ${count} 處`,
+    },
   },
 };
 
@@ -458,10 +506,24 @@ export function approvalPrompt({
   const m = approvalMessages(locale);
   const entities: TextEntity[] = [];
   const field = (label: string, value: string) => label + m.separator + value;
-  const withContent = (lines: string[], content?: string) => {
+  const withContent = (lines: string[], content?: ApprovalText | string) => {
     const header = lines.join('\n');
     if (!content) return { text: header, entities };
     const prefix = header + '\n' + m.content + m.separator.trimEnd() + '\n';
+    if (typeof content !== 'string') {
+      for (const range of content.code)
+        entities.push({
+          offset: prefix.length + range.offset,
+          length: range.length,
+          type: 'pre',
+        });
+      const [first] = entities;
+      return {
+        text: prefix + content.text,
+        entities,
+        pre: first && { offset: first.offset, length: first.length },
+      };
+    }
     const pre = { offset: prefix.length, length: content.length };
     entities.push({ ...pre, type: 'pre' });
     return {
@@ -489,9 +551,10 @@ export function approvalPrompt({
       typeof description === 'function'
         ? description(displayPath)
         : description;
+    const contentText = typeof content === 'object' ? content.text : content;
     const full =
-      content !== undefined && content.length > approvalContentLimit
-        ? { content, in: fullContentIn(content) }
+      contentText !== undefined && contentText.length > approvalContentLimit
+        ? { content: contentText, in: fullContentIn(contentText) }
         : undefined;
     const prompt = withContent(
       [
@@ -507,7 +570,7 @@ export function approvalPrompt({
       ],
       full
         ? (preview ??
-            content!.slice(0, approvalContentLimit).toWellFormed() + '…')
+            full.content.slice(0, approvalContentLimit).toWellFormed() + '…')
         : content,
     );
     return full ? { ...prompt, full } : prompt;
