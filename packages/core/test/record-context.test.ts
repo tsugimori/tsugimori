@@ -6,7 +6,7 @@ import { authorizationBlock, guidelineFileBlock } from '@tsugimori/context';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -18,6 +18,7 @@ import {
   ruleReferences,
 } from '../src/record-context.ts';
 import { silentReason } from '../src/task-recorder.ts';
+import { recordWorkspace } from '../src/workspace-files.ts';
 
 function rule(path: string, content: string): AssembledEntry {
   return {
@@ -142,4 +143,57 @@ test('limits NO_REPLY reasons and rejects multiline or longer replies', () => {
   assert.equal(silentReason('NO_REPLY: ' + '👍'.repeat(501)), '👍'.repeat(500));
   assert.equal(silentReason('NO_REPLY: reason\nnext line'), undefined);
   assert.equal(silentReason('Prefix NO_REPLY'), undefined);
+});
+
+test('records the workspace commit of each turn and reads Git only after it moves', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsm-record-head-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const head = () =>
+    execFileSync('git', ['-C', workspace, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+    }).trim();
+  const turn = async (content: string) =>
+    ruleReferences(workspace, [rule('AGENTS.md', content)], store);
+
+  await writeFile(join(workspace, 'AGENTS.md'), 'First\n');
+  await recordWorkspace(workspace, 'owner', 'AGENTS.md');
+  const first = head();
+  assert.equal((await turn('First\n'))?.commit, first);
+
+  // The framework's own commit is recorded on the next turn.
+  await writeFile(join(workspace, 'AGENTS.md'), 'Second\n');
+  await recordWorkspace(workspace, 'owner', 'AGENTS.md');
+  const second = head();
+  assert.notEqual(second, first);
+  const refs = await turn('Second\n');
+  assert.equal(refs?.commit, second);
+  assert.equal(refs?.files[0]?.blob, undefined);
+
+  // An unchanged HEAD reuses the last read without starting Git.
+  const path = process.env.PATH;
+  process.env.PATH = workspace;
+  try {
+    assert.equal((await turn('Second\n'))?.commit, second);
+  } finally {
+    process.env.PATH = path;
+  }
+
+  // Packed refs and a detached HEAD are followed too.
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', workspace, ...args], { stdio: 'ignore' });
+  git('pack-refs', '--all');
+  git(
+    '-c',
+    'core.hooksPath=/dev/null',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'Third',
+  );
+  const third = head();
+  assert.equal((await turn('Second\n'))?.commit, third);
+  git('checkout', '-q', '--detach', first);
+  assert.equal((await turn('First\n'))?.commit, first);
 });
