@@ -35,7 +35,7 @@ Pairing steps, printed before they start (Ctrl+C cancels at any step):
 5. Take `--tools` or ask which of `gh` and `glab` to install in the image. Without an answer none is installed, and
    the step prints how to add them later.
 6. Gateway host only: find the Claude home of the gateway's `claude-sdk` agent and the host journal.
-7. Build the runner image and create the container.
+7. Build the runner image, create the missing mount sources and create the container.
 8. Install `tsugimori-runner.service`.
 
 ## Install on another machine
@@ -104,6 +104,11 @@ paths (git worktrees record absolute paths); `ssh/` (the work key) read-only, so
 read-only. A container is recreated when its image or its mounts change. On the gateway host also the Claude home
 of the gateway's agent (read-write, `CLAUDE_CONFIG_DIR`), the workspace `data/` read-only with `platforms`,
 `ingress`, `backups`, `.remove`, `gh` and `credentials` hidden, and the host journal read-only when readable.
+Before it creates or starts the container, and when the service starts, the runner creates any missing mount source
+it owns (`jobs/`, `work/`, `work/repos/`, `work/trees/`, `ssh/`, `hosts/`, and on the gateway host the Claude home
+and `data/`), because Podman refuses a missing source. On a machine without a Claude agent yet, the Claude home
+starts empty, as the agent itself would create it. Existing directories keep their mode, owner and content; share
+paths are never created.
 
 ## Jobs
 

@@ -13,7 +13,7 @@ import {
   runnerTools,
   runnerUpdateExitCode,
 } from '@tsugimori/core/runner-protocol';
-import { access, mkdir, readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { hostname, userInfo } from 'node:os';
@@ -25,7 +25,12 @@ import { parseArgs } from 'node:util';
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 import type { RunnerLocale } from './messages.ts';
 
-import { chooseBackend, createBackend, run } from './backends.ts';
+import {
+  chooseBackend,
+  createBackend,
+  createMountSources,
+  run,
+} from './backends.ts';
 import { containerPaths } from './backends.ts';
 import {
   claudeSecretEnv,
@@ -653,8 +658,7 @@ async function runLoop(
     );
     return 1;
   }
-  await mkdir(paths.jobs, { recursive: true, mode: 0o700 });
-  await mkdir(paths.trees, { recursive: true });
+  await createMountSources(config, paths);
   const backend = createBackend(chosen.kind, backendSetup(config, paths));
   const shared = Boolean(config.local);
   const claudeConfigDir = config.local

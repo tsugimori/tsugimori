@@ -11,7 +11,9 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
+  rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
@@ -1094,3 +1096,159 @@ test(
     );
   },
 );
+
+/**
+ * A fake podman whose images exist. `inspect` prints the `inspect` file when
+ * present, else fails as for a missing container. Every call is logged, and
+ * `run` and `start` record each absolute `-v` source missing at that moment.
+ */
+async function fakeEngine(t: { after: (fn: () => void) => void }) {
+  const root = await mkdtemp(join(tmpdir(), 'tsugimori-mounts-'));
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  await writeFile(
+    join(bin, 'podman'),
+    [
+      '#!/bin/sh',
+      `printf '%s\\n' "$*" >> '${root}/calls'`,
+      'check() {',
+      `  : > '${root}/missing'`,
+      '  while [ $# -gt 0 ]; do',
+      '    if [ "$1" = -v ]; then',
+      '      src=${2%%:*}',
+      `      case "$src" in /*) [ -e "$src" ] || echo "$src" >> '${root}/missing' ;; esac`,
+      '    fi',
+      '    shift',
+      '  done',
+      '}',
+      'case "$1" in',
+      '  image) exit 0 ;;',
+      `  inspect) [ -f '${root}/inspect' ] && cat '${root}/inspect' && exit 0; exit 1 ;;`,
+      `  run) printf '%s\\n' "$@" > '${root}/run.args'; check "$@" ;;`,
+      '  start) check ;;',
+      'esac',
+      '',
+    ].join('\n'),
+  );
+  await chmod(join(bin, 'podman'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path ?? ''}`;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  return root;
+}
+
+function gatewayHostSetup(root: string) {
+  const workspace = join(root, 'ws');
+  const config = parseRunnerConfig({
+    gateway: { url: 'wss://x', runnerId: 'runner', token: 't' },
+    git: { name: 'n', email: 'e' },
+    local: { workspace, claudeHome: join('agents', 'claude', 'home') },
+  });
+  const paths = runnerPaths(join(root, 'runner'));
+  return {
+    claudeHome: join(workspace, 'agents', 'claude', 'home'),
+    data: join(workspace, 'data'),
+    paths,
+    setup: { config, paths, binDir: join(root, 'app') },
+  };
+}
+
+test('a container starts on a fresh machine: missing mount sources are created first', async (t) => {
+  const root = await fakeEngine(t);
+  await mkdir(join(root, 'app'));
+  const { claudeHome, data, paths, setup } = gatewayHostSetup(root);
+  await createBackend('podman', setup).ensure();
+  assert.equal(await readFile(join(root, 'missing'), 'utf8'), '');
+  for (const dir of [
+    paths.jobs,
+    paths.work,
+    paths.repos,
+    paths.trees,
+    paths.ssh,
+    paths.hosts,
+    claudeHome,
+    data,
+  ])
+    assert.ok((await stat(dir)).isDirectory(), dir);
+  for (const dir of [paths.jobs, paths.ssh, paths.hosts, claudeHome])
+    assert.equal((await stat(dir)).mode & 0o777, 0o700, dir);
+  // The Claude home is left empty for the Claude agent to fill.
+  assert.deepEqual(await readdir(claudeHome), []);
+  // A remote runner gets the same runner directories and no workspace.
+  const remote = await fakeEngine(t);
+  await mkdir(join(remote, 'app'));
+  const remotePaths = runnerPaths(join(remote, 'runner'));
+  await createBackend('podman', {
+    config: parseRunnerConfig({
+      gateway: { url: 'wss://x', runnerId: 'runner', token: 't' },
+      git: { name: 'n', email: 'e' },
+    }),
+    paths: remotePaths,
+    binDir: join(remote, 'app'),
+  }).ensure();
+  assert.equal(await readFile(join(remote, 'missing'), 'utf8'), '');
+  assert.ok((await stat(remotePaths.jobs)).isDirectory());
+  await assert.rejects(stat(join(remote, 'ws')), { code: 'ENOENT' });
+});
+
+test('existing mount sources keep their mode, owner and content', async (t) => {
+  const root = await fakeEngine(t);
+  await mkdir(join(root, 'app'));
+  const { claudeHome, data, paths, setup } = gatewayHostSetup(root);
+  const dirs = [
+    paths.jobs,
+    paths.trees,
+    paths.ssh,
+    paths.hosts,
+    claudeHome,
+    data,
+  ];
+  for (const dir of dirs) {
+    await mkdir(dir, { recursive: true });
+    await chmod(dir, 0o750);
+    await writeFile(join(dir, 'kept'), dir);
+  }
+  const before = await Promise.all(dirs.map((dir) => stat(dir)));
+  await createBackend('podman', setup).ensure();
+  for (const [index, dir] of dirs.entries()) {
+    const after = await stat(dir);
+    assert.equal(after.mode, before[index]!.mode, dir);
+    assert.equal(after.uid, before[index]!.uid, dir);
+    assert.equal(after.gid, before[index]!.gid, dir);
+    assert.deepEqual(await readdir(dir), ['kept'], dir);
+    assert.equal(await readFile(join(dir, 'kept'), 'utf8'), dir);
+  }
+});
+
+test('a running container with the same mounts is neither recreated nor restarted', async (t) => {
+  const root = await fakeEngine(t);
+  await mkdir(join(root, 'app'));
+  const { setup } = gatewayHostSetup(root);
+  await createBackend('podman', setup).ensure();
+  const label = (await readFile(join(root, 'run.args'), 'utf8'))
+    .split('\n')
+    .find((arg) => arg.startsWith('tsugimori.image='))!
+    .slice('tsugimori.image='.length);
+  await writeFile(join(root, 'inspect'), `${label} true\n`);
+  await writeFile(join(root, 'calls'), '');
+  await createBackend('podman', setup).ensure();
+  const calls = (await readFile(join(root, 'calls'), 'utf8'))
+    .trimEnd()
+    .split('\n')
+    .map((line) => line.split(' ')[0]);
+  assert.deepEqual(calls, ['image', 'inspect']);
+  // A stopped one is started again once its sources exist.
+  await writeFile(join(root, 'inspect'), `${label} false\n`);
+  await writeFile(join(root, 'calls'), '');
+  await rm(join(root, 'runner', 'jobs'), { recursive: true });
+  await createBackend('podman', setup).ensure();
+  const restarted = (await readFile(join(root, 'calls'), 'utf8'))
+    .trimEnd()
+    .split('\n')
+    .map((line) => line.split(' ')[0]);
+  assert.deepEqual(restarted, ['image', 'inspect', 'start']);
+  assert.ok((await stat(join(root, 'runner', 'jobs'))).isDirectory());
+  assert.equal(await readFile(join(root, 'missing'), 'utf8'), '');
+});

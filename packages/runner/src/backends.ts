@@ -5,7 +5,7 @@ import type {
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -163,6 +163,34 @@ export const maskedDataDirs = [
   'gh',
   'credentials',
 ];
+
+/**
+ * Creates the directories the runner mounts into its container, because
+ * Podman fails `run` and `start` on a missing source instead of creating it.
+ * `recursive` leaves an existing directory, its mode and its content alone.
+ * Share paths and the journal are not created: the owner names the former
+ * and pairing records the latter only when it exists.
+ */
+export async function createMountSources(
+  config: RunnerConfig,
+  paths: RunnerPaths,
+) {
+  // Jobs first, so a missing runner root is created private too.
+  await mkdir(paths.jobs, { recursive: true, mode: 0o700 });
+  await mkdir(paths.repos, { recursive: true });
+  await mkdir(paths.trees, { recursive: true });
+  for (const dir of [paths.ssh, paths.hosts])
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (config.local) {
+    const workspace = config.local.workspace;
+    // An empty Claude home is what the Claude agent creates on its first run.
+    for (const dir of [
+      resolve(workspace, config.local.claudeHome),
+      join(workspace, 'data'),
+    ])
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+  }
+}
 
 /** Changes with the image text, so a new tool choice builds a new image. */
 export function imageTag(tools: readonly RunnerTool[]) {
@@ -344,12 +372,15 @@ class ContainerBackend implements Backend {
     if (inspect.code === 0) {
       const [image, running] = inspect.stdout.trim().split(' ');
       if (image === spec) {
-        if (running !== 'true') await this.#engine(['start', this.#name]);
+        if (running === 'true') return;
+        await createMountSources(this.#setup.config, this.#setup.paths);
+        await this.#engine(['start', this.#name]);
         return;
       }
       // A new image or new mounts: recreate. The home volume survives.
       await this.#engine(['rm', '-f', this.#name]);
     }
+    await createMountSources(this.#setup.config, this.#setup.paths);
     const proxy = Object.entries(process.env).filter(
       ([name, value]) =>
         value !== undefined &&
