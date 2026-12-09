@@ -24,6 +24,12 @@ const plannerSource = new URL(
   import.meta.url,
 );
 const coreSource = new URL('../packages/core/src/index.ts', import.meta.url);
+// The planner logs which copy ran, so a test can tell the versions apart.
+const plannerText = async (label) =>
+  (await readFile(plannerSource, 'utf8')) +
+  `\nimport { appendFileSync as logPlanner } from 'node:fs';\n` +
+  `logPlanner(process.env.INSTALL_LOG, 'planner ${label}\\n');\n`;
+const plannerPath = 'packages/core/src/system-setup.ts';
 const fakeToken = '12345:fake-telegram-token';
 const quote = (arg) => "'" + arg.replaceAll("'", "'\\''") + "'";
 const commandPaths = new Map();
@@ -130,6 +136,8 @@ try {
 }
 `,
   );
+  await mkdir(join(project, 'packages/core/src'), { recursive: true });
+  await writeFile(join(project, plannerPath), await plannerText('v1.0'));
   git(project, 'init', '-b', 'release');
   git(project, 'add', '.');
   git(
@@ -144,6 +152,7 @@ try {
   );
   shared.tagged = git(project, 'rev-parse', 'HEAD');
   git(project, 'tag', 'v1.0');
+  await writeFile(join(project, plannerPath), await plannerText('release'));
   git(
     project,
     '-c',
@@ -151,8 +160,7 @@ try {
     '-c',
     'user.email=test@example.com',
     'commit',
-    '--allow-empty',
-    '-m',
+    '-am',
     'release',
   );
   shared.sha = git(project, 'rev-parse', 'HEAD');
@@ -206,6 +214,13 @@ async function fixture(
   const { bare, sha, tagged } = shared;
   await mkdir(home);
   await mkdir(bin);
+  // GitHub raw files, served by the curl stub below.
+  const raw = async (slug, ref, label) => {
+    const path = join(dir, 'raw', slug, ref, plannerPath);
+    await mkdir(join(path, '..'), { recursive: true });
+    await writeFile(path, await plannerText(label));
+  };
+  await raw('tsugimori/tsugimori', 'main', 'main');
   for (const tool of [
     'cat',
     'chmod',
@@ -277,8 +292,8 @@ async function fixture(
     `
     printf 'curl %s\\n' "$2" >>"$INSTALL_LOG"
     case "$2" in
-      https://raw.githubusercontent.com/tsugimori/tsugimori/main/packages/core/src/system-setup.ts)
-        cp ${quote(decodeURIComponent(plannerSource.pathname))} "$4" ;;
+      https://raw.githubusercontent.com/*)
+        cp "$INSTALL_FIXTURE/raw/\${2#https://raw.githubusercontent.com/}" "$4" 2>/dev/null || exit 22 ;;
       https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt)
         cp "$INSTALL_FIXTURE/SHASUMS256.txt" "$4" ;;
       https://nodejs.org/dist/v24.99.0/node-v24.99.0-linux-${arch}.tar.gz)
@@ -428,6 +443,9 @@ async function fixture(
     });
   return {
     bin,
+    bare,
+    dir,
+    raw,
     root,
     sha,
     tagged,
@@ -623,7 +641,7 @@ test('installer aborts on a checksum mismatch before extracting Node', async (t)
   await assert.rejects(stat(join(f.root, 'runtime')), { code: 'ENOENT' });
 });
 
-test('unattended installer batches missing Git, bubblewrap, and the selected Chromium libraries', async (t) => {
+test('without Git, the installer installs Git alone, then batches the rest with the selected version planner', async (t) => {
   const f = await fixture(t, {
     gitMissing: true,
     bubblewrapMissing: true,
@@ -647,9 +665,14 @@ test('unattended installer batches missing Git, bubblewrap, and the selected Chr
   assert.match(result.stdout, /setup platform telegram --dir/);
   assert.match(result.stdout, /User unit: .*tsugimori.service/);
   const calls = await f.calls();
-  assert.deepEqual(calls.match(/^apt-get install .*$/gm), [
-    'apt-get install -y git bubblewrap libnss3 (noninteractive)',
+  // Git first, so the planner of the selected sha can be read from the local
+  // --repo; that planner then batches every other package.
+  assert.deepEqual(calls.match(/^apt-get install .*$|^planner .*$/gm), [
+    'apt-get install -y git (noninteractive)',
+    'planner release',
+    'apt-get install -y bubblewrap libnss3 (noninteractive)',
   ]);
+  assert.doesNotMatch(calls, /^curl https:\/\/raw/m);
   assert.match(calls, /chromium shell installed/);
   assert.doesNotMatch(calls, /chromium dependencies installed|telegram getMe/);
   const config = JSON.parse(
@@ -660,7 +683,7 @@ test('unattended installer batches missing Git, bubblewrap, and the selected Chr
   const again = f.run(['--browser', '--no-onboard']);
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /System packages installed: none/);
-  assert.equal((await f.calls()).match(/^apt-get install /gm)?.length, 1);
+  assert.equal((await f.calls()).match(/^apt-get install /gm)?.length, 2);
 });
 
 test('installer batches Podman and Chromium packages with dnf on an RPM system', async (t) => {
@@ -680,7 +703,8 @@ test('installer batches Podman and Chromium packages with dnf on an RPM system',
   assert.match(result.stdout, /Subordinate IDs: already present for fixture/);
   assert.match(result.stdout, /Subordinate IDs added: none/);
   assert.deepEqual((await f.calls()).match(/^dnf install .*$/gm), [
-    'dnf install -y git podman shadow-utils passt nss ()',
+    'dnf install -y git ()',
+    'dnf install -y podman shadow-utils passt nss ()',
   ]);
   assert.doesNotMatch(await f.calls(), /^usermod /m);
   assert.deepEqual((await f.config()).exec.kind, ['podman']);
@@ -767,7 +791,8 @@ test('Podman is the unattended Linux default and batches packages and missing su
   assert.match(result.stdout, /Subordinate IDs added: subuid, subgid/);
   const calls = await f.calls();
   assert.deepEqual(calls.match(/^apt-get install .*$/gm), [
-    'apt-get install -y git podman uidmap passt (noninteractive)',
+    'apt-get install -y git (noninteractive)',
+    'apt-get install -y podman uidmap passt (noninteractive)',
   ]);
   assert.deepEqual(calls.match(/^usermod .*$/gm), [
     'usermod --add-subuids 100000-165535 --add-subgids 100000-165535 -- fixture',
@@ -833,6 +858,14 @@ test('installer can select a tag or commit and change revisions without changing
   await writeFile(dataFile, 'preserved');
   const next = f.run(['--version', f.sha, '--no-service']);
   assert.equal(next.status, 0, next.stderr);
+  // Each run's package planner comes from the selected version of the local
+  // --repo, including a commit that was never pushed to GitHub.
+  const calls = await f.calls();
+  assert.deepEqual(calls.match(/^planner .*$/gm), [
+    'planner v1.0',
+    'planner release',
+  ]);
+  assert.doesNotMatch(calls, /^curl https:\/\/raw/m);
   assert.ok(next.stdout.includes('SHA: ' + f.sha));
   assert.equal(await readFile(dataFile, 'utf8'), 'preserved');
   assert.equal(await readlink(join(f.root, 'app/current')), 'slots/b');
@@ -1067,4 +1100,123 @@ test('the gateway-host runner receives the runner git identity flags', async (t)
     await env.calls(),
     /runner connect --local .*Tsugimori test\/ws --git-name Env Bot --git-email env@example\.com\n/,
   );
+});
+
+// Stops the run at the clone of the official repository, after the planner.
+const offline = { GIT_ALLOW_PROTOCOL: 'file' };
+
+test('without --repo the planner comes from GitHub at the selected version, or main without --version', async (t) => {
+  const f = await fixture(t, { bubblewrapMissing: true });
+  const base = [
+    '-s',
+    '--',
+    '--dir',
+    f.root,
+    '--no-service',
+    '--sandbox',
+    'bubblewrap',
+  ];
+  const rawUrl = (ref) =>
+    `curl https://raw.githubusercontent.com/tsugimori/tsugimori/${ref}/packages/core/src/system-setup.ts`;
+  await f.raw('tsugimori/tsugimori', 'v1.0', 'github tag');
+  await f.raw('tsugimori/tsugimori', 'refs/tags/v1.0', 'github full tag');
+  await f.raw('tsugimori/tsugimori', f.sha, 'github sha');
+  await f.raw('tsugimori/tsugimori', 'release', 'github branch');
+  for (const [ref, label] of [
+    ['v1.0', 'github tag'],
+    ['refs/tags/v1.0', 'github full tag'],
+    [f.sha, 'github sha'],
+    ['release', 'github branch'],
+  ]) {
+    const result = f.run(['--version', ref], offline, base);
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /transport 'https' not allowed/);
+    const calls = await f.calls();
+    assert.ok(calls.includes(rawUrl(ref) + '\n'), calls);
+    assert.match(calls, new RegExp(`^planner ${label}$`, 'm'));
+  }
+  const unknown = f.run(['--version', 'missing'], offline, base);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /planner for version missing/);
+  const invalid = f.run(['--version', '../../evil/repo/main'], offline, base);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Invalid Git version ref/);
+
+  // Without --version the piped install keeps using the official main.
+  await writeFile(join(f.dir, 'commands'), '');
+  const latest = f.run([], offline, base);
+  assert.notEqual(latest.status, 0, latest.stdout);
+  const calls = await f.calls();
+  assert.ok(calls.includes(rawUrl('main') + '\n'), calls);
+  assert.deepEqual(calls.match(/^planner .*$/gm), ['planner main']);
+});
+
+test('an installer run from a checkout uses the checkout planner, even with --version', async (t) => {
+  const f = await fixture(t);
+  const checkout = join(f.dir, 'checkout');
+  await mkdir(join(checkout, 'packages/core/src'), { recursive: true });
+  await cp(decodeURIComponent(install.pathname), join(checkout, 'install.sh'));
+  await writeFile(join(checkout, plannerPath), await plannerText('checkout'));
+  for (const base of [
+    [
+      join(checkout, 'install.sh'),
+      '--dir',
+      f.root,
+      '--repo',
+      f.bare,
+      '--version',
+      'release',
+    ],
+    [join(checkout, 'install.sh'), '--dir', f.root, '--repo', f.bare],
+  ]) {
+    const result = f.run(['--no-service'], {}, base);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const calls = await f.calls();
+  assert.deepEqual(calls.match(/^planner .*$/gm), [
+    'planner checkout',
+    'planner checkout',
+  ]);
+  assert.doesNotMatch(calls, /^curl https:\/\/raw/m);
+});
+
+test('without Git a GitHub --repo serves the selected version planner directly', async (t) => {
+  const f = await fixture(t, { gitMissing: true, bubblewrapMissing: true });
+  await f.raw('someone/fork', 'feature/x', 'fork');
+  const result = f.run(['--no-service', '--sandbox', 'bubblewrap'], offline, [
+    '-s',
+    '--',
+    '--dir',
+    f.root,
+    '--repo',
+    'https://github.com/someone/fork.git',
+    '--version',
+    'feature/x',
+  ]);
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stderr, /transport 'https' not allowed/);
+  const calls = await f.calls();
+  assert.ok(
+    calls.includes(
+      'curl https://raw.githubusercontent.com/someone/fork/feature/x/packages/core/src/system-setup.ts\n',
+    ),
+    calls,
+  );
+  // No separate Git install: the fork's planner batches Git with the rest.
+  assert.deepEqual(calls.match(/^apt-get install .*$|^planner .*$/gm), [
+    'planner fork',
+    'apt-get install -y git bubblewrap (noninteractive)',
+  ]);
+});
+
+test('without Git or a supported package manager a local --repo version fails with the fix', async (t) => {
+  const f = await fixture(t, { gitMissing: true });
+  await rm(join(f.bin, 'apt-get'));
+  const result = f.run(['--no-service']);
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /Install git first, then use --repo to select a version: reading release from .*origin\.git needs Git\./,
+  );
+  assert.doesNotMatch(await f.calls(), /^planner /m);
 });
