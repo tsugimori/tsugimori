@@ -468,9 +468,12 @@ test(
     t.mock.method(AbortSignal, 'timeout', (ms: number) =>
       ms === 120_000 ? wait.signal : timeout(ms),
     );
+    // Start at noon in Taipei so the reminder two minutes later stays “today”
+    // whenever the suite runs.
     const realNow = Date.now;
+    const offset = Date.parse('2026-11-26T12:00:00+08:00') - realNow();
     let advance = 0;
-    t.mock.method(Date, 'now', () => realNow() + advance);
+    t.mock.method(Date, 'now', () => realNow() + offset + advance);
     const text = '😀 [原稿名稱](tg://user?id=79)，請和 @other_user 一起喝水。';
     const deliveredText = '😀 原稿名稱，請和 @other_user 一起喝水。';
     let result: unknown;
