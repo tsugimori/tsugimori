@@ -10099,7 +10099,7 @@ test(
           summaries.push(request);
           yield {
             type: 'text.final',
-            text: summaries.length === 1 ? firstSummary + 'overflow' : 'Second',
+            text: summaries.length === 1 ? firstSummary : 'Second',
           };
         } else {
           prompts.push(request);
