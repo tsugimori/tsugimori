@@ -185,13 +185,13 @@ A pass saves owner statements about the agent in global notes. After the global 
 
 ## Sessions
 
-The gateway resumes the chat's existing agent session when possible and sends only the chat content that arrived since the previous turn. It falls back to a fresh session, built from stored history, in these cases:
+The gateway resumes the chat's existing agent session when possible and sends only the chat content that arrived since the previous turn. Job wake-ups and update results, such as a runner job that finishes, asks a question, or stops, continue the chat's session the same way, and the next regular turn continues the session they saved. Each turn still gets the rights of its own sender. A scheduled agent task starts its own session and leaves the chat's session alone. It falls back to a fresh session, built from stored history, in these cases:
 
 - You switch agents, or change an option that needs a fresh session.
 - `/new` starts a new session.
 - `workspace.configure` changes the chat's effective agent, or a model, thinking or fast setting the agent cannot change per turn.
 - Session instructions change (see below).
-- More than an hour has passed since the turn that last saved the session ended. The provider's prompt cache has expired by then, so resuming would send the whole session again; the fresh session gets the rolling summary and recent messages instead. Tool results and reasoning from the old session do not carry over; the agent reads older messages through the [history tools](#history-tools). The task record shows the reason `idle`, and the trace records `session.reset` with the idle time. Scheduled and job wake-up turns are not affected.
+- More than an hour has passed since the turn that last saved the session ended. The provider's prompt cache has expired by then, so resuming would send the whole session again; the fresh session gets the rolling summary and recent messages instead. Tool results and reasoning from the old session do not carry over; the agent reads older messages through the [history tools](#history-tools). The task record shows the reason `idle`, and the trace records `session.reset` with the idle time. Job wake-ups follow this rule too; scheduled agent tasks are not affected.
 - A memory change removes or rewrites earlier notes (see [When a memory change starts a new session](#when-a-memory-change-starts-a-new-session)).
 
 Settings resolve in this order: chat overrides, then approved chat workspace settings, then the agent entry in `tsugimori.json`, then provider defaults. Codex and Claude can change model, thinking, and fast settings on the next turn of an existing session.
@@ -231,7 +231,7 @@ The trace records a `task.queued_feedback` span per queued task with `queuePosit
 How overlapping tasks share the session:
 
 - A regular task that overlaps another task able to save the same session uses a fork of the stored session when the connector supports forks. Otherwise it assembles context for a fresh session.
-- Scheduled tasks, `/ask`, `/btw`, and private incognito threads do not block a regular task from resuming its stored session.
+- Job wake-ups take part like regular tasks. Scheduled agent tasks, `/ask`, `/btw`, and private incognito threads do not block a regular task from resuming its stored session.
 - A task saves its session only if no overlapping task has saved a newer one since it started. Later turns pick up chat replies that session has not yet seen.
 - A reply that qualifies as a supplement joins the newest running task it can supplement.
 - A new mention without a reply starts in parallel at once and sees the running tasks in its context, including what each has done so far. A classifier checks alongside whether it only adds to one of them; if so, that task also receives it, and the new task ends quietly unless it has already replied. See [Tasks](configuration.md#tasks).

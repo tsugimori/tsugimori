@@ -4140,6 +4140,7 @@ export class Gateway {
           // Only the owner starts jobs in a ticket work chat, so wakes are never scoped.
           scheduled: {
             authorized,
+            continuesSession: true,
             memory: false,
             target: { chatId: parentChatId, threadId },
             delayNote: '',

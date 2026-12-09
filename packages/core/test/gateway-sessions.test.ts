@@ -3058,6 +3058,12 @@ for (const side of ['scheduled', 'ask', 'btw', 'incognito'] as const) {
         ),
       );
 
+      // A schedule's run starts its own session.
+      if (side === 'scheduled')
+        assert.equal(
+          requests.get('[Scheduled task] side question')?.resumeSessionId,
+          undefined,
+        );
       await platform.emit(inbound('next', 'next'));
       await until(t, () => requests.has('next'));
       assert.equal(requests.get('next')?.resumeSessionId, 'stored-session');

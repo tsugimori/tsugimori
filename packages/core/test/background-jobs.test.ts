@@ -45,6 +45,9 @@ async function jobsFixture(
   let taskJobs: TaskJobs | undefined;
   let onWake: ((prompt: string) => Promise<void> | void) | undefined;
   let wakeReply = 'Woken';
+  let sessions = 0;
+  let tracksSessions = false;
+  const turns: { prompt: string; request: AgentRequest }[] = [];
   const release = (name: string) => {
     let entry = releases.get(name);
     if (!entry) releases.set(name, (entry = Promise.withResolvers()));
@@ -57,6 +60,13 @@ async function jobsFixture(
         ({ source }) => source === 'message',
       )?.content;
       if (typeof prompt !== 'string') return;
+      turns.push({ prompt, request });
+      // A turn continues the session it resumes or starts the next one.
+      if (tracksSessions)
+        yield {
+          type: 'sessionId',
+          sessionId: request.resumeSessionId ?? `session-${++sessions}`,
+        };
       // `hold <gate> call …` keeps the turn running after the tool call until
       // the gate opens, fails when it is rejected, and ends on /stop.
       const call = /^(?:hold (\S+) )?call (\S+) ([\s\S]+)$/u.exec(prompt);
@@ -85,7 +95,7 @@ async function jobsFixture(
           .catch((error: Error) => ({ error: error.message }));
         await onWake?.(prompt);
         wakes.push({ memory, prompt, request });
-        if (wakeReply !== 'Woken')
+        if (wakeReply !== 'Woken' && wakeReply !== 'NO_REPLY')
           await request.tools
             .find(({ name }) => name === 'send.message')!
             .run({ text: `Note: ${wakeReply}` });
@@ -207,7 +217,13 @@ async function jobsFixture(
     beforeWake(hook: (prompt: string) => Promise<void> | void) {
       onWake = hook;
     },
-    /** Text of each later wake-up reply, also sent first through send.message. */
+    /** Every turn's newest message and request, in order. */
+    turns,
+    /** Makes each later turn report a session: the resumed one or `session-<n>`. */
+    trackSessions() {
+      tracksSessions = true;
+    },
+    /** Text of each later wake-up reply, also sent first through send.message unless it is NO_REPLY. */
     setWakeReply(text: string) {
       wakeReply = text;
     },
@@ -301,48 +317,229 @@ test('a job wake-up reply keeps mentions, links, emails and git URLs as written'
   );
 });
 
-test('a job wake-up turn more than an hour after the last turn leaves the chat session alone', async (t) => {
-  let now = 1_000_000_000;
-  const f = await jobsFixture(t, { now: () => now });
+const messagesOf = (request: AgentRequest) =>
+  request.context
+    .filter(({ source }) => source === 'message')
+    .map(({ content }) => content);
+
+const toolsOf = (request: AgentRequest) =>
+  JSON.stringify(
+    request.tools.map(({ name, description, schema, deferred }) => ({
+      name,
+      description,
+      schema,
+      deferred,
+    })),
+  );
+
+const sessionRef = (
+  f: Awaited<ReturnType<typeof jobsFixture>>,
+  sourceMessageId: (id: string) => boolean,
+) => {
+  const task = f.store
+    .listChatTasks(chat)
+    .find((task) => sourceMessageId(task.sourceMessageId));
+  return f.store.getTaskExecution(task!.id)?.refs.session;
+};
+
+test('a job wake-up continues the chat session with only the newer messages, and the next turn continues it too', async (t) => {
+  const f = await jobsFixture(t);
+  f.trackSessions();
   const started = await f.startJob('start', {
     cmd: ['wait', 'build'],
     background: true,
   });
   await f.gateway.idle();
-  const session = {
-    ...chat,
-    agentId: 'test',
-    model: 'first',
-    instructionsHash: 'hash',
-    sessionId: 'chat-session',
-    seenAfter: [],
-    throughSeq: f.store.getMessage(chat, 'start')!.seq,
-    updatedAt: now,
-  };
-  f.store.setSession(session);
+  await f.ask('between', 'hello');
+  await f.gateway.idle();
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'session-1');
+  f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
+  const wake = await f.wakeFor(started.jobId);
+  await f.gateway.idle();
+  assert.equal(wake.request.resumeSessionId, 'session-1');
+  // The session already holds the earlier messages; the wake sends its own.
+  assert.deepEqual(messagesOf(wake.request), [wake.prompt]);
+  assert.deepEqual(
+    sessionRef(f, (id) => id.startsWith('job:')),
+    {
+      mode: 'resumed',
+      sessionId: 'session-1',
+      previousSessionId: 'session-1',
+    },
+  );
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'session-1');
+  await f.ask('after', 'next');
+  await f.gateway.idle();
+  const next = f.turns.at(-1)!.request;
+  assert.equal(next.resumeSessionId, 'session-1');
+  assert.deepEqual(messagesOf(next), ['next']);
+  // Both turns share the fixed start the session was made with.
+  assert.equal(toolsOf(next), toolsOf(wake.request));
+  assert.equal(
+    renderStableInstructions(next.context),
+    renderStableInstructions(wake.request.context),
+  );
+});
+
+test('a job wake-up without a session to continue starts one that the next turn continues', async (t) => {
+  const f = await jobsFixture(t);
+  const started = await f.startJob('start', {
+    cmd: ['wait', 'build'],
+    background: true,
+  });
+  await f.gateway.idle();
+  assert.equal(f.store.getSession(chat, 'test'), undefined);
+  f.trackSessions();
+  f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
+  const wake = await f.wakeFor(started.jobId);
+  await f.gateway.idle();
+  assert.equal(wake.request.resumeSessionId, undefined);
+  assert.deepEqual(
+    sessionRef(f, (id) => id.startsWith('job:')),
+    { mode: 'new', reason: 'no-session', sessionId: 'session-1' },
+  );
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'session-1');
+  await f.ask('after', 'next');
+  await f.gateway.idle();
+  assert.equal(f.turns.at(-1)!.request.resumeSessionId, 'session-1');
+});
+
+test('a job wake-up turn more than an hour after the last turn starts a new session like an ordinary turn', async (t) => {
+  let now = 1_000_000_000;
+  const f = await jobsFixture(t, { now: () => now });
+  f.trackSessions();
+  const started = await f.startJob('start', {
+    cmd: ['wait', 'build'],
+    background: true,
+  });
+  await f.gateway.idle();
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'session-1');
   now += 2 * 60 * 60_000;
   f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
   const wake = await f.wakeFor(started.jobId);
   await f.gateway.idle();
   assert.equal(wake.request.resumeSessionId, undefined);
   assert.ok(
-    !f.trace.recent.some(
+    f.trace.recent.some(
       ({ name, attrs }) => name === 'session.reset' && attrs.reason === 'idle',
     ),
   );
-  const wakeTask = f.store
-    .listChatTasks(chat)
-    .find(({ id }) => id !== f.job(started.jobId)?.taskId);
-  assert.equal(
-    f.store.getTaskExecution(wakeTask!.id)?.refs.session.reason,
-    'scheduled',
+  assert.deepEqual(
+    sessionRef(f, (id) => id.startsWith('job:')),
+    {
+      mode: 'new',
+      previousSessionId: 'session-1',
+      reason: 'idle',
+      sessionId: 'session-2',
+    },
   );
-  assert.deepEqual(f.store.getSession(chat, 'test'), {
-    ...session,
-    checkpoint: null,
-    memoryHashes: null,
-    scopeChatId: null,
+  assert.equal(f.store.getSession(chat, 'test')?.sessionId, 'session-2');
+});
+
+test('a continued session leaves each turn the rights of its own sender', async (t) => {
+  const f = await jobsFixture(t, {
+    plugins: [
+      {
+        name: 'probe',
+        tools: [
+          {
+            name: 'probe.who',
+            description: 'Report the turn principal',
+            schema: { type: 'object' },
+            run: async (_args, task) => task.principal?.userId,
+          },
+        ],
+      },
+    ],
   });
+  const group = { chatKind: 'group' as const };
+  await f.ask('allow', '/allowlist add', group);
+  await f.ask('trigger', '/trigger always', group);
+  f.trackSessions();
+  const started = await f.startJob(
+    'start',
+    { cmd: ['wait', 'build'], background: true },
+    'exec.run',
+    group,
+  );
+  await f.gateway.idle();
+  f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
+  const wake = await f.wakeFor(started.jobId);
+  await f.gateway.idle();
+  assert.equal(wake.request.resumeSessionId, 'session-1');
+  // The resumed wake keeps the rights of a wake-up: no memory as the sender.
+  assert.deepEqual(wake.memory, {
+    error:
+      "Memory requires the sender's own message in an addressed turn or a schedule that runs in its own chat. Forwarded messages cannot change memory.",
+  });
+  const before = f.results.length;
+  await f.ask('member', 'call probe.who {}', { ...group, userId: 'member' });
+  await until(t, () => f.results.length > before);
+  await f.gateway.idle();
+  const member = f.turns.at(-1)!.request;
+  assert.equal(member.resumeSessionId, 'session-1');
+  assert.equal(f.results.at(-1), 'member');
+  assert.equal(
+    member.context.findLast(({ source }) => source === 'message')?.trust,
+    'member',
+  );
+  await f.ask('owner', 'call probe.who {}', group);
+  await until(t, () => f.results.length > before + 1);
+  assert.equal(f.results.at(-1), 'owner');
+});
+
+test('a continued job wake-up that answers NO_REPLY sends nothing', async (t) => {
+  const f = await jobsFixture(t);
+  f.trackSessions();
+  f.setWakeReply('NO_REPLY');
+  const started = await f.startJob('start', {
+    cmd: ['wait', 'build'],
+    background: true,
+  });
+  await f.gateway.idle();
+  const before = f.platform.sent.length;
+  f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
+  const wake = await f.wakeFor(started.jobId);
+  await f.gateway.idle();
+  assert.equal(wake.request.resumeSessionId, 'session-1');
+  assert.equal(f.platform.sent.length, before);
+});
+
+test('a job wake-up beside a running turn does not write the session that turn continues', async (t) => {
+  const f = await jobsFixture(t, {
+    plugins: [
+      {
+        name: 'probe',
+        tools: [
+          {
+            name: 'probe.who',
+            description: 'Report the turn principal',
+            schema: { type: 'object' },
+            run: async (_args, task) => task.principal?.userId,
+          },
+        ],
+      },
+    ],
+  });
+  f.trackSessions();
+  const started = await f.startJob('start', {
+    cmd: ['wait', 'build'],
+    background: true,
+  });
+  await f.gateway.idle();
+  const before = f.results.length;
+  await f.ask('busy', 'hold busy call probe.who {}');
+  await until(t, () => f.results.length > before);
+  assert.equal(f.turns.at(-1)!.request.resumeSessionId, 'session-1');
+  f.release('build').resolve({ exitCode: 0, stdout: 'ok', stderr: '' });
+  const wake = await f.wakeFor(started.jobId);
+  assert.notEqual(wake.request.resumeSessionId, 'session-1');
+  f.release('busy').resolve({ exitCode: 0, stdout: '', stderr: '' });
+  await f.gateway.idle();
+  assert.equal(
+    sessionRef(f, (id) => id.startsWith('job:'))?.reason,
+    'session-fork-unsupported',
+  );
 });
 
 test('a job wake-up turn shows the gateway status after 10 seconds and deletes it', async (t) => {
