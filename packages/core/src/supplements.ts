@@ -38,6 +38,12 @@ export interface TaskInput {
   scheduled?: {
     authorized(): boolean;
     delayNote: string;
+    /**
+     * What the gateway tells the agent to do in this turn, such as with a job
+     * wake-up. It goes after the newest message as trusted turn instructions
+     * and is not part of the stored message.
+     */
+    instructions?: string;
     /** Whether the turn may use memory as the message's sender; true for schedules, false for job wake-ups. */
     memory: boolean;
     model?: string;

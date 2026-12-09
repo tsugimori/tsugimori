@@ -7,13 +7,19 @@ import type {
   TaskJobs,
 } from '@tsugimori/plugin-sdk';
 
+import {
+  renderStableInstructions,
+  renderTurnContext,
+} from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { type AddressInfo, createServer } from 'node:net';
+import { dirname } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 
 import { telegramMentionSyntax } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { newJobRecord } from '../src/jobs.ts';
+import { reconstructContext } from '../src/record-context.ts';
 import { runnerProtocol } from '../src/runner-protocol.ts';
 import { hashRunnerSecret } from '../src/runners.ts';
 import {
@@ -1389,4 +1395,112 @@ test('the gateway starts while a runner job of an earlier process is unfinished'
   // Starting used to fail here: marking the runner offline updated the job's
   // progress display, which read the configuration before it was loaded.
   assert.equal(f.store.getJob(jobId)?.status, 'running');
+});
+
+test('a runner job wake sends its instructions only in its own turn, after the newest message', async (t) => {
+  const requests: AgentRequest[] = [];
+  const done = newJobRecord({
+    ...chat,
+    label: 'fix #7',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: 1_000,
+    status: 'running',
+    userId: 'owner',
+  });
+  const f = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      yield { type: 'text.final', text: 'Reported' };
+    },
+    true,
+    {
+      beforeStart(store) {
+        store.ensureChat({ ...chat, kind: 'dm', title: null }, true);
+        store.createJob(done, { chat: 50, total: 50 });
+        store.updateJob(done.id, {
+          status: 'done',
+          endedAt: 2_000,
+          branch: 'tsugimori/7-abc',
+          headSha: '1a2b3c4bbbb',
+          result: {
+            summary: 'Changed a.ts.',
+            commits: [{ sha: '1a2b3c4bbbb', subject: 'fix: x' }],
+            diffstat: {
+              files: 1,
+              insertions: 1,
+              deletions: 0,
+              perFile: [{ path: 'a.ts', insertions: 1, deletions: 0 }],
+            },
+            testTail: '',
+            pushed: true,
+            delivery: null,
+          },
+        });
+      },
+    },
+  );
+  await until(t, () => requests.length === 1);
+  await f.gateway.idle();
+  const fixed = 'The lead on the runner reviewed and checked this work';
+  // The stored message holds the report, not the instructions.
+  const [stored] = f.store
+    .recentMessages(chat, {
+      limit: 10,
+      includeRaw: false,
+      throughSeq: Number.MAX_SAFE_INTEGER,
+    })
+    .filter(({ text }) => text?.startsWith('[Runner job finished]'));
+  assert.ok(stored);
+  assert.ok(stored.text?.includes('Changed a.ts.'));
+  assert.ok(!stored.text?.includes(fixed));
+  // The turn gets them as trusted turn instructions after the newest message.
+  const wake = requests[0]!;
+  const last = wake.context.at(-1)!;
+  assert.deepEqual(
+    { scope: last.scope, source: last.source, trust: last.trust },
+    { scope: 'turn', source: 'system', trust: 'trusted' },
+  );
+  assert.ok(last.content.startsWith(fixed));
+  assert.ok(
+    wake.context.findIndex(({ content }) =>
+      content.startsWith('[Runner job finished]'),
+    ) <
+      wake.context.length - 1,
+  );
+  const rendered = renderTurnContext(wake.context, () => true);
+  assert.ok(
+    rendered.indexOf('[Runner job finished]') <
+      rendered.indexOf('<trusted_turn_instructions>'),
+  );
+  assert.ok(
+    rendered
+      .slice(rendered.indexOf('<trusted_turn_instructions>'))
+      .includes(fixed),
+  );
+  // An ordinary turn afterwards has the same fixed start and no instructions.
+  await f.platform.emit(inbound('later', 'thanks'));
+  await until(t, () => requests.length === 2);
+  await f.gateway.idle();
+  const later = requests[1]!;
+  assert.equal(
+    renderStableInstructions(later.context),
+    renderStableInstructions(wake.context),
+  );
+  assert.ok(!later.context.some(({ content }) => content.startsWith(fixed)));
+  // The recorded input in the admin console keeps the instructions.
+  const task = f.store
+    .listChatTasks(chat)
+    .find(({ sourceMessageId }) => sourceMessageId.startsWith('job:'));
+  assert.ok(task);
+  const context = await reconstructContext(
+    f.store,
+    dirname(f.path),
+    task,
+    f.store.getTaskExecution(task.id)!,
+  );
+  assert.ok(
+    context.some((entry) => 'text' in entry && entry.text?.startsWith(fixed)),
+  );
 });

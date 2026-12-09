@@ -4173,6 +4173,18 @@ export class Tasks {
           // The list above already holds what those tasks did so far.
           work.supplements.dropActions(new Set(others.map(({ id }) => id)));
         }
+        // What the gateway tells the agent to do with the message it wrote,
+        // such as a job wake-up, comes after the newest message.
+        if (input.scheduled?.instructions)
+          entries.push({
+            kind: 'new',
+            block: {
+              scope: 'turn',
+              source: 'system',
+              trust: 'trusted',
+              content: input.scheduled.instructions,
+            },
+          });
         if (sessionCommand) {
           // The command prompt has no mention, so say who it is for.
           const at = entries.findIndex(

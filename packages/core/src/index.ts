@@ -95,7 +95,7 @@ import type {
 import type { Command } from './chat-commands.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Logger } from './hooks.ts';
-import type { JobWake, RunningJobWake } from './jobs.ts';
+import type { JobWake, JobWakeText, RunningJobWake } from './jobs.ts';
 import type { GitRunner } from './projects.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
@@ -713,7 +713,7 @@ export class Gateway {
       runningWake: (job) => this.#jobWakes.get(this.#jobWakeKey(job)),
       taskEnded: (taskId) => this.#tasks.ended(taskId),
       trace: this.#trace,
-      wake: (job, text, messageId) => this.#wakeJob(job, text, messageId),
+      wake: (job, wake, messageId) => this.#wakeJob(job, wake, messageId),
     });
     this.#runners = new RunnerHub({
       activity: (job) => {
@@ -1654,6 +1654,8 @@ export class Gateway {
       .attach(this.#webhooks, this.#runnerRoutes.signal)
       .catch(() => {});
     this.#previews.start();
+    for (const note of store.dataMigrationNotes())
+      log({ level: 'warn', event: 'store.data_migration', ...note });
     log({ level: 'info', event: 'gateway.started' });
     const started = this.#hooks
       .lifecycle('gateway.started')
@@ -4003,7 +4005,7 @@ export class Gateway {
 
   async #wakeJob(
     job: JobRecord,
-    text: string,
+    { instructions, text }: JobWakeText,
     messageId: string,
   ): Promise<JobWake> {
     const wake = this.#wakeChat({
@@ -4011,6 +4013,7 @@ export class Gateway {
       threadId: job.threadId ?? undefined,
       userId: job.userId,
       text,
+      instructions,
       messageId,
       reason: 'job',
       raw: { jobId: job.id },
@@ -4034,13 +4037,15 @@ export class Gateway {
    * Starts a turn in a chat from a message the gateway writes, such as a job
    * wake-up or an update result. The message is stored like an inbound one,
    * so a repeated `messageId` wakes the chat only once; nothing replies to it
-   * on the platform (see `startedByGateway`).
+   * on the platform (see `startedByGateway`). `instructions` reach only this
+   * turn, as trusted turn instructions, and are not stored in the message.
    */
   #wakeChat({
     chat: ref,
     threadId,
     userId: actor,
     text,
+    instructions,
     messageId,
     reason,
     raw,
@@ -4048,6 +4053,7 @@ export class Gateway {
   }: {
     attrs: Record<string, string>;
     chat: ChatRef;
+    instructions?: string;
     messageId: string;
     raw: Record<string, string>;
     reason: 'job' | 'update';
@@ -4133,6 +4139,7 @@ export class Gateway {
             memory: false,
             target: { chatId: parentChatId, threadId },
             delayNote: '',
+            ...(instructions && { instructions }),
           },
         },
         (taskId) => {
