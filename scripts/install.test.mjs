@@ -853,10 +853,15 @@ test('Podman is the unattended Linux default and batches packages and missing su
   assert.deepEqual(calls.match(/^usermod .*$/gm), [
     'usermod --add-subuids 100000-165535 --add-subgids 100000-165535 -- fixture',
   ]);
-  assert.equal(
-    calls.match(/^sudo /gm)?.length ?? 0,
-    process.getuid() === 0 ? 0 : 1,
-  );
+  // Git comes first, alone, to read the planner of --version from --repo; the
+  // planner then batches the other packages and the subordinate IDs. Each
+  // step asks for sudo once when the user is not root.
+  const sudo = calls.match(/^sudo .*$/gm) ?? [];
+  if (process.getuid() === 0) assert.deepEqual(sudo, []);
+  else {
+    assert.equal(sudo.length, 2, calls);
+    assert.match(sudo[0], /apt-get install -y git\b/);
+  }
   assert.deepEqual((await f.config()).exec.kind, ['podman']);
 
   const again = f.run(args);
