@@ -538,16 +538,22 @@ test('a usage limit waits for the reset and resumes', async () => {
 });
 
 test('the progress tool takes over from commentary', async () => {
-  const { events, job } = await started('PROGRESS please', 'job-progress');
+  const { events, job } = await started('PROGRESSGATE please', 'job-progress');
+  const progress = () =>
+    events.flatMap((event) =>
+      event.type === 'job.progress' ? [event.text] : [],
+    );
+  // Commentary is progress until the lead calls the progress tool.
+  await until(
+    () => progress().includes('Reading the code first'),
+    () => job.poll(),
+  );
+  await writeFile(join(job.dir, 'gate'), '');
   await until(
     () => job.meta.state === 'done',
     () => job.poll(),
   );
-  const progress = events.filter((event) => event.type === 'job.progress');
-  assert.deepEqual(
-    progress.map((event) => event.type === 'job.progress' && event.text),
-    ['Half way'],
-  );
+  assert.deepEqual(progress(), ['Reading the code first', 'Half way']);
   assert.equal(job.meta.ownProgress, true);
 });
 

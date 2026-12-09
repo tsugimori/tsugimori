@@ -73,7 +73,11 @@ if (prompt.includes('ASK')) {
   execFileSync('sleep', ['60']);
   result('never');
 } else if (prompt.includes('PROGRESS')) {
+  // PROGRESSGATE waits for the gate file in the job directory before it
+  // calls the progress tool, so the commentary before it is seen first.
   say('Reading the code first', true);
+  if (prompt.includes('PROGRESSGATE'))
+    while (!existsSync(join(dir, 'gate'))) execFileSync('sleep', ['0.05']);
   appendFileSync(
     join(dir, 'mcp.jsonl'),
     JSON.stringify({ tool: 'progress', text: 'Half way', at: Date.now() }) +
