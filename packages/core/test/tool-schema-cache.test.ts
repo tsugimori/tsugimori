@@ -108,7 +108,7 @@ test('a changed tool schema compiles again and validates with the new schema', a
   });
   assert.equal(
     await failure(after!.run({ 'changed-before': 'a' })),
-    'Invalid tool arguments',
+    "Invalid tool arguments: arguments must have required property 'changed-after'",
   );
 });
 
@@ -127,8 +127,15 @@ test('a cached schema rejects invalid arguments with the same message and record
   }
   assert.deepEqual(rounds[1], rounds[0]);
   assert.deepEqual(rounds[0], {
-    message: 'Invalid tool arguments',
-    records: [{ status: 'error', result: 'Invalid tool arguments' }],
+    message:
+      "Invalid tool arguments: arguments must have required property 'invalid-arguments'",
+    records: [
+      {
+        status: 'error',
+        result:
+          "Invalid tool arguments: arguments must have required property 'invalid-arguments'",
+      },
+    ],
   });
   assert.deepEqual(calls, []);
   assert.deepEqual(approvals, []);

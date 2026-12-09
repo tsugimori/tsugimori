@@ -155,6 +155,10 @@ export function systemConfigureTool(deps: {
   const string = { type: 'string', minLength: 1 } as const;
   return {
     name: systemConfigureAction,
+    deferred: {
+      summary:
+        'Owner only. Change gateway settings such as default agent, model, locale, timezone, or scheduler (e.g. "switch the default model", "set the timezone to Taipei").',
+    },
     description:
       'Change gateway settings in one owner-approved batch: defaultAgent, locale, name, timezone, notifications.startup, context.*, stickers.model, scheduler.*, preview.maxTtlMinutes, records.maxBytes, update.checkMinutes, agents.<id>.{model,thinking,serviceTier,compactAt,enabled,version}, platforms.<id>.richMessages. Paths are arrays such as ["agents","claude-sdk","model"]. Use delete to restore a default. clearChatOverrides resets every chat to the defaults. Security, ingress, credentials, owners, sandbox and web settings are owner-only and not available here.',
     schema: {

@@ -89,6 +89,10 @@ export function webRequestSiteTool({
   const routeNames = names();
   return {
     name: 'web.request_site',
+    deferred: {
+      summary:
+        'Ask the owner to allow a site in the signed-in browser when it needs an account (e.g. "use my account on that site", "this page needs a login").',
+    },
     description:
       'Ask the owner to allow a site in the logged-in browser when web.browse still lacks content because the site needs an account, or when a task needs to sign in. Approval only allows the site; it does not sign in. Explain why in reason.',
     schema: {
@@ -212,6 +216,10 @@ export function webRemoveSiteTool({
 }: BrowserSiteToolOptions): ToolDefinition {
   return {
     name: 'web.remove_site',
+    deferred: {
+      summary:
+        'Remove a site from the signed-in browser once the owner says it is not needed (e.g. "you do not need that site anymore").',
+    },
     description:
       'Remove a site from the logged-in browser after the owner says it is not needed. Later web.fetch calls for it are anonymous again.',
     schema: {

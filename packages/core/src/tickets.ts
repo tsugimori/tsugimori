@@ -3325,6 +3325,10 @@ export class Tickets {
       },
       {
         name: 'ticket.split',
+        deferred: {
+          summary:
+            'Split part of a ticket into a new child ticket (e.g. "make the login part its own ticket", "split this out").',
+        },
         description:
           'Split part of a ticket into a child ticket. The child starts with the summary and links to the source messages without copying them; later messages in the parent stay there. Reply like "這部分拆成 #8". Also promotes an open question that grew into separate work. Batch form: items.',
         schema: batchSchema(
@@ -3420,6 +3424,10 @@ export class Tickets {
       },
       {
         name: 'ticket.merge',
+        deferred: {
+          summary:
+            'Merge one ticket into another (e.g. "#8 is the same as #5", "combine these tickets").',
+        },
         description:
           'Merge a ticket into another: its messages, artifacts and open questions move to the target, and the merged ticket is dropped with a pointer. Batch form: items.',
         schema: batchSchema({ from: ticketRef, into: ticketRef }, [
@@ -3468,6 +3476,10 @@ export class Tickets {
       },
       {
         name: 'ticket.move',
+        deferred: {
+          summary:
+            'Move messages to another ticket or out of tickets (e.g. "that message belongs to #7", "this is not part of the ticket").',
+        },
         description:
           'Move messages to another ticket, or out of tickets with to: "none". Use it when a message was put in the wrong ticket, and say so in the reply. Batch form: items.',
         schema: batchSchema(
@@ -3650,6 +3662,10 @@ export class Tickets {
       },
       {
         name: 'ticket.attach_evidence',
+        deferred: {
+          summary:
+            'Store messages such as errors, logs, or test results as evidence on a ticket (e.g. "attach this error to #12", "keep these logs with the ticket").',
+        },
         description:
           'Store messages as a new evidence artifact of a ticket with their origin chat, original sender and time, such as forwarded errors, test group results, approval cards or pasted logs. Messages from other chats use "adapter/chat/message" IDs and need the owner. Batch form: items.',
         schema: batchSchema({ ticket: ticketRef, messageIds: messageRefs }, [

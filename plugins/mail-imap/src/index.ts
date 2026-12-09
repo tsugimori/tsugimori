@@ -335,6 +335,10 @@ const folderDescription =
 function searchTool(mailbox: Mailbox, isOwner: IsOwner): ToolDefinition {
   return {
     name: 'mail.search',
+    deferred: {
+      summary:
+        'Owner only. Search the agent’s own mailbox, such as for a verification mail (e.g. "did the confirmation email arrive", "check the inbox").',
+    },
     readOnly: true,
     webReader: true,
     incognito: false,
@@ -420,6 +424,10 @@ function searchTool(mailbox: Mailbox, isOwner: IsOwner): ToolDefinition {
 function readTool(mailbox: Mailbox, isOwner: IsOwner): ToolDefinition {
   return {
     name: 'mail.read',
+    deferred: {
+      summary:
+        'Owner only. Read mails found with mail.search, including links and codes (e.g. "what is the verification code", "open that email").',
+    },
     readOnly: true,
     webReader: true,
     incognito: false,

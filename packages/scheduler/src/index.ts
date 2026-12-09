@@ -297,6 +297,10 @@ export class Scheduler {
     return [
       {
         name: 'schedule.create',
+        deferred: {
+          summary:
+            'Set a reminder or a timed or recurring task (e.g. "wake me tomorrow morning", "remind everyone every Monday", "in 2 hours check the price").',
+        },
         description:
           'Create a reminder or agent task for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text, or write a native mention link as the platform guidance describes to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
           triggerGuide +
@@ -306,6 +310,10 @@ export class Scheduler {
       },
       {
         name: 'schedule.list',
+        deferred: {
+          summary:
+            'List reminders and scheduled tasks (e.g. "what reminders do I have", "what is scheduled here").',
+        },
         readOnly: true,
         description:
           'List schedules created in this conversation. Operators can see timing and status for deliveries outside this chat. Relay the readable list and use its six-character references for management. ' +
@@ -315,6 +323,10 @@ export class Scheduler {
       },
       {
         name: 'schedule.update',
+        deferred: {
+          summary:
+            'Change the time or content of a reminder or scheduled task (e.g. "move my reminder to 8", "make it every weekday instead").',
+        },
         description:
           'Replace the timing and action of a schedule in this chat using its six-character reference as id. Pass recipients in mentions as native platform user IDs (strings). ' +
           delegatedMutations +
@@ -332,6 +344,10 @@ export class Scheduler {
       },
       {
         name: 'schedule.pause',
+        deferred: {
+          summary:
+            'Pause or resume a reminder or scheduled task (e.g. "stop the daily report for a while", "turn the Monday reminder back on").',
+        },
         description:
           'Pause or resume a schedule in this chat using its six-character reference as id. Pass paused=false to resume. ' +
           delegatedMutations +
@@ -348,6 +364,10 @@ export class Scheduler {
       },
       {
         name: 'schedule.cancel',
+        deferred: {
+          summary:
+            'Cancel a reminder or scheduled task (e.g. "never mind the reminder", "stop reminding me").',
+        },
         description:
           'Cancel a schedule in this chat using its six-character reference as id. ' +
           delegatedMutations +

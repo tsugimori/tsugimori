@@ -146,3 +146,235 @@ test('Claude SDK allows the longest declared framework tool timeout plus a margi
     undefined,
   );
 });
+
+test('Claude SDK MCP bridge lists deferred tools by name and summary and runs them through tool.load and tool.call', async (t) => {
+  const reminderSchema = {
+    type: 'object',
+    properties: { at: { type: 'integer' } },
+    required: ['at'],
+  };
+  const runs: unknown[] = [];
+  const { mcpServers, names } = gatewayTools(
+    createSdkMcpServer,
+    [
+      {
+        name: 'send.progress',
+        description: 'Show progress',
+        schema: { type: 'object' },
+        async run() {
+          return { shown: true };
+        },
+      },
+      {
+        name: 'schedule.create',
+        description: 'Create a reminder',
+        schema: reminderSchema,
+        deferred: {
+          summary: 'Set a reminder (e.g. "wake me tomorrow morning").',
+        },
+        async run(args, _context, callId) {
+          runs.push({ args, callId });
+          // The gateway wrapper checks arguments against the tool schema.
+          if (typeof (args as { at?: unknown }).at !== 'number')
+            throw new ToolFailure(
+              "Invalid tool arguments: arguments must have required property 'at'",
+            );
+          return { id: 'r1' };
+        },
+      },
+    ],
+    () => true,
+  );
+  assert.deepEqual(names, [
+    'mcp__tsugimori__send_progress',
+    'mcp__tsugimori__tool_load',
+    'mcp__tsugimori__tool_call',
+  ]);
+  const config = mcpServers.tsugimori;
+  const { instance } = config;
+  type Transport = Parameters<typeof instance.connect>[0];
+  type Message = Parameters<NonNullable<Transport['onmessage']>>[0];
+  let result = Promise.withResolvers<Message>();
+  const transport: Transport = {
+    async start() {},
+    async close() {},
+    async send(message) {
+      if ('id' in message) result.resolve(message);
+    },
+  };
+  await instance.connect(transport);
+  t.after(() => instance.close());
+  const request = async (
+    id: number,
+    method: string,
+    params?: Record<string, unknown>,
+  ) => {
+    result = Promise.withResolvers<Message>();
+    transport.onmessage?.({
+      jsonrpc: '2.0',
+      id,
+      method,
+      ...(params && { params }),
+    });
+    const message = await result.promise;
+    assert.ok('result' in message);
+    return message.result as Record<string, unknown>;
+  };
+  const text = (value: Record<string, unknown>) =>
+    (value.content as { text: string }[])[0]!.text;
+
+  const listed = await request(1, 'tools/list');
+  const tools = listed.tools as { inputSchema: unknown; name: string }[];
+  // The resident tool keeps its full definition; the deferred one is absent.
+  assert.deepEqual(tools[0], {
+    name: 'send_progress',
+    description: 'Show progress',
+    inputSchema: { type: 'object' },
+  });
+  assert.deepEqual(
+    tools.map(({ name }) => name),
+    ['send_progress', 'tool_load', 'tool_call'],
+  );
+  assert.deepEqual(
+    (tools[1]!.inputSchema as { properties: { names: unknown } }).properties
+      .names,
+    {
+      type: 'array',
+      items: { type: 'string', enum: ['schedule.create'] },
+      minItems: 1,
+      uniqueItems: true,
+    },
+  );
+  // The name and summary of a deferred tool are in every turn's instructions.
+  const initialized = await request(8, 'initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'test', version: '0' },
+  });
+  const instructions = String(initialized.instructions);
+  assert.match(
+    instructions,
+    /^- schedule\.create: Set a reminder \(e\.g\. "wake me tomorrow morning"\)\.$/m,
+  );
+  assert.match(instructions, /mcp__tsugimori__tool_load/);
+
+  const loaded = await request(2, 'tools/call', {
+    name: 'tool_load',
+    arguments: { names: ['schedule.create'] },
+  });
+  assert.equal(loaded.isError, undefined);
+  assert.deepEqual(JSON.parse(text(loaded)).tools, [
+    {
+      name: 'schedule.create',
+      description: 'Create a reminder',
+      inputSchema: reminderSchema,
+    },
+  ]);
+  const unknown = await request(3, 'tools/call', {
+    name: 'tool_load',
+    arguments: { names: ['schedule.delete'] },
+  });
+  assert.equal(unknown.isError, true);
+  assert.match(text(unknown), /Use one of: schedule\.create/);
+
+  const called = await request(4, 'tools/call', {
+    name: 'tool_call',
+    arguments: { name: 'schedule.create', arguments: { at: 1 } },
+  });
+  assert.deepEqual(called, {
+    content: [{ type: 'text', text: '{"id":"r1"}' }],
+  });
+  const invalid = await request(5, 'tools/call', {
+    name: 'tool_call',
+    arguments: { name: 'schedule.create', arguments: {} },
+  });
+  assert.deepEqual(invalid, {
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: "Invalid tool arguments: arguments must have required property 'at'",
+      },
+    ],
+  });
+  assert.deepEqual(runs, [
+    { args: { at: 1 }, callId: '4' },
+    { args: {}, callId: '5' },
+  ]);
+  // A deferred tool runs only through tool.call.
+  const direct = await request(6, 'tools/call', {
+    name: 'schedule_create',
+    arguments: { at: 1 },
+  });
+  assert.equal(direct.isError, true);
+  assert.equal(runs.length, 2);
+
+  // Loading a tool does not change the list sent every turn.
+  assert.deepEqual(await request(7, 'tools/list'), listed);
+});
+
+test('Claude SDK MCP bridge adds no loader tools or instructions when nothing is deferred', async (t) => {
+  const { mcpServers, names } = gatewayTools(
+    createSdkMcpServer,
+    [
+      {
+        name: 'web.fetch',
+        description: 'Fetch a page',
+        schema: { type: 'object' },
+        async run() {},
+      },
+    ],
+    () => true,
+  );
+  assert.deepEqual(names, ['mcp__tsugimori__web_fetch']);
+  const { instance } = mcpServers.tsugimori;
+  type Transport = Parameters<typeof instance.connect>[0];
+  type Message = Parameters<NonNullable<Transport['onmessage']>>[0];
+  const response = Promise.withResolvers<Message>();
+  const transport: Transport = {
+    async start() {},
+    async close() {},
+    async send(message) {
+      if ('id' in message) response.resolve(message);
+    },
+  };
+  await instance.connect(transport);
+  t.after(() => instance.close());
+  transport.onmessage?.({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'test', version: '0' },
+    },
+  });
+  const message = await response.promise;
+  assert.ok('result' in message);
+  assert.equal(message.result.instructions, undefined);
+});
+
+test('Claude SDK MCP bridge rejects a gateway tool named like a loader tool', () => {
+  const tool = {
+    description: 'Fixture tool',
+    schema: { type: 'object' },
+    async run() {},
+  };
+  assert.throws(
+    () =>
+      gatewayTools(
+        createSdkMcpServer,
+        [
+          { ...tool, name: 'tool.load' },
+          {
+            ...tool,
+            name: 'schedule.create',
+            deferred: { summary: 'Set a reminder.' },
+          },
+        ],
+        () => true,
+      ),
+    /Conflicting Claude tool names/,
+  );
+});

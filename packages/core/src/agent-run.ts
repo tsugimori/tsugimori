@@ -114,13 +114,17 @@ export function instructionComposition(
 }
 
 export function toolComposition(
-  tools: readonly Pick<ToolDefinition, 'name' | 'description' | 'schema'>[],
+  tools: readonly Pick<
+    ToolDefinition,
+    'deferred' | 'description' | 'name' | 'schema'
+  >[],
 ) {
   const serialized = JSON.stringify(
-    tools.map(({ name, description, schema }) => ({
+    tools.map(({ name, description, schema, deferred }) => ({
       name,
       description,
       schema,
+      ...(deferred && { deferred: deferred.summary }),
     })),
   );
   return {
@@ -741,6 +745,7 @@ export function protectTools(
     return {
       name: tool.name,
       description: tool.description,
+      ...(tool.deferred && { deferred: tool.deferred }),
       ...(tool.details && { details: tool.details }),
       ...(tool.readOnly && { readOnly: tool.readOnly }),
       ...(tool.returnsImages && { returnsImages: tool.returnsImages }),
@@ -772,7 +777,12 @@ export function protectTools(
           checkAuthority?.();
           signal.throwIfAborted();
           tool.permission?.authorize?.(task);
-          if (!validate(args)) throw new Error('Invalid tool arguments');
+          // The model learns what to fix, since an agent may pass arguments
+          // its API did not check against the schema.
+          if (!validate(args))
+            throw new ToolFailure(
+              `Invalid tool arguments: ${validator.errorsText(validate.errors, { dataVar: 'arguments' })}`,
+            );
           await hooks.emit('tool.before', { task, name });
           before = true;
           checkAuthority?.();

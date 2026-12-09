@@ -2098,3 +2098,108 @@ test('Claude receives a message with its source and trust first and the compact 
     '{"source":"message","trust":"member","id":"7","at":1796811330999,"from":["member","Ada"],"replyTo":{"id":"6","from":["owner","Owner"],"text":"hi"},"content":"Tokyo?"}',
   ]);
 });
+
+test('Claude runs deferred gateway tools through tool.load and tool.call without host approval or CLI tool search', async (t) => {
+  const workdir = await mkdtemp(join(tmpdir(), 'tsugimori-claude-deferred-'));
+  t.after(() => rm(workdir, { recursive: true, force: true }));
+  const toolStart = (id: string, name: string) =>
+    frame({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id, name, input: {} },
+      },
+    });
+  const agent = turnAgent(
+    {
+      async *query({ options }) {
+        assert.ok(options?.canUseTool);
+        // The CLI's own tool search would also defer WebSearch.
+        assert.equal(options.env?.ENABLE_TOOL_SEARCH, 'false');
+        assert.ok(Array.isArray(options.tools));
+        assert.ok(options.tools.includes('WebSearch'));
+        assert.ok(!options.tools.includes('ToolSearch'));
+        const hook = options.hooks?.PreToolUse?.[0]?.hooks[0];
+        assert.ok(hook);
+        for (const toolName of [
+          'mcp__tsugimori__tool_load',
+          'mcp__tsugimori__tool_call',
+        ]) {
+          const input = { names: ['schedule.create'] };
+          const permissions = {
+            requestId: 'request',
+            signal: t.signal,
+            toolUseID: toolName,
+          };
+          assert.deepEqual(
+            await options.canUseTool(toolName, input, permissions),
+            { behavior: 'allow', updatedInput: input },
+          );
+          assert.deepEqual(
+            await hook(
+              {
+                hook_event_name: 'PreToolUse',
+                session_id: 'claude-native',
+                transcript_path: '',
+                cwd: workdir,
+                tool_name: toolName,
+                tool_input: input,
+                tool_use_id: toolName,
+              },
+              toolName,
+              { signal: t.signal },
+            ),
+            {},
+          );
+        }
+        yield toolStart('load-1', 'mcp__tsugimori__tool_load');
+        yield toolStart('call-1', 'mcp__tsugimori__tool_call');
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  const events = await collect(
+    agent.run(
+      {
+        ...request(workdir),
+        tools: [
+          {
+            name: 'schedule.create',
+            description: 'Create a reminder',
+            schema: { type: 'object' },
+            deferred: { summary: 'Set a reminder.' },
+            run: () => Promise.resolve({}),
+          },
+        ],
+        web: { search: true, fetch: false },
+      },
+      {
+        ...io,
+        async requestApproval() {
+          assert.fail('Loader tools should never request host approval');
+        },
+      },
+    ),
+  );
+  assert.deepEqual(
+    events.filter(({ type }) => type === 'tool.generating'),
+    [
+      { type: 'tool.generating', callId: 'load-1', name: 'tool.load' },
+      { type: 'tool.generating', callId: 'call-1', name: 'tool.call' },
+    ],
+  );
+  // tool.load is recorded like a read-only agent tool. The tool a tool.call
+  // runs records itself in the gateway, so tool.call adds no record.
+  assert.deepEqual(
+    events.flatMap((event) =>
+      event.type === 'tool.started'
+        ? [{ name: event.name, readOnly: event.readOnly }]
+        : [],
+    ),
+    [{ name: 'tool.load', readOnly: true }],
+  );
+});

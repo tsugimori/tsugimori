@@ -44,6 +44,10 @@ export function webHandoffTool({
 }): ToolDefinition {
   return {
     name: webHandoffToolName,
+    deferred: {
+      summary:
+        'Ask the owner to take over the browser tab for a CAPTCHA or a code you do not have (e.g. "I will solve the captcha", "let me type the code").',
+    },
     webReader: true,
     details: { input: 'reason', result: 'omit' },
     timeoutMs: webHandoffTimeoutMs,

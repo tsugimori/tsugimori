@@ -1510,6 +1510,10 @@ export class Gateway {
         ...this.#tickets.tools(),
         {
           name: 'task.stop',
+          deferred: {
+            summary:
+              'Stop another running or queued task in this chat (e.g. "stop that", "cancel the earlier request", "forget what I asked before").',
+          },
           description:
             'Stop another task that is running or queued in this chat, by a taskId from the running tasks in your context. Use it when the new message replaces or cancels that task’s request. Tasks started by the person you are answering can always be stopped; other people’s tasks and scheduled tasks need the same right as /stop.',
           schema: {

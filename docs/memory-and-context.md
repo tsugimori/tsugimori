@@ -190,7 +190,7 @@ Each session records a hash of its instructions. The hash covers session guidanc
 
 ### Prompt layout
 
-Claude keeps workspace and platform guidance and the workspace skill list in the system prompt across chat turns. Both the Claude and Codex adapters put trusted instructions for a single turn after the conversation input, in a delimited section. Data built for a single turn, such as the ticket and ticket state blocks, decision review findings, and the record a `/review` turn reviews, reaches that turn's input in a fresh and in a resumed session alike, marked as untrusted data. Each turn builds it anew, so a resumed session does not get an earlier turn's blocks again.
+Claude keeps workspace and platform guidance and the workspace skill list in the system prompt across chat turns. Gateway tools that most turns do not use are deferred: Claude sees only their names and one-line summaries until it loads a definition, which keeps the fixed start of each turn smaller. See [Deferred tools](../plugins/agent-claude-sdk/README.md#deferred-tools). Both the Claude and Codex adapters put trusted instructions for a single turn after the conversation input, in a delimited section. Data built for a single turn, such as the ticket and ticket state blocks, decision review findings, and the record a `/review` turn reviews, reaches that turn's input in a fresh and in a resumed session alike, marked as untrusted data. Each turn builds it anew, so a resumed session does not get an earlier turn's blocks again.
 
 ## Parallel tasks
 

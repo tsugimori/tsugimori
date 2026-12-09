@@ -244,6 +244,10 @@ export function sendTools(
   };
   tools.push({
     name: 'send.message',
+    deferred: {
+      summary:
+        'Send a separate chat message now, before the final reply (e.g. "tell them first, then look it up", "send that as its own message").',
+    },
     description:
       'Text before tool calls is only a temporary status and is never delivered as a chat message. Use send.message when asked for a separate message first or when text should stay in the chat. Each call adds text to this turn, delivered immediately with free push or at the end of the turn otherwise. For future delivery, use schedule.create when available.' +
       completeReply,
@@ -285,6 +289,10 @@ export function sendTools(
     const react = adapter.sendReaction.bind(adapter);
     tools.push({
       name: 'send.reaction',
+      deferred: {
+        summary:
+          'React to a message with an emoji (e.g. "give it a thumbs up", "react with a heart").',
+      },
       description:
         'React with a platform-supported emoji to a message in this chat. Omit messageId to react to the triggering message.' +
         completeReply,
@@ -353,6 +361,10 @@ export function sendTools(
     const sticker = adapter.sendSticker.bind(adapter);
     tools.push({
       name: 'send.sticker',
+      deferred: {
+        summary:
+          'Send a sticker found with sticker.search (e.g. "send a sticker", "reply with something cute").',
+      },
       description:
         'Send a sticker to this chat. Use fileId from sticker.search and include packageId when returned.' +
         completeReply,
@@ -378,6 +390,10 @@ export function sendTools(
       adapter.capabilities.audio ?? {};
     tools.push({
       name: 'send.audio',
+      deferred: {
+        summary:
+          'Send voice messages or audio tracks to this chat (e.g. "send it as a voice message", "post the song").',
+      },
       description:
         `Send audio to this chat. Pass items with one source each, up to ${maxUploads} per call: ${workspaceSource}, a chat attachment, or an HTTPS URL.` +
         (voice
@@ -425,6 +441,10 @@ export function sendTools(
     const sourceSchema = uploadSchema(true);
     tools.push({
       name: 'send.image',
+      deferred: {
+        summary:
+          'Send images to this chat from the workspace, an attachment, or a URL (e.g. "show me the picture", "send the screenshot", "post the chart").',
+      },
       description:
         `Send ${maxGroup ? `one image or several images in one message (up to ${maxGroup} per call)` : 'one image'} to this chat. Use ${workspaceSource}, a chat attachment, or an HTTP(S) URL.` +
         ' Put a short question or explanation about the images in caption instead of sending a separate message.' +
@@ -544,6 +564,10 @@ export function sendTools(
     const { maxBytes, mp4Only } = adapter.capabilities.files;
     tools.push({
       name: 'send.file',
+      deferred: {
+        summary:
+          'Send files or MP4 videos to this chat (e.g. "send me the file", "give me the PDF", "upload the video").',
+      },
       description:
         `Send ${mp4Only ? 'MP4 videos' : 'files or MP4 videos'} to this chat. Pass items with one source each, up to ${maxUploads} per call: ${workspaceSource} or an attachment reference from this chat.` +
         ' Items are sent in order. An item that fails has an error in the results, and the call fails only when every item fails.' +

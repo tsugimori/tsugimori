@@ -392,6 +392,10 @@ export class Memory {
       },
       {
         name: 'memory.delete',
+        deferred: {
+          summary:
+            'Forget remembered notes (e.g. "forget that", "delete what you know about me", "that is no longer true").',
+        },
         description: `Forget one or more matching bullets (match or drop), or delete a whole person file with all: true. Match the complete bullet text with or without its source tag, excluding the bullet marker. Deleting another person’s entries requires the memory grant or owner authority in an addressed turn. ${globalGuidance} ${globalWrite}`,
         schema: schema(
           { ...properties, match: string, drop, all: { type: 'boolean' } },
@@ -402,6 +406,10 @@ export class Memory {
       },
       {
         name: 'memory.view',
+        deferred: {
+          summary:
+            'Show what is remembered about a person, this chat, or the agent (e.g. "what do you know about me", "what have you remembered here").',
+        },
         readOnly: true,
         description:
           'View stored memory. Anyone can use global scope to read notes about the agent’s identity, character details, and standing global defaults. Person scope defaults to the sender. Use scope chat for the shared notes and list: true for a file listing. Listing chat files or reading another person’s entries requires the memory grant or owner. The owner may specify another chat.',
