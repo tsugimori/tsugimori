@@ -188,7 +188,8 @@ function deliveryKey(
     action.kind === 'agent'
       ? action.prompt
       : unlinkedText(action.text, action.mentions ?? []);
-  // Agent output can add textual mentions when the owner approves its delivery.
+  // Mentions written in the message text or the agent instructions are part of
+  // the approved scope; mentions an agent task writes when it runs are not.
   return createHash('sha256')
     .update(
       JSON.stringify([

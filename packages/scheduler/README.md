@@ -45,13 +45,15 @@ Cron uses the schedule's time zone, including daylight saving transitions. A sch
 
 Self-delivery and untargeted one-time group delivery ordinarily proceed without approval. Other schedules can require approval for these reasons:
 
-| Reason     | When                                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Delivery   | The schedule mentions or delivers to other people, or recurs in a group.                                                        |
-| Frequency  | An interval is shorter than `scheduler.minIntervalMinutes`, or cron occurrences are closer than that.                           |
-| Model      | An agent task uses a model listed in `scheduler.highCostModels`.                                                                |
-| Cross-chat | An agent task delivers to another chat, or someone other than the owner points an edit or an operator request at another chat.  |
-| Agent      | The agent flags the schedule with `needsApproval` (with an optional `reason`), or an approved agent task's instructions change. |
+| Reason     | When                                                                                                                                                      |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Delivery   | The schedule mentions other people in `mentions`, in a message's text or in an agent task's instructions, delivers to other people, or recurs in a group. |
+| Frequency  | An interval is shorter than `scheduler.minIntervalMinutes`, or cron occurrences are closer than that.                                                     |
+| Model      | An agent task uses a model listed in `scheduler.highCostModels`.                                                                                          |
+| Cross-chat | An agent task delivers to another chat, or someone other than the owner points an edit or an operator request at another chat.                            |
+| Agent      | The agent flags the schedule with `needsApproval` (with an optional `reason`), or an approved agent task's instructions change.                           |
+
+Delivery approval covers the recipients in `mentions` and the mentions in a message's fixed text. Mentions that an agent task's reply writes when it runs are delivered as in a reply to a person and do not need this approval.
 
 Frequency, model, cross-chat, and agent reasons require the owner. A delivery-only approval goes to the recipient of a direct message or the single mentioned user in a group. Otherwise it appears as approval buttons in the same chat when the platform supports them, or goes to the owner. When the requester could approve the resulting card, the scheduler skips the card and records the requester as the approver. This covers every request from the owner, and requests from an operator with `schedules` whose card they could press in this conversation. A schedule flagged with `needsApproval` still shows a card.
 
