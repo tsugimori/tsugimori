@@ -408,6 +408,15 @@ test('a quoted reply brings only its quote into the ticket work chat turn', asyn
     id: ref(answer.messageId),
     quote: 'Do',
   });
+  // The rendered turn shows the same target and quote.
+  assert.deepEqual(
+    JSON.parse(
+      renderTurnContext(f.turns.at(-1)!.context, () => true)
+        .split('\n')
+        .findLast((line) => line.includes('"give an example"'))!,
+    ).replyTo,
+    { id: ref(answer.messageId), quote: 'Do' },
+  );
   // The platform chat keeps the replied text and chain next to the quote.
   const stored = f.store.getMessage(chat, 'm2')?.metadata?.replyTo;
   assert.equal(stored?.quote, 'Do');

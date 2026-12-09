@@ -310,6 +310,8 @@ The context of every chat task, including scheduled agent tasks, contains these 
 - The [rolling summary](#rolling-summaries), when one applies.
 - Recent raw messages, with sender, time, attachment metadata, and replied-to messages.
 
+A replied-to message carries its text, attachments and reply chain once per turn. When the same turn already holds its full text, as a raw message or as an earlier reply target, it shows only its ID and sender, plus the sender's quote. The reply chain does not repeat the replied-to message itself. A message that only an earlier turn of a resumed session sent still comes with its full text, because the gateway cannot tell whether the agent has compacted that turn since. Rolling summary input names a replied-to message from the same batch the same way.
+
 A fresh session receives rules, any usable rolling summary, and recent raw messages. `context.recentMessages` (default 30) sets how many raw messages it gets. When summaries are enabled and the chat has an applicable summary cursor, a fresh session can receive up to `recentMessages + 40` raw messages after that cursor, even while the summary text is still empty. Without an applicable cursor, the base limit applies. The database keeps raw messages with no retention limit; older messages stay available through the [history tools](#history-tools).
 
 ## Rolling summaries
@@ -407,7 +409,7 @@ Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's 
 Open a task in the owner web console to inspect what happened:
 
 - Trigger decision, resolved model, session, new input, transcript, output, delivery receipts, and stage timings.
-- Token totals and the prompt cache hit ratio when the provider reports cached input. Task details show the final context size separately, along with token totals and prompt composition for each agent run. Tool and instruction hashes help identify changes across a resumed session.
+- Token totals and the prompt cache hit ratio when the provider reports cached input. Task details show the final context size separately, along with token totals and prompt composition for each agent run. The task's recorded context shows messages as the agent received them, with a repeated replied-to message shortened to its ID and sender, and the history characters of the prompt composition count the same rendered replied-to messages. Tool and instruction hashes help identify changes across a resumed session.
 - Raw Telegram and LINE message payloads when available. Private commands omit their raw payload.
 - **Added by the agent CLI**: what the agent CLI put into the model input that the gateway did not send, such as the Claude CLI's user email reminder and its own system prompt, apart from the gateway input. The connector reads it from the CLI's own session record after the reply, so it never delays one. Segments new in the turn are open; segments that an earlier turn of the same session already had, and that are still in the model context, show **Carried over from turn N** with a link to that turn. The section is absent when the CLI added nothing or the agent cannot read its record, and it shows the reason when reading failed.
 

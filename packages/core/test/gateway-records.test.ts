@@ -1666,8 +1666,11 @@ test(
     const newBlock = execution.context.find(({ kind }) => kind === 'new');
     assert.equal(newBlock?.text, '[sticker]');
     assert.deepEqual(newBlock.message?.attachments, [attachment]);
-    assert.deepEqual(newBlock.message?.replyTo?.attachments, [attachment]);
-    assert.equal(newBlock.message?.replyTo?.quote, 'Historical message');
+    // The reply target is in the history above, so the record names it by ID like the agent input.
+    const replyTo = newBlock.message?.replyTo;
+    assert.equal(replyTo?.id, 'history');
+    assert.equal(replyTo?.quote, 'Historical message');
+    assert.equal(replyTo && 'attachments' in replyTo, false);
     assert.doesNotMatch(
       JSON.stringify(execution),
       /fileId|private-(?:history|new)-file/,

@@ -2,10 +2,12 @@ import type {
   AgentFailureDetails,
   ChatRef,
   ContextBlock,
+  RenderedContextBlock,
   ResourcePattern,
   ResourceRef,
 } from './index.ts';
 import type { PublicationStatus } from './ingress.ts';
+import type { RenderedContextMessage } from './media.ts';
 import type { CheckItem } from './setup.ts';
 import type { WebhookStatus } from './webhooks.ts';
 
@@ -220,7 +222,8 @@ export type TaskContextRef =
   | { kind: 'summary' }
   | {
       kind: 'history';
-      message?: ContextBlock['message'];
+      /** The message as the agent received it, with repeated reply targets shortened. */
+      message?: RenderedContextMessage;
       revision?: number;
       seq: number;
       trust: ContextBlock['trust'];
@@ -369,7 +372,8 @@ export type TaskEvent = { at: number; seq: number } & (
 
 export interface TaskExecution {
   agent: TaskAgent | null;
-  input: ContextBlock[] | null;
+  /** New blocks as the agent received them, with repeated reply targets shortened. */
+  input: RenderedContextBlock[] | null;
   outcome: TaskOutcome;
   output: string | null;
   refs: TaskRefs;
@@ -408,7 +412,7 @@ export interface AdminTaskRecord extends Partial<TaskExecution> {
   };
   context: readonly {
     kind: 'fixed' | 'history' | 'summary' | 'new';
-    message?: ContextBlock['message'];
+    message?: RenderedContextMessage;
     ref: string;
     text?: string;
     title: string;

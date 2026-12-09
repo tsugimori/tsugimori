@@ -7,9 +7,9 @@
  */
 import type { Config } from '@tsugimori/config';
 import type {
-  ContextBlock,
   InboundMessage,
   PluginDefinition,
+  RenderedContextBlock,
 } from '@tsugimori/plugin-sdk';
 import type { TaskRecord, TraceSpan } from '@tsugimori/storage';
 
@@ -656,8 +656,8 @@ async function prepareWorkspace(
   return { workspace, agent };
 }
 
-const line = (block: ContextBlock) => renderContextLine(block);
-const bytes = (blocks: readonly ContextBlock[]) =>
+const line = (block: RenderedContextBlock) => renderContextLine(block);
+const bytes = (blocks: readonly RenderedContextBlock[]) =>
   blocks.reduce((sum, block) => sum + Buffer.byteLength(line(block)) + 1, 0);
 
 /**

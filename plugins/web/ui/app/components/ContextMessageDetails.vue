@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import type { ContextMessage } from '@tsugimori/plugin-sdk';
+import type { RenderedContextMessage } from '@tsugimori/plugin-sdk';
 
-const props = defineProps<{ message: ContextMessage }>();
+const props = defineProps<{ message: RenderedContextMessage }>();
 const { locale, t } = useConsole();
 const showJson = ref(false);
 const byteFormat = computed(() => new Intl.NumberFormat(locale.value));
 const replyQuote = computed(() => {
   const reply = props.message.replyTo;
-  const quote = (reply?.quote || reply?.text)?.replace(/\s+/g, ' ').trim();
+  const text = reply && 'text' in reply ? reply.text : undefined;
+  const quote = (reply?.quote || text)?.replace(/\s+/g, ' ').trim();
   return quote && quote.length > 120 ? quote.slice(0, 117) + '…' : quote;
 });
 const sections = computed(() =>
@@ -23,11 +24,14 @@ const sections = computed(() =>
         <code>{{ part.id }}</code>
         <q v-if="replyQuote">{{ replyQuote }}</q>
       </div>
-      <div v-if="part.albumId">
+      <div v-if="'albumId' in part && part.albumId">
         <strong>{{ t('Album', '相簿') }}</strong>
         <code>{{ part.albumId }}</code>
       </div>
-      <ul v-if="part.attachments?.length" class="attachments">
+      <ul
+        v-if="'attachments' in part && part.attachments?.length"
+        class="attachments"
+      >
         <li v-for="attachment in part.attachments" :key="attachment.index">
           <div class="attachment-fields">
             <strong>{{ attachment.kind }}</strong>

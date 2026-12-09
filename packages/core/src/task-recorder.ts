@@ -3,6 +3,7 @@ import type {
   AgentFailureDetails,
   BrowserEgressAudit,
   ContextBlock,
+  RenderedContextBlock,
   SendPart,
   TaskAgent,
   TaskEvent,
@@ -14,7 +15,11 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Store } from '@tsugimori/storage';
 
-import { AgentFailure, noReplyReason } from '@tsugimori/plugin-sdk';
+import {
+  AgentFailure,
+  compactContextReplies,
+  noReplyReason,
+} from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 
@@ -66,7 +71,7 @@ export class TaskRecorder {
   readonly #deps: Dependencies;
   readonly #start = performance.now();
   readonly #timing: TaskTiming;
-  readonly #input: ContextBlock[] = [];
+  readonly #input: RenderedContextBlock[] = [];
   readonly #supplements: TaskSupplement[] = [];
   readonly #refs: TaskRefs;
   #seq = 0;
@@ -143,7 +148,10 @@ export class TaskRecorder {
     const { store, workspace } = this.#deps;
     const history: number[] = [];
     let index = 0;
-    for (const entry of entries) {
+    // Record messages as the agent receives them, with repeated reply targets shortened.
+    const rendered = compactContextReplies(entries.map(({ block }) => block));
+    for (const [position, entry] of entries.entries()) {
+      const block = rendered[position] ?? entry.block;
       switch (entry.kind) {
         case 'system':
           this.#refs.order.push({ kind: 'system', name: entry.name });
@@ -173,7 +181,7 @@ export class TaskRecorder {
           break;
         case 'history':
           if (entry.seq !== undefined) {
-            const { seq, revision, block } = entry;
+            const { seq, revision } = entry;
             history.push(seq);
             this.#refs.order.push({
               kind: 'history',
@@ -185,12 +193,9 @@ export class TaskRecorder {
               ...(block.message &&
                 (incognito ||
                   block.message.albumId ||
-                  block.message.replyTo?.albumId ||
-                  block.message.replyTo?.replyChain ||
+                  // A reply target can be shortened against the rest of this turn.
+                  block.message.replyTo ||
                   block.message.attachments?.some(
-                    ({ description }) => description,
-                  ) ||
-                  block.message.replyTo?.attachments?.some(
                     ({ description }) => description,
                   )) && {
                   message: block.message,
@@ -199,7 +204,7 @@ export class TaskRecorder {
           }
           break;
         case 'new':
-          this.newBlock(entry.block);
+          this.newBlock(block);
           break;
       }
     }
@@ -216,7 +221,7 @@ export class TaskRecorder {
     }
   }
 
-  newBlock(block: ContextBlock) {
+  newBlock(block: RenderedContextBlock) {
     this.#refs.order.push({
       kind: 'new',
       index: this.#input.push({ ...block }) - 1,

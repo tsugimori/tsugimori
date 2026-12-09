@@ -18,6 +18,7 @@ import type { Tracer } from '@tsugimori/trace';
 import {
   agentConnectionFailure,
   agentWebPolicy,
+  compactContextReplies,
   finalAgentText,
   plainSetupText,
   renderContextLine,
@@ -137,11 +138,17 @@ function promptComposition(
   let summaryChars = 0;
   let historyChars = 0;
   let newChars = 0;
-  for (const block of request.context) {
+  // Both agents render every message block, so replies compact the same way here.
+  const rendered = compactContextReplies(request.context);
+  for (const [index, block] of request.context.entries()) {
     if (block.source === 'summary') summaryChars += block.content.length;
     if (block.source === 'message') {
       if (newMessages?.has(block)) newChars += block.content.length;
-      else historyChars += block.content.length;
+      else {
+        const replyTo = rendered[index]?.message?.replyTo;
+        historyChars +=
+          block.content.length + (replyTo ? JSON.stringify(replyTo).length : 0);
+      }
     }
   }
   return {
