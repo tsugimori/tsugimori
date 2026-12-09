@@ -668,6 +668,121 @@ test('runner connect --local pairs again and writes runner.json and the unit whe
   );
 });
 
+test('a missing git identity stops runner connect before the code is spent; the same command then pairs', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tsugimori-remote-pair-'));
+  const bin = join(dir, 'bin');
+  await mkdir(bin);
+  await writeFile(
+    join(bin, 'podman'),
+    `#!/bin/sh\ncase "$1" in\n  info) echo '{"host":{"security":{"rootless":true}}}' ;;\n  inspect) exit 1 ;;\nesac\n`,
+  );
+  await writeFile(join(bin, 'systemctl'), '#!/bin/sh\n');
+  await chmod(join(bin, 'podman'), 0o755);
+  await chmod(join(bin, 'systemctl'), 0o755);
+  // No global git identity on this machine.
+  await writeFile(join(dir, 'gitconfig'), '');
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const name of Object.keys(process.env))
+      if (!(name in saved)) delete process.env[name];
+    Object.assign(process.env, saved);
+  });
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+  process.env.XDG_CONFIG_HOME = join(dir, 'config');
+  process.env.GIT_CONFIG_GLOBAL = join(dir, 'gitconfig');
+  process.env.LANG = 'C';
+  delete process.env.LC_ALL;
+  delete process.env.LC_MESSAGES;
+  for (const name of Object.keys(process.env))
+    if (/^(https?_proxy|all_proxy|no_proxy)$/i.test(name))
+      delete process.env[name];
+  // A gateway whose code works once, like the real one.
+  const exchanged: string[] = [];
+  const gateway = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk: Buffer) => (body += chunk));
+    req.on('end', () => {
+      const { code } = JSON.parse(body) as { code: string };
+      exchanged.push(code);
+      if (code !== 'one-use-code' || exchanged.length > 1) {
+        res
+          .writeHead(401, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ error: 'invalid_code' }));
+        return;
+      }
+      res
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ runnerId: 'far', token: 'tok', local: false }));
+    });
+  });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  t.after(() => gateway.close());
+  const { port } = gateway.address() as { port: number };
+  const url = `ws://127.0.0.1:${port}/runner`;
+  const root = join(dir, 'runner');
+  const command = ['connect', url, 'one-use-code', '--dir', root];
+  const quiet = { ask: async () => '', close: () => {}, interactive: false };
+  const printed: string[] = [];
+  const missing = await runnerMain([...command, '--tools', 'none'], {
+    print: (text) => printed.push(text),
+    prompt: quiet,
+  });
+  assert.equal(missing, 1);
+  assert.equal(printed.at(-1), runnerMessages('en').gitMissing);
+  // The code never left this machine.
+  assert.deepEqual(exchanged, []);
+  // The machine gets a global identity; the same command now pairs.
+  await writeFile(
+    join(dir, 'gitconfig'),
+    '[user]\n\tname = Runner Bot\n\temail = runner@example.com\n',
+  );
+  const done = await runnerMain([...command, '--tools', 'none'], {
+    print: (text) => printed.push(text),
+    prompt: quiet,
+  });
+  assert.equal(done, 0, printed.join('\n'));
+  assert.deepEqual(exchanged, ['one-use-code']);
+  const config = JSON.parse(
+    await readFile(join(root, 'runner.json'), 'utf8'),
+  ) as { gateway: { runnerId: string }; git: { name: string } };
+  assert.equal(config.gateway.runnerId, 'far');
+  assert.equal(config.git.name, 'Runner Bot');
+  // A spent code is refused with the next step, nothing else.
+  const lines: string[] = [];
+  const spent = await runnerMain(
+    [
+      'connect',
+      url,
+      'one-use-code',
+      '--dir',
+      join(dir, 'other'),
+      '--tools',
+      'none',
+    ],
+    { print: (text) => lines.push(text), prompt: quiet },
+  );
+  assert.equal(spent, 1);
+  assert.equal(lines.at(-1), runnerMessages('en').codeRefused);
+  assert.equal(exchanged.length, 2);
+});
+
+test('a refused pairing code names the next step in both locales', () => {
+  assert.equal(
+    runnerMessages('en').codeRefused,
+    'The pairing code is invalid or has expired. Get a new one with `/setup add runner`, then run this command again with it.',
+  );
+  assert.equal(
+    runnerMessages('zh-TW').codeRefused,
+    '配對碼無效或已失效。請用 `/setup add runner` 取得新的配對碼，再用它重新執行這個指令。',
+  );
+  for (const locale of ['en', 'zh-TW'] as const)
+    assert.match(
+      runnerMessages(locale).steps(false),
+      /1\. \S+.*2\. git .*3\. gh .*4\. .*(pairing code|配對碼)/u,
+    );
+});
+
 test('gh and glab: the choice is parsed, asked on a terminal and stored', async () => {
   assert.deepEqual(parseRunnerTools('glab,gh'), ['gh', 'glab']);
   assert.deepEqual(parseRunnerTools('none'), []);
