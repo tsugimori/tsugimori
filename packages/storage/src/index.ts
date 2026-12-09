@@ -1353,16 +1353,16 @@ export interface Store {
     offset?: number,
   ): MessageRecord[];
   taskAgentSpans(taskId: string): TraceSpan[];
-  taskToolCalls(
-    taskIds: readonly string[],
-    details?: boolean | 'args',
-  ): ToolCallRecord[];
-  taskTrace(taskId: string): TraceSpan[];
   /**
    * The spans of the runner jobs a task started, recorded under the task ID
    * `job:<jobId>`, such as their progress messages. Oldest first.
    */
   taskJobTrace(taskId: string): TraceSpan[];
+  taskToolCalls(
+    taskIds: readonly string[],
+    details?: boolean | 'args',
+  ): ToolCallRecord[];
+  taskTrace(taskId: string): TraceSpan[];
   /** All versions oldest first, or only the latest version of each kind. */
   ticketArtifacts(ticketId: number, latestOnly?: boolean): TicketArtifact[];
   /** Oldest first. */

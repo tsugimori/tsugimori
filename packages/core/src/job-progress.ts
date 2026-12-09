@@ -110,14 +110,14 @@ interface Dependencies {
   log: Logger;
   outbound: Outbound;
   redact(text: string): string;
-  /** Records each send, edit, and deletion of a job's progress message. */
-  trace?: Tracer;
   /** Where the job's chat receives messages, if it can show progress. */
   target(
     job: JobRecord,
   ):
     | { adapter: PlatformAdapter; address: Omit<OutboundMessage, 'text'> }
     | undefined;
+  /** Records each send, edit, and deletion of a job's progress message. */
+  trace?: Tracer;
 }
 
 /**

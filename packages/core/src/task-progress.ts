@@ -46,13 +46,13 @@ export type ProgressSpans =
 interface Slot {
   failed?: boolean;
   lines: string[];
+  /** The text of the last send or edit the platform accepted, for the deletion's span. */
+  platformText?: string;
   /** Lines already passed to the record callback. */
   recorded: number;
   /** The lines last passed to the record callback in `delete` mode. */
   recordedText?: string;
   sent?: Promise<MessageTarget[]>;
-  /** The text of the last send or edit the platform accepted, for the deletion's span. */
-  platformText?: string;
   shown?: string;
   targets: readonly MessageTarget[];
   /** The text of the last send or edit attempt, so a failed edit waits for the next update. */
