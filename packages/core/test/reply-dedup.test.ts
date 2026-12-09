@@ -190,3 +190,50 @@ test('a deleted reply target stays out of the turn', async (t) => {
   assert.ok(last.context.some(({ message }) => message?.id === 'r2'));
   assert.equal(count(rendered(last), long), 0);
 });
+
+test('the admin record keeps the turn as the agent received it', async (t) => {
+  const { f, requests } = await chatAgent(t);
+  await f.platform.emit(inbound('long', long, group));
+  for (const id of ['r1', 'r2', 'r3']) {
+    await f.platform.emit(replyToLong(id, `thought ${id}`));
+    await f.gateway.idle();
+  }
+  await f.trace.flush();
+  const task = f.store
+    .listChatTasks(chat)
+    .find(({ sourceMessageId }) => sourceMessageId === 'r3');
+  const record = await f.gateway.admin.task(task!.id);
+  assert.ok(record);
+  // The gateway's own blocks still carry the whole target, for images and attachment access.
+  const sent = requests.at(-1)!;
+  assert.equal(
+    sent.context.find(({ message }) => message?.id === 'r3')?.message?.replyTo
+      ?.text,
+    long,
+  );
+  const messages = record.context.filter(
+    ({ kind, message }) => (kind === 'history' || kind === 'new') && message,
+  );
+  assert.deepEqual(
+    messages.map(({ message }) => message?.id),
+    ['long', 'r1', 'bot-1', 'r2', 'bot-2', 'r3'],
+  );
+  assert.equal(count(JSON.stringify(record.context), long), 1);
+  for (const { message } of messages)
+    if (message?.id.startsWith('r'))
+      assert.deepEqual(Object.keys(message.replyTo ?? {}), ['id', 'from']);
+  // historyChars is the rendered length of the recorded history.
+  const historyChars = record.context
+    .filter(({ kind }) => kind === 'history')
+    .reduce(
+      (sum, { text, message }) =>
+        sum +
+        (text?.length ?? 0) +
+        (message?.replyTo ? JSON.stringify(message.replyTo).length : 0),
+      0,
+    );
+  assert.equal(
+    record.task.agentRuns?.at(-1)?.prompt?.historyChars,
+    historyChars,
+  );
+});

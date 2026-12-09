@@ -702,6 +702,11 @@ export interface ContextBlock {
   trust: 'trusted' | 'owner' | 'member' | 'untrusted';
 }
 
+/** A context block as rendered for the agent, with repeated reply targets shortened. */
+export type RenderedContextBlock = Omit<ContextBlock, 'message'> & {
+  message?: RenderedContextMessage;
+};
+
 export function isTrustedInstruction({
   source,
   trust,
@@ -721,7 +726,7 @@ export function renderContextLine({
   message,
   source,
   trust,
-}: Omit<ContextBlock, 'message'> & { message?: RenderedContextMessage }) {
+}: RenderedContextBlock) {
   return JSON.stringify({ source, trust, ...message, content });
 }
 
