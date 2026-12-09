@@ -2261,7 +2261,21 @@ async function queueFixture(
     const seq = (seqs.get(jobId) ?? 0) + 1;
     seqs.set(jobId, seq);
     runner.send({ jobId, seq, ...message } as RunnerMessage);
+    return seq;
   };
+  /**
+   * Waits for the gateway's ack of a job event: it acks once it applied the
+   * event, so the ack is the last message that event causes.
+   */
+  const acked = (jobId: string, seq: number) =>
+    f.until(() =>
+      runner.received.some(
+        (message) =>
+          message.type === 'ack' &&
+          message.jobId === jobId &&
+          message.seq === seq,
+      ),
+    );
   let branches = 0;
   /** Starts a job that the runner takes and either runs or queues. */
   const dispatched = async (
@@ -2294,30 +2308,41 @@ async function queueFixture(
     );
     const dispatch = await runner.next('job.dispatch', after);
     assert.equal(dispatch.jobId, job.id);
-    event(job.id, { type: 'job.accepted' });
-    if (reason) {
-      event(job.id, { type: 'job.queued', reason });
-      await f.until(
-        () => f.store.getJob(job.id)?.stateReason?.code === reason.code,
-      );
-    }
+    // The hub handles frames concurrently: wait for each event's own ack.
+    const sent = [event(job.id, { type: 'job.accepted' })];
+    if (reason) sent.push(event(job.id, { type: 'job.queued', reason }));
+    for (const seq of sent) await acked(job.id, seq);
+    if (reason)
+      assert.equal(f.store.getJob(job.id)?.stateReason?.code, reason.code);
     return job;
   };
   const start = async (jobId: string) => {
-    event(jobId, {
-      type: 'job.started',
-      branch: 'tsugimori/x',
-      baseSha: 'base',
-      sessionId: `s-${jobId}`,
-    });
-    await f.until(() => f.store.getJob(jobId)?.status === 'running');
+    await acked(
+      jobId,
+      event(jobId, {
+        type: 'job.started',
+        branch: 'tsugimori/x',
+        baseSha: 'base',
+        sessionId: `s-${jobId}`,
+      }),
+    );
+    assert.equal(f.store.getJob(jobId)?.status, 'running');
   };
   const blocker = await dispatched('long running job', blockerChat, null);
   await start(blocker.id);
-  /** Runs the hub's queue check and lets the wakes it started settle. */
+  // The hub starts queue wakes without awaiting them; keep each one so a
+  // check can wait for exactly the wakes it started.
+  const wakes: Promise<void>[] = [];
+  const wakeQueued = f.jobs.wakeQueued.bind(f.jobs);
+  f.jobs.wakeQueued = (group) => {
+    const wake = wakeQueued(group);
+    wakes.push(wake);
+    return wake;
+  };
+  /** Runs the hub's queue check and waits for the wakes it started. */
   const check = async () => {
     f.hub.wakeQueued();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Promise.all(wakes.splice(0));
   };
   const queueWakes = () =>
     f.woken.filter(({ messageId }) => messageId.endsWith(':queued'));
