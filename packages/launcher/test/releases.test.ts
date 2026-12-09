@@ -11,7 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { buildFailureSummary, pruneUpdateBackups } from '../src/releases.ts';
+import {
+  buildFailureSummary,
+  pruneUpdateBackups,
+  Releases,
+} from '../src/releases.ts';
 
 test('a build failure summary lists only the failing tests', () => {
   const output = [
@@ -89,4 +93,28 @@ test('pruning keeps the newest update backups and other backups', async (t) => {
 
 test('pruning a missing backups directory does nothing', async () => {
   assert.deepEqual(await pruneUpdateBackups(join(tmpdir(), 'missing-x')), []);
+});
+
+test('the update source keeps the remote and branch but drops HTTPS credentials', async () => {
+  const app = await mkdtemp(join(tmpdir(), 'tsugimori-releases-'));
+  try {
+    const source = (remote: string) =>
+      new Releases(app, remote, 'main', new AbortController().signal).source();
+    assert.deepEqual(
+      await source(
+        'https://x-access-token:secret@github.com/tsugimori/tsugimori.git',
+      ),
+      { url: 'https://github.com/tsugimori/tsugimori.git', branch: 'main' },
+    );
+    assert.deepEqual(await source('git@github.com:tsugimori/tsugimori.git'), {
+      url: 'git@github.com:tsugimori/tsugimori.git',
+      branch: 'main',
+    });
+    assert.deepEqual(await source('/srv/tsugimori.git'), {
+      url: '/srv/tsugimori.git',
+      branch: 'main',
+    });
+  } finally {
+    await rm(app, { recursive: true, force: true });
+  }
 });

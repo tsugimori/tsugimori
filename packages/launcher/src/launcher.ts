@@ -110,11 +110,11 @@ export class Launcher {
         createHash('sha256')
           .update(await readFile(path))
           .digest('hex');
-      const [sha, installed, expected, url] = await Promise.all([
+      const [sha, installed, expected, source] = await Promise.all([
         this.#releases.revision(this.#slot),
         hash(join(root, 'bootloader.mjs')),
         hash(join(slot, 'packages/launcher/bootloader.mjs')),
-        this.#releases.remoteUrl(),
+        this.#releases.source(),
       ]);
       signal.throwIfAborted();
       this.#sha = sha;
@@ -124,7 +124,7 @@ export class Launcher {
         {
           sha,
           bootloaderOutdated: installed !== expected,
-          source: { url, branch: this.#options.branch },
+          source,
         },
         {
           bootCheck: ({ checkMinutes }) => {

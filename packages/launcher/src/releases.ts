@@ -207,13 +207,30 @@ export class Releases {
     return githubWebUrl(await this.remoteUrl());
   }
 
-  /** The URL of the update remote: the remote's configured URL, or the remote itself when it is a URL or path. */
+  /**
+   * The URL of the update remote: the remote's configured URL, or the remote
+   * itself when it is a URL or path.
+   */
   async remoteUrl() {
     return (
       (await this.#git(['remote', 'get-url', '--', this.#remote]).catch(
         () => '',
       )) || this.#remote
     );
+  }
+
+  /** The update source for the gateway, without credentials in its URL. */
+  async source() {
+    const url = await this.remoteUrl();
+    const parsed = URL.parse(url);
+    if (
+      parsed?.password ||
+      (parsed?.username && /^https?:$/u.test(parsed.protocol))
+    ) {
+      parsed.username = '';
+      parsed.password = '';
+    }
+    return { url: parsed ? parsed.href : url, branch: this.#branch };
   }
 
   #git(args: string[]) {
