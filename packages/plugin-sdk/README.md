@@ -424,7 +424,7 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 | Export                                                                                                                                                                                                                           | Purpose                    |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
 | `attachmentBytes`, `attachmentMime`, `attachmentSize`, `attachmentMetadata`, `sniffImageMime`, `imageLimits`                                                                                                                     | Attachment helpers.        |
-| `InboundAttachment`, `AttachmentMetadata`, `AttachmentContent`, `ReplyTarget`, `ReplyChainPart`, `MessageSender`, `ContextMessage`                                                                                               | Inbound media and context. |
+| `InboundAttachment`, `AttachmentMetadata`, `AttachmentContent`, `ReplyTarget`, `ReplyChainPart`, `MessageSender`, `ContextMessage`, `ContextSender`                                                                              | Inbound media and context. |
 | `MediaUpload`, `ImageUpload`, `ImageGroupUpload`, `ImageCaption`, `MediaFile`, `MediaDestination`, `MediaReceipt`, `QueuedMedia`                                                                                                 | Outbound media.            |
 | `MediaHost`, `HostedMediaReceipt`, `AgentImage`, `ImageLimits`, `PlatformSticker`, `StickerChoice`                                                                                                                               | Hosting, images, stickers. |
 | `MediaExtractor`, `MediaExtractionRequest`, `MediaExtractionContext`, `MediaExtractionResult`, `MediaExtractionError`, `MediaExtractionFailure`, `MediaRange`, `MediaSubtitleTrack`, `mediaSubtitleOrder`, `chooseMediaSubtitle` | `web.media` extractors.    |
@@ -440,6 +440,8 @@ Use `checkAgentContract` from the same entry point for connector lifecycle, even
 | `ContextBlock`, `ContextSupplement`, `SupplementGate`, `isTrustedInstruction`, `isStableInstruction`, `renderContextLine`, `renderStableInstructions`, `renderTurnContext` | Context rendering and supplements. |
 | `noReplyReason`, `finalAgentText`, `toolWireName`                                                                                                                          | Reply text and tool names.         |
 | `AgentWebPolicy`, `agentWebPolicy`, `webSearchTraceName`, `webSearchTraceStatus`, `webSearchHits`, `WebSearchTraceResult`                                                  | Web policy and search traces.      |
+
+`renderContextLine` renders a block as one JSON line that starts with its `source` and `trust`, the framework's own fields, followed by the block's `ContextMessage` fields and its `content`. A message keeps its fields short: `at` is the send time in Unix milliseconds, as in the history and schedule tools, `from` is the sender as `[id, name]` (the name left out when unknown, `null` for the agent's own replies), and `attachments` appears only when the message has any.
 
 ### Execution
 

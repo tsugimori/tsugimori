@@ -14,10 +14,10 @@ function senders(request: AgentRequest | undefined) {
     .filter((block) => block.source === 'message')
     .map((block) => {
       const line = JSON.parse(renderContextLine(block)) as {
-        sender?: { id: string };
+        from: [string, string?] | null;
         trust: string;
       };
-      return [line.sender?.id, line.trust];
+      return [line.from?.[0], line.trust];
     });
 }
 

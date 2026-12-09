@@ -3014,7 +3014,7 @@ test('addressed chat memory has source attribution, forgets entries, and separat
     const call = (name: string, args: unknown) =>
       tools
         .find((tool) => tool.name === `memory.${name}`)!
-        .run(args, task(message!.sender.id!));
+        .run(args, task(message!.from![0]!));
     if (message?.id === preferenceId) {
       await call('save', { scope: 'person', text: preference });
       assert.deepEqual(await call('view', {}), { entries: [bullet] });

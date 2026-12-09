@@ -4247,12 +4247,13 @@ export class Tasks {
               sessionCommand?.prompt ?? incognitoPrompt ?? block.content;
           const { message } = block;
           if (!message) continue;
-          message.attachments = describe(message.attachments);
-          if (message.replyTo) {
-            message.replyTo.attachments = describe(message.replyTo.attachments);
-            for (const part of message.replyTo.replyChain ?? [])
-              part.attachments = describe(part.attachments);
-          }
+          for (const part of [
+            message,
+            ...(message.replyTo
+              ? [message.replyTo, ...(message.replyTo.replyChain ?? [])]
+              : []),
+          ])
+            if (part.attachments) part.attachments = describe(part.attachments);
           if ('seq' in entry && entry.seq !== undefined)
             rememberQuotedAttachments(
               work.quotedAttachments,

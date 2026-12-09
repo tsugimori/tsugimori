@@ -366,10 +366,7 @@ test(
     assert.equal(tokyo!.message?.id, 'tokyo');
     assert.equal(tokyo!.message?.at, 123);
     assert.equal(time!.content, 'Afternoon');
-    assert.deepEqual(time!.message?.sender, {
-      id: 'member',
-      name: 'Another member',
-    });
+    assert.deepEqual(time!.message?.from, ['member', 'Another member']);
     assert.equal(units!.message?.replyTo?.id, 'source');
     assert.equal(edit!.message?.id, 'time');
     assert.equal(edit!.content, 'Edited');
@@ -3421,7 +3418,7 @@ test('renders an old quoted file and downloads only attachments in the current c
   const expectedReply = {
     id: 'original',
     text: '[file]',
-    sender: { id: 'member', name: 'Ada' },
+    from: ['member', 'Ada'],
     attachments: [
       {
         index: 0,
@@ -3439,9 +3436,8 @@ test('renders an old quoted file and downloads only attachments in the current c
     content: 'What does this say?',
     id: 'latest',
     at: 2,
-    sender: { id: 'owner', name: 'Owner' },
+    from: ['owner', 'Owner'],
     replyTo: { ...expectedReply, replyChain: [expectedReply] },
-    attachments: [],
   });
   assert.deepEqual(downloads, ['remote-original', 'remote-snapshot']);
   assert.equal(f.store.getMessage(chat, 'original')?.text, '[file]');
@@ -3575,8 +3571,8 @@ test(
     const cached = requests[1]?.context.find(
       ({ message }) => message?.id === 'again',
     );
-    assert.equal(cached?.message?.attachments[0]?.description, description);
-    assert.deepEqual(cached?.message?.attachments[0]?.keywords, ['happy']);
+    assert.equal(cached?.message?.attachments?.[0]?.description, description);
+    assert.deepEqual(cached?.message?.attachments?.[0]?.keywords, ['happy']);
     assert.equal(downloads.length, 2);
     const againTask = f.store
       .listChatTasks({ ...chat, adapterId: f.adapterId })
@@ -3584,7 +3580,7 @@ test(
     assert.ok(againTask);
     const execution = await f.gateway.admin.task(againTask.id);
     assert.equal(
-      execution?.input?.[0]?.message?.attachments[0]?.description,
+      execution?.input?.[0]?.message?.attachments?.[0]?.description,
       description,
     );
 
@@ -3600,7 +3596,7 @@ test(
       ({ message }) => message?.id === 'quote-cached',
     );
     assert.equal(
-      quoted?.message?.replyTo?.attachments[0]?.description,
+      quoted?.message?.replyTo?.attachments?.[0]?.description,
       description,
     );
     await emitLine({
@@ -3646,7 +3642,7 @@ test(
       ({ message }) => message?.id === 'unavailable',
     );
     assert.equal(fallback?.content, '[sticker]');
-    assert.deepEqual(fallback.message?.attachments[0]?.keywords, ['sparkle']);
+    assert.deepEqual(fallback.message?.attachments?.[0]?.keywords, ['sparkle']);
     assert.ok(f.logs.some(({ event }) => event === 'media.prepare_failed'));
     await until(t, () => Boolean(f.store.getStickerDescription('line', '13')));
     assert.deepEqual(
@@ -3799,8 +3795,11 @@ test(
     const indexed = requests[0]?.context.find(
       ({ message }) => message?.id === 'indexed',
     );
-    assert.equal(indexed?.message?.attachments[0]?.description, 'A cat waves.');
-    assert.equal(indexed?.message?.attachments[0]?.emoji, '🐈');
+    assert.equal(
+      indexed?.message?.attachments?.[0]?.description,
+      'A cat waves.',
+    );
+    assert.equal(indexed?.message?.attachments?.[0]?.emoji, '🐈');
 
     await f.platform.emit(
       inbound('old', '', {
@@ -3823,7 +3822,7 @@ test(
       ({ message }) => message?.id === 'reply',
     );
     assert.equal(
-      reply?.message?.replyTo?.attachments[0]?.description,
+      reply?.message?.replyTo?.attachments?.[0]?.description,
       'A cat waves.',
     );
     assert.equal(downloads.length, 0);
@@ -3835,7 +3834,7 @@ test(
     const blocked = requests[2]?.context.find(
       ({ message }) => message?.id === 'blocked',
     );
-    assert.equal(blocked?.message?.attachments[0]?.description, undefined);
+    assert.equal(blocked?.message?.attachments?.[0]?.description, undefined);
     assert.deepEqual(downloads, ['new-file']);
     assert.equal(f.store.countStickerDescriptions(), 0);
 
@@ -3866,7 +3865,7 @@ test(
       ({ message }) => message?.id === 'missing-set-again',
     );
     assert.equal(
-      cached?.message?.attachments[0]?.description,
+      cached?.message?.attachments?.[0]?.description,
       'A smiling dog jumps.',
     );
     assert.deepEqual(downloads, ['new-file', 'fallback-file', 'fallback-file']);
@@ -3939,7 +3938,9 @@ test('offers the first four album images once and removes explicitly downloaded 
     [0, 1, 2, 3],
   );
   assert.deepEqual(
-    requests[0]?.context.at(-1)?.message?.attachments.map(({ index }) => index),
+    requests[0]?.context
+      .at(-1)
+      ?.message?.attachments?.map(({ index }) => index),
     [0, 1, 2, 3, 4, 5],
   );
   assert.ok(

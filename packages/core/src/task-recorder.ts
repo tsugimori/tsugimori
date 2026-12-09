@@ -187,10 +187,10 @@ export class TaskRecorder {
                   block.message.albumId ||
                   block.message.replyTo?.albumId ||
                   block.message.replyTo?.replyChain ||
-                  block.message.attachments.some(
+                  block.message.attachments?.some(
                     ({ description }) => description,
                   ) ||
-                  block.message.replyTo?.attachments.some(
+                  block.message.replyTo?.attachments?.some(
                     ({ description }) => description,
                   )) && {
                   message: block.message,

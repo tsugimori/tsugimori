@@ -144,8 +144,20 @@ export function imageLimits(
   };
 }
 
-type ContextReply = Omit<ReplyTarget, 'attachments' | 'replyChain'> & {
-  attachments: AttachmentMetadata[];
+/**
+ * A sender in agent context, as `[id, name]`. The name is left out when
+ * unknown, and a message without a sender, such as the agent's own reply, has
+ * `null`.
+ */
+export type ContextSender = [id: string | null, name?: string] | null;
+
+type ContextReply = Omit<
+  ReplyTarget,
+  'attachments' | 'replyChain' | 'sender'
+> & {
+  /** Left out when the message has no attachments. */
+  attachments?: AttachmentMetadata[];
+  from?: ContextSender;
 };
 
 /** Where a forwarded message was originally sent, when the platform reports it. */
@@ -162,17 +174,19 @@ export interface ForwardOrigin {
 
 export interface ContextMessage {
   albumId?: string;
+  /** Send time in Unix milliseconds. */
   at: number | null;
-  attachments: AttachmentMetadata[];
+  /** Left out when the message has no attachments. */
+  attachments?: AttachmentMetadata[];
   /** Set on forwarded messages, with the original sender, chat and time when known. */
   forwarded?: ForwardOrigin | true;
+  from: ContextSender;
   id: string;
   mentionsYou?: true;
   repliesToYou?: true;
   replyTo?: ContextReply & {
     replyChain?: (ContextReply & { id: string })[];
   };
-  sender: { id: string | null; name: string | null };
 }
 
 export function attachmentMetadata(
