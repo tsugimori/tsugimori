@@ -1,8 +1,6 @@
 import type { WebRouteConfig } from '@tsugimori/config';
 import type { TestContext } from 'node:test';
 
-import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -44,29 +42,51 @@ const script = `
   }).listen(Number(port), '127.0.0.1');
 `;
 
+/**
+ * A free port below the default ephemeral ranges (Linux 32768, macOS and
+ * Windows 49152). The route command frees its port whenever it stops, and a
+ * port from `listen(0)` could then go to a listener in a concurrent test
+ * file before the restarted command binds it again.
+ */
+async function freeRoutePort() {
+  for (;;) {
+    const port = 10_000 + Math.floor(Math.random() * 22_000);
+    const server = createServer();
+    const error = await new Promise<NodeJS.ErrnoException | undefined>(
+      (resolve) => {
+        server.once('error', resolve);
+        server.listen(port, '127.0.0.1', () => resolve(undefined));
+      },
+    );
+    if (error) {
+      if (error.code === 'EADDRINUSE') continue;
+      throw error;
+    }
+    await new Promise<void>((resolve, reject) =>
+      server.close((closeError) =>
+        closeError ? reject(closeError) : resolve(),
+      ),
+    );
+    return port;
+  }
+}
+
 export async function fakeRoute(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-route-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const records = join(directory, 'records');
-  const server = createServer();
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
+  const port = await freeRoutePort();
   const config = (mode = 'ready', label = 'fake'): WebRouteConfig => ({
     command: [
       process.execPath,
       '--eval',
       script,
-      String(address.port),
+      String(port),
       records,
       mode,
       label,
     ],
-    socks5: `127.0.0.1:${address.port}`,
+    socks5: `127.0.0.1:${port}`,
   });
   return {
     config,
