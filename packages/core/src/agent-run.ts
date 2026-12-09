@@ -25,7 +25,7 @@ import {
   ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
-import { Ajv } from 'ajv';
+import { Ajv, type ValidateFunction } from 'ajv';
 import { createHash } from 'node:crypto';
 
 import type { ApprovalReview } from './approval-review.ts';
@@ -652,6 +652,32 @@ export async function runAgent(
 }
 
 const validator = new Ajv();
+/** Most distinct schemas kept compiled, newest use last. */
+const compiledSchemaLimit = 1000;
+const compiledSchemas = new Map<string, ValidateFunction>();
+
+/**
+ * Each turn builds its tool definitions anew, so the cache is keyed by the
+ * schema's content: the same schema compiles once per gateway process, and a
+ * changed one compiles on its next turn.
+ */
+function compileSchema(schema: ToolDefinition['schema']): ValidateFunction {
+  const key = JSON.stringify(schema);
+  let validate = compiledSchemas.get(key);
+  if (validate) compiledSchemas.delete(key);
+  else {
+    try {
+      validate = validator.compile(schema);
+    } finally {
+      // Ajv keeps every schema object it compiled; this cache holds them instead.
+      validator.removeSchema(schema);
+    }
+    if (compiledSchemas.size >= compiledSchemaLimit)
+      compiledSchemas.delete(compiledSchemas.keys().next().value!);
+  }
+  compiledSchemas.set(key, validate);
+  return validate;
+}
 
 export function protectTools(
   {
@@ -704,7 +730,7 @@ export function protectTools(
   return tools.map((tool) => {
     if (names.has(tool.name)) throw new Error('Duplicate tool name');
     names.add(tool.name);
-    const validate = validator.compile(tool.schema);
+    const validate = compileSchema(tool.schema);
     return {
       name: tool.name,
       description: tool.description,
